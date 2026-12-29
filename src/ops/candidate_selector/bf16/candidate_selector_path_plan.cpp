@@ -19,7 +19,8 @@ void candidate_selector_path_dispatch(const Tensor& candidate_ids, const Tensor&
                                       const SelectorCodebook& successor_codebook,
                                       const Tensor& base_positions, const SamplingConfig* configs,
                                       Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                                      float softcap, cudaStream_t stream) {
+                                      float softcap, cudaStream_t stream,
+                                      std::optional<SelectorNoise> noise) {
     const auto route = candidate_selector_path_route(candidate_ids.ne[1], candidate_ids.ne[2]);
     auto scope       = workspace.scope();
     const auto scratch =
@@ -46,6 +47,6 @@ void candidate_selector_path_dispatch(const Tensor& candidate_ids, const Tensor&
     }
     candidate_selector_path_launch(route, candidate_ids, unary_scores, projected_hidden, anchors,
                                    predecessor_codebook, successor_codebook, base_positions,
-                                   configs, drafts, proposal_q, scratch, softcap, stream);
+                                   configs, drafts, proposal_q, scratch, softcap, stream, noise);
 }
 } // namespace ninferno::ops::detail

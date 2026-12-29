@@ -55,6 +55,13 @@ struct SideDraft {
 inline constexpr float kChoiceSharpness = 0.7F;
 inline constexpr float kChoiceCover     = 0.93F;
 
+// In a sampled row a choice's p is weighed with the noise the target draws with (sampling.h), by
+// the factor E^(-kDraftNoise x temperature), E the token's noise: the drafter knows the noise but
+// the target's probabilities only by its own guess, so the noise counts for less than it does in
+// the draw, where the factor of p^(1 / temperature) is 1 / E. Tokens a round over recorded places
+// of Qwen3.8 27B (mtp:5) at temperature 1: +2.5 % at 0.3, +3.4 at 0.45 and 0.6, +2.2 at 1.
+inline constexpr float kDraftNoise = 0.5F;
+
 // The columns a row has room for past its pending token's: `drafts`, those of its launch, but each
 // writes the next place of the row's KV cache, and the row has `places` of them: the context's, or
 // those of the pages the request may map, which its output budget sets and which end inside its

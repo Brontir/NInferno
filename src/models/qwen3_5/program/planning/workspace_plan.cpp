@@ -1158,12 +1158,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                             GdnWorkspacePath::ReplayRecord, batch, round_verify, round_verify,
                             text_envelope);
                 const std::size_t accept =
-                    draft->dflash2.has_value() && !plan.side_drafts
-                        ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-                              inputs.public_tokens, {false}, round_drafts, round_drafts, batch,
-                              batch)
-                        : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                              inputs.public_tokens, round_drafts, round_drafts, batch, batch);
+                    ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                        inputs.public_tokens, round_drafts, round_drafts, batch, batch);
                 const std::size_t proposal = dflash_proposal_capacity(batch);
                 // A row that ends appends every column its round may have brought.
                 std::size_t append = 0;

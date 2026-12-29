@@ -930,25 +930,6 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
         // commit below.
         (void)cudaStreamQuery(device.stream);
 
-        // The accept of drawn drafts reads the counts: publish only the prefix licensed by the
-        // Frontend. The accept of a round with side drafts or of a copy alone, whose drafts are not
-        // drawn, adds its tokens itself.
-        if (speculative_backend == SpeculativeBackend::DFlash2 && !side_drafts && !window.alone) {
-            for (std::size_t row = 0; row < lanes.size(); ++row) {
-                if (cancelled[row] || !requests[lanes[row]].sampling_host.token_counts) {
-                    continue;
-                }
-                const auto count = static_cast<std::int32_t>(accepted_tokens[row]);
-                Tensor ids =
-                    window.dflash->licensed_tokens.slice(1, static_cast<std::int32_t>(row), 1)
-                        .slice(0, 0, count)
-                        .view({count});
-                Tensor counts = token_counts.slice(1, static_cast<std::int32_t>(lanes[row]), 1)
-                                    .view({model.traits().public_tokens});
-                ops::increment_token_counts(ids, counts, device.stream);
-            }
-        }
-
         if (needs_hidden_correction) {
             const auto batch = static_cast<std::int32_t>(lanes.size());
             Tensor selector_tensor;

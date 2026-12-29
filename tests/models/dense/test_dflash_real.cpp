@@ -6,9 +6,8 @@
 // (the target's and the drafter's rings forked; against a plain engine's fork), and with four
 // requests of different depths and a plain one sharing launches, and with eight rows at K=7 and
 // K=3 decoding through every frontier range at batch 8. Each greedy case keeps a floor on
-// its tokens per round. A sampled request (temperature > 0) runs the sampling accept: its first
-// token is plain decode's draw, and the same seed repeats its output. The fast engines' agreement
-// is reported.
+// its tokens per round. A sampled request (temperature > 0) emits plain decode's tokens for its
+// seed too. The fast engines' agreement is reported.
 // NINFERNO_TEST_DENSE_DFLASH_ARTIFACT names the target, NINFERNO_TEST_DENSE_DFLASH_DRAFTER its
 // drafter; without both the test skips. NINFERNO_TEST_DENSE_DFLASH_DEPTH is the deepest window (15
 // when unset; 7 for gpt-oss's drafter, whose block holds 8 columns); the middle depth is at most 7.
@@ -297,21 +296,14 @@ int main() {
             const auto alone = engine.generate(engine.prepare_tokens(code), request(3, false));
             check(alone.generated_token_ids == plain_code.generated_token_ids,
                   "exact code after concurrent verify: stale columns in the hidden frame");
-            // The sampling accept: the first token is the prefill's draw, as plain decode's; the
-            // same seed repeats the output (the second from the cached prefix).
+            // A sampled request, then again from the cached prefix.
             const GenerationResult sampled =
                 engine.generate(engine.prepare_tokens(prose), request(middle, false, true));
             const GenerationResult again =
                 engine.generate(engine.prepare_tokens(prose), request(middle, true, true));
-            compare("exact sampled prose " + km, plain_sampled, sampled, false, kSampledFloor);
-            compare("exact sampled prose " + km + " again", plain_sampled, again, false,
+            compare("exact sampled prose " + km, plain_sampled, sampled, true, kSampledFloor);
+            compare("exact sampled prose " + km + " again", plain_sampled, again, true,
                     kSampledFloor);
-            check(!sampled.generated_token_ids.empty() &&
-                      !plain_sampled.generated_token_ids.empty() &&
-                      sampled.generated_token_ids[0] == plain_sampled.generated_token_ids[0],
-                  "exact sampled: the first token is not plain decode's draw");
-            check(sampled.generated_token_ids == again.generated_token_ids,
-                  "exact sampled: the same seed did not repeat the output");
         }
         {
             // Eight rows (C=8, as ninferno-serve --concurrency 8 runs them), K=7: at 6+ rows the

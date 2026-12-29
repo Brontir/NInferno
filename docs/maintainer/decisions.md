@@ -12353,6 +12353,55 @@ A start's duel of routes changes the texts of a build from start to start. With 
 
 **What would reverse it.** A Qwen4 checkpoint whose selection moves with the query's rounding: a mean KL divergence above the FP32 scores' by more than the 0.0003 here.
 
+## 288. A sampled token is drawn with a noise of its own, and the drafter weighs its choices with the same noise (29.12, 91,000 recorded places of three models, servers on one board)
+
+**Question.** At a temperature above 0 a round accepted its likeliest drafts with their probability under the target and corrected for them ([156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards)). The answer had the right distribution, but not the text that `--spec none` gives for the same seed, in the exact profile either. Another engine draws the target's token as `argmax(logit / T + noise)`, the noise a function of the seed, the place and the token, and lets the drafter rank its tokens with the same noise; it reports 14 % more tokens a second for Qwen3.8 27B with DFlash2, against drafts drawn with a noise of their own. What is it worth against likeliest drafts and chosen columns?
+
+**The draw.** Of the tokens that the options keep, with probabilities `p`, the row takes the one of the least `E / p`, `E` the unit exponential draw of the key (seed, place, purpose, token). That token is `v` with probability `p_v`. The penalties, `logit_bias`, the token mask, top-k, min-p and top-p shape `p` before the draw and nothing after it, so all of them stay exact. Every column of a round draws so with the key of its place in the text, and a draft holds where it names the drawn token. What was drafted, and why, no longer enters the answer: likeliest drafts, weighed ones, side drafts and copies need no correction. The noise costs a hash and a logarithm for each of at most 64 kept tokens, on one warp.
+
+**The drafter's side.** It knows the noise, but the target's `p` only by its own guess `q`. Ranked as if `q` were `p` (the weight 1 / T below), its drafts hold less often than the likeliest ones. The chance that a choice is the drawn token goes as
+
+    q^0.7 E^(-0.35 T)
+
+so a choice's share becomes `q E^(-0.5 T)`, and the law of 156 follows as it stands. At temperature 0 nothing changes. Tokens a round over the recorded places, the same ones for every weight `w` of `E^(-w T)`, against the likeliest drafts (error of one standard deviation 0.2 to 0.6):
+
+| model, drafts of MTP | T | w 0.3 | 0.45 | 0.6 | 0.75 | 1 | 1 / T, or 1.3 at T 1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.8 27B UD-IQ3_XXS, 5 | 0.7 | +1.5 % | +1.6 | +1.4 | +1.3 | +0.5 | -0.9 |
+| | 1 | +2.5 | +3.5 | +3.4 | +3.2 | +2.2 | -0.5 |
+| Qwen3.5 9B Q4_K_M, 4 | 0.7 | +1.1 | +1.3 | +1.1 | +0.4 | -1.3 | -4.8 |
+| | 1 | +2.4 | +2.8 | +2.4 | +1.3 | -0.8 | -4.4 |
+| Gemma 4 12B NVFP4, 5 | 0.7 | +0.4 | +0.4 | +0.4 | +0.4 | 0.0 | -1.1 |
+| | 1 | +1.1 | +1.4 | +1.4 | +1.3 | +0.5 | -0.6 |
+
+By kind of question at the weight 0.5, prose, code, mathematics and reasoning apart, no group of the three models loses: from -0.2 % (Gemma, mathematics at 0.7, error 0.3) to +3.9 (Qwen3.8 27B, prose at 1). Without top-k and top-p, at temperature 1, Qwen3.8 27B with DFlash2 went from 3.46 to 3.64 tokens a round (+5 %, one run).
+
+**Why not 14 %.** That is against drafts drawn with a noise of their own. Likeliest drafts in chosen columns stood 7 % above such drafts already (156), and the target's tokens leave little to share: over the recorded places at temperature 0.7 the drawn token's entropy is 0.2 nats.
+
+**The same text.** Under `--activations exact` forty questions of 96 tokens, at temperature 0.7 and at 1, gave the text of `--spec none` in all forty: Qwen3.8 27B with DFlash2, and at one request and at four Qwen3.5 9B with MTP and Muse Glimmer 1.5 with DFlash2. In the fast mode a round's logits differ in the last places from a single step's, and a sampled text parts from plain decoding's sooner than a greedy one.
+
+**Everywhere.** The DFlash2 rounds of the dense decoders and Inkling 2 drew their drafts and corrected for them where they chose no columns; they take the same draw now. So no family launches `speculative_accept_sparse_drafts` any more. An accept adds its tokens to the penalties' counts itself, and the program no longer does it a second time for DFlash2 without side drafts.
+
+**Measured, served.** An RTX 3090, master 504a67267 and the same with this, forty ordinary questions of 256 tokens, two servers an arm by turns with the same two sets of seeds, tokens a second a request:
+
+| model, drafter | T | 1 request | 4 | 8 |
+|---|---:|---:|---:|---:|
+| Muse Glimmer 1.5 UD-Q4_K_XL, DFlash2 | 0 | 164.8 -> 164.7 | 73.0 -> 73.3 | 36.0 -> 36.0 |
+| | 0.7 | 154.7 -> 162.6 (+5.1 %) | 71.2 -> 73.6 (+3.4) | 35.5 -> 36.0 (+1.4) |
+| | 1 | 148.7 -> 157.7 (+6.0) | 66.7 -> 72.3 (+8.4) | 33.6 -> 35.5 (+5.6) |
+| Qwen3.8 27B UD-IQ3_XXS, DFlash2 | 0 | 171.0 -> 172.0 | 106.3 -> 106.2 | 63.6 -> 63.3 |
+| | 0.7 | 166.9 -> 168.6 (+1.0) | 104.1 -> 104.2 (+0.1) | 64.2 -> 63.8 (-0.6) |
+| | 1 | 161.6 -> 166.9 (+3.3) | 101.0 -> 103.4 (+2.3) | 62.1 -> 63.8 (+2.9) |
+| Gemma 4 12B NVFP4, MTP | 0 | 232.8 -> 232.7 | | |
+| | 0.7 | 226.9 -> 228.5 (+0.7) | | |
+| | 1 | 225.0 -> 224.6 (-0.2) | | |
+
+A sampled row's texts differ between the arms, so a sampled cell is good to about 2 % and one kind of question in it to more: single ones came out 2 to 4 % down and as many up. The recorded places above, the same for both rules, are the measure of the gain. A round takes as long as before: 59.03 and 58.99 ms at eight requests and a temperature of 0.01, where both draw nearly the greedy text.
+
+**Not done.** Drafters that report no choices (DFlash of the first kind, MTP without side drafts and without chains that stop themselves) draft their likeliest token as before, and hold as often. A copy's chance does not count the noise of its token.
+
+**What would reverse it.** A sampled cell that loses 1 % against the weight 0, twice, over the same recorded places.
+
 ## 289. Running answers keep a fifth of the GPU beside a long prompt (29.12, two boards)
 
 **Question.** A chunk of a prompt and a round of the decoding requests took turns. The chunk is 4,096 tokens wide (260 ms on an RTX 4090), a round takes 6 ms, so an answer beside a 55K-token prompt fell from 179 events a second to 5 for three and a half seconds.

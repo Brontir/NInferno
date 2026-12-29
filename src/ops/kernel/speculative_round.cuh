@@ -371,15 +371,12 @@ speculative_greedy_row(const int* row_targets, const int* row_drafts, int k, int
 // advances the target length. The greedy branch
 // (config temperature <= 0) is bit-identical to the original argmax accept: keep
 // the longest draft prefix whose target argmax matches, then take the target
-// argmax at the divergence column. The sampling branch (temperature > 0) runs
-// distribution-correct speculative rejection sampling over the verify logits with
-// a one-hot (greedy) draft: accept drafts[i] with probability p_i(drafts[i]) under
-// the truncated target distribution, resample from the masked residual on the
-// first rejection, and draw a bonus from the last column when every draft accepts.
-// The draft-proposal path stays greedy, so q is one-hot and the accept test
-// collapses to `u < p_i(drafts[i])`. Launch with a single block of kSamplerBlock
-// threads; only thread 0 performs the sequential accept/commit while the whole
-// block cooperates on the per-column truncated-distribution build.
+// argmax at the divergence column. The sampling branch (temperature > 0) does the
+// same with each column's draw, a pure function of its distribution, the seed and
+// the place (sampling_draw_rank): the tokens are plain decoding's, whatever was
+// drafted. Launch with a single block of kSamplerBlock threads; only thread 0
+// performs the sequential accept/commit while the whole block cooperates on the
+// per-column truncated-distribution build.
 __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_drafts_kernel(
     const std::int32_t* target_tokens, const __nv_bfloat16* logits, const std::int32_t* drafts,
     const std::int32_t* current_extents, std::int32_t* lengths, std::int32_t* anchors,
@@ -519,33 +516,17 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
         // Column i is only reached when drafts[0..i-1] were all accepted, so the round's tokens
         // before this column are exactly those i drafts.
         distribution_of(i, {row_drafts, i});
-        if (tid == 0 && done_sh == 0) {
-            const int L = L_sh;
-            if (i < extent) {
-                const int d = row_drafts[i];
-                float pd    = 0.0f;
-                for (int j = 0; j < n_support; ++j) {
-                    if (cand_idx[j] == d) {
-                        pd = prob[j];
-                        break;
-                    }
-                }
-                const float u =
-                    sampling_uniform(cfg.seed, L + i + 1, kSamplePurposeSpeculativeAccept, 0u);
-                if (u < pd) {
-                    a_sh = i + 1; // accept drafts[i], keep verifying
+        if (tid < 32) {
+            const int rank =
+                sampling_draw_rank(cand_idx, prob, n_support, cfg, L_sh + i, kSamplePurposeDecode);
+            if (tid == 0) {
+                const int drawn = cand_idx[rank];
+                if (i < extent && drawn == row_drafts[i]) {
+                    a_sh = i + 1;
                 } else {
-                    const float ur = sampling_uniform(cfg.seed, L + i + 1,
-                                                      kSamplePurposeSpeculativeCorrection, 0u);
-                    tstar_sh       = sampling_pick_from_support(cand_idx, prob, n_support, d, ur);
-                    done_sh        = 1;
+                    tstar_sh = drawn;
+                    done_sh  = 1;
                 }
-            } else {
-                // Every draft accepted: bonus token from the last verify column.
-                const float u =
-                    sampling_uniform(cfg.seed, L + extent + 1, kSamplePurposeSpeculativeBonus, 0u);
-                tstar_sh = sampling_pick_from_support(cand_idx, prob, n_support, -1, u);
-                done_sh  = 1;
             }
         }
         __syncthreads();
@@ -554,12 +535,12 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_accept_greedy_draft
     if (tid == 0) { side_sh = sides.column_of(row_drafts, row, cols, extent, a_sh, tstar_sh); }
     __syncthreads();
     if (side_sh >= 0) {
-        // The token after the side draft: a fresh draw from its own column's distribution.
+        // The token after the side draft, from its own column's distribution.
         distribution_of(side_sh, {row_drafts, a_sh, tstar_sh});
-        if (tid == 0) {
-            const float u =
-                sampling_uniform(cfg.seed, L_sh + a_sh + 2, kSamplePurposeSpeculativeBonus, 0u);
-            next_sh = sampling_pick_from_support(cand_idx, prob, n_support, -1, u);
+        if (tid < 32) {
+            const int rank = sampling_draw_rank(cand_idx, prob, n_support, cfg, L_sh + a_sh + 1,
+                                                kSamplePurposeDecode);
+            if (tid == 0) { next_sh = cand_idx[rank]; }
         }
     }
 
@@ -846,62 +827,16 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
 
         sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
 
-        // Each column has its own counter-based RNG draws. Resolve the
-        // correction or bonus here, before the row completion ticket. A
-        // side column uses its parent's position, not its storage slot.
+        // A column draws the token plain decoding draws there. A side column stands at its
+        // parent's place in the text, not at its storage slot's.
         if (tid >= 32) return;
-        static_assert(kSamplerCandidateCap == 64);
-        const int n      = n_support;
-        const int L      = lengths[row];
-        const int d      = col < extent ? row_drafts[col] : -1;
-        const int pos    = col <= extent ? L + col + 1 : L + sides.parent(row, cols, col) + 2;
-        const float u    = sampling_uniform(cfg.seed, pos, kSamplePurposeSpeculativeAccept, 0u);
-        const float v    = sampling_uniform(cfg.seed, pos,
-                                         col < extent ? kSamplePurposeSpeculativeCorrection
-                                                         : kSamplePurposeSpeculativeBonus,
-                                            0u);
-        const int j      = tid + 32;
-        const bool self0 = tid < n && cand_idx[tid] == d;
-        const bool self1 = j < n && cand_idx[j] == d;
-        const unsigned selfmask0 = __ballot_sync(0xffffffffu, self0);
-        const unsigned selfmask1 = __ballot_sync(0xffffffffu, self1);
-        const int own = selfmask0 ? __ffs(selfmask0) - 1 : (selfmask1 ? 31 + __ffs(selfmask1) : -1);
-        // All lanes need the acceptance probability before the matching
-        // draft is removed from the correction mass.
-        const float pd = own < 0 ? 0.0f : prob[own];
-        __syncwarp();
-        if (self0) prob[tid] = 0.0f;
-        if (self1) prob[j] = 0.0f;
-        __syncwarp();
-        // Copy the original sequential order in each prefix. The second
-        // half starts from the rounded sum of the first 32 entries.
-        float prefix = 0.0f;
-#pragma unroll 8
-        for (int rank = 0; rank <= tid && rank < n; ++rank) prefix += prob[rank];
-        if (tid < n) cand_val[tid] = prefix;
-        __syncwarp();
-        if (j < n) {
-            prefix = cand_val[31];
-#pragma unroll 8
-            for (int rank = 32; rank <= j; ++rank) prefix += prob[rank];
-            cand_val[j] = prefix;
-        }
-        __syncwarp();
-        const float mass    = cand_val[n - 1];
-        const float goal    = v * mass;
-        const unsigned win0 = __ballot_sync(0xffffffffu, tid < n && !self0 && goal < cand_val[tid]);
-        const unsigned win1 = __ballot_sync(0xffffffffu, j < n && !self1 && goal < cand_val[j]);
+        const int place = col <= extent ? col : sides.parent(row, cols, col) + 1;
+        const int rank  = sampling_draw_rank(cand_idx, prob, n_support, cfg, lengths[row] + place,
+                                             kSamplePurposeDecode);
         if (tid == 0) {
-            // This branch consumes no proposal probabilities. Reuse its
-            // private distribution size as a decision, either the token or -1
-            // for an accepted draft. The last column always emits a token.
-            int choice = -1;
-            if (!(col < extent && own >= 0 && u < pd)) {
-                const int rank = win0 ? __ffs(win0) - 1
-                                      : (win1 ? 31 + __ffs(win1) : (own == n - 1 ? n - 2 : n - 1));
-                choice         = mass <= 0.0f || rank < 0 ? cand_idx[0] : cand_idx[rank];
-            }
-            workspace.dist_support[col] = choice;
+            // This branch consumes no proposal probabilities: its private distribution size holds
+            // the drawn token.
+            workspace.dist_support[col] = cand_idx[rank];
             workspace.group_done[col] = 0;
             __threadfence();
             const int done_cols = atomicAdd(workspace.speculative_finalize_count, 1) + 1;
@@ -910,7 +845,7 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
                 int tstar = 0;
                 for (; a <= extent; ++a) {
                     tstar = workspace.dist_support[a];
-                    if (tstar != -1 || a == extent) { break; }
+                    if (a == extent || tstar != row_drafts[a]) { break; }
                 }
                 const int side = sides.column_of(row_drafts, row, cols, extent, a, tstar);
                 const int next = side < 0 ? 0 : workspace.dist_support[side];
