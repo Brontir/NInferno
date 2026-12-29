@@ -23,7 +23,8 @@ inline constexpr float kRowChainFloor = 0.2F;
     const auto batch = rows.next_extents.ne[0];
     return {rows.next_choices.slice(2, i, 1).view({ops::kDraftChoices, batch}),
             rows.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, batch}),
-            rows.choices_arrived};
+            rows.choices_arrived,
+            {rows.sampling, rows.base_frontiers, i, qwen3_5::detail::kDraftNoise}};
 }
 
 // Runs draft(0), draft(1), ... to `depth` steps for the frame's rows. With a chain_floor each step

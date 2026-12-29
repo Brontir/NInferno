@@ -12310,6 +12310,98 @@ Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An autom
 
 **What would reverse it.** A served cell of an NVFP4 Qwen MoE that loses 1 % against `--moe-path fused`, twice, in the paired protocol.
 
+## 287. Qwen4's sparse attention scores its blocks on the tensor cores: a long NVFP4 prompt reads 5 % faster on an RTX 5090 (29.12, one board live, four in the op bench)
+
+**Question.** After [decision 281](#281-qwen4s-hyper-connection-mixes-over-bf16-weights-run-on-tiles-too-an-nvfp4-prompt-reads-15--faster-on-an-rtx-5090-2912-a-mixs-time-on-four-boards-a-real-qwen4-on-one) a chunk of 4096 tokens of Qwen4-35B-A3B NVFP4 takes 131 ms on an RTX 5090, 21 of them in the sparse attention and 22 in the routed experts. What holds each of their kernels?
+
+**Decision.** Three kernels change, the bytes of one of them:
+
+- The scores (`qsa_score_kernel`): the sums of 128 products ran as FP32 multiply-adds. The pooled keys are stored in BF16; from sm_80 on the query is rounded to it too and the tensor cores add in FP32. Turing keeps its kernel.
+- The experts' router, in a call with work for half the board: a tile takes 96 rows of the matrix for 16. The L2 was at 95 % of its peak, because each of 17 tiles read its tokens' whole activation; three do now.
+- The experts' four-bit tile: the eight rows an `ldmatrix` fetches lay on two or four of the shared memory's banks where a row is shorter than 128 bytes. They lie on all eight.
+
+**Scores and selection, us, before -> now** (`ninferno_qwen4_qsa_test --bench-mask`, 4096 rows; up to 512 pools, 2051 keys, nothing is scored):
+
+| keys | RTX 5090 | RTX 5070 Ti | RTX 3060 |
+|---:|---:|---:|---:|
+| 8K | 260 -> 115 | 562 -> 243 | 1746 -> 748 |
+| 16K | 522 -> 193 | 1152 -> 435 | 3851 -> 1449 |
+| 41K | 1188 -> 393 | 3137 -> 855 | not timed |
+
+RTX 4060 Ti: 1039 -> 446 at 8K, 4453 -> 1433 at 32K. In a round (1 to 16 rows, 4K to 131K keys) the four launches of a layer take 0 to 22 % less time on an RTX 5070 Ti and 0 to 7 % less on an RTX 4060 Ti. A routed MoE layer of 4096 tokens: 1413 -> 1366 us on an RTX 5070 Ti, of 512 tokens the same.
+
+**Qwen4-35B-A3B NVFP4 on an RTX 5090**, each start with an empty cache, before -> now (prompts: the mean of three starts and of two; requests: of two and two, in turn):
+
+| | |
+|---|---:|
+| prompt of 1,092 tokens | 21,330 -> 21,410 tok/s (+0.4 %) |
+| prompt of 10,202 tokens | 32,335 -> 32,915 tok/s (+1.8 %) |
+| prompt of 41,050 tokens | 31,924 -> 33,428 tok/s (+4.7 %) |
+| prose, 40,195 tokens, first token | 1.297 -> 1.241 s |
+| code, 34,356 tokens, first token | 1.104 -> 1.060 s |
+| one request | 600.0 -> 601.6 tok/s (+0.3 %) |
+| four requests | 311.3 -> 314.9 tok/s each (+1.1 %) |
+| eight requests | 210.4 -> 210.9 tok/s each (+0.3 %) |
+
+A start's duel of routes changes the texts of a build from start to start. With `--start-timing off` one request runs at 607.3 and 607.0 tok/s, and no kind of question moves by 0.2 %. At four and eight requests none is more than 0.4 % slower.
+
+**Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0827 before, 0.0826 now; at sixteen tokens a call 0.0536 and 0.0540; the exact mode over INT8 keys 0.01144 and 0.01147. The other two kernels keep every byte: with `--start-timing off` fifteen prompts of 1,053 to 1,848 tokens, which have no scores, are answered with the same texts.
+
+**What was left out.** The attention itself (15 of the 21 ms) reads the L2 at 86 % of its peak, so only fewer bytes help. Four neighbouring rows in one CTA that shares the copies of their common blocks read half of them, with every byte of a sum in place. It took 12 to 19 % off a call in the op bench, whose rows choose more alike than text does: 8 % on prose, 5 % on code and nothing on random words, 0.9 % of a prompt at best, for 650 lines and two limits fitted on boards.
+
+**What holds the rest.** A chunk reads the whole bank of experts from the DRAM, 453 MB a layer, and writes and reads back 134 MB that do not fit the L2: about 70 % of the experts' time on an RTX 5090. A chunk of 8192 tokens would halve the first; it costs context memory and is the start planner's to choose.
+
+**What would reverse it.** A Qwen4 checkpoint whose selection moves with the query's rounding: a mean KL divergence above the FP32 scores' by more than the 0.0003 here.
+
+## 288. A sampled token is drawn with a noise of its own, and the drafter weighs its choices with the same noise (29.12, 91,000 recorded places of three models, servers on one board)
+
+**Question.** At a temperature above 0 a round accepted its likeliest drafts with their probability under the target and corrected for them ([156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards)). The answer had the right distribution, but not the text that `--spec none` gives for the same seed, in the exact profile either. Another engine draws the target's token as `argmax(logit / T + noise)`, the noise a function of the seed, the place and the token, and lets the drafter rank its tokens with the same noise; it reports 14 % more tokens a second for Qwen3.8 27B with DFlash2, against drafts drawn with a noise of their own. What is it worth against likeliest drafts and chosen columns?
+
+**The draw.** Of the tokens that the options keep, with probabilities `p`, the row takes the one of the least `E / p`, `E` the unit exponential draw of the key (seed, place, purpose, token). That token is `v` with probability `p_v`. The penalties, `logit_bias`, the token mask, top-k, min-p and top-p shape `p` before the draw and nothing after it, so all of them stay exact. Every column of a round draws so with the key of its place in the text, and a draft holds where it names the drawn token. What was drafted, and why, no longer enters the answer: likeliest drafts, weighed ones, side drafts and copies need no correction. The noise costs a hash and a logarithm for each of at most 64 kept tokens, on one warp.
+
+**The drafter's side.** It knows the noise, but the target's `p` only by its own guess `q`. Ranked as if `q` were `p` (the weight 1 / T below), its drafts hold less often than the likeliest ones. The chance that a choice is the drawn token goes as
+
+    q^0.7 E^(-0.35 T)
+
+so a choice's share becomes `q E^(-0.5 T)`, and the law of 156 follows as it stands. At temperature 0 nothing changes. Tokens a round over the recorded places, the same ones for every weight `w` of `E^(-w T)`, against the likeliest drafts (error of one standard deviation 0.2 to 0.6):
+
+| model, drafts of MTP | T | w 0.3 | 0.45 | 0.6 | 0.75 | 1 | 1 / T, or 1.3 at T 1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.8 27B UD-IQ3_XXS, 5 | 0.7 | +1.5 % | +1.6 | +1.4 | +1.3 | +0.5 | -0.9 |
+| | 1 | +2.5 | +3.5 | +3.4 | +3.2 | +2.2 | -0.5 |
+| Qwen3.5 9B Q4_K_M, 4 | 0.7 | +1.1 | +1.3 | +1.1 | +0.4 | -1.3 | -4.8 |
+| | 1 | +2.4 | +2.8 | +2.4 | +1.3 | -0.8 | -4.4 |
+| Gemma 4 12B NVFP4, 5 | 0.7 | +0.4 | +0.4 | +0.4 | +0.4 | 0.0 | -1.1 |
+| | 1 | +1.1 | +1.4 | +1.4 | +1.3 | +0.5 | -0.6 |
+
+By kind of question at the weight 0.5, prose, code, mathematics and reasoning apart, no group of the three models loses: from -0.2 % (Gemma, mathematics at 0.7, error 0.3) to +3.9 (Qwen3.8 27B, prose at 1). Without top-k and top-p, at temperature 1, Qwen3.8 27B with DFlash2 went from 3.46 to 3.64 tokens a round (+5 %, one run).
+
+**Why not 14 %.** That is against drafts drawn with a noise of their own. Likeliest drafts in chosen columns stood 7 % above such drafts already (156), and the target's tokens leave little to share: over the recorded places at temperature 0.7 the drawn token's entropy is 0.2 nats.
+
+**The same text.** Under `--activations exact` forty questions of 96 tokens, at temperature 0.7 and at 1, gave the text of `--spec none` in all forty: Qwen3.8 27B with DFlash2, and at one request and at four Qwen3.5 9B with MTP and Muse Glimmer 1.5 with DFlash2. In the fast mode a round's logits differ in the last places from a single step's, and a sampled text parts from plain decoding's sooner than a greedy one.
+
+**Everywhere.** The DFlash2 rounds of the dense decoders and Inkling 2 drew their drafts and corrected for them where they chose no columns; they take the same draw now. So no family launches `speculative_accept_sparse_drafts` any more. An accept adds its tokens to the penalties' counts itself, and the program no longer does it a second time for DFlash2 without side drafts.
+
+**Measured, served.** An RTX 3090, master 504a67267 and the same with this, forty ordinary questions of 256 tokens, two servers an arm by turns with the same two sets of seeds, tokens a second a request:
+
+| model, drafter | T | 1 request | 4 | 8 |
+|---|---:|---:|---:|---:|
+| Muse Glimmer 1.5 UD-Q4_K_XL, DFlash2 | 0 | 164.8 -> 164.7 | 73.0 -> 73.3 | 36.0 -> 36.0 |
+| | 0.7 | 154.7 -> 162.6 (+5.1 %) | 71.2 -> 73.6 (+3.4) | 35.5 -> 36.0 (+1.4) |
+| | 1 | 148.7 -> 157.7 (+6.0) | 66.7 -> 72.3 (+8.4) | 33.6 -> 35.5 (+5.6) |
+| Qwen3.8 27B UD-IQ3_XXS, DFlash2 | 0 | 171.0 -> 172.0 | 106.3 -> 106.2 | 63.6 -> 63.3 |
+| | 0.7 | 166.9 -> 168.6 (+1.0) | 104.1 -> 104.2 (+0.1) | 64.2 -> 63.8 (-0.6) |
+| | 1 | 161.6 -> 166.9 (+3.3) | 101.0 -> 103.4 (+2.3) | 62.1 -> 63.8 (+2.9) |
+| Gemma 4 12B NVFP4, MTP | 0 | 232.8 -> 232.7 | | |
+| | 0.7 | 226.9 -> 228.5 (+0.7) | | |
+| | 1 | 225.0 -> 224.6 (-0.2) | | |
+
+A sampled row's texts differ between the arms, so a sampled cell is good to about 2 % and one kind of question in it to more: single ones came out 2 to 4 % down and as many up. The recorded places above, the same for both rules, are the measure of the gain. A round takes as long as before: 59.03 and 58.99 ms at eight requests and a temperature of 0.01, where both draw nearly the greedy text.
+
+**Not done.** Drafters that report no choices (DFlash of the first kind, MTP without side drafts and without chains that stop themselves) draft their likeliest token as before, and hold as often. A copy's chance does not count the noise of its token.
+
+**What would reverse it.** A sampled cell that loses 1 % against the weight 0, twice, over the same recorded places.
+
 ## 289. Running answers keep a fifth of the GPU beside a long prompt (29.12, two boards)
 
 **Question.** A chunk of a prompt and a round of the decoding requests took turns. The chunk is 4,096 tokens wide (260 ms on an RTX 4090), a round takes 6 ms, so an answer beside a 55K-token prompt fell from 179 events a second to 5 for three and a half seconds.
@@ -12383,3 +12475,40 @@ The two runs of a side lie within 0.6 % but for Gemma's at four requests (1 to 1
 **Left.** Qwen and Gemma 4 rounds only: the block rounds of the dense family read the whole head. A plan from a checkpoint that is not converted yet does not know the head's format and shows the context without the bound. The bound's route is the head's own by the ranking, not a duel's: no call of the head is there to be timed.
 
 **What would reverse it.** A served cell that loses 1 % twice in the paired protocol, or a token that differs from the whole head's.
+
+## 292. The load gives a fused FP8 parent one scale word: Qwen3.8-27B NVFP4 reads prompts 7 to 8.5 % faster on an RTX 5090, 3.4 % on an RTX 4090 (29.12, a real model on two boards)
+
+**Question.** Decision 284 left nine of the 64 layers of NVIDIA's Qwen3.8-27B NVFP4 on the generic path. The converter keeps a matrix whose multipliers are BF16 values in `row_bf16` and its neighbours in `row_f32`, so the inputs one kernel reads lie in 2 to 4 objects: 19 generic calls a chunk, 12 % of a prompt's busy time on an RTX 5090.
+
+**Decision.** The load joins them. `Binder::join_rows` takes the four input matrices of a layer in the kernel's order. Where they are whole row-scaled FP8 objects of one width with both words among them, they become one parent on the device with FP32 multipliers. The codes go from the disk straight to their place, and a BF16 multiplier becomes the FP32 word of the same value, its upper half. The plan without the weights describes the same parent.
+
+The converter could have done it, and every user would have converted 22.7 GB again for speed alone. An artifact made before gains at its next start, and its formats, bytes and identity stay. The join takes no second copy in device memory: a parent is a few KB larger than its objects.
+
+**Qwen3.8-27B NVFP4**, one artifact, automatic starts with empty caches, ABBA, tokens a second, before -> now:
+
+| | RTX 5090 | RTX 4090 |
+|---|---:|---:|
+| prompt of 1,334 tokens | 11,748 -> 12,661 | 2,892 -> 2,988 |
+| 8,035 | 12,319 -> 13,386 | 2,948 -> 3,050 |
+| 16,009 | 11,500 -> 12,428 | 2,890 -> 2,992 |
+| 32,104 | 10,211 -> 10,942 | 2,768 -> 2,860 |
+| a round at 1 request, ms | 15.08 -> 14.98 | 23.96 -> 23.81 |
+| at 4 | 18.60 -> 18.49 | 29.27 -> 29.26 |
+| at 8 | 20.16 -> 20.06 | 33.21 -> 33.16 |
+
+No generic call of an FP8 matrix is left in a prompt on the RTX 5090, and its busy time fell by 9.3 %.
+
+**Tokens a round.** The nine layers take E4M3 activations now, so the texts are others and the 40 greedy questions moved both ways. In tokens a second five of the 24 cells by kind fell by more than 1 %: on the RTX 5090 code at four requests (-2.3), on the RTX 4090 the two thinking texts at one and eight (-2.7, -3.8) and mathematics at four and eight (-2.3, -1.3). Their rounds are 1.1 % longer at most. 240 other wordings at one request gave +0.4 % tokens a round on the RTX 5090 (standard error 0.5) and +0.6 % on the RTX 4090 (0.35).
+
+**Quality.** The exact mode did not change: the same mean loss, a KL divergence of 0.000000 between the two builds and every top-1 the same, on both boards. Mean KL divergence from it, before -> now:
+
+| | RTX 5090, 261,167 tokens | RTX 4090, 130,202 tokens |
+|---|---:|---:|
+| a prompt's calls | 0.01410 -> 0.01430 | 0.00221 -> 0.00222 |
+| 16 tokens a call | 0.00148 -> 0.00167 | |
+
+The 13 % of the last line come from one half of the corpus (0.00160 -> 0.00197, its median 0.00075 -> 0.00079); the other half did not move (0.00136 both).
+
+**Left.** Boards before sm_89 run the joined parent on the generic path, as they run the other 55 layers. Their speed with it was not measured. The gain of a round is smaller than predicted at four and eight requests on the RTX 5090 (0.6 and 0.5 % against 1 to 3).
+
+**What would reverse it.** A kernel that reads rows with both words, or a fused consumer of `row_bf16` alone that such a layer would miss.

@@ -426,6 +426,14 @@ Bindings address C-order logical element ranges of a parent object. The parent r
 geometry and backing allocation, so a view can locate code and scale planes using the original
 matrix dimensions. Materialization uploads each required parent once and binds non-owning views.
 
+One case is laid out otherwise on the device. Matrices a fused kernel reads as one parent may lie in
+several `row_scale_v1` objects, some `fp8_e4m3fn_row_bf16` and some `fp8_e4m3fn_row_f32`: a converter
+keeps each matrix in the narrower word that holds its multipliers. The load then places whole
+objects, in the kernel's order, as one `row_scale_v1` parent with FP32 multipliers
+(`Binder::join_rows`). The codes are the stored bytes. A BF16 multiplier becomes the FP32 word of the
+same value, its upper half. Every weight decodes to what the artifact says, and the artifact, its
+formats and its identity stay as they are.
+
 [`weight_view.cpp`](../../src/core/weight_view.cpp) provides plane addressing and the bridge to
 native operands. Direct tensors can use a contiguous element range. Grouped integer matrices can
 use consecutive complete rows with unchanged K, using independent code, high-bit and scale pointers.

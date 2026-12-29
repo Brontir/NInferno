@@ -373,6 +373,11 @@ ninferno_add_op_test(ninferno_speculative_side_drafts_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_side_drafts.cpp"
   LIBRARIES ninferno_ops)
 
+# A round's sampled tokens: plain decoding's, and their frequencies the exact probabilities.
+ninferno_add_op_test(ninferno_speculative_draws_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_draws.cpp"
+  LIBRARIES ninferno_ops)
+
 # Which places of a row's draft tree its columns hold, against an FP64 oracle and the host's choice.
 ninferno_add_op_test(ninferno_speculative_draft_columns_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_draft_columns.cpp"

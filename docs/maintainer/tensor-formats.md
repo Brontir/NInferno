@@ -390,6 +390,9 @@ word is exact there. The word is a template parameter of the kernels. A device w
 `row_bf16` is read by the embedding lookup and by the fused top-16 of the vocabulary head; the logits
 of a `row_f32` head come from Linear.
 
+A layer's fused input matrices can be stored in both words. The load places them as one parent with
+binary32 multipliers, where every BF16 multiplier keeps its value (`storage-layouts.md`, Section 9).
+
 A block spans 128 rows, so a row range of a `b128_f32` plane is not itself a plane; consumers read
 a packed parent whole (with a row offset into it), as they do NVFP4 and row-scaled FP8. A converter
 packs matrices into one `b128_f32` parent only when every member but the last has whole 128-row

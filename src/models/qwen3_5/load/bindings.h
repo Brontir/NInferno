@@ -7,6 +7,7 @@
 #include "models/qwen3_5/weights.h"
 #include "ninferno/types.h"
 
+#include <initializer_list>
 #include <map>
 #include <span>
 #include <string>
@@ -42,6 +43,9 @@ public:
     [[nodiscard]] WeightId mapped(std::string name, artifact::Shape shape);
     // A table whose rows are read from the artifact's file on demand (Residency::File).
     [[nodiscard]] WeightId file(std::string name, artifact::Shape shape);
+
+    // The matrices of one fused input projection, in its order (artifact::Binder::join_rows).
+    void join_rows(std::initializer_list<WeightId> rows);
 
     [[nodiscard]] const PendingWeight& at(WeightId id) const { return weights.at(id.index); }
 

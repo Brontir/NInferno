@@ -295,18 +295,8 @@ void BlockRounds::workspace(const SequencePlanImpl& plan, WorkspacePlan& out) co
         const std::size_t verify =
             (target_.places_taps(columns) ? 0 : carved(std::int64_t(feature_rows_) * columns)) +
             target_.verify_bytes(context, columns);
-        // DFlash2 accepts drawn drafts against the selector's proposal distribution (the sparse
-        // form), the likeliest ones of a round that chooses its columns and a copy's as they are.
-        std::size_t accept = 0;
-        if (drafter_.config().dflash2 && !plan.side_drafts) {
-            accept = ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-                shape_.public_tokens, {false}, 1, chain, batch, batch);
-        }
-        if (!drafter_.config().dflash2 || plan.side_drafts || window > chain) {
-            accept =
-                std::max(accept, ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                                     shape_.public_tokens, 1, window, batch, batch));
-        }
+        const std::size_t accept = ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+            shape_.public_tokens, 1, window, batch, batch);
         // A row that ends appends every column its round may have brought.
         std::size_t append = 0;
         for (const std::uint32_t width : qwen3_5::detail::launched_widths(plan, rows)) {
@@ -863,10 +853,8 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     // DFlash2 graph takes them without a cap of the drafter's own).
     // The round verifies k drafts a row: candidates, scores and the selector's projection are
     // packed [., k, batch] (the frame's own buffers hold a whole block's).
-    // The candidates and the distribution each draft was drawn from stay in the round's frame: the
-    // verify accepts a draft d with probability min(1, p(d)/q(d)) over them (a one-hot proposal
-    // would accept with p(d) only). A round that chooses its columns takes the likeliest drafts of
-    // sampled rows too, a draw must not decide which draft is verified, and needs no q.
+    // The candidates and their shares stay in the round's frame, for the choice of its columns. A
+    // sampled row's are weighed with the noise of the target's draw (kDraftNoise).
     const std::int32_t rank = dc.dflash2->selector_rank;
     if (frame.candidate_ids.data == nullptr || frame.proposal_q.data == nullptr) {
         throw std::logic_error("dflash2: the round frame has no candidate or proposal buffers");
@@ -882,9 +870,9 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     Tensor chosen     = drafts.view({depth, batch_size});
     ops::candidate_selector_path(candidates, scores, projected.view({rank, depth, batch_size}),
                                  anchors, dw.selector->predecessor_codebook,
-                                 dw.selector->successor_codebook, frontiers,
-                                 state.side_drafts ? nullptr : frame.sampling, chosen, proposal_q,
-                                 work, s, dc.dflash2->selector_softcap);
+                                 dw.selector->successor_codebook, frontiers, frame.sampling, chosen,
+                                 proposal_q, work, s, dc.dflash2->selector_softcap,
+                                 ops::SelectorNoise{qwen3_5::detail::kDraftNoise});
 }
 
 std::function<void()>
@@ -1052,19 +1040,11 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
         }
         {
             auto scope = work.scope();
-            if (frame.proposal_q.data != nullptr && !beside && !state.alone) {
-                ops::speculative_accept_sparse_drafts(
-                    target_tokens, target_logits, drafts, frame.candidate_ids.slice(2, 0, b),
-                    frame.proposal_q.slice(2, 0, b), extents, frontiers, anchors, licensed_tokens,
-                    licensed_counts, accepted, shape_.public_tokens, frame.sampling, {false}, work,
-                    s);
-            } else {
-                ops::speculative_accept_greedy_drafts(
-                    target_tokens, target_logits, beside ? verify_drafts : drafts,
-                    beside ? chain_extents : extents, frontiers, anchors, licensed_tokens,
-                    licensed_counts, accepted, shape_.public_tokens, frame.sampling, work, s,
-                    beside ? &sides : nullptr);
-            }
+            ops::speculative_accept_greedy_drafts(
+                target_tokens, target_logits, beside ? verify_drafts : drafts,
+                beside ? chain_extents : extents, frontiers, anchors, licensed_tokens,
+                licensed_counts, accepted, shape_.public_tokens, frame.sampling, work, s,
+                beside ? &sides : nullptr);
         }
         if (beside) {
             // An accepted side draft takes its place in the row's text, where the continuation, the

@@ -3,6 +3,7 @@
 #include "artifact/framing.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -92,6 +93,41 @@ void Binder::require_device(ObjectHandle object, std::uint64_t alignment) {
     demand.alignment = std::max({demand.alignment, alignment, geometry.alignment});
 }
 
+void Binder::join_rows(std::span<const ParameterReference* const> rows) {
+    std::vector<ObjectHandle> objects;
+    std::uint64_t end = 0; // of what is covered of the last one
+    bool bf16 = false, fp32 = false;
+    for (const auto* reference : rows) {
+        if (reference->residency != Residency::Device) { return; }
+        for (const auto& part : reference->binding.parts) {
+            const auto& geometry = reader_.geometry(part.object);
+            if (objects.empty() || part.object != objects.back()) {
+                // Whole objects, each once, of one width.
+                if (part.begin != 0 || geometry.layout != QuantLayout::RowScale ||
+                    std::ranges::find(objects, part.object) != objects.end() ||
+                    (!objects.empty() &&
+                     (end != reader_.geometry(objects.back()).elements ||
+                      geometry.shape.at(1) != reader_.geometry(objects.back()).shape.at(1)))) {
+                    return;
+                }
+                objects.push_back(part.object);
+                bf16 = bf16 || geometry.format == QType::FP8_E4M3FN_ROW_BF16;
+                fp32 = fp32 || geometry.format == QType::FP8_E4M3FN_ROW_F32;
+            } else if (part.begin != end) {
+                return;
+            }
+            end = part.end;
+        }
+    }
+    if (!bf16 || !fp32 || end != reader_.geometry(objects.back()).elements) { return; }
+    for (const auto& join : joins_) {
+        for (const auto object : objects) {
+            if (std::ranges::find(join, object) != join.end()) { return; }
+        }
+    }
+    joins_.push_back(std::move(objects));
+}
+
 void Binder::require_mapped(ObjectHandle object) {
     (void)reader_.geometry(object);
     demands_.at(object.index).mapped = true;
@@ -176,6 +212,17 @@ HostValues Binder::values(const Binding& binding, std::optional<QType> format) {
     return out;
 }
 
+WeightGeometry device_geometry(const Reader& reader, const DevicePlacement& placement) {
+    const auto& own = reader.geometry(placement.object);
+    if (placement.joined.empty()) { return own; }
+    std::uint64_t rows = own.shape.at(0);
+    for (const auto object : placement.joined) {
+        rows = checked_add(rows, reader.geometry(object).shape.at(0), "joined rows");
+    }
+    return weight_geometry(QType::FP8_E4M3FN_ROW_F32, QuantLayout::RowScale,
+                           std::array{rows, own.shape.at(1)});
+}
+
 MaterializationPlan Binder::finish(UnusedBindings unused) && {
     MaterializationPlan plan;
     const auto component = [](std::string_view name) {
@@ -202,6 +249,11 @@ MaterializationPlan Binder::finish(UnusedBindings unused) && {
     plan.object_count      = demands_.size();
     plan.prior_read_bytes  = read_bytes_;
     plan.owned_value_bytes = owned_value_bytes_;
+    // An object of joined rows is placed with the first of them.
+    std::vector<const std::vector<ObjectHandle>*> joined(demands_.size(), nullptr);
+    for (const auto& join : joins_) {
+        for (const auto object : join) { joined[object.index] = &join; }
+    }
     for (std::size_t i = 0; i < demands_.size(); ++i) {
         auto& demand = demands_[i];
         if (demand.device && demand.mapped) {
@@ -215,13 +267,21 @@ MaterializationPlan Binder::finish(UnusedBindings unused) && {
         }
         if (demand.mapped) { plan.mapped_objects.push_back(ObjectHandle{i}); }
         if (demand.remote) { plan.remote_objects.push_back(ObjectHandle{i}); }
-        if (demand.device) {
-            const ObjectHandle handle{i};
-            const auto& geometry = reader_.geometry(handle);
-            const auto offset =
-                align_up(plan.device_capacity_bytes, demand.alignment, "device offset");
-            plan.device_objects.push_back({handle, offset, geometry.bytes, demand.alignment});
-            plan.device_capacity_bytes = checked_add(offset, geometry.bytes, "device capacity");
+        if (demand.device && (!joined[i] || joined[i]->front().index == i)) {
+            DevicePlacement placement{.object = ObjectHandle{i}, .alignment = demand.alignment};
+            if (joined[i]) {
+                placement.joined.assign(joined[i]->begin() + 1, joined[i]->end());
+                for (const auto object : placement.joined) {
+                    placement.alignment =
+                        std::max(placement.alignment, demands_[object.index].alignment);
+                }
+            }
+            placement.bytes = device_geometry(reader_, placement).bytes;
+            placement.offset =
+                align_up(plan.device_capacity_bytes, placement.alignment, "device offset");
+            plan.device_capacity_bytes =
+                checked_add(placement.offset, placement.bytes, "device capacity");
+            plan.device_objects.push_back(std::move(placement));
         }
         if (demand.host) {
             plan.host_objects.push_back({ObjectHandle{i}, std::move(demand.host_data)});

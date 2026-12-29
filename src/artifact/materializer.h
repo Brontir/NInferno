@@ -28,7 +28,14 @@ struct DevicePlacement {
     std::uint64_t offset    = 0;
     std::uint64_t bytes     = 0;
     std::uint64_t alignment = 256;
+    // Row-scaled FP8 objects whose rows follow `object`'s in one parent (Binder::join_rows).
+    std::vector<ObjectHandle> joined;
 };
+
+// The geometry of the parent a placement makes: its object's, or with `joined` ones that of all
+// their rows with FP32 multipliers.
+[[nodiscard]] WeightGeometry device_geometry(const Reader& reader,
+                                             const DevicePlacement& placement);
 
 struct HostPlacement {
     ObjectHandle object;
@@ -81,7 +88,10 @@ public:
     // lacks what the upload reads and how long it takes. Once it has returned it does nothing.
     void finish_upload();
 
+    // The parent an object lies in, and which of its elements the object's are: all of them, but
+    // for one of joined rows (DevicePlacement::joined).
     [[nodiscard]] const WeightParent& device_parent(ObjectHandle handle) const;
+    [[nodiscard]] WeightRegion device_region(ObjectHandle handle) const;
     [[nodiscard]] const WeightParent& host_parent(ObjectHandle handle) const;
     [[nodiscard]] std::span<const std::byte> host_bytes(ObjectHandle handle) const;
     [[nodiscard]] bool has_device(ObjectHandle handle) const noexcept;
@@ -114,8 +124,16 @@ private:
     friend MaterializedArtifact materialize(const Reader&, MaterializationPlan&&, DeviceContext&,
                                             const StartupObserver*, Upload);
 
+    // Where an object of joined rows lies: in the parent of `first`.
+    struct JoinedRows {
+        std::size_t first   = 0;
+        std::uint64_t begin = 0;
+        std::uint64_t end   = 0;
+    };
+
     struct ObjectStorage {
         std::optional<WeightParent> device;
+        std::optional<JoinedRows> joined;
         std::optional<WeightParent> host;
         std::vector<std::byte> host_data;
         std::optional<PinnedHostBuffer> mapped;
