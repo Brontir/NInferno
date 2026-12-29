@@ -303,8 +303,9 @@ Speculation follows `--spec` (see the options table). One backend per Engine.
 - MTP: up to the model's own depth (five for Qwen3.5, seven for Nemotron-H, 15 for the Gemma 4
   assistant).
 - DFlash (Qwen, and dense and MoE decoders such as gpt-oss with a paired drafter) and DFlash2
-  (Qwen3.8-27B, Qwen4-35B-A3B): one to fifteen, or fewer where the drafter's block is narrower
-  (gpt-oss's holds eight). Seven forms block length eight;
+  (Qwen3.8-27B, Qwen4-35B-A3B, Muse Glimmer 1.5, Inkling 2 Mini): one to fifteen, or fewer where
+  the drafter's block is narrower (gpt-oss's and Inkling 2's hold eight). Seven forms block length
+  eight;
   fifteen gives the maximum block length sixteen.
 - `--lm-head-draft` needs a selected backend.
 - Qwen4-35B-A3B: its MTP block is part of the model, so MTP needs no separate download. The
