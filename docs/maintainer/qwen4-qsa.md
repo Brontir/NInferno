@@ -118,9 +118,8 @@ A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
    per-row top 512 and the selection as a per-row
    bitmap over 4-key blocks.
 3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16) or
-   `qwen4_qsa_masked_attention` (any W, prefill). Over INT8 KV both run the row kernels: a row's sums
-   follow its own blocks, and in a wide call four neighbours share one copy of those they have in
-   common (`row_attention.cuh`); over BF16 and FP8 the first runs the union-sparse kernel, which
+   `qwen4_qsa_masked_attention` (any W, prefill). Over INT8 KV both run the row kernel, in which
+   every row reads its own blocks; over BF16 and FP8 the first runs the union-sparse kernel, which
    forms the union of the rows' blocks itself.
 4. after acceptance, `qwen4_qsa_commit` (one launch for every QSA layer): the tail becomes the
    committed tokens of the new last token's pool.
@@ -150,7 +149,7 @@ See the header for exact shapes. Per QSA layer and sequence at context N (n_pool
 | prepare | W x (1 KB q + 256 B k) + completed pools x 1 KB | W x 2 KB + pools x 256 B | 1 |
 | score | n_pool x 256 B pooled keys (2.1 MB at 32K) + W x 2 KB | W x n_pool x 4 B | 1 |
 | select | W x n_pool x 4 B x (<= 4 passes, L2) | W x n_pool / 8 B + n_pool x 4 B | 1 |
-| row attention (INT8 KV) | W x 513 x 4 x 2 x 528 B, about half of it where four rows share | partials (few rows), plans (wide calls) | 1 or 2 (+1 append) |
+| row attention (INT8 KV) | W x 513 x 4 x 2 x 528 B | partials (few rows) | 1 or 2 (+1 append) |
 | union-sparse attention | U x 4 x 2 x 1 KB (BF16 KV), U = union of selected blocks <= min(N/4, W x 513) | partials | 2 (+1 append) |
 | commit | <= 3 x 256 B | <= 3 x 256 B | 1 for all layers |
 

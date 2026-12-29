@@ -2,8 +2,6 @@
 #include "ops/qwen4_qsa/row_attention.h"
 
 #include "core/device.h"
-#include "core/device_class.h"
-#include "core/per_device.h"
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
 #    include "ops/qwen4_qsa/row_attention.cuh"
@@ -27,36 +25,6 @@ int split_rows_limit(DeviceExecutionView execution) {
 std::int32_t partial_rows(std::int32_t rows, DeviceExecutionView execution) {
     return std::min({rows, split_rows_limit(execution), kRowSplitRows});
 }
-
-// The fewest rows that share the copies of their blocks, four rows a CTA and a CTA an SM: fewer
-// leave SMs without work.
-int group_rows_floor(DeviceExecutionView execution) {
-    return 16 * std::max(execution.multiprocessor_count, 1);
-}
-
-std::int32_t row_groups(std::int32_t width, std::int32_t batch) {
-    return (width + kRowGroup - 1) / kRowGroup * batch;
-}
-
-#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-// The longest context they do it over. A CTA a row waits for the L2, whose width goes by the memory
-// bus; one of four rows for its steps, which grow with the union of their choices and are the
-// longest, against that, on Blackwell.
-int group_keys_limit(DeviceExecutionView execution) {
-    const bool narrow = 3.3 * execution.multiprocessor_count > device_class().facts.memory_bus_bits;
-    return NINFERNO_BUILD_ARCH < 120 || narrow ? 48 * 1024 : 20 * 1024;
-}
-
-template <class Launch>
-void for_group(int heads, const Launch& launch) {
-    if (heads == 8 * kRowKvHeads)
-        launch.template operator()<8>();
-    else if (heads == 12 * kRowKvHeads)
-        launch.template operator()<12>();
-    else
-        throw std::invalid_argument("qwen4 QSA row attention: 16 or 24 query heads");
-}
-#endif
 
 } // namespace
 
@@ -82,29 +50,10 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                         static_cast<const __half*>(cache.k_scale_pages.data),
                         static_cast<const __half*>(cache.v_scale_pages.data)};
     const int all             = rows.width * rows.batch;
+    const bool split          = all <= split_rows_limit(execution);
+    const int at_once         = split ? partial_rows(all, execution) : all;
     const float scale_l2      = 0.0625F * kLog2E;
     const cudaStream_t stream = execution.stream;
-    if (all >= group_rows_floor(execution) && words * 32 * kPool <= group_keys_limit(execution)) {
-        const int groups = row_groups(rows.width, rows.batch);
-        auto* plans =
-            static_cast<std::uint32_t*>(workspace.alloc(DType::I32, {kRowPlanWords, groups}).data);
-        const auto launch = [&]<int Group>() {
-            qsa_row_plan_kernel<Group><<<groups, 256, 0, stream>>>(view.tables, view.table_stride,
-                                                                   rows, row_blocks, words, plans);
-            CUDA_CHECK(cudaGetLastError());
-            constexpr int bytes = sizeof(RowGroupShared<Group>);
-            static_assert(bytes <= 99 * 1024);
-            static constexpr auto kernel = qsa_row_group_kernel<Group>;
-            static ::ninferno::PerDevice<bool> status;
-            ::ninferno::allow_dynamic_smem(status, kernel, bytes);
-            kernel<<<dim3(kRowKvHeads, groups), kRowGroup * 64, bytes, stream>>>(
-                q, view, rows, plans, scale_l2, gate, out);
-            CUDA_CHECK(cudaGetLastError());
-        };
-        return for_group(heads, launch);
-    }
-    const bool split  = all <= split_rows_limit(execution);
-    const int at_once = split ? partial_rows(all, execution) : all;
     RowPartials partials{};
     if (split) {
         const std::int32_t n = at_once * kRowSplits * heads;
@@ -113,7 +62,10 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                     static_cast<float*>(workspace.alloc(DType::FP32, {n}).data)};
     }
     const auto launch = [&]<int Group, bool Whole>() {
-        constexpr int kSharedBytes = sizeof(RowShared<Group, Whole>);
+        // Four warps lose less time to one tile's loads, two hold a Whole CTA's state in registers.
+        constexpr int kWarps         = Whole ? 2 : 4;
+        constexpr int kSharedBytes   = sizeof(RowShared<Group, Whole>);
+        static constexpr auto kernel = qsa_row_kernel<Group, Whole, kWarps>;
         static_assert(4 * (kSharedBytes + 1024) <= 100 * 1024); // four CTAs an SM
         for (rows.first_group = 0; rows.first_group < all; rows.first_group += at_once) {
             const int count = std::min(at_once, all - rows.first_group);
@@ -122,17 +74,21 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
             static_assert(kRowSplitTiles * kRowTileBlocks == 32);
             const bool trim = !Whole && words <= 8 && count >= 4;
             const dim3 grid(kRowKvHeads, Whole ? 1 : (trim ? words : kRowSplits), count);
-            auto kernel = qsa_row_kernel<Group, Whole>;
+            const auto issue = [&](auto selected) {
+                selected<<<grid, kWarps * 32, kSharedBytes, stream>>>(
+                    q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
+            };
             if constexpr (!Whole) {
-                if (words > 1 && words <= 32) kernel = qsa_row_kernel<Group, false, 1>;
+                if (words > 1 && words <= 32) issue(qsa_row_kernel<Group, false, kWarps, 1>);
                 // Up to half a wave (four resident CTAs per SM), the bitmap
                 // barriers are exposed. A larger grid hides them between CTAs.
                 else if (words > 32 && words <= 64 &&
                          count * kRowKvHeads * kRowSplits <= 2 * execution.multiprocessor_count)
-                    kernel = qsa_row_kernel<Group, false, 2>;
-            }
-            kernel<<<grid, kRowWarps<Whole> * 32, kSharedBytes, stream>>>(
-                q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
+                    issue(qsa_row_kernel<Group, false, kWarps, 2>);
+                else
+                    issue(kernel);
+            } else
+                issue(kernel);
             CUDA_CHECK(cudaGetLastError());
             if constexpr (!Whole) {
                 // Each word selects at most one split of 32 pools.
@@ -153,10 +109,18 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
             }
         }
     };
-    if (split)
-        for_group(heads, [&]<int Group>() { launch.template operator()<Group, false>(); });
+    const auto launch_group = [&]<int Group>() {
+        if (split)
+            launch.template operator()<Group, false>();
+        else
+            launch.template operator()<Group, true>();
+    };
+    if (heads == 8 * kRowKvHeads)
+        launch_group.template operator()<8>();
+    else if (heads == 12 * kRowKvHeads)
+        launch_group.template operator()<12>();
     else
-        for_group(heads, [&]<int Group>() { launch.template operator()<Group, true>(); });
+        throw std::invalid_argument("qwen4 QSA row attention: 16 or 24 query heads");
 #else
     (void)q, (void)heads, (void)rows, (void)row_blocks, (void)words, (void)cache, (void)workspace,
         (void)gate, (void)out, (void)execution;
@@ -168,11 +132,8 @@ std::size_t row_attention_cached_bytes(std::int32_t width, std::int32_t batch, s
                                        DeviceExecutionView execution) {
     const std::size_t n =
         std::size_t(partial_rows(width * batch, execution)) * kRowSplits * std::size_t(heads);
-    const auto pad          = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
-    const std::size_t plans = width * batch >= group_rows_floor(execution)
-                                  ? std::size_t(row_groups(width, batch)) * kRowPlanWords * 4
-                                  : 0;
-    return std::max(pad(n * kRowDim * 4) + 2 * pad(n * 4), pad(plans));
+    const auto pad = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
+    return pad(n * kRowDim * 4) + 2 * pad(n * 4);
 }
 
 } // namespace ninferno::ops::detail::qsa
