@@ -10,6 +10,7 @@
 #include "ops/linear_add/bf16/bf16_linear_add_plan.h"
 #include "ops/linear/fp8/fp8_geometry.h"
 #include "ops/linear/fp8/fp8_format.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
 #include "ops/linear/nvfp4/nvfp4_format.h"
 #include "ops/linear_add/fp8/fp8_linear_add_plan.h"
@@ -94,7 +95,7 @@ bool registered_shape(QType qtype, std::int32_t n, std::int32_t k) {
         return detail::kNativeNvfp4 && detail::nvfp4_linear_add_registered(n, k);
     case QType::FP8_E4M3FN_ROW_BF16:
     case QType::FP8_E4M3FN_ROW_F32:
-        return detail::fp8_linear_add_registered(n, k);
+        return detail::fp8_shape_kernels(qtype) && detail::fp8_linear_add_registered(n, k);
     default:
         return false;
     }

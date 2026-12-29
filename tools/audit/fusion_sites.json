@@ -868,7 +868,7 @@
                         "function": "fused"
                     },
                     "rule_today":
-                        "fused() in mtp.cpp is false when parameters.rows is set (a row-split layer). Otherwise ops::attn_input_proj_fused_supported (src/ops/wrapper/attn_input_proj.cpp): BF16, FP8_E4M3FN_ROW_BF16 and NVFP4 (when the native NVFP4 kernels are built) for the pair geometry 5120 / 6144 / 1024, and Q8_G32_FP16 for 2048 / 4096 / 512 only; any other weight takes the generic linear and the split. The drafter decides separately (drafter_attn_input, drafter_context_kv).",
+                        "fused() in mtp.cpp is false when parameters.rows is set (a row-split layer). Otherwise ops::attn_input_proj_fused_supported (src/ops/wrapper/attn_input_proj.cpp): BF16, FP8_E4M3FN_ROW_BF16, FP8_E4M3FN_ROW_F32 (where the device has the E4M3 MMA) and NVFP4 (when the native NVFP4 kernels are built) for the pair geometry 5120 / 6144 / 1024, and Q8_G32_FP16 for 2048 / 4096 / 512 only; any other weight takes the generic linear and the split. The drafter decides separately (drafter_attn_input, drafter_context_kv).",
                     "alternatives": [
                         "attn_input_proj fused Op",
                         "generic linear + split"

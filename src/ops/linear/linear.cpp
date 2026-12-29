@@ -12,6 +12,7 @@
 #include "ops/linear/linear_registry.h"
 #include "ops/linear/bf16/bf16_dispatch.h"
 #include "ops/linear/fp8/fp8_dispatch.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/linear/nvfp4/nvfp4_dispatch.h"
 #include "ops/linear/q4/q4_dispatch.h"
 #include "ops/linear/q5/q5_dispatch.h"
@@ -53,7 +54,7 @@ bool linear_shape_registered(QType qtype, std::int32_t n, std::int32_t k) {
 #endif
     case QType::FP8_E4M3FN_ROW_BF16:
     case QType::FP8_E4M3FN_ROW_F32:
-        return fp8_linear_registered(n, k);
+        return fp8_shape_kernels(qtype) && fp8_linear_registered(n, k);
     case QType::MXFP4:
     case QType::FP8_E4M3FN_B128_F32:
     case QType::U4_G128_ZP_FP16:

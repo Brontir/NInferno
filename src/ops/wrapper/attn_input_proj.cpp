@@ -12,6 +12,7 @@
 #include "ops/attn_input_proj/q8/q8_attn_input_plan.h"
 #include "ops/linear/fp8/fp8_geometry.h"
 #include "ops/linear/fp8/fp8_format.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
 #include "ops/linear/nvfp4/nvfp4_format.h"
 #include "ops/linear_swiglu/q4a8/q4a8_linear_swiglu.h"
@@ -264,9 +265,10 @@ bool attn_input_proj_fused_supported(QType parent_qtype, std::int32_t input_rows
         input_rows == kPairHidden && query_rows == kPairQRows && key_value_rows == kPairKvRows;
     switch (parent_qtype) {
     case QType::BF16:
+        return pair_geometry;
     case QType::FP8_E4M3FN_ROW_BF16:
     case QType::FP8_E4M3FN_ROW_F32:
-        return pair_geometry;
+        return pair_geometry && detail::fp8_shape_kernels(parent_qtype);
     case QType::NVFP4:
         return pair_geometry && detail::kNativeNvfp4;
     case QType::Q8_G32_FP16:

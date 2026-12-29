@@ -111,8 +111,6 @@ int main() {
           "BF16 [14336,5120] is a fused form");
     check(ops::attn_input_proj_fused_supported(QType::FP8_E4M3FN_ROW_BF16, 5120, 6144, 1024),
           "FP8 [14336,5120] is a fused form");
-    check(ops::attn_input_proj_fused_supported(QType::FP8_E4M3FN_ROW_F32, 5120, 6144, 1024),
-          "FP8 [14336,5120] with FP32 row scales is a fused form");
     // The head split is part of the form: right total rows, other split.
     check(!ops::attn_input_proj_fused_supported(QType::BF16, 5120, 7168, 0),
           "a different head split is not a fused form");
