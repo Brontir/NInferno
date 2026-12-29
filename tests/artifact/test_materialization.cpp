@@ -1,5 +1,6 @@
 #include "artifact/binder.h"
 #include "artifact/fixture.h"
+#include "artifact/formats.h"
 #include "artifact/views.h"
 #include "core/debug_poison.h"
 #include "core/device.h"
