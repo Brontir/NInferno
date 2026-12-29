@@ -3968,6 +3968,48 @@ model and short prompts only.
     the mean. The depth it ranks first is 0.2 % slower than the fastest on the mean and 4.4 at worst,
     the former price's 1.8 and 14.5 (DECISIONS 126).
 
+### Retain converted pairs across the wide RMSNorm reduction
+
+On Qwen3.8 27B the D5120, 256-thread RMSNorm with a unit offset can
+appear 81 or 129 times in a group. The SASS of the prior one-barrier
+screen converts each BF16 pair again after the reduction and leaves the
+offset additions until after rsqrt. Retain the converted FP32 pairs,
+hoist the independent gain additions while the shared partials settle,
+and measure both changes separately at the same reduction order. Include
+a control that retains only the gains and one with no retained expansion.
+Compare two- and four-pair vector loads over fewer physical threads,
+mapping each packed group back to its original logical warp tree.
+
+The existing ten-pair scalar loop fetches every weight before rsqrt.
+Expect 5–12% on short grids, with less gain on long prompts if retaining
+conversions raises the register count. Preserve input and output types,
+unit offset, descending sum tree, rsqrt and PDL. Check both epilogues and
+all BF16 output words against master and against the one-barrier screen.
+Do not update the pitched or additive specialization without a separate
+experiment. Earlier #1800, #1964 and #2014 target different cases.
+
+Initial ten-way screen at T≤64 on 8 GPUs. The single-barrier version alone measured 1.060×, or
+76/96 ≥1.05×. Retaining FP32 values too reached 1.083×, 92/96 ≥1.05× with a unit offset. The
+plain epilogue reached only 1.064×, 77/96 ≥1.05×. Computing the unit gains early gave 1.001×.
+Packing two or four pairs per thread gave 1.031× and 0.951×. Those changes were dropped.
+
+Result on 8 GPUs against 2206ee76a, fresh inputs and 18 mirrored rounds of 24 calls. For
+aligned, contiguous D5120 unit-offset rows at or below one CTA per SM, 1.607 → 1.446 µs,
+1.111× paired, 106/111 ≥1.05×, minimum 1.0426×. Misses below 1.05× were 3090 T40 1.0444×, 3090
+T81 1.0427×, 3090 T82 1.0486×, 5090 T128 1.0493×, 5090 T170 1.0426×. Forced above the bound
+the change measured 3.589 → 3.285 µs, 1.068× paired, 28/47 ≥1.05×, minimum 0.9578×. Keep the
+existing path there, and for plain, gated, ragged and pitched calls. The new path uses the
+original eight-warp addition tree, one CTA barrier and the existing PDL order. All timed and
+direct edge cases matched every BF16 word and guard.
+
+Qwen3.8 27B changed groups over six boards, 122.481 → 116.433 µs, 1.070× paired, 21/27 ≥1.05×,
+minimum 1.0038×. 1252/1267 candidate replays matched across four runs and 840/1252 belonged to
+groups reaching 1.05×. 6 graph entries failed the full match. Controls retained the original
+launch (238.380 → 238.896 µs, 0.998× paired, 0/1 ≥1.05×, minimum 0.9978×). The IQ4_XS run on
+5070 Ti required lower concurrency and context and none of its three groups gained 5%. All 12
+request checks matched hashes and counters in four runs. Timings are kernel measurements. No
+claim for overall throughput.
+
 ### AN. The wide tile: a prompt's call in FP16 from registers alone (DECISIONS 135): built before its entry
 - **Regime.** A trunk projection of a prompt, 65 to 1 024 tokens a call, GGUF block formats, boards with
   `mma.sync` (RTX 30, 40 and 50). To 64 tokens the call waits for its weights, and the ring tile (AM)
