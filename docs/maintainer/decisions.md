@@ -11905,7 +11905,7 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
 
-## 278. An NVFP4 MoE layer of Qwen takes its path by the width of the call (#2136) (29.12, one board live, two in the op bench)
+## 286. An NVFP4 MoE layer of Qwen takes its path by the width of the call (#2136) (29.12, one board live, two in the op bench)
 
 **Question.** An automatic start ran Qwen4-35B-A3B NVFP4 on SparseMoe, the generic MoE decoded 5 to 9 % faster, and SparseMoe read a prompt 28 % faster. Both read the same stored banks, so a choice by the call costs no weight memory. By phase it is not right: on today's master the generic path is ahead at one request (559.6 against 519.0 tokens a second) and behind at four (275.1 against 283.7).
 
