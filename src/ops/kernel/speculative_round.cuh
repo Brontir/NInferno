@@ -846,62 +846,74 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void speculative_sampling_group
 
         sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
 
+        // Each column has its own counter-based RNG draws. Resolve the
+        // correction or bonus here, before the row completion ticket. A
+        // side column uses its parent's position, not its storage slot.
+        if (tid >= 32) return;
+        static_assert(kSamplerCandidateCap == 64);
+        const int n      = n_support;
+        const int L      = lengths[row];
+        const int d      = col < extent ? row_drafts[col] : -1;
+        const int pos    = col <= extent ? L + col + 1 : L + sides.parent(row, cols, col) + 2;
+        const float u    = sampling_uniform(cfg.seed, pos, kSamplePurposeSpeculativeAccept, 0u);
+        const float v    = sampling_uniform(cfg.seed, pos,
+                                         col < extent ? kSamplePurposeSpeculativeCorrection
+                                                         : kSamplePurposeSpeculativeBonus,
+                                            0u);
+        const int j      = tid + 32;
+        const bool self0 = tid < n && cand_idx[tid] == d;
+        const bool self1 = j < n && cand_idx[j] == d;
+        const unsigned selfmask0 = __ballot_sync(0xffffffffu, self0);
+        const unsigned selfmask1 = __ballot_sync(0xffffffffu, self1);
+        const int own = selfmask0 ? __ffs(selfmask0) - 1 : (selfmask1 ? 31 + __ffs(selfmask1) : -1);
+        // All lanes need the acceptance probability before the matching
+        // draft is removed from the correction mass.
+        const float pd = own < 0 ? 0.0f : prob[own];
+        __syncwarp();
+        if (self0) prob[tid] = 0.0f;
+        if (self1) prob[j] = 0.0f;
+        __syncwarp();
+        // Copy the original sequential order in each prefix. The second
+        // half starts from the rounded sum of the first 32 entries.
+        float prefix = 0.0f;
+#pragma unroll 8
+        for (int rank = 0; rank <= tid && rank < n; ++rank) prefix += prob[rank];
+        if (tid < n) cand_val[tid] = prefix;
+        __syncwarp();
+        if (j < n) {
+            prefix = cand_val[31];
+#pragma unroll 8
+            for (int rank = 32; rank <= j; ++rank) prefix += prob[rank];
+            cand_val[j] = prefix;
+        }
+        __syncwarp();
+        const float mass    = cand_val[n - 1];
+        const float goal    = v * mass;
+        const unsigned win0 = __ballot_sync(0xffffffffu, tid < n && !self0 && goal < cand_val[tid]);
+        const unsigned win1 = __ballot_sync(0xffffffffu, j < n && !self1 && goal < cand_val[j]);
         if (tid == 0) {
-            workspace.dist_support[col] = n_support;
-            for (int j = 0; j < n_support; ++j) {
-                const int off            = sampling_dist_offset(col, j);
-                workspace.dist_idx[off]  = cand_idx[j];
-                workspace.dist_prob[off] = prob[j];
+            // This branch consumes no proposal probabilities. Reuse its
+            // private distribution size as a decision, either the token or -1
+            // for an accepted draft. The last column always emits a token.
+            int choice = -1;
+            if (!(col < extent && own >= 0 && u < pd)) {
+                const int rank = win0 ? __ffs(win0) - 1
+                                      : (win1 ? 31 + __ffs(win1) : (own == n - 1 ? n - 2 : n - 1));
+                choice         = mass <= 0.0f || rank < 0 ? cand_idx[0] : cand_idx[rank];
             }
+            workspace.dist_support[col] = choice;
             workspace.group_done[col] = 0;
             __threadfence();
             const int done_cols = atomicAdd(workspace.speculative_finalize_count, 1) + 1;
             if (done_cols == end) {
-                const int L = lengths[row];
-                int a       = 0;
-                int tstar   = 0;
-                for (int i = 0; i <= extent; ++i) {
-                    const int n            = workspace.dist_support[i];
-                    const int* dist_idx    = workspace.dist_idx + sampling_dist_offset(i, 0);
-                    const float* dist_prob = workspace.dist_prob + sampling_dist_offset(i, 0);
-                    if (i < extent) {
-                        const int d = row_drafts[i];
-                        float pd    = 0.0f;
-                        for (int j = 0; j < n; ++j) {
-                            if (dist_idx[j] == d) {
-                                pd = dist_prob[j];
-                                break;
-                            }
-                        }
-                        const float u           = sampling_uniform(cfg.seed, L + i + 1,
-                                                                   kSamplePurposeSpeculativeAccept, 0u);
-                        const bool accept_draft = u < pd;
-                        if (accept_draft) {
-                            a = i + 1;
-                            continue;
-                        }
-                        const float ur = sampling_uniform(cfg.seed, L + i + 1,
-                                                          kSamplePurposeSpeculativeCorrection, 0u);
-
-                        tstar = sampling_pick_from_support(dist_idx, dist_prob, n, d, ur);
-
-                        break;
-                    }
-                    const float u = sampling_uniform(cfg.seed, L + extent + 1,
-                                                     kSamplePurposeSpeculativeBonus, 0u);
-                    tstar         = sampling_pick_from_support(dist_idx, dist_prob, n, -1, u);
+                int a     = 0;
+                int tstar = 0;
+                for (; a <= extent; ++a) {
+                    tstar = workspace.dist_support[a];
+                    if (tstar != -1 || a == extent) { break; }
                 }
-                // The token after a side draft: a fresh draw from its own column's distribution.
                 const int side = sides.column_of(row_drafts, row, cols, extent, a, tstar);
-                int next       = 0;
-                if (side >= 0) {
-                    const float u =
-                        sampling_uniform(cfg.seed, L + a + 2, kSamplePurposeSpeculativeBonus, 0u);
-                    next = sampling_pick_from_support(
-                        workspace.dist_idx + sampling_dist_offset(side, 0),
-                        workspace.dist_prob + sampling_dist_offset(side, 0),
-                        workspace.dist_support[side], -1, u);
-                }
+                const int next = side < 0 ? 0 : workspace.dist_support[side];
                 speculative_store_accept_result<!SparseProposal>(
                     row_drafts, k, row, a, tstar, lengths, anchors, row_tokens, licensed_counts,
                     accepted, &cfg, sides, side, next);
