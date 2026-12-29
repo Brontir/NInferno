@@ -578,6 +578,9 @@ def main() -> int:
                     limit = 1e-4 * float(np.abs(ours).max())  # F16 in the twin
                 elif name.endswith("/a_log"):
                     limit = 1e-5 * float(np.abs(ours).max() + 1)
+                elif name.startswith("mtp/") and oformats == ["q8_g32_fp16"]:
+                    # The checkpoint path stores the MTP block in Q8, the GGUF path keeps its BF16.
+                    limit = 0.52 / 127 * float(np.abs(theirs).max())
                 else:
                     limit = 0.0
                 compared += 1
