@@ -1842,8 +1842,14 @@ and Anthropic SSE.
 - `tool_choice` `auto`, `none`, `any`, and a named `tool` are executable. `any`, a named tool,
   `strict:true` arguments, and `disable_parallel_tool_use` attach a tool-call constraint that
   enforces them.
-- Rejected, because their loader or executor is absent: deferred tools, tools that exclude direct
-  model calls, Anthropic-provided/server tools, toolsets (MCP among them), and containers.
+- Tools may change inside the conversation. A `role: "system"` message can hold `tool_addition` blocks
+  (with a `tool_reference` to a declared tool, or a `tool_definition` that carries a new one) and
+  `tool_removal` blocks, and a `tool_reference` in a `tool_result` loads the tool it names, as Claude
+  Code's own tool search answers. A tool with `defer_loading: true` is offered to the model only once
+  one of these names it; the request log notes how many were not. The template renders one tool list
+  ahead of the messages, so a change of the list makes the next request read the conversation again.
+- Rejected, because their loader or executor is absent: tools that exclude direct model calls,
+  Anthropic-provided/server tools, toolsets (MCP among them), and containers.
 - `tool_result` preserves text/image order and marks `is_error:true` explicitly in the model prompt.
   For a visible Assistant tool-use turn, the next User turn must provide exactly one leading result
   for every declared ID. Valid results are matched by ID and normalized to call order. A history
