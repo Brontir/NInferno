@@ -12217,3 +12217,34 @@ Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An autom
 **The other formats stay.** In the op bench (`ninferno_sparse_moe_bench --path generic`, RTX 5090 and 5070 Ti) Q4/Q5, Q4/Q6 and Q8 banks lie the other way: SparseMoe is level or ahead in the narrowest rounds, and the generic Op, with eight-bit activations, takes 6 to 43 % less time at 24 to 64 columns and 5 to 36 % less in a prompt. Its activations are narrower than SparseMoe's there, and Ada, Ampere and Turing run these banks too: a question of its own. A GGUF's blocks and FP8 have the generic Op alone, Gemma 4 its own fused MoE. Experts in host memory stay on one path.
 
 **What would reverse it.** A served cell of an NVFP4 Qwen MoE that loses 1 % against `--moe-path fused`, twice, in the paired protocol.
+
+## 289. Running answers keep a fifth of the GPU beside a long prompt (29.12, two boards)
+
+**Question.** A chunk of a prompt and a round of the decoding requests took turns. The chunk is 4,096 tokens wide (260 ms on an RTX 4090), a round takes 6 ms, so an answer beside a 55K-token prompt fell from 179 events a second to 5 for three and a half seconds.
+
+**Decision.** For its first half second beside decoding requests a prompt is read as before. From there on they keep `--answer-share` percent of the time, 20 by default, and a chunk is halved until it takes 150 ms at most (not below 1,024 tokens). Both are timed: the class prices of a model no machine was fitted on are four times too high for Qwen4 35B on an RTX 4090 and seven times on an RTX 5090. No request joins the decoding ones until the prompt ends, so the number of rounds between two chunks puts none together that were apart. `--concurrent-prefill` keeps its priced, equal shares.
+
+**Measured.** Qwen4 35B, a 55K-token prompt beside one answer, before -> now:
+
+| board, file | answer, events/s | longest gap | the prompt's first token |
+|---|---:|---:|---:|
+| RTX 4090, UD-IQ3_XXS | 5 -> 33 | 274 -> 255 ms | 3.57 -> 4.27 s |
+| RTX 5090, NVFP4 | 10 -> 42 | 139 -> 137 ms | 1.79 -> 2.05 s |
+
+(The RTX 5090's row was read with the narrower chunk from the start; its chunk is 4,096 tokens either way.) Four clients that send 10K-token prompts one after another: 20.14 -> 20.03 s on the RTX 4090. Three with 55K-token prompts: 31.6 -> 33.9 s, and the slowest answer 55 -> 77 tokens a second (the same earlier form).
+
+**The head start.** With the share kept from the first chunk on, the four clients took 9 % longer and answered no faster: every answer of such a crowd waits for the others' prompts anyway. With only the chunk narrower from the start, 2.4 % longer.
+
+**Not taken: both at once.** A prototype read the prompt on a stream of its own, with its own workspace, beside the rounds:
+
+| the prompt runs on | RTX 4090: answer, first token | RTX 5090: answer, first token |
+|---|---:|---:|
+| the whole GPU | 18 events/s, 3.97 s | 48, 1.95 s |
+| 70 % of the multiprocessors | 52, 4.84 s | |
+| 50 % (a green context) | 66, 6.00 s | 158, 3.32 s |
+| 30 % | 75, 9.82 s | 180, 5.09 s |
+| in turn, equal shares | 98, 7.39 s | 150, 4.61 s |
+
+As the sum of the two speeds against each alone, half the multiprocessors make 0.95 on the RTX 4090, where taking turns makes 1.02, and 1.19 on the RTX 5090. That needs an order between the prompt's stream and every other step of the Program, and a second workspace.
+
+**What would reverse it.** A workload of long prompts whose whole time matters more than its answers' pace: `--answer-share 0`.

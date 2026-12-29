@@ -456,6 +456,7 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.max_pending_requests    = options.max_pending_requests;
     engine_options.pending_timeout_ms      = options.pending_timeout_ms;
     engine_options.concurrent_prefill      = options.concurrent_prefill;
+    engine_options.answer_share            = options.answer_share;
     // Under expert offload a prefill call copies its layer's missed experts once, so the copies
     // scale with the number of calls: an automatic chunk starts at 4096 (RTX 3060, Qwen4 UD-Q4_K_M,
     // 21K prompt: 1024-token calls spent 14.4 s of 25.8 s copying).
