@@ -1667,7 +1667,7 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
 // expert's assignments are guaranteed to fit that tile.
 constexpr int kNvfp4JobColumns = 64;
 
-#ifndef NINFERNO_WITHOUT_NVFP4 // NVFP4 expert banks: Blackwell-only schedule and kernel code
+#ifndef NINFERNO_WITHOUT_NVFP4  // NVFP4 expert banks: Blackwell-only schedule and kernel code
 
 using Nvfp4RoutedSchedule = Nvfp4A4MmaSchedule<64, 128, 128, 2, 4, 2, 3>;
 using Nvfp4DenseSchedule  = Nvfp4A4MmaSchedule<64, 128, 256, 4, 4, 2, 1>;
@@ -1939,7 +1939,7 @@ __device__ __forceinline__ void nvfp4_store_half_group(std::uint8_t* codes, std:
     };
     float2 values[4];
     float max_abs = 0.0F;
-#    pragma unroll
+#pragma unroll
     for (int pair = 0; pair < 4; ++pair) {
         values[pair] = bf16x2_bits_to_float2(bits[pair]);
         max_abs      = fmaxf(max_abs, fabsf(values[pair].x));
@@ -1956,7 +1956,7 @@ __device__ __forceinline__ void nvfp4_store_half_group(std::uint8_t* codes, std:
     std::uint32_t word          = 0;
     if (scale != 0) {
         const float reciprocal = __frcp_rn(decode_nvfp4_e4m3(scale));
-#    pragma unroll
+#pragma unroll
         for (int pair = 0; pair < 4; ++pair) {
             values[pair].x = values[pair].x * divisor * reciprocal;
             values[pair].y = values[pair].y * divisor * reciprocal;
@@ -2039,14 +2039,14 @@ struct Nvfp4SharedDownOutput {
         const std::int64_t base = static_cast<std::int64_t>(column) * kHidden + row;
         const float gain        = shared_scale[column];
         float routed[8]         = {};
-#    pragma unroll
+#pragma unroll
         for (int route = 0; route < kTopK; ++route) {
             const int packed   = packed_index[column * kTopK + route];
             const float weight = alpha[column * kTopK + route];
             const uint4 raw =
                 load_vec<uint4>(grouped_output + static_cast<std::int64_t>(packed) * kHidden + row);
             const std::uint32_t words[4]{raw.x, raw.y, raw.z, raw.w};
-#    pragma unroll
+#pragma unroll
             for (int index = 0; index < 4; ++index) {
                 const Nvfp4Bf16Pair slot{words[index]};
                 const float2 decoded = __bfloat1622float2(slot.values);
@@ -2055,7 +2055,7 @@ struct Nvfp4SharedDownOutput {
             }
         }
         const Nvfp4Bf16Pair pair[4] = {{values.x}, {values.y}, {values.z}, {values.w}};
-#    pragma unroll
+#pragma unroll
         for (int index = 0; index < 4; ++index) {
             const float2 shared   = __bfloat1622float2(pair[index].values);
             const std::int64_t at = base + 2 * index;
@@ -2272,14 +2272,14 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         auto* output             = static_cast<__nv_bfloat16*>(output_slice.data);
         const int route_tiles =
             (tokens + kSparseMoeRouteTileTokens - 1) / kSparseMoeRouteTileTokens;
-        const int assignments = tokens * kTopK;
+        const int assignments   = tokens * kTopK;
 #ifdef NINFERNO_WITHOUT_NVFP4
         if (weights.routed_gate_up.qtype == QType::NVFP4) {
             throw std::logic_error("sparse_moe prefill: NVFP4 banks are not built for this arch");
         }
-        const bool nvfp4 = false;
+        const bool nvfp4        = false;
 #else
-        const bool nvfp4 = weights.routed_gate_up.qtype == QType::NVFP4;
+        const bool nvfp4        = weights.routed_gate_up.qtype == QType::NVFP4;
 #endif
         const int adaptive_last = weights.routed_down.qtype == QType::Q5_G64_FP16   ? 51
                                   : weights.routed_down.qtype == QType::Q6_G64_FP16 ? 52
