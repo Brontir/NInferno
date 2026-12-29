@@ -31,7 +31,7 @@ std::int32_t partial_rows(std::int32_t rows, DeviceExecutionView execution) {
 // The fewest rows that share the copies of their blocks, four rows a CTA and a CTA an SM: fewer
 // leave SMs without work.
 int group_rows_floor(DeviceExecutionView execution) {
-    return 10 * std::max(execution.multiprocessor_count, 1);
+    return 16 * std::max(execution.multiprocessor_count, 1);
 }
 
 std::int32_t row_groups(std::int32_t width, std::int32_t batch) {
