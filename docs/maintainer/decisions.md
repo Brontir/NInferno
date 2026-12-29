@@ -11879,7 +11879,7 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 | RTX 4090 | gemma-4-26B-A4B NVFP4 | 464.2 | 491.8 (+5.9 %) |
 | RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 433.2 | 441.1 (+1.8 %) |
 | RTX 4070 Ti Super | gemma-4-12B NVFP4 | 231.0 | 240.3 (+4.0 %) |
-| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 325.8 | 346.0 (+6.2 %) |
+| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 325.8 | 345.9 (+6.2 %) |
 
 Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
 
