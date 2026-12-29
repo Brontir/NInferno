@@ -12383,3 +12383,40 @@ A start's duel of routes changes the texts of a build from start to start. With 
 As the sum of the two speeds against each alone, half the multiprocessors make 0.95 on the RTX 4090, where taking turns makes 1.02, and 1.19 on the RTX 5090. That needs an order between the prompt's stream and every other step of the Program, and a second workspace.
 
 **What would reverse it.** A workload of long prompts whose whole time matters more than its answers' pace: `--answer-share 0`.
+
+## 292. The load gives a fused FP8 parent one scale word: Qwen3.8-27B NVFP4 reads prompts 7 to 8.5 % faster on an RTX 5090, 3.4 % on an RTX 4090 (29.12, a real model on two boards)
+
+**Question.** Decision 284 left nine of the 64 layers of NVIDIA's Qwen3.8-27B NVFP4 on the generic path. The converter keeps a matrix whose multipliers are BF16 values in `row_bf16` and its neighbours in `row_f32`, so the inputs one kernel reads lie in 2 to 4 objects: 19 generic calls a chunk, 12 % of a prompt's busy time on an RTX 5090.
+
+**Decision.** The load joins them. `Binder::join_rows` takes the four input matrices of a layer in the kernel's order. Where they are whole row-scaled FP8 objects of one width with both words among them, they become one parent on the device with FP32 multipliers. The codes go from the disk straight to their place, and a BF16 multiplier becomes the FP32 word of the same value, its upper half. The plan without the weights describes the same parent.
+
+The converter could have done it, and every user would have converted 22.7 GB again for speed alone. An artifact made before gains at its next start, and its formats, bytes and identity stay. The join takes no second copy in device memory: a parent is a few KB larger than its objects.
+
+**Qwen3.8-27B NVFP4**, one artifact, automatic starts with empty caches, ABBA, tokens a second, before -> now:
+
+| | RTX 5090 | RTX 4090 |
+|---|---:|---:|
+| prompt of 1,334 tokens | 11,748 -> 12,661 | 2,892 -> 2,988 |
+| 8,035 | 12,319 -> 13,386 | 2,948 -> 3,050 |
+| 16,009 | 11,500 -> 12,428 | 2,890 -> 2,992 |
+| 32,104 | 10,211 -> 10,942 | 2,768 -> 2,860 |
+| a round at 1 request, ms | 15.08 -> 14.98 | 23.96 -> 23.81 |
+| at 4 | 18.64 -> 18.50 | 29.27 -> 29.26 |
+| at 8 | 20.16 -> 20.06 | 33.21 -> 33.16 |
+
+No generic call of an FP8 matrix is left in a prompt on the RTX 5090, and its busy time fell by 9.3 %.
+
+**Tokens a round.** The nine layers take E4M3 activations now, so the texts are others and the 40 greedy questions moved both ways, single kinds by up to 4 %. 240 other wordings at one request gave +0.4 % tokens a round on the RTX 5090 (standard error 0.5) and +0.6 % on the RTX 4090 (0.35).
+
+**Quality.** The exact mode gives the same logits bit for bit. Mean KL divergence from it, before -> now:
+
+| | RTX 5090, 261,167 tokens | RTX 4090, 130,202 tokens |
+|---|---:|---:|
+| a prompt's calls | 0.01410 -> 0.01430 | 0.00221 -> 0.00222 |
+| 16 tokens a call | 0.00148 -> 0.00167 | |
+
+The 13 % of the last line come from one half of the corpus (0.00160 -> 0.00197, its median 0.00075 -> 0.00079); the other half did not move (0.00136 both).
+
+**Left.** Boards before sm_89 run the joined parent on the generic path, as they run the other 55 layers. Their speed with it was not measured. The gain of a round is smaller than predicted at four and eight requests on the RTX 5090 (0.8 and 0.5 % against 1 to 3).
+
+**What would reverse it.** A kernel that reads rows with both words, or a fused consumer of `row_bf16` alone that such a layer would miss.
