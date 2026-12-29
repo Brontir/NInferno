@@ -25,6 +25,7 @@
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/shortlist.h"
+#include "ops/linear/fp8/fp8_format.h"
 #include "ops/route_pins.h"
 
 #include <cuda_bf16.h>
@@ -316,9 +317,7 @@ namespace {
 // A registered shape's own kernels of these formats compute BF16 activations only (the int8
 // tiers and R8 are the generic path's): a call such a gate keeps on its table is A16. The NVFP4
 // and FP8 shapes choose their quantized kernels themselves (their dispatch notes them).
-bool owned_tables_a16(QType qtype) {
-    return qtype != QType::NVFP4 && qtype != QType::FP8_E4M3FN_ROW_BF16;
-}
+bool owned_tables_a16(QType qtype) { return qtype != QType::NVFP4 && !fp8_row_scaled(qtype); }
 
 
 } // namespace

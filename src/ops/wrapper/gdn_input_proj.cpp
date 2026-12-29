@@ -312,7 +312,7 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& qkv, 
 #endif
     }
 
-    if (weight.qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(weight.qtype)) {
         constexpr std::int32_t kHidden  = 5120;
         constexpr std::int32_t kQkvRows = 10240;
         constexpr std::int32_t kZRows   = 6144;
@@ -519,7 +519,7 @@ void dispatch_single_parent_snapshot(const Tensor& x, const Weight& weight,
 #endif
     }
 
-    if (weight.qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(weight.qtype)) {
         constexpr std::int32_t kHidden     = 5120;
         constexpr std::int32_t kQueryRows  = 2048;
         constexpr std::int32_t kKeyRows    = 2048;
@@ -685,7 +685,7 @@ std::size_t gdn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::int
         return detail::nvfp4_gdn_input_workspace_capacity_bytes(policy, min_tokens, max_tokens);
 #endif
     }
-    if (parent_qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(parent_qtype)) {
         if (parent_rows != detail::Fp8N16384K5120::kOutputRows ||
             input_rows != detail::Fp8N16384K5120::kInputRows) {
             throw std::invalid_argument("gdn_input_proj workspace: unsupported FP8 profile");
@@ -750,11 +750,11 @@ std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
     std::int32_t batch_size, std::int32_t min_width, std::int32_t max_width) {
     validate_policy(policy);
     require_snapshot_capacity_domain(batch_size, min_width, max_width);
-    if (parent_qtype == QType::FP8_E4M3FN_ROW_BF16 &&
+    if (detail::fp8_row_scaled(parent_qtype) &&
         parent_rows == detail::Fp8N16384K5120::kOutputRows &&
         input_rows == detail::Fp8N16384K5120::kInputRows) {
-        return detail::fp8_gdn_snapshot_workspace_capacity_bytes(policy, batch_size, min_width,
-                                                                 max_width);
+        return detail::fp8_gdn_snapshot_workspace_capacity_bytes(parent_qtype, policy, batch_size,
+                                                                 min_width, max_width);
     }
     if (q8_parent(parent_qtype, parent_rows, input_rows)) {
         (void)resolve_q8_conv_plan(min_width, batch_size);

@@ -198,6 +198,7 @@ struct RequestRecord {
 
     std::optional<BasePlan> base_plan;
     std::uint64_t remaining_service_work = 0;
+    std::uint64_t beside_answers_ns      = 0; // its prefill units' time beside decoding requests
     std::uint64_t backfill_epoch         = 0;
     BackfillClass backfill_class         = BackfillClass::None;
     std::uint32_t computed_prompt_tokens = 0;

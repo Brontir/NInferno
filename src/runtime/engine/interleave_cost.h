@@ -108,6 +108,44 @@ inline constexpr std::uint64_t kSaturated = std::numeric_limits<std::uint64_t>::
     return interleave_detail::mul(prefill_ns / prefilling, decoding);
 }
 
+// Without --concurrent-prefill one prompt is read at a time beside the decoding requests, and none
+// joins them until it ends, so how many rounds they run between two chunks puts no two together
+// that were apart.
+// That split is timed, not priced: the prices of a model no machine was fitted on (the class
+// prefill, a dense 27B's) are several times those of a MoE.
+//
+// The share of the GPU, in percent, that they keep (--answer-share): a chunk that took `chunk_ns`
+// owes them this much decode.
+inline constexpr std::uint32_t kMaximumAnswerShare = 90;
+
+[[nodiscard]] constexpr std::uint64_t answer_share_credit(std::uint64_t chunk_ns,
+                                                          std::uint32_t percent) noexcept {
+    const std::uint32_t share = std::min(percent, kMaximumAnswerShare);
+    return interleave_detail::mul(chunk_ns / (100U - share), share);
+}
+
+// A prompt's head start: the time it takes beside them, one round a chunk of the full width, before
+// they are owed their share. Four clients that send 10K-token prompts one after another (RTX 4090,
+// Qwen4 35B) took 9 % longer with the share kept from the first chunk on, and answered no faster.
+inline constexpr std::uint64_t kPromptHeadStartNs = 500'000'000;
+
+// The longest a chunk keeps them waiting where a narrower one can help, and the narrowest one taken
+// for it: a 55K-token prompt of that model reads 2 % slower in 2048-token chunks than in 4096-token
+// ones, 6 % slower in 1024-token ones.
+inline constexpr std::uint64_t kBesideChunkNs     = 150'000'000;
+inline constexpr std::uint32_t kBesideChunkTokens = 1024;
+
+// The widest chunk for a prompt read beside them: `chunk` halved until it takes kBesideChunkNs at
+// most at the `token_ns` a prompt token took last (0: none was timed yet).
+[[nodiscard]] constexpr std::uint32_t beside_chunk_tokens(std::uint32_t chunk,
+                                                          std::uint64_t token_ns) noexcept {
+    while (chunk / 2 >= kBesideChunkTokens &&
+           interleave_detail::mul(token_ns, chunk) > kBesideChunkNs) {
+        chunk = chunk / 2 / 128 * 128; // --prefill-chunk is a multiple of 128
+    }
+    return chunk;
+}
+
 // Predicted device nanoseconds of a prefill unit of this work.
 [[nodiscard]] inline std::uint64_t prefill_unit_ns(const ContextMachineCostModel& model,
                                                    const PrefillWork& work) noexcept {

@@ -732,7 +732,11 @@ public:
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing,
-                                                  runtime::TokenMaskSource* masks = nullptr);
+                                                  runtime::TokenMaskSource* masks = nullptr,
+                                                  std::uint32_t widest            = 0);
+    // The scheduler units a prompt takes at most from `begin` on (projected_service_work).
+    [[nodiscard]] std::uint64_t prefill_units_left(const RequestControl::Prefill& staged,
+                                                   std::uint32_t begin) const;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                     const SharedPrefixHandle* replacement,
@@ -1293,7 +1297,8 @@ private:
                         MaterializationTransaction& transaction);
     void release_materialization_staging(MaterializationTransaction& transaction) noexcept;
     [[nodiscard]] runtime::PrefillStepResult
-    advance_prefill_raw(std::uint32_t lane, runtime::ExecutionTiming* failed_timing);
+    advance_prefill_raw(std::uint32_t lane, std::uint32_t chunk,
+                        runtime::ExecutionTiming* failed_timing);
     [[nodiscard]] runtime::BatchedGeneratedRound
     decode_raw(std::span<const std::uint32_t> lanes, std::span<const runtime::RoundBudget> budgets,
                runtime::ExecutionTiming* failed_timing);
@@ -1586,7 +1591,7 @@ private:
                                     std::optional<std::uint32_t> prefix_execution_split_after,
                                     runtime::ExecutionTiming* failed_timing);
     [[nodiscard]] runtime::PrefillStepResult
-    advance_prefill(SequenceState& sequence, RequestControl& request,
+    advance_prefill(SequenceState& sequence, RequestControl& request, std::uint32_t chunk,
                     runtime::ExecutionTiming* failed_timing);
     void append_ahead_context(const SequenceState& sequence, std::uint32_t first,
                               std::uint32_t begin, std::uint32_t end);

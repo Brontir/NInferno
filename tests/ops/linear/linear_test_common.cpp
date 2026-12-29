@@ -345,6 +345,11 @@ quantized_weight::PackedWeight make_fp8_weight(std::int32_t n, std::int32_t k, s
     return quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, n, k, seed);
 }
 
+quantized_weight::PackedWeight make_fp8_f32_weight(std::int32_t n, std::int32_t k,
+                                                   std::uint32_t seed) {
+    return quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_F32, n, k, seed);
+}
+
 void cpu_linear_gemm_fp64(const float* weight, const float* activation, double* output,
                           std::int32_t n, std::int32_t k, std::int32_t t) {
     if (weight == nullptr || activation == nullptr || output == nullptr || n <= 0 || k <= 0 ||

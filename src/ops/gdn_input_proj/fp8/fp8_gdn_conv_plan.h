@@ -12,10 +12,9 @@
 
 namespace ninferno::ops::detail {
 
-[[nodiscard]] std::size_t fp8_gdn_snapshot_workspace_capacity_bytes(LinearPolicy policy,
-                                                                    std::int32_t batch_size,
-                                                                    std::int32_t min_width,
-                                                                    std::int32_t max_width);
+[[nodiscard]] std::size_t
+fp8_gdn_snapshot_workspace_capacity_bytes(QType qtype, LinearPolicy policy, std::int32_t batch_size,
+                                          std::int32_t min_width, std::int32_t max_width);
 
 void fp8_gdn_snapshot_fused_launch(const Tensor& x, const Weight& weight, const Tensor& conv_weight,
                                    Tensor& conv_states, const Tensor& valid_columns,

@@ -12194,6 +12194,55 @@ Decode and verify calls, the exact mode and Volta keep the vector kernel.
 
 **Left.** The experts are 43 % of a prompt now (NVFP4 without calibrated activations, on the register MMA, 45 % of what the RTX 4090 can do). Eight-bit activations did not help there: 2.56 ms a stage against 2.33.
 
+## 284. FP8 weights with FP32 row scales run on the FP8 kernels: Qwen3.8-27B NVFP4 reads prompts 1.7x as fast on an RTX 5090, 1.3x on an RTX 4090 (29.12, a call's time on four boards, a real model on two)
+
+**Question.** NVIDIA's NVFP4 file of Qwen3.8-27B keeps its attention and GDN projections in FP8 with one FP32 multiplier a row. The FP8 kernels read BF16 multipliers only, so these weights went to the generic register MMA with BF16 activations: 60 % of the busy time of a prompt of 16,000 tokens on an RTX 5090.
+
+**Decision.** The multiplier's type is a template parameter of the FP8 kernels. It enters once a row, in FP32, behind the sum over K, so nothing is rounded and the file's weights stay as they are. `fp8_shape_kernels` and `fp8_narrow_generic` say where such a weight does not take them:
+
+- Boards without the E4M3 MMA (before sm_89) keep the generic path. Both paths multiply BF16 activations there, and the generic one is the faster at most widths from 16 tokens on (RTX 3090, `[5120,6144]`, 17 tokens: 45 us against 83).
+- Ada keeps it for calls of 2 to 16 tokens at K = 5,120 (RTX 4090, `[16384,5120]`, 8 tokens: 94 us against 104).
+- The embedding lookup and the fused top-16 of the vocabulary head read BF16 multipliers only, as before.
+
+**A call** (`ninferno_linear_bench --qtype fp8r32 --policy a8`), us, before -> now:
+
+| | tokens | RTX 5090 | RTX 4090 |
+|---|---:|---:|---:|
+| `[14336,5120]` | 1,024 | 770 -> 229 | 1,927 -> 638 |
+| | 2,048 | 1,405 -> 421 | 4,208 -> 1,025 |
+| `[16384,5120]` | 1,024 | 875 -> 252 | 2,312 -> 589 |
+| | 2,048 | 1,640 -> 474 | 4,986 -> 1,168 |
+| `[5120,6144]` | 1,024 | 372 -> 94 | 647 -> 374 |
+| | 2,048 | 600 -> 192 | 867 -> 560 |
+
+On the RTX 5090 that is the time of BF16 multipliers at every width. On the RTX 4090 `[5120,6144]` loses at 17 and 32 tokens: 39 -> 44 and 41 -> 43. The machine code of the kernels for BF16 multipliers did not change by a byte on sm_120a, sm_89 and sm_86.
+
+**Qwen3.8-27B NVFP4**, automatic starts with empty caches, ABBA, tokens a second, before -> now:
+
+| | RTX 5090 | RTX 4090 |
+|---|---:|---:|
+| prompt of 1,334 tokens | 6,728 -> 11,576 | 2,181 -> 2,892 |
+| 8,035 | 6,894 -> 12,199 | 2,213 -> 2,949 |
+| 16,009 | 6,632 -> 11,378 | 2,179 -> 2,890 |
+| 32,104 | 6,190 -> 10,104 | 2,107 -> 2,767 |
+| 1 request | 277.4 -> 287.2 | 182.8 -> 183.0 |
+| 4 requests | 205.2 -> 218.5 | 135.2 -> 135.8 |
+| 8 requests | 139.6 -> 152.9 | 87.0 -> 86.7 |
+
+Every kind of text gained on the RTX 5090, 3 to 10 %. On the RTX 4090 a round takes the same time as before, within 0.3 %. The texts are other ones, since the prompt's activations are E4M3 now, and two cells fell by more than 1 %: code at one request by 4.2 % (5.84 -> 5.59 tokens a round over 14 texts) and the two thinking texts at four by 1.6 %. The code questions in seven new wordings, 98 texts, gave -0.2 % tokens a round with a standard error of 0.6.
+
+**Quality.** Mean KL divergence from the exact mode, before -> now. The exact mode itself did not change.
+
+| | RTX 5090, 261,167 tokens | RTX 4090, 130,202 tokens |
+|---|---:|---:|
+| a prompt's calls | 0.01368 -> 0.01410 | 0.00103 -> 0.00221 |
+
+It doubles on the RTX 4090, more than the quarter the proposal allowed. The likely cause, read from the code and not separated by a measurement: the RTX 5090 multiplies the file's NVFP4 weights by 4-bit activations, whose error covers the step of these layers from BF16 to E4M3, and Ada has no instruction for those. What the RTX 4090 computes now is still six times as near to the exact mode as the RTX 5090. The step is kept there because the file declares 8-bit float activations for these very layers, and the same weights with BF16 multipliers take it. `fp8_shape_kernels` is the one place to take it back.
+
+**Left.** Thirteen of the file's 208 FP8 matrices have multipliers that are BF16 values, and the converter stores those as `row_bf16`. Nine layers so hold both words among their input projections, are no single parent, and stay on the generic path: 12 % of the busy time of a prompt now. A converter that widens a lone word to its siblings' would lose nothing by it.
+
+**What would reverse it.** A generic register MMA with E4M3 activations that matches these kernels, a model whose code drafts measurably shorter chains on Ada after a prompt with E4M3 activations, or a judgement that a third more prompt speed there is not worth twice the divergence.
+
 ## 285. Every NVFP4 shape runs on the W4A4 tile of the listed ones, in two depths (29.12, a call's time on two boards, three real models on one)
 
 **Question.** Seventeen NVFP4 shapes have a file of their own, and in prompts they ran mostly at 1,050 to 1,400 TFLOP/s on an RTX 5090. Every other shape took the generic W4A4 tile and had 300 to 870: the feed-forward of Muse Glimmer 1.5, the gate/up of Gemma 4 31B, every dense projection of Qwen4 (K = 2048). Why, and does the reason hold for any N and K?
@@ -12260,3 +12309,34 @@ Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An autom
 **The other formats stay.** In the op bench (`ninferno_sparse_moe_bench --path generic`, RTX 5090 and 5070 Ti) Q4/Q5, Q4/Q6 and Q8 banks lie the other way: SparseMoe is level or ahead in the narrowest rounds, and the generic Op, with eight-bit activations, takes 6 to 43 % less time at 24 to 64 columns and 5 to 36 % less in a prompt. Its activations are narrower than SparseMoe's there, and Ada, Ampere and Turing run these banks too: a question of its own. A GGUF's blocks and FP8 have the generic Op alone, Gemma 4 its own fused MoE. Experts in host memory stay on one path.
 
 **What would reverse it.** A served cell of an NVFP4 Qwen MoE that loses 1 % against `--moe-path fused`, twice, in the paired protocol.
+
+## 289. Running answers keep a fifth of the GPU beside a long prompt (29.12, two boards)
+
+**Question.** A chunk of a prompt and a round of the decoding requests took turns. The chunk is 4,096 tokens wide (260 ms on an RTX 4090), a round takes 6 ms, so an answer beside a 55K-token prompt fell from 179 events a second to 5 for three and a half seconds.
+
+**Decision.** For its first half second beside decoding requests a prompt is read as before. From there on they keep `--answer-share` percent of the time, 20 by default, and a chunk is halved until it takes 150 ms at most (not below 1,024 tokens). Both are timed: the class prices of a model no machine was fitted on are four times too high for Qwen4 35B on an RTX 4090 and seven times on an RTX 5090. No request joins the decoding ones until the prompt ends, so the number of rounds between two chunks puts none together that were apart. `--concurrent-prefill` keeps its priced, equal shares.
+
+**Measured.** Qwen4 35B, a 55K-token prompt beside one answer, before -> now:
+
+| board, file | answer, events/s | longest gap | the prompt's first token |
+|---|---:|---:|---:|
+| RTX 4090, UD-IQ3_XXS | 5 -> 33 | 274 -> 255 ms | 3.57 -> 4.27 s |
+| RTX 5090, NVFP4 | 10 -> 42 | 139 -> 137 ms | 1.79 -> 2.05 s |
+
+(The RTX 5090's row was read with the narrower chunk from the start; its chunk is 4,096 tokens either way.) Four clients that send 10K-token prompts one after another: 20.14 -> 20.03 s on the RTX 4090. Three with 55K-token prompts: 31.6 -> 33.9 s, and the slowest answer 55 -> 77 tokens a second (the same earlier form).
+
+**The head start.** With the share kept from the first chunk on, the four clients took 9 % longer and answered no faster: every answer of such a crowd waits for the others' prompts anyway. With only the chunk narrower from the start, 2.4 % longer.
+
+**Not taken: both at once.** A prototype read the prompt on a stream of its own, with its own workspace, beside the rounds:
+
+| the prompt runs on | RTX 4090: answer, first token | RTX 5090: answer, first token |
+|---|---:|---:|
+| the whole GPU | 18 events/s, 3.97 s | 48, 1.95 s |
+| 70 % of the multiprocessors | 52, 4.84 s | |
+| 50 % (a green context) | 66, 6.00 s | 158, 3.32 s |
+| 30 % | 75, 9.82 s | 180, 5.09 s |
+| in turn, equal shares | 98, 7.39 s | 150, 4.61 s |
+
+As the sum of the two speeds against each alone, half the multiprocessors make 0.95 on the RTX 4090, where taking turns makes 1.02, and 1.19 on the RTX 5090. That needs an order between the prompt's stream and every other step of the Program, and a second workspace.
+
+**What would reverse it.** A workload of long prompts whose whole time matters more than its answers' pace: `--answer-share 0`.

@@ -48,7 +48,7 @@ void fp8_gdn_input_a16_dispatch(const Tensor& x, const Weight& weight, Tensor& q
     // The invariant route profile (the exact contract) takes the generic path's register MMA at
     // every width: the decode, small and matrix A16 kernels each sum K their own way, so a verify
     // launch of several rows gave a row other bytes than the row alone.
-    if (invariant_routes_active()) {
+    if (invariant_routes_active() || fp8_narrow_generic(weight.qtype, weight.k, x.ne[1])) {
         generic::Call call;
         call.x               = &x;
         call.weight          = &weight;
