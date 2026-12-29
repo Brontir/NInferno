@@ -570,7 +570,31 @@ constexpr int kPaddedHidden = kGateChunksPerRow * kChunkStride;
 // Selected experts up to which the down planes are warmed: 16 of them are 18 MB of L2.
 constexpr int kPrefetchDownExperts = 16;
 
-__global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
+// Eight of eleven unrolled steps stay on one row. The others cross into the
+// next row at lanes 24, 16 and 8. The first row of the warp is a multiple of
+// four, so adding a row never carries out of the low five row bits.
+static_assert(kGateSteps == 11 && kGateRowsPerWarp == 4 && kGateChunksPerRow == 88);
+static_assert(kInter % 4 == 0 && kGatePairsPerBlock % 4 == 0 && kGateUpRows % 4 == 0);
+
+__device__ __forceinline__ int gate_row(int step, int lane) {
+    const int origin = step * 32 / kGateChunksPerRow;
+    const int left   = kGateChunksPerRow - step * 32 % kGateChunksPerRow;
+    return origin + int(left < 32 && lane >= left);
+}
+
+__device__ __forceinline__ void add_gate_step(float (&acc)[kGateRowsPerWarp], int step, int lane,
+                                              float value) {
+    const int origin = step * 32 / kGateChunksPerRow;
+    const int left   = kGateChunksPerRow - step * 32 % kGateChunksPerRow;
+#pragma unroll
+    for (int r = 0; r < kGateRowsPerWarp; ++r) {
+        if (r == origin) { acc[r] += left >= 32 || lane < left ? value : 0.0F; }
+        if (left < 32 && r == origin + 1) { acc[r] += lane >= left ? value : 0.0F; }
+    }
+}
+
+// At three resident blocks the compiler spills the live packed words between tokens.
+__global__ __launch_bounds__(256, 2) void small_t_gate_up_kernel(
     const __nv_bfloat16* __restrict__ x, const int* meta, const int* slot_assignment,
     const std::uint8_t* __restrict__ codes, const std::uint8_t* __restrict__ scales,
     const float* __restrict__ divisors, const std::uint8_t* __restrict__ down_codes,
@@ -590,15 +614,19 @@ __global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
     const int half               = warp >> 2;
     const std::int64_t first_row = static_cast<std::int64_t>(expert) * kGateUpRows + half * kInter +
                                    j0 + (warp & 3) * kGateRowsPerWarp;
-    const std::uint8_t* base = codes + first_row * (kHidden / 2);
+    const std::uint8_t* base      = codes + first_row * (kHidden / 2);
+    const std::int64_t scale_base = (first_row >> 7) * (kHiddenScaleTiles * 512) +
+                                    (first_row & 31) * 16 + ((first_row >> 5) & 3) * 4;
     uint4 code[kGateSteps];
     std::uint16_t scale[kGateSteps];
 #pragma unroll
     for (int step = 0; step < kGateSteps; ++step) {
-        const int chunk = step * 32 + lane;
-        code[step]      = load_vec<uint4>(base + chunk * 16);
-        scale[step]     = load_scale_pair<kHiddenScaleTiles>(
-            scales, first_row + chunk / kGateChunksPerRow, chunk % kGateChunksPerRow);
+        const int chunk  = step * 32 + lane;
+        code[step]       = load_vec<uint4>(base + chunk * 16);
+        const int row    = gate_row(step, lane);
+        const int column = chunk - row * kGateChunksPerRow;
+        const int at     = (column >> 1) * 512 + row * 16 + (column & 1) * 2;
+        scale[step]      = load_vec<std::uint16_t>(scales + scale_base + at);
     }
     if (prefetch_down != 0) {
         constexpr int kCodeLines  = kHidden * kInter / 2 / 128 / (kInter / kGatePairsPerBlock);
@@ -637,14 +665,17 @@ __global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
             float acc[kGateRowsPerWarp] = {};
 #pragma unroll
             for (int step = 0; step < kGateSteps; ++step) {
-                const int chunk = step * 32 + lane;
-                const int row   = chunk / kGateChunksPerRow;
-                const float value =
-                    chunk_dot_f32(opaque(code[step]), scale[step],
-                                  &x_shared[item][(chunk % kGateChunksPerRow) * kChunkStride]);
-#pragma unroll
-                for (int r = 0; r < kGateRowsPerWarp; ++r) { acc[r] += row == r ? value : 0.0F; }
+                const int chunk   = step * 32 + lane;
+                const int row     = gate_row(step, lane);
+                const float value = chunk_dot_f32(
+                    opaque(code[step]), scale[step],
+                    &x_shared[item][(chunk - row * kGateChunksPerRow) * kChunkStride]);
+                add_gate_step(acc, step, lane, value);
             }
+            // Keep the final positive zero after the last contribution to each
+            // earlier row, including when that contribution produced negative zero.
+#pragma unroll
+            for (int r = 0; r < kGateRowsPerWarp - 1; ++r) { acc[r] += 0.0F; }
 #pragma unroll
             for (int r = 0; r < kGateRowsPerWarp; ++r) {
                 const float value = warp_sum(acc[r]);
