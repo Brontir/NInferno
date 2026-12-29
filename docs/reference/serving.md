@@ -997,9 +997,10 @@ See also [error codes](#error-codes-summary).
   read by the markers of the model's own chat template: `<think>` (Qwen, DeepSeek R1, Granite and
   most others), Gemma 4's thought channel, gpt-oss's analysis channel, Muse Glimmer's message to
   itself, Mistral's `[THINK]` (Magistral, Ministral 3 Reasoning, Mistral 5 Nano).
-- A reasoning close that the model writes right after a quote mark or backtick, and follows with
-  anything but a line break (it is quoting the marker, in code or prose about the format), stays
-  reasoning. A close followed by a line break, or one that ends the output, ends it, and so does
+- A reasoning close that the model quotes, in code or prose about the format, stays reasoning: one
+  right behind an opening quote mark or backtick and followed by anything but a line break, or one
+  between two like quote marks. A close behind a quote that ends a quotation (`"only."`, a code
+  fence) ends the reasoning, as does one followed by a line break, one that ends the output, and
   every close that is a control token of the model (Gemma 4, gpt-oss, Muse Glimmer, Mistral): these
   models write the answer right behind it, and spell a marker they quote in ordinary tokens.
 - Under an output constraint (`response_format`, strict tools, `tool_choice` required or named, or
@@ -1010,10 +1011,12 @@ See also [error codes](#error-codes-summary).
 
 This applies across Chat Completions, Responses, and Anthropic Messages.
 
-- A direct top-level tool-parameter `type`, or an `anyOf`/`oneOf` composed entirely of explicit
-  primitive types, guides conversion of Qwen's untyped parameter text. It does not decide whether
+- A direct top-level tool-parameter `type`, the values of an `enum` or `const` without one, the types
+  an `allOf` shares, or an `anyOf`/`oneOf` composed entirely of explicit primitive types, guides
+  conversion of Qwen's untyped parameter text; a local `$ref` is followed. It does not decide whether
   structurally complete markup is a tool call.
-- String-admitting values remain strings, including the empty string. An empty block for a declared
+- String-admitting values remain strings, including the empty string; only `null` for a parameter
+  that may also be null is null. An empty block for a declared
   non-string parameter is omitted.
 - Admitted JSON values retain their JSON type. Case-insensitive boolean text is normalized to `true`
   or `false`.
@@ -1030,27 +1033,43 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
 
 - **Nested markers.** String parameters preserve function/tool-call markers and balanced nested
   `<parameter=...>...</parameter>` text as value bytes. The Qwen wire format has no delimiter
-  escape. A standalone `</parameter>` that is not followed, after whitespace, by `<parameter=` or
-  `</function>` is value text. A string value therefore cannot contain `</parameter>` followed by
-  whitespace and then `<parameter=` or `</function>`, nor an unmatched nested parameter opener.
-  Either causes the complete tool-call region to fall back to ordinary content.
+  escape, so what follows decides where a value ends. A `</parameter>` that is not followed, after
+  whitespace, by `<parameter=` or `</function>` is value text. So is one that looks like the call's
+  end while another closing `</parameter>` is left over behind it: a written file that holds
+  `</parameter></function></tool_call>` keeps its rest. When the tag left over could close either of
+  two calls, the output falls back to ordinary content.
+- **Missing `</parameter>`.** A value without its closing tag ends at a line that opens another
+  parameter the tool declares and the call does not have yet, or at a `</function></tool_call>` that
+  ends the output or comes right before the next call (counted in `closed_calls`). Any other tag of
+  the call at the start of a line before that leaves the output text.
 - **Repeated parameter.** A parameter repeated within one call keeps its last value, as a repeated
   JSON key does.
 - **Quoted opener.** When text quotes the tool-call opener before the real call, the region
   starting at that quote does not parse. If that first opener does not begin a complete call, the
   parser tries the last four later openers, earliest first. The first one that parses completely
   supplies the tool calls, and the text before it is returned as ordinary content. If none parses,
-  the whole output falls back to content with the first opener's fallback reason.
+  the whole output falls back to content with the first opener's fallback reason. An opener behind a
+  value that a declared tool's call never closed is not tried: it may be the value's text.
 - **Trailing text.** A complete first call followed by text is not a quote. The calls are kept and
   that text is returned as content after the text before them (vLLM keeps both too), counted in
-  `trailing_content_bytes`. When the text after the calls opens another call, the whole output
-  falls back as `trailing_content`.
+  `trailing_content_bytes`. A remark between two calls keeps both. When what follows the remark is
+  no complete call of a declared tool, or the remark quotes it in backticks, the whole output falls
+  back as `trailing_content`.
 - **Bare blocks and unclosed calls.** A Qwen 3.x model now and then writes its calls as bare
   `<function=NAME>...</function>` blocks without `<tool_call>`, or ends its turn with the stop token
   after a call's last `</parameter>`, before `</function>`. As vLLM does, bare blocks are calls when
   every block names a declared tool (counted in `unwrapped_calls`), and such a last call is closed
   (`closed_calls`). A call the output limit cut off is not closed, since more of its parameters may
   have followed. Neither applies to a call recovered from a thinking span the stop token left open.
+- **Mistral.** One `]` missing from a call's arguments is put back where only it can be missing, when
+  the object then ends the call (`closed_calls`).
+- **Muse Glimmer.** The message header names the tool, so a call whose opening tags are missing is
+  still a call, and so is one whose closing tags are missing where the model ended the message after a
+  closed parameter or a whole list or object (`closed_calls`). An argument that may be a string and has
+  no closing tag may be unfinished: that output stays text. A message without a body is a call without
+  arguments when the tool requires none, and a tool's name written twice (`run.run`) is that tool.
+  What the model addresses to `commentary` (text for the user between calls) and to `user` is one
+  answer, a paragraph for each message.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 
@@ -1059,6 +1078,9 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
 - `--chat-template FILE` selects a local Jinja template. By default the server uses the template
   stored in the artifact. A hub or local checkpoint that ships none (a base model) is converted
   with it, so it can be served. See the [CLI guide](../cli.md#input-and-output) for an example.
+- A template that writes today's date (`strftime_now`) keeps the day the conversation began, so the
+  prompt keeps its cached prefix past midnight. The server knows a conversation by the messages before
+  its first assistant turn; a restart forgets the dates.
 - Messages enter the selected template in their input order. The maintained Qwen templates keep
   system/developer messages at their original positions.
 - A stock template that refuses a system or developer message after the first ("System message must
@@ -1519,8 +1541,11 @@ media bytes must be immutable.
   content parts, multiple calls retain declaration order, and a reasoning-only turn is retained.
 - A `reasoning` Item between calls (a model that reasons before each parallel call) joins the turn.
   Its text follows the earlier reasoning, separated by a blank line, ahead of all the calls.
-- A user, system, developer, or `function_call_output` Item ends the group. An order that would
-  require rearranging assistant content fails with `invalid_assistant_history`.
+- An assistant message between a call and its result (LiteLLM's adapter sends a turn's calls before
+  its text) is the text of that turn, ahead of the calls. A user, system or developer message there
+  follows the results.
+- A user, system, developer, or `function_call_output` Item ends the group. Reasoning behind the
+  turn's message content or other reasoning fails with `invalid_assistant_history`.
 - Results are validated by `call_id` and reordered to call declaration order before prompt
   rendering. Unknown, duplicate, or unrepresentable partial result sets fail with
   `invalid_tool_history`.
@@ -1597,14 +1622,28 @@ They may also be grouped in a Responses namespace:
   `response.custom_tool_call_input.delta`/`.done`. `custom_tool_call` and `custom_tool_call_output`
   history Items are read back. `tool_choice` `{"type": "custom", "name"}` forces it. Its declared
   `format` (text, or a grammar with `syntax` and `definition`) is prompt metadata only.
-- Deferred loading, output schemas, and caller restrictions that exclude direct invocation are
-  rejected because their semantics cannot be honored.
+- Output schemas and caller restrictions that exclude direct invocation are rejected because their
+  semantics cannot be honored.
+- A `tool_search` tool with `execution: "client"` (Codex keeps most of its tools behind one) is served
+  as a function, and a call to it is answered as a `tool_search_call` Item. The tools of the
+  `tool_search_output` the client sends back join the request's `tools`. A tool with
+  `defer_loading: true` is offered only once such an Item has loaded it.
 - Tools may also arrive as `additional_tools` input Items (`{"type": "additional_tools", "tools":
   [...]}`, as Codex sends them). Their tools join the request's `tools`, in input order (sorted by
   name under `--tool-order sorted`), and the
   Item makes no message. A later Item may define a tool or namespace again. The latest definition
   replaces the earlier one where it stands, and a namespace keeps the description it was first
   declared with.
+
+**Agents and compaction (Codex).**
+
+- An `agent_message` Item is a user message with the text of its parts; `multi_agent_call` and
+  `multi_agent_call_output` are read as a call and its result. NInferno runs no agents itself.
+- A `compaction_trigger` as the last Item asks the model for a summary of the conversation. The answer
+  has the summary as a message and, when it is complete, as a `compaction` Item, whose
+  `encrypted_content` is that text and is **not encrypted**. A `compaction` Item in a later input
+  stands for the conversation it summarizes; one from another server cannot be read and is left out
+  with a note in the request log.
 
 ### Response object and usage
 
@@ -1614,7 +1653,8 @@ in `status`, and a typed `output` array. NInferno may emit:
 - a `reasoning` item containing raw `reasoning_text` (with a placeholder summary if
   `reasoning.summary` is requested);
 - an assistant `message` containing an `output_text` part;
-- one or more `function_call` Items.
+- one or more `function_call` Items (`custom_tool_call`, `tool_search_call` for those tools);
+- a `compaction` Item, when the input ended in a `compaction_trigger`.
 
 When `include:["reasoning.encrypted_content"]` is requested, reasoning Items also carry an
 `encrypted_content` equal to their raw `reasoning_text`. This field is **not encrypted** and
@@ -1823,8 +1863,14 @@ and Anthropic SSE.
 - `tool_choice` `auto`, `none`, `any`, and a named `tool` are executable. `any`, a named tool,
   `strict:true` arguments, and `disable_parallel_tool_use` attach a tool-call constraint that
   enforces them.
-- Rejected, because their loader or executor is absent: deferred tools, tools that exclude direct
-  model calls, Anthropic-provided/server tools, toolsets (MCP among them), and containers.
+- Tools may change inside the conversation. A `role: "system"` message can hold `tool_addition` blocks
+  (with a `tool_reference` to a declared tool, or a `tool_definition` that carries a new one) and
+  `tool_removal` blocks, and a `tool_reference` in a `tool_result` loads the tool it names, as Claude
+  Code's own tool search answers. A tool with `defer_loading: true` is offered to the model only once
+  one of these names it; the request log notes how many were not. The template renders one tool list
+  ahead of the messages, so a change of the list makes the next request read the conversation again.
+- Rejected, because their loader or executor is absent: tools that exclude direct model calls,
+  Anthropic-provided/server tools, toolsets (MCP among them), and containers.
 - `tool_result` preserves text/image order and marks `is_error:true` explicitly in the model prompt.
   For a visible Assistant tool-use turn, the next User turn must provide exactly one leading result
   for every declared ID. Valid results are matched by ID and normalized to call order. A history

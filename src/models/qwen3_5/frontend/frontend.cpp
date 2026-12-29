@@ -7,6 +7,7 @@
 #include "models/qwen3_5/frontend/prepared_prompt.h"
 
 #include "models/qwen3_5/frontend/chat_template.h"
+#include "models/qwen3_5/frontend/conversation_dates.h"
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/processor.h"
 #include "models/qwen3_5/frontend/test_access.h"
@@ -333,7 +334,7 @@ std::vector<fi::ChatMessage> convert_messages(std::vector<ChatMessage> messages)
     return result;
 }
 
-fi::ChatRenderOptions render_options(const PromptOptions& options,
+fi::ChatRenderOptions render_options(const PromptOptions& options, std::time_t conversation_began,
                                      std::span<const PromptCacheMarker> cache_markers = {}) {
     fi::ChatRenderOptions rendered{.continuation              = options.continuation,
                                    .enable_thinking           = options.enable_thinking,
@@ -341,7 +342,8 @@ fi::ChatRenderOptions render_options(const PromptOptions& options,
                                    .preserve_thinking         = options.preserve_thinking,
                                    .chat_template_kwargs_json = options.chat_template_kwargs_json,
                                    .add_vision_id             = options.add_vision_id,
-                                   .tool_jsons                = options.tool_jsons};
+                                   .tool_jsons                = options.tool_jsons,
+                                   .timestamp                 = conversation_began};
     rendered.cache_markers.assign(cache_markers.begin(), cache_markers.end());
     return rendered;
 }
@@ -995,6 +997,8 @@ public:
     std::shared_ptr<fi::MediaPreprocessCache> media_cache;
     // What earlier prompts of this model had tokenized, for those that carry it again.
     const std::unique_ptr<text::EncodedRuns> encoded_runs = std::make_unique<text::EncodedRuns>();
+    const std::unique_ptr<fi::ConversationDates> conversation_dates =
+        std::make_unique<fi::ConversationDates>();
     StopPolicy defaults;
     ModelSamplingDefaults sampling;
     std::shared_ptr<const std::vector<TokenId>> thinking_control_tokens;
@@ -1185,6 +1189,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         message_parts.push_back(message.tool_calls.empty() ? message.parts.size() : 0U);
     }
     std::vector<fi::ChatMessage> messages = convert_messages(std::move(input.messages));
+    const std::time_t began = impl_->conversation_dates->began(messages, std::time(nullptr));
     const bool has_media =
         std::any_of(messages.begin(), messages.end(),
                     [](const fi::ChatMessage& message) { return message.has_media(); });
@@ -1200,9 +1205,9 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
                                 impl_->media_cache, impl_->encoded_runs.get());
         fi::ProcessedInput processed;
         try {
-            processed =
-                processor.process(std::move(messages), render_options(options, rendered_markers),
-                                  control, impl_->max_context);
+            processed = processor.process(std::move(messages),
+                                          render_options(options, began, rendered_markers), control,
+                                          impl_->max_context);
         } catch (const fi::ProcessorError& error) { throw_processor_error(error); }
         result.token_ids.assign(processed.input_ids.begin(), processed.input_ids.end());
         result.starts_in_reasoning    = processed.starts_in_reasoning;
@@ -1241,7 +1246,7 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         cache_boundaries   = std::move(processed.cache_boundaries);
     } else {
         const fi::RenderedChat rendered = impl_->chat_template.render(
-            messages, render_options(options, rendered_markers), control);
+            messages, render_options(options, began, rendered_markers), control);
         result.starts_in_reasoning    = rendered.starts_in_reasoning;
         result.reasoning_open_allowed = rendered.reasoning_open_allowed;
         result.reasoning_declined     = rendered.reasoning_declined;
@@ -1312,13 +1317,14 @@ std::uint32_t Frontend::count_tokens(PromptInput input, const PreparationControl
     fi::check_preparation_control(control);
     const PromptOptions options           = input.options;
     std::vector<fi::ChatMessage> messages = convert_messages(std::move(input.messages));
+    const std::time_t began = impl_->conversation_dates->began(messages, std::time(nullptr));
     const bool has_media =
         std::any_of(messages.begin(), messages.end(),
                     [](const fi::ChatMessage& message) { return message.has_media(); });
     if (has_media && !impl_->vision_enabled) { impl_->refuse_media(); }
     if (!has_media) {
         const fi::RenderedChat rendered =
-            impl_->chat_template.render(messages, render_options(options), control);
+            impl_->chat_template.render(messages, render_options(options, began), control);
         const std::uint32_t count =
             checked_token_count(fi::encode_rendered_chat(*impl_->tokenizer, rendered,
                                                          std::numeric_limits<std::size_t>::max(),
@@ -1332,7 +1338,7 @@ std::uint32_t Frontend::count_tokens(PromptInput input, const PreparationControl
                             impl_->media_cache, impl_->encoded_runs.get());
     try {
         return checked_token_count(
-            processor.count_tokens(std::move(messages), render_options(options), control));
+            processor.count_tokens(std::move(messages), render_options(options, began), control));
     } catch (const fi::ProcessorError& error) { throw_processor_error(error); }
 }
 
