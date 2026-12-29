@@ -335,7 +335,8 @@ bool qwen4_mtp_block_outdated(const std::filesystem::path& artifact, int revisio
     try {
         const OJson report = OJson::parse(stream);
         if (report.at("components").at("text").at("config").value("model_type", std::string()) !=
-            "qwen4_moe_text") {
+                "qwen4_moe_text" ||
+            report.contains("gguf")) {
             return false;
         }
         bool block = false, text = false;
