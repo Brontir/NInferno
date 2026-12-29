@@ -804,7 +804,9 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
                                     static_cast<unsigned>(args.q_heads),
                                     static_cast<unsigned>(args.tokens) * rows);
             const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
-            const bool volta              = gemma4_volta_decode_takes(Geo::D, plan.rows);
+            // The SIMT kernel knows no columns beside the chain.
+            const bool volta =
+                args.places == nullptr && gemma4_volta_decode_takes(Geo::D, plan.rows);
             if (plan.line) {
                 gemma4_step_launch(row, Geo::D, grid, stream);
             } else if (volta) {
