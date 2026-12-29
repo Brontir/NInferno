@@ -93,7 +93,7 @@ public:
 private:
     void lead();
     void work(int id);
-    void read_one(int index);
+    void read_one(int index, int part = 0, int parts = 1);
     // The artifact's bytes at `offset` into `destination`, across pieces (continuation parts).
     void read_at(std::uint64_t offset, std::span<std::byte> destination);
 
@@ -112,7 +112,9 @@ private:
     std::condition_variable wake_, finished_;
     std::uint64_t generation_ = 0;
     int layer_ = 0, count_ = 0, busy_ = 0;
-    std::atomic<int> next_{0};
+    int parts_              = 1;
+    std::uint32_t sequence_ = 0;
+    std::atomic<int> next_{0}, completed_{0};
     std::vector<std::thread> workers_;
     std::thread leader_;
     std::atomic<bool> stop_{false};

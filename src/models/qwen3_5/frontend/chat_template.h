@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -104,6 +105,7 @@ struct ChatRenderOptions {
     bool add_vision_id = false;
     std::vector<std::string> tool_jsons;
     std::vector<PromptCacheMarker> cache_markers;
+    std::time_t timestamp = std::time(nullptr); // what the template's clock reads
 };
 
 struct RewriteCheckpointByteSpec {

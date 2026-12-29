@@ -239,12 +239,12 @@ __launch_bounds__(256) __global__
         v += offset;
         positions += batch * width;
     }
-    constexpr int Warps         = 8;
+    const int warps             = static_cast<int>(blockDim.x) / 32;
     constexpr unsigned FullMask = 0xffffffffu;
     const int tokens            = metadata.valid_tokens(width);
     const int warp              = static_cast<int>(threadIdx.x) >> 5;
     const int lane              = static_cast<int>(threadIdx.x) & 31;
-    const int unit              = static_cast<int>(blockIdx.x) * Warps + warp;
+    const int unit              = static_cast<int>(blockIdx.x) * warps + warp;
     const int units             = tokens * Geometry::KVHeads;
     if (unit >= units) return;
 

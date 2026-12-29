@@ -7,6 +7,8 @@
 #include "models/common/layer_dump.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_gate.h"
+#include "ninferno/ops/gemma4_ple_output.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/rmsnorm.h"
@@ -492,8 +494,22 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
                                                           {layer.pre_moe_norm, expert_input},
                                                           {layer.router_norm, router_input}};
             const std::size_t outputs = layer.generic_moe ? 3 : layer.has_moe() ? 2 : 1;
-            ops::gemma4_residual_norm(x, {branch}, layer.post_attention_norm, eps, 1.0F,
-                                      std::span(ffn_inputs, outputs), s, released);
+            Tensor product;
+            bool prepared_geglu   = false;
+            const auto ffn_policy = activations == Activations::Verify
+                                        ? ops::verify_linear_policy(layer.gate_up.policy)
+                                        : layer.gate_up.policy;
+            if (!dump && !layer.has_moe() && t <= 8 && ops::allows_a8(ffn_policy) &&
+                ops::linear_geglu_supports(layer.gate_up.weight)) {
+                product        = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+                prepared_geglu = ops::try_gemma4_residual_geglu(
+                    x, branch, layer.post_attention_norm, eps, ffn_inputs[0], layer.gate_up.weight,
+                    product, ffn_policy, work_, s, released);
+            }
+            if (!prepared_geglu) {
+                ops::gemma4_residual_norm(x, {branch}, layer.post_attention_norm, eps, 1.0F,
+                                          std::span(ffn_inputs, outputs), s, released);
+            }
             if (dump) {
                 dump_tensor(x, t, p0, i, "h1");
                 dump_tensor(ffn_input, t, p0, i, "ffin");
@@ -530,19 +546,17 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
                                 side_.get(), layer.moe_activations);
                 join_.record(side_.get());
             }
-            Tensor product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
-            if (ops::linear_geglu_supports(layer.gate_up.weight)) {
+            if (!product.data) product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+            if (!prepared_geglu && ops::linear_geglu_supports(layer.gate_up.weight)) {
                 // GeGLU in the projection's epilogue: no BF16 gate/up plane, no second kernel.
-                auto geglu_scope  = work_.scope();
-                const auto policy = activations == Activations::Verify ? ops::verify_linear_policy(layer.gate_up.policy)
-                                                                        : layer.gate_up.policy;
+                auto geglu_scope = work_.scope();
                 WorkspaceArena scratch(work_.alloc_bytes(
                     std::max<std::size_t>(ops::linear_geglu_workspace_capacity_bytes(
                                               layer.gate_up.weight.qtype, layer.gate_up.weight.n,
-                                              layer.gate_up.weight.k, policy, t, t),
+                                              layer.gate_up.weight.k, ffn_policy, t, t),
                                           256)));
-                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, policy, scratch, s);
-            } else {
+                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, ffn_policy, scratch, s);
+            } else if (!prepared_geglu) {
                 Tensor gate_up = work_.alloc(DType::BF16, {layer.gate_up.weight.n, t});
                 project(ffn_input, layer.gate_up, gate_up, work_, s, activations);
                 ops::gelu_tanh_mul(gate_up, product, s);
@@ -597,9 +611,22 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
                 const std::int32_t pw = c_.ple_width;
                 Tensor gate           = work_.alloc(DType::BF16, {pw, t});
                 Tensor gated          = work_.alloc(DType::BF16, {pw, t});
-                project(x, layer.ple_gate, gate, work_, s, activations);
-                ops::gelu_tanh_mul(gate, ple_rows.slice(0, i * pw, pw), gated, s);
-                project(gated, layer.ple_output, branch, work_, s, activations);
+                const auto up         = ple_rows.slice(0, i * pw, pw);
+                const auto policy_of  = [&](const auto& projection) {
+                    return activations == Activations::Verify
+                                ? ops::verify_linear_policy(projection.policy)
+                                : projection.policy;
+                };
+                if (!ops::try_gemma4_ple_gate(x, layer.ple_gate.weight, up, gated,
+                                              policy_of(layer.ple_gate), work_, s)) {
+                    project(x, layer.ple_gate, gate, work_, s, activations);
+                    ops::gelu_tanh_mul(gate, up, gated, s);
+                }
+                const auto& output = layer.ple_output;
+                if (!ops::try_gemma4_ple_output(gated, output.weight, branch, policy_of(output),
+                                                work_, s)) {
+                    project(gated, output, branch, work_, s, activations);
+                }
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
                                           {{next_norm, h}}, s, false, destination);
             } else {

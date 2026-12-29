@@ -11878,6 +11878,33 @@ Q4 reads fewer bytes still and its drafts are taken less often, most of all deep
 
 **What would reverse it.** A served cell of this model that loses 1 % against the block in BF16, twice, in the paired protocol.
 
+## 276. The second batch of drafts: 65 proposals read, 61 merged as one (29.12, ten boards)
+
+**Question.** The same author left 65 more drafts of faster kernels (#2138 to #2202), most of them for the newest models. The four questions of entry 270 again: a wrong result outside the tested shapes, the order in a graph, honest route choices, a served call that launches the kernel.
+
+| | drafts |
+|---|---:|
+| merged | 61 |
+| not merged, its tests taken: another draft covers the same widths with one launch (#2138) | 1 |
+| held, answered with the measurement that is missing (#2161, #2164, #2202) | 3 |
+
+**Changed while merging.** Four 512-thread kernels for widths no Gemma 4 has are gone (#2170), and a bounded combine for its 512-wide heads (#2155). A branch the dispatch could not reach is gone (#2152). Two drafts for the same Qwen4 kernel merged without a conflict and switched off the short work list of NVFP4 weights between them: the fused kernel now writes that list (#2171 with #2141).
+
+**Measured.** Automatic starts of master and of the same with the drafts, in turn, two servers each, forty ordinary questions, tokens a second a request:
+
+| board | model | 1 request | 4 requests | 8 requests |
+|---|---|---:|---:|---:|
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 432.9 -> 440.2 (+1.7 %) | 232.0 -> 234.7 (+1.2 %) | 153.8 -> 156.7 (+1.9 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 464.1 -> 466.2 (+0.5 %) | 255.5 -> 255.6 (0) | 185.1 -> 187.0 (+1.0 %) |
+| RTX 4090 | Qwen3.8-27B NVFP4 | 183.0 -> 183.7 (+0.4 %) | 133.7 -> 134.0 (+0.2 %) | 87.2 -> 87.4 (+0.2 %) |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 231.2 -> 231.6 (+0.2 %) | | 136.0 -> 136.7 (+0.5 %) |
+
+An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 requests in an earlier trial of the larger ones alone, an RTX 5090 with Qwen4 NVFP4 5.2 and 3.3 % at 4 and 8, with gemma-4-26B 3.9 and 4.5 %.
+
+**What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
+
+**What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
+
 ## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
 
 **Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?

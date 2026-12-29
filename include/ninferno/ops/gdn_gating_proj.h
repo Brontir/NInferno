@@ -12,6 +12,17 @@
 
 namespace ninferno::ops {
 
+struct SegmentedProjectionWeights;
+
+// Two independent control matrices in [beta, alpha] order. The input is already
+// mixed. Compute both FP32 gates if the selected Store schedules permit it.
+// Retain the ordinary [2*heads,T] BF16 scratch for route lookup and fallback.
+// A successful call does not materialize it.
+[[nodiscard]] bool try_gdn_control_pair(const Tensor& x, const SegmentedProjectionWeights& controls,
+                                        const Tensor& a_log, const Tensor& dt_bias, Tensor& ba,
+                                        Tensor& g, Tensor& beta, DeviceArena& workspace,
+                                        cudaStream_t stream);
+
 // The geometry is the fixed implementation profile. Each query covers every T in the inclusive
 // interval; invalid profiles or intervals throw.
 [[nodiscard]] std::size_t gdn_gating_proj_workspace_capacity_bytes(std::int32_t heads,

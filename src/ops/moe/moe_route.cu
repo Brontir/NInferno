@@ -15,7 +15,9 @@
 #include <math_constants.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -62,6 +64,38 @@ __global__ __launch_bounds__(kPlanWarps * 32) void select_plan_kernel(SelectArgs
     if (tid < p.assignments) plan_smem[tid] = p.ids[tid] | ((tid / p.top_k) << 16);
     plan_short<kPlanShortWarps>(p, warp, lane, plan_smem,
                                 reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32));
+}
+
+// plan_short needs 32 assignment words and 16 ballot words per planning warp.
+// Selection owns the rest, one row of ranks or scores per token. All 16 rows still fit in 48 KiB.
+constexpr int kWidePlanWords = (32 + 16) * kPlanShortWarps;
+
+constexpr std::size_t wide_shared_bytes(int tokens) {
+    return kWidePlanWords * sizeof(int) + tokens * kWideExperts * sizeof(unsigned);
+}
+
+static_assert(wide_shared_bytes(kPlanWarps) <= kStaticSharedBytesPerBlock);
+
+template <int Warps, bool SigmoidWindow = false>
+__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p) {
+    static_assert(Warps >= kPlanShortWarps);
+    extern __shared__ __align__(16) int plan_smem[];
+    const int tid  = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5, lane = tid & 31;
+    if (warp < s.tokens) {
+        auto* scores = reinterpret_cast<unsigned*>(plan_smem + kWidePlanWords);
+        select_token_lanes<16, false, true, SigmoidWindow>(s, warp, lane, plan_smem,
+                                                           scores + warp * kWideExperts);
+    }
+    __syncthreads();
+    auto* workspace = reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32);
+    if (p.assignments <= 32) {
+        plan_short<1>(p, warp, lane, plan_smem, workspace);
+    } else if (p.assignments <= 64) {
+        plan_short<2>(p, warp, lane, plan_smem, workspace);
+    } else {
+        plan_short<kPlanShortWarps>(p, warp, lane, plan_smem, workspace);
+    }
 }
 
 // The same for at most 32 C experts and top-k 8 (moe_route_short.cuh).
@@ -166,8 +200,89 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
     *reinterpret_cast<uint4*>(out + h) = packed;
 }
 
+// For a single token, the expert-major Y row indices permute exactly [0,K).
+// Issue all K reads independently of slot_of, then visit the pairs in rank
+// order to preserve each FP32 sum. Each lane owns its column for the entire
+// kernel. No other lane reads it, including in the partial final CTA.
+template <int K>
+__global__ __launch_bounds__(kCombineThreads) void combine_single_kernel(CombineArgs a) {
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    constexpr int stride = kCombineThreads;
+    const int tid        = static_cast<int>(threadIdx.x);
+    const int h          = (static_cast<int>(blockIdx.x) * stride + tid) * 2;
+    if (h >= a.hidden) return;
+    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
+    auto* out     = static_cast<__nv_bfloat16*>(a.out) + h;
+    __nv_bfloat162 shared{}, residual{};
+    if (a.shared != nullptr) {
+        const auto* x = static_cast<const __nv_bfloat16*>(a.shared) + h;
+        shared        = *reinterpret_cast<const __nv_bfloat162*>(x);
+    }
+    if (a.add_residual) residual = *reinterpret_cast<const __nv_bfloat162*>(out);
+    const float logit = a.shared_gate != nullptr
+                            ? __bfloat162float(*static_cast<const __nv_bfloat16*>(a.shared_gate))
+                            : 0.0F;
+    int slot[K];
+    float weight[K];
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        slot[i]   = a.slot_of[i];
+        weight[i] = a.weights[i];
+    }
+    extern __shared__ __nv_bfloat162 pairs[];
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        pairs[stride * i + tid] = *reinterpret_cast<const __nv_bfloat162*>(y + i * a.hidden + h);
+    }
+    const float gate = a.shared_gate != nullptr ? 1.0F / (1.0F + expf(-logit)) : 1.0F;
+    float lo = 0.0F, hi = 0.0F;
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        const auto v = __bfloat1622float2(pairs[stride * slot[i] + tid]);
+        lo           = fmaf(weight[i], v.x, lo);
+        hi           = fmaf(weight[i], v.y, hi);
+    }
+    if (a.shared != nullptr) {
+        const auto v = __bfloat1622float2(shared);
+        lo           = fmaf(gate, v.x, lo);
+        hi           = fmaf(gate, v.y, hi);
+    }
+    if (a.add_residual) {
+        const auto v = __bfloat1622float2(residual);
+        lo += v.x;
+        hi += v.y;
+    }
+    *reinterpret_cast<__nv_bfloat162*>(out) = __floats2bfloat162_rn(lo, hi);
+}
+
+void launch_combine_single(const CombineArgs& args, cudaStream_t stream) {
+    static const auto kernels =
+        std::array{combine_single_kernel<9>,  combine_single_kernel<10>, combine_single_kernel<11>,
+                   combine_single_kernel<12>, combine_single_kernel<13>, combine_single_kernel<14>,
+                   combine_single_kernel<15>, combine_single_kernel<16>};
+    const auto kernel      = kernels[args.top_k - 9];
+    const unsigned blocks  = (args.hidden / 2 + kCombineThreads - 1) / kCombineThreads;
+    const std::size_t smem = sizeof(__nv_bfloat162) * kCombineThreads * args.top_k;
+    if (args.pdl != 0) {
+        CUDA_CHECK(pdl::launch_dependent({dim3(blocks), dim3(kCombineThreads), smem, stream},
+                                         kernel, args));
+        return;
+    }
+    kernel<<<blocks, kCombineThreads, smem, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 template <int K>
 void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
+    if constexpr (K == 0) {
+        // Beyond one token, the staging footprint grows with all assignments.
+        // Bound offsets for the single token's 32-bit physical row addresses.
+        if (args.tokens == 1 && args.top_k > 8 && args.top_k <= 16 &&
+            args.hidden <= std::numeric_limits<int>::max() / 16) {
+            return launch_combine_single(args, stream);
+        }
+    }
     const dim3 grid(
         static_cast<unsigned>(args.tokens),
         static_cast<unsigned>((args.hidden / 8 + kCombineThreads - 1) / kCombineThreads));
@@ -178,6 +293,65 @@ void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
     }
     combine_kernel<K><<<grid, kCombineThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());
+}
+
+// At full fan-in the wide gather holds 8 x 16 bytes of Y per thread.
+// On small grids, give each lane just one pair. This cuts the live Y to
+// 32 bytes and exposes up to four times as many CTAs. Visit adjacent runs
+// of one token together and ask for its metadata before optional inputs.
+__global__ void combine_pairs_kernel(CombineArgs a) {
+    // CombineArgs::pdl: y comes from the down stage.
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int t = static_cast<int>(blockIdx.y);
+    const int h =
+        (static_cast<int>(blockIdx.x) * kCombineThreads + static_cast<int>(threadIdx.x)) * 2;
+    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
+    int slot[kCombineBatch];
+    float weight[kCombineBatch];
+#pragma unroll
+    for (int i = 0; i < kCombineBatch; ++i) {
+        slot[i]   = a.slot_of[t * kCombineBatch + i];
+        weight[i] = a.weights[t * kCombineBatch + i];
+    }
+    if (h >= a.hidden) return;
+    const auto offset = static_cast<std::int64_t>(t) * a.hidden + h;
+    auto* out = reinterpret_cast<__nv_bfloat162*>(static_cast<__nv_bfloat16*>(a.out) + offset);
+    __nv_bfloat162 shared{}, residual{};
+    if (a.shared != nullptr) {
+        shared = *reinterpret_cast<const __nv_bfloat162*>(
+            static_cast<const __nv_bfloat16*>(a.shared) + offset);
+    }
+    if (a.add_residual) residual = *out;
+    float gate = 1.0F;
+    if (a.shared_gate != nullptr) {
+        const float l = __bfloat162float(static_cast<const __nv_bfloat16*>(a.shared_gate)[t]);
+        gate          = 1.0F / (1.0F + expf(-l));
+    }
+    __nv_bfloat162 raw[kCombineBatch];
+#pragma unroll
+    for (int i = 0; i < kCombineBatch; ++i) {
+        raw[i] = *reinterpret_cast<const __nv_bfloat162*>(
+            y + static_cast<std::int64_t>(slot[i]) * a.hidden + h);
+    }
+    float2 sum{};
+#pragma unroll
+    for (int i = 0; i < kCombineBatch; ++i) {
+        const auto v = __bfloat1622float2(raw[i]);
+        sum.x        = fmaf(weight[i], v.x, sum.x);
+        sum.y        = fmaf(weight[i], v.y, sum.y);
+    }
+    if (a.shared != nullptr) {
+        const auto v = __bfloat1622float2(shared);
+        sum.x        = fmaf(gate, v.x, sum.x);
+        sum.y        = fmaf(gate, v.y, sum.y);
+    }
+    if (a.add_residual) {
+        const auto v = __bfloat1622float2(residual);
+        sum.x += v.x;
+        sum.y += v.y;
+    }
+    *out = __floats2bfloat162_rn(sum.x, sum.y);
 }
 
 } // namespace
@@ -243,6 +417,18 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
         }
         return;
     }
+    if (select.experts > 256 && select.experts <= kWideExperts &&
+        plan.assignments <= kPlanShortWarps * 32) {
+        const bool small  = select.tokens <= kSelectWarps;
+        const auto kernel = select.sigmoid ? (small ? select_plan_wide_kernel<kSelectWarps, true>
+                                                    : select_plan_wide_kernel<kPlanWarps, true>)
+                                           : (small ? select_plan_wide_kernel<kSelectWarps>
+                                                    : select_plan_wide_kernel<kPlanWarps>);
+        const unsigned threads = 32 * (small ? kSelectWarps : kPlanWarps);
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), wide_shared_bytes(select.tokens), stream},
+                               false, true, kernel, select, plan));
+        return;
+    }
     const std::size_t smem =
         std::max(plan_shared_bytes(plan.experts), std::size_t{48 * kPlanShortWarps * sizeof(int)});
     static ::ninferno::PerDevice<bool> attribute;
@@ -252,6 +438,24 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
 }
 
 void launch_combine(const CombineArgs& args, cudaStream_t stream) {
+    // Once the original grid exposes enough parallelism, its wider loads
+    // are cheaper than four sets of metadata loads. See proposal AY.
+    constexpr int max_wide_ctas = 96;
+    const int wide_runs         = (args.hidden / 8 + kCombineThreads - 1) / kCombineThreads;
+    if (args.top_k == kCombineBatch &&
+        static_cast<std::int64_t>(args.tokens) * wide_runs <= max_wide_ctas) {
+        const dim3 grid(
+            static_cast<unsigned>((args.hidden / 2 + kCombineThreads - 1) / kCombineThreads),
+            static_cast<unsigned>(args.tokens));
+        if (args.pdl != 0) {
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(kCombineThreads), 0, stream},
+                                             combine_pairs_kernel, args));
+        } else {
+            combine_pairs_kernel<<<grid, kCombineThreads, 0, stream>>>(args);
+            CUDA_CHECK(cudaGetLastError());
+        }
+        return;
+    }
     switch (args.top_k) {
     case 2:
         return launch_combine_k<2>(args, stream);

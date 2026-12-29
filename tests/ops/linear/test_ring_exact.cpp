@@ -135,14 +135,26 @@ std::size_t place(int i, int pair, int order) {
 
 // Both quantizers against the host: of 16 bits ring_exact::quantize, and the int8 one, whose block
 // rule (quantize_block) the tile that quantizes its activation itself shares.
-void check_quantizers(std::mt19937& rng) {
+void check_quantizers(std::mt19937& original) {
+    std::mt19937 edges(501473U);
     std::size_t codes = 0;
-    for (int c = 0; c < 96; ++c) {
-        const int planes = 1 + c % 2;
+    for (int c = 0; c < 148; ++c) {
+        // Keep the original stream of test inputs. Additional one-plane
+        // launches exercise both sides of the signal budget and equality.
+        const bool extra = c >= 96;
+        auto& rng        = extra ? edges : original;
+        const int planes = extra ? 1 : 1 + c % 2;
         const int k      = kStage * (c % 16 >= 14 ? pick(rng, 60, 90) : pick(rng, 2, 24));
         const int tokens = pick(rng, 1, 64 / planes), columns = (planes * tokens + 7) / 8 * 8;
-        const int row = k + 16 * pick(rng, 0, 4), parts = pick(rng, 0, 20000);
-        const int pair = 1 + c / 2 % 2, order = pair == 1 ? c / 4 % 2 : 0, mins = 8 * (c / 8 % 3);
+        // The last cases keep the input dense and vary the number of
+        // signal words on either side of one thread per eight inputs.
+        const bool contiguous = c >= 132;
+        const int row         = contiguous ? k : k + 16 * pick(rng, 0, 4),
+                  parts       = contiguous ? k * tokens / 2 + c % 3 - 1
+                                           : (extra ? k * tokens + c % 3 - 1 : pick(rng, 0, 20000));
+        const int pair        = contiguous ? 1 : 1 + c / 2 % 2,
+                  order       = contiguous ? 1 : (pair == 1 ? c / 4 % 2 : 0),
+                  mins        = contiguous ? 0 : 8 * (c / 8 % 3);
         const Bits x = activation(rng, tokens, k, row);
         const ring_exact::Planes got =
             ring_exact::quantized(planes, x, row, k, tokens, columns, pair, order, mins, parts);
