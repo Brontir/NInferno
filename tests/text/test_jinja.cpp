@@ -1,6 +1,8 @@
 #include "text/jinja.h"
 
 #include <atomic>
+#include <bit>
+#include <cstdint>
 #include <future>
 #include <iostream>
 #include <stdexcept>
@@ -349,6 +351,30 @@ int origins_and_requests() {
     return failures;
 }
 
+// Floats read as Python writes them, in text and in JSON (tools/text/python_float_cases.py): the
+// prompt is then the one the reference renderer makes, and a replayed tool call's number is the
+// text the model wrote.
+int python_floats() {
+    struct Example {
+        std::uint64_t bits;
+        const char* expected;
+    };
+
+    const Example cases[]{
+#include "python_float_cases.inc"
+    };
+    const JinjaTemplate both("{{ x }}|{{ [x]|tojson }}|{{ [x] }}|{{ x|string }}", "floats");
+    int failures = 0;
+    for (const auto& example : cases) {
+        const std::string text = example.expected;
+        const Json context{{"x", std::bit_cast<double>(example.bits)}};
+        failures +=
+            check(both.render(context).text == text + "|[" + text + "]|[" + text + "]|" + text,
+                  example.expected);
+    }
+    return failures;
+}
+
 int literal_content() {
     struct Example {
         const char* source;
@@ -467,7 +493,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     try {
-        return language_semantics() + origins_and_requests() + literal_content() +
+        return language_semantics() + origins_and_requests() + literal_content() + python_floats() +
                            a_search_ends_with_its_find() ==
                        0
                    ? 0
