@@ -2157,14 +2157,38 @@ int check_router_route() {
     return failures;
 }
 
+// Keep the gate and down schedules and K order. Two sub-tiles per
+// job force the original down decoder at otherwise identical geometry.
+int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
+    if (filtered_out(c.label + " full block")) return 0;
+    namespace moe   = ops::detail::moe;
+    const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
+    auto control    = plan;
+    control.job_columns *= 2;
+    const Layer l = make_layer(c, seed);
+    const auto x  = random_bf16(32U * c.hidden, seed + 21, -1.0, 1.0);
+    int failures  = 0;
+    for (const int t : {1, 3, 8, 17, 32}) {
+        const Run run    = run_op(c, l, x, 0, t, {}, &plan);
+        const Run ref    = run_op(c, l, x, 0, t, {}, &control);
+        const auto label = c.label + " full block T=" + std::to_string(t);
+        failures += compare_run(c, l, x, {}, 0, t, run, a8_stages(c, plan), label);
+        if (ref.out != run.out) {
+            std::cerr << label << ": bytes differ from the original down decoder\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // Each bank's refusal per stage (#311), from facts of the format alone: no weights are read, so
 // the banks are descriptions at an aligned stand-in address.
 // Expert relocation (MoeWeights::gate_up_experts / down_experts: the expert offload's tables).
 // Every expert is copied to a shuffled place, odd ones into mapped pinned host memory, and the
 // banks are zeroed; the call's bytes equal the banks' at each width, under the plan the op picks
 // (R8 at decode widths, the register MMA wider) and, at the widest, the forced grouped W4A8.
-int check_relocation(const Case& base, std::uint32_t seed,
-                     const std::vector<std::int32_t>& widths) {
+int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths,
+                     const char* forced = nullptr) {
     if (filtered_out(base.label + " relocated")) return 0;
     namespace moe             = ops::detail::moe;
     Case c                    = base;
@@ -2233,6 +2257,7 @@ int check_relocation(const Case& base, std::uint32_t seed,
         calls.push_back({wide, true});
     }
     const auto plan_of = [&](const Call& call) {
+        if (!call.w4a8 && forced) return moe::parse_plan(forced, c.hidden).value();
         auto p = moe::select_plan(l.weights, c.config, call.t, call.w4a8);
         if (call.w4a8) {
             p.w4a8_gate_up = p.w4a8_down = true;
@@ -3277,6 +3302,31 @@ int main(int argc, char** argv) {
                     c.shared_gate         = false;
                     c.epilogue            = ops::MoeEpilogue::Store;
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
+                }
+            }
+            // IQ3_XXS down. The parity bit supplies the fourth sign
+            // of each odd lane. Cover activation tails, jobs and expert bias.
+            for (const int width : {256, 512, 768}) {
+                Case c{};
+                c.label         = "IQ3_XXS down F" + std::to_string(width);
+                c.hidden        = 2048;
+                c.inter         = width;
+                c.experts       = 16;
+                c.top_k         = 8;
+                c.config.top_k  = 8;
+                c.gate_up       = QType::GGML_IQ2_S;
+                c.down          = QType::GGML_IQ3_XXS;
+                c.expert_policy = ops::LinearPolicy::AllowA8;
+                c.expert_bias   = width != 512;
+                c.epilogue      = ops::MoeEpilogue::Store;
+                failures += check_case(c, 1913U, {1, 4, 8, 12, 24});
+                failures += check_iq3xxs_block(c, 539U);
+                if (width == 512) {
+                    c.experts = 64;
+                    c.hidden  = 1024;
+                    c.top_k = c.config.top_k = 4;
+                    failures += check_relocation(c, 541U, {1, 5, 17},
+                                                 "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 }
             }
             // 2b. The int4 layer of a published Qwen3.6-35B-A3B quantization (decode, streaming and

@@ -2872,3 +2872,184 @@ The full gemma4_moe correctness test passed on 5070 Ti, 5090.
   1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
   live steps measured 1.035× and 1.024×. Smaller groups can gain
   little or lose slightly. There is no change to the native path.
+### BB. Factor the grouped IQ3_XXS operand table into magnitudes and signs
+
+- **Regime.** Qwen4 35B UD-IQ2_XXS on RTX 4060 Ti, T=24. Eight
+  register-MMA IQ3_XXS fragment Down calls took 4.49% of the recorded
+  CUDA Graph span. Running at H=2048, F=512, with four warps and eight
+  columns, each CTA decodes 32768 weights, with four per grid lookup.
+  Today it expands four unsigned magnitudes into a pair of BF16x2
+  registers and applies four signs including parity at each lookup.
+- **Law.** At 8192 decodes, two byte permutes, two subtracts, parity,
+  the sign-bit spread, two more permutes and two XORs are repeated. The
+  codebook has only 256 rows. Once per CTA expand 256 rows and 128
+  signs for each of two lane parities into 4096 bytes of shared memory.
+  Decode with two 64-bit lookups and two XORs. This trades an extra
+  shared read for most of the integer work, with 32x reuse of the
+  expansions. Keep the existing accumulator and scale order. No new
+  weight layout or rounding.
+- **Controls and prediction before implementation (28.12).** Test the
+  factored table (B), staging just the magnitudes (C), staging just the
+  sign pairs (D), the old decoder and an unrolled copy (E), and a
+  reduced 16-row sign table with register parity (F). Expect 1.06–1.2x
+  for B, 0.96–1.11x for C and D, and 0.98–1.07x for E. Bank conflicts
+  can dominate at concentrated routing. Require exact operands over
+  256 grids x 128 signs x 2 lane parities, full byte equality against
+  the two input layouts, and a sampled independent dot-product check.
+  Do not fold a schedule change into this test.
+- **IQ3 second screen.** B loses as much as 19% on concentrated experts.
+  The positive table alone is faster by 3–11% in the early spread runs,
+  with a 2.2% loss at one concentrated shape. Two integer multiplies by
+  (2^30 + 2^15) and (2^28 + 2^13) put the low two and high two signs
+  directly at bit 15 and 31 of each word. Mask and XOR in one LOP3 each.
+  This saves both sign permutes in the inner loop. Compare with a compact
+  256-word sign byte table and the original arithmetic, with and without
+  folding the single subtile into the CTA index. Predict 1.04–1.14x
+  with direct signs and 0.96–1.08x with the compact table.
+- **IQ3 candidate.** The fully expanded grid lost up to 3.8% with
+  concentrated routing even with direct sign masks. Keep the 256-word
+  grid and unroll the two input loads, then multiply the sign field
+  directly into the two operand pairs. Preserve the dynamic subtile
+  indexing for this comparison so it checks the decoder alone. Predict
+  1.03–1.14x with no extra shared storage, followed by the full-call
+  check against every eligible streaming schedule.
+- **Selected decoder.** Keep the original 256 unsigned grid words.
+  The two products, masked with 0x80008000 and XORed into each pair,
+  give the same sign bits for every possible byte and either FP16 or
+  BF16. The decoder only applies to the 4x1 one-subtile Down stage,
+  with the original published or fragment bank and no relocation.
+- **Direct verification against 2206ee76a.** GV100, 2080 Ti, 3060, 3090,
+  4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090. H=2048,
+  F=512, 256 experts, top 8, T=1,2,4,8,12,16,24,32. Rotating random
+  banks, both layouts, spread and concentrated routing. Nine ABBA
+  samples per cell, geometric mean of the per-cell median ratios.
+  This decoder alone gave 34.07 to 31.63 us across cell medians,
+  1.0772x and 250/320 at least 1.05x, minimum 1.0155x. The control
+  also folding a single subtile into the CTA index was faster at 1.0911x.
+  Keep that indexing change separate from this decoder. The old kernel
+  matched byte-for-byte, with guarded output and sampled CPU dot checks.
+  Every one of 256 x 128 x 2 grid, sign and lane combinations was
+  checked against the scalar definition for each of four values.
+- **Operator check.** The Down sweep of ninferno_moe_bench on
+  all ten GPUs. IQ2_S GateUp, IQ3_XXS Down, both layouts, same shape,
+  T=1,4,8,12,24,32, order ABBABAAB. Over four runs per build, the
+  captured Down node after R8 GateUp went from 67.31 to 62.30 us
+  (1.0804x on the same tile, 78/120 at least 1.05x). The only loss
+  was 0.9994x at T=24 in fragment order on 4070 Ti. Relative to the
+  fastest old A16 plan this was 1.0713x, 74/120 at least 1.05x,
+  minimum 0.8995x. Including R8 Down, which quantizes activations,
+  gave 0.9279x and 65/120 with minimum 0.2499x. GV100 runs the tested
+  tile only when forced here. Its preferred R8 Down is much faster.
+  Excluding GV100 gives 1.0797x against A16 and 1.0665x against all
+  old plans. The router and policy are unchanged. The whole operation
+  on the same synthetic plan was 1.0311x over ten GPUs, minimum 0.9951x.
+  All paired plan digests and layer and fragment tests passed.
+- **Model replay.** Qwen4 35B A3B UD-IQ2_XXS, ABBA, 1, 4 and 8 streams.
+  Match repeated complete graphs by launch names, grid, block and
+  multiplicity with the two versions of the kernel treated as one name.
+  The most frequent match contained eight fragment-order IQ3_XXS Down
+  launches. Their sum improved by 1.0498x, 1.0339x and 1.0390x on
+  4060 Ti, and 1.0867x, 1.0953x and 1.0652x on 5070 Ti. Geometric mean
+  1.0614x, 3/6 at least 1.05x. At one stream the sums changed from
+  333.60 to 317.77 us and from 133.94 to 123.25 us respectively. The
+  matching graph span moved by just 1.0024x and 1.0009x on average.
+  Unprofiled ABBA ratios at 192 tokens ranged from 0.9954x to 1.0029x.
+  Control prompt hashes matched in all four runs on each device.
+
+### BQ. A full IQ3 block in a grouped Down CTA
+
+- **Regime.** The grouped 4×1 IQ3_S schedule
+  consumes two 128-value steps for every 256-value superblock. The
+  same holds for IQ3_XXS, including ggml_frag_v1. A separate sign
+  simplification for those banks already exists in #2145. Use it as
+  the primary reference on plain banks. It bypasses relocated banks,
+  so also measure its operand decoder there as an extra competitor.
+- **Law.** In an aligned one-job CTA, issue both halves of a complete
+  256-value block before computing its first step. The two halves
+  share base addresses and scale. Remove the division by job
+  sub-tiles, row predicates and partial-step loads. An IQ3_S control
+  reduced static sm_89 instructions in the plain IQ3_S kernel by
+  31 percent together with its sign change. Isolate that loop effect
+  with the original IQ3_S decoder and the unmodified #2145 decoder.
+  The IQ3_XXS grid includes even magnitudes and cannot use XOR 126.
+  Instead, (64+m) XOR 127 followed by +1 gives 64-m for every grid
+  magnitude m in [1,63]. Since no byte result overflows, four signs
+  need one XOR and one ordinary add, with all eight operand positions
+  tested against the original. Compare parity in registers and a
+  256-entry parity-and-lane table. Keep each variant's original
+  FP16 or BF16 operands, unscaled values, accumulation and K order.
+- **Prediction before timing.** Expect 1.05–1.17× against #2145
+  or the unchanged relocated schedule if instruction issue limits
+  the hot loop. The raw layout may lose to vector-friendly fragment
+  order. Require the strongest existing kernel per layout, exact
+  operands and outputs and positive aggregate results across devices.
+  Plain IQ3_S tests also vary K=256,512,768 to falsify shape fitting.
+
+### BR. Budget for five IQ3 CTAs per SM
+
+- **Regime.** The paired loop improves all first four full-menu
+  comparisons. A second screen found a counterexample in concentrated
+  routing with 24 jobs and 2048 output rows. At four row warps per CTA
+  there are 32 blocks per job, 768 in total. With 170 SMs, five
+  resident CTAs can cover them in one wave, four cannot. The original
+  plain sm_120a IQ3_S kernel uses 96 registers per thread, allowing
+  five 128-thread CTAs in 65536 registers. The paired loop uses 121,
+  allowing only four. Its IQ3_XXS counterpart uses 110 and faces
+  the same limit. The fragment order version uses 96 or 100.
+- **Prediction before timing.** Compare compile-time launch bounds
+  requiring four, five and six CTAs with the unmodified register budget
+  and previous best decoder. Five CTAs imply 96 registers after
+  allocation granularity and six imply 80. Predict 1.06–1.2× over the
+  previous kernel at a wave boundary if scheduling can use 96 without
+  spilling. Elsewhere allow losses from the tighter issue window. Use
+  a single rule only if it transfers to sparse and repeated experts
+  and additional cards. Do not select by name, width or exact SM count.
+- **Measured.** Eight devices, direct and pointer-table banks, random
+  and repeated experts. At 24 concentrated jobs on 5090 the initial
+  natural-order tile lost all 25 samples at 0.981×. Requiring five
+  CTAs per SM restored 1.173×. Against the faster of #2145 and its
+  signed operands also on relocated banks, natural order averaged
+  1.235× and fragment order 1.183×.
+  Across 256 direct fragment cases the original two-CTA bound lost
+  seven, four lost one, five lost none and six lost 90.
+- **Production.** Base #2145 e0b7e27d4, unchanged ninferno_moe_bench,
+  IQ2_S gate/up and IQ3_XXS Down. E256 top-k 8 H2048 F512, both
+  layouts, T=1,2,4,8,12,16,24,32. B A A B with two passes of
+  12 repeats. Compare the mean process medians of the new fixed 4×1
+  A16 plan against the fastest old time across all 15 Down rows
+  from down, tiles and widths. Include R8 and the W4A8 plans where
+  available. All 1,920 four-way digests agreed. On
+  3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti, 5090
+  the geometric mean was 46.77→40.15 μs,
+  1.165×. 118/128 cases cleared 1.05×,
+  minimum 1.000×. Ratio of sums 1.184×.
+  The complete operation on the same plan gave 1.057×.
+  On 4060 Ti, Qwen4 35B A3B UD-IQ2_XXS replayed eight fragment
+  Down launches per graph. At 1, 4 and 8 streams the most frequent
+  matched groups measured
+  1.038×, 1.007×, 1.071×
+  across those launches. These are stage times.
+- **Guarded repeat.** Repeat the full comparison using the short-K
+  guard on the same 8 cards, 46.71→40.05 μs,
+  1.166×. 118/128 at least 1.05×, minimum 1.000×.
+  Across all 1,920 plans, digests matched all eight processes.
+  The same-plan full operation gave 1.058×. The automatic
+  Qwen4 35B service on 3090 measured
+  1.250×, 1.334×, 1.299×
+  across the matched Down launches at 1, 4 and 8 streams.
+- **Transfer.** On 8 cards, test both address modes at 1,4,8,16,24,32
+  tokens. H×K=1280×256, 3072×768,
+  2048×1024, 4096×1536, 2048×2048. Seven paired samples per case.
+  Across the two shorter shapes, natural and fragment order gave
+  1.237× and 1.147×, 0 losses in 384. The three longer shapes
+  lost 52 and 89 cases of 288, minima 0.863× and 0.908×. Removing
+  the cap still lost 11 and 9.
+  Limit the new loop to one through three complete blocks of K.
+- **Turing check.** RTX 2060 Super and 2070 Super, direct kernel
+  comparison only, including both bank orders and pointer tables.
+  Across H1280 K256, H2048 K512 and H3072 K768 it gave 1.167×,
+  220/224 at least 1.05×, minimum 1.044×. Both devices also
+  improved on long K. Keep the same guard given the losses above.
+- **Decision.** Keep #2145's exact signed operands and use the
+  full-block loop under tensor MMA on this schedule, natural and
+  fragment banks, direct and relocated. Other paths stay unchanged.
