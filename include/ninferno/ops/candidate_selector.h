@@ -8,14 +8,9 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <optional>
 
 namespace ninferno::ops {
-
-// How a row of positive temperature chooses its drafts.
-enum class SelectorDraw : std::uint8_t {
-    Own,         // a draw of its own, for speculative_accept_sparse_drafts
-    TargetNoise, // the likeliest under the noise the target draws with (sampling.h)
-};
 
 // Capacity for every K/B pair in the inclusive intervals, K=1..15 and B=1..8.
 [[nodiscard]] std::size_t candidate_selector_path_workspace_capacity_bytes(std::int32_t min_steps,
@@ -47,10 +42,12 @@ enum class SelectorDraw : std::uint8_t {
  * candidate, not a distribution its draft was drawn from. A positive-temperature row
  * writes the FP32 softmax of edge/temperature, then draws a candidate with counter key
  * (configs[b].seed,base_positions[b]+i,kSamplePurposeDFlash2Proposal). The selected global id is
- * written to drafts[i,b] and becomes the next predecessor. Under SelectorDraw::TargetNoise such a
- * row takes edge[c]/temperature - log(E[c]) for its edges, E[c] the noise of candidate c at that
- * key's place (purpose decode), and goes on as a row of temperature 0. The Op ignores all other
- * SamplingConfig fields and never updates token_counts.
+ * written to drafts[i,b] and becomes the next predecessor. With `noise_weight` w, a row of positive
+ * temperature t draws nothing of its own: it takes edge[c] - w * t * log(E[c]) for its edges, E[c]
+ * the noise the target draws with there for candidate c (sampling.h: key base_positions[b]+i,
+ * purpose decode), and goes on as a row of temperature 0. Its q are then no distribution a draft
+ * was drawn from (speculative_accept_sparse_drafts). The Op ignores all other SamplingConfig
+ * fields and never updates token_counts.
  *
  * drafts is contiguous I32 [K,B] and proposal_q is contiguous FP32 [16,K,B]. Both outputs are
  * completely overwritten. Inputs, outputs, codebooks, and the config array must be pairwise
@@ -62,7 +59,7 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Tensor& predecessor_codebook, const Tensor& successor_codebook,
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                             cudaStream_t stream, SelectorDraw draw = SelectorDraw::Own);
+                             cudaStream_t stream, std::optional<float> noise_weight = std::nullopt);
 
 /**
  * The same Op over codebooks given as Weights of logical shape [V,256] (token rows, rank
@@ -76,6 +73,6 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Weight& predecessor_codebook, const Weight& successor_codebook,
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                             cudaStream_t stream, SelectorDraw draw = SelectorDraw::Own);
+                             cudaStream_t stream, std::optional<float> noise_weight = std::nullopt);
 
 } // namespace ninferno::ops

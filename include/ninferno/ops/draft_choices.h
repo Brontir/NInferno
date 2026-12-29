@@ -20,6 +20,7 @@ struct DraftNoise {
     const SamplingConfig* configs = nullptr; // [B], as sample()'s; null: none
     Tensor positions;                        // I32 [B]
     std::int32_t offset = 0;
+    float weight        = 0.0F; // of the noise against the drafter's own probabilities
 };
 
 // What a draft step reports besides its draft: I32 and FP32 [kDraftChoices, B], and the Op's I32
@@ -44,14 +45,15 @@ struct DraftChoices {
  *   probabilities[r,b] = exp(logits[v_r,b]) / sum_{v < rows} exp(logits[v,b]);
  *   next[b]            = tokens[0,b], what argmax() and proposal_remap_token_ids() give.
  *
- * With choices.noise, a column whose configs[b].temperature is positive reports the same eight
- * tokens weighed as the target will draw: with their probabilities p, the temperature T and E the
- * noise of a token at that place,
+ * With choices.noise, a column whose configs[b].temperature T is positive reports the same eight
+ * tokens weighed by what the target will draw: with E_r the noise of token v_r at that place
+ * (sampling.h) and p_r its probability above,
  *
- *   w_r = p_r^(1/T) / E_r,
+ *   w_r = p_r * E_r^(-noise.weight * T),
  *
- * the tokens go by descending w, equal ones by the rank above, probabilities[r,b] is w over the
- * sum of the eight, and next[b] is the first. A column whose best logit is infinite has no noise.
+ * the tokens go by descending w, equal ones by the rank above, their probabilities are the w scaled
+ * to the sum of the eight p, and next[b] is the first. A column whose best logit is infinite has no
+ * noise.
  *
  * logits is contiguous BF16 [R,B] with 8 <= rows <= R and rows <= 2^20, tokens past `rows` being
  * none a draft may have; id_map is null or a device I32 [rows] array; next is contiguous I32 [B],

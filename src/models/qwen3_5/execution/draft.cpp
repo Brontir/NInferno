@@ -543,7 +543,7 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
             candidates, scores.view({dimension(config.dflash2->selector_top_k), k, batch}),
             projected.view({dimension(config.dflash2->selector_rank), k, batch}), anchors,
             weights.selector->predecessor_codebook, weights.selector->successor_codebook, frontiers,
-            frame.sampling, drafts, proposal_q, work, stream, ops::SelectorDraw::TargetNoise);
+            frame.sampling, drafts, proposal_q, work, stream, qwen3_5::detail::kDraftNoise);
         work.reset();
     }
 }

@@ -75,7 +75,7 @@ void run(const Tensor& candidate_ids, const Tensor& unary_scores, const Tensor& 
          const Tensor& anchors, const detail::SelectorCodebook& predecessor_codebook,
          const detail::SelectorCodebook& successor_codebook, const Tensor& base_positions,
          const SamplingConfig* configs, Tensor& drafts, Tensor& proposal_q,
-         WorkspaceArena& workspace, cudaStream_t stream, SelectorDraw draw) {
+         WorkspaceArena& workspace, cudaStream_t stream, std::optional<float> noise_weight) {
     const std::int32_t batch_size = candidate_ids.ne[2];
     const std::int32_t kSteps     = candidate_ids.ne[1];
     if (kSteps < 1 || kSteps > 15)
@@ -96,9 +96,10 @@ void run(const Tensor& candidate_ids, const Tensor& unary_scores, const Tensor& 
     require_nonoverlap(candidate_ids, unary_scores, projected_hidden, anchors, predecessor_codebook,
                        successor_codebook, base_positions, configs, drafts, proposal_q);
 
-    detail::candidate_selector_path_dispatch(
-        candidate_ids, unary_scores, projected_hidden, anchors, predecessor_codebook,
-        successor_codebook, base_positions, configs, drafts, proposal_q, workspace, stream, draw);
+    detail::candidate_selector_path_dispatch(candidate_ids, unary_scores, projected_hidden, anchors,
+                                             predecessor_codebook, successor_codebook,
+                                             base_positions, configs, drafts, proposal_q, workspace,
+                                             stream, noise_weight);
 }
 
 detail::SelectorCodebook bf16_codebook(const Tensor& tensor, const char* label) {
@@ -146,11 +147,11 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Tensor& predecessor_codebook, const Tensor& successor_codebook,
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                             cudaStream_t stream, SelectorDraw draw) {
+                             cudaStream_t stream, std::optional<float> noise_weight) {
     run(candidate_ids, unary_scores, projected_hidden, anchors,
         bf16_codebook(predecessor_codebook, "predecessor_codebook"),
         bf16_codebook(successor_codebook, "successor_codebook"), base_positions, configs, drafts,
-        proposal_q, workspace, stream, draw);
+        proposal_q, workspace, stream, noise_weight);
 }
 
 void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_scores,
@@ -158,14 +159,14 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Weight& predecessor_codebook, const Weight& successor_codebook,
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
-                             cudaStream_t stream, SelectorDraw draw) {
+                             cudaStream_t stream, std::optional<float> noise_weight) {
     const auto predecessor = weight_codebook(predecessor_codebook, "predecessor_codebook");
     const auto successor   = weight_codebook(successor_codebook, "successor_codebook");
     if (predecessor.generic != successor.generic) {
         throw std::invalid_argument("candidate_selector_path: one codebook BF16, the other not");
     }
     run(candidate_ids, unary_scores, projected_hidden, anchors, predecessor, successor,
-        base_positions, configs, drafts, proposal_q, workspace, stream, draw);
+        base_positions, configs, drafts, proposal_q, workspace, stream, noise_weight);
 }
 
 } // namespace ninferno::ops

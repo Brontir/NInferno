@@ -7,5 +7,5 @@ void candidate_selector_path_launch(
     const Tensor& projected_hidden, const Tensor& anchors,
     const SelectorCodebook& predecessor_codebook, const SelectorCodebook& successor_codebook,
     const Tensor& base_positions, const SamplingConfig* configs, Tensor& drafts, Tensor& proposal_q,
-    const SelectorWorkspace& workspace, cudaStream_t stream, SelectorDraw draw);
+    const SelectorWorkspace& workspace, cudaStream_t stream, std::optional<float> noise_weight);
 }

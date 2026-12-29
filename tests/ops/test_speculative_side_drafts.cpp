@@ -31,11 +31,13 @@ std::uint64_t splitmix64(std::uint64_t x) {
     return x ^ (x >> 31);
 }
 
-double uniform(std::uint64_t seed, int position, int purpose) {
+// A token's noise after the text's place `position`: plain decoding's (sampling.h).
+double noise_of(std::uint64_t seed, int position, int token) {
     std::uint64_t key =
         splitmix64(seed ^ (static_cast<std::uint32_t>(position) * 0xD1B54A32D192ED03ull));
-    key = splitmix64(key ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(purpose)) << 21));
-    return static_cast<double>(key >> 40) / 16777216.0;
+    key = splitmix64(key ^ (static_cast<std::uint64_t>(ops::kSamplePurposeDecode) << 21) ^
+                     (static_cast<std::uint32_t>(token) * 0x2545F4914F6CDD1Dull));
+    return -std::log1p(-(static_cast<double>(key >> 32) + 0.5) / 4294967296.0);
 }
 
 struct Case {
@@ -163,18 +165,15 @@ Distribution distribution(const Case& c, int row, int column, const std::vector<
     return out;
 }
 
-int draw(const Distribution& d, int without, double u) {
-    double mass = 0.0;
-    for (std::size_t i = 0; i < d.ids.size(); ++i) { mass += d.ids[i] == without ? 0.0 : d.p[i]; }
-    double sum = 0.0;
-    int last   = d.ids[0];
+int draw(const Distribution& d, const ops::SamplingConfig& config, int position) {
+    if (!(config.temperature > 0.0F)) { return d.ids[0]; }
+    std::size_t best = 0;
+    double least     = std::numeric_limits<double>::infinity();
     for (std::size_t i = 0; i < d.ids.size(); ++i) {
-        if (d.ids[i] == without) { continue; }
-        sum += d.p[i];
-        last = d.ids[i];
-        if (u * mass < sum) { break; }
+        const double score = noise_of(config.seed, position, d.ids[i]) / d.p[i];
+        if (score < least) { least = score, best = i; }
     }
-    return last;
+    return d.ids[best];
 }
 
 struct Expected {
@@ -189,34 +188,13 @@ Expected oracle(const Case& c, bool with_sides) {
     for (int row = 0; row < c.batch; ++row) {
         const ops::SamplingConfig& config = c.configs[row];
         const std::int32_t* drafts        = c.drafts.data() + static_cast<std::size_t>(row) * c.k;
-        const bool greedy                 = !(config.temperature > 0.0F);
         const int base = c.lengths[row], chain = c.extents[row];
         std::vector<int> tokens;
         int column = 0;
         while (true) { // the chain
-            const Distribution d = distribution(c, row, column, tokens);
-            if (column == chain) {
-                tokens.push_back(greedy ? d.ids[0]
-                                        : draw(d, -1,
-                                               uniform(config.seed, base + chain + 1,
-                                                       ops::kSamplePurposeSpeculativeBonus)));
-                break;
-            }
-            const int draft = drafts[column];
-            const auto at   = std::find(d.ids.begin(), d.ids.end(), draft);
-            const double p  = at == d.ids.end() ? 0.0 : d.p[at - d.ids.begin()];
-            if (greedy ? d.ids[0] == draft
-                       : uniform(config.seed, base + column + 1,
-                                 ops::kSamplePurposeSpeculativeAccept) < p) {
-                tokens.push_back(draft);
-                ++column;
-                continue;
-            }
-            tokens.push_back(greedy ? d.ids[0]
-                                    : draw(d, draft,
-                                           uniform(config.seed, base + column + 1,
-                                                   ops::kSamplePurposeSpeculativeCorrection)));
-            break;
+            tokens.push_back(draw(distribution(c, row, column, tokens), config, base + column));
+            if (column == chain || tokens.back() != drafts[column]) { break; }
+            ++column;
         }
         int side = -1;
         for (int s = chain + 1; with_sides && column < chain && s < c.valid[row] && side < 0; ++s) {
@@ -225,11 +203,7 @@ Expected oracle(const Case& c, bool with_sides) {
             if (parent == column && drafts[s - 1] == tokens.back()) { side = s; }
         }
         if (side >= 0) {
-            const Distribution d = distribution(c, row, side, tokens);
-            tokens.push_back(greedy ? d.ids[0]
-                                    : draw(d, -1,
-                                           uniform(config.seed, base + column + 2,
-                                                   ops::kSamplePurposeSpeculativeBonus)));
+            tokens.push_back(draw(distribution(c, row, side, tokens), config, base + column + 1));
             ++out.mended;
         }
         const int produced = static_cast<int>(tokens.size());

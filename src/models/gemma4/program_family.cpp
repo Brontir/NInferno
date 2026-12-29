@@ -700,10 +700,11 @@ private:
                 static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
                 ops::DraftChoices choices;
                 if (state.side_drafts) {
-                    choices = {fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.choices_arrived,
-                               {frame.sampling, fb.base_frontiers, i}};
+                    choices = {
+                        fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, b}),
+                        fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, b}),
+                        fb.choices_arrived,
+                        {frame.sampling, fb.base_frontiers, i, qwen3_5::detail::kDraftNoise}};
                 }
                 drafter_pass_->step(
                     core.work, input, i == 0 ? fb.target_continuation_hidden : fb.ar_hidden,
@@ -854,13 +855,13 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope          = core.work.scope();
-        const Tensor normed = pass_.forward(
-            core.work, device_ids, positions,
-            {.layers = layers, .image_block = embeddings != nullptr},
-            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded, nullptr,
-            embeddings);
-        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+        const Tensor normed =
+            pass_.forward(core.work, device_ids, positions,
+                          {.layers = layers, .image_block = embeddings != nullptr},
+                          {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded,
+                          nullptr, embeddings);
+        CUDA_CHECK(
+            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
     program::finish_prefill_text(

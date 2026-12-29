@@ -27,7 +27,8 @@ struct DeviceArgs {
     std::int32_t* drafts;
     float* q;
     int steps;
-    bool noised; // sampled rows choose with the noise of the target's draw
+    bool noised; // sampled rows choose with the noise of the target's draw, weighed
+    float noise_weight;
 };
 
 // BF16 codebooks stage successor rows as stored; generic ones as their FP32 values.
@@ -45,11 +46,12 @@ __device__ __forceinline__ SamplingConfig row_config(const DeviceArgs& a, int ro
     return a.configs != nullptr ? a.configs[row] : SamplingConfig{};
 }
 
-// A sampled row's score of a candidate under SelectorDraw::TargetNoise, as a row of temperature 0
-// takes it: the largest is the draft and the softmax the shares.
-__device__ __forceinline__ float noised_score(float edge, float temperature,
+// A sampled row's score of a candidate with the noise of the target's draw, as a row of temperature
+// 0 takes it: the largest is the draft and the softmax the shares.
+__device__ __forceinline__ float noised_score(const DeviceArgs& a, float edge, float temperature,
                                               unsigned long long seed, int position, int token) {
-    return edge / temperature - logf(sampling_noise(seed, position, kSamplePurposeDecode, token));
+    return edge - a.noise_weight * temperature *
+                      logf(sampling_noise(seed, position, kSamplePurposeDecode, token));
 }
 
 // The probabilities written here are the same FP32 values consumed by the draw; a greedy row,
@@ -172,7 +174,7 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
             const int position = shared.base_position + step;
             const bool noised  = a.noised && shared.temperature > 0.0F;
             if (noised && lane < kCandidates) {
-                edge = noised_score(edge, shared.temperature, shared.seed, position,
+                edge = noised_score(a, edge, shared.temperature, shared.seed, position,
                                     a.ids[column * kCandidates + lane]);
             }
             const int selected = draw_rank(edge, noised ? 0.0F : shared.temperature, shared.seed,
@@ -239,8 +241,8 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
             float edge        = lane < kCandidates ? edges[lane] : -CUDART_INF_F;
             const bool noised = a.noised && config.temperature > 0.0F;
             if (noised && lane < kCandidates) {
-                edge =
-                    noised_score(edge, config.temperature, config.seed, position + step, ids[step]);
+                edge = noised_score(a, edge, config.temperature, config.seed, position + step,
+                                    ids[step]);
             }
             int rank = draw_rank<prepare>(edge, noised ? 0.0F : config.temperature, config.seed,
                                           prepare ? step : position + step,
@@ -261,7 +263,7 @@ __device__ __forceinline__ void write_transition(const DeviceArgs& a, float* edg
     float edge        = lane < kCandidates ? scores[lane] : -CUDART_INF_F;
     const bool noised = a.noised && config.temperature > 0.0F;
     if (noised && lane < kCandidates) {
-        edge = noised_score(edge, config.temperature, config.seed, a.positions[batch] + step,
+        edge = noised_score(a, edge, config.temperature, config.seed, a.positions[batch] + step,
                             a.ids[column * kCandidates + lane]);
     }
     // The counter depends on step, not on earlier decisions. Only
@@ -382,7 +384,7 @@ void candidate_selector_path_launch(
     const Tensor& projected_hidden, const Tensor& anchors,
     const SelectorCodebook& predecessor_codebook, const SelectorCodebook& successor_codebook,
     const Tensor& base_positions, const SamplingConfig* configs, Tensor& drafts, Tensor& proposal_q,
-    const SelectorWorkspace& workspace, cudaStream_t stream, SelectorDraw draw) {
+    const SelectorWorkspace& workspace, cudaStream_t stream, std::optional<float> noise_weight) {
     if (predecessor_codebook.generic != successor_codebook.generic) {
         throw std::invalid_argument("candidate_selector_path: codebooks of one kind expected");
     }
@@ -402,7 +404,8 @@ void candidate_selector_path_launch(
     args.drafts            = static_cast<std::int32_t*>(drafts.data);
     args.q                 = static_cast<float*>(proposal_q.data);
     args.steps             = candidate_ids.ne[1];
-    args.noised            = draw == SelectorDraw::TargetNoise;
+    args.noised            = noise_weight.has_value();
+    args.noise_weight      = noise_weight.value_or(0.0F);
     const int batch        = candidate_ids.ne[2];
     const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {
         if (route == SelectorRoute::Direct) {
