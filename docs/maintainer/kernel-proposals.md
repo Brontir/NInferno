@@ -2408,3 +2408,124 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### BA. Emit IQ2_XS A16 MMA operands directly with byte permutes
+
+- **Regime.** Qwen4 35B UD-IQ2_XXS, RTX 4060 Ti, T=4,12,24. The 24
+  layers with a grouped IQ2_XS register-MMA down stage take 6.47, 10.2,
+  11.4% of the respective spans in the 2206ee76a baseline traces. Most
+  use four warps, one M tile per warp and one N tile. Its up stage is
+  independent. Prior IQ2 sign selectors target integer operands.
+- **Law.** A lane decodes two runs by eight groups by four K steps for
+  K=512. Each group needs four exact signed magnitudes from {8,25,43}.
+  The BF16 encodings use just seven distinct bytes. A table word of four
+  byte-permute selectors, with the sign selecting a second high byte,
+  can generate all four operands by two permutations. FP16 uses nine
+  bytes, but a common XOR of each high byte by 8 makes two bytes coincide,
+  so it also fits, at a cost of two XORs. No scaling or rounding changes.
+  The old path builds two FP pairs with subtracts and applies four sign
+  bits separately with two more permutes and two XORs.
+- **Controls.** B derives positive selectors while staging the 512-entry
+  grid and adds a 256-word shared sign map. C reconstructs the sign mask
+  in registers. D stages precomputed selectors for both and E for the
+  positive bytes only. All use the original MMA, activation and epilogue.
+- **Prediction before implementation (28.12).** On synthetic H=2048
+  F=512, 256 experts, top-8 T=4,12,24, expect 1.06–1.28x for B/D,
+  1.02–1.15x for C/E on BF16. FP16 saves two fewer instructions per
+  group. Extra shared traffic may erase the gain. Require byte equality
+  against all 512x128x2 entries on both operand types, guarded output on
+  real dimensions, and 5% or more on multiple cards with no repeatable
+  loss over 2%. Check other widths, schedules and the faster alternatives.
+- **First screen.** D gave 1.73x on Volta but lost up to 9% on RTX
+  4090, more at concentrated routing. SM89 uses 110 registers against
+  126 before, both enough for only four CTAs. All four variants passed
+  the bit comparisons. Test the cost of the new sign table separately.
+  Move the staging barrier after the first weight fetch, vectorize the
+  fixed 1280-word staging copy for 128 threads, bound registers for five
+  CTAs, and try reading selectors through L1. Predict 1.05–1.2x for
+  overlapped staging but only 0.8–1.15x for the L1 control.
+- **Second screen.** A vectorized 5 KiB copy exposed a 1.10x cold
+  speedup on RTX 4070 Ti and 4090, more with a fixed one-subtile plan.
+  The latter still lost up to 7% on concentrated experts on RTX 2080 Ti.
+  Try generating the selectors from the existing 512 32-bit words of
+  levels. Each word makes two selectors through two byte permutes, halving
+  table reads. The 128 threads of the measured schedule split the sign
+  map one entry each. A second control only unrolls the original table
+  copy. Predict 1.05–1.2x on BF16 and 0.97–1.06x on the FP16 path.
+- **Third screen for Down.** Generating selectors from the existing
+  levels and folding a single subtile into the CTA index (F) wins the
+  spread and warm runs by 8–18% on the BF16 path. On the FP16 path it
+  loses up to 7% with concentrated routing. Unrolling only the original
+  FP16 grid copy (E) gains 4–5% with the old sign arithmetic. Combine
+  these in the one-subtile Down wrapper, leaving other plans untouched.
+  Expect 1.05–1.18x on BF16 and 1.02–1.07x on FP16. Test other inner
+  widths before adopting this specialization.
+- **IQ2_S and fragment extension, prediction before implementation.**
+  In the same recorded 24-token graph, eight Down calls consume another
+  4.37% of the span on the IQ2_S fragment layout. Its grid also uses
+  8, 25 and 43 but has 1024 entries and independent eight-bit signs.
+  At 128 threads, direct BF16 selectors need eight 32-bit loads, sixteen
+  byte permutes and eight shared pair stores per thread during staging.
+  Compare a 512-word sign table, a computed four-sign mask, a 16-word
+  lookup, shared packed levels and the old decoder with just its staging
+  loop unrolled. A shorter inner width may not amortize the extra staging.
+  Require equality at 1024 x 256 x 8 operands and in guarded kernels on
+  both the published and fragment layouts. Predict 1.03–1.17x on BF16
+  and 1.02–1.08x on FP16 with the original unrolled copy.
+- **Chosen extension.** The 16-entry sign table loses to the independent
+  sign expression. Use a parity map only on IQ2_XS and the independent
+  sign nibble on both IQ2_S layouts, with one common magnitude table
+  generator. Check generated code and the whole operator on all three.
+  Require no repeatable losses over 2% compared to the old Down tile.
+- **Combined decoder.** Compare against 2206ee76a. The specialization
+  is only for the existing 4x1, one-subtile, contiguous-bank Down
+  stage. Preserve every plan, reduction order and scaling operation.
+  No model names, board tables or new codebooks. Keep the one-subtile
+  constant in the kernel body. Assigning to the kernel argument itself
+  cost a 560-byte stack frame on SM120a in the discarded prototype.
+- **Direct verification.** The final decoder on 2080 Ti, 3060, 3090,
+  4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, H=2048,
+  F=512, 256 experts, top 8, T=1,2,4,8,12,16,24,32. Over rotating
+  random banks, spread and concentrated routing, both IQ2_S layouts and
+  IQ2_XS, geometric means of per-cell median ABBA ratios (nine samples)
+  gave 1.1183x, 28.80 to 25.75 us across cell medians. 417 of 432
+  cleared 1.05x, the one loss was IQ2_XS concentrated T=24 on 5090
+  at 0.9952x. Guarded outputs matched the baseline byte-for-byte, with
+  sampled dot products checked against a CPU reference and independent
+  verification of all 65536 x 8 IQ2_XS and 262144 x 8 IQ2_S operands.
+- **Operator check.** The Down sweep of ninferno_moe_bench on 2080 Ti,
+  3060, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090,
+  IQ2_XXS GateUp, IQ2_S Down in both layouts, same shape and
+  T=1,4,8,12,24,32, order ABBABAAB. The isolated node after R8 GateUp
+  went from 59.63 to 53.19 us (1.1210x on the same tile). Relative to
+  the fastest prior A16 plan 96/96 cleared 1.05x, geometric mean
+  1.1206x and minimum 1.0587x. Including lower-precision R8 Down
+  reduced that to 80/96 and 1.0888x with minimum 0.7927x. The whole
+  synthetic operation on the same plan was 1.0515x, minimum 1.0157x.
+  All paired plan digests matched. The layer and fragment tests passed.
+- **IQ2_XS control.** The preceding IQ2_XS-only build on the nine
+  devices of the direct check, same shape and eight widths, delivered
+  47.74 to 42.77 us, 1.1162x against the best old A16 tile, 68/72 at
+  least 1.05x. Against all prior Down plans including R8, 61/72 cleared
+  1.05x and the geometric mean was 1.0885x. The R8 alternatives are
+  faster on 2080 Ti and GV100 but quantize the activations. The latter
+  board selects another tile or R8 by default and is excluded here.
+  On actual Qwen4 35B A3B UD-IQ2_XXS, ABBA, 1, 4 and 8 streams,
+  the same IQ2_XS-only build gained 1.1139x on 4060 Ti and 1.0853x
+  on 5070 Ti over the 24 IQ2_XS Down nodes of matched complete graphs.
+  All six cleared 1.05x. The unprofiled round ratios were 1.0010x to
+  1.0117x, with equal output hashes on two control prompts. Distinguish
+  this prototype measurement from the combined decoder above.
+- **Combined decoder on the model.** Repeat the ABBA replay profile on
+  Qwen4 35B A3B UD-IQ2_XXS with the final build. Compare the most
+  frequent complete matching graph by kernel name, grid, block and
+  launch multiplicity, normalizing only changed Down symbols. Its 24
+  IQ2_XS and eight fragment-order IQ2_S nodes at 1, 4 and 8 streams
+  cleared 1.05x in all 12 format and device cells and in both pairs
+  of each. Geometric means were 1.1226x on 4060 Ti and 1.1051x on
+  5070 Ti, minimum 1.0832x. The most conservative individual pair was
+  1.0640x. Sums of the two per-format medians at eight streams changed
+  from 4565.93 to 4133.24 us and 1276.67 to 1159.44 us respectively.
+  The two boards used different graph shapes at that concurrency.
+  Matched groups covered at least 97% of recurring launches. Graph
+  spans improved by 1.0128x and 1.0135x across the three stream counts.

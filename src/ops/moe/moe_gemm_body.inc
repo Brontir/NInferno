@@ -1,5 +1,5 @@
 // The body of moe_gemm_kernel (kRelocated false: the banks as stored) and relocated_moe_gemm (true:
-// expert planes from GemmArgs::expert_codes), included into both (#1571).
+// expert planes from GemmArgs::expert_codes), also used by the one-subtile IQ2_XS Down CTA.
 constexpr int R     = Decoder::kRun;
 constexpr int KStep = 4 * R;
 constexpr int J     = R / 4;
@@ -46,8 +46,9 @@ if constexpr (S == Stage::Router) {
     col0  = static_cast<int>(blockIdx.y) * kWidth;
     count = min(kWidth, a.tokens - col0);
 } else {
-    const int job = static_cast<int>(blockIdx.y) / a.sub_tiles;
-    const int sub = static_cast<int>(blockIdx.y) - job * a.sub_tiles;
+    const int tiles = kSingleSubtile ? 1 : a.sub_tiles;
+    const int job   = static_cast<int>(blockIdx.y) / tiles;
+    const int sub   = static_cast<int>(blockIdx.y) - job * tiles;
     if (job >= *a.job_total) return;
     expert = a.job_expert[job];
     col0   = a.job_begin[job] + sub * kWidth;
