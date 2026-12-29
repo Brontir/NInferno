@@ -4,6 +4,7 @@
 #include "models/qwen3_5/load/bindings.h"
 #include "runtime/contract/expert_offload.h"
 
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -201,6 +202,10 @@ std::unique_ptr<DescribedModel> describe_model(const artifact::Directory& direct
     loading::Bindings bindings(binder);
     // The tokenizer's public ids, as plan_load checks the proposal head and the selector against.
     out->weights_ = bind_model(bindings, directory, out->config_, options, public_tokens, false);
+    // As plan_load: a binding of a component this model loads that it never binds is refused
+    // (#892 item 6), so --plan no longer sizes the workspace by the start's forms for an artifact
+    // the start refuses: it takes the formula and its basis names the refusal.
+    const auto plan = std::move(binder).finish(artifact::UnusedBindings::RefuseInLoadedComponents);
     // One parent an object, as materialize gives each object its device parent: its geometry, an
     // address never read (distinct a parent; the forms compare parents, not addresses), and for
     // NVFP4 a positive weight divisor in place of the payload's (the forms read whether it is
@@ -213,22 +218,38 @@ std::unique_ptr<DescribedModel> describe_model(const artifact::Directory& direct
             geometry, reinterpret_cast<const std::byte*>((std::uintptr_t{i} + 1) << 32),
             geometry.format == QType::NVFP4 ? 1.0F : 0.0F};
     }
+
+    // Joined rows lie in the parent of the first of their objects.
+    struct Place {
+        std::size_t object  = 0;
+        std::uint64_t begin = 0;
+    };
+
+    std::map<std::size_t, Place> joined;
+    for (const auto& placement : plan.device_objects) {
+        if (placement.joined.empty()) { continue; }
+        std::uint64_t begin = reader.geometry(placement.object).elements;
+        for (const auto handle : placement.joined) {
+            joined[handle.index] = {placement.object.index, begin};
+            begin += reader.geometry(handle).elements;
+        }
+        out->parents_[placement.object.index].geometry =
+            artifact::device_geometry(reader, placement);
+    }
     out->bound_.reserve(bindings.weights.size());
     for (auto& pending : bindings.weights) {
         const auto& reference = pending.reference;
         WeightView view;
         view.shape = reference.shape;
         for (const auto& part : reference.binding.parts) {
-            view.parts.push_back({&out->parents_.at(part.object.index), part.begin, part.end});
+            const auto found  = joined.find(part.object.index);
+            const Place place = found != joined.end() ? found->second : Place{part.object.index, 0};
+            view.parts.push_back({&out->parents_.at(place.object), place.begin + part.begin,
+                                  place.begin + part.end});
         }
         out->bound_.push_back({reference.name, std::move(pending.source_objects), std::move(view),
                                std::move(pending.uses)});
     }
-    // As plan_load: a binding of a component this model loads that it never binds is refused
-    // (#892 item 6), so --plan no longer sizes the workspace by the start's forms for an artifact
-    // the start refuses: it takes the formula and its basis names the refusal. The plan is not
-    // kept.
-    (void)std::move(binder).finish(artifact::UnusedBindings::RefuseInLoadedComponents);
     return out;
 }
 

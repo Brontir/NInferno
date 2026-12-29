@@ -16,6 +16,7 @@ AttentionWeights bind_attention(Bindings& b, const TextConfig& config, const std
     out.key        = b.parameter(p + "attention/key", {k, h}, {p + "mixer_input"});
     out.gate       = b.parameter(p + "attention/gate", {q, h}, {p + "mixer_input"});
     out.value      = b.parameter(p + "attention/value", {k, h}, {p + "mixer_input"});
+    b.join_rows({out.query, out.key, out.gate, out.value});
     out.query_norm = b.direct(p + "attention/query_norm", {a.head_dim});
     out.key_norm   = b.direct(p + "attention/key_norm", {a.head_dim});
     out.output     = b.parameter(p + "attention/output", {h, q}, {p + "attention/gated_output"});
@@ -44,6 +45,7 @@ GdnWeights bind_gdn(Bindings& b, const TextConfig& text, const std::string& p) {
     out.key          = b.parameter(p + "gdn/key", {k, h}, {p + "mixer_input"});
     out.value        = b.parameter(p + "gdn/value", {v, h}, {p + "mixer_input"});
     out.z            = b.parameter(p + "gdn/z", {v, h}, {p + "mixer_input"});
+    b.join_rows({out.query, out.key, out.value, out.z});
     out.a_projection = b.parameter(p + "gdn/a_projection", {heads, h}, {p + "mixer_input"});
     out.b_projection = b.parameter(p + "gdn/b_projection", {heads, h}, {p + "mixer_input"});
     out.a_log        = b.direct(p + "gdn/a_log", {heads}, QType::FP32);
