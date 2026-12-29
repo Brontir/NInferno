@@ -12,13 +12,13 @@ namespace ninferno::ops::hc {
 
 struct Int8Mix {
     WRef down, up;
-    Fmt down_format       = Fmt::Q8;
     Fmt up_format         = Fmt::Q8;
     int rows              = 0; // of down: the rank, and the inject rows if they are merged into it
     int hidden            = 0;
     int tokens            = 0;
     float eps             = 0;
     Qwen4HcEntry entry    = Qwen4HcEntry::Combine;
+    Fmt down_format       = Fmt::Q8;
     const float* residual = nullptr;
     const __nv_bfloat16* block = nullptr;
     const float* inject        = nullptr;
