@@ -59,6 +59,9 @@ quantized_weight::PackedWeight make_q8_g32_fp16_weight(std::int32_t n, std::int3
 quantized_weight::PackedWeight make_nvfp4_weight(std::int32_t n, std::int32_t k,
                                                  std::uint32_t seed);
 quantized_weight::PackedWeight make_fp8_weight(std::int32_t n, std::int32_t k, std::uint32_t seed);
+// Its multipliers are FP32 words no BF16 word holds.
+quantized_weight::PackedWeight make_fp8_f32_weight(std::int32_t n, std::int32_t k,
+                                                   std::uint32_t seed);
 
 // Whether this build runs the weights `generator` makes: every format does, through the generic
 // path where no native kernel is built.
@@ -69,7 +72,8 @@ inline bool generator_runs(WeightGenerator, std::string_view) { return true; }
 inline bool generator_runs(WeightGenerator generator, ops::LinearPolicy policy,
                            std::string_view label) {
     if (!generator_runs(generator, label)) { return false; }
-    if (generator != make_fp8_weight || policy != ops::LinearPolicy::AllowA8 ||
+    const bool fp8 = generator == make_fp8_weight || generator == make_fp8_f32_weight;
+    if (!fp8 || policy != ops::LinearPolicy::AllowA8 ||
         fp8_mma_available()) {
         return true;
     }

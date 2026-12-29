@@ -7,49 +7,80 @@
 #include <stdexcept>
 
 namespace ninferno::ops::detail {
+// A kernel's operands by the word the weight stores a row's multiplier in: __nv_bfloat16
+// (fp8_e4m3fn_row_bf16) or float (fp8_e4m3fn_row_f32).
+template <class Scale>
 struct Fp8A16Operands {
     const __nv_bfloat16* x;
     const std::uint8_t* codes;
-    const __nv_bfloat16* scales;
+    const Scale* scales;
     int rows, k, tokens;
 };
 
+template <class Scale>
 struct Fp8A8Operands {
     const std::uint8_t* x;
     const float* x_scales;
     const std::uint8_t* codes;
-    const __nv_bfloat16* scales;
+    const Scale* scales;
     int rows, k, tokens;
 };
 
-inline Fp8A16Operands fp8_a16_operands(const Tensor& x, const Weight& w) {
-    return {static_cast<const __nv_bfloat16*>(x.data),
-            static_cast<const std::uint8_t*>(w.qdata),
-            static_cast<const __nv_bfloat16*>(w.scales),
-            w.n,
-            w.k,
-            x.ne[1]};
+// The same before a launcher picks the kernel of the weight's multipliers (with_fp8_scales).
+struct Fp8A16Call {
+    Fp8A16Operands<void> operands;
+    bool f32_scales;
+
+    template <class Scale>
+    Fp8A16Operands<Scale> typed() const {
+        const auto& p = operands;
+        return {p.x, p.codes, static_cast<const Scale*>(p.scales), p.rows, p.k, p.tokens};
+    }
+};
+
+struct Fp8A8Call {
+    Fp8A8Operands<void> operands;
+    bool f32_scales;
+
+    template <class Scale>
+    Fp8A8Operands<Scale> typed() const {
+        const auto& p = operands;
+        return {p.x,    p.x_scales, p.codes, static_cast<const Scale*>(p.scales),
+                p.rows, p.k,        p.tokens};
+    }
+};
+
+inline Fp8A16Call fp8_a16_operands(const Tensor& x, const Weight& w) {
+    return {{static_cast<const __nv_bfloat16*>(x.data), static_cast<const std::uint8_t*>(w.qdata),
+             w.scales, w.n, w.k, x.ne[1]},
+            w.qtype == QType::FP8_E4M3FN_ROW_F32};
 }
 
-inline Fp8A8Operands fp8_a8_operands(const Weight& w, Fp8A8Workspace x, int tokens) {
-    return {x.codes,
-            x.scales,
-            static_cast<const std::uint8_t*>(w.qdata),
-            static_cast<const __nv_bfloat16*>(w.scales),
-            w.n,
-            w.k,
-            tokens};
+inline Fp8A8Call fp8_a8_operands(const Weight& w, Fp8A8Workspace x, int tokens) {
+    return {{x.codes, x.scales, static_cast<const std::uint8_t*>(w.qdata), w.scales, w.n, w.k,
+             tokens},
+            w.qtype == QType::FP8_E4M3FN_ROW_F32};
+}
+
+// Calls `launch` with the operands typed by the weight's multipliers.
+template <class Call, class Launch>
+inline void with_fp8_scales(const Call& call, const Launch& launch) {
+    if (call.f32_scales)
+        launch(call.template typed<float>());
+    else
+        launch(call.template typed<__nv_bfloat16>());
 }
 
 // Private template admission is independent of the public finite shape registry.
 template <class Schedule, class Operands>
 inline void validate_fp8_operands(const Operands& p) {
     if (p.rows <= 0 || p.k <= 0 || p.tokens <= 0 || p.k % 32 || !aligned_to(p.x, 16) ||
-        !aligned_to(p.codes, 16) || !aligned_to(p.scales, 2))
+        !aligned_to(p.codes, 16) || !aligned_to(p.scales, sizeof(*p.scales)))
         throw std::invalid_argument("FP8 templates require positive N/K/T and aligned operands");
     if constexpr (requires { p.x_scales; }) {
-        if (!aligned_to(p.x_scales, 4) || !aligned_to(p.scales, 4))
-            throw std::invalid_argument("FP8 A8 requires scales aligned to four bytes");
+        // The A8 kernels read two rows' multipliers in one load.
+        if (!aligned_to(p.x_scales, 4) || !aligned_to(p.scales, 2 * sizeof(*p.scales)))
+            throw std::invalid_argument("FP8 A8 requires aligned token scales and scale pairs");
     }
     if constexpr (Schedule::kStaticK > 0) {
         if (p.k != Schedule::kStaticK)

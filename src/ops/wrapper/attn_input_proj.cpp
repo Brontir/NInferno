@@ -132,7 +132,7 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& q, Te
 #endif
     }
 
-    if (weight.qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(weight.qtype)) {
         constexpr std::int32_t kHidden = 5120;
         constexpr std::int32_t kQRows  = 6144;
         constexpr std::int32_t kKvRows = 1024;
@@ -265,6 +265,7 @@ bool attn_input_proj_fused_supported(QType parent_qtype, std::int32_t input_rows
     switch (parent_qtype) {
     case QType::BF16:
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         return pair_geometry;
     case QType::NVFP4:
         return pair_geometry && detail::kNativeNvfp4;
@@ -301,6 +302,7 @@ std::size_t attn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::in
         return detail::nvfp4_attn_input_workspace_capacity_bytes(policy, min_tokens, max_tokens);
 #endif
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         if (parent_rows != detail::Fp8N14336K5120::kOutputRows ||
             input_rows != detail::Fp8N14336K5120::kInputRows) {
             throw std::invalid_argument("attn_input_proj workspace: unsupported FP8 profile");

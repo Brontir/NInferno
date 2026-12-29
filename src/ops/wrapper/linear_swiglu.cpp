@@ -45,6 +45,7 @@ bool registered_shape(QType qtype, std::int32_t gate_up_rows, std::int32_t k) {
     case QType::NVFP4:
         return detail::kNativeNvfp4 && detail::nvfp4_linear_swiglu_registered(gate_up_rows, k);
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         return detail::fp8_linear_swiglu_registered(gate_up_rows, k);
     default:
         return false;
@@ -93,7 +94,7 @@ own_linear_swiglu_workspace_capacity_bytes(QType qtype, std::int32_t gate_up_row
         return detail::nvfp4_linear_swiglu_workspace_capacity_bytes(policy, min_tokens, max_tokens);
 #endif
     }
-    if (qtype == QType::FP8_E4M3FN_ROW_BF16 && gate_up_rows == 34816 && input_rows == 5120) {
+    if (detail::fp8_row_scaled(qtype) && gate_up_rows == 34816 && input_rows == 5120) {
         return detail::fp8_linear_swiglu_workspace_capacity_bytes(policy, min_tokens, max_tokens);
     }
     throw std::invalid_argument("linear_swiglu workspace: unsupported weight format");
@@ -241,7 +242,7 @@ void linear_swiglu(const Tensor& x, const Weight& gate_up_weight, Tensor& out, L
         gate_up_weight.group_size == 32 && gate_up_weight.group == 32 &&
         gate_up_weight.qhigh == nullptr && gate_up_weight.high_plane_bytes == 0 && common_row_split;
     const bool nvfp4_weight = large_shape && gate_up_weight.qtype == QType::NVFP4;
-    const bool fp8_weight   = large_shape && gate_up_weight.qtype == QType::FP8_E4M3FN_ROW_BF16;
+    const bool fp8_weight   = large_shape && detail::fp8_row_scaled(gate_up_weight.qtype);
     if (!q4_weight && !q8_weight && !nvfp4_weight && !fp8_weight) {
         throw std::invalid_argument("linear_swiglu: unsupported weight");
     }

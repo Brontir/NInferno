@@ -58,7 +58,7 @@ int verify_preserved(const GuardedDeviceBuffer& device, std::span<const std::uin
     return 1;
 }
 
-int run_shape(std::int32_t n, std::int32_t k, std::int32_t first_a8, std::uint32_t seed) {
+int run_shape(QType qtype, std::int32_t n, std::int32_t k, std::int32_t first_a8, std::uint32_t seed) {
     std::vector<Invocation> invocations{
         Invocation{1, ops::LinearPolicy::A16Only},
         Invocation{2, ops::LinearPolicy::A16Only},
@@ -86,7 +86,7 @@ int run_shape(std::int32_t n, std::int32_t k, std::int32_t first_a8, std::uint32
         invocations.push_back({columns, ops::LinearPolicy::A16Only});
     constexpr std::int32_t kMaximumTokens = 1025;
     quantized_weight::PackedWeight host_weight =
-        quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, n, k, seed);
+        quantized_weight::make_patterned_weight(qtype, n, k, seed);
     const std::vector<std::int32_t> rows = sampled_indices(n);
     const std::vector<float> materialized_weight =
         quantized_weight::materialize_rows_fp32(host_weight, rows);
@@ -111,7 +111,7 @@ int run_shape(std::int32_t n, std::int32_t k, std::int32_t first_a8, std::uint32
         Tensor x(device_activation.data(), DType::BF16, {k, invocation.tokens});
         Tensor residual(output.data(), DType::BF16, {n, invocation.tokens});
         const std::size_t capacity = ops::linear_add_workspace_capacity_bytes(
-            QType::FP8_E4M3FN_ROW_BF16, n, k, invocation.policy, invocation.tokens,
+            qtype, n, k, invocation.policy, invocation.tokens,
             invocation.tokens);
         GuardedDeviceBuffer scratch(std::max<std::size_t>(capacity, 256));
         WorkspaceArena workspace(DeviceSpan{scratch.data(), std::max<std::size_t>(capacity, 256)});
@@ -200,21 +200,21 @@ int run_shape(std::int32_t n, std::int32_t k, std::int32_t first_a8, std::uint32
     failures += verify_preserved(device_weight, host_weight.payload, "FP8 linear_add weight");
 
     const std::size_t a16_interval = ops::linear_add_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, n, k, ops::LinearPolicy::A16Only, 1, 2048);
+        qtype, n, k, ops::LinearPolicy::A16Only, 1, 2048);
     const std::size_t pre_boundary = ops::linear_add_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, n, k, ops::LinearPolicy::AllowA8, 1, first_a8 - 1);
+        qtype, n, k, ops::LinearPolicy::AllowA8, 1, first_a8 - 1);
     const std::size_t hot_interval = ops::linear_add_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, n, k, ops::LinearPolicy::AllowA8, 1, 48);
+        qtype, n, k, ops::LinearPolicy::AllowA8, 1, 48);
     const std::size_t exact_48 = ops::linear_add_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, n, k, ops::LinearPolicy::AllowA8, 48, 48);
+        qtype, n, k, ops::LinearPolicy::AllowA8, 48, 48);
     const std::size_t through_1024 = ops::linear_add_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, n, k, ops::LinearPolicy::AllowA8, 1, 1024);
+        qtype, n, k, ops::LinearPolicy::AllowA8, 1, 1024);
     const std::size_t exact_1024 = ops::linear_add_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, n, k, ops::LinearPolicy::AllowA8, 1024, 1024);
+        qtype, n, k, ops::LinearPolicy::AllowA8, 1024, 1024);
     // Without tensor mma.sync (Volta) a prefill call of 17 tokens or more decodes its rows to FP16
     // for CUTLASS (volta_cutlass_runs): an interval reserves its widest call's decoded copy.
     const auto volta = [&](std::int32_t max_tokens) {
-        return ops::detail::generic::volta_prefill_workspace_bytes(QType::FP8_E4M3FN_ROW_BF16, n, k,
+        return ops::detail::generic::volta_prefill_workspace_bytes(qtype, n, k,
                                                                    max_tokens, false);
     };
     const bool contract =
@@ -242,8 +242,10 @@ int main() {
         return 77;
     }
     int failures = 0;
-    failures += run_shape(5120, 6144, 17, 861U);
-    failures += run_shape(5120, 17408, 20, 863U);
+    for (const QType qtype : {QType::FP8_E4M3FN_ROW_BF16, QType::FP8_E4M3FN_ROW_F32}) {
+        failures += run_shape(qtype, 5120, 6144, 17, 861U);
+        failures += run_shape(qtype, 5120, 17408, 20, 863U);
+    }
     std::cout << (failures == 0 ? "OK" : "FAIL") << " FP8 linear_add\n";
     return failures == 0 ? 0 : 1;
 }

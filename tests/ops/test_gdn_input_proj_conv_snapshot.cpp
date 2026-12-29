@@ -1276,7 +1276,7 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPol
     Tensor v                          = value.tensor();
     Tensor z_output                   = z.tensor();
     const std::size_t workspace_bytes = ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, policy, 1, tokens, tokens);
+        parent.view().qtype, kRows, kHidden, policy, 1, tokens, tokens);
     WorkspaceArena workspace(std::max<std::size_t>(256, workspace_bytes));
 
     ops::gdn_input_proj_conv_snapshot(x, parent.view(), conv, conv_state, Tensor{}, initial,
@@ -1330,14 +1330,14 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPol
     return failures;
 }
 
-int run_fp8() {
+int run_fp8(QType qtype) {
     constexpr std::int32_t kHidden    = 5120;
     constexpr std::int32_t kValueRows = 6144;
     constexpr std::int32_t kZRows     = 6144;
     constexpr std::int32_t kChannels  = 10240;
     constexpr std::int32_t kRows      = kChannels + kZRows;
     DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, 929U));
+        quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 929U));
 
     int failures = 0;
     failures += run_fp8_case(parent, 1, ops::LinearPolicy::A16Only, 2, true);
@@ -1361,7 +1361,7 @@ int run_fp8() {
         const bool uses_a8                   = width * batch >= 17;
         const std::size_t workspace_bytes =
             ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
-                QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, batch,
+                qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, batch,
                 width, width);
         return run_batched_case(
             "FP8 AllowA8 B=" + std::to_string(batch) + " W=" + std::to_string(width), kHidden,
@@ -1386,7 +1386,7 @@ int run_fp8() {
                                                   snapshot_base, q, k, v, z,
                                                   ops::LinearPolicy::AllowA8, workspace, nullptr);
             },
-            QType::FP8_E4M3FN_ROW_BF16);
+            qtype);
     };
     failures += run_batched(4, 2, {4, 2}, 937U);
     failures += run_batched(16, 8, {16, 13, 11, 7, 5, 3, 2, 1}, 941U);
@@ -1476,7 +1476,8 @@ int main() {
     failures += run_q4_q5();
     failures += run_q8();
     failures += run_nvfp4();
-    failures += run_fp8();
+    failures += run_fp8(QType::FP8_E4M3FN_ROW_BF16);
+    failures += run_fp8(QType::FP8_E4M3FN_ROW_F32);
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gdn_input_proj_conv_snapshot\n";
     return failures == 0 ? 0 : 1;
 }

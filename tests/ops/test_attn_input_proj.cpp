@@ -78,7 +78,7 @@ int run_target_projection_case(DevicePackedWeight& parent, DevicePackedWeight* g
                                                       k = key.tensor(), v = value.tensor();
     const auto capacity =
         dual ? 0
-             : ops::attn_input_proj_workspace_capacity_bytes(QType::FP8_E4M3FN_ROW_BF16, 14336,
+             : ops::attn_input_proj_workspace_capacity_bytes(parent.view().qtype, 14336,
                                                              hidden, policy, tokens, tokens);
     GuardedDeviceBuffer scratch(std::max<std::size_t>(capacity, 1));
     DeviceArena workspace(DeviceSpan{scratch.data(), std::max<std::size_t>(capacity, 1)});
@@ -468,22 +468,22 @@ int run_nvfp4_target() {
     return failures;
 }
 
-int run_fp8_target() {
+int run_fp8_target(QType qtype) {
     constexpr std::int32_t kHidden = 5120;
     constexpr std::int32_t kRows   = 14336;
     DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, 349U));
+        quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 349U));
 
     int failures = 0;
     for (auto policy : {ops::LinearPolicy::A16Only, ops::LinearPolicy::AllowA8}) {
         std::size_t peak = 0;
         for (int t = 1; t <= 128; ++t) {
             peak = std::max(peak, ops::attn_input_proj_workspace_capacity_bytes(
-                                      QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, policy, t, t));
+                                      qtype, kRows, kHidden, policy, t, t));
             failures += run_target_projection_case(parent, nullptr, t, policy);
         }
         const auto interval = ops::attn_input_proj_workspace_capacity_bytes(
-            QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, policy, 1, 128);
+            qtype, kRows, kHidden, policy, 1, 128);
         if (interval != peak || (policy == ops::LinearPolicy::A16Only && interval != 0)) {
             std::cerr << "FP8 attention projection workspace interval mismatch\n";
             ++failures;
@@ -661,9 +661,9 @@ int run_weight_inputs() {
             failures += run_target_projection_case(qk, &gv, t, ops::LinearPolicy::A16Only, t == 17);
         }
     }
-    {
+    for (const QType qtype : {QType::FP8_E4M3FN_ROW_BF16, QType::FP8_E4M3FN_ROW_F32}) {
         DevicePackedWeight parent(
-            quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, 14336, 5120, 349U));
+            quantized_weight::make_patterned_weight(qtype, 14336, 5120, 349U));
         for (const auto policy : {ops::LinearPolicy::A16Only, ops::LinearPolicy::AllowA4}) {
             for (const int t : {1, 17, 129}) {
                 failures += run_target_projection_case(parent, nullptr, t, policy, t == 17);
@@ -695,7 +695,8 @@ int main(int argc, char** argv) {
         failures += run_q4_q5();
         failures += run_bf16_target();
         failures += run_nvfp4_target();
-        failures += run_fp8_target();
+        failures += run_fp8_target(QType::FP8_E4M3FN_ROW_BF16);
+        failures += run_fp8_target(QType::FP8_E4M3FN_ROW_F32);
         failures += run_q8_target();
         failures += run_q8_companion();
     }

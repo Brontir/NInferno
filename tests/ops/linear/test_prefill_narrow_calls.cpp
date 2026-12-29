@@ -36,6 +36,7 @@
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
+#include "ops/linear/fp8/fp8_format.h"
 #include "ops/linear/fp8/fp8_policy.h"
 #include "ops/op_tester.h"
 
@@ -405,6 +406,11 @@ constexpr Registered kRegistered[] = {
     {QType::FP8_E4M3FN_ROW_BF16, {34816, 5120}, Op::SwiGlu, false},
     {QType::FP8_E4M3FN_ROW_BF16, {5120, 6144}, Op::Add, false},
     {QType::FP8_E4M3FN_ROW_BF16, {5120, 17408}, Op::Add, false},
+    {QType::FP8_E4M3FN_ROW_F32, {14336, 5120}, Op::Store, false},
+    {QType::FP8_E4M3FN_ROW_F32, {16384, 5120}, Op::Store, false},
+    {QType::FP8_E4M3FN_ROW_F32, {34816, 5120}, Op::SwiGlu, false},
+    {QType::FP8_E4M3FN_ROW_F32, {5120, 6144}, Op::Add, false},
+    {QType::FP8_E4M3FN_ROW_F32, {5120, 17408}, Op::Add, false},
     {QType::Q8_G32_FP16, {12288, 2048}, Op::SwiGlu, false},
     {QType::Q8_G32_FP16, {34816, 5120}, Op::SwiGlu, false},
     {QType::Q8_G32_FP16, {2048, 4096}, Op::Add, true},
@@ -419,14 +425,15 @@ constexpr Registered kRegistered[] = {
 // add a token up alike in calls of any width.
 bool quantizes(QType qtype, ops::LinearPolicy policy) {
     if (policy == ops::LinearPolicy::A16Only || qtype == QType::BF16) return false;
-    return qtype != QType::FP8_E4M3FN_ROW_BF16 || ops::detail::fp8_a8_allowed(policy);
+    return !ops::detail::fp8_row_scaled(qtype) || ops::detail::fp8_a8_allowed(policy);
 }
 
 int check_projections(int& cases) {
     int failures = 0;
     // One parent: attention's q, gate, k and v, and the Gated DeltaNet's qkv and z.
     for (const QType qtype :
-         {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::Q8_G32_FP16, QType::BF16}) {
+         {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::FP8_E4M3FN_ROW_F32, QType::Q8_G32_FP16,
+          QType::BF16}) {
         if (!qtype_runs(qtype, "the input projections")) continue;
         const bool q8                = qtype == QType::Q8_G32_FP16; // the 35B's, of 2048 values
         const std::int32_t hidden    = q8 ? 2048 : 5120;

@@ -1,6 +1,7 @@
 #include "ninferno/ops/weight_input.h"
 
 #include "ops/common/native_nvfp4.h"
+#include "ops/linear/fp8/fp8_format.h"
 
 #include <algorithm>
 #include <array>
@@ -171,7 +172,7 @@ ProjectionWeights input_projection(std::span<const WeightInput, 4> inputs, bool 
         const auto format = contiguous_weight_region(joined).parent->geometry.format;
         const bool supported = (moe && format == QType::Q8_G32_FP16) ||
                                (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
-                                          format == QType::FP8_E4M3FN_ROW_BF16 ||
+                                          detail::fp8_row_scaled(format) ||
                                           (attention && format == QType::BF16)));
         if (!supported) return prepare_segmented_projection_weights(inputs);
         return single(inputs);

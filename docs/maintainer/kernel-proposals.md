@@ -7239,3 +7239,14 @@ counters. One-stream wall time was 51.8765 → 50.9790 ms (1.0176×).
 Two streams measured 68.1160 → 68.0970 ms and four 91.0560 → 91.0370 ms.
 Peak temperature was 73 °C in profiling and 74 °C in live checks.
 The five-percent test applies to the kernel only.
+
+## FP32 row multipliers on the registered FP8 kernels
+
+- Regime: `fp8_e4m3fn_row_f32` at the registered FP8 shapes, linear, linear_add, linear_swiglu and the fused attention and GDN inputs, every width, all boards. NVIDIA's `Qwen3.8-27B-NVFP4` stores its attention and GDN projections this way.
+- Weight: 60 % of the busy time of a 16K prompt of that model on an RTX 5090 (rmma of `Fp8RowF32Decoder`: 44.3 % store, 15.6 % add).
+- Law: the generic register MMA multiplies BF16 activations, 209.5 TFLOP/s on that board, and the FP8 A8 kernels of the same shapes E4M3 ones, 838. Neither depends on the word of the multiplier, which enters once a row, behind the K loop. Measured before the change at 1,024 tokens: `[14336,5120]` 770 us against 231 with BF16 multipliers, `[5120,6144]` 371 against 94.
+- Variant: the scale's type is a template parameter of the six FP8 kernels, BF16 or FP32. The launchers pick it from the weight.
+- Prediction (frozen 2026-12-29): FP32 multipliers run in the time of BF16 ones, within 3 %, at every width. A 16K prompt of the model goes from 6.6K to 12.5K to 13.5K tokens a second on an RTX 5090. The RTX 3090 has no E4M3 MMA: only the choice among its BF16 kernels changes there.
+- Prototype: `ninferno_linear_bench --qtype fp8r32 --policy a8` at the two shapes.
+- Cost: a second instance of each FP8 kernel in the binary.
+- Acceptance / refutation (frozen): at least 10K tokens a second at 16K; refuted below 8.5K. The kernels of BF16 multipliers within 1 % of themselves before. No served group of 1, 4 or 8 requests more than 1 % slower. The mean KLD of a prompt against `--activations exact` at most a quarter higher than before.

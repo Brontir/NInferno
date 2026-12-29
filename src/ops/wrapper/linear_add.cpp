@@ -93,6 +93,7 @@ bool registered_shape(QType qtype, std::int32_t n, std::int32_t k) {
     case QType::NVFP4:
         return detail::kNativeNvfp4 && detail::nvfp4_linear_add_registered(n, k);
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         return detail::fp8_linear_add_registered(n, k);
     default:
         return false;
@@ -165,7 +166,7 @@ static std::size_t own_linear_add_workspace_capacity_bytes(QType qtype, std::int
                                                                  min_tokens, max_tokens);
 #endif
     }
-    if (qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(qtype)) {
         const bool supported = (output_rows == detail::Fp8N5120K6144::kOutputRows &&
                                 input_rows == detail::Fp8N5120K6144::kInputRows) ||
                                (output_rows == detail::Fp8N5120K17408::kOutputRows &&
@@ -339,7 +340,7 @@ void linear_add(const Tensor& x, const Weight& w, Tensor& residual_out, LinearPo
 #endif
     }
 
-    if (w.qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(w.qtype)) {
         (void)detail::validate_fp8_weight(w, "fp8 linear_add");
         const bool supported_shape = (w.n == detail::Fp8N5120K6144::kOutputRows &&
                                       w.k == detail::Fp8N5120K6144::kInputRows) ||
