@@ -595,6 +595,11 @@ bool taken_by_name(const fs::path& artifact) {
     return fs::exists(artifact.string() + ".by-name", ec);
 }
 
+// Whether `quant` is the whole name, with its folder or without, of the file `name` was made from.
+bool whole_name(const ConvertedName& name, const std::string& quant) {
+    return ascii_lower(quant.substr(quant.find_last_of('/') + 1)) == ascii_lower(name.stem);
+}
+
 // The complete conversions in `commit_dir` converted_artifact chooses from: those matching `quant`
 // and `recipe`, narrowed to the one whose own label `quant` is where it is part of another's. One
 // that only its name takes matches that name alone.
@@ -610,8 +615,7 @@ std::vector<fs::path> converted_matches(const fs::path& commit_dir, const std::s
             continue;
         }
         if (taken_by_name(path)) {
-            const auto file = quant.substr(quant.find_last_of('/') + 1);
-            if (ascii_lower(file) == ascii_lower(name->stem)) { found.emplace_back(path, *name); }
+            if (whole_name(*name, quant)) { found.emplace_back(path, *name); }
             continue;
         }
         const bool matches =
@@ -717,7 +721,8 @@ std::optional<fs::path> cached_conversion_with_drafters(const fs::path& cache,
     // (acquire_model: cache_current), text only without --with-drafters; kept where it is gone.
     std::error_code gone;
     const bool download = fs::exists(root / "snapshots" / *commit, gone);
-    // Complete conversions of exactly this label, the recipe and the --vision kind the start
+    // Complete conversions of exactly this label (or of this file, where only its name takes it),
+    // the recipe and the --vision kind the start
     // converts ([0] text, [1] --vision), each with whether the start serves it with drafters: of
     // the newest epoch's directory of the commit that holds one (hub_conversion_roots).
     std::vector<std::pair<fs::path, bool>> found[2];
@@ -727,7 +732,8 @@ std::optional<fs::path> cached_conversion_with_drafters(const fs::path& cache,
             const auto path = entry.path();
             const auto name = converted_name(path);
             if (!name || !complete(path, false) || (!recipe.empty() && name->recipe != recipe) ||
-                ascii_lower(name->label) != ascii_lower(quant)) {
+                !(taken_by_name(path) ? whole_name(*name, quant)
+                                      : ascii_lower(name->label) == ascii_lower(quant))) {
                 continue;
             }
             found[name->vision].emplace_back(path, (!download || cache_serves(path)) &&
