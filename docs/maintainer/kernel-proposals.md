@@ -1968,6 +1968,45 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### Causal attention, gated two-head panels
+
+Prediction before integration. Keep the released stripe merge for decode
+and for a sub-wave grid. At least one CTA per SM is available when a
+two-head panel covers four adjacent warps and H times batch times width
+is at least twice the SM count. Limit this to gated stores. Empty splits
+have no contribution, so avoid loading their partials, halve the number
+of replicated statistics and reduce only four or eight lanes. Preserve
+the order of active terms. A scalar fallback protects offset BF16 views.
+
+Expect the largest gain for short visible lengths inside a wider
+capture. With all splits active the bandwidth term is unchanged. Check
+the original short merge bytewise and compare the gated result to
+ungated attention followed by sigmoid multiplication at changing live
+lengths. A paired trace must hold all non-merge nodes fixed.
+
+Results against 2206ee76a. In the first direct comparison, 533 of
+634 in-scope cases on nine devices reached 1.05x, geometric mean
+1.385x, worst 0.950x. The second sweep mixed query/KV head counts,
+active lengths, output offsets and masks. It reached 1.05x in 369
+of 416 enabled cases on eight devices, geometric mean 1.310x, worst
+0.923x. Both sweeps use the released short merge as control and
+compare all output bytes, including guards. The second uses a common
+output address across implementations. A prototype that compared
+different offsets within the same check was discarded.
+
+Matched recurring graphs at 1, 4 and 8 streams on five GPUs. Across
+the 18 matched groups that reach the panel, the geometric mean ratio
+of summed merge node times is 2.024x, minimum 1.134x. On Qwen3.8 27B
+at four streams, the dominant groups' 16 calls take 142.97 to 67.76,
+97.76 to 54.83, 178.12 to 54.30 and 113.57 to 49.43 us on 3060,
+4060 Ti, 4070 Ti and 4090 respectively. On Qwen4 35B at eight streams
+on 5090 the two groups' 11 calls take 23.27 to 20.53 and 37.39 to
+23.86 us. Groups must match every node, grid, block and count after
+accounting for the panel's own geometry. Nonmatching graphs are
+excluded. Ten deterministic answer checks matched. The independent
+round ratios range from 0.9995x to 1.0032x. The gain is local to
+the merge and there are losses on some small isolated calls.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
