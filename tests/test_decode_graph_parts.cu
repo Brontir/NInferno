@@ -1,4 +1,4 @@
-// capture_if (core/decode_graph.h): the device runs or skips the parts of a captured graph at each
+// DecodeGraphDefinition::part (core/decode_graph.h): the device runs or skips the parts of a captured graph at each
 // replay. A chain of steps, each but the first a part inside the one before, stops where a value on
 // the device says so. Every step changes a buffer in a way that shows a step lost, doubled or out
 // of order, and the work behind the chain must find all of it done.
@@ -161,14 +161,12 @@ int main() {
         }
         replay(graph, 11, "after a part that threw");
 
-        // Outside a capture there is nothing to add a part to.
-        threw = false;
-        try {
-            ninferno::DecodeGraphDefinition::part(
-                device.stream, [](cudaGraphConditionalHandle) {}, [] {});
-        } catch (const std::logic_error&) { threw = true; }
-        if (!threw) {
-            std::cerr << "a part outside a capture was taken\n";
+        // Outside a capture the part just runs, and nobody asks the condition.
+        bool asked = false, ran = false;
+        ninferno::DecodeGraphDefinition::part(
+            device.stream, [&](cudaGraphConditionalHandle) { asked = true; }, [&] { ran = true; });
+        if (asked || !ran) {
+            std::cerr << "a part outside a capture did not just run\n";
             ++failures;
         }
         std::cout << (failures == 0 ? "OK" : "FAIL") << " decode graph parts\n";
