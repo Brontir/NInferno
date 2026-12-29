@@ -431,6 +431,12 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
     const auto p = projected_prefix(source, positions, counts, selectors, keys, values, tables,
                                     capacity, pitch, plan);
     const dim3 grid(plan.max_count, positions.ne[1]);
+    if (!tables && keys.dtype == DType::BF16 &&
+        source.transform == KVCachePrefixProjection::Transform::DraftRope) {
+        append_draft_ring_kernel<<<grid, 256, 0, stream>>>(p);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const auto launch = [&]<int D, bool Rotate = true, class Params>(const Params& params) {
         if (tables) {
             append_projected_prefix_kernel<D, true, Params, Rotate>

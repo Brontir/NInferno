@@ -1876,6 +1876,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   cache has room for it (a fixed cache, or one already holding every expert), and layer-major
   prefill (one staging a layer a prompt).
 
+### Publish rounded DFlash2 prefix keys and FP16 values directly to a BF16 ring
+
+In Qwen3.8 27B traces on five boards, the per-layer context path for
+DFlash2 shows five D128 plain RMSNorm calls, five single-K full-head
+rotations and five BF16 cyclic prefix copies in the same graphs.
+Each group of three takes about 3–5 µs per layer. Try one CTA per live
+column, one warp per head, normalizing the projected key with the exact
+D128 reduction order. Keep the BF16 boundary after the norm and again
+after RoPE. Convert the value with the existing saturating FP16 helper.
+Store directly to the existing ring address. Avoid reading skipped
+columns. Test preloading operands, phase sharing and register pressure.
+
+Target a 25–45% latency reduction for the three operations combined at
+8–32 columns. Expect less on long grids if the FP64 phase work dominates.
+Include low and high positions, ring wrap, empty and partial counts,
+shuffled selectors, padded ring storage, shared weights, odd widths,
+and finite values around FP16 limits. Compare every cache byte, including
+untouched storage. Keep ordinary G64 DFlash (#2001), Dense bias and
+rotation (#1996), paged storage, two-head and D64 paths unchanged. Earlier
+#1930 handles projected MMA context heads with other rounding boundaries.
+
+An initial attempt failed on a 5090 at width 7, batch 3. In the high half, compiler
+contraction rounded the other product first. One BF16 word changed from 3d16 to 3d15. Explicit
+fmaf with the same product order as standalone RoPE fixed it. The corrected screen on 7 GPUs
+ranged from 1.914× with early operand loads alone to 2.222× for all eight heads, coalesced
+frequency reads, replicated inverse and early V store. Four and two heads per CTA reached
+2.150× and 2.088×.
+
+Against the three separate calls at 2206ee76a on 7 GPUs, 18 mirrored rounds of 20 operations.
+Across 41 shapes per GPU, 3.812 → 1.741 µs, 2.221× paired, 287/287 ≥1.05×, minimum 1.6569×. At
+8–32 allocated columns with capacity 2048, 3.570 → 1.637 µs, 2.243× paired, 112/112 ≥1.05×,
+minimum 2.0562×. Each run also checked 22 edge cases. Every byte of the cache, untouched slots
+and guards matched. Use one warp per head, one CTA per live column, two BF16 key roundings and
+the existing FP16 value conversion. Scope is the single cyclic D128 eight-head DraftRope path.
+
+Qwen3.8 27B model groups, 18.416 → 8.664 µs, 2.069× paired, 20/20 ≥1.05×, minimum 1.7971×.
+722/740 candidate replays matched across four runs and 722/722 belonged to groups reaching
+1.05×. 8 graph signatures failed the full match. All 8 unprofiled checks matched hashes and
+counters. These measurements do not establish an end-to-end speedup.
+
 ### AH. MoE expert offload: file-resident layers' misses fetched by host readers (#1574, PR #1586): built before its entry
 - **Regime.** Generic MoE under `--expert-offload` where the host cannot pin every routed layer's
   banks (RAM below the routed bytes plus the rest of the start's pinned memory): the last routed

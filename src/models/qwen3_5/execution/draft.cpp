@@ -223,6 +223,26 @@ void append_context_impl(Context& state, const Tensor& features, const Tensor& p
                     value.view({dimension(config.attention.key_width()), layer_columns});
                 ops::linear_pair(context, weight.context_key.weight, weight.context_value.weight,
                                  key_flat, value_flat, state.execution.device.stream);
+                if (!int8_ring && config.attention.head_dim == 128 &&
+                    config.attention.num_key_value_heads == 8 && config.rope_theta == 1.e7F &&
+                    aligned_to(weight.key_norm.data, 4) && aligned_to(key_flat.data, 16)) {
+                    // The BF16 ring writer rounds K before and after the full-head rotation.
+                    const ops::KVCachePrefixProjection source{
+                        key_flat,
+                        value_flat,
+                        {},
+                        {},
+                        weight.key_norm,
+                        {},
+                        config.rms_norm_eps,
+                        1.f,
+                        ops::KVCachePrefixProjection::Transform::DraftRope};
+                    ops::kv_cache_append_prefix(source, local_positions.view({local_width, batch}),
+                                                local_counts, lanes, local_envelope,
+                                                dflash_state(state).local_layer(layer),
+                                                state.execution.device.stream);
+                    continue;
+                }
                 Tensor key = layer_roots.key.view({dimension(config.attention.head_dim),
                                                    dimension(config.attention.num_key_value_heads),
                                                    layer_columns});
