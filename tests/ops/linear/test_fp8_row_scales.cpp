@@ -42,17 +42,21 @@ struct Case {
 };
 
 constexpr Case kCases[] = {
-    {"linear", Op::Store, 14336, 5120},        {"linear", Op::Store, 16384, 5120},
-    {"linear", Op::Store, 34816, 5120},        {"linear", Op::Store, 5120, 6144},
-    {"linear", Op::Store, 5120, 17408},        {"linear_add", Op::Add, 5120, 6144},
-    {"linear_add", Op::Add, 5120, 17408},      {"linear_swiglu", Op::SwiGlu, 34816, 5120},
+    {"linear", Op::Store, 14336, 5120},
+    {"linear", Op::Store, 16384, 5120},
+    {"linear", Op::Store, 34816, 5120},
+    {"linear", Op::Store, 5120, 6144},
+    {"linear", Op::Store, 5120, 17408},
+    {"linear_add", Op::Add, 5120, 6144},
+    {"linear_add", Op::Add, 5120, 17408},
+    {"linear_swiglu", Op::SwiGlu, 34816, 5120},
     {"attn_input_proj", Op::AttnInput, 14336, 5120},
     {"gdn_input_proj", Op::GdnInput, 16384, 5120},
 };
 
-constexpr std::array kTokens{1,   2,   3,   4,   5,   8,   16,  17,  24,  32,  33,  48,
-                             64,  65,  96,  128, 129, 192, 193, 256, 257, 288, 289, 384,
-                             385, 512, 513, 768, 769, 1024, 1025};
+constexpr std::array kTokens{1,   2,   3,   4,   5,   8,   16,  17,   24,  32,  33,
+                             48,  64,  65,  96,  128, 129, 192, 193,  256, 257, 288,
+                             289, 384, 385, 512, 513, 768, 769, 1024, 1025};
 constexpr std::int32_t kWidest = 1025;
 
 // Codes of one value a column, positive so that a gate stays positive: 1, 1.5, 1.25 and 2.
@@ -69,9 +73,10 @@ std::vector<float> scales(const Case& c, bool bf16_values) {
     for (std::int32_t row = 0; row < c.n; ++row) {
         const auto h = qw::detail::mix64(static_cast<std::uint64_t>(row) ^ 0x5ca1eULL);
         const std::uint32_t mantissa = static_cast<std::uint32_t>(h) & 0x7fffffU;
-        const std::uint32_t exponent =
-            c.op == Op::SwiGlu && row < c.n / 2 ? 133U : 124U + static_cast<std::uint32_t>(h >> 60) % 4U;
-        std::uint32_t bits = (exponent << 23) | mantissa;
+        const std::uint32_t exponent = c.op == Op::SwiGlu && row < c.n / 2
+                                           ? 133U
+                                           : 124U + static_cast<std::uint32_t>(h >> 60) % 4U;
+        std::uint32_t bits           = (exponent << 23) | mantissa;
         if (bf16_values) bits &= 0xffff0000U;
         std::memcpy(&out[static_cast<std::size_t>(row)], &bits, 4);
     }
@@ -90,7 +95,8 @@ Stored store(const Case& c, QType qtype, const std::vector<float>& row_scales) {
     std::uint8_t* codes = out.host.payload.data();
     for (std::int32_t column = 0; column < c.k; ++column) codes[column] = kCodes[column % 4];
     for (std::int32_t row = 1; row < c.n; ++row)
-        std::memcpy(codes + static_cast<std::size_t>(row) * c.k, codes, static_cast<std::size_t>(c.k));
+        std::memcpy(codes + static_cast<std::size_t>(row) * c.k, codes,
+                    static_cast<std::size_t>(c.k));
     std::uint8_t* plane = codes + out.host.scale_plane_offset;
     for (std::int32_t row = 0; row < c.n; ++row) {
         const float scale = row_scales[static_cast<std::size_t>(row)];
@@ -121,17 +127,20 @@ std::vector<std::uint16_t> run(const Case& c, const Weight& w, const DeviceBuffe
         return Tensor(static_cast<std::uint16_t*>(out.p) + static_cast<std::size_t>(first) * tokens,
                               DType::BF16, {count, tokens});
     };
-    const auto arena = [](std::size_t bytes) { return DeviceArena(std::max<std::size_t>(bytes, 256)); };
-    Tensor whole     = part(0, rows);
+    const auto arena = [](std::size_t bytes) {
+        return DeviceArena(std::max<std::size_t>(bytes, 256));
+    };
+    Tensor whole = part(0, rows);
     switch (c.op) {
     case Op::Store: {
-        auto ws = arena(ops::linear_workspace_capacity_bytes(w.qtype, c.n, c.k, policy, tokens, tokens));
+        auto ws =
+            arena(ops::linear_workspace_capacity_bytes(w.qtype, c.n, c.k, policy, tokens, tokens));
         ops::linear(x, w, whole, policy, ws, nullptr);
         break;
     }
     case Op::Add: {
-        auto ws =
-            arena(ops::linear_add_workspace_capacity_bytes(w.qtype, c.n, c.k, policy, tokens, tokens));
+        auto ws = arena(
+            ops::linear_add_workspace_capacity_bytes(w.qtype, c.n, c.k, policy, tokens, tokens));
         ops::linear_add(x, w, whole, policy, ws, nullptr);
         break;
     }
@@ -144,15 +153,15 @@ std::vector<std::uint16_t> run(const Case& c, const Weight& w, const DeviceBuffe
     case Op::AttnInput: {
         Tensor q = part(0, 6144), k = part(6144, 1024), gate = part(7168, 6144),
                v = part(13312, 1024);
-        auto ws  = arena(
-            ops::attn_input_proj_workspace_capacity_bytes(w.qtype, c.n, c.k, policy, tokens, tokens));
+        auto ws  = arena(ops::attn_input_proj_workspace_capacity_bytes(w.qtype, c.n, c.k, policy,
+                                                                       tokens, tokens));
         ops::attn_input_proj(x, w, q, gate, k, v, policy, ws, nullptr);
         break;
     }
     case Op::GdnInput: {
         Tensor qkv = part(0, 10240), z = part(10240, 6144);
-        auto ws    = arena(
-            ops::gdn_input_proj_workspace_capacity_bytes(w.qtype, c.n, c.k, policy, tokens, tokens));
+        auto ws = arena(ops::gdn_input_proj_workspace_capacity_bytes(w.qtype, c.n, c.k, policy,
+                                                                     tokens, tokens));
         ops::gdn_input_proj(x, w, qkv, z, policy, ws, nullptr);
         break;
     }
@@ -165,8 +174,7 @@ std::vector<std::uint16_t> run(const Case& c, const Weight& w, const DeviceBuffe
 
 // (first row, rows) of each part of the output.
 std::vector<std::array<std::int32_t, 2>> parts(const Case& c) {
-    if (c.op == Op::AttnInput)
-        return {{0, 6144}, {6144, 1024}, {7168, 6144}, {13312, 1024}};
+    if (c.op == Op::AttnInput) return {{0, 6144}, {6144, 1024}, {7168, 6144}, {13312, 1024}};
     if (c.op == Op::GdnInput) return {{0, 10240}, {10240, 6144}};
     return {{0, c.op == Op::SwiGlu ? c.n / 2 : c.n}};
 }
@@ -176,8 +184,8 @@ double half_unit(double value) { return std::ldexp(1.0, std::ilogb(value) - 8); 
 float to_bf16_value(float value) { return bf16_to_f32(f32_to_bf16(value)); }
 
 struct Exactness {
-    std::int64_t wrong    = 0; // farther from the exact product than half a unit
-    std::int64_t telling  = 0; // where the product of a rounded multiplier would be
+    std::int64_t wrong   = 0; // farther from the exact product than half a unit
+    std::int64_t telling = 0; // where the product of a rounded multiplier would be
     std::string first;
 };
 
@@ -186,8 +194,8 @@ Exactness check_exact(const Case& c, const std::vector<float>& row_scales,
     Exactness out;
     for (const auto [first, count] : parts(c)) {
         for (std::int32_t token = 0; token < tokens; ++token) {
-            const double input = kValues[hot_column(token, c.k) % 4] *
-                                 static_cast<double>(hot_value(token));
+            const double input =
+                kValues[hot_column(token, c.k) % 4] * static_cast<double>(hot_value(token));
             const std::uint16_t* column = got.data() + static_cast<std::size_t>(first) * tokens +
                                           static_cast<std::size_t>(token) * count;
             for (std::int32_t row = 0; row < count; ++row) {

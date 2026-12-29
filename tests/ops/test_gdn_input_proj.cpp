@@ -459,8 +459,7 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPol
 int run_fp8(QType qtype) {
     constexpr std::int32_t kHidden = 5120;
     constexpr std::int32_t kRows   = 16384;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 613U));
+    DevicePackedWeight parent(quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 613U));
 
     int failures = 0;
     for (int columns : {5, 8, 16, 24, 32, 33, 64, 65, 96, 97, 128, 129}) {

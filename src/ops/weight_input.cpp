@@ -170,10 +170,10 @@ ProjectionWeights input_projection(std::span<const WeightInput, 4> inputs, bool 
     const auto joined = concatenate_rows(inputs);
     if (contiguous(joined)) {
         const auto format = contiguous_weight_region(joined).parent->geometry.format;
-        const bool supported = (moe && format == QType::Q8_G32_FP16) ||
-                               (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
-                                          detail::fp8_row_scaled(format) ||
-                                          (attention && format == QType::BF16)));
+        const bool supported =
+            (moe && format == QType::Q8_G32_FP16) ||
+            (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
+                       detail::fp8_row_scaled(format) || (attention && format == QType::BF16)));
         if (!supported) return prepare_segmented_projection_weights(inputs);
         return single(inputs);
     }

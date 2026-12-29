@@ -73,10 +73,7 @@ inline bool generator_runs(WeightGenerator generator, ops::LinearPolicy policy,
                            std::string_view label) {
     if (!generator_runs(generator, label)) { return false; }
     const bool fp8 = generator == make_fp8_weight || generator == make_fp8_f32_weight;
-    if (!fp8 || policy != ops::LinearPolicy::AllowA8 ||
-        fp8_mma_available()) {
-        return true;
-    }
+    if (!fp8 || policy != ops::LinearPolicy::AllowA8 || fp8_mma_available()) { return true; }
     std::cout << "SKIP " << label << ": FP8 A8 needs the E4M3 mma.sync of sm_89 or later\n";
     return false;
 }

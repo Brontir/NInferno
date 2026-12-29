@@ -76,10 +76,9 @@ int run_target_projection_case(DevicePackedWeight& parent, DevicePackedWeight* g
         value(kvrows, tokens);
     Tensor x(input.p, DType::BF16, {hidden, tokens}), q = query.tensor(), g = gate.tensor(),
                                                       k = key.tensor(), v = value.tensor();
-    const auto capacity =
-        dual ? 0
-             : ops::attn_input_proj_workspace_capacity_bytes(parent.view().qtype, 14336,
-                                                             hidden, policy, tokens, tokens);
+    const auto capacity = dual ? 0
+                               : ops::attn_input_proj_workspace_capacity_bytes(
+                                     parent.view().qtype, 14336, hidden, policy, tokens, tokens);
     GuardedDeviceBuffer scratch(std::max<std::size_t>(capacity, 1));
     DeviceArena workspace(DeviceSpan{scratch.data(), std::max<std::size_t>(capacity, 1)});
     DeviceContext device;
@@ -471,8 +470,7 @@ int run_nvfp4_target() {
 int run_fp8_target(QType qtype) {
     constexpr std::int32_t kHidden = 5120;
     constexpr std::int32_t kRows   = 14336;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 349U));
+    DevicePackedWeight parent(quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 349U));
 
     int failures = 0;
     for (auto policy : {ops::LinearPolicy::A16Only, ops::LinearPolicy::AllowA8}) {
@@ -482,8 +480,8 @@ int run_fp8_target(QType qtype) {
                                       qtype, kRows, kHidden, policy, t, t));
             failures += run_target_projection_case(parent, nullptr, t, policy);
         }
-        const auto interval = ops::attn_input_proj_workspace_capacity_bytes(
-            qtype, kRows, kHidden, policy, 1, 128);
+        const auto interval =
+            ops::attn_input_proj_workspace_capacity_bytes(qtype, kRows, kHidden, policy, 1, 128);
         if (interval != peak || (policy == ops::LinearPolicy::A16Only && interval != 0)) {
             std::cerr << "FP8 attention projection workspace interval mismatch\n";
             ++failures;

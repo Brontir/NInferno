@@ -431,9 +431,8 @@ bool quantizes(QType qtype, ops::LinearPolicy policy) {
 int check_projections(int& cases) {
     int failures = 0;
     // One parent: attention's q, gate, k and v, and the Gated DeltaNet's qkv and z.
-    for (const QType qtype :
-         {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::FP8_E4M3FN_ROW_F32, QType::Q8_G32_FP16,
-          QType::BF16}) {
+    for (const QType qtype : {QType::NVFP4, QType::FP8_E4M3FN_ROW_BF16, QType::FP8_E4M3FN_ROW_F32,
+                              QType::Q8_G32_FP16, QType::BF16}) {
         if (!qtype_runs(qtype, "the input projections")) continue;
         const bool q8                = qtype == QType::Q8_G32_FP16; // the 35B's, of 2048 values
         const std::int32_t hidden    = q8 ? 2048 : 5120;

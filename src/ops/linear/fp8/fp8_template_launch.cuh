@@ -21,11 +21,11 @@ void launch_fp8_a16_gemv_typed(const Fp8A16Operands<Scale>& p, Output output, Ep
     if (p.tokens != 1 || p.rows % Schedule::kBlockRows || p.k % (32 * Schedule::kValuesPerLane))
         throw std::invalid_argument("FP8 GEMV requires T=1 and complete row/K tiles");
     // Where the device has PDL the kernel streams its first codes under the previous kernel.
-    CUDA_CHECK(pdl::launch(
-        {dim3(p.rows / Schedule::kBlockRows), dim3(Schedule::kThreads), 0, stream},
-        device_class().features.pdl, false,
-        fp8_a16_gemv_kernel<Schedule, Output, Epilogue, Rows, Scale>, p.x, p.codes, p.scales,
-        output, epilogue, rows, p.rows, p.k));
+    CUDA_CHECK(
+        pdl::launch({dim3(p.rows / Schedule::kBlockRows), dim3(Schedule::kThreads), 0, stream},
+                    device_class().features.pdl, false,
+                    fp8_a16_gemv_kernel<Schedule, Output, Epilogue, Rows, Scale>, p.x, p.codes,
+                    p.scales, output, epilogue, rows, p.rows, p.k));
 }
 
 template <class Schedule, class Output, class Epilogue, class Rows = Fp8IdentityRows>
@@ -176,8 +176,8 @@ void launch_fp8_a8_mma_typed(const Fp8A8Operands<Scale>& p, Output output, Epilo
 }
 
 template <class Schedule, class Output, class Epilogue, class Rows = Fp8IdentityRows>
-void launch_fp8_a8_mma(const Fp8A8Call& call, Output output, Epilogue epilogue,
-                       cudaStream_t stream, Rows rows = {}) {
+void launch_fp8_a8_mma(const Fp8A8Call& call, Output output, Epilogue epilogue, cudaStream_t stream,
+                       Rows rows = {}) {
     with_fp8_scales(call, [&](const auto& p) {
         launch_fp8_a8_mma_typed<Schedule>(p, output, epilogue, stream, rows);
     });

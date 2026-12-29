@@ -1336,8 +1336,7 @@ int run_fp8(QType qtype) {
     constexpr std::int32_t kZRows     = 6144;
     constexpr std::int32_t kChannels  = 10240;
     constexpr std::int32_t kRows      = kChannels + kZRows;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 929U));
+    DevicePackedWeight parent(quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 929U));
 
     int failures = 0;
     failures += run_fp8_case(parent, 1, ops::LinearPolicy::A16Only, 2, true);
@@ -1361,8 +1360,7 @@ int run_fp8(QType qtype) {
         const bool uses_a8                   = width * batch >= 17;
         const std::size_t workspace_bytes =
             ops::gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
-                qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, batch,
-                width, width);
+                qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, batch, width, width);
         return run_batched_case(
             "FP8 AllowA8 B=" + std::to_string(batch) + " W=" + std::to_string(width), kHidden,
             kValueRows, kZRows, width, batch, std::move(valid_columns), conv_weight,

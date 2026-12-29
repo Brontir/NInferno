@@ -77,8 +77,8 @@ int run_fp8_a16(QType qtype) {
     };
     for (const ops::LinearPolicy policy : vocabulary_policies) {
         try {
-            const std::size_t capacity = ops::linear_workspace_capacity_bytes(
-                qtype, 248320, 5120, policy, 1, 2048);
+            const std::size_t capacity =
+                ops::linear_workspace_capacity_bytes(qtype, 248320, 5120, policy, 1, 2048);
             // Only Volta's prefill weight decode for CUTLASS (zero elsewhere).
             const std::size_t volta = ops::detail::generic::volta_prefill_workspace_bytes(
                 qtype, 248320, 5120, 2048, false);
@@ -138,8 +138,8 @@ int main() {
         return 77;
     }
     try {
-        const int failures = run_fp8_a16(QType::FP8_E4M3FN_ROW_BF16) +
-                             run_fp8_a16(QType::FP8_E4M3FN_ROW_F32);
+        const int failures =
+            run_fp8_a16(QType::FP8_E4M3FN_ROW_BF16) + run_fp8_a16(QType::FP8_E4M3FN_ROW_F32);
         std::cout << (failures == 0 ? "OK" : "FAIL") << " FP8 A16 Linear\n";
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {

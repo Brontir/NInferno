@@ -28,8 +28,8 @@ template <class Schedule, bool FullTokens, class Output, class Epilogue, class R
           class Scale>
 __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a16_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ weight_codes,
-    const Scale* __restrict__ row_scales, Output output, Epilogue epilogue,
-    RowPolicy row_policy, int rows, int input_rows, int token_offset, int count) {
+    const Scale* __restrict__ row_scales, Output output, Epilogue epilogue, RowPolicy row_policy,
+    int rows, int input_rows, int token_offset, int count) {
     const int M           = rows;
     const int K           = Schedule::kStaticK ? Schedule::kStaticK : input_rows;
     const int tokens      = token_offset + count;

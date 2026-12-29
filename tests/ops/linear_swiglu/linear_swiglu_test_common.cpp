@@ -101,9 +101,9 @@ std::vector<std::uint16_t> make_activation(const Profile& profile, std::int32_t 
     // Later tokens use exact zeros plus a rotating set of nonzeros. This keeps a full-output,
     // full-formula oracle practical at large registered T boundaries without adopting any
     // production staging or reduction behavior.
-    const bool native_float_weight =
-        profile.qtype == QType::NVFP4 || profile.qtype == QType::FP8_E4M3FN_ROW_BF16 ||
-        profile.qtype == QType::FP8_E4M3FN_ROW_F32;
+    const bool native_float_weight = profile.qtype == QType::NVFP4 ||
+                                     profile.qtype == QType::FP8_E4M3FN_ROW_BF16 ||
+                                     profile.qtype == QType::FP8_E4M3FN_ROW_F32;
     const float dense_scale =
         profile.qtype == QType::Q4_G64_FP16 ? 1.25e-4F : (native_float_weight ? 1.0e-3F : 1.0e-5F);
     for (std::int32_t column = 0; column < profile.input_rows; ++column) {

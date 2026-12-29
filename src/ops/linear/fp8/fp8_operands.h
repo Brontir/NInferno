@@ -57,9 +57,9 @@ inline Fp8A16Call fp8_a16_operands(const Tensor& x, const Weight& w) {
 }
 
 inline Fp8A8Call fp8_a8_operands(const Weight& w, Fp8A8Workspace x, int tokens) {
-    return {{x.codes, x.scales, static_cast<const std::uint8_t*>(w.qdata), w.scales, w.n, w.k,
-             tokens},
-            w.qtype == QType::FP8_E4M3FN_ROW_F32};
+    return {
+        {x.codes, x.scales, static_cast<const std::uint8_t*>(w.qdata), w.scales, w.n, w.k, tokens},
+        w.qtype == QType::FP8_E4M3FN_ROW_F32};
 }
 
 // Calls `launch` with the operands typed by the weight's multipliers.

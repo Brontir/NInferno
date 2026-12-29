@@ -208,8 +208,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a16_sl
             if constexpr (std::is_same_v<Scale, float>)
                 lane_scale = __float_as_uint(row_scales[row]);
             else
-                lane_scale = static_cast<unsigned>(
-                    reinterpret_cast<const std::uint16_t*>(row_scales)[row]);
+                lane_scale =
+                    static_cast<unsigned>(reinterpret_cast<const std::uint16_t*>(row_scales)[row]);
         }
         const unsigned top_scale_bits    = __shfl_sync(kMask, lane_scale, lane & ~3);
         const unsigned bottom_scale_bits = __shfl_sync(kMask, lane_scale, (lane & ~3) + 1);

@@ -3,8 +3,8 @@
 // Reusable row-scaled FP8 T=1 CUDA-core mainloop. Each warp owns contiguous output rows and reads
 // naturally aligned E4M3 code packs. The persistent codes are decoded exactly, multiplied by the
 // represented BF16 activation with FP32 FMA, reduced within the warp, and scaled once by the
-// owning row multiplier (a BF16 or an FP32 word). Output owns the physical row mapping so fused projections reuse the
-// same weight/decode mainloop without materializing a packed parent output.
+// owning row multiplier (a BF16 or an FP32 word). Output owns the physical row mapping so fused
+// projections reuse the same weight/decode mainloop without materializing a packed parent output.
 
 #include "core/pdl.cuh"
 #include "ops/common/math.cuh"
@@ -109,8 +109,8 @@ template <class Schedule, class Output, class Epilogue, class RowPolicy, class S
 __global__
 __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a16_gemv_kernel(
     const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ weight_codes,
-    const Scale* __restrict__ row_scales, Output output, Epilogue epilogue,
-    RowPolicy row_policy, int rows, int input_rows) {
+    const Scale* __restrict__ row_scales, Output output, Epilogue epilogue, RowPolicy row_policy,
+    int rows, int input_rows) {
     constexpr bool PairRows       = RowPolicy::kPaired;
     const int K                   = Schedule::kStaticK ? Schedule::kStaticK : input_rows;
     constexpr int kValuesPerPhase = kWarpSize * Schedule::kValuesPerLane;
@@ -198,9 +198,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a16_ge
                 const int gate_row = row_policy.weight_row(row_begin, local_row, rows);
                 const int up_row =
                     row_policy.weight_row(row_begin, kStoredRowsPerWarp + local_row, rows);
-                const float gate =
-                    totals[local_row] * fp8_row_scale(__ldg(row_scales + gate_row));
-                const float up = totals[kStoredRowsPerWarp + local_row] *
+                const float gate = totals[local_row] * fp8_row_scale(__ldg(row_scales + gate_row));
+                const float up   = totals[kStoredRowsPerWarp + local_row] *
                                  fp8_row_scale(__ldg(row_scales + up_row));
                 epilogue.apply_pair(destination, row_begin + local_row, 0, gate, up);
             }
