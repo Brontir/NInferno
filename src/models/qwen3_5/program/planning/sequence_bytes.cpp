@@ -557,13 +557,13 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
                                       .conv_dtype      = DType::BF16,
                                       .recurrent_dtype = DType::BF16},
                      .hidden       = shape.hidden,
+                     .dflash_local = drafter_ring(shape, plan),
                      .rings        = {{.layers   = shape.sliding_layers,
                                        .capacity = shape.window + ring_decoder_widest_call(plan) - 1U,
                                        .kv_heads = shape.sliding_kv_heads,
                                        .head_dim = shape.sliding_head_dim,
                                        .fp8      = false,
                                        .window   = shape.window}},
-                     .dflash_local = drafter_ring(shape, plan),
                  });
     if (plan.features.masked_draft()) {
         out.dflash = plan_drafter_state(builder, drafter_of(shape), plan, KvCacheStorage::BFloat16);

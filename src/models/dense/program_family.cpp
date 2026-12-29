@@ -62,7 +62,7 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
             "model has none");
     }
     if (drafter != nullptr) {
-        rounds_.emplace(*drafter, *this,
+        rounds_.emplace(*drafter, static_cast<const speculation::BlockTarget&>(*this),
                         speculation::BlockShape{.hidden        = c_.hidden_size,
                                                 .logits        = c_.vocab_size,
                                                 .layers        = c_.layers,

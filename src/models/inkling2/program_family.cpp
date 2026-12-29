@@ -77,7 +77,7 @@ public:
         if (drafter != nullptr) {
             // The drafter reads what a visit begins with, and the final-normed hidden behind the
             // last one.
-            rounds_.emplace(*drafter, *this,
+            rounds_.emplace(*drafter, static_cast<const speculation::BlockTarget&>(*this),
                             speculation::BlockShape{.hidden        = c_.hidden_size,
                                                     .logits        = c_.vocab_rows,
                                                     .layers        = c_.visits(),
