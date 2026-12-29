@@ -223,8 +223,12 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
     const cudaGraphNode_t* last    = nullptr;
     std::size_t count              = 0;
     const auto inspect             = [&] {
+#if CUDART_VERSION >= 130000
         CUDA_CHECK(
             cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, nullptr, &count));
+#else
+        CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, &count));
+#endif
         if (status != cudaStreamCaptureStatusActive) {
             throw std::logic_error("a conditional part of a capture that has failed");
         }
@@ -244,7 +248,11 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
     part.conditional.type   = cudaGraphCondTypeIf;
     part.conditional.size   = 1;
     cudaGraphNode_t node    = nullptr;
+#if CUDART_VERSION >= 130000
     CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), nullptr, before.size(), &part));
+#else
+    CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), before.size(), &part));
+#endif
     const cudaGraph_t part_graph = part.conditional.phGraph_out[0];
 
     // Whatever happens in the part, the stream captures into `graph` again afterwards: the

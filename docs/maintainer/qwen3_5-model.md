@@ -283,6 +283,8 @@ while that product is at least a floor (`SpeculativeOptions::sure_chains`, DECIS
   (`DecodeGraphDefinition::part`, a conditional node). `ops::draft_chain_continue` multiplies the
   chance, sets the next part's condition or ends the chain in `next_extents`
   (`speculative/draft_chain.h`, one loop for this family and Gemma 4). A part costs about 9 us.
+  The first launch after a graph is instantiated or updated runs every part
+  (`MtpDecodeIngress::run_all_steps`): one the driver has never run keeps every kernel slower.
 - **The next verify** runs in the narrowest window that holds what was drafted: every depth to the
   entry's most is captured for one row. A draft made is verified; a second floor for the verify gained
   nothing.
