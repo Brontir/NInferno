@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/selector_facts.h"
@@ -52,7 +53,7 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 generic::LiveCheckResult host_device_check() {
     constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
                                   QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0};
+                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_Q3_K};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -77,8 +78,22 @@ generic::LiveCheckResult host_device_check() {
     }
     generic::LiveCheckResult r;
     r.checked = reads.size();
+    int full  = 0;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
+        if (read.key.decoder == generic::kQ3StoreFullName) {
+            const auto& k = read.key;
+            if (k.epilogue != static_cast<int>(generic::Epilogue::Store) || k.warps_m != 1 ||
+                k.warps_k != 4 || k.m_tiles != 2 || k.n_tiles != 1 || k.cluster != 1 || k.latency ||
+                k.sums != 0) {
+                throw std::runtime_error("kernel facts live: unexpected Q3_K full Store key");
+            }
+            ++full;
+        }
+    }
+    // A single w1x4 Store launch each at T=1 and 8. T=32 is not a full tile.
+    if (full != (NINFERNO_BUILD_ARCH == 75 ? 2 : 0)) {
+        throw std::runtime_error("kernel facts live: missing or extra Q3_K full Store");
     }
     return r;
 }

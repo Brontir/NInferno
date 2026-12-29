@@ -257,7 +257,9 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     // memory costs even on a board without a prior winner for this shape.
     namespace ra    = route_analyzer;
     const auto card = ra::card_of(d);
-    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens};
+    // Price and residency are features of the fitted schedule. Replacing a
+    // bit-equivalent kernel body must not change the reduction order selected by the trees.
+    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens, ra::KernelView::RelativeFeatures};
     const ra::Settings graph{.launch = ra::LaunchMode::Graph};
     const auto price = [&](std::string_view name) {
         return card ? ra::price_ns(*card, call, name, graph, true).value_or(0) : 0;

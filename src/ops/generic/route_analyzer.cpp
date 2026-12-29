@@ -1580,15 +1580,25 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
     return std::make_pair(w, rows);
 }
 
-// The kernel a register-MMA route launches for the call: its instance with the adds or the latency
-// one where the launch takes that.
+bool q3_full_launch(const Card& c, const Call& call, const RmmaName& m) {
+    return call.qtype == QType::GGML_Q3_K && call.epilogue == Epilogue::Store &&
+           call.kernels == KernelView::Execution &&
+           detail::generic::rmma_q3_store_full(c.cc, call.n, call.k, call.tokens, m.A, m.B, m.M,
+                                               m.N, m.C);
+}
+
+// Resolve the same instance for price and residency. The relative fit was
+// trained with the original instance, before the complete Q3_K tile.
 std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, const RmmaName& m,
                                              bool adds) {
     const std::string dec = rmma_decoder(c, call.qtype, call.k);
     if (dec.empty()) return std::nullopt;
     const Epilogue ep = call.epilogue;
-    auto r            = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
-                                 adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
+    if (q3_full_launch(c, call, m)) {
+        return rmma_row(c, detail::generic::kQ3StoreFullName, m.A, m.B, 2, m.N, m.C, ep, false);
+    }
+    auto r = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
+                      adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
     if (r && m.N == 1) {
         const auto lr = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
         if (latency_launched(c, ep, m.A, m.B, m.M, call.n, *r, lr, m.C)) r = lr;
@@ -1615,14 +1625,15 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         }
         // Clusters are sm_90+, and a cN schedule is priced from its cluster facts.
         if (m->C > 1 && (c.cc < 90 || c.cluster(m->C) == nullptr)) return std::nullopt;
-        const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
+        const int row_tiles = q3_full_launch(c, call, *m) ? 2 : m->M;
+        const auto r        = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
         if (!r) return std::nullopt;
         if (s.queue_law && queue_scored(c, call.qtype, *r)) {
-            return price_rmma_queue(c, s, *r, call.qtype, n, k, T, sets * k * bits / 8.0, m->M,
+            return price_rmma_queue(c, s, *r, call.qtype, n, k, T, sets * k * bits / 8.0, row_tiles,
                                     m->N, m->A, m->B, m->C, sets);
         }
-        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
-                          issue, sets, finite_launch);
+        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, row_tiles, m->N, m->A, m->B,
+                          m->C, issue, sets, finite_launch);
     }
     if (const auto m = parse_r8(route)) {
         if (c.nr_bank == 0) return std::nullopt;

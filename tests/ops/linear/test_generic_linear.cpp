@@ -3469,6 +3469,27 @@ int main() {
         failures += check_mmq_code_sums(f);
     }
 
+    // Q3_K Store, four-way reduction. The complete tile needs two m16
+    // fragments and at least one full four-warp K step. Also force its
+    // neighboring fallback shapes through the same public route.
+    {
+        const auto& f = format_of(QType::GGML_Q3_K);
+        const generic::Route route{generic::Family::RegisterMma, 0};
+        if (on_build(f) && rmma_compiled(f.qtype, 0, 512)) {
+            for (const int tokens : {1, 2, 6, 7, 8, 9}) {
+                for (const int rows : {31, 32, 48, 64}) {
+                    for (const int k : {256, 512, 768, 1536}) {
+                        failures +=
+                            check_case(f, Op::Linear, rows, k, tokens, ops::LinearPolicy::A16Only,
+                                       127U, &route, ActivationCompute::A16);
+                    }
+                }
+            }
+            failures += check_case(f, Op::Linear, 96, 5120, 6, ops::LinearPolicy::A16Only, 131U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
     // 3. Every compiled route qualified on one awkward shape per format and epilogue.
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;

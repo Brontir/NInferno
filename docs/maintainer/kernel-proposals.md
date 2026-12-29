@@ -2408,3 +2408,168 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+## Share the Q3_K head's activation conversion and decode centred scales in one permutation
+
+The Qwen3.8 27B UD-IQ2_XXS DFlash2 trace on SM75 spends 1.720 ms
+on the 248320 by 5120 Store, 1.003 ms on 163840 by 5120 and
+0.130 ms on 17408 by 5120 at six tokens. The existing head
+uses one M warp, four K warps, one token tile and delayed unpack.
+These measurements concern the generic RMMA, separate from the
+Volta HMMA head previously noted here.
+
+Each row tile converts an identical BF16 activation tile to FP16 on
+Turing. Compare a single graph-local FP16 conversion, including its
+time and workspace, against conversion in every CTA. Independently,
+extract centred six-bit scales by putting one byte into a unit-spaced
+FP32 mantissa and subtracting the base plus 32. Compare assembling
+each signed three-bit operand directly with two four-entry tables
+against the existing byte conversion. A further control pre-shifts
+the mask into the same byte position during unpack. None may change
+operand bits, the K partition, the order of sums or the output.
+
+Predict a joint gain of at least five percent at the long Store
+shapes over the fastest A16 schedule on Turing, and test the scale and
+operand changes independently on native BF16. Check both latency and
+plain variants where compiled. Include full R8 and W4A8 quantization
+costs separately. Reject changes with no safe representation for the
+workspace, architecture-specific arithmetic drift or regressions on
+the smaller Store. Count combined pieces as one change unless they
+independently clear the requirements in disjoint production kernels.
+
+## Coalesce the Q3_K high mask and codes within the MMA row quad
+
+At T6 the dedicated BF16-to-half prepass only yielded 1.047x cold
+against the fastest A16 on one card at 248320 rows. The simpler
+scale and code changes alone were near noise. Avoid the prepass.
+
+Each lane currently reads two 4-byte words 16 bytes apart, both
+for the Q3_K high mask and the low codes. A four-lane group thus
+requests each 32-byte sector in two separate instructions. Load
+aligned 8-byte chunks in lane order 0, 2, 1, 3. Exchange one word
+between adjacent lanes at unpack so every lane sees exactly its
+original word pair in its original order. Independently let the
+four lanes fetch the three distinct words of scale metadata, with
+one repeated word and no read outside the 12-byte header. Broadcast
+them on demand at unpack. Keep the final half scale load, the
+existing raw prefetch, activation format and MMA order untouched.
+
+Expect an improvement of at least five percent on long streamed
+Store projections if fewer scattered memory requests outweigh
+extra shuffles. Compare coalescing the codes and high masks together
+and separately, metadata distribution alone and their combination.
+Check all valid and masked rows, all input lengths and both cache
+states. Require unchanged output bits and no additional workspace.
+
+## Walk complete Q3_K row tiles by half-superblock
+
+A compiler check of the quad exchange inside the general look-ahead
+kernel reduced 72 global loads to 48 but added 48 bytes of spill
+space on SM75. Test the same exchange in a compact complete-tile
+body. Use the already selected 4- or 8-warp Store split when K is a
+whole multiple of 128 times that warp count and rows form whole
+16-row tiles. With an even number of K warps the low or high half
+of every 256-value block is invariant for a warp. Maintain metadata
+and activation indices directly, eliminate the general tail and
+segment machinery before the epilogue and test aliasing inactive
+input lanes to the last active column. Compare single-step and
+overlapped reads. Keep all operands and reductions unchanged.
+
+Expect a five percent gain on the large Store shapes if exposing
+these invariants removes the spills and scattered sectors. Test
+against both eager and delayed original launches and reject a
+consumer with extra scratch or a different result.
+
+## Share one activation step across two Q3_K row fragments without changing the reduction split
+
+The generic menu's two-row Q3_K Store uses four M warps and one
+K warp. To retain an already selected four- or eight-way K split,
+instead let one M warp compute two independent m16 results at the
+same K position. Reuse each activation load and, on Turing, the
+saturating conversion across both fragments. The input need not be
+packed. A full CTA writes 32 rows, preserving every K assignment.
+
+Predict a measurable gain at 17408, 163840 and 248320 rows over
+the one-row implementation when memory issue is limiting. Compare
+against all registered schedules, the compact one-row kernel and
+an unmodified generic two-row body at the same K split. Check the
+four-way and eight-way sums separately. Reject spills that erase
+the gain, and keep incomplete row tiles on the previous path.
+
+## Saturate a pair of finite BF16 overflows after exact Turing conversion
+
+Both the Store head on Q3_K and the Turing A16 input helpers clamp
+BF16 to the finite half range before each conversion. The largest
+finite BF16 magnitude below that limit is 65280 (0x477f). The next
+is 65536 (0x4780), which rounds to infinity in binary16. Infinity and
+NaN start at BF16 magnitude 0x7f80. In a pair of 16-bit integers,
+the magnitude plus 0x3880 sets the high bit for every overflow and
+the magnitude plus 0x0080 for every nonfinite input. No lane carries.
+Their XOR therefore marks exactly the finite overflows. Convert
+normally and subtract one only from each marked unsigned output
+word. From either 0x7c00 or 0xfc00 this yields the nearest signed
+finite half and never borrows into the neighbor.
+
+Compare to the original saturation independently of the Q3_K scale
+or table experiments. Use all 65536 input bit patterns on both
+sides of a pair and independent mixed neighbors, including NaNs
+and signed zeros. Check full Store outputs, memory and the fastest
+original schedule. Predict at least a five percent gain on SM75
+without a separate prepass or scratch. Test more formats only
+after the target kernel clears the comparison. Keep native BF16
+and Volta paths unchanged.
+
+### Measured outcome on complete Turing Store tiles
+
+The private half-conversion prepass and table combination missed the
+five percent gate in five of eight measurements. The paired clamp
+missed all four. Keep neither. A compact complete-tile, one-fragment
+body won against A16 but missed three of 48 comparisons including R8
+and W4A8. Sharing each converted activation and the pipelined sector
+reads over two m16 results was the stronger four-way alternative.
+
+The final separate probe ran T1 through T8 at 17408, 163840 and 248320
+rows by 5120, both cache states, eight paired turns per cell, RTX 2060,
+2060 SUPER and 2070 SUPER. Against the fastest median of all 22
+nonclustered RMMA controls it won by at least five percent in 144/144
+cells, minimum 1.243x, median 1.434x. Including W4A8 with conversion
+and inline R8 where available the minimum was 1.063x. The complete BF16
+output matched the original delayed four-way path in every measured
+case and 20 small-tile checks per board. These are isolated projection
+measurements on the Qwen3.8 27B UD-IQ2_XXS DFlash2 shapes. The earlier
+paired screen reached five percent in only 2/28 cells on seven later
+cards, so only SM75 is enabled. No new schedule, workspace or fit.
+
+## Measured Qwen3.8 27B UD-IQ2_XXS with DFlash2
+
+With five draft tokens, a one-stream replay uses T6 at the three
+affected Q3_K Stores. The RTX 2080 Ti ran the built executables in
+BAAB order against 2206ee76a. The candidate code tree was
+`49e2ce28d9c0a60b6583b9a475eba2411fa2bd0a`, the base tree
+`08552c64c1b8726febe5697797769ae1993eda48`. Startup timing was off.
+Each timing below takes the median of two per-run CUPTI node medians.
+Both pairs improved independently.
+
+| Rows by K | Old µs | Paired µs | Ratio | First / second pair |
+| --- | ---: | ---: | ---: | ---: |
+| 17408 by 5120 | 129.593 | 99.808 | 1.2984× | 1.2954 / 1.3015 |
+| 163840 by 5120 | 1000.556 | 741.219 | 1.3499× | 1.3459 / 1.3539 |
+| 248320 by 5120 | 1716.247 | 1184.413 | 1.4490× | 1.4467 / 1.4514 |
+| Sum of node medians | 2846.396 | 2025.440 | 1.4053× | |
+
+At one stream all four traces have a dominant graph with 20 replays
+of 752 nodes. Exactly three signatures change. The original delayed
+four-way kernel becomes the paired variant with half the row CTAs.
+The multiset of all other kernel names, grids, blocks and invocation
+counts matches. The graph span changed from 51.669 to 50.830 ms.
+The two- and four-stream graphs have 24 replays of 1382 and 1582
+nodes, respectively. Neither graph takes the new path. Both main
+signatures are unchanged. Some secondary groups differ and are
+excluded. Accepted and drafted counts match at every stream count.
+
+The independent live BAAB sequence reproduced both prompt output
+hashes, input and generated token counts, steps and speculative
+counters. One-stream wall time was 51.8765 → 50.9790 ms (1.0176×).
+Two streams measured 68.1160 → 68.0970 ms and four 91.0560 → 91.0370 ms.
+Peak temperature was 73 °C in profiling and 74 °C in live checks.
+The five-percent test applies to the kernel only.

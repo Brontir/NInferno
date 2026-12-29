@@ -19,6 +19,25 @@
 
 namespace ninferno::ops::detail::generic {
 
+// The complete tile is a different implementation of the same four-way K
+// split. Its activation addresses are valid through the final whole step.
+inline constexpr const char* kQ3StoreFullName = "GgmlQ3KFullDecoder";
+
+constexpr bool rmma_q3_store_full(int cc, int rows, int k, int tokens, int wm, int wk, int mt,
+                                  int nt, int cluster) {
+    return cc == 75 && wm == 1 && wk == 4 && mt == 1 && nt == 1 && cluster == 1 && tokens >= 1 &&
+           tokens <= 8 && rows > 0 && rows % 32 == 0 && k > 0 && k % (128 * 4) == 0;
+}
+
+inline bool rmma_q3_store_full_call(const GemmArgs& a, const RmmaScheduleInfo& s) {
+    const auto* d = substituted_device_class();
+    const int cc  = d ? d->major * 10 + d->minor : NINFERNO_BUILD_ARCH;
+    return rmma_q3_store_full(cc, a.rows, a.k, a.tokens, s.warps_m, s.warps_k, s.m_tiles, s.n_tiles,
+                              s.cluster) &&
+           reinterpret_cast<std::uintptr_t>(a.codes) % 8 == 0 &&
+           reinterpret_cast<std::uintptr_t>(a.x) % 8 == 0 && a.ldx % 4 == 0;
+}
+
 struct RmmaDecoder {
     const char* name; // the decoder's key in the kernel-facts snapshots
     const char* wide; // the wide-load decoder's key; "" where none (WideOf)
