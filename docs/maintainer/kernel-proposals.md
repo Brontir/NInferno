@@ -2980,6 +2980,134 @@ shapes per board plus 100 correctness cases.
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+## Schedule the ordered partial merge of the INT8-G64 QSA row launch
+
+- **Regime.** Qwen4 35B trace, 16 query heads, one to 24 active rows.
+  A split leaves a 256-float vector, maximum and sum per head. The graph
+  uses qsa_live_row_merge_kernel eleven times at width four. A representative
+  repeated graph on RTX 3090 spends about 52 us in those calls in total.
+  At four rows, only sixteen four-warp CTAs touch roughly 1 MiB of vectors.
+  The most common live map has sixteen or seventeen occupied splits.
+- **Law.** The current fold repeats the same scalar rescale in all 32 lanes,
+  with two exponentials per split after the first. The only cross-split
+  dependency for the weights is the exclusive prefix maximum. Five warp
+  shuffles obtain the inclusive prefix over 32 lanes. One more obtains
+  the prior maximum. Compute both weights once per split and broadcast
+  them in order. Preserve the existing two-product FP32 update for every
+  accumulator, including the denominator. This replaces up to 33 per-lane
+  exponentials by two and adds one shuffle per occupied split plus six.
+- **Alternatives.** S uses that scan. T hoists the sixteen-prefix live guard
+  above the unrolled body. U combines the two. V keeps S and doubles the
+  vector lookahead from four to eight. W uses two warps per head and halves
+  the serial dimension work. X reduces the CTA to one warp to scatter the
+  same work over more SMs. Neither changes the scratch format or bytes.
+- **Prediction before timing, 2026-12-28.** S 5–14%, T 0–8%, U or V 4–18%,
+  W and X 5–25% on small grids, at risk of losing above one CTA per SM.
+  The direct scalar dependencies go away but shuffles and memory may
+  dominate. Reject variants losing systematically above 1% in their
+  intended regime or failing 5% against the fastest prior kernel in the
+  matching regime on several GPUs.
+- **Correctness.** Exact BF16 bytes, including output sentinels. Check both
+  head counts, holes, poisoned inactive planes, zero splits, ragged 16/17
+  splits, trimmed calls, offset rows, unaligned gates and gate omission.
+  Confirm the winner on unmodified producer outputs from actual model calls.
+
+- **Follow-up before the second pass.** At H16 T4 B1 W forms 32 CTAs
+  and saves 6–23% on all five boards seen so far. The previously independent
+  full-prefix guard T saves 3–22%. The combined scan U is strongest on
+  Blackwell at 25–27% there, near parity on 3060. Compare A, T, U and W to
+  Y (T+W), Z (U+W), N (S+W), B (Z with eight lookahead groups), D (Z
+  with one two-warp CTA per head). Expect Y and Z to beat W by 5–16%
+  on 16+ occupied splits. D could help the one-row launch and hurt long
+  batches. N may help the shorter prefixes. Do not select by GPU name or
+  assume density from context length. Always test the actual live map.
+
+- **Third pass, before timing.** D achieved 1.319x / 1.401x / 1.675x
+  on the 3090 / 4060 Ti / 5090 Qwen4 inputs. Very short prefixes can lose
+  10%. Retain the published launch when there is no gate or a full prefix
+  is impossible (fewer than sixteen bitmap words). Give each remaining
+  head one two-warp CTA. Compare the compact gated specialization F to D.
+  G takes the scan only for full rows and uses the serial fold on sparse
+  rows. H tests each four-split chunk once before specializing homogeneous
+  chunks. I uses the same chunk guard only for the first 16 items and a
+  direct in-order fold for sparse rows. Expect F and G to remain within
+  3% of D on saturated rows. Expect G or I to avoid the losses observed for
+  fewer than 16 live splits on Ampere. Keep holes and tails exact.
+
+- **A/B, 2026-12-28.** I against `2206ee76a`. Two copies of the production
+  `row_attention.cu` in separate shared libraries. Capture the full call,
+  keep its merge nodes in stream order, with a separate prefilled scratch
+  and output per layer. Verify all bytes before and after replay. Re-run
+  synthetic cases with the producer and merge together as a control.
+  Use CUDA events and alternating ABBA/BAAB rounds. Summarize each case
+  by the median of paired ratios of the two leg means.
+- **Synthetic coverage.** Sixteen rounds. Random INT8 K and V in paged
+  storage, FP16 group scales, gates, selected pools, tails, masked rows,
+  16 and 24 heads, and up to eleven layers. Test RTX
+  3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti, 5090.
+  All bytes matched. Cases below count split launches only. The dedicated
+  merge applies to gated calls with at least sixteen bitmap words.
+  The original path still handles all shorter envelopes and no-gate cases.
+  Of 364 applicable cases at batches one through eight, 318 cleared
+  1.05x with median 1.367x. The smallest ratio was 1.005x.
+
+| Synthetic cases | Shapes × boards | At least 1.05x | Median | Minimum | >1% slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16 heads, B ≤ 8 | 182 | 165 | 1.395x | 1.009x | 0 |
+| 16 heads with producer | 62 | 41 | 1.089x | 1.003x | 0 |
+| 24 heads, B ≤ 8 | 182 | 153 | 1.296x | 1.005x | 0 |
+| 24 heads with producer | 62 | 37 | 1.057x | 0.999x | 0 |
+| Stress, batches 32 and 48 | 18 | 9 | 1.045x | 1.000x | 0 |
+| Unchanged launch controls | 28 | 0 | 1.000x | 0.995x | 0 |
+
+- **Captured inputs.** Record complete layer inputs and outputs in a
+  diagnostic build. Run the unmodified producer on the same board with
+  the original queries, gates, masks, K/V bytes, scales and page numbers.
+  Check the two BF16 outputs against each other and against the engine
+  before timing. Timings are microseconds per merge in 24 alternating
+  rounds. The main measurement uses five separately allocated sets of
+  layers, twice per graph. The warm check reuses one set eight times.
+  The Qwen4-35B-A3B case uses ten target layers at width four, batch
+  one, first rank 3019 and 32 bitmap words.
+  Qwen3.8-Flash-Next Q2_0 uses twelve layers at width one and batch
+  one, first rank 3007 and 33 words.
+
+| GPU | Heads | Before | After | A/B | Lowest round | ≥1.05x | Warm A/B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3090 | 16 | 4.956 | 3.564 | 1.390x | 1.379x | 24/24 | 1.390x |
+| 4060 Ti | 16 | 6.185 | 5.944 | 1.041x | 1.038x | 0/24 | 1.423x |
+| 5090 | 16 | 3.306 | 1.850 | 1.788x | 1.761x | 24/24 | 1.790x |
+| 4070 Ti Super | 24 | 2.709 | 1.702 | 1.591x | 1.585x | 24/24 | 1.595x |
+
+- **Independent checks.** Compare all 131072 live masks separately for
+  both head counts, poisoning inactive planes with NaNs. Repeat with
+  signed zeros, subnormals, extreme maxima, output sentinels, nonzero row
+  offsets and gates shifted by zero through three BF16 elements. CUDA
+  default math and `--use_fast_math` matched exactly on RTX
+  3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti, 5090.
+  Local CUDA 13.2 builds reported no spills for the new kernel on sm86,
+  sm89 and sm120a.
+- **What missed.** The scan alone saved about 3% on Qwen4 inputs on
+  3090, 4060 Ti and 5090. The eight-packet lookahead lost up to 14%
+  on a short synthetic case on 3090. Two warps per head and the dense
+  prefix guard were more important. The five-set ring on the 4060 Ti
+  touched about 53 MiB of FP32 vectors and missed 1.05x in all 24 rounds.
+  The single-set replay on the same board reached 1.423x. Working-set
+  size matters. Wider batches also showed markedly smaller gains.
+- **Checks outside the kernel.** The Qwen4 QSA suite printed success for
+  all four new context/head cases on 4060 Ti, 5070 Ti and 5090. The Qwen
+  prefill token invariance checks passed there too. A separate ABBA
+  whole-engine control on 4060 Ti and 5090 ranged from 0.9996x to 1.0066x
+  with one, four and eight streams. It does not show a reliable whole-engine
+  speedup.
+- **Decision.** Use I as one merge algorithm. Full rows use a parallel
+  prefix for coefficients only. The denominator and each numerator still
+  consume one rounded product and one FMA per live split, in original
+  order. Sparse rows retain the scalar fold. The four-split fast path
+  requires every bit of its own mask. No shape predicts live bits.
+  Run `ninferno_qwen4_qsa_test row_merge` to check the 15/16-word
+  and 16/17-split transitions against a whole-row reference.
+
 ## Share QK results between output-dimension warps in QSA INT8 rows
 
 - **Regime.** Qwen4 35B trace, INT8-G64 row kernel. In the most common captured
