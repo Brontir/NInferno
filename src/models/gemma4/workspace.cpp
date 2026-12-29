@@ -36,7 +36,7 @@ std::size_t target_activation_bytes(const Config& c, std::int32_t columns, std::
     add(2 * std::int64_t(c.intermediate_size) * t); // gate/up
     add(std::int64_t(c.intermediate_size) * t);     // GeGLU product
     add(h * t);                                     // dense branch
-    add(h * t);                                     // expert input
+    add(h * t);                                     // expert input or short dense q8_1
     add(h * t);                                     // router input (generic MoE)
     add(h * t);                                     // expert output
     add(h * t);                                     // branch join

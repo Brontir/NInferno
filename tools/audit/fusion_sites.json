@@ -1159,6 +1159,7 @@
                     "name": "Gemma 4 target MLP gate/up GeGLU",
                     "layer": "mlp",
                     "fuses": [
+                        "post-attention residual normalization and optional GGML q8_1 preparation",
                         "gate/up projection",
                         "GeGLU"
                     ],
@@ -1167,14 +1168,15 @@
                         "function": "layers"
                     },
                     "rule_today":
-                        "TargetPass::layers: linear_geglu (GeGLU in the projection epilogue) when ops::linear_geglu_supports the gate_up weight; otherwise project + gelu_tanh_mul. Verify activations use the verify linear policy.",
+                        "TargetPass::layers uses GeGLU in the projection epilogue when linear_geglu_supports admits the weight, otherwise project + gelu_tanh_mul. Verify activations use the verify linear policy. For a dense layer outside dumps with T up to 8, aligned K in whole groups of 256 through 3072 and no K permutation, try_gemma4_residual_geglu can emit GGML q8_1 with the normalized BF16 input if policy permits A8 and the route resolves to GGML Vec. The final projection rechecks the prepared source and route. Only this preparation promises equal bytes.",
                     "alternatives": [
+                        "residual and q8_1 together + GeGLU epilogue",
                         "linear_geglu (epilogue)",
                         "project + gelu_tanh_mul"
                     ],
                     "priced": {
                         "status": "fact",
-                        "by": "format predicate linear_geglu_supports",
+                        "by": "linear_geglu_supports, activation policy, shape and GGML Vec launch answer",
                         "unpriced": "whole site"
                     },
                     "byte_promise": "OwnOrder",
@@ -1183,7 +1185,9 @@
                     "oracle_test": null,
                     "one_card_literal": false,
                     "evidence": [
-                        "src/models/gemma4/target.cu"
+                        "src/models/gemma4/target.cu",
+                        "src/ops/gemma4_fused/gemma4_fused.cu",
+                        "tests/ops/test_gemma4_fused.cpp"
                     ]
                 },
                 {

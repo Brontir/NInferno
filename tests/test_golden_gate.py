@@ -265,6 +265,9 @@ NOT_DECIDING = {
     "src/ops/inkling2/control_pair.cpp",
     # The GDN emitter also consumes both selected Store routes. No selector calls it.
     "src/ops/gdn_gating_proj/gdn_control_pair.cu",
+    # Gemma 4 emits a prepared q8_1 only for a GGML Vec answer. The ordinary GeGLU run
+    # still resolves its route. No selector calls this producer or reads its launch decision.
+    "src/ops/gemma4_fused/gemma4_fused.cu",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
     # the round's price: it asks the dispatch's rules which route a call takes, it gives none

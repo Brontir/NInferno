@@ -451,8 +451,22 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                                                           {layer.pre_moe_norm, expert_input},
                                                           {layer.router_norm, router_input}};
             const std::size_t outputs = layer.generic_moe ? 3 : layer.has_moe() ? 2 : 1;
-            ops::gemma4_residual_norm(x, {branch}, layer.post_attention_norm, eps, 1.0F,
-                                      std::span(ffn_inputs, outputs), s, released);
+            Tensor product;
+            bool prepared_geglu   = false;
+            const auto ffn_policy = activations == Activations::Verify
+                                        ? ops::verify_linear_policy(layer.gate_up.policy)
+                                        : layer.gate_up.policy;
+            if (!dump && !layer.has_moe() && t <= 8 && ops::allows_a8(ffn_policy) &&
+                ops::linear_geglu_supports(layer.gate_up.weight)) {
+                product        = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+                prepared_geglu = ops::try_gemma4_residual_geglu(
+                    x, branch, layer.post_attention_norm, eps, ffn_inputs[0], layer.gate_up.weight,
+                    product, ffn_policy, work_, s, released);
+            }
+            if (!prepared_geglu) {
+                ops::gemma4_residual_norm(x, {branch}, layer.post_attention_norm, eps, 1.0F,
+                                          std::span(ffn_inputs, outputs), s, released);
+            }
             if (dump) {
                 dump_tensor(x, t, p0, i, "h1");
                 dump_tensor(ffn_input, t, p0, i, "ffin");
@@ -489,19 +503,17 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                                 side_.get(), layer.moe_activations);
                 join_.record(side_.get());
             }
-            Tensor product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
-            if (ops::linear_geglu_supports(layer.gate_up.weight)) {
+            if (!product.data) product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+            if (!prepared_geglu && ops::linear_geglu_supports(layer.gate_up.weight)) {
                 // GeGLU in the projection's epilogue: no BF16 gate/up plane, no second kernel.
-                auto geglu_scope  = work_.scope();
-                const auto policy = activations == Activations::Verify ? ops::verify_linear_policy(layer.gate_up.policy)
-                                                                        : layer.gate_up.policy;
+                auto geglu_scope = work_.scope();
                 WorkspaceArena scratch(work_.alloc_bytes(
                     std::max<std::size_t>(ops::linear_geglu_workspace_capacity_bytes(
                                               layer.gate_up.weight.qtype, layer.gate_up.weight.n,
-                                              layer.gate_up.weight.k, policy, t, t),
+                                              layer.gate_up.weight.k, ffn_policy, t, t),
                                           256)));
-                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, policy, scratch, s);
-            } else {
+                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, ffn_policy, scratch, s);
+            } else if (!prepared_geglu) {
                 Tensor gate_up = work_.alloc(DType::BF16, {layer.gate_up.weight.n, t});
                 project(ffn_input, layer.gate_up, gate_up, work_, s, activations);
                 ops::gelu_tanh_mul(gate_up, product, s);
