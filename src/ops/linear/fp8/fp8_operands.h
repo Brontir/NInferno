@@ -17,6 +17,13 @@ struct Fp8A16Operands {
     int rows, k, tokens;
 };
 
+// A row's multiplier as FP32, exact from either word.
+__device__ __forceinline__ float fp8_row_scale(__nv_bfloat16 scale) {
+    return __bfloat162float(scale);
+}
+
+__device__ __forceinline__ float fp8_row_scale(float scale) { return scale; }
+
 template <class Scale>
 struct Fp8A8Operands {
     const std::uint8_t* x;

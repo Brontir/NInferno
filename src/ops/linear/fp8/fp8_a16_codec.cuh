@@ -59,13 +59,6 @@ __device__ __forceinline__ float2 fp8_e4m3x2_to_float2(unsigned packed) {
     return make_float2(__uint_as_float(bits << 16), __uint_as_float(bits & 0xffff0000U));
 }
 
-// A row's multiplier as FP32, exact from either word a weight stores it in.
-__device__ __forceinline__ float fp8_row_scale(__nv_bfloat16 scale) {
-    return __bfloat162float(scale);
-}
-
-__device__ __forceinline__ float fp8_row_scale(float scale) { return scale; }
-
 __device__ __forceinline__ int fp8_a16_shared_col_64(int row, int col) {
     return (((col >> 3) ^ (row & 7)) << 3) | (col & 7);
 }

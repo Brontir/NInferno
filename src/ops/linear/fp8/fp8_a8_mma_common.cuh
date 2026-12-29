@@ -4,7 +4,7 @@
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/linear/common/vector_output.cuh"
-#include "ops/linear/fp8/fp8_a16_codec.cuh"
+#include "ops/linear/fp8/fp8_operands.h"
 #include "ops/linear/fp8/fp8_schedule.cuh"
 
 #include <type_traits>
