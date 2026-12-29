@@ -453,7 +453,11 @@ float graph_us(F&& fn, int skip = 0) {
         cuda_check(cudaGraphNodeSetEnabled(exec, node, 0), "disable");
         count = 1;
         cudaGraphNode_t next{};
+#if CUDART_VERSION >= 13000 // the edges' data beside them
         cuda_check(cudaGraphNodeGetDependentNodes(node, &next, nullptr, &count), "next");
+#else
+        cuda_check(cudaGraphNodeGetDependentNodes(node, &next, &count), "next");
+#endif
         node = next;
     }
     cudaEvent_t a, b;
