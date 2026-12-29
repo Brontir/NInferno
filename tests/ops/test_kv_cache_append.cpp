@@ -1051,7 +1051,9 @@ int run_projected_draft_ring(int capacity) {
     for (int phase = 0; phase < 2; ++phase) {
         if (phase) {
             const std::int32_t update[]{1, width};
-            CUDA_CHECK(cudaMemcpy(counts.p, update, sizeof(update), cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpyAsync(counts.p, update, sizeof(update), cudaMemcpyHostToDevice,
+                                       device.stream));
+            cuda_synchronize(device.stream);
         }
         cache.fill(0xa5);
         cuda_synchronize();
