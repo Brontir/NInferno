@@ -1538,8 +1538,11 @@ media bytes must be immutable.
   content parts, multiple calls retain declaration order, and a reasoning-only turn is retained.
 - A `reasoning` Item between calls (a model that reasons before each parallel call) joins the turn.
   Its text follows the earlier reasoning, separated by a blank line, ahead of all the calls.
-- A user, system, developer, or `function_call_output` Item ends the group. An order that would
-  require rearranging assistant content fails with `invalid_assistant_history`.
+- An assistant message between a call and its result (LiteLLM's adapter sends a turn's calls before
+  its text) is the text of that turn, ahead of the calls. A user, system or developer message there
+  follows the results.
+- A user, system, developer, or `function_call_output` Item ends the group. Reasoning behind the
+  turn's message content or other reasoning fails with `invalid_assistant_history`.
 - Results are validated by `call_id` and reordered to call declaration order before prompt
   rendering. Unknown, duplicate, or unrepresentable partial result sets fail with
   `invalid_tool_history`.
@@ -1616,14 +1619,28 @@ They may also be grouped in a Responses namespace:
   `response.custom_tool_call_input.delta`/`.done`. `custom_tool_call` and `custom_tool_call_output`
   history Items are read back. `tool_choice` `{"type": "custom", "name"}` forces it. Its declared
   `format` (text, or a grammar with `syntax` and `definition`) is prompt metadata only.
-- Deferred loading, output schemas, and caller restrictions that exclude direct invocation are
-  rejected because their semantics cannot be honored.
+- Output schemas and caller restrictions that exclude direct invocation are rejected because their
+  semantics cannot be honored.
+- A `tool_search` tool with `execution: "client"` (Codex keeps most of its tools behind one) is served
+  as a function, and a call to it is answered as a `tool_search_call` Item. The tools of the
+  `tool_search_output` the client sends back join the request's `tools`. A tool with
+  `defer_loading: true` is offered only once such an Item has loaded it.
 - Tools may also arrive as `additional_tools` input Items (`{"type": "additional_tools", "tools":
   [...]}`, as Codex sends them). Their tools join the request's `tools`, in input order (sorted by
   name under `--tool-order sorted`), and the
   Item makes no message. A later Item may define a tool or namespace again. The latest definition
   replaces the earlier one where it stands, and a namespace keeps the description it was first
   declared with.
+
+**Agents and compaction (Codex).**
+
+- An `agent_message` Item is a user message with the text of its parts; `multi_agent_call` and
+  `multi_agent_call_output` are read as a call and its result. NInferno runs no agents itself.
+- A `compaction_trigger` as the last Item asks the model for a summary of the conversation. The answer
+  has the summary as a message and, when it is complete, as a `compaction` Item, whose
+  `encrypted_content` is that text and is **not encrypted**. A `compaction` Item in a later input
+  stands for the conversation it summarizes; one from another server cannot be read and is left out
+  with a note in the request log.
 
 ### Response object and usage
 
@@ -1633,7 +1650,8 @@ in `status`, and a typed `output` array. NInferno may emit:
 - a `reasoning` item containing raw `reasoning_text` (with a placeholder summary if
   `reasoning.summary` is requested);
 - an assistant `message` containing an `output_text` part;
-- one or more `function_call` Items.
+- one or more `function_call` Items (`custom_tool_call`, `tool_search_call` for those tools);
+- a `compaction` Item, when the input ended in a `compaction_trigger`.
 
 When `include:["reasoning.encrypted_content"]` is requested, reasoning Items also carry an
 `encrypted_content` equal to their raw `reasoning_text`. This field is **not encrypted** and

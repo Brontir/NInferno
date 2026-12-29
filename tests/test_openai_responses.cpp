@@ -719,12 +719,26 @@ int test_assistant_item_boundaries_and_errors() {
                   reasoning_after_content.message.find(
                       "reasoning cannot follow assistant message content") != std::string::npos,
               "reasoning after assistant content did not fail precisely");
-    const ApiError content_after_call = rejected(Json::array({call, first}));
-    failures += check(content_after_call.code == "invalid_assistant_history" &&
-                          content_after_call.message.find(
-                              "assistant message content cannot follow function_call Items") !=
-                              std::string::npos,
-                      "assistant content after calls was silently reordered");
+    // LiteLLM's adapter sends a turn's calls before its text: one turn, its result behind it, and
+    // what else came between them (a note, another agent's message) behind the results.
+    const Json note = Json{{"type", "message"}, {"role", "developer"}, {"content", "between"}};
+    const Json output =
+        Json{{"type", "function_call_output"}, {"call_id", "call_1"}, {"output", "found"}};
+    const auto reordered = parse_openai_responses_create_request(
+        Json{{"model", "m"},
+             {"input", Json::array({Json{{"type", "message"}, {"role", "user"}, {"content", "go"}},
+                                    call, first, note, output, second})}},
+        limits());
+    OpenAIResponsesStore empty_store(8, 1ULL << 20);
+    const std::vector<ChatTurn> ordered =
+        resolve_openai_responses_prompt(reordered.prompt, empty_store, std::nullopt, true)
+            .generation.messages;
+    failures += check(
+        ordered.size() == 5 && ordered[1].role == ninferno::ChatRole::Assistant &&
+            ordered[1].tool_calls.size() == 1 && ordered[1].content.at(0).text == "first " &&
+            ordered[2].role == ninferno::ChatRole::Tool &&
+            ordered[3].content.at(0).text == "between" && ordered[4].content.at(0).text == "second",
+        "Items between a call and its output broke the turn");
     const ApiError duplicate_reasoning = rejected(Json::array({reasoning, reasoning}));
     failures +=
         check(duplicate_reasoning.code == "invalid_assistant_history" &&
@@ -1055,6 +1069,130 @@ int test_namespace_tools() {
                           (void)parse_openai_responses_create_request(oversized, limits());
                       }) == "invalid_tool_name",
                       "flattened identities must fit the Engine tool-name contract");
+    return failures;
+}
+
+// Codex's multi-agent, tool search and compaction Items.
+int test_codex_items() {
+    const Json user = Json{{"type", "message"}, {"role", "user"}, {"content", "go"}};
+    const Json found =
+        Json{{"type", "function"}, {"name", "eta"}, {"defer_loading", true}, {"description", "x"}};
+    const Json search = Json{{"type", "tool_search"},
+                             {"execution", "client"},
+                             {"description", "find tools"},
+                             {"parameters", Json{{"type", "object"}}}};
+    Json body{{"model", "m"}, {"tools", Json::array({search, found})}};
+    const auto parse = [&](Json input) {
+        body["input"] = std::move(input);
+        return parse_openai_responses_create_request(body, limits());
+    };
+    const auto names = [](const OpenAIResponsesCreateRequest& request) {
+        std::string out;
+        for (const ToolDefinition& tool : request.prompt.generation.tools) {
+            out += tool.name + " ";
+        }
+        return out;
+    };
+    const auto text_of = [](const ChatTurn& turn) { return turn.content.at(0).text; };
+
+    const OpenAIResponsesCreateRequest first = parse(Json::array({user}));
+    int failures =
+        check(names(first) == "tool_search " && first.prompt.generation.notes.size() == 1,
+              "a deferred tool was offered, or the client's tool search was not");
+    GenerationOutcome outcome;
+    outcome.finish_reason = ninferno::FinishReason::StopToken;
+    outcome.tool_calls.push_back({.name = "tool_search", .arguments_json = R"({"query":"eta"})"});
+    const Json made = make_openai_response_object("r", 1, first, {}, outcome).output_items.at(0);
+    failures += check(made.at("type") == "tool_search_call" && made.at("execution") == "client" &&
+                          made.at("arguments") == Json{{"query", "eta"}} && !made.contains("name"),
+                      "a tool search call was answered as " + made.dump());
+    OpenAIResponsesEventStream searching("r", 1, first, {});
+    (void)searching.start();
+    std::string events;
+    for (const std::string& wire : searching.finish(outcome).events_before_terminal) {
+        events += parse_event(wire).at("type").get<std::string>() + " ";
+    }
+    failures += check(events == "response.output_item.added response.output_item.done ",
+                      "a tool search call streamed " + events);
+
+    // The call comes back with what the client found, which is offered from then on.
+    const Json result =
+        Json{{"type", "tool_search_output"},
+             {"execution", "client"},
+             {"call_id", made.at("call_id")},
+             {"status", "completed"},
+             {"tools", Json::array({found, Json{{"type", "namespace"},
+                                                {"name", "web"},
+                                                {"tools", Json::array({found})}}})}};
+    const auto loaded = parse(Json::array({user, made, result}));
+    failures +=
+        check(names(loaded) == "tool_search eta web__eta " &&
+                  loaded.prompt.generation.notes.empty() && loaded.prompt.input_turns.size() == 3 &&
+                  loaded.prompt.input_turns[1].tool_calls.at(0).name == "tool_search" &&
+                  text_of(loaded.prompt.input_turns[2]) == "Tools available: eta, web__eta",
+              "a tool_search_output did not load its tools: " + names(loaded));
+
+    // Messages between agents, and a hosted service's agent actions.
+    const auto agents = parse(Json::array(
+        {Json{{"type", "agent_message"},
+              {"author", "/root"},
+              {"recipient", "/root/a"},
+              {"content",
+               Json::array({Json{{"type", "input_text"}, {"text", "Payload:\n"}},
+                            Json{{"type", "encrypted_content"}, {"encrypted_content", "do it"}}})}},
+         Json{{"type", "multi_agent_call"},
+              {"call_id", "c"},
+              {"action", "spawn_agent"},
+              {"arguments", "{\"task_name\":\"b\"}"}},
+         Json{{"type", "multi_agent_call_output"},
+              {"call_id", "c"},
+              {"action", "spawn_agent"},
+              {"output", Json::array({Json{{"type", "output_text"}, {"text", "started"}}})}}}));
+    const auto& turns = agents.prompt.input_turns;
+    failures +=
+        check(turns.size() == 3 && turns[0].role == ninferno::ChatRole::User &&
+                  text_of(turns[0]) == "Payload:\ndo it" &&
+                  turns[1].tool_calls.at(0).name == "spawn_agent" &&
+                  turns[2].role == ninferno::ChatRole::Tool && text_of(turns[2]) == "started",
+              "multi-agent Items were not read");
+
+    // A compaction_trigger asks for a summary, which comes back as a compaction Item and stands for
+    // the conversation in the next request.
+    body["tool_choice"] = "required";
+    const auto compact  = parse(Json::array({user, Json{{"type", "compaction_trigger"}}}));
+    body.erase("tool_choice");
+    failures +=
+        check(compact.prompt.compaction && compact.prompt.input_turns.size() == 2 &&
+                  compact.prompt.input_turns[1].role == ninferno::ChatRole::User &&
+                  !compact.prompt.generation.uses_tools() &&
+                  !compact.prompt.generation.output_constraint && names(compact) == "tool_search ",
+              "a compaction_trigger did not ask for a summary in text");
+    outcome               = sample_outcome();
+    const auto summarized = make_openai_response_object("r", 1, compact, {}, outcome).output_items;
+    const Json item       = summarized.back();
+    failures += check(item.at("type") == "compaction" && item.at("encrypted_content").is_string(),
+                      "a summary was not returned as a compaction Item");
+    OpenAIResponsesEventStream compacting("r", 1, compact, {});
+    (void)compacting.start();
+    const auto streamed = compacting.finish(outcome);
+    failures += check(parse_event(streamed.events_before_terminal.back()).at("item") ==
+                              streamed.response.output_items.back() &&
+                          streamed.response.output_items.back().at("type") == "compaction",
+                      "the compaction Item was not streamed");
+    outcome.finish_reason = ninferno::FinishReason::OutputLimit;
+    failures += check(
+        make_openai_response_object("r", 1, compact, {}, outcome).output_items.back().at("type") !=
+            "compaction",
+        "a summary the output limit cut was returned as whole");
+    const auto resumed = parse(
+        Json::array({item, Json{{"type", "compaction"}, {"encrypted_content", "gAAAA"}}, user}));
+    failures += check(resumed.prompt.input_turns.size() == 2 &&
+                          text_of(resumed.prompt.input_turns[0]).ends_with("\n\nanswer"),
+                      "a compaction Item did not carry its summary");
+    failures += check(api_error([&] {
+                          (void)parse(Json::array({Json{{"type", "compaction_trigger"}}, user}));
+                      }).status == 400,
+                      "a compaction_trigger inside the input was accepted");
     return failures;
 }
 
@@ -1702,6 +1840,7 @@ int main() {
     failures += test_custom_tools();
     failures += test_namespace_tools();
     failures += test_additional_tools_items();
+    failures += test_codex_items();
     failures += test_explicit_rejections();
     failures += test_previous_response_call_graph();
     failures += test_response_object();
