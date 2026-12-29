@@ -1060,7 +1060,7 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                     for (std::uint32_t step = 0; step < sequence.mtp_draft_count; ++step) {
                         sequence.mtp_drafts[step] = mtp_host_egress->next_drafts[step * rows + row];
                     }
-                    sequence.mtp_choice_count = draft_choices ? sequence.mtp_draft_count : 0U;
+                    sequence.mtp_choice_count = drafting_of(window, lanes.size()).choices ? sequence.mtp_draft_count : 0U;
                     for (std::uint32_t step = 0; step < sequence.mtp_choice_count; ++step) {
                         const std::size_t first   = (step * rows + row) * kDraftStepChoices;
                         DraftStepChoices& choices = sequence.mtp_choices[step];

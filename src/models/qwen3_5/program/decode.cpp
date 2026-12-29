@@ -764,7 +764,8 @@ std::uint32_t ProgramImpl::launch_depth(std::uint32_t lane, std::uint32_t bound)
 
 ProgramImpl::Drafting ProgramImpl::drafting_of(const LaunchWindow& window, std::size_t rows) const {
     const SureChains* const sure = window.alone ? nullptr : sure_chains_of(sure_chains, rows);
-    return sure != nullptr ? Drafting{sure->most, sure->floor} : Drafting{window.depth};
+    return sure != nullptr ? Drafting{sure->most, sure->floor, true}
+                           : Drafting{window.depth, 0.0F, side_drafts};
 }
 
 std::uint32_t ProgramImpl::load_bound(std::size_t rows) const noexcept {
@@ -1298,7 +1299,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         drafting.depth,
         side_drafts,
         window.alone,
-        draft_choices,
+        drafting.choices,
         drafting.floor};
 
     mark_workspace_usage(workspace_plan.mtp_round);
