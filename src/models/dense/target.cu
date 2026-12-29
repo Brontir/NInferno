@@ -390,6 +390,11 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
     const std::int32_t row_tokens = t / batch;
     const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_places;
+    if (kv.places != nullptr) {
+        attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});
+    }
+    const Tensor* const places    = kv.places != nullptr ? &attention_places : nullptr;
     const auto& w        = model_.weights();
     const auto eps       = c_.rms_norm_eps;
     const auto d         = c_.head_dim;
@@ -540,6 +545,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             prep.query_period  = c_.query_period;
             prep.join_previous = qkv_released;
             prep.positions    = pos;
+            if (kv.places != nullptr) { prep.places = *kv.places; }
             prep.q_out        = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             prep.cache        = kv.layers[i];
             // The decode graph stays one chain: prefetching the output projection's weights into
@@ -562,13 +568,13 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                 if (batch == 1) {
                     ops::gemma4_attention(prep.q_out, pos, kv.layers[i], c_.attention_scale,
                                           envelope, scratch, context, s,
-                                          ops::Gemma4AttentionMask::Causal, sinks);
+                                          ops::Gemma4AttentionMask::Causal, sinks, places);
                 } else {
                     const Tensor q_rows = prep.q_out.view({d, c_.query_heads, row_tokens, batch});
                     Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
                     ops::gemma4_attention(q_rows, attention_pos, kv.layers[i], c_.attention_scale,
                                           envelope, scratch, context_rows, s,
-                                          ops::Gemma4AttentionMask::Causal, sinks);
+                                          ops::Gemma4AttentionMask::Causal, sinks, places);
                 }
             }
             Tensor context_rows = context.view({q_rows, t});

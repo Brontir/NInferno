@@ -65,47 +65,60 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
 // The recurrent state's element type a --state-dtype names.
 [[nodiscard]] DType recurrent_state_dtype(RecurrentStateStorage storage) noexcept;
 
-// Whether a family's round runs copies (ModelTraits::copy_rounds: the families' traits take it
-// from here): Qwen 3.5 / 3.6 / 3.8, Qwen4 and Gemma 4.
-[[nodiscard]] constexpr bool family_copy_rounds(models::StateFamily family) noexcept {
-    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Qwen4 ||
-           family == models::StateFamily::Gemma4;
+// The copies a family's rounds run (ModelTraits::copy_rounds: the families' traits take it from
+// here): Qwen 3.5 / 3.6 / 3.8, Qwen4, Gemma 4 and the dense decoders behind DFlash2.
+[[nodiscard]] constexpr models::CopyRounds family_copy_rounds(models::StateFamily family) noexcept {
+    switch (family) {
+    case models::StateFamily::Qwen35:
+    case models::StateFamily::Qwen4:
+    case models::StateFamily::Gemma4:
+        return models::CopyRounds::Tree;
+    case models::StateFamily::DenseDecoder:
+        return models::CopyRounds::Alone;
+    case models::StateFamily::NemotronH:
+    case models::StateFamily::Inkling2:
+        break;
+    }
+    return models::CopyRounds::None;
 }
 
-// Whether a family's MTP round runs side drafts (ModelTraits::side_drafts: the families' traits
-// take it from here): Qwen 3.5 / 3.6 / 3.8 and Gemma 4.
+// Whether a family's MTP or DFlash2 round runs side drafts (ModelTraits::side_drafts: the families'
+// traits take it from here): Qwen 3.5 / 3.6 / 3.8, Gemma 4 and the dense decoders.
 [[nodiscard]] constexpr bool family_side_drafts(models::StateFamily family) noexcept {
-    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Gemma4;
+    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Gemma4 ||
+           family == models::StateFamily::DenseDecoder;
 }
 
-// Whether rounds of `speculative` verify copies on a family that runs them (`copy_rounds`): MTP's,
-// whose columns the host chooses, and DFlash2's where the round itself chooses them (side drafts).
+// Whether rounds of `speculative` verify copies on a family that runs `copy_rounds`: MTP's, whose
+// columns the host chooses, and DFlash2's where the round itself chooses them (side drafts) or the
+// family takes a copy alone.
 [[nodiscard]] constexpr bool copies_run(const SpeculativeOptions& speculative,
-                                        bool copy_rounds) noexcept {
-    return copy_rounds && (speculative.backend == SpeculativeBackend::Mtp ||
-                           (speculative.backend == SpeculativeBackend::DFlash2 &&
-                            speculative.side_draft_tokens != 0));
+                                        models::CopyRounds copy_rounds) noexcept {
+    return copy_rounds != models::CopyRounds::None &&
+           (speculative.backend == SpeculativeBackend::Mtp ||
+            (speculative.backend == SpeculativeBackend::DFlash2 &&
+             (speculative.side_draft_tokens != 0 || copy_rounds == models::CopyRounds::Alone)));
 }
 
 // The copy window (SpeculativeOptions::ngram_draft_tokens) a plan takes: an automatic one
 // (kCopyWindowAuto) is the widest one (kMaximumCopyDrafts) where rounds verify copies (copies_run)
 // and ngram_min_match is positive, and none otherwise; an explicit one stays.
 [[nodiscard]] SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative,
-                                                     bool copy_rounds);
+                                                     models::CopyRounds copy_rounds);
 
 // The speculation of `options` with its launch windows resolved: no side drafts where the family's
 // round runs none (`side_drafts`, ModelTraits::side_drafts) or under --activations exact
 // (validate_program_options refuses a count asked for there), then the copy window
 // (resolve_copy_window).
-[[nodiscard]] SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
-                                                 bool side_drafts);
+[[nodiscard]] SpeculativeOptions resolve_windows(const EngineOptions& options,
+                                                 models::CopyRounds copy_rounds, bool side_drafts);
 
-// The planner's inputs of `options` (validated by the family) on a family that runs copy rounds
-// or not (`copy_rounds`, ModelTraits::copy_rounds), and side drafts or not (`side_drafts`): the
+// The planner's inputs of `options` (validated by the family) on a family that runs `copy_rounds`
+// (ModelTraits::copy_rounds), and side drafts or not (`side_drafts`): the
 // windows resolved here (resolve_windows), for a start and the plan without the weights alike. No
 // model (`model` null: the caller sets it).
 [[nodiscard]] SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
-                                                              bool copy_rounds,
+                                                              models::CopyRounds copy_rounds,
                                                               std::int32_t multiprocessor_count,
                                                               bool graph_memory_held,
                                                               bool side_drafts = false);

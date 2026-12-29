@@ -11,6 +11,7 @@
 #include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
 #include "ops/softmax_attention/gemma4/prompt.h"
+#include "ops/softmax_attention/gemma4/side_decode.h"
 #include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
 
@@ -382,6 +383,15 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
                 static_assert(Physical::SmemBytes <= 48 * 1024);
                 gemma4_attention_kernel<Geo, WR, Bc, Partial, Fp8, Chain, true>
                     <<<grid, Physical::Threads, Physical::SmemBytes, stream>>>(args);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
+        if constexpr (kGemma4SideDecode<Geo, Partial>) {
+            if (args.places != nullptr) {
+                static_assert(Tile::SmemBytes <= 48 * 1024);
+                const auto beside = gemma4_side_decode_kernel<Geo, WR, Bc, Fp8>();
+                beside<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
                 CUDA_CHECK(cudaGetLastError());
                 return;
             }
