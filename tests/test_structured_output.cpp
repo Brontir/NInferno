@@ -1605,11 +1605,40 @@ void length_bounds_contract() {
     }
 }
 
+// A reference is a URI: Pydantic writes the one to a generic's definition "Id<string>"
+// percent-encoded.
+void encoded_reference_contract(const ConstraintCompiler& compiler) {
+    const Json schema = Json::parse(R"({"$defs":{"Id<string>":{"type":"string","maxLength":3},
+        "50%":{"type":"integer"}},"type":"object","properties":{
+        "a":{"$ref":"#/$defs/Id%3Cstring%3E"},"b":{"$ref":"#/$defs/Id<string>"},
+        "c":{"type":"string","$ref":"#/$defs/Id%3cstring%3e"},"d":{"$ref":"#/$defs/50%25"}},
+        "required":["a","b","c","d"],"additionalProperties":false})");
+    const std::string code = expect_error(compiler, schema_spec(schema));
+    check(code == "accepted", "a percent-encoded $ref: " + code);
+    if (code != "accepted") { return; }
+    const auto compiled = compiler.compile(schema_spec(schema));
+    check(admits(compiled, R"({"a":"abc","b":"x","c":"y","d":5})") &&
+              !admits(compiled, R"({"a":"abcd","b":"x","c":"y","d":5})") &&
+              !admits(compiled, R"({"a":1,"b":"x","c":"y","d":5})"),
+          "a percent-encoded $ref holds the output to its target");
+    // A strict tool's schema is normalized more than once.
+    const Json once = normalize_supported_json_schema(schema);
+    check(normalize_supported_json_schema(once) == once,
+          "decoded references are not decoded again");
+    for (const char* dangling : {"#/$defs/Id%3Cint%3E", "#/$defs/Id%3Cstring%3", "#/$defs/50%zz"}) {
+        Json broken                       = schema;
+        broken["properties"]["a"]["$ref"] = dangling;
+        check(expect_error(compiler, schema_spec(broken)) == "unsupported_schema",
+              std::string("dangling $ref ") + dangling);
+    }
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
     counted_string_lookahead_contract();
     length_bounds_contract();
+    encoded_reference_contract(compiler);
     tool_parameters_contract();
     integer_digit_bound_contract(compiler);
     schema_policy_contract();
