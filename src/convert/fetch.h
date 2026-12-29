@@ -112,6 +112,9 @@ struct FetchResult {
     std::filesystem::path model;    // what to convert: the snapshot, or its GGUF file
     std::string repo, commit;
     std::vector<FetchedFile> files;
+    // `model` is a GGUF file taken only by its name (not GgufModel::offered), as the repository's
+    // listing says: another file is the one its label means.
+    bool by_name = false;
     // The hub was not asked (unreachable, or $HF_HUB_OFFLINE): the snapshot is what the cache
     // held for the revision, complete or not.
     bool offline = false;

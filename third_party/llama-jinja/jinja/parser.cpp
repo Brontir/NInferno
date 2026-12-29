@@ -17,8 +17,16 @@ static bool is_type(const statement_ptr& ptr) {
     return dynamic_cast<const T*>(ptr.get()) != nullptr;
 }
 
+// A template comes with a model file: past these it is refused before the parser, the interpreter
+// or the tree's destructor runs out of stack. Blocks, brackets, signs and `else` branches inside one
+// another; tokens between a tag's braces, each of which can hang one more level on a chain
+// (1+1+1, x.y.z).
+constexpr std::size_t kMaximumNesting   = 400;
+constexpr std::size_t kMaximumTagTokens = 10'000;
+
 class parser {
     const std::vector<token>& tokens;
+    std::size_t nesting = 0;
     size_t current  = 0;
     bool names_loop = false; // the name `loop` has come up in the loop body being read
 
@@ -28,6 +36,7 @@ public:
     parser(const std::vector<token>& t, const std::string& src) : tokens(t), source(src) {}
 
     program parse() {
+        refuse_long_tags();
         statements body;
         while (current < tokens.size()) { body.push_back(parse_any()); }
         return program(std::move(body));
@@ -43,6 +52,40 @@ public:
     }
 
 private:
+    // One level inside another, until the end of the function that holds it.
+    class Level {
+        parser& of;
+
+    public:
+        explicit Level(parser& p) : of(p) {
+            if (of.nesting == kMaximumNesting) {
+                throw parser_exception("Parser Error: nested deeper than " +
+                                           std::to_string(kMaximumNesting) + " levels",
+                                       of.source, of.peek().pos);
+            }
+            ++of.nesting;
+        }
+
+        ~Level() { --of.nesting; }
+
+        Level(const Level&)            = delete;
+        Level& operator=(const Level&) = delete;
+    };
+
+    void refuse_long_tags() const {
+        std::size_t begin = 0;
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            const auto kind = tokens[i].t;
+            if (kind == token::open_statement || kind == token::open_expression) { begin = i; }
+            if (i - begin > kMaximumTagTokens) {
+                throw parser_exception("Parser Error: a tag of more than " +
+                                           std::to_string(kMaximumTagTokens) + " tokens",
+                                       source, tokens[begin].pos);
+            }
+            if (kind == token::text || kind == token::comment) { begin = i; }
+        }
+    }
+
     const token& peek(size_t offset = 0) const {
         if (current + offset >= tokens.size()) {
             static const token end_token{token::eof, "", 0};
@@ -90,6 +133,7 @@ private:
     }
 
     statement_ptr parse_any() {
+        const Level level(*this);
         size_t start_pos = current;
         switch (peek().t) {
         case token::comment:
@@ -231,6 +275,7 @@ private:
     }
 
     statement_ptr parse_if_statement(size_t start_pos) {
+        const Level level(*this);
         auto test = parse_expression();
         expect(token::close_statement, "Expected %}");
 
@@ -315,6 +360,7 @@ private:
     }
 
     statement_ptr parse_if_expression() {
+        const Level level(*this);
         auto a = parse_logical_or_expression();
         if (is_identifier("if")) {
             // Ternary expression
@@ -361,6 +407,7 @@ private:
     statement_ptr parse_logical_negation_expression() {
         // Try parse unary operators
         if (is_identifier("not")) {
+            const Level level(*this);
             size_t start_pos = current;
             auto op          = next();
             return mk_stmt<unary_expression>(start_pos, op, parse_logical_negation_expression());
@@ -469,6 +516,7 @@ private:
     statement_ptr parse_unary_expression() {
         if (is(token::unary_operator) ||
             (is(token::additive_binary_operator) && peek().value != "~")) {
+            const Level level(*this);
             size_t start_pos = current;
             auto op          = next();
             return mk_stmt<unary_expression>(start_pos, op, parse_unary_expression());
@@ -484,6 +532,7 @@ private:
     }
 
     statement_ptr parse_call_expression(statement_ptr callee) {
+        const Level level(*this);
         size_t start_pos = current;
         auto expr        = mk_stmt<call_expression>(start_pos, std::move(callee), parse_args());
         auto member      = parse_member_expression(std::move(expr));            // foo.x().y

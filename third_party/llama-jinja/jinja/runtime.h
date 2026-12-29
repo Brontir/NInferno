@@ -113,17 +113,41 @@ struct context {
 
     void set_val(const value& name, const value& val) { scope->own->insert(name, val); }
 
+    // Statements being executed inside one another. A macro can call itself without end; past
+    // kMaximumDepth a render is refused before it runs out of stack: a level takes up to 1 KiB of
+    // it, and a tool's schema 256 levels deep about ten of these each.
+    static constexpr std::size_t kMaximumDepth = 3'000;
+
+    class Level {
+        std::size_t& depth;
+
+    public:
+        explicit Level(const context& ctx) : depth(*ctx.depth) {
+            if (depth == kMaximumDepth) {
+                throw std::runtime_error("nested deeper than " + std::to_string(kMaximumDepth) +
+                                         " levels (a macro that calls itself without end?)");
+            }
+            ++depth;
+        }
+
+        ~Level() { --depth; }
+
+        Level(const Level&)            = delete;
+        Level& operator=(const Level&) = delete;
+    };
+
 private:
     context(const context& caller, std::shared_ptr<variable_scope> outer)
         : src(caller.src), current_time(caller.current_time), checkpoint(caller.checkpoint),
           scope(std::make_shared<variable_scope>(std::move(outer))),
-          captured_scopes(caller.captured_scopes) {
+          captured_scopes(caller.captured_scopes), depth(caller.depth) {
         if (!scope->outer) throw std::runtime_error("macro definition scope has expired");
     }
 
     std::shared_ptr<variable_scope> scope = std::make_shared<variable_scope>(nullptr);
     std::shared_ptr<std::vector<std::shared_ptr<variable_scope>>> captured_scopes =
         std::make_shared<std::vector<std::shared_ptr<variable_scope>>>();
+    std::shared_ptr<std::size_t> depth = std::make_shared<std::size_t>(0);
 };
 
 // utils for visiting AST nodes

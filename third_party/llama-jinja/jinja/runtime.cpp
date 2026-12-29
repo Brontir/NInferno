@@ -46,6 +46,7 @@ static void ensure_key_type_allowed(const value& val) {
 value statement::execute(context& ctx) {
     if (ctx.checkpoint) ctx.checkpoint();
     try {
+        const context::Level level(ctx);
         return execute_impl(ctx);
     } catch (const continue_statement::signal& /* ex */) {
         throw;
