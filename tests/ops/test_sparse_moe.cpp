@@ -1174,6 +1174,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
             failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 16);
         }
     }
+    if (profile.routed_gate_up != QType::Q8_G32_FP16) {
+        // Decode and the adaptive path would hide some of these shapes.
+        // Seven experts occur in every row, forcing a second job above 32 columns.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {13, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, 64, 65}) {
+            failures += fixture.run(execution, t, 0, t == 32 || t == 33 || t == 64);
+        }
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {
