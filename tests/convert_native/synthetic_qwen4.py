@@ -517,9 +517,9 @@ def main() -> int:
         qk = v[t + "layers.3.self_attn.indexer.index_qk_proj.weight"]
         check("text/layers/3/indexer/query", qk[:IHEADS * IDIM], "indexer query rows")
         check("text/layers/3/indexer/key", qk[IHEADS * IDIM:], "indexer key rows")
-        check("mtp/input_projection",
-              np.concatenate([v["mtp.fc_embedding.weight"], v["mtp.fc_hidden.weight"]], axis=1),
-              "mtp fc halves by columns")
+        halves = np.concatenate([v["mtp.fc_embedding.weight"], v["mtp.fc_hidden.weight"]], axis=1)
+        check("mtp/input_projection", halves, "mtp fc halves by columns (in Q8)",
+              0.52 / 127 * float(np.abs(halves).max()))
         check("text/layers/0/gdn/convolution",
               np.transpose(v[t + "layers.0.linear_attn.conv1d.weight"], (2, 0, 1)), "gdn conv taps-major")
         check("text/layers/1/ple/convolution",
