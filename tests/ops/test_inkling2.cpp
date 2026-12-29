@@ -583,7 +583,7 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
     std::vector<int> last(static_cast<std::size_t>(batch));
     for (int b = 0; b < batch; ++b) { last[std::size_t(b)] = base - 7 * b; }
     const int keys     = base + 1;
-    const int capacity = window ? window + chunk - 1 : keys;
+    const int capacity = window ? window + std::max(chunk, tokens) - 1 : keys;
     const int pages = 6, per_row = 3;
     const std::vector<int> table = {3, 0, 5, 1, 4, 2}; // I32 [per_row, 2]: row 0 then row 1
     std::vector<std::vector<float>> k(static_cast<std::size_t>(batch)),
@@ -816,6 +816,14 @@ int main() {
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
+    // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
+    // tile's, one to four query heads a key head.
+    failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
+    failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);
+    failures += attention_case(0, 200, 159u, KvLayout::Paged, 140);
+    failures += attention_case(0, 90, 160u, KvLayout::Paged, 75, 8);
+    failures += attention_case(0, 21, 161u, KvLayout::Images, 33, 16);
+    failures += attention_case(40, 40, 162u, KvLayout::Images, 47, 32);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
     return failures ? 1 : 0;
 }

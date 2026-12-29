@@ -38,6 +38,7 @@ target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/wrapper/vision_pos_embed.cpp"
 )
 ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/inkling2/prompt_attention.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4_fused/ple_projection.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/add_bias.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/argmax.cu"

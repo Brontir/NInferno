@@ -1,0 +1,295 @@
+// inkling2_attention over a prompt's columns, on the tensor cores (include/ninferno/ops/inkling2.h
+// has the mathematics).
+//
+//   * A CTA has 64 rows of one key head: the (token, query head) pairs in order, the heads of a
+//     token side by side, 16 rows a warp. It walks the keys its rows see in tiles of 64, each
+//     loaded once for all of them. The queries stay in registers.
+//   * q . k in BF16 with FP32 sums, both operands as they are; the scale after.
+//   * r . B by distance: a row's distances to 32 keys are neighbours, so a warp multiplies its rows
+//     by a strip of B and each score takes its own from the strip. B goes in two BF16 halves.
+//   * The softmax runs along: the sink is the state it starts from, a value of zero at the sink's
+//     logit. The probabilities are rounded to BF16 for the values' MMA.
+#include "ops/inkling2/prompt_attention.h"
+
+#include "core/device.h"
+#include "core/device_class.h"
+#include "core/per_device.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/common/math.cuh"
+#include "ops/common/memory.cuh"
+#include "ops/common/mma.cuh"
+
+#include <cmath>
+
+namespace ninferno::ops::detail {
+namespace {
+
+constexpr int kDim = 128, kRel = 16;
+constexpr int kRows = 64, kKeys = 64, kWarps = kRows / 16;
+constexpr int kStripKeys = 32; // keys a strip of distances serves
+
+// The strip's columns: the keys', and as many more as a warp's first and last token are apart.
+template <int G>
+constexpr int kStrip = (kStripKeys + (15 + G - 1) / G + 7) / 8 * 8;
+
+template <int G>
+struct PromptTile {
+    __nv_bfloat16 k[kKeys][kDim]; // the queries at first
+    __nv_bfloat16 v[kKeys][kDim];
+    float strip[kWarps][16][kStrip<G>];
+};
+
+// 64 rows of 128 values, zeros where `row` has none (null; `any` is an address to name then). Two
+// threads share a row, a half of each 32 bytes.
+template <typename Row>
+__device__ __forceinline__ void load_rows(__nv_bfloat16 (&to)[kKeys][kDim],
+                                          const __nv_bfloat16* any, Row&& row) {
+    const int j = threadIdx.x >> 1, half = threadIdx.x & 1;
+    const __nv_bfloat16* source = row(j);
+    const int bytes             = source != nullptr ? 16 : 0;
+    const __nv_bfloat16* from   = source != nullptr ? source : any;
+#pragma unroll
+    for (int i = half * 8; i < kDim; i += 16) { cp_async_zfill<16>(&to[j][i], from + i, bytes); }
+}
+
+template <int G>
+__global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
+    extern __shared__ __align__(16) char storage[];
+    auto& tile  = *reinterpret_cast<PromptTile<G>*>(storage);
+    const int g = blockIdx.x, b = blockIdx.z, first = blockIdx.y * kRows;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, quad = lane >> 2, t = lane & 3;
+    const int rows                = min(kRows, p.tokens * G - first);
+    const std::int32_t* positions = p.positions + static_cast<std::int64_t>(b) * p.tokens;
+    const std::int64_t token0     = static_cast<std::int64_t>(b) * p.tokens;
+    const auto head_row           = [&](int row) {
+        return (token0 + (first + row) / G) * p.q_heads + g * G + (first + row) % G;
+    };
+
+    // The queries, 16 rows a warp.
+    load_rows(tile.k, p.q, [&](int j) { return j < rows ? p.q + head_row(j) * kDim : nullptr; });
+    cp_commit();
+    cp_wait<0>();
+    __syncthreads();
+    unsigned q[kDim / 16][4];
+#pragma unroll
+    for (int s = 0; s < kDim / 16; ++s) {
+        ldmatrix_x4(q[s][0], q[s][1], q[s][2], q[s][3],
+                    smem_addr(&tile.k[warp * 16 + (lane & 15)][s * 16 + (lane >> 4) * 8]));
+    }
+
+    // This lane's rows, `quad` and `quad` + 8 of the warp's.
+    const int top     = warp * 16;
+    const int row[2]  = {top + quad, top + quad + 8};
+    const bool has[2] = {row[0] < rows, row[1] < rows};
+    const int nearest = positions[first / G];
+    const int last    = positions[(first + rows - 1) / G];
+    const int origin  = positions[min((first + top) / G, p.tokens - 1)];
+    int position[2];
+    float m[2], z[2];
+    unsigned r[4] = {0, 0, 0, 0};
+#pragma unroll
+    for (int e = 0; e < 2; ++e) {
+        position[e]           = has[e] ? positions[(first + row[e]) / G] : origin;
+        const std::int64_t at = has[e] ? head_row(row[e]) : 0;
+        m[e] = has[e] ? __bfloat162float(p.sink[at]) : 0.0F, z[e] = 1.0F;
+        if (has[e]) {
+            const auto* source = reinterpret_cast<const unsigned*>(p.r + at * kRel);
+            r[e] = source[t], r[2 + e] = source[4 + t];
+        }
+    }
+    float o[kDim / 8][4];
+#pragma unroll
+    for (int n = 0; n < kDim / 8; ++n) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) { o[n][i] = 0.0F; }
+    }
+
+    const int binding = gemma4_kv_binding(p.kv, b);
+    const std::int64_t base =
+        gemma4_kv_plane_offset(p.kv, binding) + static_cast<std::int64_t>(g) * p.kv.capacity * kDim;
+    const int oldest = p.window ? max(0, nearest - p.window + 1) : 0;
+    const auto load  = [&](__nv_bfloat16(&to)[kKeys][kDim], const __nv_bfloat16* plane, int key0) {
+        load_rows(to, plane, [&](int j) {
+            const int key = key0 + j;
+            return key >= oldest && key <= last
+                        ? plane + base +
+                             static_cast<std::int64_t>(gemma4_kv_slot(p.kv, binding, key)) * kDim
+                        : nullptr;
+        });
+        cp_commit();
+    };
+    __syncthreads();
+    int key0      = oldest / kKeys * kKeys;
+    const int end = last + 1;
+    load(tile.k, p.k, key0);
+    load(tile.v, p.v, key0);
+    const float scale = rsqrtf(static_cast<float>(kDim));
+    for (; key0 < end; key0 += kKeys) {
+        const bool more = key0 + kKeys < end;
+        cp_wait<1>();
+        __syncthreads();
+        float s[kKeys / 8][4];
+#pragma unroll
+        for (int j = 0; j < kKeys / 8; j += 2) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { s[j][i] = 0.0F, s[j + 1][i] = 0.0F; }
+#pragma unroll
+            for (int d = 0; d < kDim / 16; ++d) {
+                unsigned k0, k1, k2, k3;
+                ldmatrix_x4(k0, k1, k2, k3,
+                            smem_addr(&tile.k[j * 8 + (lane & 7) + (lane >> 4) * 8]
+                                             [d * 16 + ((lane >> 3) & 1) * 8]));
+                mma_bf16(s[j][0], s[j][1], s[j][2], s[j][3], q[d][0], q[d][1], q[d][2], q[d][3], k0,
+                         k1);
+                mma_bf16(s[j + 1][0], s[j + 1][1], s[j + 1][2], s[j + 1][3], q[d][0], q[d][1],
+                         q[d][2], q[d][3], k2, k3);
+            }
+        }
+        __syncthreads();
+        if (more) {
+            load(tile.k, p.k, key0 + kKeys);
+        } else {
+            cp_commit();
+        }
+
+        // The scale, the bias by distance and the mask.
+#pragma unroll
+        for (int half = 0; half < kKeys / kStripKeys; ++half) {
+            const int key     = key0 + half * kStripKeys;
+            const int nearer  = origin - (key + kStripKeys - 1); // the strip's first distance
+            const bool biased = nearer < p.extent && nearer + kStrip<G> > 0;
+            float (&strip)[16][kStrip<G>] = tile.strip[warp];
+            if (biased) {
+#pragma unroll
+                for (int n = 0; n < kStrip<G> / 8; ++n) {
+                    const int distance = nearer + n * 8 + quad;
+                    float2 low = {0.0F, 0.0F}, high = {0.0F, 0.0F};
+                    if (distance >= 0 && distance < p.extent) {
+                        const auto* source = reinterpret_cast<const float2*>(
+                            p.bias + static_cast<std::int64_t>(distance) * kRel);
+                        low = source[t], high = source[4 + t];
+                    }
+                    float c[4]        = {0.0F, 0.0F, 0.0F, 0.0F};
+                    const unsigned b0 = pack_bf16x2(low.x, low.y), b1 = pack_bf16x2(high.x, high.y);
+                    const float2 l = bf16x2_bits_to_float2(b0), h = bf16x2_bits_to_float2(b1);
+                    mma_bf16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3], b0, b1);
+                    mma_bf16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3],
+                             pack_bf16x2(low.x - l.x, low.y - l.y),
+                             pack_bf16x2(high.x - h.x, high.y - h.y));
+                    *reinterpret_cast<float2*>(&strip[quad][n * 8 + 2 * t])     = {c[0], c[1]};
+                    *reinterpret_cast<float2*>(&strip[quad + 8][n * 8 + 2 * t]) = {c[2], c[3]};
+                }
+                __syncwarp();
+            }
+#pragma unroll
+            for (int j = 0; j < kStripKeys / 8; ++j) {
+#pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const int e        = i >> 1;
+                    const int distance = position[e] - (key + j * 8 + 2 * t + (i & 1));
+                    float& x           = s[half * (kStripKeys / 8) + j][i];
+                    x *= scale;
+                    if (biased) { x += strip[quad + 8 * e][distance - nearer]; }
+                    if (distance < 0 || (p.window != 0 && distance >= p.window) || !has[e]) {
+                        x = -INFINITY;
+                    }
+                }
+            }
+            __syncwarp();
+        }
+
+#pragma unroll
+        for (int e = 0; e < 2; ++e) {
+            float most = m[e];
+#pragma unroll
+            for (int j = 0; j < kKeys / 8; ++j) {
+                most = fmaxf(most, fmaxf(s[j][2 * e], s[j][2 * e + 1]));
+            }
+            most             = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 1));
+            most             = fmaxf(most, __shfl_xor_sync(0xffffffffU, most, 2));
+            const float fade = expf(m[e] - most);
+            float sum        = 0.0F;
+#pragma unroll
+            for (int j = 0; j < kKeys / 8; ++j) {
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    float& x = s[j][2 * e + i];
+                    x        = expf(x - most);
+                    sum += x;
+                }
+            }
+            sum += __shfl_xor_sync(0xffffffffU, sum, 1);
+            sum += __shfl_xor_sync(0xffffffffU, sum, 2);
+            m[e] = most;
+            z[e] = z[e] * fade + sum;
+#pragma unroll
+            for (int n = 0; n < kDim / 8; ++n) { o[n][2 * e] *= fade, o[n][2 * e + 1] *= fade; }
+        }
+        cp_wait<1>();
+        __syncthreads();
+#pragma unroll
+        for (int d = 0; d < kKeys / 16; ++d) {
+            const unsigned p0 = pack_bf16x2(s[2 * d][0], s[2 * d][1]),
+                           p1 = pack_bf16x2(s[2 * d][2], s[2 * d][3]),
+                           p2 = pack_bf16x2(s[2 * d + 1][0], s[2 * d + 1][1]),
+                           p3 = pack_bf16x2(s[2 * d + 1][2], s[2 * d + 1][3]);
+#pragma unroll
+            for (int n = 0; n < kDim / 8; n += 2) {
+                unsigned v0, v1, v2, v3;
+                ldmatrix_x4_t(v0, v1, v2, v3,
+                              smem_addr(&tile.v[d * 16 + (lane & 15)][n * 8 + (lane >> 4) * 8]));
+                mma_bf16(o[n][0], o[n][1], o[n][2], o[n][3], p0, p1, p2, p3, v0, v1);
+                mma_bf16(o[n + 1][0], o[n + 1][1], o[n + 1][2], o[n + 1][3], p0, p1, p2, p3, v2,
+                         v3);
+            }
+        }
+        __syncthreads();
+        if (more) {
+            load(tile.v, p.v, key0 + kKeys);
+        } else {
+            cp_commit();
+        }
+    }
+#pragma unroll
+    for (int e = 0; e < 2; ++e) {
+        if (!has[e]) { continue; }
+        auto* to         = reinterpret_cast<unsigned*>(p.out + head_row(row[e]) * kDim);
+        const float part = 1.0F / z[e];
+#pragma unroll
+        for (int n = 0; n < kDim / 8; ++n) {
+            to[n * 4 + t] = pack_bf16x2(o[n][2 * e] * part, o[n][2 * e + 1] * part);
+        }
+    }
+}
+
+} // namespace
+
+bool inkling2_prompt_takes(std::int32_t head_dim, std::int32_t relative_dim, std::int32_t tokens) {
+    // Volta computes these MMAs without tensor cores (ops/common/mma.cuh).
+    return tokens >= kInkling2PromptTokens && head_dim == kDim && relative_dim == kRel &&
+           device_class().compute_capability() >= 75 && !invariant_routes_active();
+}
+
+void inkling2_prompt_attention(const Inkling2PromptArgs& args, std::int32_t batch,
+                               cudaStream_t stream) {
+    const auto launch = [&]<int G>() {
+        constexpr auto kernel = inkling2_prompt_kernel<G>;
+        static ::ninferno::PerDevice<bool> raised;
+        ::ninferno::allow_dynamic_smem(raised, kernel, sizeof(PromptTile<G>));
+        const dim3 grid(args.kv_heads, (args.tokens * G + kRows - 1) / kRows, batch);
+        kernel<<<grid, 32 * kWarps, sizeof(PromptTile<G>), stream>>>(args);
+        CUDA_CHECK(cudaGetLastError());
+    };
+    switch (args.q_heads / args.kv_heads) {
+    case 1:
+        return launch.template operator()<1>();
+    case 2:
+        return launch.template operator()<2>();
+    case 3:
+        return launch.template operator()<3>();
+    default:
+        return launch.template operator()<4>();
+    }
+}
+
+} // namespace ninferno::ops::detail
