@@ -26,6 +26,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 
@@ -82,7 +83,7 @@ __device__ __forceinline__ float sum_over_row_lanes(float value) {
 }
 
 // ---- router -------------------------------------------------------------------------------------
-// One block per (expert row, run of kRouterBlockTokens tokens); each of the 352 threads owns eight
+// One block per (expert row, run of tokens). Each of the 352 threads owns eight
 // hidden channels. The row times the router scale is formed once and the block's tokens are
 // streamed through it. The token's mean square is accumulated from the same loads, so no block
 // needs the norm beforehand. A token's logit is the same whichever block computes it, so a
@@ -92,19 +93,23 @@ constexpr int kRouterWarps       = kRouterThreads / 32;
 constexpr int kRouterBlockTokens = 4;
 static_assert(kRouterThreads % 32 == 0);
 
+// Run > 0 gives each expert one or two consecutive CTAs. Each CTA processes a full,
+// unpredicated run. Run = 0 keeps the ordinary layout including a possible partial block.
+template <int Run>
 __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     const __nv_bfloat16* __restrict__ x, int tokens, const __nv_bfloat16* __restrict__ router,
     const float* __restrict__ router_scale, float* __restrict__ dot_out,
     float* __restrict__ square_out) {
-    __shared__ float partial[kRouterWarps][kRouterBlockTokens][2];
+    constexpr int kTokens = Run ? Run : kRouterBlockTokens;
+    __shared__ float partial[kRouterWarps][kTokens][2];
     if (threadIdx.x == 0) { pdl::trigger_dependents(); }
-    const int expert = static_cast<int>(blockIdx.x);
+    const int expert = static_cast<int>(Run ? blockIdx.y : blockIdx.x);
     const int tid    = static_cast<int>(threadIdx.x);
     const int warp   = tid >> 5;
     const int lane   = tid & 31;
     const int h      = tid * 8;
-    const int first  = static_cast<int>(blockIdx.y) * kRouterBlockTokens;
-    const int last   = min(tokens, first + kRouterBlockTokens);
+    const int first  = static_cast<int>(Run ? blockIdx.x : blockIdx.y) * kTokens;
+    const int last   = min(tokens, first + kTokens);
 
     float weight[8];
     bf16x8_to_float(load_vec<uint4>(router + static_cast<std::int64_t>(expert) * kHidden + h),
@@ -120,9 +125,9 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     weight[6] *= s1.z;
     weight[7] *= s1.w;
 
-    const int count = last - first;
+    const int count = Run ? Run : last - first;
 #pragma unroll
-    for (int item = 0; item < kRouterBlockTokens; ++item) {
+    for (int item = 0; item < kTokens; ++item) {
         if (item < count) {
             float value[8];
             bf16x8_to_float(
@@ -153,8 +158,18 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
 // One K slice: RouterPartials{dot, square, 1, tokens}.
 void launch_router_simt(const __nv_bfloat16* x, int tokens, const Gemma4MoeWeights& weights,
                         float* dot, float* square, cudaStream_t stream) {
-    const dim3 grid(kExperts, (tokens + kRouterBlockTokens - 1) / kRouterBlockTokens);
-    router_simt_kernel<<<grid, kRouterThreads, 0, stream>>>(
+    // Never increase the number of row reads. Keep one CTA when the original block
+    // fits all tokens, and cap longer full runs at two CTAs per expert.
+    static constexpr std::array kRuns{router_simt_kernel<3>, router_simt_kernel<4>,
+                                      router_simt_kernel<5>, router_simt_kernel<6>,
+                                      router_simt_kernel<7>, router_simt_kernel<8>};
+    static_assert(kRouterBlockTokens == 4 && kSmallTMax == 2 * (kRuns.size() + 2));
+    const bool full   = tokens >= kRouterBlockTokens && tokens <= kSmallTMax && tokens % 2 == 0;
+    const int blocks  = tokens == kRouterBlockTokens ? 1 : 2;
+    const auto kernel = full ? kRuns[tokens / blocks - 3] : router_simt_kernel<0>;
+    const dim3 grid   = full ? dim3(blocks, kExperts)
+                             : dim3(kExperts, (tokens + kRouterBlockTokens - 1) / kRouterBlockTokens);
+    kernel<<<grid, kRouterThreads, 0, stream>>>(
         x, tokens, static_cast<const __nv_bfloat16*>(weights.router.qdata),
         static_cast<const float*>(weights.router_scale.data), dot, square);
     CUDA_CHECK(cudaGetLastError());

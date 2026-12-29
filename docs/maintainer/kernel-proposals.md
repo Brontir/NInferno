@@ -1737,6 +1737,62 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   and a parity word) would remove the plain call's second barrier (~2 us a step, 0.02 % of a
   ~10 ms token); not worth the state-contract change before the family runs e2e.
 
+### Gemma 4 router locality in pairs of token blocks
+
+Follow-up to the full router blocks. A transposed grid won for complete public blocks on
+multiple layer sets, but a three-block hot call lost 8% once and longer forced small-T
+runs regressed by up to 12%. The same expert may occupy the fast grid axis for too long.
+Bound adjacency to pairs of blocks. Lay full pairs of runs next to each other on a 1D grid,
+then schedule an unpaired complete run contiguously by expert. Compare no adjacency, complete
+pairs, promotion of an odd run by scheduling it first, and rectangular grids with two and four
+equal runs. Test the invariant that every expert/run coordinate occurs once. Compare to the
+entire original menu under hot and rotating layer weights. Keep the public small-T frontier
+and incomplete blocks in view. Expect 5–15% if router issue width is preserved and any
+pattern robust to unseen token widths wins. A hot loss invalidates a candidate.
+
+### Gemma 4 router in two equal token runs
+
+Complete runs of 2, 4, 6 and 8 tokens won the full-block trial on one SM120a board. Use
+their invariant of two equal runs per expert, regardless of T, and test the other half of
+the represented domain. A fixed T/2 items on the inner loop avoids token predicates, and
+two adjacent CTAs read one expert row. The amount of scratch used by one CTA remains at most
+704 bytes for T up to 16. Expect 5–20% at 4–16 tokens, with a risk of losing at T=2 when
+twice as many CTAs are launched. Odd widths still need predicates. Use the existing kernel
+for odd T and for larger benchmark-only calls. Check T=1–128 including both end points.
+Test doubled parallelism at T=2 separately. A failure at T=2 would support restricting
+the paired route to at least two tokens per run.
+
+### Complete Gemma 4 router blocks without increasing the grid
+
+The two-run experiment won every isolated case at T4 through T16, but in the live graph
+its T4 ratio reached 1.042 instead of the earlier single-block variant's 1.141. Doubling
+the number of CTAs doubles requests for router rows, which matters more with other layers
+in flight. Cap the number of runs at two and never increase the grid above the original
+four-token schedule. When the runs are equal, schedule complete unpredicated CTAs. Expect
+5–15% at T4, neutral to 8% at T1/2/3. Test under the original standalone and graph rules.
+Keep the small-T boundary, odd-width fallback above T4 and the existing arithmetic.
+
+**Decision.** Keep a full four-token CTA intact. Use two equal full runs for larger even widths.
+The earlier T2 experiment reached only 0.985× hot on the RTX 5090. Decode, odd widths, T2 and
+larger internal calls keep the old layout. Preserve #1934's ownership and all additions.
+The six new SM120a forms use 38–40 registers and 38,528 bytes of instructions in total.
+Two T4 runs gave a 1.0421× ratio for the router in the 26B graph and doubled row reads.
+Cases below 1.05× in the final test — 5070 Ti T4 layers=1 1.0223×.
+
+**Validation.** Compare complete SIMT objects against 2206ee76a. FP32 dot and square bytes
+match for T1–128 on both boards. Time 24 mirrored rounds with 72 calls per graph, either hot
+or rotating 24 independent layers. Results over the 28 changed cases follow.
+
+| GPU | A µs | B µs | Paired median | ≥1.05× | Minimum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5070 Ti | 4.227 | 3.091 | 1.322× | 13/14 | 1.0223× |
+| 5090 | 3.771 | 3.173 | 1.145× | 14/14 | 1.0698× |
+| All | 3.819 | 3.091 | 1.164× | 27/28 | 1.0223× |
+
+The 148 measured fallback controls had median 1.000× and minimum 0.9983×.
+Matched router groups on RTX 5090 were 1.1422–1.1662×.
+The full gemma4_moe correctness test passed on 5070 Ti, 5090.
+
 ### AE. MoE router top-k select on four warps at small widths (#1359, PR #1403): built before its entry
 - **Regime.** The generic MoE's SIMT router (`router_simt_kernel`) at T 1-4 (and the fused
   select-and-plan at T up to 8), E 256, k 8: Qwen3.6-35B-A3B and Qwen4-35B-A3B decode and verify
