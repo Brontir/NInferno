@@ -2695,6 +2695,17 @@ int run_quantized_causal_cases(DeviceExecutionView execution, KvCacheStorage sto
             failures += run_a3_case(execution, geometry, storage, {5, 62, 128, 2518u},
                                     MappingPattern::Fragmented);
         }
+        if (storage == KvCacheStorage::Int8Group64) {
+            // INT8 grouped decode loads a zero-filled V tail as a complete tile.
+            // Cover the last key on a page, a partial tile and a masked replay.
+            failures += run_a1_case(execution, geometry, storage, {1, 62, 128, 2851u},
+                                    MappingPattern::Fragmented);
+            failures += run_a3_case(execution, geometry, storage, {2, 63, 128, 2852u},
+                                    MappingPattern::Fragmented);
+            failures += run_batch_case(
+                execution, geometry, storage,
+                {6, {65, 123, 61}, {0, 3, 6}, {2, 0, 1}, MappingPattern::Fragmented, 2853u, true});
+        }
         // Grouped/parallel and decode/prefill width boundaries remain independent
         // of context length, for both public entries.
         constexpr int grouped_limit = 8;
