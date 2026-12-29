@@ -382,6 +382,10 @@ The Scheduler guarantees:
   16 prefill attention pairs per context token of every token; times the round's steps (16 under a CPU quota, or
   `--decode-steps`). A speculative round is one step of depth + 1 tokens per lane. The interleaving, and so each round's batch, is priced, never timed. At concurrency 8 a
   long prompt's predicted time to first token is about eight times its prefill time, as under the former timed share;
+- without it, decoding requests keep `--answer-share` percent of the predicted time beside a prompt read in several chunks
+  (20 by default; `answer_share_credit`), and the chunk is halved until its predicted time is within 80 ms
+  (`beside_chunk_tokens`, not below 1024 tokens). A shorter chunk takes a service unit of the admission plan only where it
+  leaves one full chunk fewer to go. Nothing is owed after a prompt's last chunk;
 - a decode round contains all and only the currently decode-ready requests;
 - the batch uses the exact `B` and is not padded with inactive lanes up to `max_concurrency`.
 
