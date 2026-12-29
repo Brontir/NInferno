@@ -3997,3 +3997,78 @@ The comparison including A8 preparation cost yielded 96/192 at least 1.05×, min
   F2F count fell from 192 to 64 and SwiGLU's from 384 to 64 per function.
   The eight-warp SwiGLU instance uses two additional registers in that
   build. The new instances increase the size of the SM75 binary.
+### Overlap file-backed expert reads with the mapped stage copy
+
+- **Regime and cost.** The Qwen4 35B A3B 8-stream graph with four file-backed
+  layers on a 2080 Ti spends 3.95–6.53 ms per replay in 40 stage_copy_kernel
+  launches (sm202). This includes waiting and PCIe transfers. A 2048×512
+  IQ2_S and IQ3_XXS expert takes (82×8192 + 98×4096) bytes = 1048 KiB.
+  With m misses and host and bus rates R and B, a full-batch publication
+  costs m×s×(1/R+1/B). Publishing as each expert becomes readable changes
+  the ideal bound to s×(1/R+1/B)+(m−1)×s/min(R,B). For R=22 GB/s and
+  B=12 GB/s at 12 misses this permits 1.48×, before contention. CPU-pinned
+  layers skip this wait and should show no overlap gain.
+- **Frozen arms.** O is the actual copy kernel at 2206ee76a. C copies each
+  plane in CTA stripes, removing a 64-bit divide and plane search per 16 B,
+  still waiting for the entire call. D splits that work across four expert
+  groups. Expect 0.94–1.08× versus O once bandwidth-bound. I starts each
+  slot on its own ready word in issue order. Q consumes a completion-order
+  index, G publishes two separate banks per expert, P assigns completed
+  experts to four stripes. Each drains the ordinary done word before exit.
+  Estimate 1.06–1.50× for I/Q/G/P with ≥8 file-backed misses on a warm
+  page cache. At a single miss expect parity or a regression except for G.
+- **Acceptance.** Compare all new arms to the faster measured prior path,
+  require no byte or padding changes under changing and shuffled expert
+  addresses, empty plans, odd planes, delayed readers, all per-call
+  sequence values checked. Compare actual stage launch with the same
+  planner and host thread count, both mirrored halves, ≥1.05× on multiple
+  machines. Keep explicit host-pinned controls. Reject a host optimization
+  masquerading as a kernel win. Test real serve with file offload and no
+  file layers before any recommendation.
+- **Scope check.** #1586 introduced the file fetch, #1758 bounded in-flight
+  PCIe traffic, #2023–25 and #2035 changed planning and cache publication,
+  #2040 consumes prestaged weights, #2117 merges CPU results. None of the
+  checked paths streams ready pieces of a file-backed call to the GPU.
+
+### File fetch split by independent expert banks or slot ranges
+
+- **Regime.** Stage213's completion-order P variant won at 24 misses
+  (1.12–1.50× for four machines) but loses at 1 on every board. At one
+  1048 KiB miss, one reader issues both reads in series, then a 32-CTA
+  device grid reads the entire slot. The other readers are idle. For four
+  workers a range of 256 KiB exposes 4–5 independent reads with no traffic
+  increase on the link. At 1, force the first publication to wait for
+  ≈25% of the slot instead of 100%. At many misses this adds system calls.
+- **Frozen arms.** Keep O and stage213 P/G as anchors. R uses the same
+  stripes as P but publishes by fixed slot. V uses eight groups. Both
+  should be 0.96–1.09× relative to P. B turns the two expert banks into
+  independent reader tasks (1.05–1.28× vs O at 1). K, L and M partition
+  each slot into aligned 128, 256 or 512 KiB tasks, each publishing a
+  ticket once all its plane intersections are visible. N uses L's split
+  with twice as many CTA groups. Relative to O, expect 1.10–1.40×
+  at 1–4 misses and 1.06–1.45× at ≥12; require separate proof they
+  improve the best prior member at high counts. Retain the ordinary P
+  schedule or O away from the winning region.
+- **Acceptance before measurement.** Same CPU byte oracle with altered
+  slot set, poison padding, delayed first readers and empty plans. Require
+  ≥1.05× on at least two machines over the faster relevant controls, both
+  mirrored halves. Include low-reader and high-reader cases. Account for
+  the page-cache setup, bounce limits and publication overhead. No claim
+  for a cold disk or a real request from the shortlist alone.
+
+### File-backed progressive copy in the production reader
+
+- **Regime.** A mapped stage copy waits for an entire group of file
+  reads before starting DMA. A single 1048 KiB miss on a warm cache
+  leaves three of four readers idle. The law and first isolated results
+  are recorded above. Compare the 256 KiB range pipeline in N
+  with the original file path. Each resident range is first transferred
+  to the existing bounce slot, then copied by up to eight CTA groups.
+  The transfer size, per-layer stride, cache policy and plan stay fixed.
+- **Prediction before production.** Expect 1.08–1.40× on file-backed
+  layers with a warm page cache. Small (< 512 KiB) and queue-overflow
+  cases take the prior protocol. Resident and CPU mailboxes stay separate.
+  Host contention, cold storage and a low hit count can hide the gain.
+  Require a bitwise mixed-plane check including split reads, fallback
+  readers, empty calls and wraparound. Compare on several hosts, measure
+  real models and reject losses against the original production path.
