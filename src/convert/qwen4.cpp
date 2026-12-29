@@ -857,6 +857,19 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
             recipe.explicit_groups.push_back(names);
         }
     }
+    // The MTP block a quantized checkpoint left in BF16 (kenwaylabs/Qwen4-35B-A3B-NVFP4) drafts in
+    // Q8, half the bytes a draft step reads (DECISIONS 275); the target decides every token. Its
+    // mixers, router and shared score stay as published, and so does all of a GGUF's.
+    const bool left_wide = !encoded.empty() && names_of(base.config()).hf;
+    for (std::size_t i = 0; i < model.parameters.size(); ++i) {
+        const auto& parameter = model.parameters[i];
+        const auto& n         = parameter.name;
+        if (left_wide && n.starts_with("mtp/") && parameter.projection() && !encoded.contains(i) &&
+            n.find("/hc_") == std::string::npos && !n.ends_with("/moe/router") &&
+            !n.ends_with("/moe/shared_score")) {
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
+        }
+    }
     qwen_drafter_recipe(model, recipe);
     for (std::size_t i = 0; i < model.parameters.size(); ++i) {
         const auto& n = model.parameters[i].name;
