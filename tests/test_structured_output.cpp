@@ -408,9 +408,8 @@ void given_up_contract() {
         const auto started = std::chrono::steady_clock::now();
         const auto waited  = [&] { return std::chrono::steady_clock::now() - started; };
         try {
-            (void)compiler.compile(spec, ninferno::CancellationView([&] {
-                                       return waited() > std::chrono::milliseconds(100);
-                                   }));
+            (void)compiler.compile(spec,
+                                   [&] { return waited() > std::chrono::milliseconds(100); });
         } catch (const ninferno::RequestError& error) {
             return error.kind() == ninferno::RequestErrorKind::Cancelled &&
                    waited() < std::chrono::seconds(5);

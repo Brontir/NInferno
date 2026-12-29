@@ -589,16 +589,17 @@ Engine::compile_output_constraint(const OutputConstraintSpec& spec,
         throw std::logic_error("compile_output_constraint requires a Generation Engine");
     }
     structured::ConstraintCompiler& compiler = impl_->constraint_compiler();
+    const auto given_up                      = [&] { return cancellation.requested(); };
     if (spec.kind != OutputConstraintKind::ToolCalls) {
         if (!spec.engine_rendered) {
-            return std::make_shared<const OutputConstraint>(compiler.compile(spec, cancellation),
+            return std::make_shared<const OutputConstraint>(compiler.compile(spec, given_up),
                                                             &compiler);
         }
         // Only the tool-call markup rendered below is the Engine's own: a caller's structural tag
         // keeps its EBNF formats priced as free grammars (structured::declares_free_grammar).
         OutputConstraintSpec caller = spec;
         caller.engine_rendered      = false;
-        return std::make_shared<const OutputConstraint>(compiler.compile(caller, cancellation),
+        return std::make_shared<const OutputConstraint>(compiler.compile(caller, given_up),
                                                         &compiler);
     }
     // Tool calls are model markup: the Frontend renders it as a structural tag after every strict
@@ -633,7 +634,7 @@ Engine::compile_output_constraint(const OutputConstraintSpec& spec,
     } catch (const std::invalid_argument& error) {
         throw OutputConstraintError("invalid_tool_constraint", error.what());
     }
-    return std::make_shared<const OutputConstraint>(compiler.compile(rendered, cancellation),
+    return std::make_shared<const OutputConstraint>(compiler.compile(rendered, given_up),
                                                     &compiler);
 }
 

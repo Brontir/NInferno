@@ -626,7 +626,7 @@ const GrammarVocabulary& ConstraintCompiler::vocabulary() const noexcept {
 
 std::shared_ptr<const CompiledConstraint>
 ConstraintCompiler::compile(const OutputConstraintSpec& spec,
-                            const CancellationView& cancellation) const {
+                            const std::function<bool()>& given_up) const {
     const CompilerOptions& options = impl_->options;
     std::size_t bytes              = spec.definition.size();
     for (const std::string& choice : spec.choices) { bytes += choice.size(); }
@@ -681,7 +681,7 @@ ConstraintCompiler::compile(const OutputConstraintSpec& spec,
     };
     const auto wait_for = [&](const std::string& key, const std::shared_ptr<Impl::Inflight>& job) {
         while (job->result.wait_until(next_look()) != std::future_status::ready) {
-            const bool gone = cancellation.requested();
+            const bool gone = (given_up && given_up());
             if (!gone && std::chrono::steady_clock::now() < deadline) { continue; }
             if (job->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 break;
@@ -738,7 +738,7 @@ ConstraintCompiler::compile(const OutputConstraintSpec& spec,
             bool got        = false;
             bool gone       = false;
             while (!(got = impl_->slot_cv.wait_until(lock, next_look(), free)) &&
-                   !(gone = cancellation.requested()) &&
+                   !(gone = (given_up && given_up())) &&
                    std::chrono::steady_clock::now() < deadline) {}
             if (full) { impl_->slot_waiters.fetch_sub(1, std::memory_order_relaxed); }
             if (gone) {
