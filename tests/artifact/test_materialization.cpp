@@ -1,5 +1,6 @@
 #include "artifact/binder.h"
 #include "artifact/fixture.h"
+#include "artifact/formats.h"
 #include "artifact/views.h"
 #include "core/debug_poison.h"
 #include "core/device.h"
@@ -8,12 +9,14 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace ninferno::test {
@@ -396,6 +399,136 @@ void column_order(DeviceContext& device) {
         "a column order that is not a permutation of K was bound");
 }
 
+// Binder::join_rows: four matrices of 130 columns in three row-scaled FP8 objects, the middle one
+// (two matrices) with BF16 multipliers and its neighbours with FP32 ones, become one parent: the
+// codes as stored, every multiplier the FP32 word of the same value.
+void joined_rows(DeviceContext& device) {
+    struct Object {
+        const char* id;
+        std::uint64_t rows;
+        QType format;
+        std::size_t offset = 0;
+    };
+
+    constexpr std::uint64_t kColumns = 130;
+    // BF16 words: ordinary values, the smallest subnormal and normal, the largest, zero.
+    const std::vector<std::uint32_t> narrow{0x3c12, 0x3a7f, 0x0001, 0x0080, 0x7f7f, 0x0000};
+    const std::vector<std::uint32_t> wide{0x3c123457, 0x3a7fffff, 0x00000001,
+                                          0x3f800000, 0x3d00ff01, 0x3b012345};
+    const auto fixture_of = [&](Fixture& fixture, std::array<Object, 3>& objects) {
+        std::size_t n = 0, w = 0;
+        for (auto& object : objects) {
+            const auto g  = weight_geometry(object.format, QuantLayout::RowScale,
+                                            std::array{object.rows, kColumns});
+            object.offset = (fixture.payload.size() + 255) / 256 * 256;
+            fixture.payload.resize(object.offset + g.bytes);
+            for (std::size_t i = 0; i < g.code_bytes; ++i) {
+                fixture.payload[object.offset + i] = std::byte((i * 7 + object.offset / 256) & 127);
+            }
+            for (std::size_t r = 0; r < object.rows; ++r) {
+                const bool f32 = object.format == QType::FP8_E4M3FN_ROW_F32;
+                put_word(fixture.payload, object.offset + g.scale_offset + r * (f32 ? 4 : 2),
+                         f32 ? wide[w++ % wide.size()] : narrow[n++ % narrow.size()], f32 ? 4 : 2);
+            }
+            fixture.root["objects"].push_back({{"id", object.id},
+                                               {"kind", "tensor"},
+                                               {"shape", {object.rows, kColumns}},
+                                               {"format", format_name(object.format)},
+                                               {"layout", "row_scale_v1"},
+                                               {"offset", object.offset},
+                                               {"bytes", g.bytes}});
+        }
+        const auto part = [](const char* id, std::uint64_t first, std::uint64_t last) {
+            return Json{{"parts", Json::array({{{"object", id},
+                                                {"range", {first * kColumns, last * kColumns}}}})}};
+        };
+        fixture.root["bindings"]["a"] = {{"object", objects[0].id}};
+        fixture.root["bindings"]["b"] = part(objects[1].id, 0, 4);
+        fixture.root["bindings"]["c"] = part(objects[1].id, 4, 6);
+        fixture.root["bindings"]["d"] = {{"object", objects[2].id}};
+        // The last file holds what is new, so that the codes come from past a file's boundary too.
+        fixture.root["files"][2]["payload_bytes"] = fixture.payload.size() - 1280;
+        fixture.write();
+    };
+    constexpr auto kBf16 = QType::FP8_E4M3FN_ROW_BF16;
+    constexpr auto kFp32 = QType::FP8_E4M3FN_ROW_F32;
+    // The parent of `names` in that order after a load, null where they stay apart.
+    const auto load = [&](const Reader& reader, std::initializer_list<const char*> names,
+                          std::optional<MaterializedArtifact>& backing, WeightView& all) {
+        const std::map<std::string, std::uint64_t> rows{{"a", 3}, {"b", 4}, {"c", 2}, {"d", 3}};
+        Binder binder(reader);
+        std::vector<ParameterReference> references;
+        for (const char* name : names) {
+            references.push_back(binder.parameter(name, {rows.at(name), kColumns}));
+        }
+        std::vector<const ParameterReference*> pointers;
+        for (const auto& reference : references) { pointers.push_back(&reference); }
+        binder.join_rows(pointers);
+        backing.emplace(materialize(reader, std::move(binder).finish(), device));
+        all = {{0, kColumns}, {}};
+        for (const auto& reference : references) {
+            const auto view = bind_view(reference, *backing);
+            all.shape[0] += view.shape[0];
+            all.parts.insert(all.parts.end(), view.parts.begin(), view.parts.end());
+        }
+        for (const auto& part : all.parts) {
+            if (part.parent != all.parts.front().parent) { return false; }
+        }
+        return true;
+    };
+    std::optional<MaterializedArtifact> backing;
+    WeightView all;
+    {
+        Fixture fixture;
+        std::array<Object, 3> objects{
+            {{"wide", 3, kFp32}, {"narrow", 6, kBf16}, {"last", 3, kFp32}}};
+        fixture_of(fixture, objects);
+        {
+            const Reader reader(fixture.entry);
+            require(load(reader, {"a", "b", "c", "d"}, backing, all),
+                    "FP8 rows with both scale words stayed apart");
+        }
+        const auto& parent = *all.parts.front().parent;
+        const auto expected =
+            weight_geometry(kFp32, QuantLayout::RowScale, std::array{std::uint64_t{12}, kColumns});
+        require(parent.geometry.format == kFp32 && parent.geometry.bytes == expected.bytes &&
+                    parent.geometry.shape == expected.shape && is_complete_weight(all),
+                "joined rows are no complete parent with FP32 multipliers");
+        require(native_weight(all).n == 12, "joined rows are no native weight");
+        std::vector<std::byte> want(expected.bytes), got(expected.bytes);
+        std::size_t at = 0;
+        for (const auto& object : objects) {
+            std::copy_n(fixture.payload.begin() + static_cast<std::ptrdiff_t>(object.offset),
+                        object.rows * kColumns, want.begin() + static_cast<std::ptrdiff_t>(at));
+            at += object.rows * kColumns;
+        }
+        std::vector<std::uint32_t> words(wide.begin(), wide.begin() + 3);
+        for (const auto word : narrow) { words.push_back(word << 16); }
+        words.insert(words.end(), wide.begin() + 3, wide.end());
+        for (std::size_t r = 0; r < words.size(); ++r) {
+            put_word(want, expected.scale_offset + 4 * r, words[r], 4);
+        }
+        CUDA_CHECK(cudaMemcpy(got.data(), parent.data, got.size(), cudaMemcpyDeviceToHost));
+        require(got == want, "joining changed a code, a multiplier's value or the padding");
+        require(backing->stats().h2d_bytes == expected.bytes &&
+                    backing->stats().device_capacity_bytes == expected.bytes,
+                "joined rows took more device memory than their parent");
+        const Reader reader(fixture.entry);
+        require(!load(reader, {"a", "b"}, backing, all), "a part of an object was joined");
+        require(!load(reader, {"b", "c", "a", "c"}, backing, all), "an object was joined twice");
+        require(load(reader, {"d", "b", "c"}, backing, all) && is_complete_weight(all),
+                "rows were not joined in the order they were asked for");
+    }
+    for (const auto format : {kBf16, kFp32}) {
+        Fixture fixture;
+        std::array<Object, 3> objects{{{"x", 3, format}, {"y", 6, format}, {"z", 3, format}}};
+        fixture_of(fixture, objects);
+        const Reader reader(fixture.entry);
+        require(!load(reader, {"a", "b", "c", "d"}, backing, all),
+                "objects of one scale word were joined");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -430,6 +563,7 @@ int main(int argc, char** argv) {
         ninferno::test::materialization_cuda_errors(device);
         staging_reuse(device);
         column_order(device);
+        joined_rows(device);
         std::cout << "artifact materialization checks passed\n";
         return 0;
     } catch (const std::exception& error) {

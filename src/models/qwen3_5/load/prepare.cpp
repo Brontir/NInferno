@@ -4,6 +4,7 @@
 #include "models/common/weight_use.h"
 
 #include <cmath>
+#include <vector>
 
 namespace ninferno::models::qwen3_5::loading {
 
@@ -76,6 +77,12 @@ WeightId Bindings::file(std::string name, artifact::Shape shape) {
 
 WeightId Bindings::direct(std::string name, artifact::Shape shape, QType format) {
     return parameter(std::move(name), std::move(shape), {}, format);
+}
+
+void Bindings::join_rows(std::initializer_list<WeightId> rows) {
+    std::vector<const artifact::ParameterReference*> references;
+    for (const auto id : rows) { references.push_back(&at(id).reference); }
+    binder.join_rows(references);
 }
 
 std::vector<BoundWeight> resolve_weights(std::vector<PendingWeight>&& pending,

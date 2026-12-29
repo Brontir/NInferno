@@ -172,6 +172,51 @@ struct ModelFixture {
     }
 };
 
+// A layer whose input matrices lie in two FP8 objects, one with FP32 multipliers and one with BF16
+// ones: the load places them as one parent, and the plan without the weights describes that parent.
+void joined_input_rows() {
+    ModelFixture fixture;
+    fixture.tensor("fp32-rows", {24, 128}, QType::FP8_E4M3FN_ROW_F32, QuantLayout::RowScale);
+    fixture.tensor("bf16-rows", {24, 128}, QType::FP8_E4M3FN_ROW_BF16, QuantLayout::RowScale);
+    const std::array roles = {"query", "key", "gate", "value"};
+    const std::array rows  = {0, 16, 24, 40, 48};
+    for (std::size_t i = 0; i < roles.size(); ++i) {
+        const int base = i < 2 ? 0 : 24;
+        fixture.file.root["bindings"][std::string("text/layers/0/attention/") + roles[i]] = {
+            {"parts",
+             Json::array({{{"object", i < 2 ? "fp32-rows" : "bf16-rows"},
+                           {"range", {(rows[i] - base) * 128, (rows[i + 1] - base) * 128}}}})}};
+    }
+    fixture.file.root["files"][0]["payload_bytes"] = fixture.file.payload.size();
+    fixture.file.write();
+    const artifact::Reader reader(fixture.file.entry);
+    const auto plan    = qwen::plan_load(reader);
+    std::size_t joined = 0;
+    for (const auto& placement : plan.materialization().device_objects) {
+        if (placement.joined.empty()) { continue; }
+        ++joined;
+        require(placement.object == reader.find("fp32-rows") &&
+                    placement.joined ==
+                        std::vector<artifact::ObjectHandle>{reader.find("bf16-rows")} &&
+                    placement.bytes == 48 * 128 + 48 * 4,
+                "the load does not place a layer's FP8 input rows as one parent");
+    }
+    require(joined == 1, "a layer's FP8 input rows with both scale words stay apart");
+    auto directory = reader.directory();
+    for (auto& [key, use] : directory.uses) { use.auxiliaries.clear(); }
+    const auto described = qwen::describe_model(directory, {}, 265);
+    const auto& attention =
+        std::get<qwen::AttentionWeights>(described->weights().text.layers[0].mixer);
+    WeightView all{{48, 128}, {}};
+    for (const auto id : {attention.query, attention.key, attention.gate, attention.value}) {
+        const auto& view = described->weight(id).view;
+        all.parts.insert(all.parts.end(), view.parts.begin(), view.parts.end());
+    }
+    require(is_complete_weight(all) &&
+                all.parts.front().parent->geometry.format == QType::FP8_E4M3FN_ROW_F32,
+            "the plan without the weights describes other parents than the load makes");
+}
+
 void logical_data_and_instances() {
     ModelFixture fixture;
     fixture.file.root["components"]["vision"] = {{"config", Json::object()}, {"target", "text"}};
@@ -687,6 +732,7 @@ int main() {
     try {
         text_only_artifact();
         draft_positions();
+        joined_input_rows();
         logical_data_and_instances();
         separate_drafter_counted();
         native_uses();

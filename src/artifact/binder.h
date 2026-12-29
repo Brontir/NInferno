@@ -66,6 +66,11 @@ public:
 
     void require_device(ObjectHandle object, std::uint64_t alignment = 256);
     void require_mapped(ObjectHandle object);
+    // `rows`, matrices a fused kernel reads as one parent in this order: where the artifact keeps
+    // them in several row-scaled FP8 objects, some with BF16 multipliers and some with FP32 ones,
+    // those become one parent on the device with FP32 multipliers. A BF16 value is one of FP32,
+    // so every weight stays what it was. Anything else stays as it is stored.
+    void join_rows(std::span<const ParameterReference* const> rows);
     void require_remote(ObjectHandle object);
     [[nodiscard]] std::span<const std::byte> host_object(ObjectHandle object);
     [[nodiscard]] ObjectHandle resource(std::string_view component, std::string_view role);
@@ -84,6 +89,7 @@ private:
 
     const Reader& reader_;
     std::vector<Demand> demands_;
+    std::vector<std::vector<ObjectHandle>> joins_;
     std::set<std::string, std::less<>> bound_; // binding names parameter() was asked for
     std::uint64_t read_bytes_        = 0;
     std::uint64_t owned_value_bytes_ = 0;

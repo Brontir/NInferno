@@ -180,6 +180,31 @@ void check_order(const Reader& reader, ObjectHandle handle, const WeightGeometry
     }
 }
 
+// The bytes of a joined parent behind its codes: the padding and an FP32 multiplier a row, those
+// of the objects with BF16 ones widened (the same sign, exponent and fraction).
+std::vector<std::byte> joined_scales(const Reader& reader, const DevicePlacement& placement,
+                                     const WeightGeometry& parent, MaterializationStats& stats) {
+    std::vector<std::byte> out(static_cast<std::size_t>(parent.bytes - parent.code_bytes));
+    std::size_t at = static_cast<std::size_t>(parent.scale_offset - parent.code_bytes);
+    const auto put = [&](ObjectHandle object) {
+        const auto& geometry = reader.geometry(object);
+        const auto word      = static_cast<std::size_t>(geometry.scale_bytes_per_row);
+        std::vector<std::byte> words(static_cast<std::size_t>(geometry.scale_bytes));
+        reader.read_into(checked_add(reader.directory().tensor(object).offset,
+                                     geometry.scale_offset, "row multipliers"),
+                         words);
+        stats.read_bytes = checked_add(stats.read_bytes, words.size(), "read bytes");
+        // Little endian: a BF16 word is the upper half of its FP32 word.
+        for (std::size_t row = 0; row < words.size(); row += word, at += sizeof(float)) {
+            std::copy_n(words.data() + row, word, out.data() + at + (sizeof(float) - word));
+        }
+    };
+    put(placement.object);
+    for (const auto object : placement.joined) { put(object); }
+    if (at != out.size()) { throw ArtifactError("joined rows differ from their parent"); }
+    return out;
+}
+
 // Why the weight arena did not fit, with the numbers.
 std::string device_shortage(const MaterializationPlan& plan, const char* error) {
     std::size_t free_bytes  = 0;
@@ -313,8 +338,16 @@ void MaterializedArtifact::finish_upload() {
 }
 
 const WeightParent& MaterializedArtifact::device_parent(ObjectHandle handle) const {
+    return *device_region(handle).parent;
+}
+
+WeightRegion MaterializedArtifact::device_region(ObjectHandle handle) const {
     if (!has_device(handle)) { throw ArtifactError("object has no device weight backing"); }
-    return *objects_[handle.index].device;
+    const auto& object = objects_[handle.index];
+    if (object.joined) {
+        return {&*objects_[object.joined->first].device, object.joined->begin, object.joined->end};
+    }
+    return {&*object.device, 0, object.device->geometry.elements};
 }
 
 const WeightParent& MaterializedArtifact::host_parent(ObjectHandle handle) const {
@@ -332,7 +365,8 @@ std::span<const std::byte> MaterializedArtifact::host_bytes(ObjectHandle handle)
 }
 
 bool MaterializedArtifact::has_device(ObjectHandle handle) const noexcept {
-    return handle.index < objects_.size() && objects_[handle.index].device.has_value();
+    return handle.index < objects_.size() &&
+           (objects_[handle.index].device.has_value() || objects_[handle.index].joined.has_value());
 }
 
 namespace {
@@ -385,9 +419,13 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
     }
     static const StartupObserver no_observer; // an upload beside the caller holds it
     const auto& observer = startup_observer ? *startup_observer : no_observer;
-    std::uint64_t total  = 0;
+    std::uint64_t total  = 0; // of the upload: joined rows send their codes with it
     for (const auto& placement : plan.device_objects) {
-        total = checked_add(total, placement.bytes, "device payload bytes");
+        total =
+            checked_add(total,
+                        placement.joined.empty() ? placement.bytes
+                                                 : device_geometry(reader, placement).code_bytes,
+                        "device payload bytes");
     }
     auto phase = std::make_unique<StartupPhaseScope>(observer, StartupPhase::WeightsMaterialize,
                                                      StartupProgressUnit::Bytes, total);
@@ -467,7 +505,10 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
             reader.drop_cached(descriptor.offset, descriptor.bytes);
         };
         for (const auto handle : plan.mapped_objects) { drop_cached(handle); }
-        for (const auto& placement : plan.device_objects) { drop_cached(placement.object); }
+        for (const auto& placement : plan.device_objects) {
+            drop_cached(placement.object);
+            for (const auto handle : placement.joined) { drop_cached(handle); }
+        }
     }
     // An object lies in its memory as it does in its file, so its bytes come straight from the
     // disk. The next one's pages are made meanwhile.
@@ -548,8 +589,18 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         }
     }
     std::vector<CopyRange> ranges;
+    std::uint64_t widened = 0;
+    // The leading `bytes` of an object in the file, to `destination`.
+    const auto send = [&](ObjectHandle handle, std::uint64_t bytes, std::byte* destination) {
+        for (const auto& segment :
+             reader.segments(reader.directory().tensor(handle).offset, bytes)) {
+            ranges.push_back({segment.file_index, segment.file_offset,
+                              checked_add(segment.file_offset, segment.bytes, "copy range"),
+                              destination + segment.destination_offset});
+        }
+    };
     for (const auto& placement : plan.device_objects) {
-        const auto& geometry = reader.geometry(placement.object);
+        const auto geometry  = device_geometry(reader, placement);
         auto& object         = out.objects_.at(placement.object.index);
         if (object.device || !out.arena_ || geometry.bytes != placement.bytes) {
             throw ArtifactError("invalid or duplicate device placement");
@@ -567,12 +618,29 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         if (!object.host) { check_order(reader, placement.object, geometry, {}, out.stats_); }
         object.device =
             WeightParent{geometry, static_cast<const std::byte*>(storage.data), divisor};
-        const auto& descriptor = reader.directory().tensor(placement.object);
-        for (const auto& segment : reader.segments(descriptor.offset, descriptor.bytes)) {
-            ranges.push_back({segment.file_index, segment.file_offset,
-                              checked_add(segment.file_offset, segment.bytes, "copy range"),
-                              static_cast<std::byte*>(storage.data) + segment.destination_offset});
+        auto* const base = static_cast<std::byte*>(storage.data);
+        if (placement.joined.empty()) {
+            send(placement.object, reader.directory().tensor(placement.object).bytes, base);
+            continue;
         }
+        std::uint64_t begin = 0; // a code is a byte: elements and bytes are one count
+        const auto place    = [&](ObjectHandle handle) {
+            auto& part       = out.objects_.at(handle.index);
+            const auto codes = reader.geometry(handle).code_bytes;
+            if (part.joined) { throw ArtifactError("an object lies in two joined parents"); }
+            part.joined = {placement.object.index, begin, begin + codes};
+            send(handle, codes, base + begin);
+            begin += codes;
+        };
+        place(placement.object);
+        for (const auto handle : placement.joined) { place(handle); }
+        const auto scales = joined_scales(reader, placement, geometry, out.stats_);
+        check_cuda(cudaMemcpyAsync(base + geometry.code_bytes, scales.data(), scales.size(),
+                                   cudaMemcpyHostToDevice, device.transfer_stream),
+                   "upload joined row multipliers");
+        check_cuda(cudaStreamSynchronize(device.transfer_stream),
+                   "complete joined row multipliers");
+        widened = checked_add(widened, scales.size(), "joined row multipliers");
     }
     if (ranges.empty()) {
         phase->complete();
@@ -580,7 +648,7 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
     }
     out.upload_ = std::make_unique<DeviceUpload>(reader, device, std::move(phase), observer,
                                                  std::move(ranges), total);
-    out.stats_.h2d_bytes          = total;
+    out.stats_.h2d_bytes = total + widened;
     out.stats_.peak_staging_bytes = out.upload_->staging_bytes();
     if (upload == Upload::Beside) {
         out.upload_->start();
