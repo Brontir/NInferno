@@ -598,14 +598,31 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
 // single rounding of x; only the reduction order differs.
 constexpr int kResidualVectors = kResidualMaxWidth / 8 / kResidualThreads; // per thread, max
 
+// Short, single-branch rows have one scratch array per reduction. No warp
+// can overwrite a sum another warp is still reading. Keep the order of the
+// nonzero terms and omit only trailing warps with no vectors.
+template <int Threads>
+__device__ __forceinline__ float residual_vector_sum(float value, float* scratch) {
+    if constexpr (Threads == kResidualThreads) return block_sum<Threads>(value, scratch);
+    value = warp_sum(value);
+    if ((threadIdx.x & 31) == 0) scratch[threadIdx.x / 32] = value;
+    __syncthreads();
+    float total = 0.0F;
+#pragma unroll
+    for (int w = 0; w < Threads / 32; ++w) total += scratch[w];
+    return total;
+}
+
 template <bool kTwoBranches, int Vectors = kResidualVectors, int Outputs = -1,
-          class Params = ResidualNormParams>
-__global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_kernel(Params p) {
+          class Params = ResidualNormParams, int Threads = kResidualThreads>
+__global__ void __launch_bounds__(Threads) gemma4_residual_norm_vector_kernel(Params p) {
+    static_assert(Threads == kResidualThreads || (!kTwoBranches && Vectors == 1));
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
     if (threadIdx.x == 0) pdl::trigger_dependents();
     __shared__ float2 scratch2[kResidualThreads / 32];
-    __shared__ float scratch[kResidualThreads / 32];
+    __shared__ float scratch[Threads / 32];
+    __shared__ float final_sums[Threads / 32];
     const int vectors       = p.width / 8;
     const std::int64_t base = static_cast<std::int64_t>(blockIdx.x) * p.width;
     const bool second       = Outputs < 0 ? p.out_weight2 != nullptr : Outputs >= 2;
@@ -686,7 +703,8 @@ __global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_
             }
         }
     }
-    const float branch_inverse = rsqrtf(block_sum<kResidualThreads>(st, scratch) / p.width + p.eps);
+    const float branch_inverse =
+        rsqrtf(residual_vector_sum<Threads>(st, scratch) / p.width + p.eps);
 
     float sx = 0.0f;
 #pragma unroll
@@ -718,7 +736,8 @@ __global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_
     if (Outputs < 0 ? p.out1 == nullptr : Outputs == 0) {
         return;
     } // update only: nothing reads a normalized x
-    const float x_inverse = rsqrtf(block_sum<kResidualThreads>(sx, scratch) / p.width + p.eps);
+    float* sums           = Threads == kResidualThreads ? scratch : final_sums;
+    const float x_inverse = rsqrtf(residual_vector_sum<Threads>(sx, sums) / p.width + p.eps);
 #pragma unroll
     for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
@@ -1542,13 +1561,13 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         // smaller register set saves. Keep their previous residency.
         const bool compact = width <= 8 * kResidualThreads &&
                              (!dependent || tokens <= 8 || tokens > device_class().sms);
-        const auto launch = [&](auto kernel, auto params) {
+        const auto launch = [&](auto kernel, auto params, int threads = kResidualThreads) {
             if (dependent) {
                 CUDA_CHECK(pdl::launch_dependent(
-                    {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream},
-                    kernel, params));
+                    {dim3(static_cast<unsigned>(tokens)), dim3(threads), 0, stream}, kernel,
+                    params));
             } else {
-                kernel<<<tokens, kResidualThreads, 0, stream>>>(params);
+                kernel<<<tokens, threads, 0, stream>>>(params);
                 CUDA_CHECK(cudaGetLastError());
             }
         };
@@ -1566,6 +1585,30 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
             launch(kernel,
                    FeatureNormParams{p, static_cast<uint4*>(feature->data), feature->nb[1] / 16});
             return;
+        }
+        // A 256-thread block covers the shortest rows. At 384 threads an
+        // update-only call has no second sum to save, and a third gain increases
+        // register pressure. Keep those, two branches and taps on the old path.
+        if (compact && !two && !feature && width <= 8 * 384) {
+            const auto short_row = [&]<int Threads, int Count>() {
+                launch(gemma4_residual_norm_vector_kernel<false, 1, Count, ResidualNormParams,
+                                                          Threads>,
+                       p, Threads);
+            };
+            if (width <= 8 * 256) {
+                switch (outputs.size()) {
+                case 0:
+                    return short_row.template operator()<256, 0>();
+                case 1:
+                    return short_row.template operator()<256, 1>();
+                case 2:
+                    return short_row.template operator()<256, 2>();
+                case 3:
+                    return short_row.template operator()<256, 3>();
+                }
+            }
+            if (outputs.size() == 1) return short_row.template operator()<384, 1>();
+            if (outputs.size() == 2) return short_row.template operator()<384, 2>();
         }
         const auto variant = [&]<bool Two>() {
             if (compact) {

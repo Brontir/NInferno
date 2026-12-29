@@ -1968,6 +1968,57 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### Single-use warp sums for the Gemma 4 vector residual norm
+
+Forecast from 2206ee76a before code. The Gemma 4 26B-A4B graph executes 30 one-branch and
+30 two-branch residual vector calls on each pass. Width 2816 leaves 11 of the 16 warps with
+vectors. #1902 trimmed live vector and output counts while preserving all 16 warps and every
+barrier. Two sources of avoidable work remain.
+
+* The block sums end in a barrier so their storage can be reused. Give the branch and final
+  sums independent storage. End each reduction after reading the warp sums. The two-branch
+  reduction already has its own storage. Compare scalar reads and contiguous float4 loads
+  preserving the exact FP32 addition chain. Expect 5–15% for full single-vector blocks.
+* Round short calls to whole warps instead of executing inactive warps. Either initialize
+  virtual zero warp slots from the first warp, or compute only active sums in 128-thread
+  quanta. Keep the 512-lane stride for all multiple-vector calls. Expect 5–20% at 1536–2816,
+  subject to PDL overlap. Reject changes harming the full blocks.
+* Compare against the registered compact forms on actual 1×2 and 2×1 branch/output calls,
+  decode and verify, plus all other gain counts and width edges. Preserve early trigger,
+  preloads, dependency wait, BF16 rounding and element ownership. Compare residual and output
+  bytes and guards. Exercise PDL independently where available. Keep feature taps, wide calls
+  and alignment fallbacks unchanged if coverage is incomplete.
+
+### Live sums in the two-branch residual
+
+The single-output dual branch grows from 58 to 82 registers in one SM89 trial when every
+trailing barrier is removed. The two-output single branch benefits. Limit the change to
+short single-vector rows spanning at most three quarters of the old block. Retain the
+previous static vector count, output selection, PDL order and 512-lane stride for other
+calls. Compare fixed CTA widths of 256 and 384 with all barriers, a barrier after just
+the first (two-branch) reduction, or after the second. Also compare limiting registers
+to keep two such blocks resident. Test both branches over the width range including 2048,
+2056, 2816 and 3072. Expect 5–15% when the dual-branch live set stays near the original.
+The reference is the published #1902 code. No device identities or measured cutoffs.
+
+**Result against 2206ee76a.** On 10 GPUs with 22 mirrored rounds, the changed synthetic cells
+reached 1.635 → 1.504 µs, median 1.081× paired, 969/1120 ≥1.05×, minimum 1.0000×. Unchanged
+S0/S3 controls above width 2048 had median 1.000× and minimum 0.9564×. Every case passed an
+exact byte comparison. A faulty initial host reset raced a nonblocking benchmark stream. We
+discarded those timings. The rerun uses device copies ordered on the launch stream.
+
+Keep the one-branch 256-thread form through width 2048. At widths up to 3072 only one and two
+outputs use 384 lanes. Dual branches suffered from higher register use, and 384-thread
+update-only and triple-output probes lost up to 4.1%. Keep those forms at 512, along with
+feature taps. Preserve the existing compact eligibility rule.
+
+On real 26B-A4B assistants and E4B, one-output groups reached 15/15 ≥1.05× (1.0799–1.3165×).
+On RTX 4090 E4B at T1, 84 calls took 148.626 → 125.827 µs. The 26B two-output groups on RTX
+5090 reached 0/10 ≥1.05× (0.9953–1.0085×) in two runs, one of them with the same S2 path under
+an earlier dispatch. Unchanged controls span 0.9287–1.0078×, including a 4070 Ti Super T32
+slowdown. Generated output hashes agreed for 10 prompt checks across four runs per
+configuration. Decode step ratios span 0.9989–1.0053×. No request speedup claim.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
