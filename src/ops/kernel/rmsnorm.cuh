@@ -9,6 +9,7 @@
 #include <cuda_bf16.h>
 
 #include <cstdint>
+#include <cstring>
 
 namespace ninferno::ops {
 
@@ -170,6 +171,52 @@ __device__ __forceinline__ __nv_bfloat162 rms_input(const __nv_bfloat162* x,
     const auto a = __bfloat1622float2(x[index]);
     const auto b = __bfloat1622float2(branch[index]);
     return __floats2bfloat162_rn(a.x + b.x, a.y + b.y);
+}
+
+// One CTA per row on a short grid. Retain the converted pairs through the reduction.
+// Each lane reads all eight partials so no CTA barrier is needed after the inverse.
+template <int D>
+__launch_bounds__(256) __global__
+    void rmsnorm_offset_short_kernel(const __nv_bfloat162* x, const __nv_bfloat162* weight,
+                                     __nv_bfloat162* out, float eps) {
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    constexpr int kBlock = 256;
+    static_assert(D % (2 * kBlock) == 0 && kBlock == 8 * kWarpSize);
+    constexpr int kPasses   = D / (2 * kBlock);
+    const int tid           = static_cast<int>(threadIdx.x);
+    const std::int64_t base = static_cast<std::int64_t>(blockIdx.x) * (D / 2);
+    float2 values[kPasses];
+    __nv_bfloat162 gains[kPasses];
+    float sum = 0.0f;
+#pragma unroll
+    for (int k = 0; k < kPasses; ++k) {
+        const int pair = tid + k * kBlock;
+        const float2 v = __bfloat1622float2(x[base + pair]);
+        values[k]      = v;
+        gains[k]       = weight[pair];
+        sum += v.x * v.x + v.y * v.y;
+    }
+
+    __shared__ __align__(16) float sums[8];
+    sum = warp_reduce_sum(sum);
+    if (tid % kWarpSize == 0) sums[tid / kWarpSize] = sum;
+    __syncthreads();
+    float4 a, b;
+    memcpy(&a, sums, sizeof(a));
+    memcpy(&b, sums + 4, sizeof(b));
+    // Same pairings as lane zero of warp_reduce_sum<8> at distances 4, 2 and 1.
+    const float total = ((a.x + b.x) + (a.z + b.z)) + ((a.y + b.y) + (a.w + b.w));
+    const float inv   = rsqrtf(total / static_cast<float>(D) + eps);
+
+    constexpr auto ep = RmsEpilogue::Offset;
+#pragma unroll
+    for (int k = 0; k < kPasses; ++k) {
+        const float2 v               = values[k];
+        const float2 w               = __bfloat1622float2(gains[k]);
+        out[base + tid + k * kBlock] = __floats2bfloat162_rn(
+            rmsnorm_epilogue<ep>(v.x, inv, w.x, 0.0f), rmsnorm_epilogue<ep>(v.y, inv, w.y, 0.0f));
+    }
 }
 
 // Fast geometry for wide rows. One CTA owns one row and keeps up to MaxPairsPerThread BF16x2

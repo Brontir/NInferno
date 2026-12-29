@@ -1,5 +1,6 @@
 #include "ninferno/ops/rmsnorm.h"
 #include "ops/norm_test_common.h"
+#include "core/device_class.h"
 #include "core/device.h"
 #include "core/decode_graph.h"
 
@@ -136,6 +137,44 @@ int run_case(const char* label, const Shape& shape, bool unit_offset, std::uint3
     return failures;
 }
 
+// Compare identical input prefixes across the one-CTA-per-SM boundary.
+int run_offset_boundary() {
+    const int rows  = device_class().sms;
+    constexpr int d = 5120;
+    const Shape full{d, rows + 1};
+    std::vector<float> x(full.elements()), w(d);
+    fill_uniform(x, 3093U, -4.f, 4.f);
+    fill_uniform(w, 3094U, -1.5f, 1.5f);
+    auto input = make_input(x, false);
+    auto gain  = make_input(w, false);
+    Tensor weight(gain.data, DType::BF16, {d});
+    DeviceContext device;
+    int failures = 0;
+    std::vector<std::uint16_t> reference;
+    for (int n : {rows + 1, rows, rows - 1}) {
+        if (n <= 0) continue;
+        const Shape shape{d, n};
+        GuardedDeviceBuffer result(2 * shape.elements());
+        result.fill(0xff);
+        auto src = tensor_for(input.data, shape);
+        auto dst = tensor_for(result.data(), shape);
+        cuda_synchronize();
+        ops::rmsnorm(src, weight, kEps, true, dst, device.stream);
+        cuda_synchronize(device.stream);
+        auto words = from_device<std::uint16_t>(result.data(), shape.elements());
+        if (reference.empty()) {
+            reference = words;
+        } else {
+            reference.resize(shape.elements());
+            failures += verify_exact("rmsnorm offset prefix", words, reference);
+        }
+        failures += result.verify_guards("rmsnorm offset boundary");
+    }
+    failures += verify_preserved("rmsnorm offset input", input);
+    failures += verify_preserved("rmsnorm offset gain", gain);
+    return failures + run_case("rmsnorm offset graph", {d, 1, rows}, true, 1108U, 4.f, false, true);
+}
+
 int run_sum(int d, int batch) {
     constexpr int block = 16, depth = 5;
     const Shape shape{d, depth, batch};
@@ -202,6 +241,7 @@ int main() {
     }
     failures +=
         run_case("rmsnorm unaligned planes", {2048, 1, 8}, false, 2101U, 4.f, true, true, 0, 2);
+    failures += run_offset_boundary();
     failures += run_case("rmsnorm offset [5120,1]", {5120, 1}, true, 1101U);
     failures += run_case("rmsnorm offset [5120,128]", {5120, 128}, true, 1102U);
     failures += run_case("rmsnorm offset [5120,1024]", {5120, 1024}, true, 1107U);
