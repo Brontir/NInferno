@@ -12401,14 +12401,14 @@ The converter could have done it, and every user would have converted 22.7 GB ag
 | 16,009 | 11,500 -> 12,428 | 2,890 -> 2,992 |
 | 32,104 | 10,211 -> 10,942 | 2,768 -> 2,860 |
 | a round at 1 request, ms | 15.08 -> 14.98 | 23.96 -> 23.81 |
-| at 4 | 18.64 -> 18.50 | 29.27 -> 29.26 |
+| at 4 | 18.60 -> 18.49 | 29.27 -> 29.26 |
 | at 8 | 20.16 -> 20.06 | 33.21 -> 33.16 |
 
 No generic call of an FP8 matrix is left in a prompt on the RTX 5090, and its busy time fell by 9.3 %.
 
-**Tokens a round.** The nine layers take E4M3 activations now, so the texts are others and the 40 greedy questions moved both ways, single kinds by up to 4 %. 240 other wordings at one request gave +0.4 % tokens a round on the RTX 5090 (standard error 0.5) and +0.6 % on the RTX 4090 (0.35).
+**Tokens a round.** The nine layers take E4M3 activations now, so the texts are others and the 40 greedy questions moved both ways. In tokens a second five of the 24 cells by kind fell by more than 1 %: on the RTX 5090 code at four requests (-2.3), on the RTX 4090 the two thinking texts at one and eight (-2.7, -3.8) and mathematics at four and eight (-2.3, -1.3). Their rounds are 1.1 % longer at most. 240 other wordings at one request gave +0.4 % tokens a round on the RTX 5090 (standard error 0.5) and +0.6 % on the RTX 4090 (0.35).
 
-**Quality.** The exact mode gives the same logits bit for bit. Mean KL divergence from it, before -> now:
+**Quality.** The exact mode did not change: the same mean loss, a KL divergence of 0.000000 between the two builds and every top-1 the same, on both boards. Mean KL divergence from it, before -> now:
 
 | | RTX 5090, 261,167 tokens | RTX 4090, 130,202 tokens |
 |---|---:|---:|
@@ -12417,6 +12417,6 @@ No generic call of an FP8 matrix is left in a prompt on the RTX 5090, and its bu
 
 The 13 % of the last line come from one half of the corpus (0.00160 -> 0.00197, its median 0.00075 -> 0.00079); the other half did not move (0.00136 both).
 
-**Left.** Boards before sm_89 run the joined parent on the generic path, as they run the other 55 layers. Their speed with it was not measured. The gain of a round is smaller than predicted at four and eight requests on the RTX 5090 (0.8 and 0.5 % against 1 to 3).
+**Left.** Boards before sm_89 run the joined parent on the generic path, as they run the other 55 layers. Their speed with it was not measured. The gain of a round is smaller than predicted at four and eight requests on the RTX 5090 (0.6 and 0.5 % against 1 to 3).
 
 **What would reverse it.** A kernel that reads rows with both words, or a fused consumer of `row_bf16` alone that such a layer would miss.
