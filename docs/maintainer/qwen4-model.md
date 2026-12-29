@@ -93,8 +93,10 @@ table as q8_g32_fp16 (its scale folded in, no `text/ple_table_scale`).
 
 **DFlash2 drafter** RadixArk/Qwen4-35B-A3B-Dflash2 (5 layers, taps 19/23/27/31/35, block 8): the
 registry's `qwen4-35b-a3b` entry (engine `qwen4`), converted as Qwen 3.5's `dflash2` component
-(convert/qwen3_5.cpp add_qwen_drafter). Its target features at a tapped layer are the mean of the
-4 hyper-connection streams of that layer's input residual (llama.cpp `hc_stream_mean`).
+(convert/qwen3_5.cpp add_qwen_drafter). Its feature of target layer i is the row layer i + 1
+reads: the output of that layer's attention hyper-connection mix (of the head mix after the last
+layer), as in SGLang, where the drafter is served. llama.cpp hands it the mean of the 4 streams, and
+the target keeps 1.3 to 2 times fewer of its drafts (decision 273).
 
 ## Parameters
 

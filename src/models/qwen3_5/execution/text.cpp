@@ -261,17 +261,6 @@ void DFlashFeatureSink::capture_layer(int layer, const Tensor& value, cudaStream
     captured_mask |= 1U << index;
 }
 
-void DFlashFeatureSink::capture_combined(int layer, const Tensor& residual, const Tensor& block,
-                                         const Tensor& inject, cudaStream_t stream) {
-    const auto it = std::find(layers.begin(), layers.end(), layer);
-    if (it == layers.end()) { return; }
-    const auto index = static_cast<std::size_t>(it - layers.begin());
-    Tensor target    = feature_slice(index, block);
-    ops::qwen4_hc_combine_mean(residual, block, inject, target, stream, batch_lanes,
-                               batch_valid_columns);
-    captured_mask |= 1U << index;
-}
-
 void DFlashFeatureSink::capture_positions(const Tensor& source, cudaStream_t stream) {
     const std::uint32_t complete_mask = layers.size() == 32 ? ~0U : ((1U << layers.size()) - 1U);
     if (captured_mask != complete_mask) {
@@ -2053,6 +2042,10 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                     full ? nvtx::Category::Attention : nvtx::Category::Gdn, layer);
                 mix(block_q.hc_attention, false, mixed);
                 dump(mixed, T, "hc_attn_mixed", s);
+                if constexpr (Tap::enabled) {
+                    // The drafter was trained on the row the next layer reads.
+                    if (layer > 0) { tap.capture_layer(static_cast<int>(layer) - 1, mixed, s); }
+                }
                 auto scope = work_.scope();
                 q4_input_  = &mixed;
                 q4_output_ = &block;
@@ -2077,9 +2070,6 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                 dump(block, T, "ffn_out", s);
             }
             entry = {ops::Qwen4HcEntry::Combine, res[cur], block, inject[inj]};
-            if constexpr (Tap::enabled) {
-                tap.capture_combined(static_cast<int>(layer), res[cur], block, inject[inj], s);
-            }
         } catch (const std::exception&) {
             restore_q4();
             rethrow_with_context("text/layers/" + std::to_string(layer) +
@@ -2089,6 +2079,9 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     }
     t_dump_layer = 99;
     mix(q.head, true, hidden);
+    if constexpr (Tap::enabled) {
+        tap.capture_layer(static_cast<int>(parameters_.text.layers.size()) - 1, hidden, s);
+    }
     if (carried != nullptr) { qwen4_residual_to_bf16(res[cur], *carried, s); }
     if (qsa_committed != nullptr && qwen4_qsa_available()) {
         qwen4_qsa_commit(T, *qsa_committed, ops::Qwen4QsaCount::Rows);
