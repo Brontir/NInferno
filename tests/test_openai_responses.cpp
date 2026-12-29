@@ -197,6 +197,20 @@ int test_budgets_and_nonsemantic_hints() {
                           "non-negative output budget accepted");
     }
 
+    for (const char* name : {"thinking_token_budget", "thinking_budget", "thinking_budget_tokens",
+                             "reasoning_budget_tokens"}) {
+        Json body  = base;
+        body[name] = 512;
+        failures += check(parse_openai_responses_create_request(body, limits())
+                                  .prompt.generation.thinking_budget == 512U,
+                          "a thinking budget reaches the Engine under other servers' names");
+        body[name] = 0;
+        const ApiError refused =
+            api_error([&] { (void)parse_openai_responses_create_request(body, limits()); });
+        failures += check(refused.status == 400 && refused.param == name,
+                          "a thinking budget of zero is refused by its name");
+    }
+
     Json hints = base;
     hints.update({{"background", false},
                   {"client_metadata", Json{{"session_id", "session-1"}, {"trace", Json::array()}}},

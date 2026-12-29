@@ -925,6 +925,8 @@ llama.cpp-style base URLs.
 - The top-level `reasoning_effort` field, where the `default` and `auto` aliases mean the
   template's own default (as if omitted).
 - `enable_thinking` and `preserve_thinking`, either at top level or in `chat_template_kwargs`.
+- A cap on the thinking tokens under the names other servers' clients send
+  ([below](#thinking-controls)).
 
 ### Rejected options
 
@@ -1162,8 +1164,14 @@ the share of responses in schema order and near-empty objects that stopped early
   on models whose chat template defines how to end thinking early (Qwen, Gemma 4;
   gpt-oss's template does not, and there the default is not applied, while a request's own budget
   is refused). Non-thinking requests receive no cap. It may coexist with `--no-thinking`, because
-  requests can explicitly enable thinking. Anthropic `thinking:{"type":"enabled","budget_tokens":N}`
-  overrides this default for that request. For example, add `--default-thinking-budget 512` to the
+  requests can explicitly enable thinking. A request's own budget overrides this default:
+  Anthropic `thinking:{"type":"enabled","budget_tokens":N}` (at least 1024, that API's minimum), and
+  on Chat Completions and Responses a positive `thinking_token_budget` (vLLM), `thinking_budget`
+  (Qwen's API), `thinking_budget_tokens` or `reasoning_budget_tokens` (llama.cpp); Chat Completions
+  also reads SGLang's `custom_params.thinking_budget` and `thinking.budget_tokens`. There `-1` means
+  none of the request's own, `0` is refused (turn thinking off instead), and different values
+  return `conflicting_template_option`. A `thinking_budget` in `chat_template_kwargs` is the
+  template's own parameter and caps nothing by itself. For example, add `--default-thinking-budget 512` to the
   startup command to cap model-origin thinking at 512 tokens for every thinking-enabled request.
   Where the prompt starts the thinking (Qwen), the cap counts from the first output token; where the
   model opens it itself (Gemma 4 writes `<|channel>thought`), it counts from the token after that
@@ -1462,6 +1470,7 @@ response contains typed `output` Items.
 | `reasoning.summary` | omitted, `null`, or any string; every string requests the same fixed protocol placeholder without changing model execution, and the original value is echoed in the response |
 | `chat_template_kwargs` | template parameters as a JSON object; standard options merge with typed fields |
 | `preserve_thinking` | alias for `chat_template_kwargs.preserve_thinking`; conflicting values are rejected |
+| `thinking_token_budget`, `thinking_budget`, `thinking_budget_tokens`, `reasoning_budget_tokens` | extension: a cap on the thinking tokens, a positive integer or `-1` for none ([thinking controls](#thinking-controls)) |
 | `text.format` | omitted, `{"type":"text"}`, `{"type":"json_object"}` or `{"type":"json_schema", "name", "schema", ...}` (`name` required; strict or not), enforced as Chat Completions' `response_format` is ([constrained output](#constrained-output)); `client.responses.parse(text_format=...)` returns a Response whose `output_parsed` is the parsed object |
 | `tools` | direct function definitions or namespace groups containing function definitions; see [Function tools](#function-tools) |
 | `tool_choice` | `auto`, `none`, `required`, a named `{"type":"function","name"}` or `{"type":"custom","name"}`, or function-only `allowed_tools` with mode `auto` or `required`; `required` and a named tool are enforced by a constraint (an empty `allowed_tools` set leaves nothing to force); a namespaced selection carries both `namespace` and `name` |
@@ -2990,7 +2999,7 @@ Compatible prefixes are reused for both text and multimodal histories unless the
 | 400 | `media_budget_exceeded` | media preprocessing resource rejection |
 | 400 | `too_many_messages` | more than `--max-request-messages` |
 | 400 | `thinking_budget_capacity_insufficient` | no room for the early-close suffix |
-| 400 | `conflicting_template_option` | conflicting `enable_thinking` and effort |
+| 400 | `conflicting_template_option` | conflicting `enable_thinking` and effort, or thinking budgets |
 | 400 | `unknown_parameter` | unknown top-level Responses field |
 | 400 | `background_not_supported` | `POST /v1/responses/{id}/cancel` |
 | 400 | (no code; `param` names the field) | a sampling value out of range: `temperature` [0,2] (Chat, Responses) or [0,1] (Messages), `top_p` and `min_p` [0,1], `top_k` [0,64], penalties [-2,2] |
