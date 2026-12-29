@@ -12049,3 +12049,74 @@ Forty ordinary questions, 256 tokens each, the same order of runs:
 - *Every changed number moves the next ones:* JSON fell to 22.5 tokens a round.
 
 **What would reverse it.** A served cell of chats that loses 1 % or more against the lookup alone, twice, in the paired protocol.
+
+## 280. Inkling 2 drafts with a DFlash2 drafter: 1.9x at one request, 1.4 to 1.5x at eight (29.12, two boards)
+
+**Question.** Inkling-2-Mini ran without drafts: its layers keep convolution histories, and a round whose drafts are refused has to have the history as it was behind the last accepted token. Basalt drafts for it with `incoai/Inkling-2-Mini-DFlash2`.
+
+**Decision.**
+
+- *The history is a ring by absolute position*, as wide as the widest verify and three more (16 rows at seven drafts), in BF16 for FP32. A call at position p reads p - 3 .. p - 1 and leaves its own inputs behind, so nothing is undone after a round: the next one begins behind the accepted tokens and writes over the refused ones.
+- *The rounds are Muse Glimmer 1.5's.* What was the dense family's (`dense/dflash.cpp`) is `speculation::BlockRounds`, and a family gives its side of a round as a `speculation::BlockTarget`.
+- *The drafter's features* are the inputs of visits 5, 23 and 41 and the final-normed hidden, as SGLang's Inkling 2 captures them. The converter, the plan and the loader count a looped model's visits, not its layers.
+- *The selector's soft cap* of 30 lies over a candidate's corrected score (`selector_softcap_mode: after_correction`), a field of the drafter's config here.
+- The sparse acceptance step takes any vocabulary; it had a list of two.
+
+**Measured.** Forty ordinary questions, tokens a second a request, UD-Q4_K_M, seven drafts, the plain servers before and after:
+
+| board | requests | plain | drafted | |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 1 | 186.3 | 352.6 | 1.89x |
+| RTX 5090 | 4 | 116.8 | 179.4 | 1.54x |
+| RTX 5090 | 8 | 86.1 | 120.8 | 1.40x |
+| RTX 4090 | 1 | 131.9 | 250.2 | 1.90x |
+| RTX 4090 | 4 | 78.6 | 118.6 | 1.51x |
+| RTX 4090 | 8 | 56.5 | 84.1 | 1.49x |
+
+A round gives 3.56 tokens: mathematics 2.8 times the plain speed, code 1.9, prose 1.6. The author reports 3.9 to 5.0 tokens a round on benchmark prompts. The drafter costs 17,000 to 30,000 tokens of the automatic context.
+
+**What would reverse it.** A quantization of Inkling whose drafts are refused more often: the watchdog's floor (1.83 tokens a round on an RTX 5090) then ends the drafting by itself.
+
+## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
+
+**Question.** The rounds of Qwen 3.5 to 3.8 and Gemma 4 give their columns to the likeliest places of the draft tree
+([156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards))
+and to what the text already holds. The dense decoders verified the drafter's fifteen drafts as they came. What do both bring there?
+
+**Decision.**
+
+- *The dense round behind DFlash2 is the Qwen family's*: the same choice on the device, prices and laws. Behind DFlash (gpt-oss) nothing changes.
+- *Copies stand without side drafts too.* Under `--side-drafts off` and `--activations exact` one request's copy goes alone, up to 63 drafts, where the
+  other families have none behind DFlash2 (`models::CopyRounds::Alone`). It is a plain chain, so the exact text is the same: 21 of 21 answers.
+- *The attention of 128-wide heads has a second kernel for such rounds* (`side_decode.cu`): with the compare for the columns beside the chain in it, the
+  ordinary one would pay for it in every other call.
+
+**Measured.** RTX 4090, UD-Q4_K_XL, fifteen drafts, forty ordinary questions of 256 tokens, greedy, tokens a second by request, master -> now, two runs a side
+(master, now, now, master):
+
+| Requests | thinking | code | mathematics | prose | all |
+|---|---:|---:|---:|---:|---:|
+| 1 | 191 -> 195 | 173 -> 205 | 312 -> 331 | 147 -> 175 | 177 -> 206 (+16 %) |
+| 4 | 138 -> 151 | 132 -> 147 | 211 -> 224 | 114 -> 123 | 134 -> 146 (+9 %) |
+| 8 | 112 -> 115 | 104 -> 110 | 151 -> 152 | 91 -> 96 | 105 -> 110 (+4 %) |
+| 8, answers of 768 tokens | 121 -> 129 | 121 -> 125 | 163 -> 165 | 92 -> 101 | 113 -> 120 (+6 %) |
+
+A round holds 4.32 tokens in place of 3.71 for one request and takes as long (20.98 ms and 20.93).
+
+One request that prints its input again, tokens a second: master, copies alone, both:
+
+| Request | master | copies alone | both |
+|---|---:|---:|---:|
+| 300 lines with a variable renamed, three files | 285 | 655 (2.3x) | 882 (3.1x) |
+| a file with its main name changed, four | 263 | 298 | 444 |
+| a file with comments added, four | 506 | 785 | 903 |
+| one function of a file, four | 332 | 361 | 346 |
+| a diff, four | 267 | 268 | 292 |
+| eight points about a file, four | 156 | 156 | 185 |
+
+Four such requests at once, all of the kinds above but the first: 185 -> 212 (+15 %), no kind slower.
+
+**Left.** One board and one quantization. In the default activations a round of another width settles a near tie otherwise, so most answers are other texts of the
+same model; the exact ones are unchanged.
+
+**What would reverse it.** A dense decoder with a DFlash2 drafter whose rounds with side drafts lose to its whole chains.

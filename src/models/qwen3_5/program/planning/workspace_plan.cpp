@@ -474,21 +474,6 @@ ScopedCapacityMemo::ScopedCapacityMemo(CapacityMemo& memo) noexcept : previous_(
 
 ScopedCapacityMemo::~ScopedCapacityMemo() { t_capacity_memo = previous_; }
 
-namespace {
-
-// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts
-// (nothing is proposed in one row's copy alone).
-std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) {
-    if (!plan.features.masked_draft()) { return 0; }
-    std::uint32_t out = 0;
-    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
-        if (!window.alone) { out = std::max(out, window_chain(window)); }
-    }
-    return out == 0 ? plan.draft_window : out;
-}
-
-} // namespace
-
 WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
     // Every member by name: one added to SequencePlanImpl breaks this binding until it is placed
     // in the key (the planner reads it) or among the members the planner leaves (the rest).

@@ -8,6 +8,8 @@
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/prefill_text_call.h"
 #include "models/qwen3_5/program/ring_kv_bindings.h"
+#include "models/speculation/block_rounds.h"
+#include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
 #include "runtime/contract/timing.h"
@@ -44,18 +46,21 @@ std::vector<LayerKind> slot_kinds(const Config& c) {
     return out;
 }
 
-class Inkling2Execution final : public ModelExecution {
+class Inkling2Execution final : public ModelExecution, private speculation::BlockTarget {
 public:
-    Inkling2Execution(const Model& model, std::int32_t public_tokens, ActivationMode activations,
-                      EnginePurpose purpose)
+    Inkling2Execution(const Model& model, const speculation::DFlashDrafter* drafter,
+                      std::int32_t public_tokens, ActivationMode activations, EnginePurpose purpose)
         : model_(model), c_(model.config()), pass_(model), kinds_(slot_kinds(c_)),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
           traits_{.hidden        = c_.hidden_size,
                   .output_rows   = c_.vocab_rows,
                   .public_tokens = public_tokens,
-                  .weight_bytes  = model.device_bytes(),
-                  .max_positions = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds   = qwen3_5::detail::family_copy_rounds(StateFamily::Inkling2)} {
+                  .weight_bytes  = model.device_bytes() + (drafter ? drafter->device_bytes() : 0),
+                  .draft_feature_rows =
+                      drafter ? drafter->weights().feature_projection.weight.k : 0,
+                  .max_positions      = static_cast<std::uint64_t>(c_.max_positions),
+                  .dflash_block_width = drafter != nullptr,
+                  .copy_rounds = qwen3_5::detail::family_copy_rounds(StateFamily::Inkling2)} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_rows) {
             throw std::invalid_argument("Inkling 2 public token domain exceeds the head's rows");
         }
@@ -69,6 +74,16 @@ public:
         if (full_slots_ == 0 || sliding_slots_ == 0) {
             throw std::invalid_argument("Inkling 2 Program requires full and sliding visits");
         }
+        if (drafter != nullptr) {
+            // The drafter reads what a visit begins with, and the final-normed hidden behind the
+            // last one.
+            rounds_.emplace(*drafter, static_cast<const speculation::BlockTarget&>(*this),
+                            speculation::BlockShape{.hidden        = c_.hidden_size,
+                                                    .logits        = c_.vocab_rows,
+                                                    .layers        = c_.visits(),
+                                                    .places        = c_.visits() + 1,
+                                                    .public_tokens = public_tokens});
+        }
     }
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
@@ -81,7 +96,7 @@ public:
 
     [[nodiscard]] models::LoadOptions load_options() const override {
         return {.purpose     = purpose_,
-                .speculative = SpeculativeBackend::None,
+                .speculative = speculative_backend(),
                 .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
     }
 
@@ -90,10 +105,15 @@ public:
             throw std::invalid_argument("Inkling 2 artifacts carry no Vision encoder");
         }
         static_assert(spec::engine_support("inkling2_text").mtp_depth == 0 &&
-                      spec::engine_support("inkling2_text").dflash_depth == 0);
-        if (options.speculative.backend != SpeculativeBackend::None) {
-            throw std::invalid_argument("Inkling 2 runs no speculative backend (--spec off)");
+                      spec::engine_support("inkling2_text").dflash_depth ==
+                          spec::kDFlashBlockColumns - 1 &&
+                      spec::engine_support("inkling2_text").dflash2 &&
+                      spec::engine_support("inkling2_text").dflash_block_width);
+        if (options.speculative.backend != speculative_backend()) {
+            throw std::invalid_argument("Inkling 2 speculates only with its DFlash2 drafter "
+                                        "(--spec dflash2 --drafter DRAFTER)");
         }
+        if (rounds_) { rounds_->validate(options.speculative); }
         qwen3_5::detail::validate_state_storage(state_shape(c_, traits_.public_tokens), options);
         qwen3_5::detail::validate_program_options(options, traits_.max_positions, 0);
         try {
@@ -103,13 +123,24 @@ public:
     }
 
     [[nodiscard]] PersistentLayout persistent_layout(const SequencePlanImpl& plan) const override {
-        return qwen3_5::detail::plan_persistent_layout(state_shape(c_, traits_.public_tokens),
-                                                       plan);
+        StateShape shape = state_shape(c_, traits_.public_tokens);
+        if (rounds_) { shape.drafter = rounds_->state_shape(); }
+        return qwen3_5::detail::plan_persistent_layout(shape, plan);
     }
 
     [[nodiscard]] WorkspacePlan workspace_plan(const SequencePlanImpl& plan) const override {
         const ops::ScopedInvariantRoutes routes(invariant_);
-        return target_workspace_plan(model_, traits_.public_tokens, plan);
+        WorkspacePlan out = target_workspace_plan(model_, traits_.public_tokens, plan);
+        if (rounds_) {
+            const ops::ScopedPrefillRoutes prefill(true);
+            out.text_prefill += rounds_->prefill_tap_bytes(
+                static_cast<std::int32_t>(std::min(plan.prefill_chunk, plan.capacity)));
+        }
+        if (plan.features.masked_draft()) { rounds().workspace(plan, out); }
+        out.general_capacity = std::max({out.text_prefill, out.ordinary_round, out.dflash_context,
+                                         out.dflash_round, out.causal_score});
+        out.capacity         = out.general_capacity;
+        return out;
     }
 
     [[nodiscard]] std::uint32_t prefill_call_tokens(std::uint32_t chunk, std::uint32_t cursor,
@@ -152,7 +183,105 @@ public:
         program::run_prepared(state, executable, ordinary_body(state, batch_size));
     }
 
+    // The DFlash hooks (speculation::BlockRounds).
+    void append_prefill_context(program::PrefillContext& state, const Tensor& features,
+                                const Tensor& positions) const override {
+        const ops::ScopedPrefillRoutes prefill_routes(true);
+        const ops::ScopedInvariantRoutes routes(invariant_);
+        rounds().append_prefill(state, features, positions);
+    }
+
+    void dflash_append_context(program::DFlashAppendContext& state, const Tensor& features,
+                               const Tensor& positions, const Tensor& commit_counts,
+                               const Tensor& lanes, const Tensor& table_rows,
+                               ops::KVCacheAppendPrefixExecutionEnvelope envelope) const override {
+        const ops::ScopedInvariantRoutes routes(invariant_);
+        rounds().append_context(state.execution, state.dflash, features, positions, commit_counts,
+                                lanes, table_rows, envelope);
+    }
+
+    void capture_dflash_decode_batch(program::DFlashBatchContext& state, std::int32_t batch_size,
+                                     std::uint32_t k, program::DFlashEnvelopes envelopes,
+                                     ops::CausalAttentionExecutionEnvelope target_envelope,
+                                     DecodeGraphDefinition& definition) const override {
+        const ops::ScopedInvariantRoutes routes(invariant_);
+        const ops::ScopedRoundLanes lanes(batch_size);
+        program::capture_graph(state, definition,
+                               rounds().round(state, batch_size, k, envelopes, target_envelope));
+    }
+
+    void dflash_decode_batch(program::DFlashBatchContext& state, std::int32_t batch_size,
+                             std::uint32_t k, program::DFlashEnvelopes envelopes,
+                             ops::CausalAttentionExecutionEnvelope target_envelope,
+                             DecodeGraphExecutable* executable) const override {
+        const ops::ScopedInvariantRoutes routes(invariant_);
+        const ops::ScopedRoundLanes lanes(batch_size);
+        for (std::int32_t row = 0; row < batch_size; ++row) {
+            settle_fork(state.execution, state.host_ingress.state_source_slots[row],
+                        state.host_ingress.state_destination_slots[row]);
+        }
+        program::run_prepared(state, executable,
+                              rounds().round(state, batch_size, k, envelopes, target_envelope));
+    }
+
 private:
+    [[nodiscard]] SpeculativeBackend speculative_backend() const noexcept {
+        return rounds_ ? rounds_->backend() : SpeculativeBackend::None;
+    }
+
+    [[nodiscard]] const speculation::BlockRounds& rounds() const {
+        if (!rounds_) { throw std::logic_error("an Inkling 2 DFlash round without a drafter"); }
+        return *rounds_;
+    }
+
+    // --- the drafter's rounds (speculation::BlockTarget) ---
+
+    [[nodiscard]] const Weight& draft_table() const override {
+        return model_.weights().token_embedding.weight;
+    }
+
+    [[nodiscard]] const Projection& draft_head() const override {
+        return model_.weights().output_head;
+    }
+
+    // The drafter was trained on the normed embedding, its mask token's too.
+    [[nodiscard]] EmbeddingNorm draft_embedding_norm() const override {
+        return {model_.weights().embedding_norm, c_.rms_norm_eps};
+    }
+
+    void draft_logits(WorkspaceArena& work, const Tensor& normed, Tensor& logits,
+                      cudaStream_t stream) const override {
+        auto scope       = work.scope();
+        const auto& head = model_.weights().output_head;
+        ops::linear(normed, head.weight, logits, head.policy, work, stream);
+    }
+
+    [[nodiscard]] std::size_t verify_bytes(std::int32_t, std::int32_t columns) const override {
+        return Pass::work_bytes(model_, columns);
+    }
+
+    void verify(program::DFlashBatchContext& state, const Verify& call,
+                const speculation::FeatureTap& tap, const Tensor& hidden) const override {
+        program::ExecutionCore& core = state.execution;
+        const cudaStream_t s         = core.device.stream;
+        const auto kv                = bindings(state.text_cache, core.state_images,
+                                                state.text_cache.batch_layer_view(0).block_tables, call.table_rows,
+                                                call.state_slots, call.stored);
+        const auto conv              = conv_bindings(core.state_images, call.state_slots);
+        const Tensor normed          = pass_.forward(
+            core.work, call.ids, call.positions,
+            {.kv = kv, .conv = conv, .batch = call.batch, .stored = call.stored}, s, &tap);
+        CUDA_CHECK(
+            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+    }
+
+    void verify_logits(WorkspaceArena& work, const Tensor& hidden, Tensor& logits,
+                       cudaStream_t stream) const override {
+        pass_.head(work, hidden, logits, stream);
+    }
+
+    // --- the target ---
+
     static void settle_fork(program::ExecutionCore& core, std::int32_t from, std::int32_t to) {
         if (from == to) { return; }
         core.state_images.copy_rings(from, to, core.device.stream);
@@ -161,16 +290,17 @@ private:
 
     [[nodiscard]] std::vector<ops::Gemma4KvLayer>
     bindings(const qwen3_5::PagedKVCache& cache, const qwen3_5::StateImageDevicePool& images,
-             const Tensor& tables, const Tensor& rows_full, const Tensor& rows_ring) const {
+             const Tensor& tables, const Tensor& rows_full, const Tensor& rows_ring,
+             const Tensor& stored = {}) const {
         return program::ring_decoder_bindings(
             cache, images, index_,
             [&](std::size_t i) { return kinds_[i] == LayerKind::Full ? 0 : c_.sliding_window; },
-            tables, rows_full, rows_ring, Tensor{});
+            tables, rows_full, rows_ring, stored);
     }
 
     // Every visit slot's convolution history: the linear state's layer of the slot, the batch
-    // row's plane state slot `slots[b]` (FP32 [3, C] a slot, contiguous: the pool's slot axis is
-    // its outermost).
+    // row's ring state slot `slots[b]` (BF16 [C, rows] a slot; the pool's slot axis is its
+    // outermost).
     [[nodiscard]] std::vector<ops::Inkling2ConvState>
     conv_bindings(const qwen3_5::StateImageDevicePool& images, const Tensor& slots) const {
         const auto& linear = images.linear();
@@ -178,7 +308,9 @@ private:
         out.reserve(kinds_.size());
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             const Tensor conv = linear.layer_view(static_cast<std::uint32_t>(i)).conv;
-            out.push_back({.data        = static_cast<float*>(conv.data),
+            out.push_back({.data        = conv.data,
+                           .stride      = conv.ne[0],
+                           .rows        = static_cast<std::int32_t>(conv.ne[1]),
                            .slot_stride = static_cast<std::int64_t>(conv.ne[0]) * conv.ne[1],
                            .slots       = static_cast<const std::int32_t*>(slots.data)});
         }
@@ -216,6 +348,7 @@ private:
     std::vector<std::uint32_t> index_; // a visit slot's place among the slots of its kind
     std::uint32_t full_slots_    = 0;
     std::uint32_t sliding_slots_ = 0;
+    std::optional<speculation::BlockRounds> rounds_; // with a drafter
 };
 
 program::PrefillChunkResult Inkling2Execution::prefill_text_chunk(
@@ -248,13 +381,23 @@ program::PrefillChunkResult Inkling2Execution::prefill_text_chunk(
         });
     const auto conv = conv_bindings(core.state_images, rows.slice(0, 1, 1));
 
+    std::optional<speculation::FeatureTap> tap;
+    if (state.dflash != nullptr) {
+        tap = rounds().prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
+    }
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
-        auto scope          = core.work.scope();
-        const Tensor normed = pass_.forward(core.work, device_ids, positions,
-                                            {.kv = kv, .conv = conv, .batch = 1}, s);
+        auto scope = core.work.scope();
+        const Tensor normed =
+            pass_.forward(core.work, device_ids, positions, {.kv = kv, .conv = conv, .batch = 1}, s,
+                          tap ? &*tap : nullptr);
         CUDA_CHECK(
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+    }
+    if (tap) {
+        const std::int32_t appended = program::appended_columns(state, t);
+        append_prefill_context(state, tap->sink.slice(1, 0, appended),
+                               positions.slice(0, 0, appended));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
     program::finish_prefill_text(
@@ -293,10 +436,12 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
 }
 
 std::unique_ptr<const ModelExecution>
-make_program_execution(const Model& model, DeviceContext& device, std::int32_t public_tokens,
+make_program_execution(const Model& model, const speculation::DFlashDrafter* drafter,
+                       DeviceContext& device, std::int32_t public_tokens,
                        ActivationMode activations, EnginePurpose purpose) {
     (void)device;
-    return std::make_unique<const Inkling2Execution>(model, public_tokens, activations, purpose);
+    return std::make_unique<const Inkling2Execution>(model, drafter, public_tokens, activations,
+                                                     purpose);
 }
 
 WorkspacePlan target_workspace_plan(const Model& model, std::int32_t public_tokens,

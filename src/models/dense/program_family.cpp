@@ -30,7 +30,7 @@ namespace detail {
 DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDrafter* drafter,
                                DeviceContext& device, std::int32_t public_tokens,
                                ActivationMode activations, EnginePurpose purpose)
-    : model_(model), c_(model.config()), pass_(model, device), drafter_(drafter),
+    : model_(model), c_(model.config()), pass_(model, device),
       invariant_(activations == ActivationMode::Exact), purpose_(purpose),
       traits_{.hidden             = c_.hidden_size,
               .output_rows        = c_.vocab_size,
@@ -44,6 +44,7 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
                       : static_cast<std::uint64_t>(c_.max_positions),
               .dflash_block_width = drafter != nullptr,
               .copy_rounds        = qwen3_5::detail::family_copy_rounds(StateFamily::DenseDecoder),
+              .side_drafts        = qwen3_5::detail::family_side_drafts(StateFamily::DenseDecoder),
               .joined_prefill     = family_joins_prefill(StateFamily::DenseDecoder)} {
     if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
         throw std::invalid_argument(
@@ -60,22 +61,19 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
             "the dense decoder Program keeps its context in full-attention layers; this "
             "model has none");
     }
-    if (drafter_ != nullptr) {
-        check_drafter();
-        const auto& dc = drafter_->config();
-        tap_slots_.assign(static_cast<std::size_t>(c_.layers), -1);
-        for (std::size_t i = 0; i < dc.taps.size(); ++i) {
-            tap_slots_[static_cast<std::size_t>(dc.taps[i])] = static_cast<std::int32_t>(i);
-        }
-        for (const std::int32_t slot : tap_slots_) {
-            if (slot >= 0) { tap_order_.push_back(slot); }
-        }
-        split_features_ = !drafter_->weights().feature_slices.empty();
-        for (const std::int32_t window : dc.windows) {
-            std::uint32_t& count = window == 0 ? drafter_full_layers_ : drafter_local_layers_;
-            drafter_index_.push_back(count++);
-        }
+    if (drafter != nullptr) {
+        rounds_.emplace(*drafter, static_cast<const speculation::BlockTarget&>(*this),
+                        speculation::BlockShape{.hidden        = c_.hidden_size,
+                                                .logits        = c_.vocab_size,
+                                                .layers        = c_.layers,
+                                                .places        = c_.layers,
+                                                .public_tokens = public_tokens});
     }
+}
+
+const speculation::BlockRounds& DenseExecution::rounds() const {
+    if (!rounds_) { throw std::logic_error("a dense DFlash round without a drafter"); }
+    return *rounds_;
 }
 
 models::LoadOptions DenseExecution::load_options() const {
@@ -93,7 +91,7 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
             "the dense decoder speculates only with its DFlash or DFlash2 drafter (--spec dflash "
             "or dflash2 --drafter DRAFTER)");
     }
-    if (drafter_ != nullptr) {
+    if (rounds_) {
         // spec/engine_support.h tells the products the family's DFlash window; it must name the
         // Program's round.
         static_assert(
@@ -106,24 +104,12 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
             !spec::engine_support("dense_decoder").proposal_head &&
             spec::engine_support("dense_decoder").dflash_block_width &&
             spec::engine_support("moe_decoder").dflash_block_width);
-        // A round verifies at most the drafts one block holds.
-        const auto deepest = static_cast<std::uint32_t>(drafter_->config().block_size - 1);
-        const auto within  = [&](std::uint32_t k) { return k <= deepest; };
-        if (!within(options.speculative.draft_tokens) ||
-            !std::all_of(options.speculative.request_draft_tokens.begin(),
-                         options.speculative.request_draft_tokens.end(), within)) {
-            throw std::invalid_argument(
-                "DFlash draft window exceeds the drafter's block (at most " +
-                std::to_string(deepest) + " drafts)");
-        }
-        if (options.speculative.proposal_head != ProposalHead::Full) {
-            throw std::invalid_argument(
-                "the dense decoder's DFlash drafter scores with the target's own head");
-        }
+        rounds_->validate(options.speculative);
     }
     qwen3_5::detail::validate_state_storage(
         dense::state_shape(c_, nullptr, 0, 0, traits_.public_tokens), options);
-    qwen3_5::detail::validate_program_options(options, traits_.max_positions, 0);
+    qwen3_5::detail::validate_program_options(options, traits_.max_positions, 0,
+                                              traits_.copy_rounds, traits_.side_drafts);
     try {
         require_device_support(device.device_class(), {.mma_bf16 = true},
                                "dense decoder family runtime");
@@ -132,9 +118,9 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
 
 PersistentLayout DenseExecution::persistent_layout(const SequencePlanImpl& plan) const {
     return qwen3_5::detail::plan_persistent_layout(
-        dense::state_shape(c_, drafter_ != nullptr ? &drafter_->config() : nullptr,
+        dense::state_shape(c_, rounds_ ? &rounds_->drafter().config() : nullptr,
                            traits_.draft_feature_rows,
-                           drafter_ != nullptr ? prefill_feature_rows() : 0, traits_.public_tokens),
+                           rounds_ ? rounds_->prefill_feature_rows() : 0, traits_.public_tokens),
         plan);
 }
 
@@ -146,12 +132,12 @@ WorkspacePlan DenseExecution::workspace_plan(const SequencePlanImpl& plan) const
     WorkspacePlan out = target_workspace_plan(model_, traits_.public_tokens, plan);
     // A drafter's parts: the prefill's tapped features (under the prefill profile, as its calls
     // run), and its own arenas.
-    if (drafter_ != nullptr) {
+    if (rounds_) {
         const ops::ScopedPrefillRoutes prefill(true);
-        out.text_prefill += prefill_tap_bytes(
+        out.text_prefill += rounds_->prefill_tap_bytes(
             static_cast<std::int32_t>(std::min(plan.prefill_chunk, plan.capacity)));
     }
-    if (plan.features.masked_draft()) { dflash_workspace(plan, out); }
+    if (plan.features.masked_draft()) { rounds().workspace(plan, out); }
     out.general_capacity = std::max({out.text_prefill, out.ordinary_round, out.dflash_context,
                                      out.dflash_round, out.causal_score});
     out.capacity = out.general_capacity;
@@ -247,29 +233,89 @@ DenseExecution::ordinary_body(program::OrdinaryBatchContext& state, std::int32_t
 
 void DenseExecution::append_prefill_context(program::PrefillContext& state, const Tensor& features,
                                             const Tensor& positions) const {
-    program::ExecutionCore& core = state.execution;
-    if (drafter_ == nullptr || state.dflash == nullptr || !core.io.dflash_prefill) {
-        throw std::logic_error("DFlash prefill controls are unavailable");
-    }
     const ops::ScopedPrefillRoutes route_profile(true);
     const ops::ScopedInvariantRoutes routes(invariant_);
-    // The chunk's own bindings, as the target's: its StateImage slot (a checkpoint may have forked
-    // it) and its drafter KV row (decode may have used another compact row). The Program sets them
-    // per chunk in the context; the decode frame is not prefill's. From pageable memory: staged
-    // before the copy returns, whatever the stream still runs.
-    const std::int32_t t = features.ne[1];
-    const qwen3_5::DFlashPrefillIngress ingress{
-        .append_count           = t,
-        .state_destination_slot = state.state_destination_slot,
-        .full_kv_table_row      = state.dflash_kv_table_row,
-    };
-    auto& frame = *core.io.dflash_prefill;
-    CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &ingress, sizeof(ingress),
-                               cudaMemcpyHostToDevice, core.device.stream));
-    const auto exact = static_cast<std::uint32_t>(t);
-    append_context(core, *state.dflash, features.view({prefill_feature_rows(), t, 1}),
-                   positions.view({t, 1}), frame.append_count, frame.state_destination_slot,
-                   frame.full_kv_table_row, {exact, exact}, split_features_);
+    rounds().append_prefill(state, features, positions);
+}
+
+void DenseExecution::draft_logits(WorkspaceArena& work, const Tensor& normed, Tensor& logits,
+                                  cudaStream_t) const {
+    pass_.uncapped_head(work, normed, logits, Activations::Recorded);
+}
+
+// A sandwich layer closes with both norms. Its rounded residual is still in registers.
+bool DenseExecution::places_taps(std::int32_t columns) const {
+    return c_.pre_norms() && c_.post_norms() && columns <= 128;
+}
+
+std::size_t DenseExecution::verify_bytes(std::int32_t context, std::int32_t columns) const {
+    return DensePass::workspace_bytes(model_, context, columns, columns);
+}
+
+void DenseExecution::verify(program::DFlashBatchContext& state, const Verify& call,
+                            const speculation::FeatureTap& tap, const Tensor& hidden) const {
+    program::ExecutionCore& core = state.execution;
+    const auto layers            = bindings(state.text_cache, core.state_images,
+                                            state.text_cache.batch_layer_view(0).block_tables, call.table_rows,
+                                            call.state_slots, call.stored);
+    pass_.forward(core.work, call.ids, call.positions,
+                  {.layers = layers, .batch = call.batch, .places = call.places},
+                  session_context(core),
+                  {.max_visible_keys = call.envelope.max_visible_keys,
+                   .max_tokens       = call.ids.ne[0] / call.batch},
+                  Activations::Recorded, &tap, &hidden);
+}
+
+void DenseExecution::verify_logits(WorkspaceArena& work, const Tensor& hidden, Tensor& logits,
+                                   cudaStream_t) const {
+    pass_.head(work, hidden, logits);
+}
+
+void DenseExecution::move_columns(program::DFlashBatchContext& state, const Tensor& table_rows,
+                                  const Tensor& state_slots, const Tensor& from,
+                                  const Tensor& to) const {
+    ops::gemma4_kv_move(bindings(state.text_cache, state.execution.state_images,
+                                 state.text_cache.batch_layer_view(0).block_tables, table_rows,
+                                 state_slots),
+                        from, to, state.execution.device.stream);
+}
+
+void DenseExecution::dflash_append_context(
+    program::DFlashAppendContext& state, const Tensor& features, const Tensor& positions,
+    const Tensor& commit_counts, const Tensor& lanes, const Tensor& table_rows,
+    ops::KVCacheAppendPrefixExecutionEnvelope envelope) const {
+    const ops::ScopedInvariantRoutes routes(invariant_);
+    rounds().append_context(state.execution, state.dflash, features, positions, commit_counts,
+                            lanes, table_rows, envelope);
+}
+
+void DenseExecution::capture_dflash_decode_batch(
+    program::DFlashBatchContext& state, std::int32_t batch_size, std::uint32_t k,
+    program::DFlashEnvelopes envelopes, ops::CausalAttentionExecutionEnvelope target_envelope,
+    DecodeGraphDefinition& definition) const {
+    const ops::ScopedInvariantRoutes routes(invariant_);
+    const ops::ScopedRoundLanes lanes(batch_size);
+    program::capture_graph(state, definition,
+                           rounds().round(state, batch_size, k, envelopes, target_envelope));
+}
+
+void DenseExecution::dflash_decode_batch(program::DFlashBatchContext& state,
+                                         std::int32_t batch_size, std::uint32_t k,
+                                         program::DFlashEnvelopes envelopes,
+                                         ops::CausalAttentionExecutionEnvelope target_envelope,
+                                         DecodeGraphExecutable* executable) const {
+    const ops::ScopedInvariantRoutes routes(invariant_);
+    const ops::ScopedRoundLanes lanes(batch_size);
+    // A row that forks from a checkpoint writes its first token in this launch: its destination
+    // takes the source's target rings first (the Program forked the drafter's rings at admission),
+    // and the launch then runs in place.
+    for (std::int32_t row = 0; row < batch_size; ++row) {
+        state.execution.state_images.copy_rings(state.host_ingress.state_source_slots[row],
+                                                state.host_ingress.state_destination_slots[row],
+                                                state.execution.device.stream);
+    }
+    program::run_prepared(state, executable,
+                          rounds().round(state, batch_size, k, envelopes, target_envelope));
 }
 
 program::PrefillChunkResult DenseExecution::prefill_text_chunk(
@@ -305,8 +351,7 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
     // copies them into the chunk's feature buffer, and the whole chunk is committed context.
     std::optional<FeatureTap> tap;
     if (state.dflash != nullptr) {
-        if (drafter_ == nullptr) { throw std::logic_error("DFlash prefill without a drafter"); }
-        tap = prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
+        tap = rounds().prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
     }
 
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
@@ -387,15 +432,8 @@ StateShape state_shape(const Config& config, const speculation::DFlashConfig* dr
     }
     if (out.sliding_layers == 0) { out.sliding_kv_heads = out.sliding_head_dim = 0; }
     if (drafter != nullptr) {
-        DrafterStateShape draft{.window       = static_cast<std::uint32_t>(drafter->sliding_window),
-                                .kv_heads     = drafter->kv_heads,
-                                .head_dim     = drafter->head_dim,
-                                .feature_rows = feature_rows,
-                                .prefill_feature_rows = prefill_feature_rows};
-        for (const std::int32_t window : drafter->windows) {
-            ++(window == 0 ? draft.full_layers : draft.local_layers);
-        }
-        out.drafter = draft;
+        out.drafter =
+            speculation::drafter_state_shape(*drafter, feature_rows, prefill_feature_rows);
     }
     return out;
 }

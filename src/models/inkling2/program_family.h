@@ -4,11 +4,13 @@
 // its keys and values in the Program's paged pool (a full visit) or in a ring inside each
 // sequence's state image (a sliding visit), and its convolution history in the state image's
 // linear planes; its prefill and decode are Pass over those bindings. The Program owns every
-// mechanism around them (admission, pages, state images, forks, graphs, sampling state).
+// mechanism around them (admission, pages, state images, forks, graphs, sampling state). With a
+// DFlash2 drafter it runs the rounds of models/speculation/block_rounds.h.
 
 #include "core/device.h"
 #include "models/inkling2/model.h"
 #include "models/qwen3_5/program/model_family.h"
+#include "models/speculation/dflash.h"
 #include "ninferno/types.h"
 
 #include <cstdint>
@@ -17,9 +19,11 @@
 namespace ninferno::models::inkling2 {
 
 // The execution of `model` on `device`, over a public token domain of `public_tokens` ids (the
-// tokenizer's, at most the head's rows). The model must outlive it. No speculative backend.
+// tokenizer's, at most the head's rows), with a `drafter` its speculative backend. Both must
+// outlive it.
 [[nodiscard]] std::unique_ptr<const qwen3_5::detail::ModelExecution>
-make_program_execution(const Model& model, DeviceContext& device, std::int32_t public_tokens,
+make_program_execution(const Model& model, const speculation::DFlashDrafter* drafter,
+                       DeviceContext& device, std::int32_t public_tokens,
                        ActivationMode activations, EnginePurpose purpose);
 
 // The shape of the persistent state `config` lays out (models/qwen3_5/program/planning/

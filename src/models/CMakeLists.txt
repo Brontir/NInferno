@@ -62,8 +62,9 @@ target_link_libraries(ninferno_dense PUBLIC ninferno_chat ninferno_artifact ninf
 target_include_directories(ninferno_dense PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 
 # The dense decoder as a family of the one Program (serve): its execution over the Program's state
-# (dense/program_family.cpp) and the DFlash hooks of its speculative rounds (dense/dflash.cpp).
-target_sources(ninferno_model_runtime PRIVATE dense/program_family.cpp dense/dflash.cpp)
+# (dense/program_family.cpp), and the rounds of a DFlash drafter, which every family with one runs
+# (speculation/block_rounds.cpp).
+target_sources(ninferno_model_runtime PRIVATE dense/program_family.cpp speculation/block_rounds.cpp)
 target_link_libraries(ninferno_model_runtime PUBLIC ninferno_dense)
 
 # NemotronH hybrids (Mamba2 / attention / relu^2 MoE) as a family of the one Program.

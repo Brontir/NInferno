@@ -95,142 +95,179 @@ int depth_mix_case(int hidden, int tokens, int count, int queries, std::uint32_t
 }
 
 // Two calls in a row (the state carries the last three inputs from the first into the second).
-// Two sequences of two tokens in one call, their state planes in slots 1 and 0 of a two-slot
-// buffer (Inkling2ConvState::slots), dynamic taps: each row as its own one-sequence call.
-int conv_batch_case(int channels, int heads, std::uint32_t seed) {
-    const int tokens = 2, batch = 2;
-    auto weight = std::vector<float>(std::size_t(channels) * 4);
+// A ring of the convolutions' inputs (ops::Inkling2ConvState) on the device for `slots` sequences,
+// and what it holds: each channel's inputs at the positions before `base`.
+struct ConvRings {
+    int channels, rows;
+    std::vector<float> values;
+    DeviceBuffer device;
+
+    ConvRings(int channels_in, int rows_in, int slots, std::uint32_t seed)
+        : channels(channels_in), rows(rows_in),
+          values(bf16_values(std::size_t(channels) * rows * slots, seed, -1.0f, 1.0f)),
+          device(to_device_bf16(values)) {}
+
+    [[nodiscard]] ops::Inkling2ConvState state(const DeviceBuffer& positions,
+                                               const DeviceBuffer* slots  = nullptr,
+                                               const DeviceBuffer* stored = nullptr) const {
+        return {.data        = device.p,
+                .stride      = channels,
+                .rows        = rows,
+                .slot_stride = std::int64_t(channels) * rows,
+                .slots       = slots ? static_cast<const std::int32_t*>(slots->p) : nullptr,
+                .positions   = static_cast<const std::int32_t*>(positions.p),
+                .stored      = stored ? static_cast<const std::int32_t*>(stored->p) : nullptr};
+    }
+
+    float& at(int slot, int position, int c) {
+        return values[(std::size_t(slot) * rows + std::size_t(position & (rows - 1))) * channels +
+                      c];
+    }
+
+    // The ring after a call of `tokens` columns x from `base`, of which `stored` are written.
+    void advance(int slot, int base, int tokens, int stored, const float* x) {
+        const int first = tokens + 3 <= rows ? 0 : std::max(0, tokens - 3);
+        for (int t = first; t < std::min(tokens, stored); ++t) {
+            for (int c = 0; c < channels; ++c) {
+                at(slot, base + t, c) = x[std::size_t(t) * channels + c];
+            }
+        }
+    }
+
+    int verify(const char* name) const {
+        const auto got = from_device_bf16(device, values.size());
+        const std::vector<double> want(values.begin(), values.end());
+        return verify_pointwise(name, got, want, {0.0, 0.0});
+    }
+};
+
+// Every column's position: `tokens` a sequence from its base on.
+DeviceBuffer conv_positions(const std::vector<int>& bases, int tokens) {
+    std::vector<int> out;
+    for (const int base : bases) {
+        for (int t = 0; t < tokens; ++t) { out.push_back(base + t); }
+    }
+    return to_device_i32(out);
+}
+
+// The convolution's oracle for one sequence, its state read from `rings`.
+std::vector<double> conv_expected(ConvRings& rings, int slot, int base, int tokens, int heads,
+                                  const std::vector<float>& weight, const float* x,
+                                  const float* taps) {
+    const int channels = rings.channels;
+    const double scale = 1.0 / std::sqrt(4.0 * (taps ? 2 : 1) + 1.0);
+    std::vector<double> out(std::size_t(channels) * tokens);
+    for (int c = 0; c < channels; ++c) {
+        std::vector<double> u;
+        for (int t = -3; t < tokens; ++t) {
+            u.push_back(t < 0 ? rings.at(slot, base + t, c) : x[std::size_t(t) * channels + c]);
+        }
+        const int head = c / (channels / heads);
+        for (int t = 0; t < tokens; ++t) {
+            const std::size_t i = std::size_t(t) + 3; // u index of x_t
+            double y            = u[i];
+            for (int k = 0; k < 4; ++k) {
+                y += weight[std::size_t(c) * 4 + k] * u[i - 3 + std::size_t(k)];
+            }
+            for (int lag = 0; taps && lag < 4; ++lag) {
+                y += taps[(std::size_t(t) * heads + head) * 4 + lag] * u[i - std::size_t(lag)];
+            }
+            out[std::size_t(t) * channels + c] = y * scale;
+        }
+    }
+    return out;
+}
+
+// Sequences in one call, their rings in slots of another order, each at its own position and with
+// its own number of columns written; dynamic taps.
+int conv_batch_case(int channels, int heads, int tokens, std::uint32_t seed) {
+    const std::vector<int> slots{2, 0, 1}, bases{0, 13, 1022}, stored{tokens, 1, 0};
+    const int batch = 3;
+    auto weight     = std::vector<float>(std::size_t(channels) * 4);
     fill_uniform(weight, seed, -0.8f, 0.8f);
-    std::vector<float> state(std::size_t(channels) * 3 * batch);
-    fill_uniform(state, seed + 1, -1.0f, 1.0f);
+    ConvRings rings(channels, 16, batch, seed + 1);
     auto x    = bf16_values(std::size_t(channels) * tokens * batch, seed + 2, -2.0f, 2.0f);
     auto taps = bf16_values(std::size_t(heads) * 4 * tokens * batch, seed + 3, -0.5f, 0.5f);
-    auto dw = to_device_f32(weight), dstate = to_device_f32(state), dx = to_device_bf16(x),
-         dt = to_device_bf16(taps), dslots = to_device_i32(std::vector<int>{1, 0});
-    DeviceBuffer dout(std::size_t(channels) * tokens * batch * 2);
+    auto dw = to_device_f32(weight), dx = to_device_bf16(x), dt = to_device_bf16(taps),
+         dslots = to_device_i32(slots), dstored = to_device_i32(stored),
+         dpos = conv_positions(bases, tokens);
+    DeviceBuffer dout(x.size() * 2);
     Tensor tx(dx.p, DType::BF16, {channels, tokens, batch}), tw(dw.p, DType::FP32, {4, channels});
     Tensor tt(dt.p, DType::BF16, {heads * 4, tokens, batch});
     Tensor to(dout.p, DType::BF16, {channels, tokens, batch});
-    const ops::Inkling2ConvState ts{static_cast<float*>(dstate.p), std::int64_t(channels) * 3,
-                                    static_cast<const std::int32_t*>(dslots.p)};
-    ops::inkling2_conv(tx, tw, tt, heads, ts, to, nullptr);
+    ops::inkling2_conv(tx, tw, tt, heads, rings.state(dpos, &dslots, &dstored), to, nullptr);
     cuda_synchronize();
-    const double scale = 1.0 / std::sqrt(9.0);
-    std::vector<double> expected(x.size()), history(state.size());
+    std::vector<double> expected;
     for (int b = 0; b < batch; ++b) {
-        const std::size_t slot = b == 0 ? 1 : 0;
-        for (int c = 0; c < channels; ++c) {
-            const std::size_t at = slot * channels * 3 + std::size_t(c) * 3;
-            std::vector<double> u(state.begin() + std::ptrdiff_t(at),
-                                  state.begin() + std::ptrdiff_t(at) + 3);
-            for (int t = 0; t < tokens; ++t) {
-                u.push_back(x[(std::size_t(b) * tokens + t) * channels + c]);
-            }
-            const int head = c / (channels / heads);
-            for (int t = 0; t < tokens; ++t) {
-                const std::size_t i = std::size_t(t) + 3, col = std::size_t(b) * tokens + t;
-                double y = u[i];
-                for (int k = 0; k < 4; ++k) {
-                    y += weight[std::size_t(c) * 4 + k] * u[i - 3 + std::size_t(k)];
-                }
-                for (int lag = 0; lag < 4; ++lag) {
-                    y += taps[col * heads * 4 + std::size_t(head) * 4 + lag] *
-                         u[i - std::size_t(lag)];
-                }
-                expected[col * channels + c] = y * scale;
-            }
-            for (int j = 0; j < 3; ++j) { history[at + j] = u[u.size() - 3 + std::size_t(j)]; }
-        }
+        const float* row = x.data() + std::size_t(b) * tokens * channels;
+        const auto y     = conv_expected(rings, slots[b], bases[b], tokens, heads, weight, row,
+                                         taps.data() + std::size_t(b) * tokens * heads * 4);
+        expected.insert(expected.end(), y.begin(), y.end());
+        rings.advance(slots[b], bases[b], tokens, stored[b], row);
     }
     return verify_pointwise("inkling2_conv batch", from_device_bf16(dout, expected.size()),
                             expected, kBf16Out) +
-           verify_pointwise("inkling2_conv batch state", from_device_f32(dstate, history.size()),
-                            history, {1e-6, 1e-6});
+           rings.verify("inkling2_conv batch state");
 }
 
+// Calls that follow each other: longer than the ring, within it, and of one token.
 int conv_case(int channels, int heads, bool dynamic, std::uint32_t seed, bool in_place = false) {
     auto weight = std::vector<float>(std::size_t(channels) * 4);
     fill_uniform(weight, seed, -0.8f, 0.8f);
-    std::vector<float> state(std::size_t(channels) * 3, 0.0f);
-    fill_uniform(state, seed + 1, -1.0f, 1.0f);
     auto device_weight = to_device_f32(weight);
-    auto device_state  = to_device_f32(state);
-    std::vector<double> history(std::size_t(channels) * 3); // u[-3..-1] per channel
-    for (std::size_t i = 0; i < history.size(); ++i) { history[i] = state[i]; }
-    int failures = 0;
-    for (int call = 0; call < 2; ++call) {
-        const int tokens = call == 0 ? (in_place ? 21 : 5) : 1;
+    ConvRings rings(channels, 8, 1, seed + 1);
+    int failures = 0, base = 5, call = 0;
+    for (const int tokens : {in_place ? 21 : 6, 5, 1}) {
         auto x        = bf16_values(std::size_t(channels) * tokens, seed + 10 + call, -2.0f, 2.0f);
         auto taps     = bf16_values(std::size_t(heads) * 4 * tokens, seed + 20 + call, -0.5f, 0.5f);
-        auto device_x = to_device_bf16(x);
-        auto device_taps = to_device_bf16(taps);
+        auto device_x = to_device_bf16(x), device_taps = to_device_bf16(taps);
+        auto positions = conv_positions({base}, tokens);
         DeviceBuffer device_out(std::size_t(channels) * tokens * 2);
         Tensor tx(device_x.p, DType::BF16, {channels, tokens});
         Tensor tw(device_weight.p, DType::FP32, {4, channels});
         Tensor tt = dynamic ? Tensor(device_taps.p, DType::BF16, {heads * 4, tokens}) : Tensor();
-        const ops::Inkling2ConvState ts{static_cast<float*>(device_state.p), 0, nullptr};
         Tensor to(in_place ? device_x.p : device_out.p, DType::BF16, {channels, tokens});
-        ops::inkling2_conv(tx, tw, tt, heads, ts, to, nullptr);
+        ops::inkling2_conv(tx, tw, tt, heads, rings.state(positions), to, nullptr);
         cuda_synchronize();
-        const double scale = 1.0 / std::sqrt(4.0 * (dynamic ? 2 : 1) + 1.0);
-        std::vector<double> expected(std::size_t(channels) * tokens);
-        for (int c = 0; c < channels; ++c) {
-            std::vector<double> u(history.begin() + std::ptrdiff_t(c) * 3,
-                                  history.begin() + std::ptrdiff_t(c) * 3 + 3);
-            for (int t = 0; t < tokens; ++t) { u.push_back(x[std::size_t(t) * channels + c]); }
-            const int head = c / (channels / heads);
-            for (int t = 0; t < tokens; ++t) {
-                const std::size_t i = std::size_t(t) + 3; // u index of x_t
-                double y            = u[i];
-                for (int k = 0; k < 4; ++k) {
-                    y += weight[std::size_t(c) * 4 + k] * u[i - 3 + std::size_t(k)];
-                }
-                if (dynamic) {
-                    for (int lag = 0; lag < 4; ++lag) {
-                        y += taps[std::size_t(t) * heads * 4 + std::size_t(head) * 4 + lag] *
-                             u[i - std::size_t(lag)];
-                    }
-                }
-                expected[std::size_t(t) * channels + c] = y * scale;
-            }
-            for (int j = 0; j < 3; ++j) {
-                history[std::size_t(c) * 3 + j] = u[u.size() - 3 + std::size_t(j)];
-            }
-        }
+        const auto expected = conv_expected(rings, 0, base, tokens, heads, weight, x.data(),
+                                            dynamic ? taps.data() : nullptr);
+        rings.advance(0, base, tokens, tokens, x.data());
         failures +=
             verify_pointwise(dynamic ? "inkling2_conv dynamic" : "inkling2_conv",
                              from_device_bf16(in_place ? device_x : device_out, expected.size()),
                              expected, kBf16Out);
-        failures +=
-            verify_pointwise("inkling2_conv state", from_device_f32(device_state, history.size()),
-                             history, PointwiseCriterion{1e-6, 1e-6});
+        failures += rings.verify("inkling2_conv state");
+        base += tokens;
+        ++call;
     }
     return failures;
 }
 
-int conv_add_case(int tokens, bool in_place) {
+int conv_add_case(int tokens, bool in_place, int rows) {
     constexpr int channels = 2304;
     const int count        = tokens * channels;
     auto values            = bf16_values(count, 116u, -1.f, 1.f);
     auto skip              = bf16_values(count, 117u, -1.f, 1.f);
     auto x = to_device_bf16(values), residual = to_device_bf16(skip);
-    std::vector<float> gains(4 * channels), history(3 * channels);
+    std::vector<float> gains(4 * channels);
     fill_uniform(gains, 118u, -0.5f, 0.5f);
-    fill_uniform(history, 119u, -1.f, 1.f);
-    auto w = to_device_f32(gains), sa = to_device_f32(history), sb = to_device_f32(history);
+    auto w = to_device_f32(gains);
+    ConvRings sa(channels, rows, 1, 119u), sb(channels, rows, 1, 119u);
+    const auto positions = conv_positions({7}, tokens);
     DeviceBuffer tmp(count * 2), storage(count * 2);
     Tensor input(x.p, DType::BF16, {channels, tokens}),
         branch(tmp.p, DType::BF16, {channels, tokens});
     Tensor add(residual.p, DType::BF16, {channels, tokens}),
         out(in_place ? x.p : storage.p, DType::BF16, {channels, tokens});
     Tensor weight(w.p, DType::FP32, {4, channels});
-    ops::inkling2_conv(input, weight, {}, 1, {static_cast<float*>(sa.p)}, branch, nullptr);
-    ops::inkling2_conv(input, weight, {}, 1, {static_cast<float*>(sb.p)}, out, nullptr, &add);
+    ops::inkling2_conv(input, weight, {}, 1, sa.state(positions), branch, nullptr);
+    ops::inkling2_conv(input, weight, {}, 1, sb.state(positions), out, nullptr, &add);
     cuda_synchronize();
+    sb.advance(0, 7, tokens, tokens, values.data());
     auto expected = from_device<std::uint16_t>(tmp, count);
     for (int i = 0; i < count; ++i) expected[i] = f32_to_bf16(skip[i] + bf16_to_f32(expected[i]));
-    return expected != from_device<std::uint16_t>(out.data, count) ||
-           from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
+    return (expected != from_device<std::uint16_t>(out.data, count)) +
+           sb.verify("inkling2_conv add state");
 }
 
 int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
@@ -240,15 +277,15 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
     auto k = to_device_bf16(x), v = to_device_bf16(y), kr = to_device_bf16(x),
          vr   = to_device_bf16(y);
     auto taps = to_device_bf16(bf16_values(8 * heads * tokens * batch, 132u, -1.f, 1.f));
-    std::vector<float> gains(8 * channels), history(6 * batch * channels);
+    std::vector<float> gains(8 * channels);
     fill_uniform(gains, 133u, -0.5f, 0.5f);
-    fill_uniform(history, 134u, -1.f, 1.f);
-    auto w = to_device_f32(gains), sa = to_device_f32(history), sb = to_device_f32(history);
-    auto slots = to_device_i32({2, 0, 1});
+    auto w = to_device_f32(gains);
+    // Each slot's ring holds the keys' channels, then the values'.
+    ConvRings sa(2 * channels, 16, batch, 134u), sb(2 * channels, 16, batch, 134u);
+    auto slots = to_device_i32({2, 0, 1}), positions = conv_positions({0, 5, 40}, tokens);
     auto plane = [&](auto& buf) { return Tensor(buf.p, DType::BF16, {channels, tokens, batch}); };
-    auto state = [&](auto& buf, int offset) {
-        return ops::Inkling2ConvState{static_cast<float*>(buf.p) + offset * 3 * channels,
-                                      6 * channels, static_cast<int*>(slots.p)};
+    auto state = [&](const ConvRings& rings, int offset) {
+        return rings.state(positions, &slots).from(std::int64_t(offset) * channels);
     };
     auto ka = plane(kr), va = plane(vr), kb = plane(k), vb = plane(v);
     Tensor kw(w.p, DType::FP32, {4, channels});
@@ -265,7 +302,36 @@ int conv_pair_case(int tokens, bool dynamic, int channels = 1024) {
     cuda_synchronize();
     return from_device<std::uint16_t>(k, n) != from_device<std::uint16_t>(kr, n) ||
            from_device<std::uint16_t>(v, n) != from_device<std::uint16_t>(vr, n) ||
-           from_device<float>(sa, history.size()) != from_device<float>(sb, history.size());
+           from_device<std::uint16_t>(sa.device, sa.values.size()) !=
+               from_device<std::uint16_t>(sb.device, sb.values.size());
+}
+
+// A verify whose drafts were not all accepted: the call behind it begins inside it, over columns
+// it wrote, and gives the bytes of a sequence that never held the refused ones.
+int conv_refused_case(int accepted) {
+    constexpr int channels = 1024, width = 8, next = 4, base = 30;
+    std::vector<float> gains(4 * channels);
+    fill_uniform(gains, 140u, -0.5f, 0.5f);
+    auto w = to_device_f32(gains);
+    Tensor weight(w.p, DType::FP32, {4, channels});
+    const auto right = bf16_values(std::size_t(channels) * (accepted + next), 141u, -1.f, 1.f);
+    auto drafted     = bf16_values(std::size_t(channels) * width, 142u, -1.f, 1.f);
+    std::copy_n(right.begin(), std::size_t(accepted) * channels, drafted.begin());
+    ConvRings plain(channels, 16, 1, 143u), round(channels, 16, 1, 143u);
+    const auto run = [&](const ConvRings& rings, std::vector<float> x, int at) {
+        const int tokens     = static_cast<int>(x.size()) / channels;
+        auto device          = to_device_bf16(x);
+        const auto positions = conv_positions({at}, tokens);
+        Tensor plane(device.p, DType::BF16, {channels, tokens});
+        ops::inkling2_conv(plane, weight, {}, 1, rings.state(positions), plane, nullptr);
+        cuda_synchronize();
+        return from_device<std::uint16_t>(device, x.size());
+    };
+    const std::vector<float> tail(right.begin() + std::ptrdiff_t(accepted) * channels, right.end());
+    run(round, drafted, base);
+    const auto got  = run(round, tail, base + accepted);
+    const auto want = run(plain, right, base);
+    return !std::equal(got.begin(), got.end(), want.begin() + std::ptrdiff_t(accepted) * channels);
 }
 
 int projection_pair_case(int t) {
@@ -672,13 +738,17 @@ int main() {
     failures += conv_case(2304, 1, false, 61u);
     failures += conv_case(1032, 8, true, 62u, true);
     failures += conv_case(2304, 1, false, 63u, true);
-    failures += conv_batch_case(1024, 8, 65u);
+    failures += conv_batch_case(1024, 8, 2, 65u);
+    failures += conv_batch_case(1024, 8, 8, 66u);
+    for (int accepted = 1; accepted <= 8; ++accepted) { failures += conv_refused_case(accepted); }
     failures += control_case(1032, 5, 66u);
     failures += control_case(4096, 2, 67u);
     failures += control_case(4104, 2, 68u);
     for (int t : {1, 4, 8, 9, 21, 128}) {
-        failures += conv_add_case(t, false);
-        failures += conv_add_case(t, true);
+        for (const int rows : {4, 16}) {
+            failures += conv_add_case(t, false, rows);
+            failures += conv_add_case(t, true, rows);
+        }
         failures += conv_pair_case(t, true);
         failures += conv_pair_case(t, false);
     }

@@ -39,12 +39,15 @@ Target::Target(const Model& model, std::int32_t max_context, std::int32_t max_to
         const std::size_t plane = std::size_t(c_.head_dim) * slot.capacity * c_.kv_heads * 2;
         slot.k                  = DeviceBuffer(plane);
         slot.v                  = DeviceBuffer(plane);
-        slot.conv               = DeviceBuffer(std::size_t(c_.conv_channels()) * 3 * sizeof(float));
+        // Every call follows the one before: a ring of one token's calls.
+        const std::int32_t rows = ops::inkling2_conv_rows(1), channels = c_.conv_channels();
+        slot.conv               = DeviceBuffer(std::size_t(channels) * rows * 2);
         auto& kv                = kv_[static_cast<std::size_t>(v.slot)];
         kv.k      = Tensor(slot.k.p, DType::BF16, {c_.head_dim, slot.capacity, c_.kv_heads});
         kv.v      = Tensor(slot.v.p, DType::BF16, {c_.head_dim, slot.capacity, c_.kv_heads});
         kv.window = full ? 0 : c_.sliding_window;
-        conv_[static_cast<std::size_t>(v.slot)] = {static_cast<float*>(slot.conv.p), 0, nullptr};
+        conv_[static_cast<std::size_t>(v.slot)] = {
+            .data = slot.conv.p, .stride = channels, .rows = rows};
     }
     ids_       = DeviceBuffer(std::size_t(max_tokens) * sizeof(std::int32_t));
     positions_ = DeviceBuffer(std::size_t(max_tokens) * sizeof(std::int32_t));
