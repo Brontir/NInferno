@@ -285,7 +285,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             }
         }
     }
-    const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    const Tensor attention_pos = batch == 1 ? pos : pos.view({row_tokens, batch});
     Tensor attention_places;
     if (kv.places != nullptr) {
         attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});

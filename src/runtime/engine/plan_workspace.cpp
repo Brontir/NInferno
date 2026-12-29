@@ -926,7 +926,7 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     }
     if (const char* pinned = route_override(options, true)) { return {std::nullopt, pinned}; }
     if (options.speculative.backend != SpeculativeBackend::None) {
-        return {std::nullopt, "a drafter's rounds are sized at the start"};
+        return {std::nullopt, "a speculative round is sized at the start, with its drafter"};
     }
     if (options.enable_vision) {
         return {std::nullopt, "the start refuses it: Inkling 2 artifacts carry no Vision encoder"};

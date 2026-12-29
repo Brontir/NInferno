@@ -135,6 +135,11 @@ convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     t.engine       = engine_of(facts.model.model_type);
     t.architecture = facts.model.architecture;
     t.geometry     = geometry_of(facts);
+    if (facts.shape.revisit_share > 0) {
+        t.layer_visits = static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(facts.shape.num_hidden_layers) *
+                         (1.0 + facts.shape.revisit_share)));
+    }
     t.builtin_mtp  = facts.shape.builtin_mtp;
     const auto components = own_components(facts);
     t.components.assign(components.begin(), components.end());
