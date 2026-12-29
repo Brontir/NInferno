@@ -726,7 +726,7 @@ __global__ void __launch_bounds__(64)
         for (int i = 0; i < 4; ++i) gates[i] = gate[base + i];
     }
     float values[4]{};
-    float total        = 0.0F;
+    float total = 0.0F;
     // A dense prefix of sixteen splits leaves only its tail to test.
     // Short or sparse rows use the normal scalar fold. A mask per
     // four-vector group avoids reading sums and vectors of missing splits.
