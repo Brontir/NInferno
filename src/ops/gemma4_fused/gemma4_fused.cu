@@ -841,27 +841,19 @@ bool extents_overlap(const Tensor& a, const Tensor& b) {
     return a0 < b1 && b0 < a1;
 }
 
-// Whole stripes need only the eight or sixteen warp partials. Publish once,
-// then let each warp finish the same descending addition tree. For sixteen
-// warps paired lanes own four columns each, after the initial offset of eight.
-template <int Block>
+// Whole stripes need only the eight warp partials. Publish once, then let
+// each lane finish the same descending addition tree.
 __device__ __forceinline__ float rounded_full_sum(float value) {
-    constexpr int warps = Block / kWarpSize;
-    static_assert(warps == 8 || warps == 16);
+    constexpr int warps = 8;
     __shared__ __align__(16) float sums[warps];
     const int lane = threadIdx.x & (kWarpSize - 1);
     value          = warp_reduce_sum(value);
     if (lane == 0) sums[threadIdx.x / kWarpSize] = value;
     __syncthreads();
     float4 low, high;
-    const int part = warps == 8 ? 0 : (lane & 1) * 4;
-    memcpy(&low, sums + part, sizeof(float4));
-    memcpy(&high, sums + part + warps / 2, sizeof(float4));
-    float terms[4] = {low.x + high.x, low.y + high.y, low.z + high.z, low.w + high.w};
-    if constexpr (warps == 16) {
-#pragma unroll
-        for (int i = 0; i < 4; ++i) terms[i] = warp_sum<2>(terms[i]);
-    }
+    memcpy(&low, sums, sizeof(float4));
+    memcpy(&high, sums + warps / 2, sizeof(float4));
+    const float terms[4] = {low.x + high.x, low.y + high.y, low.z + high.z, low.w + high.w};
     return (terms[0] + terms[2]) + (terms[1] + terms[3]);
 }
 
@@ -883,7 +875,8 @@ __device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[
         }
     }
     if constexpr (Whole) {
-        const float total = rounded_full_sum<Block>(sum);
+        static_assert(Block == 8 * kWarpSize);
+        const float total = rounded_full_sum(sum);
         return rsqrtf(total / static_cast<float>(d) + eps);
     }
     __shared__ float sums[Block / kWarpSize];
@@ -1768,17 +1761,13 @@ bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float e
                                           static_cast<const __nv_bfloat162*>(weight.data), eps,
                                           static_cast<__nv_bfloat162*>(out.data), d);
         };
-        // The extra specialization pays on at least three full pair stripes.
-        // Preserve the RMSNorm block size even for the short four-term row.
-        if constexpr (MaxPasses == 6) {
-            if constexpr (Block == 512) {
-                if (d == 8 * Block) return run.template operator()<4, true>();
-            } else if (d == 10 * Block)
-                return run.template operator()<5, true>();
-        } else if constexpr (MaxPasses == 8) {
-            if (d == 14 * Block) return run.template operator()<7, true>();
-        }
-        if constexpr (MaxPasses >= 3) {
+        // The extra specialization pays on at least three full stripes of a
+        // 256-thread block. The 512-thread rows keep the general form: the model
+        // widths there (3840 and 5376) end in a partial stripe.
+        if constexpr (Block == 256 && MaxPasses >= 3) {
+            if constexpr (MaxPasses == 6) {
+                if (d == 10 * Block) return run.template operator()<5, true>();
+            }
             if (d == 2 * Block * MaxPasses) return run.template operator()<MaxPasses, true>();
         }
         run.template operator()<MaxPasses, false>();
