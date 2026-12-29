@@ -11957,38 +11957,6 @@ Under `--activations exact` the 24 answers of six conversations (first turn, the
 
 **What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
 
-## 281. Qwen4's hyper-connection mixes over BF16 weights run on tiles too: an NVFP4 prompt reads 15 % faster on an RTX 5090 (29.12, a mix's time on four boards, a real Qwen4 on one)
-
-**Question.** Strata reads prompts of Qwen4-35B-A3B NVFP4 at 33,000 to 35,500 tokens a second on an RTX 5090, this engine at 28,600. A profile of a prompt of 40,780 tokens put 38 % of the time in the mixes. The NVFP4 checkpoint leaves their matrices in BF16, and the tiles of [decision 162](#162-a-qwen4-prompts-hyper-connection-mix-runs-on-int8-tiles-in-two-passes-one-arithmetic-at-every-width-2412-a-mixs-time-on-nine-boards-whole-prompts-of-a-real-qwen4-on-four) took Q8_0 alone: "neither file fits 24 GB", which NVFP4 does. BF16 ran the kernels of the exact mode, which split each activation into two BF16 halves.
-
-**Decision.** The two tiles have a BF16 form: gamma R' and lo are rounded to BF16 once each, and the products add in FP32 on the tensor cores. A row's 32 bytes hold 16 values for 32, so the loads, the turns and the cut stay as they are. Down and up choose their form each for itself (UD-Q8_K_XL has a Q8_0 down and a BF16 up). Rounds take the tiles as prompts do. The exact mode keeps its kernels, and so does a board without BF16 tensor cores.
-
-**A mix, us, before -> now** (`ninferno_qwen4_hc_bench --prefill --down bf16 --up bf16`, 83 in a graph):
-
-| columns | 1 | 4 | 8 | 16 | 64 | 1024 | 4096 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| RTX 5090 | 7.8 -> 7.2 | 8.0 -> 7.3 | 8.9 -> 6.8 | 16.3 -> 8.8 | 24.4 -> 16.3 | 183 -> 126 | 626 -> 430 |
-| RTX 4090 | 17.0 -> 14.0 | 17.8 -> 14.7 | 19.6 -> 15.3 | 24.8 -> 18.2 | 36.2 -> 25.7 | 238 -> 176 | 929 -> 620 |
-| RTX 3090 | 22.0 -> 16.3 | 22.6 -> 17.3 | 26.4 -> 18.1 | 31.5 -> 22.5 | 63.7 -> 33.7 | 475 -> 312 | 1752 -> 1171 |
-| RTX 3060 | 49.0 -> 39.7 | 52.5 -> 41.1 | 58.1 -> 39.9 | 62.8 -> 47.1 | 139 -> 101 | 1361 -> 808 | 5299 -> 2950 |
-
-On a board with early starts a narrow call's CTA asks for its whole slice of weights before it waits for its input; without that the RTX 5090 took 8.1 to 8.3 us at one to four columns.
-
-**Qwen4-35B-A3B NVFP4 on an RTX 5090**, automatic starts, servers in turn, before -> now:
-
-| | |
-|---|---:|
-| prompt of 1,345 tokens | 21,700 -> 23,600 tok/s (+8 %) |
-| prompt of 10,425 tokens | 28,600 -> 32,900 tok/s (+15 %) |
-| prompt of 40,780 tokens | 28,050 -> 32,200 tok/s (+15 %) |
-| one request | 532.0 -> 546.2 tok/s (+2.7 %) |
-| four requests | 279.1 -> 295.6 tok/s each (+5.9 %) |
-| eight requests | 188.5 -> 197.6 tok/s each (+4.8 %) |
-
-**Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0834 before, 0.0827 now; at sixteen tokens a call 0.0534 and 0.0536. Nearly all of it is the experts' 4-bit activations: `--activations int8` gives 0.0137 and reads the longest prompt at 18,050 tok/s (`exact` over INT8 keys: 0.0114).
-
-**What would reverse it.** A checkpoint whose residual does not survive one rounding to BF16; the test holds the tiles to an oracle that rounds as they do.
-
 ## 278. An async copy asks the L2 for the whole line: Qwen4 NVFP4 +4 to +6 % on an RTX 5090 at several requests (29.12, five boards)
 
 **Question.** The tensor-core kernels copy weights into shared memory by `cp.async.cg`, 16 bytes a thread. The L2 keeps lines of 128 bytes and fetches 64 on a miss. `.L2::128B` on the copy asks for all of it. Basalt reports 8 % for Inkling 2 on an RTX 5060 Ti; no kernel here carried it.
@@ -12108,6 +12076,38 @@ Forty ordinary questions, 256 tokens each, the same order of runs:
 A round gives 3.56 tokens: mathematics 2.8 times the plain speed, code 1.9, prose 1.6. The author reports 3.9 to 5.0 tokens a round on benchmark prompts. The drafter costs 17,000 to 30,000 tokens of the automatic context.
 
 **What would reverse it.** A quantization of Inkling whose drafts are refused more often: the watchdog's floor (1.83 tokens a round on an RTX 5090) then ends the drafting by itself.
+
+## 281. Qwen4's hyper-connection mixes over BF16 weights run on tiles too: an NVFP4 prompt reads 15 % faster on an RTX 5090 (29.12, a mix's time on four boards, a real Qwen4 on one)
+
+**Question.** Strata reads prompts of Qwen4-35B-A3B NVFP4 at 33,000 to 35,500 tokens a second on an RTX 5090, this engine at 28,600. A profile of a prompt of 40,780 tokens put 38 % of the time in the mixes. The NVFP4 checkpoint leaves their matrices in BF16, and the tiles of [decision 162](#162-a-qwen4-prompts-hyper-connection-mix-runs-on-int8-tiles-in-two-passes-one-arithmetic-at-every-width-2412-a-mixs-time-on-nine-boards-whole-prompts-of-a-real-qwen4-on-four) took Q8_0 alone: "neither file fits 24 GB", which NVFP4 does. BF16 ran the kernels of the exact mode, which split each activation into two BF16 halves.
+
+**Decision.** The two tiles have a BF16 form: gamma R' and lo are rounded to BF16 once each, and the products add in FP32 on the tensor cores. A row's 32 bytes hold 16 values for 32, so the loads, the turns and the cut stay as they are. Down and up choose their form each for itself (UD-Q8_K_XL has a Q8_0 down and a BF16 up). Rounds take the tiles as prompts do. The exact mode keeps its kernels, and so does a board without BF16 tensor cores.
+
+**A mix, us, before -> now** (`ninferno_qwen4_hc_bench --prefill --down bf16 --up bf16`, 83 in a graph):
+
+| columns | 1 | 4 | 8 | 16 | 64 | 1024 | 4096 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 7.8 -> 7.2 | 8.0 -> 7.3 | 8.9 -> 6.8 | 16.3 -> 8.8 | 24.4 -> 16.3 | 183 -> 126 | 626 -> 430 |
+| RTX 4090 | 17.0 -> 14.0 | 17.8 -> 14.7 | 19.6 -> 15.3 | 24.8 -> 18.2 | 36.2 -> 25.7 | 238 -> 176 | 929 -> 620 |
+| RTX 3090 | 22.0 -> 16.3 | 22.6 -> 17.3 | 26.4 -> 18.1 | 31.5 -> 22.5 | 63.7 -> 33.7 | 475 -> 312 | 1752 -> 1171 |
+| RTX 3060 | 49.0 -> 39.7 | 52.5 -> 41.1 | 58.1 -> 39.9 | 62.8 -> 47.1 | 139 -> 101 | 1361 -> 808 | 5299 -> 2950 |
+
+On a board with early starts a narrow call's CTA asks for its whole slice of weights before it waits for its input; without that the RTX 5090 took 8.1 to 8.3 us at one to four columns.
+
+**Qwen4-35B-A3B NVFP4 on an RTX 5090**, automatic starts, servers in turn, before -> now:
+
+| | |
+|---|---:|
+| prompt of 1,345 tokens | 21,700 -> 23,600 tok/s (+8 %) |
+| prompt of 10,425 tokens | 28,600 -> 32,900 tok/s (+15 %) |
+| prompt of 40,780 tokens | 28,050 -> 32,200 tok/s (+15 %) |
+| one request | 532.0 -> 546.2 tok/s (+2.7 %) |
+| four requests | 279.1 -> 295.6 tok/s each (+5.9 %) |
+| eight requests | 188.5 -> 197.6 tok/s each (+4.8 %) |
+
+**Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0834 before, 0.0827 now; at sixteen tokens a call 0.0534 and 0.0536. Nearly all of it is the experts' 4-bit activations: `--activations int8` gives 0.0137 and reads the longest prompt at 18,050 tok/s (`exact` over INT8 keys: 0.0114).
+
+**What would reverse it.** A checkpoint whose residual does not survive one rounding to BF16; the test holds the tiles to an oracle that rounds as they do.
 
 ## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
 
