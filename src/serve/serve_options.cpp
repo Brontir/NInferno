@@ -74,7 +74,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--repetition-stop N] "
            "[--repetition-thinking stop|conclude] "
            "[--vision] [--remote-media auto|on|off] [--no-cuda-graph] [--no-prefix-reuse] "
-           "[--concurrent-prefill] "
+           "[--concurrent-prefill] [--answer-share PERCENT] "
            "[--chat-template FILE] [--lm-head-draft] [--no-thinking] [--preserve-thinking] "
            "[--no-preserve-thinking] "
            "[--no-auto-system-shared-prefix] [--trust-cache-hints] [--cache-keep-tokens N] "
@@ -223,6 +223,8 @@ std::string serve_usage_text(const char* argv0) {
            "       --concurrent-prefill admits waiting requests while others prefill; the\n"
            "       prefilling requests take chunks in turn (a later request's first token\n"
            "       comes sooner, an earlier long prompt's later; output unchanged)\n"
+           "       --answer-share PERCENT is what running answers keep of the GPU while a long\n"
+           "       prompt is read, 0..90 (default 20; 0 gives them one round a chunk)\n"
            "       context cache defaults: device-state=2x max-concurrency, private=max(2x,+8) "
            "concurrency, "
            "shared=max(max-concurrency,7,device-state+Host state, at most 256), anchors=2; "
@@ -642,6 +644,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.allow_prefix_reuse = false;
         } else if (arg == "--concurrent-prefill") {
             options.concurrent_prefill = true;
+        } else if (arg == "--answer-share") {
+            options.answer_share = count("--answer-share");
         } else if (arg == "--lm-head-draft") {
             options.speculative.proposal_head = ProposalHead::Optimized;
         } else if (arg == "--chat-template") {
@@ -846,6 +850,9 @@ ServeOptions parse_serve_options(int argc, char** argv) {
     }
     if (options.max_pending_requests == 0) {
         throw std::invalid_argument("--max-pending-requests must be positive");
+    }
+    if (options.answer_share > 90) {
+        throw std::invalid_argument("--answer-share must be 0 to 90");
     }
     if (options.pending_timeout_ms == 0) {
         throw std::invalid_argument("--pending-timeout-ms must be positive");
