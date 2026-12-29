@@ -3237,6 +3237,23 @@ int main(int argc, char** argv) {
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
                 }
             }
+            // IQ3_XXS down. The parity bit supplies the fourth sign
+            // of each odd lane. Cover activation tails, jobs and expert bias.
+            for (const int width : {256, 512, 768}) {
+                Case c{};
+                c.label         = "IQ3_XXS down F" + std::to_string(width);
+                c.hidden        = 2048;
+                c.inter         = width;
+                c.experts       = 16;
+                c.top_k         = 8;
+                c.config.top_k  = 8;
+                c.gate_up       = QType::GGML_IQ2_S;
+                c.down          = QType::GGML_IQ3_XXS;
+                c.expert_policy = ops::LinearPolicy::AllowA8;
+                c.expert_bias   = width != 512;
+                c.epilogue      = ops::MoeEpilogue::Store;
+                failures += check_case(c, 1913U, {1, 4, 8, 12, 24});
+            }
             // 2b. The int4 layer of a published Qwen3.6-35B-A3B quantization (decode, streaming and
             //     prefill widths; the prefill profile's chunk invariance; the invariant profile).
             for (const auto& [format, shared] :
