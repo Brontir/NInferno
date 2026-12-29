@@ -997,9 +997,10 @@ See also [error codes](#error-codes-summary).
   read by the markers of the model's own chat template: `<think>` (Qwen, DeepSeek R1, Granite and
   most others), Gemma 4's thought channel, gpt-oss's analysis channel, Muse Glimmer's message to
   itself, Mistral's `[THINK]` (Magistral, Ministral 3 Reasoning, Mistral 5 Nano).
-- A reasoning close that the model writes right after a quote mark or backtick, and follows with
-  anything but a line break (it is quoting the marker, in code or prose about the format), stays
-  reasoning. A close followed by a line break, or one that ends the output, ends it, and so does
+- A reasoning close that the model quotes, in code or prose about the format, stays reasoning: one
+  right behind an opening quote mark or backtick and followed by anything but a line break, or one
+  between two like quote marks. A close behind a quote that ends a quotation (`"only."`, a code
+  fence) ends the reasoning, as does one followed by a line break, one that ends the output, and
   every close that is a control token of the model (Gemma 4, gpt-oss, Muse Glimmer, Mistral): these
   models write the answer right behind it, and spell a marker they quote in ordinary tokens.
 - Under an output constraint (`response_format`, strict tools, `tool_choice` required or named, or

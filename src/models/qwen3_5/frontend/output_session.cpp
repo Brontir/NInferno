@@ -5,6 +5,7 @@
 #include "text/unicode.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <limits>
 #include <optional>
 #include <span>
@@ -104,11 +105,39 @@ constexpr bool is_quote_byte(char byte) noexcept {
     return byte == '"' || byte == '\'' || byte == '`';
 }
 
-// The first reasoning close in `text` (whose preceding byte is `before`) that ends the reasoning.
-// With quoted_is_text, a close right after a quote mark or backtick and followed by anything but a
-// line break is text: models quote the marker while thinking about code that contains it
-// (7 times in 4 of 6 agent runs), and the end of the thinking is followed by a line
-// break. Such a close at the end of `text` is `undecided` until its next byte arrives.
+// What the quote mark or backtick that stands right before a reasoning close does there. One that
+// opens a quotation quotes the close; one that ends a quotation ("only.", `foo();`, a code fence)
+// was the last thing the model thought. The bytes before it tell, where they can.
+enum class QuoteRole : std::uint8_t { None, Opens, Ends, Either };
+
+// The bytes quote_role reads: a code fence and the byte before it.
+constexpr std::size_t kQuoteContext = 4;
+
+QuoteRole quote_role(std::string_view before) noexcept {
+    if (before.empty() || !is_quote_byte(before.back())) { return QuoteRole::None; }
+    const char quote = before.back();
+    std::size_t run  = 0;
+    while (run < before.size() && before[before.size() - 1 - run] == quote) { ++run; }
+    if (run >= 3 && quote == '`') { return QuoteRole::Ends; }
+    if (run >= 2) { return QuoteRole::Either; }
+    const char prior = before.size() == run ? '\n' : before[before.size() - 1 - run];
+    if (std::string_view(".!?;)]}").find(prior) != std::string_view::npos) {
+        return QuoteRole::Ends;
+    }
+    // A letter may be a string's prefix (r"</think>"), a comma or colon stand in compact code or in
+    // prose, and a quote mark of another kind on either side.
+    const auto byte   = static_cast<unsigned char>(prior);
+    const bool either = byte >= 0x80U || std::isalnum(byte) != 0 || prior == '_' || prior == ',' ||
+                        prior == ':' || is_quote_byte(prior);
+    return either ? QuoteRole::Either : QuoteRole::Opens;
+}
+
+// The first reasoning close in `text` (which follows `before`, its last kQuoteContext bytes or
+// fewer) that ends the reasoning. With quoted_is_text, a quoted close is text: models quote the
+// marker while thinking about code that contains it (7 times in 4 of 6 agent runs). A close behind
+// an opening quote is quoted unless a line break follows, as it follows the end of the thinking;
+// one behind a quote of either kind is quoted when the same quote follows it. Such a close at the
+// end of `text` is `undecided` until its next byte arrives.
 // `control`: `text` ends with the close as a control token (Mistral's [/THINK], harmony's <|end|>),
 // which the model writes only to end its reasoning, with the answer or its header right behind it:
 // a quotation of the marker is spelled in ordinary tokens.
@@ -117,20 +146,32 @@ struct ReasoningClose {
     bool undecided       = false;
 };
 
-ReasoningClose find_reasoning_close(std::string_view text, char before, std::string_view close,
-                                    bool quoted_is_text, bool control) noexcept {
+ReasoningClose find_reasoning_close(std::string_view text, std::string_view before,
+                                    std::string_view close, bool quoted_is_text, bool control) {
     if (quoted_is_text && control && text.ends_with(close)) {
         return {.position = text.size() - close.size()};
     }
     for (std::size_t at = text.find(close); at != std::string_view::npos;
          at             = text.find(close, at + 1)) {
-        const char prior = at == 0 ? before : text[at - 1];
-        if (!quoted_is_text || !is_quote_byte(prior)) { return {.position = at}; }
+        if (!quoted_is_text) { return {.position = at}; }
+        std::string context(at < kQuoteContext ? before : std::string_view{});
+        context +=
+            text.substr(at < kQuoteContext ? 0 : at - kQuoteContext, std::min(at, kQuoteContext));
+        const QuoteRole role = quote_role(context);
+        if (role == QuoteRole::None || role == QuoteRole::Ends) { return {.position = at}; }
         const std::size_t next = at + close.size();
         if (next == text.size()) { return {.position = at, .undecided = true}; }
-        if (text[next] == '\n') { return {.position = at}; }
+        const bool quoted =
+            role == QuoteRole::Opens ? text[next] != '\n' : text[next] == context.back();
+        if (!quoted) { return {.position = at}; }
     }
     return {};
+}
+
+// Keeps in `tail` the last bytes of the reasoning published so far, `published` the newest of them.
+void keep_quote_context(std::string& tail, std::string_view published) {
+    tail += published.substr(published.size() - std::min(published.size(), kQuoteContext));
+    if (tail.size() > kQuoteContext) { tail.erase(0, tail.size() - kQuoteContext); }
 }
 
 // Tracks the canonical reasoning close inside the output. The pattern and its failure table are
@@ -205,8 +246,8 @@ struct DecoderState {
     bool stray_close_seen          = false;
     bool in_reasoning              = false;
     bool quoted_close_is_text      = false;
-    // The last reasoning byte published before think_marker_pending.
-    char reasoning_last            = '\n';
+    // The last reasoning bytes published before think_marker_pending (keep_quote_context).
+    std::string reasoning_tail;
     bool strip_content_leading     = false;
     bool terminal                  = false;
     std::uint64_t decoded_bytes    = 0;
@@ -234,15 +275,15 @@ struct SemanticThinkingState {
     bool applied                        = false;
     bool loop_concluded                 = false;
     bool quoted_close_is_text           = false;
-    // The byte before close_pending.
-    char last = '\n';
+    // The bytes before close_pending (keep_quote_context).
+    std::string tail;
 };
 
 void feed_semantic_thinking(SemanticThinkingState& state, std::string_view bytes,
                             std::string_view close, bool control_close) {
     if (!state.in_reasoning || bytes.empty()) { return; }
     state.close_pending.append(bytes);
-    const ReasoningClose found = find_reasoning_close(state.close_pending, state.last, close,
+    const ReasoningClose found = find_reasoning_close(state.close_pending, state.tail, close,
                                                       state.quoted_close_is_text, control_close);
     if (found.position != std::string_view::npos && !found.undecided) {
         state.close_pending.clear();
@@ -254,7 +295,7 @@ void feed_semantic_thinking(SemanticThinkingState& state, std::string_view bytes
         found.undecided
             ? found.position
             : state.close_pending.size() - longest_suffix_prefix(state.close_pending, close, true);
-    if (drop != 0) { state.last = state.close_pending[drop - 1]; }
+    keep_quote_context(state.tail, std::string_view(state.close_pending).substr(0, drop));
     state.close_pending.erase(0, drop);
 }
 
@@ -489,7 +530,7 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
     const std::string_view think_close = conventions.reasoning_close;
     state.think_marker_pending.append(text);
     const ReasoningClose found =
-        find_reasoning_close(state.think_marker_pending, state.reasoning_last, think_close,
+        find_reasoning_close(state.think_marker_pending, state.reasoning_tail, think_close,
                              state.quoted_close_is_text, control_close);
     const std::size_t marker = found.undecided ? std::string::npos : found.position;
     if (marker != std::string::npos) {
@@ -515,7 +556,8 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
     feed_channel(state, OutputChannel::Reasoning,
                  std::string_view(state.think_marker_pending).substr(0, safe), policy, emitted,
                  committed_tokens, best_match);
-    if (safe != 0) { state.reasoning_last = state.think_marker_pending[safe - 1]; }
+    keep_quote_context(state.reasoning_tail,
+                       std::string_view(state.think_marker_pending).substr(0, safe));
     state.think_marker_pending.erase(0, safe);
 }
 
@@ -985,12 +1027,12 @@ runtime::OutputDecision OutputSession::preview_control(std::span<const TokenId> 
         if (match.found) {
             throw std::logic_error("a held close completed a stop string after control was due");
         }
-        impl_->preview_state.reasoning_last = held.back();
+        keep_quote_context(impl_->preview_state.reasoning_tail, held);
     }
     if (!model_close.empty() && impl_->preview_semantic.quoted_close_is_text &&
         impl_->preview_semantic.in_reasoning &&
         impl_->preview_semantic.close_pending.ends_with(model_close)) {
-        impl_->preview_semantic.last = impl_->preview_semantic.close_pending.back();
+        keep_quote_context(impl_->preview_semantic.tail, impl_->preview_semantic.close_pending);
         impl_->preview_semantic.close_pending.clear();
     }
     const bool quoted_close_is_text              = impl_->preview_state.quoted_close_is_text;

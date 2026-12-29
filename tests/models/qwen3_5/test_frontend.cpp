@@ -3466,8 +3466,8 @@ int test_tool_call_in_unclosed_reasoning() {
 
 // A reasoning close the model quotes while thinking (code or prose about the format) stays
 // reasoning when the session reads quoted closes as text (requests without an output constraint):
-// a close right after a quote mark or backtick ends the reasoning only when a line break follows it
-// or the output ends there. Tokens arrive one at a time, so a quoted close is held
+// a close right after an opening quote mark or backtick ends the reasoning only when a line break
+// follows it or the output ends there. Tokens arrive one at a time, so a quoted close is held
 // across rounds until its next byte.
 int test_quoted_reasoning_close(const Frontend& frontend) {
     ninferno::ChatMessage message;
@@ -3515,6 +3515,29 @@ int test_quoted_reasoning_close(const Frontend& frontend) {
     failures +=
         check(line_break.second == "the answer",
               "a close after a quote mark and before a line break did not end the reasoning");
+    // A quote that ends a quotation, or a code fence, ends the thinking with it: the answer that
+    // follows on the same line was all lost to the reasoning. What follows tells for a quote that
+    // may do either.
+    for (const auto& [reasoning, answer] :
+         std::vector<std::pair<std::string, std::string>>{{"The answer is \"only.\"", "2"},
+                                                          {"So call `foo();`", "Call it."},
+                                                          {"```\nx\n```", "`x` it is."},
+                                                          {"It is \"four\"", "4"},
+                                                          {"the dogs'", "Dogs."},
+                                                          {"\u7b54\u6848\u662f'\u56db'", "4"}}) {
+        const auto split = run(reasoning + "</think>" + answer, true, false);
+        failures +=
+            check(split.first == reasoning && split.second == answer,
+                  ("a closing quote kept the answer in the reasoning: " + reasoning).c_str());
+    }
+    for (const std::string& quoting :
+         {std::string("split(r\"</think>\")"), std::string("[\"a\",\"</think>\"]"),
+          std::string("``</think>`` too"), std::string("('</think>')"),
+          std::string("say \\\"</think>\\\" there")}) {
+        const auto split = run(quoting + " more\n</think>\n\nDone.", true, false);
+        failures += check(split.first.starts_with(quoting + " more") && split.second == "Done.",
+                          ("a quoted close ended the reasoning: " + quoting).c_str());
+    }
     const auto at_end = run("It ends with \"</think>", true, true);
     failures += check(at_end.first == "It ends with \"" && at_end.second.empty(),
                       "a quoted close that ended the output did not end the reasoning");
