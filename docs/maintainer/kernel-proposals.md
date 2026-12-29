@@ -3613,3 +3613,181 @@ stream, 705.198 to 229.321 at two streams, and 927.690 to 401.726 at
 four streams. Minor four-stream groups differed and were excluded.
 Both live hashes and all checked speculation counters matched.
 Temperatures rose from 52°C to 77°C in the isolated RTX 2080 Ti run.
+## IQ1_S in the generic register MMA, emit exact half values on Turing
+
+A Qwen3.8 27B UD-IQ2_XXS DFlash2 trace with one stream and six
+columns contains 23 generic IQ1_S SwiGLU projections at 319.7 us
+each on RTX 2080 Ti. The shared codebook stores trits. The current
+generic decoder emits BF16 values and SM75 emulation converts each
+of them back to half at the MMA. All six trit-plus-delta values
+are exactly representable in half. Use the existing four-byte
+lookup with half low/high bytes instead of BF16 bytes only inside
+the generic SM75 MMA step. Reuse its exact activation conversion.
+The public decoder, MoE codebook, table format and K order stay
+unchanged. This is separate from changing MoE byte-permute
+selectors or how warp-sized tiles stage the codebook.
+
+Test all generic RMMA, Tiled and packed A8 alternatives at T1 to
+T8 with the same input and output layouts. Include both SwiGLU
+and ordinary stores, question the benefit on held-out widths and
+check raw half operands against exact grid-plus-delta values.
+Predict at least 5% over the best A16 launch on two Turing devices
+and no change to the original multiplication and accumulation.
+No production change until compiler facts, selector effects and
+model-level output stability have also been checked.
+
+### Launch the exact IQ1_S packet only after selecting the reduction schedule
+
+Feeding lower instruction counts into a previously trained ranker changed entire
+reduction schedules on two Turing PCI IDs in the first prototype. Keep the four
+original instances for feature definitions and for wider launches. Emit the four
+packet implementations as distinct one-token-tile latency instances. Predict
+identical schedule choices, calibrated execution pricing and the same arithmetic
+for the tested narrow calls. Verify freshly extracted rows against the direct
+prototype, and replay both activation precision policies on every listed Turing
+device. This is the same decoder change with a release guard.
+
+### Result for generic IQ1_S on Turing
+
+An earlier DFlash2 graph of Qwen3.8 27B UD-IQ2_XXS at T6 on an RTX 2080 Ti
+called IQ1_S SwiGLU 23 times at 319.651 µs per call and IQ1_S Store
+29 times. The recorded Store sizes are 6144, 10240, 16384 and 17408
+rows. This trace identifies hot projections. The controlled timings use
+synthetic weights and activations at the same projection shapes.
+
+Turing uses half inputs for MMA. The original decoder writes BF16 pairs
+then converts them to half before use. Emit the low and high half bytes
+directly from the same signed trits. The six possible values are exact
+in both formats. Keep the table, shared memory, scales, K partition,
+accumulation order and epilogue. This change only applies to generic
+IQ1_S, one row tile and one token tile, one M warp, four or eight K warps,
+one CTA per cluster, T1..8, Store or gated projections on SM75.
+AddResidual, grouped MoE and wider calls keep their existing code.
+
+#### Real Qwen3.8 27B UD-IQ2_XXS, RTX 2080 Ti
+
+DFlash2 with five draft tokens, startup timing off and an eight-request
+concurrency limit. Two independent starts per build in BAAB order. A is
+the tree of 2206ee76a. B is ebc5b21e760b0f15a4bff565737fd425569480c9.
+Only the proposal and generic linear tests differ from B in this patch.
+
+Each one-stream capture includes 20 replays of a 752-kernel graph. Match
+the full multiset of kernel names, grid, block and call count per replay.
+The only change is the template flag of the 52 targeted IQ1_S instances.
+All of them retain one M warp and eight K warps. The nine IQ1_S residual
+adds and twenty R8 calls are unchanged. Timings are the median of the two
+capture summaries per build, divided by calls per graph.
+
+| Projection | Output rows | Calls | Old µs | New µs | Speedup |
+|---|---:|---:|---:|---:|---:|
+| SwiGLU | 17408 | 23 | 319.008 | 203.104 | 1.571× |
+| Store | 17408 | 9 | 169.548 | 126.527 | 1.340× |
+| Store | 16384 | 8 | 164.516 | 121.958 | 1.349× |
+| Store | 10240 | 6 | 106.401 | 79.671 | 1.335× |
+| Store | 6144 | 6 | 66.126 | 49.427 | 1.338× |
+
+The five groups sum to 11214.391 → 7560.397 µs per graph, 1.483×.
+Kernel durations can overlap. Even comparing the faster A with the
+slower B separately for each projection gives at least 1.332×.
+
+| Streams | Replays × kernels | Primary graph span, µs | Separate live step, ms | Live ratio |
+|---:|---:|---:|---:|---:|
+| 1 | 20 × 752 | 51636.919 → 48043.345 | 51.9625 → 48.2915 | 1.076× |
+| 4 | 24 × 1582 | 89890.680 → 89902.373 | 91.2070 → 90.9535 | 1.003× |
+| 8 | 24 × 1794 | 136131.559 → 136470.763 | 139.5115 → 139.0635 | 1.003× |
+
+The primary graphs at four and eight streams match without normalization
+and contain no affected launches. Treat them as controls. Secondary
+replay groups differ at four streams in both B runs and at eight in one
+B run. No speedup is attributed to these controls. The summaries cannot
+establish node order or identity of the entire trace.
+
+All four starts reproduced the recorded SHA-256 and token counters for
+the profiling check prompt and both 96-token live checks. Per-stream
+accepted and drafted counts match across the four traces. The separate
+timed rounds also match on tokens per step, acceptance and plain tokens.
+Those rounds have no per-stream output hashes. Temperatures peaked at
+74 °C while profiling and 76 °C during the separate live runs.
+
+The full SM75 build passed the packet oracle, launch descriptions
+(1,267,200 comparisons), live kernel facts (1,170 instances) and selector
+goldens. The oracle also passed on SM86, SM89 and SM120a. The Windows
+snapshot still needs confirmation with its release compiler.
+
+#### Controlled kernel timings
+
+K=5120. SwiGLU shows physical gate and up rows before pairing. Each row
+combines eight widths, two cache states and both compiled schedules.
+The T6 example uses eight K warps, the schedule seen in the trace.
+For each cell take the fastest median of all 16 applicable stock A16
+RMMA schedules and divide it by that candidate's median. This compares
+both new schedules independently of which schedule the selector picks.
+
+| Card | Projection | Samples ≥1.05× | Min / median vs A16 | T6 cold, previous → new (µs) | T6 fastest A16 (µs) |
+|---|---|---:|---:|---:|---:|
+| RTX 2060 | SwiGLU 34816 | 32/32 | 1.496× / 1.563× | 607.872 → 390.480 | 607.872 |
+| RTX 2060 | Store 6144 | 32/32 | 1.248× / 1.338× | 122.752 → 90.048 | 116.176 |
+| RTX 2070 SUPER | SwiGLU 34816 | 32/32 | 1.513× / 1.592× | 496.944 → 315.344 | 496.944 |
+| RTX 2070 SUPER | Store 6144 | 32/32 | 1.298× / 1.392× | 102.400 → 72.192 | 98.128 |
+
+The production probe used seed 25013 and 12 paired turns in CUDA graphs.
+Order was shuffled then reversed for the next turn. Cold samples use a
+separate cache scrub of at least 128 MiB. Warm samples pre-run the graph
+and time two calls. Against A16, 128/128 at least 1.05×, minimum 1.248×, median 1.498×.
+The lowest per-cell paired tenth percentile was 1.232×.
+The earlier operand-only experiment used seed 24947 and ten turns.
+For the same two schedules it recorded 128/128 at least 1.05×, minimum 1.254×, median 1.507×.
+An additional schedule in the screening data was dropped.
+
+W4A8 and R8 controls that need quantization include it. Considering
+these controls as well as A16, T5..8 had 64/64 at least 1.05×, minimum 1.127×, median 1.252×.
+T1..4 often favor A8, with a minimum ratio of 0.460×.
+Prepacked R8 matrix-only results are separate. GGML MMQ, MMVQ and the
+INT8 ring are outside this comparison. No claim about overall A8 route
+selection or end-to-end throughput follows from these numbers.
+
+#### Remaining Store sizes in the same trace
+
+Fresh seed 25031, with the same 16 A16 controls and test protocol.
+
+| Card | Projection | Samples ≥1.05× | Min / median vs A16 | T6 cold, previous → new (µs) | T6 fastest A16 (µs) |
+|---|---|---:|---:|---:|---:|
+| RTX 2060 | Store 10240 | 32/32 | 1.281× / 1.383× | 208.896 → 147.584 | 194.272 |
+| RTX 2060 | Store 16384 | 32/32 | 1.293× / 1.395× | 326.368 → 230.896 | 305.088 |
+| RTX 2060 | Store 17408 | 32/32 | 1.298× / 1.391× | 346.064 → 244.192 | 322.336 |
+| RTX 2070 SUPER | Store 10240 | 32/32 | 1.317× / 1.411× | 156.080 → 112.032 | 151.504 |
+| RTX 2070 SUPER | Store 16384 | 32/32 | 1.298× / 1.402× | 242.336 → 172.384 | 229.568 |
+| RTX 2070 SUPER | Store 17408 | 32/32 | 1.308× / 1.395× | 258.560 → 182.912 | 245.472 |
+
+These sizes yielded 192/192 at least 1.05×, minimum 1.281×, median 1.396×.
+The comparison including A8 preparation cost yielded 96/192 at least 1.05×, minimum 0.467×, median 1.038×.
+
+#### Selection, correctness and cost
+
+* Compare all 2048 table entries, both deltas, all four lanes and eight
+  operand slots to the existing conversion on the GPU. Match each full
+  BF16 output byte for byte with the same prior schedule. Check sentinel
+  regions, missing outputs and nonfinite values. Allow relative L2 up to
+  2% only for alternative controls that can differ in arithmetic.
+* An initial replacement changed 444 relative score arrays and 88
+  selected routes in a 7104-query replay. The final implementation keeps
+  the trained feature definition on the original instance and prices
+  the new launch for execution. The same 32 Turing PCI IDs, 37 widths,
+  three projections and two policies had zero changed score arrays and
+  zero route changes. The feature hashes are explicitly aged pending
+  new release races. The selector golden host test passed on SM75.
+  Route analyzer and relative selector host tests passed for 75, 86,
+  89 and 120a. Independent patches that change the same feature inputs
+  must recompute the identity from the combined source.
+* Four latency instances are added to each SM75 fact table. All 54 prior
+  IQ1_S facts matched their originals. The isolated linked Linux objects
+  used CUDA 13.4.92. A separate Windows build with CUDA 13.4.59 reproduced
+  all the old rows and the same four new rows. Windows 13.4.92 was
+  unavailable. The linked Linux SM75 image passed the live facts test.
+* Store uses 105 registers and 9728 or 11776 shared bytes. SwiGLU uses
+  155 or 128 registers and 11264 or 15360 shared bytes. All four report
+  zero stack and local memory. No extra shared memory, scratch or input
+  traffic is introduced. In the independent CUDA 13.2 probe, Store's
+  F2F count fell from 192 to 64 and SwiGLU's from 384 to 64 per function.
+  The eight-warp SwiGLU instance uses two additional registers in that
+  build. The new instances increase the size of the SM75 binary.

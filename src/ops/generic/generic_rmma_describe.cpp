@@ -221,7 +221,11 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
     // latency variant where it pays, else the wide-load one, else the plain kernel. A failed read
     // of the device's facts takes the plain kernel, as the launch does.
     Variant variant = Variant::Plain;
-    if (dec.min_term && s.n_tiles >= 4 && args.add_sums != 0) {
+    if (codec == WeightCodec::GgmlIq1S && epilogue != Epilogue::AddResidual &&
+        rmma_iq1_half_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+        rmma_iq1_half_described(tokens)) {
+        variant = Variant::Latency;
+    } else if (dec.min_term && s.n_tiles >= 4 && args.add_sums != 0) {
         variant = Variant::AddSums;
     } else {
         bool pays = false;
