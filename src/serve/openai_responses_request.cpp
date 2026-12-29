@@ -1488,6 +1488,7 @@ ParsedPromptFields parse_prompt_fields(const Json& body, const RequestLimits& li
     attach_tool_call_constraint(out.prompt.generation);
     parse_truncation(body);
     parse_preserve_thinking(body, out.prompt);
+    out.prompt.generation.thinking_budget = parse_thinking_budget(body);
     out.prompt.generation.max_tokens = limits.default_max_tokens;
     return out;
 }
@@ -1556,6 +1557,7 @@ void validate_common_top_level(const Json& body, bool create) {
                                                                   "prompt_cache_options",
                                                                   "prompt_cache_retention",
                                                                   "reasoning",
+                                                                  "reasoning_budget_tokens",
                                                                   "safety_identifier",
                                                                   "service_tier",
                                                                   "store",
@@ -1563,6 +1565,9 @@ void validate_common_top_level(const Json& body, bool create) {
                                                                   "stream_options",
                                                                   "temperature",
                                                                   "text",
+                                                                  "thinking_budget",
+                                                                  "thinking_budget_tokens",
+                                                                  "thinking_token_budget",
                                                                   "tool_choice",
                                                                   "tools",
                                                                   "top_logprobs",

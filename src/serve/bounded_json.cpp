@@ -1,6 +1,7 @@
 #include "serve/bounded_json.h"
 
 #include "serve/request_validation.h"
+#include "text/ordered_json.h"
 
 #include <exception>
 #include <string>
@@ -13,14 +14,10 @@ thread_local bool large_parse_seen     = false;
 constexpr std::size_t kLargeTextBytes  = 1u << 20;
 constexpr std::size_t kLargeValueCount = 10'000;
 
-// The document builder RequestJson::parse uses, which also counts the values it builds and stops
-// the parse (returns false from the SAX event) at the limit, before the next one is allocated. A
-// callback parser would do the same, but nlohmann's takes quadratic time on a long array. The base
-// class is nlohmann's internal one; a single pass costs no more than parse().
-template <class InputAdapter>
-class BoundedDomBuilder final
-    : public nlohmann::detail::json_sax_dom_parser<RequestJson, InputAdapter> {
-    using Base = nlohmann::detail::json_sax_dom_parser<RequestJson, InputAdapter>;
+// The linear-time document builder, which also counts the values it builds and stops the parse
+// (returns false from the SAX event) at the limit, before the next one is allocated.
+class BoundedDomBuilder final : public text::OrderedJsonBuilder {
+    using Base = text::OrderedJsonBuilder;
 
 public:
     BoundedDomBuilder(RequestJson& root, std::size_t limit) : Base(root), limit_(limit) {}
@@ -172,7 +169,7 @@ void note_parse_size(std::size_t values) noexcept {
 }
 
 JsonTextStatus parse_bounded_json(std::string_view text, std::size_t max_values, RequestJson& out) {
-    BoundedDomBuilder<decltype(nlohmann::detail::input_adapter(text))> builder(out, max_values);
+    BoundedDomBuilder builder(out, max_values);
     // Text this big, or a document this many nodes, leaves freed pieces behind; count it whether or
     // not the parse succeeds. A short text of many values (a 0.9 MiB body can hold 450,000) counts
     // by its values, once they are built.
