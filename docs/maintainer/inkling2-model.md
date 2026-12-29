@@ -136,6 +136,11 @@ visit's window and every slot's convolution history (`sequence_bytes.cpp inkling
 server's automatic configuration choice sizes the context and streams of an Inkling 2 model as it
 does any other family's (`tests/test_plan_facts.cpp`, "inkling2 plans" and "inkling2 gguf plans").
 
+A prompt's attention runs on the tensor cores (`src/ops/inkling2/prompt_attention.cu`, from 32 tokens
+a batch row and sm_75 on), a round's and the exact mode's on the vector kernel; under
+`--activations exact` that one splits the keys alike at every width, so that a token has the same
+bytes alone, beside other requests and in a verify (decision 283).
+
 ## The drafter
 
 `incoai/Inkling-2-Mini-DFlash2` is a DFlash2 drafter ([its mathematics](dflash.md)): five sliding

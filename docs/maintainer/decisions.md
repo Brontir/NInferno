@@ -11999,3 +11999,34 @@ Four such requests at once, all of the kinds above but the first: 185 -> 212 (+1
 same model; the exact ones are unchanged.
 
 **What would reverse it.** A dense decoder with a DFlash2 drafter whose rounds with side drafts lose to its whole chains.
+
+## 283. Inkling 2's prompts attend on the tensor cores, and its exact mode has one split of the keys (29.12, a call's time on two boards, a real model on two)
+
+**Question.** Inkling 2 Mini read a prompt of 25,000 tokens at 2,900 tokens a second on an RTX 4090, and slower the longer it was. Basalt publishes 15,800 for 16,000 tokens on an RTX 5090, where this engine had 5,100. A profile gave 73 % of the time to one kernel: `inkling2_attention` had a block for each (key head, column), which walked the keys two at a time in FP32, and every column read the keys and values anew.
+
+**Decision.** A call of 32 tokens a batch row or more takes tiles (`src/ops/inkling2/prompt_attention.cu`): 64 rows of (token, query head) pairs of one key head against 64 keys, loaded once for all of them. q . k has both operands as they are stored and FP32 sums. The bias by distance is a product too: a row's distances to 32 neighbouring keys are neighbours, so a warp multiplies its rows by a strip of the table, in two BF16 halves, and each score takes its own. The softmax runs along the tiles and starts from the sink. The shares are rounded to BF16 for the values' product, and what they add up to is the rounded ones' sum, so a lone key's share stays one.
+
+Decode and verify calls, the exact mode and Volta keep the vector kernel.
+
+**A call** (`ninferno_inkling2_attention_bench`, 2,048 tokens), us:
+
+| | keys | RTX 4090 | RTX 4060 Ti |
+|---|---:|---:|---:|
+| sliding layer | 1,024 | 261 | 969 |
+| full layer | 16,384 | 2,937 | 11,157 |
+
+99 to 132 TFLOP/s on the RTX 4090, whose tensor cores do about 165 with BF16 operands and FP32 sums. The rows of a tile's 8 x 8 fragments must fall in different banks of the shared memory: without that permutation the same kernel had 37.
+
+**Inkling 2 Mini UD-Q4_K_M**, automatic starts, tokens a second, before -> now:
+
+| prompt | RTX 4090 | RTX 5090 |
+|---|---:|---:|
+| 1,366 tokens | 5,387 -> 7,531 | 7,928 -> 10,264 |
+| 10,820 | 4,188 -> 9,834 | 6,038 -> 12,951 |
+| 25,087 | 2,924 -> 9,468 | 4,279 -> 12,437 |
+
+**Quality.** Mean KL divergence from the exact mode over 54,950 tokens: 0.00274 by the tiles, 0.00275 by the vector kernel (sixteen tokens a call); top-1 97.7 and 97.8 %.
+
+**The exact mode.** `--activations exact` promises a token the same bytes in a call of any width, and Inkling did not keep it: the vector kernel splits a column's keys over as many blocks as the GPU has room for, so the order of the sums followed the number of columns. One and four requests at once gave five of ten texts alike. Inside the invariant profile it takes sixteen splits at every width now, 64 columns a launch: ten of ten, with drafts and without. Its prompts read 6 % slower.
+
+**Left.** The experts are 43 % of a prompt now (NVFP4 without calibrated activations, on the register MMA, 45 % of what the RTX 4090 can do). Eight-bit activations did not help there: 2.56 ms a stage against 2.33.
