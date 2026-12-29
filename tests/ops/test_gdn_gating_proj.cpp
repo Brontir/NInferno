@@ -541,9 +541,7 @@ int verify_control_pair(QType type, int tokens, cudaStream_t stream) {
     ops::detail::generic::launch_gdn_gating_runtime(tba, tr, td, tg, tb, stream);
     cuda_synchronize(stream);
     const auto words = [&](const Tensor& plane) {
-        std::vector<std::uint32_t> v(count);
-        CUDA_CHECK(cudaMemcpy(v.data(), plane.data, plane.bytes(), cudaMemcpyDeviceToHost));
-        return v;
+        return from_device<std::uint32_t>(plane.data, count);
     };
     const auto ref_g = words(tg), ref_beta = words(tb);
     g.fill(0xff);
