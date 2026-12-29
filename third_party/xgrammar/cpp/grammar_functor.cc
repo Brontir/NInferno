@@ -1018,24 +1018,112 @@ class LookaheadAssertionAnalyzerImpl : public GrammarMutator {
   }
 
   int32_t DetectLookaheadAssertion(int32_t rule_id) {
-    if (!CanUseDerivedLookahead(rule_id)) {
+    // NInferno local change (see README.ninferno.md): upstream derives a lookahead only for a rule
+    // that occurs once and ends no other rule.
+    const auto& follow = rule_lookahead_infos_[rule_id].follow;
+    if (!follow.has_value() || follow->empty()) {
       return -1;
     }
-    return builder_->AddSequence(rule_lookahead_infos_[rule_id].suffix_after_first_occurrence);
+    return builder_->AddSequence(*follow);
   }
 
  private:
+  /*!
+   * \brief The most a rule with several occurrences keeps of the elements that follow it. Seldom does
+   * a token reach past more, and it bounds the passes of PropagateFollows.
+   */
+  static constexpr size_t kMaxSharedFollow = 16;
+
   struct RuleLookaheadInfo {
     bool is_triggered_by_dispatch = false;
     bool appears_as_last_in_other_rule = false;
     int non_last_occurrence_count = 0;
-    std::vector<int32_t> suffix_after_first_occurrence;
+    // The elements that follow the rule at every occurrence seen so far (none seen: no value).
+    std::optional<std::vector<int32_t>> follow;
+    std::vector<int32_t> ending_rules;  // The rules that end a sequence of this one.
   };
+
+  /*!
+   * \brief Whether the rule has a budget, a capture, lazy matching or a temperature. They end the
+   * rule by more than its text, so nothing is handed down from or to it.
+   */
+  bool HasRuleAttributes(int32_t rule_id) const {
+    const auto& rule = base_grammar_->GetRule(rule_id);
+    return rule.max_tokens >= 0 || rule.max_chars >= 0 || !rule.capture_name.empty() ||
+           rule.is_lazy || rule.temperature.has_value() ||
+           base_grammar_->GetSuffixStopInfo(rule_id) != nullptr;
+  }
 
   bool CanUseDerivedLookahead(int32_t rule_id) const {
     const auto& info = rule_lookahead_infos_[rule_id];
     return !info.is_triggered_by_dispatch && !info.appears_as_last_in_other_rule &&
            info.non_last_occurrence_count == 1;
+  }
+
+  /*! \brief Equal expressions have different ids: compare what they hold. */
+  bool SameExpr(int32_t lhs, int32_t rhs) const {
+    if (lhs == rhs) {
+      return true;
+    }
+    const auto left = base_grammar_->GetGrammarExpr(lhs);
+    const auto right = base_grammar_->GetGrammarExpr(rhs);
+    return left.type == right.type &&
+           std::equal(left.begin(), left.end(), right.begin(), right.end());
+  }
+
+  /*!
+   * \brief One more occurrence of the rule, followed by [begin, end): keep what all have in common.
+   * \return Whether that changed what is known.
+   */
+  bool AddFollow(int32_t rule_id, const int32_t* begin, const int32_t* end) {
+    auto& follow = rule_lookahead_infos_[rule_id].follow;
+    if (!follow.has_value()) {
+      follow.emplace(begin, end);
+      return true;
+    }
+    size_t shared = 0;
+    while (shared < std::min(follow->size(), kMaxSharedFollow) && begin + shared != end &&
+           SameExpr((*follow)[shared], begin[shared])) {
+      ++shared;
+    }
+    if (shared == follow->size()) {
+      return false;
+    }
+    follow->resize(shared);
+    return true;
+  }
+
+  /*!
+   * \brief A rule that ends a sequence of another one is followed by what follows that one: hand it
+   * down to a fixed point. What is known of a rule only gets shorter, so this ends.
+   */
+  void PropagateFollows() {
+    std::vector<int32_t> queue;
+    for (int i = 0; i < static_cast<int>(rule_lookahead_infos_.size()); ++i) {
+      // What follows the root is the end of the output, and a lookahead the grammar states itself
+      // holds for its own rule only.
+      if (i == base_grammar_->GetRootRuleId() ||
+          base_grammar_->GetRule(i).lookahead_assertion_id != -1 ||
+          rule_lookahead_infos_[i].is_triggered_by_dispatch) {
+        AddFollow(i, nullptr, nullptr);
+      }
+      queue.push_back(i);
+    }
+    while (!queue.empty()) {
+      const int32_t parent_id = queue.back();
+      queue.pop_back();
+      const auto info = rule_lookahead_infos_[parent_id];
+      if (!info.follow.has_value()) {
+        continue;
+      }
+      for (int32_t rule_id : info.ending_rules) {
+        const bool separate = HasRuleAttributes(parent_id) || HasRuleAttributes(rule_id);
+        const int32_t* begin = info.follow->data();
+        if (AddFollow(rule_id, begin, separate ? begin : begin + info.follow->size())) {
+          queue.push_back(rule_id);
+        }
+      }
+    }
   }
 
   void BuildRuleLookaheadInfo() {
@@ -1071,22 +1159,26 @@ class LookaheadAssertionAnalyzerImpl : public GrammarMutator {
         auto last_element = base_grammar_->GetGrammarExpr(sequence_expr.end()[-1]);
         if (last_element.type == GrammarExprType::kRuleRef && i != last_element[0]) {
           rule_lookahead_infos_[last_element[0]].appears_as_last_in_other_rule = true;
+          rule_lookahead_infos_[i].ending_rules.push_back(last_element[0]);
+        }
+        if (last_element.type == GrammarExprType::kRepeat) {
+          AddFollow(last_element[0], nullptr, nullptr);
         }
         for (int j = 0; j < sequence_expr.size() - 1; ++j) {
           auto element_expr = base_grammar_->GetGrammarExpr(sequence_expr[j]);
+          if (element_expr.type == GrammarExprType::kRepeat) {
+            AddFollow(element_expr[0], nullptr, nullptr);
+          }
           if (element_expr.type != GrammarExprType::kRuleRef) {
             continue;
           }
           auto& info = rule_lookahead_infos_[element_expr[0]];
-          if (info.non_last_occurrence_count == 0) {
-            info.suffix_after_first_occurrence.assign(
-                sequence_expr.begin() + j + 1, sequence_expr.end()
-            );
-          }
           ++info.non_last_occurrence_count;
+          AddFollow(element_expr[0], sequence_expr.begin() + j + 1, sequence_expr.end());
         }
       }
     }
+    PropagateFollows();
   }
 
   std::vector<RuleLookaheadInfo> rule_lookahead_infos_;
@@ -2044,6 +2136,47 @@ class RepetitionRangeExpanderImpl : public GrammarMutator {
    * linear in the schema size.
    */
   std::map<std::vector<int64_t>, int32_t> repetition_cache_;
+
+  /*!
+   * \brief NInferno local change (see README.ninferno.md): the rules that ranges with different
+   * bounds over one element have in common. Every state of such a rule costs a token mask, a walk
+   * over the vocabulary, so each is made once per element and not once per pair of bounds.
+   */
+  struct SharedRules {
+    /*! \brief at_most[n - 1]: the rule "at most n more elements", for n up to the unzip threshold. */
+    std::vector<int32_t> at_most;
+    /*! \brief The rule a counting kRepeat steps over, with its lookahead. */
+    std::optional<int32_t> counted;
+    /*! \brief Exactly the unzip threshold of elements, the end of every counted range. */
+    std::optional<int32_t> tail;
+  };
+  std::map<std::vector<int64_t>, SharedRules> shared_rules_;
+
+  /*! \brief The content of an expression, as a key: equal expressions have different ids. */
+  std::vector<int64_t> ExprKey(int32_t grammar_expr_id) {
+    const auto expr = builder_->GetGrammarExpr(grammar_expr_id);
+    std::vector<int64_t> key;
+    key.reserve(expr.size() + 3);
+    key.push_back(static_cast<int64_t>(expr.type));
+    key.insert(key.end(), expr.begin(), expr.end());
+    return key;
+  }
+
+  /*! \brief The rule of at most count (at least 1) elements: "" | expr at_most(count - 1). */
+  int32_t AtMostRule(const std::string& cur_rule_name, int32_t grammar_expr_id, int64_t count) {
+    std::vector<int32_t>& rules = shared_rules_[ExprKey(grammar_expr_id)].at_most;
+    while (static_cast<int64_t>(rules.size()) < count) {
+      std::vector<int32_t> sequence = {grammar_expr_id};
+      if (!rules.empty()) {
+        sequence.push_back(builder_->AddRuleRef(rules.back()));
+      }
+      rules.push_back(builder_->AddRuleWithHint(
+          cur_rule_name,
+          builder_->AddChoices({builder_->AddEmptyStr(), builder_->AddSequence(sequence)})
+      ));
+    }
+    return rules[count - 1];
+  }
 };
 
 /****************** Repetition range helpers ******************/
@@ -2086,29 +2219,10 @@ int32_t RepetitionRangeExpanderImpl::LegacyHandleRepetitionRange(
   }
 
   // Case 3: {l, r} (r - l >= 1)
-  // expr expr ... expr (l times) rest1
-  // rest1 ::= "" | expr rest2
-  // rest2 ::= "" | expr rest3
-  // ...
-  // rest(r - l) ::= "" | expr
-  std::vector<int32_t> rest_rule_ids;
-
-  for (int64_t i = 0; i < upper - lower; ++i) {
-    auto new_rule_name = builder_->GetNewRuleName(cur_rule_name);
-    rest_rule_ids.push_back(builder_->AddEmptyRule(new_rule_name));
-  }
-  for (int64_t i = 0; i < upper - lower - 1; ++i) {
-    auto ref_to_next_rule = builder_->AddRuleRef(rest_rule_ids[i + 1]);
-    auto new_grammar_expr_id = builder_->AddChoices(
-        {builder_->AddEmptyStr(), builder_->AddSequence({grammar_expr_id, ref_to_next_rule})}
-    );
-    builder_->UpdateRuleBody(rest_rule_ids[i], new_grammar_expr_id);
-  }
-  auto last_grammar_expr_id =
-      builder_->AddChoices({builder_->AddEmptyStr(), builder_->AddSequence({grammar_expr_id})});
-  builder_->UpdateRuleBody(rest_rule_ids.back(), last_grammar_expr_id);
-
-  elements.push_back(builder_->AddRuleRef(rest_rule_ids[0]));
+  // expr expr ... expr (l times) at_most(r - l)
+  elements.push_back(
+      builder_->AddRuleRef(AtMostRule(cur_rule_name, grammar_expr_id, upper - lower))
+  );
   auto result_rule_id = builder_->AddRuleWithHint(
       cur_rule_name, builder_->AddChoices({builder_->AddSequence(elements)})
   );
@@ -2138,11 +2252,7 @@ int32_t RepetitionRangeExpanderImpl::HandleRepetitionRange(
 
   // Memoize on (content of the repeated expr, lower, upper) so that identical repetitions share
   // one expansion instead of each producing its own chain of rules.
-  const auto repeated_expr = builder_->GetGrammarExpr(grammar_expr_id);
-  std::vector<int64_t> cache_key;
-  cache_key.reserve(repeated_expr.size() + 3);
-  cache_key.push_back(static_cast<int64_t>(repeated_expr.type));
-  cache_key.insert(cache_key.end(), repeated_expr.begin(), repeated_expr.end());
+  std::vector<int64_t> cache_key = ExprKey(grammar_expr_id);
   cache_key.push_back(lower);
   cache_key.push_back(upper);
   auto it = repetition_cache_.find(cache_key);
@@ -2209,6 +2319,7 @@ int32_t RepetitionRangeExpanderImpl::ExpandRepetitionRange(
   // Handle the {lower, upper} part, where threshold <= lower <= upper.
   const auto repeat_name = cur_rule_name + "_repeat_1";
   XGRAMMAR_DCHECK(lower >= kUnzipThreshold && upper >= lower);
+  SharedRules& shared = shared_rules_[ExprKey(grammar_expr_id)];
 
   // If we have infinite repetition part, add it to the sequence.
   if (infinite_repetition_id.has_value()) {
@@ -2218,22 +2329,32 @@ int32_t RepetitionRangeExpanderImpl::ExpandRepetitionRange(
   // The repetition body.
   if (upper != kUnzipThreshold) {
     XGRAMMAR_DCHECK(upper > kUnzipThreshold);
-    auto new_grammar_expr_id = builder_->AddChoices({builder_->AddSequence({grammar_expr_id})});
-    auto new_rule_id = builder_->AddRuleWithHint(repeat_name, new_grammar_expr_id);
+    if (!shared.counted.has_value()) {
+      auto new_grammar_expr_id = builder_->AddChoices({builder_->AddSequence({grammar_expr_id})});
+      shared.counted = builder_->AddRuleWithHint(repeat_name, new_grammar_expr_id);
+      std::vector<int32_t> repetition_lookahead(kUnzipThreshold, grammar_expr_id);
+      builder_->UpdateLookaheadAssertion(
+          *shared.counted, builder_->AddSequence(repetition_lookahead)
+      );
+    }
     auto new_repeated_ref_rule_expr = builder_->AddChoices({builder_->AddSequence(
-        {builder_->AddRepeat(new_rule_id, lower - kUnzipThreshold, upper - kUnzipThreshold)}
+        {builder_->AddRepeat(*shared.counted, lower - kUnzipThreshold, upper - kUnzipThreshold)}
     )});
     auto new_repeated_rule_id =
         builder_->AddRuleWithHint(repeat_name + "_inner", new_repeated_ref_rule_expr);
     repeated_sequence.push_back(builder_->AddRuleRef(new_repeated_rule_id));
-    std::vector<int32_t> repetition_lookahead(kUnzipThreshold, grammar_expr_id);
-    builder_->UpdateLookaheadAssertion(new_rule_id, builder_->AddSequence(repetition_lookahead));
   }
 
   // Add the last threshold grammar_expr_id to the sequence.
-  for (int i = 0; i < kUnzipThreshold; ++i) {
-    repeated_sequence.push_back(grammar_expr_id);
+  if (!shared.tail.has_value()) {
+    shared.tail = builder_->AddRuleWithHint(
+        cur_rule_name + "_repeat_tail",
+        builder_->AddChoices(
+            {builder_->AddSequence(std::vector<int32_t>(kUnzipThreshold, grammar_expr_id))}
+        )
+    );
   }
+  repeated_sequence.push_back(builder_->AddRuleRef(*shared.tail));
 
   // Add the sequence to choices.
   choices.push_back(builder_->AddSequence(repeated_sequence));

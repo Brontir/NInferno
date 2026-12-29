@@ -11905,6 +11905,30 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
 
+## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
+
+**Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?
+
+**What it is.** The keys and values are all a later token needs of an earlier one. In layers without keys of their own (E2B: the last 20 of 35, E4B: the last 18 of 42) nothing of a token is needed but its output. In the last layer that has them, or the last of all where every layer does, the same is true of the feed-forward.
+
+**Decision.** Behind that layer's attention the call keeps the tokens whose outputs are read (`KvBindings::outputs`) and drops the rest. Several of them go on as a batch of one-token rows over the same sequence. Scoring reads every output and drops none.
+
+**Measured.** Time to the first token, one request, fresh prompts, master -> this:
+
+| board, model | about 140 tokens | 470 | 900 | 3,560 | 14,100 | 42,300 |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 5090, E2B Q4_K_M | 6.2 -> 4.6 ms | 11.0 -> 6.9 ms | | 71 -> 36 ms | 299 -> 141 ms | 1.09 -> 0.50 s |
+| RTX 3060, E4B Q4_K_M | 46.8 -> 32.8 ms | 110 -> 69 ms | 213 -> 126 ms | 814 -> 483 ms | 3.38 -> 1.99 s | |
+| RTX 4090, E4B Q4_K_M | | | | 155 -> 108 ms | 638 -> 418 ms | 2.20 -> 1.37 s |
+| RTX 4090, 26B-A4B NVFP4 | | | 64.7 -> 64.9 ms | 210 -> 210 ms | 876 -> 859 ms | 3.01 -> 2.95 s |
+| RTX 4090, 12B NVFP4 | | | 161 -> 161 ms | 605 -> 596 ms | 2.47 -> 2.44 s | 8.03 -> 7.93 s |
+
+Under `--activations exact` the 24 answers of six conversations (first turn, the same again, second turn, the same again) are master's byte for byte, in calls of 1024 and of 256 tokens.
+
+**Not for Qwen.** Its MTP block and DFlash drafters read the hidden state of every prompt token.
+
+**What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
+
 ## 280. Inkling 2 drafts with a DFlash2 drafter: 1.9x at one request, 1.4 to 1.5x at eight (29.12, two boards)
 
 **Question.** Inkling-2-Mini ran without drafts: its layers keep convolution histories, and a round whose drafts are refused has to have the history as it was behind the last accepted token. Basalt drafts for it with `incoai/Inkling-2-Mini-DFlash2`.
@@ -11931,3 +11955,47 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 A round gives 3.56 tokens: mathematics 2.8 times the plain speed, code 1.9, prose 1.6. The author reports 3.9 to 5.0 tokens a round on benchmark prompts. The drafter costs 17,000 to 30,000 tokens of the automatic context.
 
 **What would reverse it.** A quantization of Inkling whose drafts are refused more often: the watchdog's floor (1.83 tokens a round on an RTX 5090) then ends the drafting by itself.
+
+## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
+
+**Question.** The rounds of Qwen 3.5 to 3.8 and Gemma 4 give their columns to the likeliest places of the draft tree
+([156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards))
+and to what the text already holds. The dense decoders verified the drafter's fifteen drafts as they came. What do both bring there?
+
+**Decision.**
+
+- *The dense round behind DFlash2 is the Qwen family's*: the same choice on the device, prices and laws. Behind DFlash (gpt-oss) nothing changes.
+- *Copies stand without side drafts too.* Under `--side-drafts off` and `--activations exact` one request's copy goes alone, up to 63 drafts, where the
+  other families have none behind DFlash2 (`models::CopyRounds::Alone`). It is a plain chain, so the exact text is the same: 21 of 21 answers.
+- *The attention of 128-wide heads has a second kernel for such rounds* (`side_decode.cu`): with the compare for the columns beside the chain in it, the
+  ordinary one would pay for it in every other call.
+
+**Measured.** RTX 4090, UD-Q4_K_XL, fifteen drafts, forty ordinary questions of 256 tokens, greedy, tokens a second by request, master -> now, two runs a side
+(master, now, now, master):
+
+| Requests | thinking | code | mathematics | prose | all |
+|---|---:|---:|---:|---:|---:|
+| 1 | 191 -> 195 | 173 -> 205 | 312 -> 331 | 147 -> 175 | 177 -> 206 (+16 %) |
+| 4 | 138 -> 151 | 132 -> 147 | 211 -> 224 | 114 -> 123 | 134 -> 146 (+9 %) |
+| 8 | 112 -> 115 | 104 -> 110 | 151 -> 152 | 91 -> 96 | 105 -> 110 (+4 %) |
+| 8, answers of 768 tokens | 121 -> 129 | 121 -> 125 | 163 -> 165 | 92 -> 101 | 113 -> 120 (+6 %) |
+
+A round holds 4.32 tokens in place of 3.71 for one request and takes as long (20.98 ms and 20.93).
+
+One request that prints its input again, tokens a second: master, copies alone, both:
+
+| Request | master | copies alone | both |
+|---|---:|---:|---:|
+| 300 lines with a variable renamed, three files | 285 | 655 (2.3x) | 882 (3.1x) |
+| a file with its main name changed, four | 263 | 298 | 444 |
+| a file with comments added, four | 506 | 785 | 903 |
+| one function of a file, four | 332 | 361 | 346 |
+| a diff, four | 267 | 268 | 292 |
+| eight points about a file, four | 156 | 156 | 185 |
+
+Four such requests at once, all of the kinds above but the first: 185 -> 212 (+15 %), no kind slower.
+
+**Left.** One board and one quantization. In the default activations a round of another width settles a near tie otherwise, so most answers are other texts of the
+same model; the exact ones are unchanged.
+
+**What would reverse it.** A dense decoder with a DFlash2 drafter whose rounds with side drafts lose to its whole chains.
