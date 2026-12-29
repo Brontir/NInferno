@@ -515,10 +515,10 @@ int bottomless_templates() {
     failures += check(walk.render({{"schema", schema}}).text ==
                           times("[", 200) + "string" + times("]", 200),
                       "a schema of 200 levels was not read");
-    failures += check(JinjaTemplate("{{ x" + times(" + x", 1'000) + " }}", "deep-test")
-                              .render({{"x", 1}})
-                              .text == "1001",
-                      "a sum of a thousand terms was refused");
+    failures += check(
+        JinjaTemplate("{{ x" + times(" + x", 1'000) + " }}", "deep-test").render({{"x", 1}}).text ==
+            "1001",
+        "a sum of a thousand terms was refused");
     return failures;
 }
 } // namespace
