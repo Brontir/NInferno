@@ -945,9 +945,10 @@ public:
     [[nodiscard]] DecodePacingFacts decode_pacing() const noexcept;
     // masks: constrained-decoding source for this unit's single row, or null. widest: the most
     // tokens the unit's calls take, where that is less than the Program's own chunk (0: it is not).
-    [[nodiscard]] PrefillProgress
-    advance_prefill(SequenceHandle sequence, runtime::ExecutionTiming* failed_timing = nullptr,
-                    runtime::TokenMaskSource* masks = nullptr, std::uint32_t widest = 0);
+    [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
+                                                  runtime::ExecutionTiming* failed_timing = nullptr,
+                                                  runtime::TokenMaskSource* masks         = nullptr,
+                                                  std::uint32_t widest                    = 0);
     [[nodiscard]] std::uint32_t prefill_chunk() const noexcept;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,

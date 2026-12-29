@@ -1651,10 +1651,10 @@ private:
         UnitMasks masks(*this, prefill_lanes);
         auto progress = instance_.program->advance_prefill(
             *request->sequence, &program_call.failed_timing(), masks.source(), widest);
-        const auto unit_ns = static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
-                                                                 unit_started)
-                .count());
+        const auto unit_ns =
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now() - unit_started)
+                                           .count());
         if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
             prompt_token_ns_ = unit_ns / progress.work.tokens;
         }
@@ -2832,7 +2832,7 @@ private:
     DeviceContext& device_;
     const std::uint32_t max_context_;
     const std::uint32_t max_concurrency_;
-    const std::uint32_t answer_share_; // percent of the GPU beside a prompt (EngineOptions)
+    const std::uint32_t answer_share_;  // percent of the GPU beside a prompt (EngineOptions)
     std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
     std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
     const std::size_t max_outstanding_;

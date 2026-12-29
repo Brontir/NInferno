@@ -117,6 +117,7 @@ inline constexpr std::uint64_t kSaturated = std::numeric_limits<std::uint64_t>::
 // The share of the GPU, in percent, that they keep (--answer-share): a chunk that took `chunk_ns`
 // owes them this much decode.
 inline constexpr std::uint32_t kMaximumAnswerShare = 90;
+
 [[nodiscard]] constexpr std::uint64_t answer_share_credit(std::uint64_t chunk_ns,
                                                           std::uint32_t percent) noexcept {
     const std::uint32_t share = std::min(percent, kMaximumAnswerShare);
@@ -124,8 +125,8 @@ inline constexpr std::uint32_t kMaximumAnswerShare = 90;
 }
 
 // A prompt's head start: the time it takes beside them, one round a chunk of the full width, before
-// they are owed their share. Four clients that send 10K-token prompts one after another (RTX 4090, Qwen4 35B)
-// took 9 % longer with the share kept from the first chunk on, and answered no faster.
+// they are owed their share. Four clients that send 10K-token prompts one after another (RTX 4090,
+// Qwen4 35B) took 9 % longer with the share kept from the first chunk on, and answered no faster.
 inline constexpr std::uint64_t kPromptHeadStartNs = 500'000'000;
 
 // The longest a chunk keeps them waiting where a narrower one can help, and the narrowest one taken
