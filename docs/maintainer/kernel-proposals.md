@@ -2408,3 +2408,137 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### BL. Compile IQ1 deltas into byte selectors for grouped gate/up
+
+- **Regime.** Qwen4 35B A3B IQ1_S, H=2048 and F=512, plan 1×8.
+  The original 3060 profile has 24 IQ1_S and eight IQ1_M relocated
+  gate/up launches. At one stream they take 43.3 and 49.2 us per
+  call. At eight streams they take 230 and 267 us. At 2048 columns
+  a warp processes two 128-value steps for 16 gate rows and 16 up
+  rows. Each lane decodes 2 × 4 × 8 groups of four trits. The
+  minus/plus delta selects two sets of three values. A four-permute
+  conversion consumes 256 permutes per thread. The codebook costs
+  8192 B of shared storage and 2048 staged words per CTA.
+- **Prediction before timing.** All six BF16 outputs use seven
+  distinct byte values. Their shared selector structure should
+  remove a source select and one permute per group, or two permutes
+  at twice the staged table size. Test against the original,
+  independent table staging, direct read-only codebook loads and
+  early high-index alignment. The latter saves repeated variable
+  shifts for IQ1_S. Predict 1.04–1.14× from reducing integer issue
+  pressure, with a possible loss when the extra staged table limits
+  occupancy. Direct read-only indices are expected to lose on larger
+  K where shared reuse outlasts the initial staging cost.
+- **Acceptance.** Compare complete grouped projections at T=1–32,
+  random sparse and heavily reused experts, in-place and pointer
+  table banks, including alternate widths and the best other legal
+  plans. Verify every trit group, delta sign and operand position,
+  CPU dot products and deterministic output bytes. Keep summation
+  order, bias and activation semantics. Require model coverage and
+  a gain over the best previous eligible implementation on more
+  than one GPU. Do not select by GPU name or model identifier.
+
+### BL.1. Remove selector masks and separate the shared-memory lane pair
+
+- **Regime.** The first grouped trial improved IQ1_M by about 10% on
+  three devices. Expanded selectors often lost for IQ1_S. The local
+  SM89 SASS replaced 112 permutes with 80 extra LOP3 and 66 extra
+  integer multiplies. Two adjacent lanes in a quad select different
+  words of one grid entry. They were staged 2048 words apart, a
+  guaranteed bank conflict. The byte-permute intrinsic also masks
+  each nibble despite every selector here being below eight.
+- **Prediction before timing.** Use paired words and an interleaved
+  lane offset. Compare masked and direct PTX byte permutes on the
+  same table. Try a seven-byte vocabulary with a shared sign bit on
+  a compact stage. Try a second representation of each odd integer
+  subscale as the difference of two exact FP32 values. Expect 1.08
+  to 1.18× on both formats for the interleaved and raw control, at
+  some risk from the table footprint. Repeat all byte, CPU, layout
+  and residency comparisons from BL before drawing conclusions.
+
+### BL.2. Retain the eight-way gate/up order with serial K chains
+
+- **Regime.** The original 2206ee76a schedule sweep has a faster
+  IQ1_S path at four warps over rows, with 64 rows per block, even
+  where the serving policy selected eight K warps for 16 rows.
+  At T=32 on 4060 Ti the original 64-row tile is 1.398× faster.
+  Its warp walks 16 steps in K order. Switching schedules would alter
+  accumulation and therefore does not meet the byte requirement.
+- **Prediction before timing.** Give the same 64-row grid eight
+  independent K chains per warp. Visit chain c in the order c,
+  c+8, ... and immediately fold its result into the running total
+  before starting the next. At H=2048 this performs two steps per
+  chain. Each CTA now stages one IQ1 table for four times as many
+  rows and removes a shared reduction of 7 × 16 × 8 × 2 floats
+  and a barrier. Compare the original decoder, compact trit and
+  paired selector representations. Also measure their direct
+  four-row-warp order for explicit plans that already use it.
+  Expect 1.12–1.4× against the serving schedule when several waves
+  are active. Expect losses at T=1 on devices that exceed the grid
+  in available SMs. A comparison with all original plans is essential.
+- **Acceptance.** Each new variant must match every output byte
+  of the original schedule whose chain order it implements. Verify
+  partial last chains, both bank representations and all cache
+  patterns before timing. A gain in one order cannot justify
+  changing arithmetic to the other.
+
+### BL.3. Keep four IQ1 row-warp blocks in flight
+
+- **Regime.** The 64-row one-token-tile schedule of grouped A16
+  GateUp. For IQ1_S its compact selectors leave little of the
+  expected improvement under the random relocated stream on the
+  3090. For IQ1_M the paired variant can lose on that row tile.
+- **Counted law.** With 128 threads, 65,536 registers and allocation
+  rounded up to eight registers per thread, HJB on the relocated
+  path takes 145 registers for IQ1_S and 175 for IQ1_M on sm_86/89,
+  or 148 and 166 on sm_120a. That is three, two, three and three
+  blocks. A 128-register ceiling allows four. A 168-register ceiling
+  allows three. The 8 KiB table, even the 16 KiB paired table, fits
+  four times in the shared-memory budget. The weight waits or the
+  instruction issue rate may still dominate.
+- **Prediction before timing.** Expect 1.03–1.20× over the compact
+  representation when enough independent jobs are present and a
+  longer dependency chain hides global loads. Expect losses at low
+  width or with spills. Vary only the launch bound for the old,
+  compact and paired decoders. In a separate trial move the odd
+  subscale conversion off the integer conversion path. Compare
+  directly with the old row tile and also the old K tile, with
+  both job distributions. Reject a production bound that spills
+  or changes the exact output of the schedule it replaces.
+
+### BL.4. Grouped IQ1 gate/up measurements
+
+- **Outcome.** Keep the compact selector on the 4×1 tile of 128
+  threads and on IQ1_S with the 1×8 tile. IQ1_M on the 256-thread
+  1×8 tile stages two adjacent selector words per entry, 16 KiB
+  in place of 8 KiB. The plan, summation order and scale application
+  are unchanged. Only tensor-MMA builds, GateUp and one sub-tile.
+- **Method.** Against 2206ee76a, both builds with the same IQ1
+  benchmark support. CUDA graph gate/up nodes of ninferno_moe_bench
+  with 256 MiB cache flush, two passes of 12 timed samples per run,
+  candidate, base, base, candidate. Average the two run medians.
+  E=256, top-k=8, H=2048, F=512, IQ1_S with IQ2_XXS down and IQ1_M
+  with IQ2_XS down, T=1,2,4,8,12,16,24,32. Freeze the fastest old
+  A16 plan from --plans gate-up and run that plan unchanged. The
+  stricter baseline is the fastest old stage across all 13 rows from
+  gate-up, tiles and widths, including grouped A8. A8 has different
+  arithmetic. All 1,040 plan digests matched across the four runs.
+- **Measured.** Geometric means by GPU against the strict baseline
+  (before to after, microseconds): 3090 91.59 to 81.96 (1.118×),
+  4060 Ti 138.41 to 125.18 (1.106×), 4070 Ti Super 79.26 to
+  71.35 (1.111×), 4090 48.73 to 45.52 (1.071×), 5070 Ti 77.36 to
+  73.26 (1.056×). Overall 1.092×, 61 of 80 at least 1.05× and
+  one tie. With equal precision and the old winner held fixed,
+  1.121×, within BL.1's 1.08–1.18× estimate. Holding out the old
+  process used to pick that plan also gives 1.121×. The complete
+  synthetic Op measured 1.076×, with two slower cases on the 4090.
+- **Limits.** The 1×8-only prototype reached 0.998× against all
+  original rows on four GPUs. Serial K chains missed BL.2's
+  prediction and additional CTA residency was uneven. Neither
+  ships. A separate direct replay of rotating device banks and
+  repeated experts at the original faster tile measured 1.121×
+  plain and 1.093× relocated. The latter had three slower IQ1_S
+  cases in 160, worst 0.955× at T=12 on a 3090. It measures the
+  device pointer table and excludes transfers. This change does
+  not repair a schedule that was already slower than another.
