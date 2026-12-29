@@ -572,7 +572,9 @@ int main(int argc, char** argv) {
     run_case(4096, 3, 2048, 151U);
     run_case(8192, 2, 2048, 157U);
     run_case(8193, 2, 2048, 163U, false, kHq, true);
-    run_case(24000, 2, 2048, 33U);  // a column's scores over several blocks
+    run_case(24000, 2, 2048, 33U); // a column's scores over several blocks
+    run_case(9000, 6, 2048, 34U);  // a panel of 32 query rows, partly full and full
+    run_case(9000, 8, 2048, 35U);
     run_case(3000, 2, 2048, 31U);   // the model's top_k, a column's keys over several blocks
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes

@@ -254,22 +254,23 @@ __global__ __launch_bounds__(kScoreKeys* kScoreColumns) void score_kernel(
     scores[static_cast<std::int64_t>(first + c - column0) * stride + s] = score;
 }
 
-// Score 64 query rows across four warps, or give each warp 16 of the keys
-// when only 16 query rows are needed. Reuse the queries for Tiles groups
-// of 64 keys. Both schedules keep the same MMA and head reduction order.
+// Score a panel of 16 x RowTiles query rows: a warp takes 16 rows, and the four
+// warps share the 64 keys of a tile where the rows take one or two of them.
+// Reuse the queries for Tiles groups of 64 keys. All schedules keep the same
+// MMA and head reduction order.
 constexpr int kMmaRows     = 64;
 constexpr int kMmaKeys     = 64;
 constexpr int kMmaKeyTiles = 8;
 constexpr int kMmaStride   = kDim + 8; // BF16 values a staged row: 68 words, conflict-free reads
 
-template <int FixedHeads, bool Short, int Tiles = kMmaKeyTiles>
+template <int FixedHeads, int RowTiles, int Tiles = kMmaKeyTiles>
 __global__ __launch_bounds__(128) void score_mma_kernel(
     const __nv_bfloat16* q, const __nv_bfloat16* head_weights, float weight_scale, int head_count,
     const std::int32_t* positions, int width, int column0, int row_columns, int groups,
     Gemma4KvAddress a, const __nv_bfloat16* keys, int top_k, float* scores, int stride) {
     const int heads    = FixedHeads ? FixedHeads : head_count;
-    constexpr int Rows = Short ? 16 : kMmaRows;
-    constexpr int Keys = Short ? kMmaKeys / 4 : kMmaKeys;
+    constexpr int Rows = 16 * RowTiles;
+    constexpr int Keys = kMmaKeys * RowTiles / 4; // of a warp
     __shared__ __align__(16) __nv_bfloat16 sa[Rows * kMmaStride];
     __shared__ __align__(16) __nv_bfloat16 sb[kMmaKeys * kMmaStride];
     __shared__ float sw[kMmaRows];
@@ -281,7 +282,7 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
     const int first = column0 + r * width + grp * per_group;
     const int cols  = min(per_group, row_columns - grp * per_group);
     // All four warps can check the complete panel before any block barrier.
-    if constexpr (Short && Tiles == 2) {
+    if constexpr (RowTiles < 4 && Tiles == 2) {
         const int end = lane < cols ? positions[first + lane] + 1 : 0;
         if (!__any_sync(0xffffffffU,
                         end > top_k && end > static_cast<int>(blockIdx.x) * (Tiles * kMmaKeys)))
@@ -322,8 +323,8 @@ __global__ __launch_bounds__(128) void score_mma_kernel(
                       __bfloat162float(head_weights[static_cast<std::int64_t>(first) * heads + tid])
                 : 0.0F;
     }
-    const int row0 = Short ? 0 : warp * 16;
-    const int key0 = Short ? warp * Keys : 0;
+    const int row0 = warp % RowTiles * 16;
+    const int key0 = warp / RowTiles * Keys;
     for (int tile = 0; tile < Tiles; ++tile) {
         const int s0 = s_begin + tile * kMmaKeys;
         if (s0 >= reach) break;
@@ -1110,22 +1111,29 @@ void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
             const int groups = (row_columns + per - 1) / per;
             dim3 grid((max_keys - 1) / (kMmaKeys * kMmaKeyTiles) + 1, rows * groups);
             // Only H4 and H8 amortize a fixed reduction across the measured range.
-            auto score = heads == 4   ? score_mma_kernel<4, false>
-                         : heads == 8 ? score_mma_kernel<8, false>
-                                      : score_mma_kernel<0, false>;
+            auto score = heads == 4   ? score_mma_kernel<4, 4>
+                         : heads == 8 ? score_mma_kernel<8, 4>
+                                      : score_mma_kernel<0, 4>;
             // A single 16-row query panel fits. Partition the keys among warps.
             if (max_keys > top_k && row_columns <= 16 / heads) {
-                score = heads == 1   ? score_mma_kernel<1, true>
-                        : heads == 2 ? score_mma_kernel<2, true>
-                        : heads == 4 ? score_mma_kernel<4, true>
-                                     : score_mma_kernel<8, true>;
+                score = heads == 1   ? score_mma_kernel<1, 1>
+                        : heads == 2 ? score_mma_kernel<2, 1>
+                        : heads == 4 ? score_mma_kernel<4, 1>
+                                     : score_mma_kernel<8, 1>;
                 // Trade query reuse across tiles with parallel CTAs only on small grids.
                 if (grid.x <= 16 / grid.y) {
                     grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
-                    score  = heads == 1   ? score_mma_kernel<1, true, 2>
-                             : heads == 2 ? score_mma_kernel<2, true, 2>
-                             : heads == 4 ? score_mma_kernel<4, true, 2>
-                                          : score_mma_kernel<8, true, 2>;
+                    score  = heads == 1   ? score_mma_kernel<1, 1, 2>
+                             : heads == 2 ? score_mma_kernel<2, 1, 2>
+                             : heads == 4 ? score_mma_kernel<4, 1, 2>
+                                          : score_mma_kernel<8, 1, 2>;
+                }
+            } else if (heads == 4 && max_keys > top_k && row_columns <= 32 / heads) {
+                // Two warps a half of the rows, each with half of the keys.
+                score = score_mma_kernel<4, 2>;
+                if (grid.x <= 16 / grid.y) {
+                    grid.x = (max_keys - 1) / (2 * kMmaKeys) + 1;
+                    score  = score_mma_kernel<4, 2, 2>;
                 }
             }
             score<<<grid, 128, 0, stream>>>(
