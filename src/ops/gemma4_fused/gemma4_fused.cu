@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -804,22 +805,50 @@ bool extents_overlap(const Tensor& a, const Tensor& b) {
     return a0 < b1 && b0 < a1;
 }
 
+// Whole stripes need only the eight or sixteen warp partials. Publish once,
+// then let each warp finish the same descending addition tree. For sixteen
+// warps paired lanes own four columns each, after the initial offset of eight.
+template <int Block>
+__device__ __forceinline__ float rounded_full_sum(float value) {
+    constexpr int warps = Block / kWarpSize;
+    static_assert(warps == 8 || warps == 16);
+    __shared__ __align__(16) float sums[warps];
+    const int lane = threadIdx.x & (kWarpSize - 1);
+    value          = warp_reduce_sum(value);
+    if (lane == 0) sums[threadIdx.x / kWarpSize] = value;
+    __syncthreads();
+    float4 low, high;
+    const int part = warps == 8 ? 0 : (lane & 1) * 4;
+    memcpy(&low, sums + part, sizeof(float4));
+    memcpy(&high, sums + part + warps / 2, sizeof(float4));
+    float terms[4] = {low.x + high.x, low.y + high.y, low.z + high.z, low.w + high.w};
+    if constexpr (warps == 16) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) terms[i] = warp_sum<2>(terms[i]);
+    }
+    return (terms[0] + terms[2]) + (terms[1] + terms[3]);
+}
+
 // Preserve the pair reduction order of plain RMSNorm, including D=2048
 // where each lane accumulates four terms in sequence.
-template <int Block, int Passes, bool FourTerms>
+template <int Block, int Passes, bool FourTerms, bool Whole = false>
 __device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[Passes], int d,
                                                  float eps) {
     float sum = 0;
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
-        if (i < d / 2) {
+        if (Whole || i < d / 2) {
             const auto v = __bfloat1622float2(values[j]);
             if constexpr (FourTerms)
                 sum = sum + v.x * v.x + v.y * v.y;
             else
                 sum += v.x * v.x + v.y * v.y;
         }
+    }
+    if constexpr (Whole) {
+        const float total = rounded_full_sum<Block>(sum);
+        return rsqrtf(total / static_cast<float>(d) + eps);
     }
     __shared__ float sums[Block / kWarpSize];
     __shared__ float inv;
@@ -853,16 +882,16 @@ bool rounded_operand(const Tensor& a, int d, int t = 1) {
            a.is_contiguous() && (reinterpret_cast<std::uintptr_t>(a.data) & 3U) == 0;
 }
 
-template <int Block, int Passes, bool FourTerms>
+template <int Block, int Passes, bool FourTerms, bool Whole = false>
 __device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Passes],
                                                const __nv_bfloat162 (&w)[Passes],
                                                __nv_bfloat162* out, int d, float eps) {
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
-    const float inv = rounded_inverse<Block, Passes, FourTerms>(values, d, eps);
+    const float inv = rounded_inverse<Block, Passes, FourTerms, Whole>(values, d, eps);
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
-        if (i < d / 2) {
+        if (Whole || i < d / 2) {
             const auto v    = __bfloat1622float2(values[j]);
             const auto gain = __bfloat1622float2(w[j]);
             out[base + i]   = __floats2bfloat162_rn(v.x * inv * gain.x, v.y * inv * gain.y);
@@ -923,23 +952,24 @@ __global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
     rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
 }
 
-template <int Block, int Passes, bool FourTerms>
+template <int Block, int Passes, bool FourTerms, bool Whole>
 __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,
-                                  float eps, __nv_bfloat162* out, int d) {
+                                  float eps, __nv_bfloat162* out, int input_d) {
+    const int d = Whole ? 2 * Block * Passes : input_d;
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
     __nv_bfloat162 values[Passes], w[Passes];
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
-        if (i < d / 2) {
+        if (Whole || i < d / 2) {
             const auto v = __bfloat1622float2(x[base + i]);
             values[j]    = __floats2bfloat162_rn(v.x * scale, v.y * scale);
             w[j]         = weight[i];
             x[base + i]  = values[j];
         }
     }
-    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+    rounded_output<Block, Passes, FourTerms, Whole>(values, w, out, d, eps);
 }
 
 template <int Block, int Passes, bool FourTerms, bool Normalize>
@@ -1652,11 +1682,27 @@ bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float e
     // both simultaneous writes and one more plane of intervening traffic.
     const auto cache = device_class().l2_bytes;
     if (cache && x.bytes() > cache / 3) return false;
-    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
-        scale_norm_kernel<Block, Passes, FourTerms>
-            <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
-                                      static_cast<const __nv_bfloat162*>(weight.data), eps,
-                                      static_cast<__nv_bfloat162*>(out.data), d);
+    rounded_dispatch(d, [&]<int Block, int MaxPasses, bool FourTerms>() {
+        const auto run = [&]<int Passes, bool Whole>() {
+            scale_norm_kernel<Block, Passes, FourTerms, Whole>
+                <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
+                                          static_cast<const __nv_bfloat162*>(weight.data), eps,
+                                          static_cast<__nv_bfloat162*>(out.data), d);
+        };
+        // The extra specialization pays on at least three full pair stripes.
+        // Preserve the RMSNorm block size even for the short four-term row.
+        if constexpr (MaxPasses == 6) {
+            if constexpr (Block == 512) {
+                if (d == 8 * Block) return run.template operator()<4, true>();
+            } else if (d == 10 * Block)
+                return run.template operator()<5, true>();
+        } else if constexpr (MaxPasses == 8) {
+            if (d == 14 * Block) return run.template operator()<7, true>();
+        }
+        if constexpr (MaxPasses >= 3) {
+            if (d == 2 * Block * MaxPasses) return run.template operator()<MaxPasses, true>();
+        }
+        run.template operator()<MaxPasses, false>();
     });
     CUDA_CHECK(cudaGetLastError());
     return true;

@@ -140,6 +140,67 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - Prototype: `gemma4_attention_bench` on the 3060 at 24K, then `mdecl.sh`.
 - Decision: open. It is a B1 byte class, so the choice must be a fact of the arch.
 
+### Specialize whole pair stripes in Gemma 4's rounded norms
+
+The scale and vision paths launch the same pair loop for full and ragged
+rows. In particular a five-stripe row still carries a sixth masked pass.
+The independent rounded-inverse experiment saved less than five percent
+on most scale calls. Investigate removing the tail checks entirely on
+whole stripes while preserving the original CTA width and reduction tree.
+A whole stripe contains 2 * Block BF16 values. Only the exact quotient
+is specialized. Token lookup has a stricter public width guard and needs
+one extra quantization rounding. Preserve it and the existing PDL signal.
+
+Compare a full-stripe-only change to one-barrier reductions at the same
+geometry. Include a control where the eight partials are read as two
+shared four-float vectors and added in the original binary tree. Reserve
+separate scratch for the two vision passes. Keep the existing path on
+ragged rows. Expect 5–15% on small grids and modest returns once traffic
+dominates. Unexpected compiler reassociation or a resource cliff on
+larger grids would invalidate the result. Check all public embedding
+widths, odd pair tails, both rounded outputs and guards. Measure only
+whole stripes, including 1536 and 2560 with the observed token counts
+and larger vision contexts. Inspect RDC code and actual engine profiles
+before proposing production changes.
+
+The initial screen showed that short, one- or two-stripe rows have little
+predicate work to remove and some time regressions. Use the existing
+kernel there. Confirm the three-or-more full-stripe rule with a separate
+production build, a fresh seed and all untouched controls. The scope is
+scale and first norm only. Token and vision controls remain unchanged.
+
+#### Scale and first norm results
+
+Guarded scale + first norm on 8 GPUs, 2.230 → 1.573 µs, 1.405× paired, 702/704 ≥1.05×, minimum
+1.0086×. At the E2B and E4B text widths, 1.748 → 1.202 µs, 1.407× paired, 176/176 ≥1.05×,
+minimum 1.1561×. Unchanged controls 1.381 → 1.384 µs, 1.000× median, minimum 0.9655×.
+
+Screen before the guard on 8 GPUs, 1.959 → 1.405 µs, 1.328× paired, 934/968 ≥1.05×, minimum
+0.9887×. One- and two-stripe cases reached 1.107× with a minimum of 0.9887×. Three or more
+full stripes reached 1.409× with 701/704 at 1.05× and a minimum of 1.0133×. The earlier
+six-way experiment on eight GPUs reached 1.356× with 344/344 scale cases over 1.05×. The wider
+production screen exposed the misses. Some token and vision cases regressed, so both paths
+retain the original dispatch.
+
+Gemma 4 guarded graphs, 2.144 → 1.544 µs, 1.375× paired, 10/10 ≥1.05×, minimum 1.2115×.
+493/496 candidate replays matched across four runs and 493/493 belonged to groups reaching
+1.05×. 3 graph entries failed the full match. 4/4 request checks agreed on output SHA-256 and
+every non-timing counter in all four runs. C1/4/8 wall-time ratios ranged from 0.9989× to
+1.0005×.
+
+Gemma 4 before the guard, 2.256 → 1.456 µs, 1.571× paired, 25/25 ≥1.05×, minimum 1.2040×.
+2256/2268 candidate replays matched across four runs and 2256/2256 belonged to groups reaching
+1.05×. 7 graph entries failed the full match. 10/10 request checks agreed on output SHA-256
+and every non-timing counter in all four runs. C1/4/8 wall-time ratios ranged from 0.9986× to
+1.0026×. Both model widths follow the same path in both builds. A graph contains a single
+scale call. No whole-request improvement is inferred.
+
+Each GPU passed 62 untimed cases including extreme finite BF16 inputs, zeros and subnormals.
+Both outputs matched byte for byte before and after timing, including guards. Each paired
+sample averages mirrored graph launches over 24 calls. Each cell reports the median of 18
+paired ratios. Per-arm time medians are separate. Device profiles match all remaining kernel
+names, grids, blocks and call counts and average two run medians per arm.
+
 ### GV01. Direct axial position lookup for Gemma 4 vision
 
 - **Regime.** The tower adds row px and row S+py of its position table to

@@ -1101,7 +1101,9 @@ int main() {
     int failures = 0;
     for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
         for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
-    for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
+    // Every whole-stripe width plus partial rows in the adjacent dispatch classes.
+    for (int d : {512,  514,  1024, 1026, 1536, 1538, 2048, 2050, 2558, 2560, 2562, 2816,
+                  3072, 3074, 4096, 4098, 5120, 5376, 6144, 6146, 7168, 7170, 8192})
         failures += check_scale_norm(d, 5);
     for (int d : {1536, 1664, 2048, 2560, 2816, 4096, 4608, 5120, 5376}) {
         failures += check_token_norm(d, false, false);
