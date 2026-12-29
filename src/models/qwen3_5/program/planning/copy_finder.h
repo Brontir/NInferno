@@ -6,7 +6,7 @@
 // same name. CopyFinder keeps the place, goes on near it, and writes the edits it has seen into
 // what it proposes. Host-only, so CPU tests check it.
 //
-// Tokens a round, copy_proposal's and these (DECISIONS 278): a file with a name changed 31 -> 49,
+// Tokens a round, copy_proposal's and these (DECISIONS 279): a file with a name changed 31 -> 49,
 // one out of a numbered listing 4.6 -> 47, JSON with a value changed everywhere 15 -> 29, chats
 // alike.
 

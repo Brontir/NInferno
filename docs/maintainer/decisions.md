@@ -11929,7 +11929,7 @@ Under `--activations exact` the 24 answers of six conversations (first turn, the
 
 **What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
 
-## 278. A copy keeps its place: it goes on behind an edit after two equal tokens, makes the edits it has seen, and leaves out or moves a listing's line numbers (29.12, answers of two models replayed, live pairs on an RTX 4070 Ti SUPER)
+## 279. A copy keeps its place: it goes on behind an edit after two equal tokens, makes the edits it has seen, and leaves out or moves a listing's line numbers (29.12, answers of two models replayed, live pairs on an RTX 4070 Ti SUPER)
 
 **Question.** A copy (173, 175) was looked up anew each round: the last place where the text's last three to 32 tokens stood before. It broke at every occurrence of a renamed variable, needed several equal tokens again behind it, and often took them up at another place. A file read out of a listing with line numbers, as coding agents show files to a model, broke at every line.
 
