@@ -229,6 +229,32 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
 
 constexpr int kConvThreads = 256;
 
+// One batch row's ring of inputs (Inkling2ConvState), a channel at a time.
+struct ConvRing {
+    __nv_bfloat16* plane;
+    std::int64_t stride;
+    int mask, base, stored;
+    bool whole; // the call writes each of its columns, else its last three
+
+    __device__ __forceinline__ ConvRing(const Inkling2ConvState& st, int b, int tokens)
+        : plane(static_cast<__nv_bfloat16*>(st.data) +
+                (st.slots ? st.slots[b] : b) * st.slot_stride),
+          stride(st.stride), mask(st.rows - 1),
+          base(st.positions[static_cast<std::int64_t>(b) * tokens]),
+          stored(st.stored ? st.stored[b] : tokens), whole(tokens + 3 <= st.rows) {}
+
+    // The place of channel c's input `t` columns into the call (t < 0: before it).
+    __device__ __forceinline__ __nv_bfloat16& at(int t, int c) const {
+        return plane[((base + t) & mask) * stride + c];
+    }
+
+    __device__ __forceinline__ float read(int t, int c) const { return __bfloat162float(at(t, c)); }
+
+    __device__ __forceinline__ void write(int t, int c, float x) const {
+        at(t, c) = __float2bfloat16(x);
+    }
+};
+
 template <int kStep, bool Dynamic, bool Add = false, bool Tile = false>
 __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* w,
                                            const __nv_bfloat16* taps, int heads,
@@ -237,7 +263,7 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
     const int c = blockIdx.x * blockDim.x + threadIdx.x, b = blockIdx.y;
     if (c >= channels) { return; }
     const int head = Dynamic ? c / (channels / heads) : 0;
-    float* state   = st.data + (st.slots ? st.slots[b] : b) * st.slot_stride;
+    const ConvRing ring(st, b, tokens);
     x += static_cast<std::int64_t>(b) * tokens * channels;
     out += static_cast<std::int64_t>(b) * tokens * channels;
     if constexpr (Add) residual += static_cast<std::int64_t>(b) * tokens * channels;
@@ -245,9 +271,9 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
     const int first = Tile ? int(blockIdx.z) * kStep : 0;
     float u0, u1, u2;
     if (first == 0) {
-        u0 = state[c * 3];
-        u1 = state[c * 3 + 1];
-        u2 = state[c * 3 + 2];
+        u0 = ring.read(-3, c);
+        u1 = ring.read(-2, c);
+        u2 = ring.read(-1, c);
     } else {
         u0 = bf(x, std::int64_t(first - 3) * channels + c);
         u1 = bf(x, std::int64_t(first - 2) * channels + c);
@@ -288,6 +314,7 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
             } else {
                 out[i] = v;
             }
+            if (ring.whole && t < ring.stored) { ring.write(t, c, xt); }
             u0 = u1;
             u1 = u2;
             u2 = xt;
@@ -295,17 +322,18 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
         if (Tile || tokens - start <= kStep) { break; }
         start += kStep;
     }
+    if (ring.whole) { return; }
     if constexpr (Tile) {
-        // Only tile zero touches the slot. Later tiles read the three
-        // preceding inputs from the disjoint, immutable source.
+        // Tile zero alone reads the ring and writes the last inputs to it. Later tiles read the
+        // three preceding inputs from the disjoint, immutable source.
         if (first != 0) return;
         u0 = bf(x, std::int64_t(tokens - 3) * channels + c);
         u1 = bf(x, std::int64_t(tokens - 2) * channels + c);
         u2 = bf(x, std::int64_t(tokens - 1) * channels + c);
     }
-    state[c * 3 + 0] = u0;
-    state[c * 3 + 1] = u1;
-    state[c * 3 + 2] = u2;
+    ring.write(tokens - 3, c, u0);
+    ring.write(tokens - 2, c, u1);
+    ring.write(tokens - 1, c, u2);
 }
 
 template <int kStep, bool Dynamic, bool Add = false, bool Tile = false>
@@ -324,7 +352,8 @@ struct ConvPlane {
 };
 
 // A block owns 32 channels of one sequence for the entire call. Each
-// warp supplies the raw input for one token, before any in-place stores.
+// warp supplies the raw input for one token, before any in-place stores. The
+// call is longer than the ring: it writes its last three inputs.
 template <int Strip, bool Dynamic>
 __global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, int tokens,
                                   int heads, float scale) {
@@ -332,11 +361,10 @@ __global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, 
     const int b = blockIdx.y, c = blockIdx.x * 32 + threadIdx.x % 32;
     const int lane = threadIdx.x % 32, r = threadIdx.x / 32;
     const int head = Dynamic ? c / (channels / heads) : 0;
-    float* state =
-        p.state.data + (p.state.slots ? p.state.slots[b] : b) * p.state.slot_stride + 3 * c;
+    const ConvRing ring(p.state, b, tokens);
     const auto base = std::int64_t(b) * tokens;
     __shared__ float history[Strip + 3][32];
-    float carry    = r < 3 ? state[r] : 0.f;
+    float carry    = r < 3 ? ring.read(r - 3, c) : 0.f;
     const float w0 = p.weight[4 * c], w1 = p.weight[4 * c + 1], w2 = p.weight[4 * c + 2],
                 w3 = p.weight[4 * c + 3];
     for (int start = 0;; start += Strip) {
@@ -367,7 +395,7 @@ __global__ void conv_strip_kernel(ConvPlane key, ConvPlane value, int channels, 
         if (tokens - start <= Strip) break;
         __syncthreads();
     }
-    if (r < 3) state[r] = carry;
+    if (r < 3) ring.write(tokens - 3 + r, c, carry);
 }
 
 template <int Step, bool Dynamic>
@@ -924,8 +952,12 @@ void check_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, int h
     need_bf16(out, op, "out");
     need_f32(weight, op, "weight");
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
-    need(state.data != nullptr && (batch == 1 || state.slots || state.slot_stride >= 3 * channels),
-         op, "a state plane for every batch row");
+    need(state.data != nullptr && state.stride >= channels && state.rows >= 4 &&
+             (state.rows & (state.rows - 1)) == 0 && state.positions != nullptr &&
+             (batch == 1 || state.slots || state.slot_stride >= state.rows * state.stride),
+         op, "a ring of a power of two of rows for every batch row, and the positions");
+    need(state.stored == nullptr || tokens + 3 <= state.rows, op,
+         "a ring that holds every column of a call that stores some of them");
     need(weight.ne[0] == 4 && weight.ne[1] == channels && out.ne[0] == channels &&
              out.ne[1] == tokens && out.ne[2] == batch && x.ne[3] == 1,
          op, "weight [C, 4], x and out [C, T, B]");
@@ -995,12 +1027,12 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
     const bool dynamic = k.taps != nullptr;
     need(value.ne[0] == channels && value.ne[1] == tokens && value.ne[2] == batch &&
              dynamic == (v.taps != nullptr) && !overlaps(key, value) &&
-             key_state.data != value_state.data,
+             key_state.data != value_state.data && key_state.rows == value_state.rows,
          "inkling2_conv_pair", "equal shapes, matching tap modes and disjoint planes");
     const float scale = 1.f / std::sqrt(4.f * (dynamic ? 2.f : 1.f) + 1.f);
     // A temporal strip makes 16 token slices live at once. Stay on the
     // ordinary channel recurrence when that would overfill the grid.
-    if (channels % 32 == 0 && tokens >= (dynamic ? 16 : 64) &&
+    if (channels % 32 == 0 && tokens >= (dynamic ? 16 : 64) && tokens + 3 > key_state.rows &&
         std::int64_t(channels) * batch <= 64 * device_sms()) {
         constexpr int strip = 16;
         const dim3 strips(channels / 32, batch, 2);

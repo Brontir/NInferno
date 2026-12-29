@@ -169,8 +169,8 @@ private:
     }
 
     // Every visit slot's convolution history: the linear state's layer of the slot, the batch
-    // row's plane state slot `slots[b]` (FP32 [3, C] a slot, contiguous: the pool's slot axis is
-    // its outermost).
+    // row's ring state slot `slots[b]` (BF16 [C, rows] a slot; the pool's slot axis is its
+    // outermost).
     [[nodiscard]] std::vector<ops::Inkling2ConvState>
     conv_bindings(const qwen3_5::StateImageDevicePool& images, const Tensor& slots) const {
         const auto& linear = images.linear();
@@ -178,7 +178,9 @@ private:
         out.reserve(kinds_.size());
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             const Tensor conv = linear.layer_view(static_cast<std::uint32_t>(i)).conv;
-            out.push_back({.data        = static_cast<float*>(conv.data),
+            out.push_back({.data        = conv.data,
+                           .stride      = conv.ne[0],
+                           .rows        = static_cast<std::int32_t>(conv.ne[1]),
                            .slot_stride = static_cast<std::int64_t>(conv.ne[0]) * conv.ne[1],
                            .slots       = static_cast<const std::int32_t*>(slots.data)});
         }

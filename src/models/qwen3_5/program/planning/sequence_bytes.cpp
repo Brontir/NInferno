@@ -7,6 +7,7 @@
 #include "core/units.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
+#include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/sampling.h"
 
 #include <algorithm>
@@ -519,8 +520,8 @@ bool plan_kv_rows_int8(const SequencePlanImpl& plan) noexcept {
 
 // ---- Inkling 2 (a slot a visit of the looped schedule, docs/maintainer/inkling2-model.md): the
 // full visits' head-major pool, the sliding visits' rings, and each visit's convolution history
-// (FP32 [3, conv_channels] a slot, in the linear state's convolution plane; its recurrent plane
-// is one element, as the pool takes one).
+// (a ring of BF16 [conv_channels, rows] a slot, which holds the widest verify, in the linear
+// state's convolution plane; its recurrent plane is one element, as the pool takes one).
 PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl& plan) {
     const std::int32_t slots =
         state_image_slots(plan, "Inkling 2 context cache options are not normalized",
@@ -542,14 +543,15 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
                  });
     out.state_images = qwen3_5::plan_state_image_device_pool(
         builder, qwen3_5::StateImageSpec{
-                     .linear = {.layers          = shape.recurrent_layers,
-                                .conv_channels   = shape.conv_channels,
-                                .conv_width      = 3,
+                     .linear = {.layers        = shape.recurrent_layers,
+                                .conv_channels = shape.conv_channels,
+                                .conv_width    = ops::inkling2_conv_rows(
+                                    static_cast<std::int32_t>(widest_window(plan)) + 1),
                                 .value_heads     = 1,
                                 .value_head_dim  = 1,
                                 .key_head_dim    = 1,
                                 .slot_count      = slots,
-                                .conv_dtype      = DType::FP32,
+                                .conv_dtype      = DType::BF16,
                                 .recurrent_dtype = DType::BF16},
                      .hidden = shape.hidden,
                      .rings  = {{.layers   = shape.sliding_layers,

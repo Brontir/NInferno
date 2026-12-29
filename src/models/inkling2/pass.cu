@@ -1,6 +1,7 @@
 // The Inkling 2 forward over bindings (pass.h).
 #include "models/inkling2/pass.h"
 
+#include "ninferno/ops/dense_fused.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/logit_softcap.h"
@@ -65,13 +66,17 @@ std::size_t Pass::work_bytes(const Model& model, std::int32_t columns) {
 }
 
 Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& positions,
-                     const Bindings& bound, cudaStream_t s) {
+                     const Bindings& bound, cudaStream_t s, const speculation::FeatureTap* tap) {
     const std::int32_t n = tokens.ne[0], B = bound.batch;
     if (n < 1 || B < 1 || n % B != 0 || positions.ne[0] != n ||
         bound.kv.size() != static_cast<std::size_t>(slots_) ||
         bound.conv.size() != static_cast<std::size_t>(slots_)) {
         throw std::invalid_argument(
             "inkling2: a call takes T * B columns and a binding a visit slot");
+    }
+    if (tap != nullptr && (tap->slots.size() != visits_.size() + 1 || tap->lanes != nullptr ||
+                           tap->sink.ne[1] != n)) {
+        throw std::invalid_argument("inkling2: a tap names every visit and the final norm");
     }
     const std::int32_t T = n / B;
     const auto H = c_.hidden_size, D = c_.head_dim, Hq = c_.query_heads, Hkv = c_.kv_heads,
@@ -127,11 +132,21 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
         ops::rmsnorm(x, w, c_.rms_norm_eps, false, out, s);
         return out;
     };
-    // The slot's convolution state planes from channel `offset` on.
+    // The slot's convolution state from channel `offset` on, for this call.
     const auto conv_at = [&](std::int32_t slot, std::int32_t offset) {
-        ops::Inkling2ConvState st = bound.conv[static_cast<std::size_t>(slot)];
-        st.data += std::size_t(offset) * 3;
+        ops::Inkling2ConvState st = bound.conv[static_cast<std::size_t>(slot)].from(offset);
+        st.positions              = static_cast<const std::int32_t*>(positions.data);
+        st.stored                 = static_cast<const std::int32_t*>(bound.stored.data);
         return st;
+    };
+    const auto give = [&](std::size_t place, const Tensor& x) {
+        const std::int32_t slot = tap != nullptr ? tap->slots[place] : -1;
+        if (slot < 0) { return; }
+        if (tap->project) {
+            tap->project(slot, x);
+        } else {
+            ops::copy_bf16_rows(x, tap->sink.slice(0, slot * H, H), s);
+        }
     };
     std::int32_t visit_index = 0;
     const auto see           = [&](const char* name, const Tensor& t) {
@@ -179,6 +194,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                 blocks   = prelude_blocks;
             }
         }
+        give(static_cast<std::size_t>(visit_index), cur);
         const bool messages = core && pass > 0;
         auto scope          = work.scope();
         const bool full     = L.kind == LayerKind::Full;
@@ -352,6 +368,7 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
     Tensor hidden = P(kHidden);
     mix(blocks, cur, W.output_query, std::span<Tensor>(&mixed, 1));
     ops::rmsnorm(mixed, W.final_norm, c_.rms_norm_eps, false, hidden, s);
+    give(visits_.size(), hidden);
     return hidden;
 }
 

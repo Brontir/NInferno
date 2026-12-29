@@ -104,7 +104,7 @@ struct StateShape {
     std::int32_t key_dim           = 0;
     std::int32_t conv_kernel       = 0;
     // Inkling 2: the short convolutions' channels a visit slot (keys, values, the attention and
-    // the MoE outputs), each an FP32 history of three inputs; recurrent_layers counts the slots.
+    // the MoE outputs), each a ring of its inputs; recurrent_layers counts the slots.
     std::int32_t conv_channels = 0;
     // Qwen4 (docs/maintainer/qwen4-model.md): the values a cell of every attention layer's (and
     // the MTP layer's) QSA indexer cache holds (its pooled keys: 128 / compress_ratio = 32;
