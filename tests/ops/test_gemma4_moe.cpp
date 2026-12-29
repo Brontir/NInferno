@@ -1223,6 +1223,95 @@ int check_dead_expert(const Fixture& fixture) {
     return failures;
 }
 
+// Down normally reuses the storage of the two encoded planes. Give them
+// separate guards so we can inspect every byte after the actual route.
+int check_assignment_encoding(const Fixture& fixture) {
+    constexpr int tokens      = 17;
+    constexpr int groups      = kHidden / 16;
+    constexpr int assignments = tokens * kTopK;
+    constexpr int total       = groups * assignments;
+    constexpr float points[]{0.25F, 0.75F, 1.25F, 1.75F, 2.5F, 3.5F, 5.0F, 6.0F};
+    std::vector<std::uint16_t> router(tokens * kHidden), x(router.size());
+    std::vector<float> divisors(kExperts);
+    for (int e = 0; e < kExperts; ++e)
+        divisors[e] = e % 3 == 0 ? 1.0F : std::nextafter(1.0F, e % 3 == 1 ? 0.0F : 2.0F);
+    // Rotate the E4M3 codes between tokens, including groups of signed
+    // zeros and finite groups whose block scale saturates.
+    const auto encoded = [](int t, int g) {
+        if (g == 126) return 0;
+        if (g == 127) return 126;
+        return 1 + (g + 11 * t) % 126;
+    };
+    const auto element = [&](int t, int g, int pair) {
+        if (g == 126 || (g >= 127 && pair == 0)) return 0.0F;
+        if (g == 127 && pair == 7) return 4096.0F;
+        if (g >= 128 && pair == 1) return 0x1p-120F;
+        return points[pair] * static_cast<float>(decode_e4m3(encoded(t, g)));
+    };
+    for (int t = 0; t < tokens; ++t) {
+        const auto& row = fixture.token(t);
+        for (int h = 0; h < kHidden; ++h) {
+            router[t * kHidden + h] = f32_to_bf16(row.router_input[h]);
+            const float v           = element(t, h / 16, (h / 2) % 8);
+            x[t * kHidden + h]      = f32_to_bf16((h & 1) ? -v : v);
+        }
+    }
+    auto r                         = to_device(router);
+    auto input                     = to_device(x);
+    auto d                         = to_device(divisors);
+    auto weights                   = fixture.weights();
+    weights.gate_up_input_divisors = Tensor(d.p, DType::FP32, {kExperts});
+    WorkspaceArena arena(g4::route_workspace_bytes(g4::Route::PrefillA4, tokens));
+    auto ws = g4::allocate_prefill_workspace(arena, tokens);
+    GuardedDeviceBuffer codes(total * 8), scales(total), output(x.size() * 2);
+    ws.input_codes.data  = codes.data();
+    ws.input_scales.data = scales.data();
+    Tensor out(output.data(), DType::BF16, {kHidden, tokens});
+    g4::launch_prefill(Tensor(r.p, DType::BF16, {kHidden, tokens}),
+                       Tensor(input.p, DType::BF16, {kHidden, tokens}), weights, kEps, out, ws,
+                       tokens, {}, nullptr);
+    cuda_synchronize();
+    const auto ids   = from_device<int>(ws.selection.ids.data, assignments);
+    const auto slots = from_device<int>(ws.packed_index.data, assignments);
+    const auto bytes = from_device<std::uint8_t>(codes.data(), total * 8);
+    const auto block = from_device<std::uint8_t>(scales.data(), total);
+    std::vector<int> seen(assignments);
+    for (int a = 0; a < assignments; ++a) {
+        if (ids[a] < 0 || ids[a] >= kExperts || slots[a] < 0 || slots[a] >= assignments ||
+            seen[slots[a]]++) {
+            std::cerr << "Invalid A4 assignment map\n";
+            return 1;
+        }
+        const int t = a / kTopK;
+        for (int g = 0; g < groups; ++g) {
+            const int pos   = slots[a] * groups + g;
+            const int scale = encoded(t, g);
+            if (block[pos] != scale) {
+                std::cerr << "Wrong A4 scale at " << pos << '\n';
+                return 1;
+            }
+            for (int p = 0; p < 8; ++p) {
+                int expected = 0;
+                if (scale != 0) {
+                    const float numerator = element(t, g, p) * divisors[ids[a]];
+                    const float q         = numerator / static_cast<float>(decode_e4m3(scale));
+                    int code              = 0;
+                    while (code < 7 && (q > points[code] || (q == points[code] && (code & 1))))
+                        ++code;
+                    expected = code | ((code | 8) << 4);
+                }
+                if (bytes[pos * 8 + p] != expected) {
+                    std::cerr << "Wrong A4 pair at " << pos * 8 + p << '\n';
+                    return 1;
+                }
+            }
+        }
+    }
+    std::printf("A4 assignment encoding checked %d groups\n", total);
+    return codes.verify_guards("A4 codes") + scales.verify_guards("A4 scales") +
+           output.verify_guards("A4 output");
+}
+
 } // namespace
 
 int main() {
@@ -1246,6 +1335,7 @@ int main() {
                 fixture.dead_routed(), kPool);
     int failures = fixture.dead_routed() > 0 ? 0 : 1;
     failures += check_dead_expert(fixture);
+    failures += check_assignment_encoding(fixture);
     failures += check_route_boundaries();
     // The public entry over the required token counts; decode and small-T also
     // through a graph.

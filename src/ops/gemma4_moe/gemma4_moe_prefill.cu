@@ -471,24 +471,79 @@ struct Jobs {
 #ifndef NINFERNO_WITHOUT_NVFP4
 
 // ---- A4 input encoding --------------------------------------------------------------------------
-// Per expert: every packed column is the hidden state of its token encoded
-// against its expert's checkpoint divisor, sixteen values a thread.
+// For a positive E4M3 scale below saturation the group maximum bounds all
+// finite quotients. The largest relative gap is at the subnormal step, so
+// the magnitude cannot exceed 6 * 1.5 (up to FP32 rounding). Apply the
+// same residual correction as normalized_a4. Below 1/8 even a subnormal
+// quotient can only encode as zero. Preserve the sign of that zero.
+__device__ __forceinline__ float assignment_quotient(float value, float decoded, float inverse) {
+    const float q = __fmul_rn(value, inverse);
+    const float r = __fmaf_rn(-q, decoded, value);
+    return copysignf(__fmaf_rn(r, inverse, q), q);
+}
+
+__device__ __forceinline__ uint2 encode_assignment(const __nv_bfloat16* source, float divisor,
+                                                   std::uint8_t* scale_out) {
+    const uint4 a                 = load_vec<uint4>(source);
+    const uint4 b                 = load_vec<uint4>(source + 8);
+    const unsigned represented[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+    __nv_bfloat162 maxima         = __float2bfloat162_rn(0.0F);
+    float2 values[8];
+#    pragma unroll
+    for (int p = 0; p < 8; ++p) {
+        const auto pair = load_vec<__nv_bfloat162>(&represented[p]);
+        maxima          = __hmax2(maxima, __habs2(pair));
+        values[p]       = __bfloat1622float2(pair);
+    }
+    const float2 pair  = __bfloat1622float2(maxima);
+    const float high   = fmaxf(pair.x, pair.y);
+    const float scale  = __fdiv_rn(divisor * high, 6.0F);
+    const auto encoded = __nv_cvt_float_to_fp8(scale, __NV_SATFINITE, __NV_E4M3);
+    // Consume the destination before starting the sixteen quotients. The
+    // packed-index load can overlap both the input and the divisor reads.
+    *scale_out = encoded;
+    uint2 result{};
+    if (!encoded) return result;
+    // At saturation the encoded scale no longer bounds the numerator.
+    // Keep the original division there, also for exceptional divisors.
+    const float decoded = decode_nvfp4_e4m3(encoded);
+    if (encoded >= 0x7e) {
+#    pragma unroll
+        for (int p = 0; p < 8; ++p) {
+            values[p].x = __fdiv_rn(values[p].x * divisor, decoded);
+            values[p].y = __fdiv_rn(values[p].y * divisor, decoded);
+        }
+    } else {
+        const float inverse = __frcp_rn(decoded);
+#    pragma unroll
+        for (int p = 0; p < 8; ++p) {
+            values[p].x = assignment_quotient(values[p].x * divisor, decoded, inverse);
+            values[p].y = assignment_quotient(values[p].y * divisor, decoded, inverse);
+        }
+    }
+    pack_nvfp4_e2m1x16(values, result.x, result.y);
+    return result;
+}
+
+// Read in token and rank order. Only the stores depend on the assignment
+// permutation. The per-token route and both GEMMs retain their layouts.
 __global__ __launch_bounds__(256) void quantize_per_expert_kernel(
-    const __nv_bfloat16* __restrict__ x, const int* __restrict__ packed_token,
-    const int* __restrict__ packed_expert, const float* __restrict__ divisors, int assignments,
+    const __nv_bfloat16* __restrict__ x, const int* __restrict__ packed_index,
+    const int* __restrict__ ids, const float* __restrict__ divisors, int assignments,
     std::uint8_t* __restrict__ codes, std::uint8_t* __restrict__ scales) {
     constexpr int kGroups = kHidden / 16;
+    static_assert(kSliceMax <= INT32_MAX / kHidden);
+    static_assert(kSliceMax <= INT32_MAX / kTopK / (kHidden / 2));
     const int task =
         static_cast<int>(blockIdx.x) * static_cast<int>(blockDim.x) + static_cast<int>(threadIdx.x);
-    if (task >= assignments * kGroups) { return; }
-    const int packed                  = task / kGroups;
-    const int group                   = task - packed * kGroups;
-    const Nvfp4QuantizedK16 quantized = quantize_nvfp4_k16(
-        x + static_cast<std::int64_t>(packed_token[packed]) * kHidden + group * 16,
-        divisors[packed_expert[packed]]);
-    store_vec(codes + static_cast<std::int64_t>(packed) * (kHidden / 2) + group * 8,
-              make_uint2(quantized.codes_lo, quantized.codes_hi));
-    scales[static_cast<std::int64_t>(packed) * kGroups + group] = quantized.scale;
+    if (task >= assignments * kGroups) return;
+    const int assignment = task / kGroups;
+    const int group      = task % kGroups;
+    const int token      = assignment / kTopK;
+    const int at         = packed_index[assignment] * kGroups + group;
+    const auto code =
+        encode_assignment(x + token * kHidden + group * 16, divisors[ids[assignment]], scales + at);
+    store_vec(codes + at * 8, code);
 }
 
 // Per token: one encoding of each token, against a divisor taken from its own
@@ -1122,7 +1177,7 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
         } else {
             const int tasks = assignments * (kHidden / 16);
             quantize_per_expert_kernel<<<(tasks + 255) / 256, 256, 0, stream>>>(
-                expert_input, packed_token, packed_expert, gate_up_inputs, assignments, input_codes,
+                expert_input, packed_index, ids, gate_up_inputs, assignments, input_codes,
                 input_scales);
         }
         CUDA_CHECK(cudaGetLastError());

@@ -1482,6 +1482,203 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (top-1 99.135 %, PPL ratio 1.0001). Within the bound: Z's f16 operands add no measurable error.
 - **Decision.** Kept (PR #1277).
 
+### Split Gemma 4 routed A4 input encoding into paired lanes
+
+One thread per K16 group currently loads sixteen BF16 inputs
+in two interleaved vectors, reads token and expert maps and
+encodes its own scale and codes. It performs sixteen exact
+FP32 divisions. The dense encoder in #2085 already has a
+corrected quotient. Compare that implementation directly in
+the same routing kernel before crediting any new gain.
+
+Give one group to two adjacent lanes loading eight values
+apiece. This maps sixteen consecutive input bytes to each
+lane and halves the live working set. Share the group
+maximum using a two-lane shuffle and keep the original
+multiply, E4M3 conversion and E2M1 tie behavior. Map one warp
+to sixteen groups of one token. Compare ordinary packed
+order to traversing token and rank and scattering through
+the inverse assignment permutation. With that traversal
+test computing two or four ranks in one visit to an input
+group. Terminate inactive groups only in whole pairs.
+
+Expect 5–20% over the existing split quotient on long rows,
+potentially neutral at very small assignments. Require
+matching scale and code bytes against both the existing
+kernel and the exact dense quotient port. Include random,
+disjoint, clustered and repeated choices, permuted local
+ranks, zero groups, signed values, BF16 extrema, non-finite
+values and scale saturation. Keep the per-token option and
+the wide grouped GEMMs unchanged.
+
+### Encode routed A4 groups in source order without a dependent input address
+
+Compare a second source-order mechanism to the two-lane
+experiment. Keep each complete K16 group in one thread.
+Traverse the original token and rank so the BF16 loads can
+start before the routing metadata arrives. The inverse map
+supplies only the destination address. Fuse one, two or four
+ranks per CTA and retain the rounded numerator for each rank
+separately. Compare one CTA of 176 threads per assignment to
+an even warp-aligned grid. For the unshared form test the
+BF16 pair maximum before unpacking all sixteen FP32 values.
+All-NaN groups must have the same maximum as starting from
+zero and taking fmaxf.
+
+Compare the exact code and scale bytes with the expert
+encoder and the direct dense correction port from #2085.
+Use the same mixed routes and saturation checks as the
+two-lane experiment. Expect 5–15% over the correction port
+on short mixed-expert calls from removing a dependent read.
+Long calls may lose to more fragmented stores.
+
+### Move the quotient range test from sixteen values to one encoded group
+
+The dense reciprocal control validates two estimates per
+scalar for signed zero and overflow. For a finite, nonzero
+group scale which is below the largest E4M3 code, the group
+maximum times its divisor bounds every finite numerator.
+In that case there cannot be a large quotient. Compare one
+group check with sixteen upper-bound checks and keep the
+existing helper for saturated groups. Keep the pre-rounded
+FP32 multiplication intact.
+
+Test three separate lower-bound treatments. Keep the lower
+test, restore the sign of the initial estimate after the
+correction, or reverse the subtraction and the residual FMA
+together. The last variant can preserve negative zero without
+a selection, but treat it as an experiment until tiny values
+have a complete proof. No rounded code can cross the first
+E2M1 boundary when the quotient is below one eighth.
+Compare all scale bytes, signed zeros and saturation extremes
+with both published numerical references. Run CPU differential
+checks for every nonzero E4M3 scale at the E2M1 boundaries
+and near underflow. Reject any unsupported rounding shortcut.
+
+Expect 5–15% over the dense quotient port at large token counts.
+The extra branch or larger code footprint may erase the gain
+on a short row. Repeat in both packed and source order.
+
+### Credit only the complete Gemma 4 A4 route map and pack
+
+Two drafts remove adjacent launches in different ways. #2138
+retains the scan and writes the maps when packing an expert.
+#2198 retains the per-expert encoder and writes the maps as
+part of the prefix. They cannot both remove the shared index
+launch. Measure both original policies and master as a
+scan-through-pack span on the very same assignments. Compare
+the winner per case with the corrected dense codec and the
+source-order and packed-order group-guard experiments.
+
+Include a control where the #2138 single-CTA-per-assignment
+encoder is itself given the group check. Do not count
+unchanged fallbacks as wins. Require identical codes, scales,
+expert IDs, token IDs, inverse maps, job metadata and segment
+offsets. Validate untouched scratch and the exact boundary
+of each earlier draft. Predict a small separation on short
+slices, where both earlier paths still launch twice. Above
+32 tokens the fused scan and corrected codec should benefit
+different work and exceed master by 20–50%.
+
+### Publish routed scales before converting the sixteen code values
+
+The integrated implementation delayed the packed-index load
+until after computing the codes. In the screening kernel that
+read precedes the dependent load of the expert divisor. The
+first complete production sweep still cleared 5% against both
+older PRs in 259 of 264 cases. Its median dropped from 1.179x
+in screening to 1.136x after integration.
+
+Move only the scale store before the quotient and conversion
+branches. Consume the destination earlier, so the load can
+overlap the divisor and activation reads. Use 32-bit offsets
+for this single bounded operator only, with static assertions
+for both planes at kSliceMax. Repeat against both published
+drafts and the first integration, then inspect instructions.
+Expect 2–6% beyond the first integration. Reject a change in
+any output map, code, scale, or guard byte.
+
+**Decision.** Keep one source-order K16 group per thread on top of #2198.
+
+The eight-arm experiment uses its own labels. The shared index launch can only be removed
+once. A is the split master. B (#2138) keeps scan separate and folds index into packing
+through T32. C (#2198) combines scan with index through T256 and leaves packing separate.
+F starts from C, including the split fallback above T256. The comparison covers the
+complete interval from scan through the end of packing. For each case choose the lowest
+median time among A, B and C. Across the 264 cases C won 181, B won 61 and A won 22. Above
+T256 all three controls issue the same operations.
+
+Against that per-case baseline, 4.158 → 3.424 µs, 1.185× paired, 264/264 ≥1.05×, minimum
+1.0727×. The weakest case was T257 with random experts on RTX 5090. The threshold held in
+2633/2640 paired rounds and in every round for 259/264 cases. Restricting to T17–4096
+gives 1.197× and 232/232 ≥1.05×. The short widths include small slices of a larger
+prefill. Single-token decode and default small-T dispatch are unchanged.
+
+D is an experimental direct port of the dense #2085 helper into C. E is the first
+production integration. G and H use the index-plus-pack organization of #2138 through T32,
+with the dense helper or a group check. Larger G/H cases use C with those respective
+codecs. Against the fastest A/B/C/D, F gave 1.063× paired with 26 cases below parity.
+Against all seven controls, including our earlier prototype, F gave 1.027× with 66 cases
+below parity. The minimum there was 0.9246× for T80 and random experts on RTX 5070 Ti.
+There is no per-card tuning or runtime search.
+
+The initial two-lane designs missed the forecast. Against the faster original encoder or
+dense port their paired medians ranged from 0.894× to 1.001×. Reusing the same group for
+four ranks with the final correction improved the encoder at T512–4096 (1.329×) but fell
+to 0.667× through T32. The one-rank version gave 1.111× across 144 isolated cases with a
+minimum of 0.9930×. Reversing the residual subtraction without restoring the sign failed
+negative-zero controls.
+
+The isolated prototype reached 1.179× over A/B/C on the full chain. The first integration
+issued the packed-index load after most arithmetic and reached 1.136× with five cases
+below 1.05×. Publishing scales early and using bounded offsets brought the load back ahead
+of the divisor fetch. In the new sweep F improved 1.044× over E, within the predicted
+2–6%. The change is part of this single encoding improvement. On SM120a, SM120f and SM121a
+ptxas used 41 registers and no spills. The last two targets were compile checks only.
+
+Gemma 4 26B-A4B NVFP4, RTX 5090, A4 prefill, BAAB with A at #2198 and B using the new
+encoder. The 8 matched groups cover 780 calls in each arm. Encoder 1.6488 → 1.4591 µs,
+1.1591× median, 8/8 ≥1.05×, minimum 1.1182×. Map plus pack 2.7457 → 2.5733 µs, 1.0804×
+median, 8/8 ≥1.05×, minimum 1.0618×. Including the launch gap 3.5048 → 3.2444 µs, 1.0868×
+median, 8/8 ≥1.05×, minimum 1.0684×. The lowest ratio of the faster A to the slower B
+across matched groups was 1.1143× for encoding and 1.0505× for the complete span. The
+median ratio through the final expert reduction was 1.0033×.
+
+Separate ABBA requests matched both checks in every arm. Prompt timings gave
+1.0011×/0.9996×. Steady generation C1/C4/C8 gave 0.9998×/1.0000×/1.0020×. The claim is
+local to prefill encoding.
+
+The two BF16 maxima start at zero and ignore NaNs, as in the original FP32 maximum. Every
+finite BF16 value is exactly representable in FP32. Keep the rounded FP32 multiplication
+by the checkpoint divisor and the original scale calculation. Code zero still emits all
+zeros. Codes at or above 0x7e take the original division path, including saturation.
+
+For scale codes 1–125 the largest upper half-step is half the decoded scale. Every finite
+numerator is bounded by the rounded group maximum times the divisor. Its normalized
+magnitude is at most 9 up to FP32 rounding. This permits one shared reciprocal and one
+group check. In [1/8, 8] use the residual correction from #2085. The decoded scale is an
+integer at most 15 times a power of two. The exact quotient is at least 1/30 ulp from a
+binary32 midpoint, well outside the O(2^-46) relative error before the final FMA rounds.
+Smaller values encode as zero and values above 8 saturate. Restore the sign of the
+estimate to preserve negative zero.
+
+The existing assignment map is a permutation. Each K16 group writes one scale byte and one
+eight-byte word into that assignment's slot. The next consumer runs after the encoder on
+the same stream. The 4096-token slice limit bounds the input to 11,534,336 BF16 elements
+and the code plane to 46,137,344 bytes. Static assertions guard both 32-bit offsets.
+
+RTX 5070 Ti and 5090 passed 80 additional controls and 132 timed cases apiece. Check the
+two counts, all populated jobs and columns, offsets, three maps, scratch usage and
+canaries against a serial reference. Compare every code and scale byte to the original
+encoder, including signed zeros, nonfinite BF16s, tiny groups and saturation. A CPU check
+of 37,276,586 signed inputs per mode across all positive finite E4M3 scales found zero
+code differences with FTZ/DAZ off and on. This is a sampled differential check.
+
+The Gemma 4 MoE test passed on both boards. Separate guarded buffers preserve both encoded
+planes past the final projection for the new check of 23,936 K16 groups. Check each scale
+and both signs of each pair around the E2M1 midpoints, divisors adjacent to one, tiny
+inputs, zeros and finite saturation. Verify the slot permutation and expert bounds.
+
 ### AA. R8's pre-quantized activation laid group-major (#1248, PR #1348): built before its entry
 - **Regime.** R8 (the W4A8 / k-quant dp4a decode kernel) at verify widths T 2-8, where it reads
   the quantizer's pre-quantized codes and scales from global memory. Profile of q6k add 4096 x
