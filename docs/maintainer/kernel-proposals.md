@@ -1662,6 +1662,108 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   by side, 514 and 503 us at 1024; one CTA over all sixteen slices, 268 and 350, but 87 and 131 at
   32.
 
+### Specialize row transitions inside a Gemma 4 gate warp
+
+S3 streams 352 packets of 32 hidden values per warp. A packet
+index divided by 88 determines one of four accumulators. Only
+three of eleven warp loads cross a row boundary, at lanes 24, 16
+and 8. The other eight have a uniform destination. Build those
+bounds into the unrolled loop. Resolve the 88-packet modulo by
+one conditional subtraction on the crossing steps. Use the same
+geometry when requesting the adjacent E4M3 scale pair.
+
+Preserve each lane's addition sequence including the final add
+of positive zero after the last nonzero contribution whenever its
+row ends early. Do not remove the warp sum or change the gelu
+epilogue. Compare an address-only arm and an accumulator-only
+arm with both together. Separately test making the inactive
+ordering explicit in a fixed three-contribution row traversal.
+No approximation or producer/consumer layout change.
+
+The T8 NVFP4 graph paid 2222 µs across 30 S3 calls on SM120.
+Predict 5–12% on repeated experts and less with disjoint weights.
+Treat both SM120 boards as required for adoption. Compare all
+activation words with the unmodified S3 for repeated, mixed and
+disjoint experts at T2–16, forced widths, prefetch on and off as
+in production. Require the exact choice to survive a real graph.
+
+### Decode a packed gate word once for two tokens
+
+Within S3 all tokens in a CTA use the same eleven E2M1 chunks.
+The block stages two tokens at a time but decodes each chunk
+independently for each token. Test folding the item loop into
+the chunk dot for complete pairs. Decode eight weights, run the
+unchanged eight-value inner product on each staged token, and
+discard the weights. Keep the scalar path for the last singleton
+so it never reads the second shared tile. Preserve the FP32
+addition order within each lane, between lanes and in GeGLU.
+Keep the opaque register barrier before each packed decode so the
+external loop never carries widened E2M1 weights.
+
+Compare the pair loop alone, its combination with static row
+transitions and an unconditional two-token variant that aliases
+item zero when the second token is missing. Expect a 5–15% gain
+on repeated experts and possible regressions on disjoint tokens
+from instruction-cache footprint or register spills. Reject
+regressions on mixed or disjoint rows. Inspect ptxas and verify
+all activation words and guards on both SM120 boards.
+
+### Keep the S3 working set in registers with two resident blocks
+
+The SM120a compiler spills 36 bytes each way per lane with the
+original three-CTA bound. The fixed scale addressing cuts that
+to 28 bytes. Pair decode spills at least 68 bytes of stores and
+136 bytes of loads. Compare allowing two resident CTAs, then
+partition staging into two sets of four warps so the front half
+of shared memory holds one token only. The latter is a separate
+experiment if register pressure remains the limiting resource.
+
+Use the same 32 controls and 28 timed probes across repeated,
+mixed, disjoint and 16-way pools. Test three-CTA and two-CTA
+bounds for the original, row-only, address pair, and decoded
+pair variants. Inspect registers, spills and occupancy before
+recommending any version. Expect 5–10% for repeated pairs,
+with a possible loss to exposed DRAM latency when experts are
+mostly singletons.
+
+#### Measurement and limits
+
+Allow two resident 256-thread blocks and simplify the unrolled row transitions in
+small_t_gate_up_kernel. One lane carries eleven packed code words across the token loop. On
+SM120a, ptxas moved from 80 registers with 36 bytes each of spill stores and loads to 123
+registers with no spills. Shared storage stays at 25,600 bytes. This trades a third resident
+CTA for more registers per lane.
+
+Direct comparison with 2206ee76a at T2–16 on both SM120 GPUs. 92.513 → 82.797 µs, 1.069×
+paired, 158/240 ≥1.05×, minimum 0.9996×. With the PDL attribute on, 89.645 → 82.667 µs,
+1.068× paired, 76/120 ≥1.05×, minimum 0.9996×. The forced calls at T1 and above T16 gave
+188.536 → 178.755 µs, 1.081× paired, 36/48 ≥1.05×, minimum 1.0224×.
+
+C changes only the block bound. It measured 92.513 → 83.412 µs, 1.061× paired, 148/240
+≥1.05×, minimum 1.0079×. D uses the new geometry with the original bound and measured 92.513
+→ 88.537 µs, 1.037× paired, 42/240 ≥1.05×, minimum 1.0088×. Most of the gain comes from
+eliminating spills. The geometry was worth 1.008× over the best control and does not qualify
+as a second optimization.
+
+Against the fastest of A, C and D per case, 83.412 → 82.797 µs, 1.008× paired, 0/240 ≥1.05×,
+minimum 0.9713×. This includes the two partial implementations in the same experiment. 13
+cases fell below parity against these controls.
+
+Decoding each E2M1 word once for two tokens looked useful when experts repeated. With three
+resident blocks the pair implementation reached 0.981× overall and the worst case reached
+0.8433×. Even after relaxing that bound the paired implementation with fixed scale
+addressing gave 1.012×, minimum 0.8845×. Disjoint rows lost too much. Keep the original
+one-token decode.
+
+Gemma 4 26B-A4B NVFP4 on a 5090. Sum 30 launches per graph replay. 4/4 graph signatures
+reached 1.05× with a median of 1.113×. The lowest ratio of the faster A run to the slower B
+run was 1.0800×. The matched groups covered 398/401 candidate replays and 398 belonged to
+groups reaching 1.05×. 3 candidate replays at T5 lacked a four-way match.
+
+Unprofiled requests (ABBA) matched 2/2 output hashes and counters. Steady generation per
+step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.0411×), C8 5.5360 →
+5.2820 ms (1.0481×). Prompt ratios were 1.0026×, 1.0000×.
+
 ### AC. Qwen4 QSA union-sparse attention (agent C, feat/qwen4-c)
 - Regime: Qwen4-35B-A3B attention layers (D256, 16/2), decode and verify, T 1..16, B 1..8, contexts
   above 2051 keys, BF16 / FP8 / INT8 paged KV; first boards RTX 4070 Ti (sm_89).
