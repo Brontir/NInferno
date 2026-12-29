@@ -1167,6 +1167,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
             failures += fixture.run(execution, t, 0, t == 9 || t == 13 || t == 16);
         }
     }
+    {
+        // Force actual prefill, including widths normally handled by small-T.
+        // Cross the tile and mask boundaries with the same tied router data.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {1, 7, 8, 9, 15, 16, 17}) {
+            failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 16);
+        }
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {

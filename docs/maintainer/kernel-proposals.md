@@ -3084,6 +3084,75 @@ eight-stream graph uses the other kernel. This is measured against
 the one-row SIMT kernel from #2080. It does not change the MMA stage
 or the later selection and indexing kernels.
 
+### SparseMoE prefill, warp reductions over the complete score plane
+
+The read-only score plane has 256 experts per token and one shared gate.
+On 2206ee76a the Qwen4 35B NVFP4 graph spends about 67 µs in 40
+selection and histogram launches at four or eight streams. A lane owns
+IDs separated by 32. The original sorting network exchanges eight 64-bit
+keys in each of five merges, about 80 shuffle instructions per warp plus
+the compare-exchanges. The proposed selector uses eight pairs of 32-bit
+warp reductions. For each rank, reduce the full score key, take the
+minimum matching ID across lanes, and remove that ID only. At most
+eight original FP32 values per token are reloaded. Their sector count can
+be high, but the preceding loads have just brought in the same scores.
+
+The eight serial rounds are the main risk. A related single-reduction
+idea in Gemma 4 depends on contiguous IDs within a lane. It cannot
+break ties in this layout. A six-way exploratory sweep on 3090, 4060 Ti
+and 5070 Ti found the second ID reduction plus a winner reload competitive.
+Before the final validation, expect 1.05–1.35× for T12/24, and 1.1–1.8×
+for T512+ over the bitonic baseline. Check fresh inputs in opposite
+orders, both cache states and the selection kernel in the real model.
+Verify the winner IDs, softmax, shared scale, counts and rank permutations
+with collisions, signed zeros and nonfinite scores. Keep the existing
+selector on SM70 and SM75 and for decode and small-T partition kernels.
+
+### SparseMoE prefill, composing selection with a two-tile route
+
+For indexed gate/up, at most 16 tokens give at most 128 assignments.
+An expert gets at most one per token, hence at most one job for both
+the 32- and 64-column schedules. Track token membership in a shared
+mask. A single packed scan gives both the assignment and job offsets.
+Rank a token by the population of lower bits. Emit both maps from the
+original registers, keeping the count-plane alias behind a CTA barrier.
+Maintain tile-local ranks and bases for comparison and for slice tails.
+
+On one route tile the control is the existing NVFP4 fused path. On
+two it is the existing histogram plus indexed scan. A prototype with
+full writes won by 1.09–1.37× against the faster of those paths and a
+selector-only variant on widths 1 through 16. The gain stopped being
+consistent at three tiles. Beyond two, retain the multi-CTA route.
+Before building the integrated change, expect a 10–30% shorter
+selection and indexing interval at two tiles. Check both job widths,
+ragged final slices, distinct and colliding assignments, the actual
+workspace alias, graph capture and both boundaries. The 512-thread
+CTA and the extra mask dependencies are the main risks.
+
+### SparseMoE prefill, validation of exact selection and route masks
+
+Compared against 2206ee76a on 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti
+Super, 4090, 5070 Ti and 5090. At T1–16 the indexed route took 3.502
+→ 2.569 µs (geometric means), 1.363× across 256 pairs. Each
+case uses the faster median of the two shipping schedules. Including
+the Q8 gather gave 5.013 → 3.785 µs, 1.325× across another 256.
+All 512 paired medians and their lower deciles cleared 1.05×.
+Each graph used 48 score planes, either warmed or after a 160 MiB
+write before the graph. The cache treatment is per graph. At T17–2047
+the selector alone took 3.548 → 2.824 µs, 272/304 at 1.05× or better.
+The selector by itself lost up to 3.2% on short inputs. The launch
+therefore uses the combined path for all one- and two-tile prefills
+on SM80 and above. Older builds retain the original selector.
+
+On Qwen4 35B A3B NVFP4 on a 5090, each matching four-stream graph
+spent about 112 → 87 µs selecting and indexing forty layers. At eight
+streams the scan remains separate. Selection took 67 → 61 µs and the
+scan stayed near 45 µs. Two unprofiled runs at one, four and eight
+streams gave step ratios from 0.994× to 1.004×. No end-to-end gain
+is established. The forced-prefill test also exposes a pre-existing
+reference error for NVFP4 below the normal crossover. At those widths
+the forced route already rounds to FP4 on the baseline.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
