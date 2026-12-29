@@ -108,12 +108,11 @@ enum class DrafterOp { Linear, LinearAdd, LinearSwiGlu, Generic };
  *
  * @par Supported execution domain
  * Registered execution uses RowSplit Q4_G64_FP16, Q5_G64_FP16, Q6_G64_FP16, or Q8_G32_FP16 weights
- * with FP16 scales, block-scaled NVFP4 weights, row-scaled FP8_E4M3FN_ROW_BF16 and
- * FP8_E4M3FN_ROW_F32 weights (one registry for both, "FP8" below), plus registered contiguous
- * BF16 problems. Each format owns a finite registry of exact physical weight problems and selects
- * its kernel internally; a valid encoding and alignment do not imply arbitrary N/K support. FP8
- * currently registers `[N,K]` in `{[14336,5120], [16384,5120], [34816,5120], [248320,5120],
- * [5120,6144], [5120,17408]}` at every positive T. The current NVFP4
+ * with FP16 scales, block-scaled NVFP4 weights, row-scaled FP8_E4M3FN_ROW_BF16 or _ROW_F32
+ * weights, plus registered contiguous BF16 problems. Each format owns a finite registry of exact
+ * weight problems and selects its kernel internally; a valid encoding does not imply arbitrary
+ * N/K support. FP8, of either row scale, registers `[N,K]` in `{[14336,5120], [16384,5120],
+ * [34816,5120], [248320,5120], [5120,6144], [5120,17408]}` at every positive T. The current NVFP4
  * problems register the five non-vocabulary FP8 geometries and accept every positive T. NVFP4 also
  * registers the Gemma 4 problems `{[8192,2816], [1024,2816], [2816,4096], [2816,8192],
  * [2816,2112], [16384,5376], [18432,5376], [2048,5376], [43008,5376], [5376,8192], [5376,16384],
