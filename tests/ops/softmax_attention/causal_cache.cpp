@@ -2672,6 +2672,19 @@ int run_graph_envelope_cases(DeviceExecutionView execution, KvCacheStorage stora
         failures += run_batch_case(execution, geometry, storage, replay, 65536);
         constexpr std::array<std::uint32_t, 3> batch_limits{64, 65536, 256};
         failures += run_batch_case(execution, geometry, storage, replay, 65536, batch_limits);
+        // Exercise the packed gated merge with a live split count that
+        // changes under capture, a masked tail and a disabled request.
+        BatchAttentionCase panels{6,
+                                  {0, 60, 127, 17, 0, 61, 128, 253},
+                                  {6, 3, 5, 6, 0, 1, 4, 6},
+                                  {7, 6, 5, 4, 3, 2, 1, 0},
+                                  MappingPattern::Fragmented,
+                                  8967u,
+                                  true,
+                                  {{0, 60, 127, 17, 0, 61, 128, 253},
+                                   {510, 255, 0, 513, 62, 1, 61, 129},
+                                   {7, 3, 125, 64, 0, 5, 15, 2}}};
+        failures += run_batch_case(execution, geometry, storage, panels, 2048);
     }
     return failures;
 }
