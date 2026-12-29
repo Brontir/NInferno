@@ -309,7 +309,7 @@ Speculation follows `--spec` (see the options table). One backend per Engine.
 - `--lm-head-draft` needs a selected backend.
 - Qwen4-35B-A3B: its MTP block is part of the model, so MTP needs no separate download. The
   DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2, `--with-drafters` for a GGUF) runs, but the
-  default `--spec auto` does not choose it in this release: on chat prompts it loses to MTP
+  default `--spec auto` does not choose it in this release: on prose it loses to MTP
   ([#1367](https://github.com/Brontir/NInferno/issues/1367)). `auto` runs MTP with the ranked draft
   head, at depth 3 on unsloth's files of 2026-12-07 and depth 2 on the earlier ones
   ([#1438](https://github.com/Brontir/NInferno/issues/1438)).

@@ -11830,3 +11830,31 @@ Under exact activations: RTX 5090 Glimmer at four requests 112 -> 112, RTX 4090 
 **Left.** The experts of Gemma 4 26B are not the ring tile's. On an RTX 3060 the tile is behind the register MMA to 16 columns. The wide tile is ahead of both at 32 columns there and has no NVFP4 rule yet.
 
 **What would reverse it.** A model whose rounds lose accuracy at 8 bits that its prompts at 4 bits do not.
+
+## 273. Qwen4's DFlash2 drafter reads the row the next layer reads, not the streams' mean (29.12, two boards)
+
+**Question.** RadixArk's card gives the drafter 4.66 tokens a step (greedy, six datasets). Here it gave 2.1 on prose, 2.9 on code and 3.1 on JSON, on an RTX 3090 and an RTX 5090 alike, and lost to MTP everywhere.
+
+**Cause.** A tapped layer of Qwen4 leaves four hyper-connection streams. The drafter was given their mean, after llama.cpp's `hc_stream_mean`. SGLang, where the drafter is served, records the hidden state after the next layer's hyper-connection read: the gated mix of the streams that layer's attention gets.
+
+**Decision.** The feature of target layer i is the mixed row of layer i + 1, and of the head mix after the last layer. The verify already computes it, so a tap copies a row and forms none; `qwen4_hc_combine_mean` and `qwen4_hc_stream_mean` had no other reader and are removed. A target's tokens do not depend on it: only which drafts it keeps.
+
+**Measured.** One request, greedy, 256 tokens, thinking off, seven drafts, decode tokens a second (accepted drafts of the proposed):
+
+| board, weights | prose | code | JSON | an edit of a file |
+|---|---:|---:|---:|---:|
+| RTX 5090, NVFP4 | 329 (15 %) -> 401 (21 %) | 458 (26 %) -> 661 (44 %) | 485 (29 %) -> 788 (56 %) | 656 (44 %) -> 1176 (91 %) |
+| RTX 3090, UD-IQ3_XXS | 219 (15 %) -> 238 (17 %) | 307 (27 %) -> 430 (43 %) | 323 (29 %) -> 401 (40 %) | 438 (47 %) -> 733 (87 %) |
+
+Against the MTP of an automatic start, forty ordinary questions, one request, tokens a second by kind of text:
+
+| board | drafter | thinking | code | mathematics | prose | all |
+|---|---|---:|---:|---:|---:|---:|
+| RTX 5090 | MTP, 3 drafts | 623 | 579 | 657 | 410 | 509 |
+| RTX 5090 | DFlash2, 7 drafts | 608 | 645 | 766 | 334 | 480 |
+| RTX 3090 | MTP, 3 drafts | 389 | 368 | 423 | 266 | 327 |
+| RTX 3090 | DFlash2, 5 drafts | 434 | 426 | 487 | 243 | 334 |
+
+**Left.** An automatic start still takes MTP: neither drafter leads on every kind of text, and the profiles of DFlash2 for this model were measured on the wrong feature (#1367). They have to be measured again before the choice may name it.
+
+**What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.

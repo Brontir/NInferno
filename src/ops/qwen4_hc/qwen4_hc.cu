@@ -35,7 +35,6 @@
 #include <cuda_fp16.h>
 
 #include <algorithm>
-#include <limits>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -1661,52 +1660,6 @@ __global__ void combine_bf16_kernel(const float* res, const __nv_bfloat16* block
     }
 }
 
-__global__ void stream_mean_kernel(const float* res, int hidden, long long count,
-                                   __nv_bfloat16* out) {
-    const long long idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (idx >= count) { return; }
-    const int t = static_cast<int>(idx / hidden), c = static_cast<int>(idx % hidden);
-    const float* x = res + static_cast<long long>(t) * S * hidden + c;
-    float acc      = x[0];
-#pragma unroll
-    for (int s = 1; s < S; ++s) { acc += x[static_cast<long long>(s) * hidden]; }
-    out[idx] = __float2bfloat16(acc * (1.0F / S));
-}
-
-struct MeanOutput {
-    __nv_bfloat16* data;
-    std::int64_t column_stride;
-    std::int64_t lane_stride;
-    const std::int32_t* lanes;
-    const std::int32_t* valid;
-};
-
-// A Qwen4 feature tap reads only the mean. Grid Y selects the
-// column in a request, Z the request within a verification batch.
-template <bool Scatter>
-__global__ void combine_mean_kernel(const float* res, const __nv_bfloat16* block,
-                                    const float* inject, int hidden, int tokens, MeanOutput out) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= hidden) return;
-    for (long long t = blockIdx.y; t < tokens; t += gridDim.y) {
-        long long source = t, dest = t * out.column_stride + c;
-        if constexpr (Scatter) {
-            if (t >= out.valid[blockIdx.z]) return;
-            source += blockIdx.z * static_cast<long long>(tokens);
-            dest += out.lanes[blockIdx.z] * out.lane_stride;
-        }
-        const float b = __bfloat162float(block[source * hidden + c]);
-        float acc     = 0;
-#pragma unroll
-        for (int s = 0; s < S; ++s) {
-            const auto i  = source * S + s;
-            const float v = fmaf(2.0F * sigmoidf_(inject[i]), b, res[i * hidden + c]);
-            acc           = s == 0 ? v : acc + v;
-        }
-        out.data[dest] = __float2bfloat16(acc * (1.0F / S));
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Host side.
 
@@ -2477,69 +2430,6 @@ void qwen4_hc_combine_bf16(const Tensor& residual, const Tensor& block_out, cons
         static_cast<const float*>(residual.data), static_cast<const __nv_bfloat16*>(block_out.data),
         static_cast<const float*>(inject.data), hidden, tokens,
         static_cast<__nv_bfloat16*>(out.data));
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void qwen4_hc_stream_mean(const Tensor& residual, Tensor& out, cudaStream_t stream) {
-    const char* op = "qwen4_hc_stream_mean";
-    need(is_bf16(out) && out.ne[2] == 1 && out.ne[3] == 1, op, "out must be BF16 [H, T]");
-    const int hidden = out.ne[0], tokens = out.ne[1];
-    need(is_f32(residual) && residual.numel() == static_cast<long long>(S) * hidden * tokens, op,
-         "residual must be FP32 [4H, T]");
-    const long long count = static_cast<long long>(hidden) * tokens;
-    stream_mean_kernel<<<static_cast<unsigned>((count + 255) / 256), 256, 0, stream>>>(
-        static_cast<const float*>(residual.data), hidden, count,
-        static_cast<__nv_bfloat16*>(out.data));
-    CUDA_CHECK(cudaGetLastError());
-}
-
-void qwen4_hc_combine_mean(const Tensor& residual, const Tensor& block_out, const Tensor& inject,
-                           Tensor& out, cudaStream_t stream, const Tensor* lanes,
-                           const Tensor* valid_columns) {
-    const char* op = "qwen4_hc_combine_mean";
-    need(is_bf16(block_out) && block_out.ne[2] == 1 && block_out.ne[3] == 1, op,
-         "block_out must be BF16 [H, T]");
-    const int hidden = block_out.ne[0], tokens = block_out.ne[1];
-    need(is_f32(residual) && residual.numel() == static_cast<long long>(S) * hidden * tokens, op,
-         "residual must be FP32 [4H, T]");
-    need(is_f32(inject) && inject.numel() == static_cast<long long>(S) * tokens, op,
-         "inject must be FP32 [4, T]");
-    const int width = out.ne[1], capacity = out.ne[2];
-    constexpr auto max = std::numeric_limits<std::int64_t>::max();
-    need(out.dtype == DType::BF16 && out.data != nullptr && out.ne[0] == hidden && width > 0 &&
-             capacity > 0 && out.ne[3] == 1 && out.nb[0] == 2 && out.nb[1] >= 2LL * hidden &&
-             out.nb[1] % 2 == 0 && out.nb[1] <= max / width && out.nb[2] >= width * out.nb[1] &&
-             out.nb[2] % 2 == 0 && out.nb[2] <= max / capacity,
-         op, "out must have non-overlapping BF16 columns of height H");
-    // Active windows can be slices along both the layer and width axes.
-    const std::size_t span = (capacity - 1) * out.nb[2] + (width - 1) * out.nb[1] + 2LL * hidden;
-    auto disjoint = [&](const Tensor& x) { return !overlaps(out.data, span, x.data, x.bytes()); };
-    need(disjoint(residual) && disjoint(block_out) && disjoint(inject), op,
-         "out must be disjoint from the inputs");
-    MeanOutput dst{static_cast<__nv_bfloat16*>(out.data), out.nb[1] / 2, out.nb[2] / 2, nullptr,
-                   nullptr};
-    const auto* res   = static_cast<const float*>(residual.data);
-    const auto* block = static_cast<const __nv_bfloat16*>(block_out.data);
-    const auto* gates = static_cast<const float*>(inject.data);
-    const auto tiles  = (hidden + 255u) / 256;
-    if (lanes || valid_columns) {
-        const int batch = tokens / width;
-        const auto row  = [&](const Tensor* x) {
-            return x && x->data && x->dtype == DType::I32 && x->ne[0] == batch &&
-                   x->numel() == batch && x->is_contiguous() && disjoint(*x);
-        };
-        need(batch > 0 && batch <= capacity && batch <= 65535 && batch * width == tokens &&
-                 row(lanes) && row(valid_columns),
-             op, "batch requires I32 lanes and valid_columns, one per row");
-        dst.lanes = static_cast<const std::int32_t*>(lanes->data);
-        dst.valid = static_cast<const std::int32_t*>(valid_columns->data);
-        combine_mean_kernel<true><<<dim3(tiles, std::min(width, 65535), batch), 256, 0, stream>>>(
-            res, block, gates, hidden, width, dst);
-    } else {
-        need(width == tokens && capacity == 1, op, "out must be BF16 [H, T]");
-        combine_mean_kernel<false><<<dim3(tiles, std::min(tokens, 65535)), 256, 0, stream>>>(
-            res, block, gates, hidden, tokens, dst);
-    }
     CUDA_CHECK(cudaGetLastError());
 }
 
