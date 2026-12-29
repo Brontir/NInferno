@@ -2712,3 +2712,163 @@ The full gemma4_moe correctness test passed on 5070 Ti, 5090.
 - **Tradeoff.** Shortening both tiles regressed down for concentrated routing on the
   RTX 5070 Ti. The divisor specialization alone gave under one percent on gate/up on
   both boards. Evaluate the combined change with the original 64-column down tile.
+### BU. Reduce a gated expert pair across its actual slots
+
+- **Regime.** The 32-lane R8 gate/up kernel has one warp per row.
+  Its current epilogue reduces each slot and each of the two rows
+  separately. A uniform four-slot job executes 40 shuffles and
+  eight five-level FP32 trees. An eight-slot job executes 80.
+  Constant lane count alone helped primarily on repeated experts.
+  The generic vector transpose in #1062 explicitly excludes gated
+  row pairs. The HC reduce-scatter does not join their halves.
+- **Counted law.** Pair gate and up during the distance-16 step.
+  The low lanes keep gate and high lanes keep up. Each supplies its
+  discarded operand to its partner. Halve the remaining slot array
+  at distances 8, 4 and 2 as needed. At distance 1 keep the original
+  FP32 tree. A final XOR-16 brings each slot's up sum to its gate
+  owner. Four slots need 4+2+1+2+1=10 shuffles, eight need
+  8+4+2+1+1+1=17. A singleton uses six. Selects add work and the
+  old code skips missing slots, so compare a fixed batch with a
+  singleton bypass, and two near/far batches with one complete
+  fold. Keep the existing activation, bias, PDL and address math.
+- **Prediction before timing.** Expect 1.05–1.2× on concentrated
+  routing, 0.96–1.1× on scattered jobs because many have only one
+  slot and the weight rate is near the memory limit. Compare a
+  reduction-only constant trip count to the whole-row constant
+  geometry and a staged grid. Require exact bytes for partial
+  jobs, physical ends and non-multiple row counts, then verify
+  the captured production call against the fastest prior plan.
+- **Chosen schedule.** Each warp owns one gate/up pair. Reduce up to
+  four near slots together and up to four far slots together. A job
+  with one occupied slot skips the other accumulators. An NT=8 job
+  with eight occupied slots takes 20 shuffles in two folds, compared
+  with 80 initially. Four row warps share the existing magnitude grid,
+  1 KiB for IQ3_XXS or 2 KiB for IQ3_S. Keep the existing route for
+  one-slot calls, shorter lane groups, any other stage or codec, and
+  calls where the grid and the near slots would exceed the ordinary
+  shared-memory allowance. The test compares complete results with
+  the FP64 reference and with one-column jobs.
+- **Screen.** Across 384 cases on eight GPUs, interleaving two
+  graph timings per arm in alternating ABBA and BAAB order, the median
+  ratios gave 1.198× overall. Scattered jobs gave
+  1.074× and jobs concentrated on the same eight experts gave
+  1.337×. The concentrated gain exceeded the prediction.
+  A constant final trip count alone gave 1.077× and staging
+  with a constant row width gave 1.112×. An asynchronous copy
+  with the paired reduction gave 1.207×. Kept the ordinary
+  grid copy since the gain from the asynchronous path was small and
+  its worst case was lower. Against fresh weights and H=1792, 2048,
+  3072 and 4096 at T=1, 4, 8, 16 and 32 the initial screen reached
+  1.081×, minimum 0.960× at T=1. The final guard
+  leaves those singleton launches unchanged. The other 768 cases
+  gave 1.090×, 24 below parity, minimum 0.994×.
+- **Production.** Base 2206ee76a against the paired build, B A A B,
+  E256 top-k 8 H2048 F512, IQ3_XXS in both layouts and IQ3_S, with
+  IQ3_S Down. Time the GateUp node on each captured operation's own
+  activations and jobs in ninferno_moe_bench. Compare one fixed R8
+  run to the fastest of 16 old measurements across gate-up, widths,
+  tiles and auto. Average each arm's two medians before comparing.
+  T=2, 4, 8, 12, 16, 24 and 32 on 8 GPUs. The geometric mean
+  across 168 cases went from 97.61 to 90.70 µs,
+  1.076×, with 79 at least 1.05× and 1 below
+  parity. The minimum was 0.993×. The automatic stage
+  gave 1.079× and the complete fixed plan 1.041×.
+  At the measured T values all 3,072 plan output digests matched four ways.
+  The final host guard retains the same SASS on the paired path.
+- **Service.** Qwen4 35B UD-IQ3_XXS on RTX 3090, 192 generated tokens,
+  start timing disabled. The first run's six matched graph groups
+  reached 1.226× for 24 fragment IQ3_XXS plus eight IQ3_S GateUp
+  launches. Live steps at one, four and eight streams reached
+  1.023×, 1.060× and 1.057×. A separate guarded run
+  repeated the 3090 gain at 1.222× across six groups. On RTX 4090
+  the seven strictly matched groups averaged 1.040×. Other formats can
+  have no affected launches. Check the actual kernel names before interpreting timings.
+
+### BZ. Transfer the gate pair fold to a packed IQ2 grid
+
+- **Regime.** The 24 IQ2_XXS calls of a mixed Qwen4 35B trace use a
+  256-word level grid. Reuse the same 32-lane IQ3 gate pair reduction,
+  retaining the packed levels and signs, its static K shared-memory
+  guard and the fallback for a one-column launch. Keep IQ2_XS and the
+  fragment IQ2_S separate. Neither is affected.
+- **Counted law.** Four slots still need ten shuffles in place of
+  forty. The 1 KiB table replaces a lane-dependent global lookup and
+  uses the same activation barrier. A single occupied slot in an
+  otherwise wide call skips inactive sums.
+- **Prediction before production timing.** The standalone gate pair
+  screen found large gains under concentrated routing but small ones
+  on some scattered workloads. Expect 1.04 to 1.15x across the 16
+  existing operation measurements. Compare the fixed new R8 entry
+  with the fastest original measurement in each case. Include the
+  synthetic forced-occupancy checks, independent activation digests
+  and real graph traces. Discard the extra sign table and arithmetic
+  expansions unless independently favorable against the fold.
+- **Screen.** Across 128 cases on eight GPUs, alternating ABBA and
+  BAAB graph replay samples, the paired entry averaged 1.253×.
+  Scattered routing averaged 1.118× and repeated hot experts
+  1.404×. A constant final trip count averaged 1.110× and the
+  fixed-width staged grid averaged 1.150×. Storing signs with the
+  levels reached 1.268×. The extra decode machinery added only
+  1.013× above the pair, so keep the existing sign decoder.
+- **Production.** IQ2_XXS GateUp with IQ2_XS Down, E256 top-k 8,
+  H2048 F512. Compare the fixed new R8 node against the fastest of
+  16 old measurements in gate-up, widths, tiles and auto. Across
+  7 GPUs at T=2,4,8,12,16,24,32 the geometric mean moved from
+  72.77 to 66.19 µs, 1.099×. 28 of 49 reached 1.05×.
+  The minimum was 1.000×. The matching auto stage reached
+  1.100× and the full operation 1.050×. All 896 per-plan
+  digests matched across four processes, including T=1.
+- **Service.** Qwen4 35B UD-IQ2_XXS, timing at startup disabled,
+  192 generated tokens. Across the RTX 3090 and RTX 4060 Ti, the
+  24 affected launches averaged 1.176× in 13 matched groups.
+  The eight IQ2_S fragment and eight IQ2_XS gates remain unchanged.
+
+### BX. Reuse expert divisors and load the scale plane by row groups
+
+- **Regime.** The Gemma 4 26B NVFP4 4090 trace with eight streams
+  shows 30 grouped R8 GateUp launches taking 5.90 ms per graph.
+  Each of four warps owns one gated row pair. K 2816 gives 88
+  32-value blocks, hence two or three iterations per lane. The
+  current load reads a divisor at row / divisor_rows and the ready
+  step forms its precise reciprocal in each round. The scale plane
+  packs four 16-group rows 32 rows apart into a 16-byte stripe.
+  A warp issues 16 two-halfword pairs 512 bytes apart for 64 bytes.
+- **Counted law.** Hoist both reciprocals out of the round loop.
+  If a divisor covers an expert or a concatenated half, index by
+  the expert or expert and set. Other divisors retain the general
+  row division. Compare a separate row mapping that co-locates
+  rows 0,1,32,33 of each 64-row span, so one CTA can load four
+  32-bit words from one sector for each scale tile. Measure the
+  row grouping on its own and with a cooperative copy. Compare a
+  direct scale prefetch to synchronous and asynchronous copies.
+  Prior #2095 and #2102 change dense A16, #2085 changes the A4
+  quantizer. These experiments target routed W4A8 row pairs.
+- **Prediction before timing.** Expect 1.03–1.14x from the row
+  divisor reuse and 0.94–1.12x from the cooperative scale copy.
+  Include independent full-warp and paired-fold controls. Require
+  matching bytes for global, per-expert, split-half and smaller
+  divisor groups, both layouts and jobs holding one to eight
+  slots. Test real Gemma dimensions and a second width. Reject
+  losses on common shapes and verify the winning mechanism against
+  the strongest production menu with its exact output digest.
+- **Decision.** Leave the divisor and scale plane unchanged. Use
+  the paired reduction from BU on the non-native grouped NVFP4
+  GateUp path. Its codec has no codebook. Share the existing gate
+  helper, retaining the stage, full-warp and slot guards. Direct
+  trials on seven devices eligible for this codec averaged
+  1.044× scattered and 1.290× on the same hot experts.
+  The two native NVFP4 boards from the screen are excluded here.
+- **Production.** Two width pairs H2816 F704 E128 and H2048 F512
+  E256, top-k 8, T=2,4,8,12,16,24,32. Compare the paired R8 gate
+  node with the fastest of 17 old timings per shape. Across
+  56 affected cases on four GPUs the mean was 1.027×.
+  RTX 3060 and RTX 3090 each passed 1.05× on average. RTX 4070 Ti
+  and RTX 4090 were near parity. Five cases were slower than the
+  old best RMMA, minimum 0.974×. Equivalent R8 plans reached
+  1.030×, minimum 0.994×. All 1,088 per-plan digests matched
+  four ways, including one-slot controls.
+- **Service.** The most frequent Gemma 4 26B eight-stream graph
+  summed 30 GateUp calls on RTX 3090 at 3708.70 to 3318.51 µs,
+  1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
+  live steps measured 1.035× and 1.024×. Smaller groups can gain
+  little or lose slightly. There is no change to the native path.

@@ -36,7 +36,8 @@ const int lane   = tid & 31;
 const int warp   = tid >> 5;
 const int blocks = a.w.k / 32;
 const int groups = blocks / kGroup;
-const int lanes  = a.r8_lanes;
+constexpr bool kR8Pair = requires { C::kR8GatePair; };
+const int lanes        = kR8Pair ? 32 : a.r8_lanes;
 const int sl     = lane & (lanes - 1); // lane within its row group
 const int local0 = static_cast<int>(blockIdx.x) * S::kRowsPerCta * (32 / lanes) +
                    (warp * (32 / lanes) + lane / lanes) * kRows;
@@ -60,7 +61,8 @@ auto* x_sum = x_scale + kNear * x_blocks; // codecs with a min: scale times the 
 // Below sm_80 a codebook codec's grid is staged in shared memory once per CTA, after the
 // activation, as generic R8 stages it (NINFERNO_R8_STAGED_GRID): from the global table a warp's
 // look-ups took a line each of an L1 that answers one line a clock.
-constexpr int kGridWords = NINFERNO_R8_STAGED_GRID ? generic::r8_grid_words<C>() : 0;
+// The paired row warps also reuse their small grid across both sets.
+constexpr int kGridWords = (kR8Pair || NINFERNO_R8_STAGED_GRID) ? generic::r8_grid_words<C>() : 0;
 [[maybe_unused]] auto* grid_words =
     reinterpret_cast<std::uint32_t*>(moe_r8_shared + moe_r8_grid_offset<C>(kNear, x_blocks * 32));
 if constexpr (kGridWords > 0) stage_grid<kGridWords, S::kThreads>(grid_words, C::grid(), tid);
@@ -299,6 +301,25 @@ for (int g = sl; g < groups;) {
 // The dependents (GemmArgs::pdl) start behind the K loop: started at the head, their CTAs sat
 // resident, waiting, where this grid's later ones could have run.
 if (threadIdx.x == 0) pdl::trigger_dependents();
+
+if constexpr (kR8Pair) {
+    static_assert(St == Stage::GateUp && kSets == 2 && kRows == 1);
+    // All lanes own the same row. The count is uniform across the CTA.
+    if (local0 >= a.rows) return;
+    const int gate = weight_row(local0, 0), up = weight_row(local0, 1);
+    if constexpr (NT > 1) {
+        if (count == 1) {
+            C::template fold<0, 1>(a, lane, local0, gate, up, col0, count, acc, far_acc);
+            return;
+        }
+    }
+    C::template fold<0, kNear>(a, lane, local0, gate, up, col0, count, acc, far_acc);
+    if constexpr (kFar > 0) {
+        if (count > kNear)
+            C::template fold<kNear, kFar>(a, lane, local0, gate, up, col0, count, acc, far_acc);
+    }
+    return;
+}
 
 // Slot n's outputs from its lanes' sums: a butterfly within each row group, which leaves every lane
 // its group's sum (each step adds a pair in either order), then the epilogue of moe_gemm_kernel (the
