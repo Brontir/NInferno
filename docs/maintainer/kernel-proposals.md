@@ -2408,3 +2408,59 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### SM75 Q4 A16 paired SwiGLU, direct producer for the four small-T tiles
+
+Prediction recorded before combining the screened direct paths. The four-warps-by-one-stage
+pairwise projection can keep the code row, matching half scale and activation chunk in
+the consuming lane, removing intermediate CTA traffic. Expect a gain over the fastest
+same-input-precision path throughout T=2..32 on Turing, including partial tiles.
+One 16-row tile suffices for 8 columns. Two reduce repeated X loads at larger widths.
+For 24/32 columns, permit a three-CTA register budget to avoid spills.
+Compare exact BF16 output against the previous R32 W4 primary kernel and require
+matching K accumulation order. Treat activation-quantized routes separately and include
+packing cost in end-to-end comparisons. Keep native BF16, non-paired, partial-K and
+one-token paths unchanged. Count the combination once.
+
+### Full-width activation addresses on the one-tile Q4 path
+
+The first production-shaped one-fragment kernel beat the best A16
+alternative by only 4.0–4.9 percent at seven tokens in two seeds on
+a held-out Turing GPU, despite a gain above five percent at its other
+widths. Test whether removing predicated input loads in partially
+occupied warps improves consistency. Compare saturation to the last
+active token, fallback to token zero and retaining the original
+zero-fill. All addresses must remain inside the actual input and
+all active fragments must remain bitwise equal. Evaluate all widths
+from two to eight on multiple devices, preserve the same reduction
+and count this as an ablation of the single Q4 direct change.
+
+Result using the production direct kernel at T2..32 on
+4 Turing devices, both cache states and all 31 widths.
+Against the fastest of six dedicated schedules, 18 RMMA and three
+Tiled A16 controls, 248/248 reached 1.05x, minimum 1.055x and median 1.276x.
+Including A8 with input packing, 226/248 reached 1.05x, minimum 0.963x and median 1.244x.
+Paired tenth percentile versus that A16 control, 245/248 reached 1.05x, minimum 1.039x and median 1.266x.
+
+CUDA 13.2 SM75, full T8 uses 2048 shared bytes instead of 9472
+per CTA and 75 registers instead of 121, with twice as many CTAs.
+Full T32 requires 16384 shared bytes instead of 21760 and 161
+registers instead of 128, with a three-block launch bound.
+Both retain two CTA barriers. For scale planes aligned only to four bytes the host
+retains the old launch. The output matched the stock four-way
+split bitwise on every tested width.
+
+RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS DFlash2, earlier narrow
+build in ABBA order. The five paired projections per graph at one
+stream averaged 534.783 to 177.985 us per call, at two streams
+678.060 to 257.219 us. Live output hashes matched for both prompts.
+The same board's earlier T7 A16 probe reached only 1.049x cold
+and 1.040x warm against the fastest alternative.
+
+The final build's three dominant graphs matched in BAAB order after
+normalizing just the paired kernel geometry. The five paired projections
+per replay on RTX 2080 Ti took 552.791 to 176.444 us per call at one
+stream, 705.198 to 229.321 at two streams, and 927.690 to 401.726 at
+four streams. Minor four-stream groups differed and were excluded.
+Both live hashes and all checked speculation counters matched.
+Temperatures rose from 52°C to 77°C in the isolated RTX 2080 Ti run.
