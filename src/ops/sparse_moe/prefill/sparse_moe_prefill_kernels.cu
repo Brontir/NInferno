@@ -246,10 +246,10 @@ __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__
 
     const int token = static_cast<int>(blockIdx.x) * kSparseMoeRouteTileTokens + warp;
     if (token < tokens) {
-        const int selected = sparse_moe_select_top8_warp(
-            scores + static_cast<std::int64_t>(token) * kSparseMoeRouterScoreRows,
-            ids + token * kTopK, alpha + token * kTopK, shared_scale + token,
-            selected_logits[warp]);
+        const int selected = sparse_moe_select_prefill(scores + static_cast<std::int64_t>(token) *
+                                                                    kSparseMoeRouterScoreRows,
+                                                       ids + token * kTopK, alpha + token * kTopK,
+                                                       shared_scale + token, selected_logits[warp]);
         if (lane < kTopK) { local_rank[token * kTopK + lane] = atomicAdd(&counts[selected], 1); }
     }
     __syncthreads();
@@ -500,69 +500,94 @@ __global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
     }
 }
 
-// Selection, scan and index as one kernel. Only correct for a single route tile, which is what the
-// launch checks: with route_tiles == 1 the tile-local ranks this writes are the global ones.
-__global__ __launch_bounds__(kExpertThreads, 1) void sparse_moe_prefill_small_route_kernel(
+// A token selects each expert at most once. A bit per token represents all
+// of one expert's assignments, including their order across both route tiles.
+// A job holds at least 32 columns so a touched expert always needs one job.
+template <int Warps>
+__global__ __launch_bounds__(Warps * 32, 1) void sparse_moe_prefill_small_route_kernel(
     const float* __restrict__ scores, int* __restrict__ ids, float* __restrict__ alpha,
-    float* __restrict__ shared_scale, int* __restrict__ local_rank, int* __restrict__ tile_counts,
+    float* __restrict__ shared_scale, int* __restrict__ local_rank, int* tile_counts,
     int* __restrict__ tile_bases, int* __restrict__ expert_offsets,
     int* __restrict__ route_job_experts, int* __restrict__ route_job_columns,
-    int* __restrict__ route_job_count, int* __restrict__ packed_index,
-    int* __restrict__ packed_token, int job_bn, int tokens) {
-    __shared__ int counts[kExperts];
-    __shared__ int prefix[kExperts];
-    __shared__ int warp_totals[kExperts / 32];
-    __shared__ float selected_logits[kSparseMoeRouteTileTokens][kTopK];
-
+    int* __restrict__ route_job_count, int* packed_index, int* packed_token, int tokens) {
+    static_assert(Warps == 8 || Warps == 16);
+    static_assert(kExperts == 256 && kTopK == 8 && kSparseMoeRouteTileTokens == 8);
+    __shared__ unsigned presence[kExperts];
+    __shared__ int bases[kExperts];
+    __shared__ int totals[kExperts / 32];
+    __shared__ float logits[Warps][kTopK];
     const int tid  = static_cast<int>(threadIdx.x);
-    const int warp = tid >> 5;
     const int lane = tid & 31;
-
-    // Phase one: the top-k of every token and how many rows each expert collected.
-    if (tid < kExperts) { counts[tid] = 0; }
+    const int warp = tid >> 5;
+    if (tid < kExperts) { presence[tid] = 0; }
     __syncthreads();
+
+    int id = 0;
     if (warp < tokens) {
-        const int selected = sparse_moe_select_top8_warp(
-            scores + static_cast<std::int64_t>(warp) * kSparseMoeRouterScoreRows,
-            ids + warp * kTopK, alpha + warp * kTopK, shared_scale + warp, selected_logits[warp]);
-        if (lane < kTopK) { local_rank[warp * kTopK + lane] = atomicAdd(&counts[selected], 1); }
+        id =
+            sparse_moe_select_prefill(scores + warp * kSparseMoeRouterScoreRows, ids + warp * kTopK,
+                                      alpha + warp * kTopK, shared_scale + warp, logits[warp]);
+        if (lane < kTopK) { atomicOr(&presence[id], 1U << warp); }
     }
     __syncthreads();
 
-    // Phase two: the expert prefix and the work list. One tile, so a base is a cursor.
-    const int expert    = tid;
-    const int count     = counts[expert];
-    tile_counts[expert] = count;
-    prefix[expert]      = sparse_moe_block_inclusive_scan(count, warp_totals, tid);
-    __syncthreads();
-    const int base         = expert == 0 ? 0 : prefix[expert - 1];
-    expert_offsets[expert] = base;
-    if (expert == kExperts - 1) { expert_offsets[kExperts] = prefix[expert]; }
-    tile_bases[expert] = base;
-
-    __syncthreads();
-    prefix[expert] =
-        sparse_moe_block_inclusive_scan((count + job_bn - 1) / job_bn, warp_totals, tid);
-    const int touched   = __syncthreads_count(count > 0);
-    const int job_begin = expert == 0 ? 0 : prefix[expert - 1];
-    const int jobs      = (count + job_bn - 1) / job_bn;
-    for (int job = 0; job < jobs; ++job) {
-        route_job_experts[job_begin + job] = expert;
-        route_job_columns[job_begin + job] = job * job_bn;
+    // The low half scans at most 128 assignments. There is no carry into
+    // the high half, which scans the number of nonempty experts.
+    unsigned mask = 0;
+    int count     = 0;
+    int running   = 0;
+    if (tid < kExperts) {
+        mask    = presence[tid];
+        count   = __popc(mask);
+        running = count + ((count != 0) << 16);
+#pragma unroll
+        for (int step = 1; step < 32; step *= 2) {
+            const int other = __shfl_up_sync(kFullWarpMask, running, step);
+            if (lane >= step) { running += other; }
+        }
+        if (lane == 31) { totals[warp] = running; }
     }
-    if (expert == kExperts - 1) {
-        route_job_count[0] = prefix[expert];
-        route_job_count[1] = touched;
+    __syncthreads();
+    if (tid < kExperts) {
+        // Only lane zero's eight-lane sum is needed.
+        int total = lane < warp ? totals[lane] : 0;
+#pragma unroll
+        for (int step = 4; step; step /= 2) {
+            total += __shfl_xor_sync(kFullWarpMask, total, step);
+        }
+        running += __shfl_sync(kFullWarpMask, total, 0);
+        const int base      = (running & 0xffff) - count;
+        const int jobs      = running >> 16;
+        bases[tid]          = base;
+        expert_offsets[tid] = base;
+#pragma unroll
+        for (int j = 0; j < Warps / kSparseMoeRouteTileTokens; ++j) {
+            const int shift = j * kSparseMoeRouteTileTokens;
+            const int at    = j * kExperts + tid;
+            tile_counts[at] = __popc((mask >> shift) & 0xffU);
+            tile_bases[at]  = base + __popc(mask & ((1U << shift) - 1));
+        }
+        if (count > 0) {
+            route_job_experts[jobs - 1] = tid;
+            route_job_columns[jobs - 1] = 0;
+        }
+        if (tid == kExperts - 1) {
+            expert_offsets[kExperts] = base + count;
+            route_job_count[0]       = jobs;
+            route_job_count[1]       = jobs;
+        }
     }
 
-    // Phase three: the packed map. The bases above are visible through the barrier.
+    // Both maps reuse the prefix of tile_counts. Finish all writes to that
+    // plane and publish the shared bases before any lane writes a map.
     __syncthreads();
-    const int assignments = tokens * kTopK;
-    for (int assignment = tid; assignment < assignments; assignment += kExpertThreads) {
-        const int token          = assignment / kTopK;
-        const int packed         = tile_bases[ids[assignment]] + local_rank[assignment];
-        packed_index[assignment] = packed;
-        packed_token[packed]     = token;
+    if (warp < tokens && lane < kTopK) {
+        const int slot       = warp * kTopK + lane;
+        const unsigned prior = presence[id] & ((1U << warp) - 1);
+        const int at         = bases[id] + __popc(prior);
+        local_rank[slot]     = __popc(prior >> (warp & ~7));
+        packed_index[slot]   = at;
+        packed_token[at]     = warp;
     }
 }
 
@@ -2058,12 +2083,28 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         // Like the Q4 route, NVFP4 stages its activation tile from the chunk through the route
         // order, so it needs the packed token map rather than a materialised gather.
         const bool needs_packed_token = routed_gate_up_q4 || nvfp4;
-        // One route tile means one block can carry selection, scan and index together, which is
-        // two graph nodes fewer per layer. Restricted to this profile: the Q4 route would take it
-        // on the ragged tail of a sliced call, where it replaces three kernels whose result it has
-        // to reproduce exactly, and that is a separate claim with a separate gate.
-        const bool fused_route = nvfp4 && tokens <= kSparseMoeRouteTileTokens;
-        if (!fused_route) {
+        // One warp per token can carry up to two route tiles. A Q4 slice
+        // tail and the invariant profile may reach this at any width.
+        // Q8 still gathers activations. Its gather computes the same packed
+        // indices from the tile bases and ranks, after their publication.
+        constexpr int mask_tiles = 2;
+        static_assert(mask_tiles * kSparseMoeRouteTileTokens <= 32 &&
+                      mask_tiles * kSparseMoeRouteTileTokens <= kNvfp4JobColumns);
+        const bool fused_route =
+            NINFERNO_BUILD_ARCH >= 80 && !adaptive && route_tiles <= mask_tiles;
+        if (fused_route) {
+            const auto launch = [&]<int Warps>() {
+                sparse_moe_prefill_small_route_kernel<Warps><<<1, Warps * 32, 0, stream>>>(
+                    scores, ids, alpha, shared_scale, local_rank, tile_counts, tile_bases, offsets,
+                    route_job_experts, route_job_columns, route_job_count, packed_index,
+                    packed_token, tokens);
+            };
+            if (route_tiles == 1) {
+                launch.template operator()<kSparseMoeRouteTileTokens>();
+            } else {
+                launch.template operator()<mask_tiles * kSparseMoeRouteTileTokens>();
+            }
+        } else {
             sparse_moe_prefill_select_count_kernel<<<route_tiles, kRouterThreads, 0, stream>>>(
                 scores, ids, alpha, shared_scale, local_rank, tile_counts, tokens);
         }
@@ -2123,12 +2164,7 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                 ids, local_rank, packed_index, tile_bases, packed_token, assignments,
                 route_job_count);
         } else if (needs_packed_token) {
-            if (fused_route) {
-                sparse_moe_prefill_small_route_kernel<<<1, kExpertThreads, 0, stream>>>(
-                    scores, ids, alpha, shared_scale, local_rank, tile_counts, tile_bases, offsets,
-                    route_job_experts, route_job_columns, route_job_count, packed_index,
-                    packed_token, route_job_bn, tokens);
-            } else if (!index_in_scan) {
+            if (!fused_route && !index_in_scan) {
                 sparse_moe_prefill_index_kernel<false><<<index_blocks, kExpertThreads, 0, stream>>>(
                     ids, local_rank, packed_index, tile_bases, packed_token, assignments, nullptr);
             }
