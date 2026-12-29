@@ -60,6 +60,9 @@
 // --select-reps N adds select_ns, the host time of one select_route of that call (the mean of N,
 // after a first one that fills the selection's caches): an eager call selects its route on the
 // host, so the selection is a share of a host-bound decode step.
+// --lanes N selects, and describes, as a round of N sequences does (ops::ScopedRoundLanes): some
+// calls take another route there than on their own, an NVFP4 verify past 16 tokens among them.
+// Without it the calls are asked outside a round, as a prefill's or a test's are.
 // --describe 1 skips the sweep and prints, per problem and point (--points, else the band points),
 // the description of the call the production path makes (generic::describe_call, #298): the route
 // asked and run, workspace, tile, logical traffic, prepared activation, the cost model's price and
@@ -83,9 +86,9 @@
 // under it), never what is timed or written to the table: the two arms of an A/B are one sweep
 // each. --route-dir DIR selects with the default lookup in DIR instead of the
 // shipped routes/ (the engine's --route-dir): a copy of routes/ without the board's own table runs
-// the board as a card the tables do not hold, its nearest table another board's. Both settings are
-// in every row's run id ("-policy.<name>" always, "-routedir.<name>"), so a CSV says which arm
-// wrote it whatever the release selected with on the day.
+// the board as a card the tables do not hold, its nearest table another board's. These
+// settings are in every row's run id ("-policy.<name>" always, "-routedir.<name>", "-lanes.<N>"),
+// so a CSV says which arm wrote it whatever the release selected with on the day.
 #include "core/arena.h"
 #include "core/device.h"
 #include "core/device_class.h"
@@ -359,6 +362,10 @@ int route_tune_main(int argc, char** argv) {
                     "--fit-races requires a matching build with a fit identity");
             }
         }
+        const int lanes = opt.count("--lanes") ? std::stoi(opt["--lanes"]) : 0;
+        if (opt.count("--lanes") && (lanes < 1 || lanes > 64)) {
+            throw std::invalid_argument("--lanes must be 1 to 64");
+        }
         const std::string key_kind = opt.count("--key") ? opt["--key"] : "chip";
         if (key_kind != "chip" && key_kind != "variant" && key_kind != "arch") {
             throw std::invalid_argument("--key must be chip, variant or arch");
@@ -527,6 +534,7 @@ int route_tune_main(int argc, char** argv) {
         // traffic, prepared activation, cost-model price and the compiled kernel's registers,
         // shared memory, threads and grid): the same functions the launch and the selector ask.
         if (opt.count("--describe") && opt["--describe"] == "1") {
+            const ops::ScopedRoundLanes round_scope(lanes);
             std::vector<std::int32_t> points = custom_points;
             if (points.empty()) {
                 points = decode_points();
@@ -1092,6 +1100,7 @@ int route_tune_main(int argc, char** argv) {
                 }
                 winners.push_back({t, best_route});
                 if (selected_csv) {
+                    const ops::ScopedRoundLanes round_scope(lanes);
                     const generic::Problem gp{p.qtype, policy, p.n, p.k, p.epilogue};
                     {
                         // The release's dense tuner entry of the problem, as the engine's
