@@ -3,6 +3,7 @@
 
 #include "core/device.h"
 #include "core/nvtx.h"
+#include "core/pdl.cuh"
 #include "core/units.h"
 
 #include <atomic>
@@ -111,6 +112,28 @@ std::uint32_t count_kernel_nodes(cudaGraph_t graph) noexcept {
     return kernels;
 }
 
+// The graph a capturing stream captures into, and the nodes its next launch will depend on.
+struct CaptureEnd {
+    cudaGraph_t graph = nullptr;
+    std::vector<cudaGraphNode_t> last;
+};
+
+CaptureEnd capture_end(cudaStream_t stream) {
+    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+    cudaGraph_t graph              = nullptr;
+    const cudaGraphNode_t* last    = nullptr;
+    std::size_t count              = 0;
+#if CUDART_VERSION >= 13000
+    CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, nullptr, &count));
+#else
+    CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, &count));
+#endif
+    if (status != cudaStreamCaptureStatusActive) {
+        throw std::logic_error("a decode graph's capture has failed");
+    }
+    return {graph, {last, last + count}};
+}
+
 void discard_capture(cudaStream_t stream) noexcept {
     cudaGraph_t discard = nullptr;
     log_cuda_error("cudaStreamEndCapture(discard)", cudaStreamEndCapture(stream, &discard));
@@ -209,6 +232,19 @@ void DecodeGraphDefinition::seam(cudaStream_t stream) {
     capture->begin();
 }
 
+void DecodeGraphDefinition::urgent(cudaStream_t stream) {
+    const Capture* const capture = Capture::now;
+    if (capture == nullptr || capture->stream != stream) { return; }
+    const std::vector<cudaGraphNode_t> last = capture_end(stream).last;
+    if (last.size() != 1) { return; }
+    cudaGraphNodeType type{};
+    CUDA_CHECK(cudaGraphNodeGetType(last[0], &type));
+    if (type != cudaGraphNodeTypeKernel) { return; }
+    cudaLaunchAttributeValue value{};
+    value.priority = pdl::urgent_priority();
+    CUDA_CHECK(cudaGraphKernelNodeSetAttribute(last[0], cudaLaunchAttributePriority, &value));
+}
+
 void DecodeGraphDefinition::part(cudaStream_t stream,
                                  const std::function<void(cudaGraphConditionalHandle)>& condition,
                                  const std::function<void()>& body) {
@@ -218,30 +254,14 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
         return;
     }
     if (capture->walk != nullptr) { capture->walk->close(); }
-    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
-    cudaGraph_t graph              = nullptr;
-    const cudaGraphNode_t* last    = nullptr;
-    std::size_t count              = 0;
-    const auto inspect             = [&] {
-#if CUDART_VERSION >= 13000
-        CUDA_CHECK(
-            cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, nullptr, &count));
-#else
-        CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, &count));
-#endif
-        if (status != cudaStreamCaptureStatusActive) {
-            throw std::logic_error("a conditional part of a capture that has failed");
-        }
-    };
-    inspect();
+    cudaGraph_t const graph = capture_end(stream).graph;
     cudaGraphConditionalHandle handle{};
     CUDA_CHECK(cudaGraphConditionalHandleCreate(&handle, graph, 0, cudaGraphCondAssignDefault));
     condition(handle);
 
     // A stream captures into one graph at a time: leave this one, capture the part into the graph
     // its node brings, and go on here behind the node.
-    inspect();
-    const std::vector<cudaGraphNode_t> before(last, last + count);
+    const std::vector<cudaGraphNode_t> before = capture_end(stream).last;
     cudaGraphNodeParams part{};
     part.type               = cudaGraphNodeTypeConditional;
     part.conditional.handle = handle;
