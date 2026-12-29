@@ -95,6 +95,14 @@ ninferno_add_test(ninferno_qwen3_5_mtp_projection_plan_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_projection_plan.cpp"
   LIBRARIES ninferno_engine ninferno_core ninferno::json)
 
+# A MoE layer both paths read, by the width of the call: a prompt and the wide rounds give
+# SparseMoe's bytes, the narrow rounds the generic Op's, on one set of random NVFP4 banks. GPU,
+# sm_120a build (skipped elsewhere).
+ninferno_add_test(ninferno_qwen3_5_moe_by_width_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_by_width.cpp"
+  LIBRARIES ninferno_engine ninferno_ops ninferno_core)
+set_tests_properties(ninferno_qwen3_5_moe_by_width_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # Decode round pacing (host only): steps and waits on quiet, lagging and fixed hosts.
 ninferno_add_test(ninferno_qwen3_5_round_pacing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_round_pacing.cpp")

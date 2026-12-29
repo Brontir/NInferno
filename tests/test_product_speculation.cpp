@@ -2147,6 +2147,7 @@ int main() {
         stopping.draft_tokens       = 3;
         stopping.load               = {{.lanes = 2, .draft_tokens = 2}};
         stopping.ngram_draft_tokens = 0;
+        stopping.side_draft_tokens  = 0;
         stopping.sure_chains        = {{.rows = 1, .most = 5, .floor = 0.7F},
                                        {.rows = 8, .most = 5, .floor = 0.7F}};
         const auto stop_shapes      = plan::launch_window_shapes(stopping, 4);
@@ -2164,6 +2165,15 @@ int main() {
         failures += check(plan::sure_chains_of(stopping.sure_chains, 1)->most == 5 &&
                               plan::sure_chains_of(stopping.sure_chains, 2) == nullptr,
                           "only the rows an entry names stop their chains");
+        ninferno::SpeculativeOptions filled = stopping;
+        filled.side_draft_tokens            = ninferno::SpeculativeOptions::kSideDraftsAuto;
+        filled.sure_chains[0].most          = 9;
+        failures += check(plan::side_draft_columns(filled, 1, 1) == 6 &&
+                              plan::side_draft_columns(filled, 5, 1) == 2 &&
+                              plan::side_draft_columns(filled, 7, 1) == 0 &&
+                              plan::side_draft_columns(filled, 9, 1) == 0 &&
+                              plan::side_draft_columns(filled, 2, 2) == 0,
+                          "side drafts fill the verify of a chain that stopped itself");
         failures += check(ninferno::product::snap_load_to_captured(stopping, 4) &&
                               stopping.sure_chains.empty() &&
                               plan::launch_window_shapes(stopping, 4).size() == 1,
