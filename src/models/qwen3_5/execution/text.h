@@ -67,8 +67,6 @@ struct DFlashFeatureSink {
 
     void begin(const Tensor& value);
     void capture_layer(int layer, const Tensor& value, cudaStream_t stream);
-    void capture_combined(int layer, const Tensor& residual, const Tensor& block,
-                          const Tensor& inject, cudaStream_t stream);
     void capture_positions(const Tensor& source, cudaStream_t stream);
     void consume_prefill_chunk(std::int32_t tokens, bool rewrite_checkpoint);
 
