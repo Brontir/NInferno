@@ -1523,6 +1523,131 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: a layout fix whose kernel-level gain was measured and whose output is exact.
   The acceptance was not frozen beforehand, and is named here as missing.
 
+### Let selecting warps finish the Gemma 4 small-token expert map
+
+The current SmallT grouping launches 32 warps even for T2. It
+spills the selected ids and intra-expert ranks to two shared arrays
+before another set of lanes writes the packed and inverse maps. The
+T8 Gemma 4 NVFP4 graph paid 97 µs in 30 group calls on a 5090,
+including any dependency wait. Keep publish_group_rank from #2084
+unchanged. At most sixteen warps are needed in the public route.
+
+Keep each winner and rank in its selecting lane across the prefix
+scan. Compare a compact block with a token membership mask per
+expert. There is at most one assignment per token to a given expert,
+so a popcount gives the size and another over lower bits gives the
+intra-expert rank. This also makes the internal order deterministic.
+Compare against an atomic counter and against a smaller CTA alone.
+A third option writes the one-bit memberships without atomics from
+the warp that owns each token. Test the original prefix and a packed
+assignment and nonempty prefix. The prefill scan of #2017 covered
+different outputs, so the prefix alone cannot count as a finding.
+
+Predict 10–22% for T2–8, and a smaller gain near T16. Include
+congested and distinct expert sets, saturated logits, ties and
+all-invalid inputs. Require identical ids, weights, ordered expert
+list and offsets. For every run validate both maps as inverse
+permutations, the owning expert and a rank-ordered endpoint. The
+old map grants ranks via atomics and does not guarantee their raw
+order. Keep the 17–128 forced route and the PDL handoff unchanged.
+
+### Remove the late expert-scale read from Gemma 4 grouping
+
+The compact S2 prototype took 1.813 µs at T8 with random
+scores on a 5070 Ti, down from 1.942. Near T16 the single CTA
+only gained 3%. The 128 expert gains are read-only model weights.
+Their current load depends on the final winning id, after all
+eight exchanges, and sits ahead of the barrier before the scan.
+
+Compare three independent placements. Load the complete 512-byte
+table once per CTA before the existing dependency wait. Let the
+warp keep the normalized weight while counting assignments, then
+publish the gain-adjusted value after the prefix scan. Or let
+the winning lane carry its gain using a shuffle. Preserve every
+FP32 operation and retain the original ballot as one control.
+Another control replaces ballot and slot broadcast by an exact
+minimum over matching ids after the maximum rank. Do not fetch
+the router partials before the dependency wait.
+
+Use master, the strongest lane-local variant from the first
+screen and a compact block alone as controls. Expect 5–12% on
+top of the compact group and larger gains when the table misses
+L2. Compare all ids, actual route weights, metadata, inverse
+maps and endpoint FMAs. Cover ties, signed zero, nonfinite
+values and the unchanged forced route in the same trials.
+
+### Queue each lane's four exact keys before selecting eight experts
+
+The first lane-local map by itself is insufficient and was also
+tried before #2084. Its best follow-up delayed publication until
+after counting assignments, gaining only 1.043× over those
+controls on one SM120. Keep this as a comparator. Change the
+rank recurrence itself. Stably sort four full-width monotone
+keys inside each lane using adjacent exchanges, preserving
+relative order for ties. Elect by the leading key and shift the
+winning lane's queue once. Use a register carrying its original
+slot so that every raw logit remains unmodified, including NaNs
+and signed zeros. An alternative shifts the raw values too.
+
+Compare identifying the winning lane by an elected-lane equality
+and by the absence of a match in the lower lane mask. The latter
+removes first-bit detection from the next rank's dependencies.
+Test moving the index-to-gain read behind the scan against the
+previous control. No lossy score representation, full-word
+rebasing, approximate buckets, duplicate detection or fallback.
+Predict an additional 5–12% on short groups. Validate ids, raw
+weights, grouped offsets, packed maps and a rank-ordered endpoint
+on every run. Compare saturated scores, adjacent values, infinities,
+tie permutations, signed zeros and all-invalid rows.
+
+#### Measurement and limits
+
+Each lane owns four consecutive experts. Sort the four full-width keys once using strict
+adjacent exchanges, carrying the original logits and slots with them. A ballot elects the
+lowest tied lane. No lane with a winning predecessor may advance its queue. A zero key sorts
+below the key for negative infinity. The next maximum can start before the owner index and
+two payload shuffles are ready.
+
+Direct comparison with 2206ee76a at T2–16 on both SM120 GPUs. 1.815 → 1.548 µs, 1.170×
+paired, 300/300 ≥1.05×, minimum 1.0652×. With the PDL attribute on, 1.682 → 1.465 µs, 1.179×
+paired, 150/150 ≥1.05×, minimum 1.0755×. The forced calls at T1 and above T16 gave 2.385 →
+2.384 µs, 1.000× paired, 20/80 ≥1.05×, minimum 0.9925×.
+
+C uses the compact map and deferred gain with the original election. It measured 1.815 →
+1.687 µs, 1.071× paired, 198/300 ≥1.05×, minimum 0.9966×. D uses the new queue inside the
+original 32-warp map. It measured 1.815 → 1.686 µs, 1.073× paired, 276/300 ≥1.05×, minimum
+1.0070×. Source builds for SM120a use 40 registers and 1,024 shared bytes for the new path
+compared with 64 registers and 9,220 shared bytes before.
+
+Against the fastest of A, C and D per case, 1.676 → 1.548 µs, 1.086× paired, 251/300 ≥1.05×,
+minimum 0.9990×. This includes the two partial implementations in the same experiment. 3
+cases fell below parity against these controls.
+
+The lane-local map alone was also investigated in #2084. Its packed-prefix version measured
+1.061× here, against 1.002× for membership masks. The deferred gain gave 1.042× over the
+best preceding control. Having the queue wait for the owner index gave 1.008× against the
+earlier controls. A lower-lane mask with shifted raw values reached 1.078×. The election is
+the additional mechanism beyond the compact CTA. The packed prefix by itself is not a
+separate gain.
+
+The group map does not require the atomic slot rank to match across launches. Every
+assignment recovers its own slot through packed_index. At forced T17–128, B measured 2.641 →
+2.657 µs, 1.000× paired, 0/60 ≥1.05×, minimum 0.9925× against A. It was 0.911× against the
+strongest experimental control. D also tests queue election beyond T16. Those calls are
+outside the public SmallT route.
+
+The isolated 4090 smoke test gave 2.174 → 2.037 µs, 1.099× paired, 150/150 ≥1.05×, minimum
+1.0557× against A. This is a kernel-only check outside the product coverage above.
+
+Gemma 4 26B-A4B NVFP4 on a 5090. Sum 30 launches per graph replay. 4/4 graph signatures
+reached 1.05× with a median of 1.281×. The lowest ratio of the faster A run to the slower B
+run was 1.2118×. The matched groups covered 399/402 candidate replays and 399 belonged to
+groups reaching 1.05×. 3 candidate replays at T5 lacked a four-way match.
+
+Unprofiled requests (BAAB) matched 2/2 output hashes and counters. Steady generation per
+step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.0038×), C8 5.5445 →
+5.5230 ms (1.0039×). Prompt ratios were 1.0028×, 1.0019×.
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous

@@ -689,7 +689,7 @@ int run_case(const Fixture& fixture, int tokens, bool forced, g4::Route route, g
 // small-T route computes every (token, expert) product, the selection and the rank-order sum as the
 // decode route does, so its output must agree bit for bit. The control is the A16 prefill route,
 // as exact but differently ordered: it must differ somewhere, or the comparison sees nothing.
-int check_decode_parity(const Fixture& fixture, int tokens, g4::Route route) {
+int check_decode_parity(const Fixture& fixture, int tokens, g4::Route route, bool tied = false) {
     const bool control = route != g4::Route::SmallT;
     std::vector<std::uint16_t> router_bits(static_cast<std::size_t>(tokens) * kHidden);
     std::vector<std::uint16_t> expert_bits(router_bits.size());
@@ -697,7 +697,7 @@ int check_decode_parity(const Fixture& fixture, int tokens, g4::Route route) {
         const PoolToken& token = fixture.token((t * 37 + tokens * 11) % kPool);
         for (int h = 0; h < kHidden; ++h) {
             const std::size_t at = static_cast<std::size_t>(t) * kHidden + h;
-            router_bits[at]      = f32_to_bf16(token.router_input[h]);
+            router_bits[at]      = tied ? (h & 1 ? 0x8000 : 0) : f32_to_bf16(token.router_input[h]);
             expert_bits[at]      = f32_to_bf16(token.expert_input[h]);
         }
     }
@@ -1244,6 +1244,11 @@ int main() {
     int failures = fixture.dead_routed() > 0 ? 0 : 1;
     failures += check_dead_expert(fixture);
     failures += check_route_boundaries();
+    // Every router logit ties. Keep expert inputs distinct so a map
+    // error is visible in the output at each warp-count transition.
+    for (const int tokens : {2, 4, 5, 8, 9, 16, 17}) {
+        failures += check_decode_parity(fixture, tokens, g4::Route::SmallT, true);
+    }
     // The public entry over the required token counts; decode and small-T also
     // through a graph.
     for (const int tokens : {1, 2, 3, 4, 5, 7, 16, g4::kPrefillMin, 33, 128, 512, 2048}) {

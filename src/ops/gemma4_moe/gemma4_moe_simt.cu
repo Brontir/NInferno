@@ -441,6 +441,157 @@ __global__ __launch_bounds__(kTopK * 32, 3) void decode_down_kernel(
 // carries no numerics - every (token, expert) product is computed on its own
 // and read back through packed_index in rank order - so a shared-memory atomic
 // may hand out the ranks.
+
+// The contiguous four-expert runs from publish_group_rank are ordered once.
+// Each adjacent exchange is strict, so equal keys retain ascending expert id.
+// Keep the original value alongside the canonical key, even for signed zero
+// and NaN. Only the elected lane advances its queue.
+struct GroupPick {
+    int id;
+    float probability;
+    float gain;
+};
+
+__device__ __forceinline__ GroupPick group_pick(RouterPartials router, int token, float eps,
+                                                const float* scale, int* ids) {
+    static_assert(kExperts == 128 && kTopK == 8);
+    const int lane       = threadIdx.x & 31;
+    const unsigned below = (1u << lane) - 1;
+    float logits[4];
+    load_token_logits<1, true>(router, token, eps, logits);
+    unsigned keys[4];
+    int slots[4] = {0, 1, 2, 3};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) { keys[i] = ordered_score_bits(logits[i]); }
+    const auto exchange = [&](int i, int j) {
+        const auto a = keys[i], b = keys[j];
+        const bool flip = a < b;
+        keys[i]         = max(a, b);
+        keys[j]         = min(a, b);
+        const int ii = slots[i], jj = slots[j];
+        slots[i]      = flip ? jj : ii;
+        slots[j]      = flip ? ii : jj;
+        const float v = logits[i], w = logits[j];
+        logits[i] = flip ? w : v;
+        logits[j] = flip ? v : w;
+    };
+    exchange(0, 1);
+    exchange(2, 3);
+    exchange(1, 2);
+    exchange(0, 1);
+    exchange(2, 3);
+    exchange(1, 2);
+
+    GroupPick pick{};
+    float first = 0.0F, selected = 0.0F, denominator = 0.0F;
+#pragma unroll
+    for (int rank = 0; rank < kTopK; ++rank) {
+        const unsigned local   = keys[0];
+        const unsigned best    = group_rank_max(local);
+        const unsigned winners = __ballot_sync(kFullWarpMask, local == best);
+        const int owner        = __ffs(winners) - 1;
+        // The next maximum need not wait for the owner index or either shuffle.
+        const bool take   = local == best && !(winners & below);
+        const int slot    = slots[0];
+        const float value = logits[0];
+#pragma unroll
+        for (int i = 0; i < 3; ++i) {
+            keys[i]   = take ? keys[i + 1] : keys[i];
+            slots[i]  = take ? slots[i + 1] : slots[i];
+            logits[i] = take ? logits[i + 1] : logits[i];
+        }
+        // Zero sorts strictly below ordered_score_bits(-infinity).
+        if (take) { keys[3] = 0; }
+        const int winner  = 4 * owner + __shfl_sync(kFullWarpMask, slot, owner);
+        const float score = __shfl_sync(kFullWarpMask, value, owner);
+        if (rank == 0) { first = score; }
+        denominator += expf(score - first);
+        if (rank == lane) {
+            pick.id  = winner;
+            selected = score;
+        }
+    }
+    if (lane < kTopK) {
+        ids[token * kTopK + lane] = pick.id;
+        pick.gain                 = scale[pick.id];
+        pick.probability          = expf(selected - first) / denominator;
+    }
+    return pick;
+}
+
+// Up to sixteen tokens, one warp per token can hold the rank and its
+// weight across the assignment scan. Do not wait on the indexed gain
+// load before starting that scan.
+template <int Warps>
+__global__ __launch_bounds__(Warps * 32) void small_t_group_queue_kernel(
+    RouterPartials router, float eps, const float* __restrict__ expert_scale, int tokens,
+    int* __restrict__ ids, float* __restrict__ route_weights, int* __restrict__ meta,
+    int* __restrict__ slot_assignment, int* __restrict__ packed_index) {
+    static_assert(Warps * 32 >= kExperts && Warps <= 16);
+    __shared__ __align__(16) int count[kExperts];
+    __shared__ __align__(16) int offsets[kExperts];
+    const int tid  = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    if (tid == 0) { pdl::trigger_dependents(); }
+    if (tid < kExperts) { count[tid] = 0; }
+    pdl::wait_for_dependencies();
+    __syncthreads();
+
+    GroupPick pick{};
+    int rank = 0;
+    if (warp < tokens) {
+        pick = group_pick(router, warp, eps, expert_scale, ids);
+        if (lane < kTopK) { rank = atomicAdd(&count[pick.id], 1); }
+    }
+    __syncthreads();
+    if (warp == 0) {
+        // The two prefixes fit side by side. There are at most 128
+        // assignments and at most 128 nonempty experts.
+        static_assert(Warps * kTopK <= 128 && kMetaOffsets == 0);
+        const int4 v   = load_vec<int4>(count + lane * 4);
+        const int c[4] = {v.x, v.y, v.z, v.w};
+        int total = 0, nonzero = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            total += c[i];
+            nonzero += c[i] > 0;
+        }
+        const int local = total | (nonzero << 16);
+        int prefix      = local;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int from = __shfl_up_sync(kFullWarpMask, prefix, o);
+            if (lane >= o) { prefix += from; }
+        }
+        int running = (prefix - local) & 0xffff;
+        int unique  = (prefix - local) >> 16;
+        int bases[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            bases[i] = running;
+            if (c[i]) { meta[kMetaUnique + unique++] = lane * 4 + i; }
+            running += c[i];
+        }
+        const int4 start = make_int4(bases[0], bases[1], bases[2], bases[3]);
+        store_vec(offsets + lane * 4, start);
+        // allocate_small_t_workspace aligns the start of meta to 256 bytes.
+        store_vec(meta + kMetaOffsets + lane * 4, start);
+        if (lane == 31) {
+            meta[kMetaOffsets + kExperts] = running;
+            meta[kMetaCount]              = unique;
+        }
+    }
+    __syncthreads();
+    if (warp < tokens && lane < kTopK) {
+        const int assignment      = warp * kTopK + lane;
+        const int packed          = offsets[pick.id] + rank;
+        route_weights[assignment] = pick.probability * pick.gain;
+        slot_assignment[packed]   = assignment;
+        packed_index[assignment]  = packed;
+    }
+}
+
 constexpr int kGroupThreads = 1024;
 
 __global__ __launch_bounds__(kGroupThreads) void small_t_group_kernel(
@@ -837,8 +988,13 @@ void launch_small_t(const Tensor& router_input, const Tensor& expert_input,
     auto* packed_index    = static_cast<int*>(workspace.packed_index.data);
     auto* activation      = static_cast<float*>(workspace.activation.data);
     auto* expert_out      = static_cast<float*>(workspace.expert_out.data);
-    CUDA_CHECK(pdl::launch_dependent({dim3(1), dim3(kGroupThreads), 0, stream},
-                                     small_t_group_kernel,
+    static_assert(kSmallTMax == 16 && kGroupThreads == 1024);
+    const int warps  = tokens <= 4 ? 4 : tokens <= 8 ? 8 : tokens <= kSmallTMax ? 16 : 32;
+    const auto group = warps == 4    ? small_t_group_queue_kernel<4>
+                       : warps == 8  ? small_t_group_queue_kernel<8>
+                       : warps == 16 ? small_t_group_queue_kernel<16>
+                                     : small_t_group_kernel;
+    CUDA_CHECK(pdl::launch_dependent({dim3(1), dim3(warps * 32), 0, stream}, group,
                                      RouterPartials{router_dot, router_square, 1, tokens}, eps,
                                      static_cast<const float*>(weights.expert_scale.data), tokens,
                                      ids, route_weights, meta, slot_assignment, packed_index));
