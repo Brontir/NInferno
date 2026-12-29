@@ -69,8 +69,9 @@ __device__ __forceinline__ unsigned shared_address(unsigned offset) {
 // architecture without it holds them in registers and stores them in wait).
 struct AsyncCopies {
     __device__ __forceinline__ void copy16(unsigned to, const void* from) {
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(shared_address(to)),
-                     "l"(from));
+        asm volatile(
+            "cp.async.cg.shared.global.L2::128B [%0], [%1], 16;\n" ::"r"(shared_address(to)),
+            "l"(from));
     }
 
     // The same through L1: bytes that every CTA of the SM copies.

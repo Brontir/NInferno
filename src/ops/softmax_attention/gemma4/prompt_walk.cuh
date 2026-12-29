@@ -66,7 +66,7 @@ namespace detail {
 // nothing.
 __device__ __forceinline__ void gemma4_copy16(unsigned to, const void* from, int bytes) {
 #if NINFERNO_HAS_CP_ASYNC
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+    asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16, %2;\n"
                  :
                  : "r"(to), "l"(from), "r"(bytes));
 #endif

@@ -11,6 +11,7 @@
 #include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
 #include "ops/softmax_attention/gemma4/prompt.h"
+#include "ops/softmax_attention/gemma4/side_decode.h"
 #include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
 
@@ -74,10 +75,10 @@ struct PrefillConfig<512> {
 template <int G>
 using WideGemma4GeometryOf = Gemma4Geometry<512, G, 256>;
 template <class Geo>
-inline constexpr bool kWideGroup               = Geo::D == 512 && Geo::Pow2 && Geo::G >= 8;
-using WideGemma4Geometry                       = WideGemma4GeometryOf<8>;
-constexpr int kWidePrefillWR                   = 4;
-constexpr std::int32_t kWidePrefillMinTokens   = 1024;
+inline constexpr bool kWideGroup             = Geo::D == 512 && Geo::Pow2 && Geo::G >= 8;
+using WideGemma4Geometry                     = WideGemma4GeometryOf<8>;
+constexpr int kWidePrefillWR                 = 4;
+constexpr std::int32_t kWidePrefillMinTokens = 1024;
 std::atomic<Gemma4PrefillSlices> g_prefill_slices{Gemma4PrefillSlices::Auto};
 std::atomic<Gemma4PrefillChain> g_prefill_chain{Gemma4PrefillChain::Auto};
 
@@ -355,7 +356,7 @@ int decode_warp_rows(std::int32_t head_dim, std::int32_t rows) {
 // Every instance exceeds the default 48 KiB dynamic shared-memory ceiling.
 template <class Geo, int WR, int Bc, bool Partial, bool Fp8 = false, bool Chain = false>
 auto prepared_kernel() {
-    using Tile        = Gemma4Tile<Geo, WR, Bc, Fp8>;
+    using Tile                         = Gemma4Tile<Geo, WR, Bc, Fp8>;
     const Gemma4AttentionKernel kernel = [] {
         if constexpr (kGemma4ThinDecode<Geo, WR, Partial, kGemma4BuildArch>) {
             return gemma4_thin_decode_kernel<Geo, Bc, Fp8>();
@@ -372,7 +373,7 @@ auto prepared_kernel() {
 template <class Geo, int WR, int Bc, bool Partial, bool Bf16Only = false, bool Chain = false>
 void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t stream) {
     const auto body = [&]<bool Fp8>() {
-        using Tile        = Gemma4Tile<Geo, WR, Bc, Fp8>;
+        using Tile = Gemma4Tile<Geo, WR, Bc, Fp8>;
         if constexpr (Fp8 && Partial && WR == 1 && Geo::D == 256 && kGemma4Fp8Hardware) {
             // Independent (row, KV head) groups determine whether there
             // is enough work to use the extra resident CTAs. A four-row
@@ -382,6 +383,16 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
                 static_assert(Physical::SmemBytes <= 48 * 1024);
                 gemma4_attention_kernel<Geo, WR, Bc, Partial, Fp8, Chain, true>
                     <<<grid, Physical::Threads, Physical::SmemBytes, stream>>>(args);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
+        if constexpr (kGemma4SideDecode<Geo, Partial>) {
+            if (args.places != nullptr) {
+                const Gemma4AttentionKernel beside = gemma4_side_decode_kernel<Geo, WR, Bc, Fp8>();
+                static ::ninferno::PerDevice<bool> raised;
+                ::ninferno::allow_dynamic_smem(raised, beside, Tile::SmemBytes);
+                beside<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
                 CUDA_CHECK(cudaGetLastError());
                 return;
             }
@@ -733,7 +744,7 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
                     return;
                 }
             }
-            const ChainPlan plan          = chain_plan<Geo, TileGeo, WR, Bf16Only>(
+            const ChainPlan plan = chain_plan<Geo, TileGeo, WR, Bf16Only>(
                 group, args.kv_heads, args.window, args.block != 0, args.tokens);
             if (chain != nullptr && plan.bytes > 0 && plan.bytes <= chain_capacity &&
                 chain_pays<TileGeo, WR, Bc>(blocks * args.kv_heads)) {
@@ -793,12 +804,14 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
                                     static_cast<unsigned>(args.q_heads),
                                     static_cast<unsigned>(args.tokens) * rows);
             const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
-            const bool volta = gemma4_volta_decode_takes(Geo::D, plan.rows);
+            // The SIMT kernel knows no columns beside the chain.
+            const bool volta =
+                args.places == nullptr && gemma4_volta_decode_takes(Geo::D, plan.rows);
             if (plan.line) {
                 gemma4_step_launch(row, Geo::D, grid, stream);
             } else if (volta) {
-                gemma4_volta_decode_launch(row, Geo::D, kGemma4VoltaDecodeBc,
-                                           dim3(grid.y, grid.z), stream);
+                gemma4_volta_decode_launch(row, Geo::D, kGemma4VoltaDecodeBc, dim3(grid.y, grid.z),
+                                           stream);
             } else {
                 with_warp_rows<Geo>(plan.warp_rows, [&]<int WR>() {
                     launch_attention<Geo, WR, kGeoDecodeBc<Geo>, true>(row, grid, stream);
@@ -837,8 +850,9 @@ void gemma4_kv_append_launch(const Tensor& k, const Tensor& v, const Tensor& pos
                     static_cast<const std::int32_t*>(positions.data),
                     static_cast<std::uint8_t*>(cache.k.data),
                     static_cast<std::uint8_t*>(cache.v.data),
-                    static_cast<float*>(cache.k_scale.data), static_cast<float*>(cache.v_scale.data),
-                    static_cast<std::int32_t>(columns), kv_heads, tokens, binding.address);
+                    static_cast<float*>(cache.k_scale.data),
+                    static_cast<float*>(cache.v_scale.data), static_cast<std::int32_t>(columns),
+                    kv_heads, tokens, binding.address);
         } else if (const auto threads = static_cast<std::int64_t>(kv_heads) * (D / 8);
                    D <= 128 && columns <= 128 && threads >= 32 && threads <= 256) {
             gemma4_kv_column_kernel<D>

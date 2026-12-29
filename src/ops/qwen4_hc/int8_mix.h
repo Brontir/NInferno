@@ -18,6 +18,7 @@ struct Int8Mix {
     int tokens            = 0;
     float eps             = 0;
     Qwen4HcEntry entry    = Qwen4HcEntry::Combine;
+    Fmt down_format       = Fmt::Q8;
     const float* residual = nullptr;
     const __nv_bfloat16* block = nullptr;
     const float* inject        = nullptr;
@@ -27,8 +28,8 @@ struct Int8Mix {
     __nv_bfloat16* mixed       = nullptr;
 };
 
-// Q8_0 down (every published quantization's, but for BF16) and up of any integer format, where the
-// tensor cores take int8.
+// Q8_0 or BF16 down (every published quantization's) and up of any format, where the tensor cores
+// take the formats' products.
 [[nodiscard]] bool int8_mix_takes(Fmt down, Fmt up);
 
 // Of a call of at most max_tokens.

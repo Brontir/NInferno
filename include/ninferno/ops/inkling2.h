@@ -58,27 +58,49 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
 /**
  * Op: short causal convolution with its state and a residual (graph::convolve).
  *
- * With u[c, -3..-1] = state[c, 0..2] (the three inputs before this call) and u[c, t] = x[c, t]:
+ * With u[c, -3..-1] the three inputs before this call (the state's) and u[c, t] = x[c, t]:
  *
  *   y[c, t] = (x[c, t] + sum_{k<4} weight[c, k] u[c, t - 3 + k]
  *              + [taps] sum_{lag<4} taps[(c / (C / heads)) * 4 + lag, t] u[c, t - lag]) * scale
  *   scale   = 1 / sqrt(4 * (taps ? 2 : 1) + 1)
  *
- * and the state becomes the last three u of the call: state[c, j] = u[c, T - 3 + j].
+ * The state is a ring of the inputs by absolute position: that of position p is in row
+ * p % rows. Batch row b's call begins at P = positions[0, b]: it reads the rows of P - 3 .. P - 1
+ * and leaves its own inputs behind. With T + 3 <= rows it writes every column's (or the first
+ * stored[b]), so a later call may begin behind any of them: a verify whose drafts were not all
+ * accepted has nothing to undo. A longer call writes its last three. A row never written is zero.
  *
  * x, out: contiguous BF16 [C, T, B] (out may alias x exactly): B sequences of T tokens each.
  * weight: contiguous FP32 [C, 4]. taps: empty, or contiguous BF16 [heads * 4, T, B] (a dynamic tap
- * per head and token; C % heads == 0). The state of batch row b is the FP32 [C, 3] plane at
- * state.data + slot_b * state.slot_stride, slot_b = state.slots[b] (device I32 [B]; null: b),
- * read and replaced; the rows' planes are distinct. T >= 1.
+ * per head and token; C % heads == 0). The ring of batch row b is the BF16 [C, rows] plane at
+ * state.data + slot_b * state.slot_stride, `stride` values from one position's row to the next,
+ * slot_b = state.slots[b] (device I32 [B]; null: b); the batch rows' planes are distinct. T >= 1.
  * With a residual (static taps only), round y to BF16 before adding the
  * contiguous BF16 [C,T,B] residual and rounding the output again.
  */
 struct Inkling2ConvState {
-    float* data               = nullptr;
-    std::int64_t slot_stride  = 0; // elements between two slots' planes
-    const std::int32_t* slots = nullptr;
+    void* data                    = nullptr; // BF16
+    std::int64_t stride           = 0;       // values between the rows of two positions, >= C
+    std::int32_t rows             = 0;       // positions the ring holds: a power of two, >= 4
+    std::int64_t slot_stride      = 0;       // values between two slots' planes
+    const std::int32_t* slots     = nullptr;
+    const std::int32_t* positions = nullptr; // device I32 [T, B]; read at column 0
+    const std::int32_t* stored    = nullptr; // device I32 [B], with T + 3 <= rows; null: all T
+
+    // The same ring's channels from `channel` on.
+    [[nodiscard]] Inkling2ConvState from(std::int64_t channel) const noexcept {
+        Inkling2ConvState out = *this;
+        out.data              = static_cast<unsigned char*>(data) + channel * 2;
+        return out;
+    }
 };
+
+// The fewest rows a ring takes for calls that write each of `columns` columns.
+[[nodiscard]] constexpr std::int32_t inkling2_conv_rows(std::int32_t columns) noexcept {
+    std::int32_t rows = 4;
+    while (rows < columns + 3) { rows *= 2; }
+    return rows;
+}
 
 void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, std::int32_t heads,
                    const Inkling2ConvState& state, Tensor& out, cudaStream_t stream,
@@ -172,7 +194,11 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
  * call's rows (gemma4_kv_append): batch row b reads its binding cache.rows[b]. D <= 128 (a
  * multiple of 4), Dr <= 32, Hq / Hkv <= 4. A call splits each (key head, column)'s keys over
  * blocks when its columns alone would not fill the GPU; `scratch` (FP32) holds the splits'
- * partials, inkling2_attention_scratch_bytes of them (0: one split, no scratch read).
+ * partials, inkling2_attention_scratch_bytes of them (0: one split, no scratch read). Inside the
+ * invariant route profile (ops/prefill_routes.h) every call takes the most splits, 64 columns a
+ * launch, so that a token's bytes do not follow the width of its call. Outside it a call of 32
+ * tokens a batch row or more, D = 128 and Dr = 16, runs on the tensor cores (from sm_75 on) with
+ * the probabilities rounded to BF16; the positions of such a call go up by one.
  */
 [[nodiscard]] std::size_t
 inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t columns);

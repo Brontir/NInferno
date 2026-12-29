@@ -438,10 +438,11 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
         m.recurrent_state_elements = std::uint64_t{g.recurrent_layers} * inner * state;
         m.recurrent_conv_bytes     = std::uint64_t{g.recurrent_layers} * conv_rows * channels * 2;
     }
-    // Inkling 2: every visit slot's FP32 history of three inputs (sequence_bytes.cpp).
+    // Inkling 2: every visit slot's ring of BF16 inputs (sequence_bytes.cpp), four of them
+    // without a drafter.
     if (g.conv_channels > 0) {
-        m.recurrent_conv_bytes = std::uint64_t{m.state.recurrent_layers} * 3 *
-                                 static_cast<std::uint64_t>(g.conv_channels) * 4;
+        m.recurrent_conv_bytes = std::uint64_t{m.state.recurrent_layers} * 4 *
+                                 static_cast<std::uint64_t>(g.conv_channels) * 2;
     }
     const bool moe           = g.experts > 1 && g.experts_used > 0 && g.expert_ffn > 0;
     const double dense_width = !moe || g.dense_beside_experts ? g.ffn : 0;

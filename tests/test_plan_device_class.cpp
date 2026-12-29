@@ -442,7 +442,7 @@ std::string gemma_pieces(const NamedBoard& b, const Subject& s) {
     std::int32_t width = 1, rows = 0;
     if (mtp) {
         namespace detail        = models::qwen3_5::detail;
-        const bool copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
+        const auto copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
         EngineOptions planned   = s.options;
         planned.max_concurrency = s.concurrency;
         planned.speculative     = detail::resolve_copy_window(planned.speculative, copy_rounds);

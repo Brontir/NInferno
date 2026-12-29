@@ -1073,7 +1073,7 @@ int inkling2() {
     failures += same(f.model.state.conv_channels, 6656, "inkling2 convolution channels");
     failures += same(f.model.state.kv_heads, 8, "inkling2 kv heads");
     failures += same(f.model.state.window, 1024U, "inkling2 window");
-    failures += same(f.model.recurrent_conv_bytes, 48ULL * 3 * 6656 * 4, "inkling2 conv bytes");
+    failures += same(f.model.recurrent_conv_bytes, 48ULL * 4 * 6656 * 2, "inkling2 conv bytes");
     // What a token runs beyond each layer once: the core's 12 layers twice more, over 24 layers.
     // The parameters stay the weights' (24 layers); a token's linears run by its 48 visits.
     failures += same(f.shape.revisit_share, 1.0, "inkling2 revisits over its layers");

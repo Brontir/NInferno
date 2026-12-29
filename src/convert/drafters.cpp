@@ -530,6 +530,16 @@ bool checkpoint_mtp(const fs::path& dir, const Json& config) {
            fs::exists(dir / "model_mtp.safetensors");
 }
 
+// DrafterTarget::layer_visits of a text config: a looped model's core runs num_passes times.
+std::uint64_t layer_visits(const Json& text) {
+    const auto loop  = text.value("loop_config", Json::object());
+    const auto first = spec::json_unsigned(loop, "core_start");
+    const auto end   = spec::json_unsigned(loop, "core_end");
+    const auto runs  = spec::json_unsigned(loop, "num_passes");
+    if (runs < 1 || end <= first) { return 0; }
+    return spec::json_unsigned(text, "num_hidden_layers") + (runs - 1) * (end - first);
+}
+
 DrafterTarget describe_checkpoint(const fs::path& dir, std::string repo) {
     DrafterTarget t;
     t.checkpoint      = dir;
@@ -546,6 +556,7 @@ DrafterTarget describe_checkpoint(const fs::path& dir, std::string repo) {
     t.geometry.hidden_size       = spec::json_unsigned(text, "hidden_size");
     t.geometry.num_hidden_layers = spec::json_unsigned(text, "num_hidden_layers");
     t.geometry.vocab_size        = spec::json_unsigned(text, "vocab_size");
+    t.layer_visits               = layer_visits(text);
     t.sliding_window             = spec::json_unsigned(text, "sliding_window");
     // Only where the conversion makes them a component of the target (Qwen 3.5, Qwen4).
     // Nemotron-H's blocks are a separate drafter's: asked for as a component, they refused the
@@ -581,6 +592,7 @@ DrafterTarget describe_artifact(const fs::path& path, std::string repo) {
     t.geometry.hidden_size       = spec::json_unsigned(scope, "hidden_size");
     t.geometry.num_hidden_layers = spec::json_unsigned(scope, "num_hidden_layers");
     t.geometry.vocab_size        = spec::json_unsigned(scope, "vocab_size");
+    t.layer_visits               = layer_visits(scope);
     t.sliding_window             = spec::json_unsigned(scope, "sliding_window");
     t.builtin_mtp                = components.contains("mtp");
     if (const auto fp = spec::artifact_vocab_fingerprint(path)) { t.fingerprint = fp->value; }
@@ -918,6 +930,9 @@ void check_drafter(const DrafterTarget& target, const Json& config,
         // The head is one attention+MoE block; its depths stay the target's.
         expect("num_hidden_layers", spec::json_unsigned(config, "num_hidden_layers"), 1);
     } else if (d.decl.kind == "dflash" || d.decl.kind == "dflash2") {
+        const std::uint64_t layers =
+            target.layer_visits != 0 ? target.layer_visits : target.geometry.num_hidden_layers;
+        const std::uint64_t places = target.layer_visits != 0 ? layers + 1 : layers;
         expect("hidden_size", spec::json_unsigned(config, "hidden_size"),
                target.geometry.hidden_size);
         // A null num_target_layers (Qwen4's DFlash2 drafter) is unrecorded: the entry's geometry
@@ -926,8 +941,7 @@ void check_drafter(const DrafterTarget& target, const Json& config,
             config.contains("num_target_layers") && config["num_target_layers"].is_null();
         if ((config.contains("num_target_layers") && !null_layers) ||
             (d.decl.gguf.empty() && !d.taps_only && !null_layers)) {
-            expect("num_target_layers", spec::json_unsigned(config, "num_target_layers"),
-                   target.geometry.num_hidden_layers);
+            expect("num_target_layers", spec::json_unsigned(config, "num_target_layers"), layers);
         } else if (d.taps_only) {
             checks.push_back("note num_target_layers unrecorded: the taps alone are checked");
         } else if (d.entry_geometry.num_hidden_layers != 0) {
@@ -947,13 +961,13 @@ void check_drafter(const DrafterTarget& target, const Json& config,
         bool taps_ok = taps.is_array() && !taps.empty();
         for (const auto& tap : taps.is_array() ? taps : Json::array()) {
             taps_ok = taps_ok && tap.is_number_integer() && tap.get<std::int64_t>() >= 0 &&
-                      tap.get<std::uint64_t>() < target.geometry.num_hidden_layers;
+                      tap.get<std::uint64_t>() < places;
         }
         if (taps_ok) {
             checks.push_back("ok target_layer_ids " + taps.dump());
         } else {
             fail("target_layer_ids " + taps.dump() + " outside the target's " +
-                 std::to_string(target.geometry.num_hidden_layers) + " layers");
+                 std::to_string(places) + " layers");
         }
         const auto mask = draft.value("mask_token_id", std::int64_t{-1});
         if (mask < 0 || static_cast<std::uint64_t>(mask) >= target.geometry.vocab_size) {
@@ -1093,10 +1107,10 @@ void check_named_drafter_config(const DrafterTarget& target, const Json& config,
             if (kind == "dflash" && target.engine == "dense") {
                 d.decl.recipe = "dflash_published";
             }
-            // A DFlash2 drafter of a dense target (Muse Glimmer 1.5's, #1617): a GGUF file as
-            // published (its K-quants kept); a BF16 checkpoint by NInferno's own Q8, its
-            // convolution and selector projections BF16.
-            if (kind == "dflash2" && target.engine == "dense") {
+            // A DFlash2 drafter of a dense target (Muse Glimmer 1.5's, #1617) or Inkling 2's: a
+            // GGUF file as published (its K-quants kept); a BF16 checkpoint by NInferno's own Q8,
+            // its convolution and selector projections BF16.
+            if (kind == "dflash2" && (target.engine == "dense" || target.engine == "inkling2")) {
                 d.decl.recipe = d.decl.gguf.empty() ? "dflash_q8" : "dflash_published";
             }
         }

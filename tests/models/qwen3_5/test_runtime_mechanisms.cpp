@@ -826,6 +826,18 @@ void test_graph_classes_follow_launches() {
         expect(q36::detail::graph_classes(profiles) == 2,
                "a round of Qwen4 has two shapes at K=" + std::to_string(k));
     }
+    // NemoChonk: dense attention to 2048 keys, then a selection a column's block, and past some
+    // 20,000 keys one in chunks, four kernels more a layer.
+    auto chonk                     = rules_of(m::StateFamily::NemotronH, capacity);
+    chonk.model.indexer_dense_keys = 2048;
+    chonk.model.full_layers        = 9;
+    expect(classes_of(chonk, {}) == std::vector<std::uint32_t>{0, 0, 0, 1, 1, 2, 2, 2},
+           "NemoChonk's selection goes in chunks over a long history");
+    const auto steps = q36::detail::graph_profiles(chonk, {});
+    expect(steps.back().nodes == steps.front().nodes + 4 * 9, "and its kernels are counted");
+    chonk.multiprocessors = 0;
+    expect(classes_of(chonk, {}) == std::vector<std::uint32_t>{0, 0, 0, 1, 1, 1, 1, 1},
+           "a plan for no card in particular has none");
     // Every byte the plan keeps is for a class: the plain step's by the driver's law.
     expect(q36::detail::graph_bytes(gemma, q36::detail::graph_profiles(gemma, {})) ==
                3 * (2112U << 10),
