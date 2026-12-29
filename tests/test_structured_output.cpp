@@ -1524,9 +1524,29 @@ void xgrammar_fixes_contract(const ConstraintCompiler& compiler) {
           "a token ending in an overlong UTF-8 lead is not admitted");
 }
 
+// The rules a counted string expands to end one another, and one closing quote follows them all:
+// they get it as their lookahead, so the tokens that reach past the end of the string are settled
+// at compile time and not listed, per state, for a check at run time.
+void counted_string_lookahead_contract() {
+    // The words eight times over: 24 letters, more than the last 23 states have room for.
+    GrammarVocabulary words = large_vocabulary();
+    for (std::size_t token = kDomain; token < words.token_bytes.size(); ++token) {
+        const std::string word = words.token_bytes[token];
+        for (int copy = 0; copy < 7; ++copy) { words.token_bytes[token] += word; }
+    }
+    const ConstraintCompiler compiler(std::move(words));
+    const auto compiled =
+        compiler.compile(schema_spec(Json{{"type", "string"}, {"maxLength", 100}}));
+    // A state that lists the 17,576 words costs 70 KB, one with a mask 2 KB.
+    const std::size_t bytes = ninferno::structured::memory_bytes(*compiled);
+    check(bytes < 100U * 8192U, "a counted string's states list the tokens to check: " +
+                                    std::to_string(bytes) + " bytes");
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
+    counted_string_lookahead_contract();
     tool_parameters_contract();
     integer_digit_bound_contract(compiler);
     schema_policy_contract();

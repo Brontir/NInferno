@@ -93,3 +93,16 @@ Local change: `cpp/earley_parser.cc`, `UTF8CodepointRange` and its four callers,
 that can only spell an overlong code point, so a mask does not admit a token (" " and the byte E0
 before a run of whitespace) that the matcher then refuses. The same change as the open upstream PR
 mlc-ai/xgrammar#1207; drop it once that is merged and released.
+
+Local change: `cpp/grammar_functor.cc`, `LookaheadAssertionAnalyzerImpl`, `DetectLookaheadAssertion`
+marked "NInferno local change": a rule's lookahead is what follows it at all its occurrences, and a
+rule that ends another one takes that one's (upstream v0.2.7: only a rule that occurs once and ends
+no other). The rules a counted repetition expands to are of both kinds; without a lookahead every
+token that reaches past the end of such a rule is checked at run time, 40 to 70 ms per token of a
+Qwen XML argument with a `maxLength`. The open upstream PRs mlc-ai/xgrammar#1073 and #1090 do parts
+of this; compare when updating past them.
+
+Local change: `cpp/grammar_matcher.cc`, `FillBitmaskForStates`, `widest_mask` marked "NInferno local
+change": a token that a mask stored as rejected tokens accepts is not checked again in the other
+states (upstream skips only those of the other two storage types: 80 ms at the start of such an
+argument, where a run of whitespace and the text itself are both possible).

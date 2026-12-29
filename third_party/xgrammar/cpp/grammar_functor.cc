@@ -1018,24 +1018,112 @@ class LookaheadAssertionAnalyzerImpl : public GrammarMutator {
   }
 
   int32_t DetectLookaheadAssertion(int32_t rule_id) {
-    if (!CanUseDerivedLookahead(rule_id)) {
+    // NInferno local change (see README.ninferno.md): upstream derives a lookahead only for a rule
+    // that occurs once and ends no other rule.
+    const auto& follow = rule_lookahead_infos_[rule_id].follow;
+    if (!follow.has_value() || follow->empty()) {
       return -1;
     }
-    return builder_->AddSequence(rule_lookahead_infos_[rule_id].suffix_after_first_occurrence);
+    return builder_->AddSequence(*follow);
   }
 
  private:
+  /*!
+   * \brief The most a rule with several occurrences keeps of the elements that follow it. Seldom does
+   * a token reach past more, and it bounds the passes of PropagateFollows.
+   */
+  static constexpr size_t kMaxSharedFollow = 16;
+
   struct RuleLookaheadInfo {
     bool is_triggered_by_dispatch = false;
     bool appears_as_last_in_other_rule = false;
     int non_last_occurrence_count = 0;
-    std::vector<int32_t> suffix_after_first_occurrence;
+    // The elements that follow the rule at every occurrence seen so far (none seen: no value).
+    std::optional<std::vector<int32_t>> follow;
+    std::vector<int32_t> ending_rules;  // The rules that end a sequence of this one.
   };
+
+  /*!
+   * \brief Whether the rule has a budget, a capture, lazy matching or a temperature. They end the
+   * rule by more than its text, so nothing is handed down from or to it.
+   */
+  bool HasRuleAttributes(int32_t rule_id) const {
+    const auto& rule = base_grammar_->GetRule(rule_id);
+    return rule.max_tokens >= 0 || rule.max_chars >= 0 || !rule.capture_name.empty() ||
+           rule.is_lazy || rule.temperature.has_value() ||
+           base_grammar_->GetSuffixStopInfo(rule_id) != nullptr;
+  }
 
   bool CanUseDerivedLookahead(int32_t rule_id) const {
     const auto& info = rule_lookahead_infos_[rule_id];
     return !info.is_triggered_by_dispatch && !info.appears_as_last_in_other_rule &&
            info.non_last_occurrence_count == 1;
+  }
+
+  /*! \brief Equal expressions have different ids: compare what they hold. */
+  bool SameExpr(int32_t lhs, int32_t rhs) const {
+    if (lhs == rhs) {
+      return true;
+    }
+    const auto left = base_grammar_->GetGrammarExpr(lhs);
+    const auto right = base_grammar_->GetGrammarExpr(rhs);
+    return left.type == right.type &&
+           std::equal(left.begin(), left.end(), right.begin(), right.end());
+  }
+
+  /*!
+   * \brief One more occurrence of the rule, followed by [begin, end): keep what all have in common.
+   * \return Whether that changed what is known.
+   */
+  bool AddFollow(int32_t rule_id, const int32_t* begin, const int32_t* end) {
+    auto& follow = rule_lookahead_infos_[rule_id].follow;
+    if (!follow.has_value()) {
+      follow.emplace(begin, end);
+      return true;
+    }
+    size_t shared = 0;
+    while (shared < std::min(follow->size(), kMaxSharedFollow) && begin + shared != end &&
+           SameExpr((*follow)[shared], begin[shared])) {
+      ++shared;
+    }
+    if (shared == follow->size()) {
+      return false;
+    }
+    follow->resize(shared);
+    return true;
+  }
+
+  /*!
+   * \brief A rule that ends a sequence of another one is followed by what follows that one: hand it
+   * down to a fixed point. What is known of a rule only gets shorter, so this ends.
+   */
+  void PropagateFollows() {
+    std::vector<int32_t> queue;
+    for (int i = 0; i < static_cast<int>(rule_lookahead_infos_.size()); ++i) {
+      // What follows the root is the end of the output, and a lookahead the grammar states itself
+      // holds for its own rule only.
+      if (i == base_grammar_->GetRootRuleId() ||
+          base_grammar_->GetRule(i).lookahead_assertion_id != -1 ||
+          rule_lookahead_infos_[i].is_triggered_by_dispatch) {
+        AddFollow(i, nullptr, nullptr);
+      }
+      queue.push_back(i);
+    }
+    while (!queue.empty()) {
+      const int32_t parent_id = queue.back();
+      queue.pop_back();
+      const auto info = rule_lookahead_infos_[parent_id];
+      if (!info.follow.has_value()) {
+        continue;
+      }
+      for (int32_t rule_id : info.ending_rules) {
+        const bool separate = HasRuleAttributes(parent_id) || HasRuleAttributes(rule_id);
+        const int32_t* begin = info.follow->data();
+        if (AddFollow(rule_id, begin, separate ? begin : begin + info.follow->size())) {
+          queue.push_back(rule_id);
+        }
+      }
+    }
   }
 
   void BuildRuleLookaheadInfo() {
@@ -1071,22 +1159,26 @@ class LookaheadAssertionAnalyzerImpl : public GrammarMutator {
         auto last_element = base_grammar_->GetGrammarExpr(sequence_expr.end()[-1]);
         if (last_element.type == GrammarExprType::kRuleRef && i != last_element[0]) {
           rule_lookahead_infos_[last_element[0]].appears_as_last_in_other_rule = true;
+          rule_lookahead_infos_[i].ending_rules.push_back(last_element[0]);
+        }
+        if (last_element.type == GrammarExprType::kRepeat) {
+          AddFollow(last_element[0], nullptr, nullptr);
         }
         for (int j = 0; j < sequence_expr.size() - 1; ++j) {
           auto element_expr = base_grammar_->GetGrammarExpr(sequence_expr[j]);
+          if (element_expr.type == GrammarExprType::kRepeat) {
+            AddFollow(element_expr[0], nullptr, nullptr);
+          }
           if (element_expr.type != GrammarExprType::kRuleRef) {
             continue;
           }
           auto& info = rule_lookahead_infos_[element_expr[0]];
-          if (info.non_last_occurrence_count == 0) {
-            info.suffix_after_first_occurrence.assign(
-                sequence_expr.begin() + j + 1, sequence_expr.end()
-            );
-          }
           ++info.non_last_occurrence_count;
+          AddFollow(element_expr[0], sequence_expr.begin() + j + 1, sequence_expr.end());
         }
       }
     }
+    PropagateFollows();
   }
 
   std::vector<RuleLookaheadInfo> rule_lookahead_infos_;
