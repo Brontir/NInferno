@@ -1461,8 +1461,7 @@ void GenerationService::choose_speculation(bool thinking, std::optional<std::uin
 
 std::shared_ptr<const ninferno::OutputConstraint>
 GenerationService::compile_output_constraint(const OutputConstraintRequest& constraint,
-                                             bool follows_reasoning,
-                                             bool special_tokens_visible,
+                                             bool follows_reasoning, bool special_tokens_visible,
                                              const CancellationView& cancellation) const {
     ninferno::OutputConstraintSpec spec;
     spec.kind                   = constraint.kind;

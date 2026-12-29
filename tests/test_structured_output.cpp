@@ -397,8 +397,8 @@ void cancel_contract() {
     check(freed, "the cancelled orphan released its slot to the waiting request");
 }
 
-// A request given up while its grammar compiles, or while it waits for a slot, stops waiting at once
-// and not at the time limit (#1769).
+// A request given up while its grammar compiles, or while it waits for a slot, stops waiting at
+// once and not at the time limit (#1769).
 void given_up_contract() {
     Gate gate;
     CompilerOptions options = gated_options(gate);
