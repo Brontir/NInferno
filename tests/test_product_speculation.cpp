@@ -2154,8 +2154,8 @@ int main() {
                           "only the rows an entry names stop their chains");
         failures += check(ninferno::product::snap_load_to_captured(stopping, 4) &&
                               stopping.sure_chains.empty() &&
-                              plan::launch_window_shapes(stopping, 4).size() == 2,
-                          "a start short of graph memory drafts at its depths");
+                              plan::launch_window_shapes(stopping, 4).size() == 1,
+                          "a start short of graph memory drafts at its one depth");
 
         // Which places a row's columns hold: the likeliest to bring a token, a place's chance being
         // that the target takes every draft before it and then it (choose_draft_columns).
