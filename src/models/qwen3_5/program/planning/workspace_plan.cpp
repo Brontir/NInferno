@@ -695,9 +695,18 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             auto stage = layout.scope();
             at("ffn");
             (void)workspace::post_mixer_hidden(layout, config, last);
-            scratch(layout, remembered(kFfn, &block.ffn, first, last, 0, [&] {
-                        return execution::ffn_workspace_bytes(block.ffn, first, last);
-                    }));
+            const auto ffn_scratch = [&] {
+                scratch(layout, remembered(kFfn, &block.ffn, first, last, 0, [&] {
+                            return execution::ffn_workspace_bytes(block.ffn, first, last);
+                        }));
+            };
+            ffn_scratch();
+            if (plan.causal_scoring && phase == qwen3_5::TextPhase::Prefill) {
+                // Targets scored a round's tokens a call run a round's MoE in a prefill chunk's
+                // place (ScopedSpeedRoutesOnly).
+                const ops::ScopedPrefillRoutes speed_profile(false);
+                ffn_scratch();
+            }
         }
         if (!plan.causal_scoring) {
             // A prefill chunk projects only its last column through the head

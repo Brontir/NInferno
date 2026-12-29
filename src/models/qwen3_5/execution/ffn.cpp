@@ -5,6 +5,7 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/moe.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ninferno/ops/silu_mul.h"
@@ -14,10 +15,21 @@
 
 namespace ninferno::models::qwen3_5::execution {
 
+namespace {
+
+// SparseMoe's weights where the layer's call runs there under this thread's route profile.
+const ops::SparseMoeWeights* sparse_form(const FfnParameters& parameters) {
+    if (const auto* fused = std::get_if<ops::SparseMoeWeights>(&parameters)) { return fused; }
+    const auto* moe = std::get_if<GenericMoeParameters>(&parameters);
+    return moe != nullptr && moe->prompt && ops::prefill_routes_active() ? &*moe->prompt : nullptr;
+}
+
+} // namespace
+
 std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t first,
                                 std::int32_t last, bool mtp) {
     if (first <= 0 || last < first) { throw std::invalid_argument("FFN: invalid column interval"); }
-    if (const auto* moe = std::get_if<ops::SparseMoeWeights>(&parameters)) {
+    if (const auto* moe = sparse_form(parameters)) {
         return ops::sparse_moe_workspace_capacity_bytes(moe->routed_gate_up.qtype,
                                                         moe->routed_down.qtype, first, last);
     }
@@ -80,7 +92,8 @@ void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual
     const auto stream = execution.stream;
     auto scope         = workspace.scope();
     const auto columns = hidden.ne[1];
-    if (store && std::holds_alternative<GenericMoeParameters>(parameters)) {
+    if (store && std::holds_alternative<GenericMoeParameters>(parameters) &&
+        sparse_form(parameters) == nullptr) {
         const auto& moe = std::get<GenericMoeParameters>(parameters);
         const auto storage =
             workspace.alloc_bytes(ffn_workspace_bytes(parameters, columns, columns));
@@ -91,7 +104,7 @@ void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual
     }
     // The other forms add into the residual: a stored output starts from zero.
     if (store) { CUDA_CHECK(cudaMemsetAsync(residual.data, 0, residual.bytes(), stream)); }
-    if (const auto* moe = std::get_if<ops::SparseMoeWeights>(&parameters)) {
+    if (const auto* moe = sparse_form(parameters)) {
         const auto storage =
             workspace.alloc_bytes(ffn_workspace_bytes(parameters, columns, columns));
         WorkspaceArena scratch(storage);

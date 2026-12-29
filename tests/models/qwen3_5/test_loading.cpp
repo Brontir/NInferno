@@ -495,6 +495,12 @@ void moe_path_selection() {
             ops::detail::kNativeNvfp4
                 ? "the NVFP4 SparseMoe profile was sent to the generic MoE path"
                 : "the NVFP4 SparseMoe profile was admitted without the sm_120a expert kernels");
+    // By phase: the NVFP4 profile alone.
+    require(ops::sparse_moe_prompts_only(layer(fp4, fp4, fp4, fp4)) == ops::detail::kNativeNvfp4 &&
+                !ops::sparse_moe_prompts_only(layer(fp4, fp4, q8, q8)) &&
+                !ops::sparse_moe_prompts_only(layer(q4, q5, q8, q8)) &&
+                !ops::sparse_moe_prompts_only(layer(q8, q8, q8, q8)),
+            "another profile than NVFP4's leaves its rounds to the generic MoE path");
     require(!ops::sparse_moe_admits(layer(q8, q6, q8, q8)) &&
                 !ops::sparse_moe_admits(layer(q4, q8, q8, q8)) &&
                 !ops::sparse_moe_admits(layer(q8, q5, q8, q8)) &&

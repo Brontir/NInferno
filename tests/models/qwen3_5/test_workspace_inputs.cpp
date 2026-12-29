@@ -57,6 +57,7 @@
 #include "ninferno/ops/weight_input.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/scratch_lifetime.h"
+#include "ops/common/native_nvfp4.h"
 #include "ops/route_pins.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -133,7 +134,9 @@ public:
             WeightView& view = views_.emplace_back();
             view.shape       = {r, k};
             view.parts       = {WeightRegion{&parent, row * k, (row + r) * k}};
-            out.push_back(ops::WeightInput{view, policy_of(qtype)});
+            out.push_back(ops::WeightInput{view, policy_of(qtype),
+                                           qtype == QType::NVFP4 ? std::optional<float>(1.0F)
+                                                                 : std::nullopt});
             row += r;
         }
         return out;
@@ -173,6 +176,8 @@ struct Layout {
     QType expert_up   = QType::Q8_G32_FP16;
     QType expert_down = QType::Q8_G32_FP16;
     QType head        = QType::Q8_G32_FP16;
+    // The shared expert's format where it is not the projections'.
+    std::optional<QType> shared = std::nullopt;
     // The format of Qwen4's MTP block where it is not the trunk's.
     std::optional<QType> mtp = std::nullopt;
 };
@@ -209,14 +214,18 @@ public:
         const std::vector<std::uint64_t> gate_up_rows(2 * e, ff), down_rows(e, h);
         const auto gate_up     = d_.bank(f_.expert_up, h, gate_up_rows);
         const auto down        = d_.bank(f_.expert_down, ff, down_rows);
-        const auto shared      = d_.bank(f_.linear, h, {s, s});
-        const auto shared_down = d_.one(f_.linear, h, s);
+        const auto shared      = d_.bank(f_.shared.value_or(f_.linear), h, {s, s});
+        const auto shared_down = d_.one(f_.shared.value_or(f_.linear), h, s);
         auto generic = ops::prepare_moe_weights(router, score, gate_up, down, shared[0], shared[1],
                                                 shared_down);
-        // --moe-path auto: SparseMoe where it runs the layer (Prepare::ffn).
+        // --moe-path auto: SparseMoe where it runs the layer, for the prompt alone where the
+        // rounds stay on the generic Op (Prepare::ffn).
+        std::optional<ops::SparseMoeWeights> prompt;
         if (m.num_experts_per_tok == 8 && ops::sparse_moe_admits(generic)) {
-            return ops::prepare_sparse_moe_weights(router, score, gate_up, down, shared[0],
-                                                   shared[1], shared_down);
+            auto fused = ops::prepare_sparse_moe_weights(router, score, gate_up, down, shared[0],
+                                                         shared[1], shared_down);
+            if (!ops::sparse_moe_prompts_only(generic)) { return fused; }
+            prompt = std::move(fused);
         }
         ops::MoeConfig config;
         config.top_k          = static_cast<std::int32_t>(m.num_experts_per_tok);
@@ -224,7 +233,7 @@ public:
         config.renormalize    = true;
         config.activation     = ops::MoeActivation::SwiGlu;
         config.gate_up_layout = ops::MoeGateUpLayout::Concatenated;
-        return ex::GenericMoeParameters{std::move(generic), config};
+        return ex::GenericMoeParameters{std::move(generic), config, std::move(prompt)};
     }
 
     ex::BlockParameters block(qwen::MixerKind kind) {
@@ -347,6 +356,11 @@ protected:
 
     void add(QType qtype, const std::vector<std::uint64_t>& shape,
              const std::vector<Member>& members, std::uint64_t row_elements) {
+        // NVFP4 inputs record their activation divisor beside the Use (one value for all here).
+        if (qtype == QType::NVFP4 && !divisor_) {
+            add(QType::FP32, {1}, {{"input_divisor", 1, {}}}, 1);
+            divisor_ = d_.bindings.at("input_divisor");
+        }
         const QuantLayout layout = default_weight_layout(qtype);
         const WeightGeometry g   = weight_geometry(qtype, layout, shape);
         offset_                  = (offset_ + g.alignment - 1) / g.alignment * g.alignment;
@@ -378,6 +392,9 @@ protected:
                     p == ops::LinearPolicy::A16Only   ? art::ActivationPolicy::A16Only
                     : p == ops::LinearPolicy::AllowA4 ? art::ActivationPolicy::AllowA4
                                                       : art::ActivationPolicy::AllowA8;
+                if (qtype == QType::NVFP4) {
+                    use.auxiliaries["activation_input_divisor"] = *divisor_;
+                }
                 d_.uses[{m.name, input}] = use;
             }
         }
@@ -386,6 +403,7 @@ protected:
     Layout f_;
     art::Directory d_;
     std::uint64_t offset_ = 0;
+    std::optional<art::Binding> divisor_;
 };
 
 class DirectoryOf : Objects {
@@ -475,8 +493,9 @@ private:
         }
         object(f_.expert_up, h, gate_up);
         object(f_.expert_down, ff, down);
-        object(f_.linear, h, {{p + "moe/shared/gate", s, in}, {p + "moe/shared/up", s, in}});
-        object(f_.linear, s, {{p + "moe/shared/down", h, {p + "moe/shared/product"}}});
+        const QType shared = f_.shared.value_or(f_.linear);
+        object(shared, h, {{p + "moe/shared/gate", s, in}, {p + "moe/shared/up", s, in}});
+        object(shared, s, {{p + "moe/shared/down", h, {p + "moe/shared/product"}}});
     }
 
     art::Json text_config(bool moe) const {
@@ -854,11 +873,13 @@ std::string forms(const ex::TextParameters& text) {
             gdn           = std::string(form(g.projection)) + "/" + form(g.control);
         }
     }
-    const auto& ffn = text.layers.front().ffn;
-    const char* f   = std::holds_alternative<ops::SparseMoeWeights>(ffn)      ? "sparse moe"
-                      : std::holds_alternative<ex::GenericMoeParameters>(ffn) ? "generic moe"
-                      : std::get<ex::DenseParameters>(ffn).split_gate_up      ? "dense split"
-                                                                              : "dense";
+    const auto& ffn     = text.layers.front().ffn;
+    const auto* generic = std::get_if<ex::GenericMoeParameters>(&ffn);
+    const char* f       = std::holds_alternative<ops::SparseMoeWeights>(ffn) ? "sparse moe"
+                          : generic != nullptr && generic->prompt            ? "moe by phase"
+                          : generic != nullptr                               ? "generic moe"
+                          : std::get<ex::DenseParameters>(ffn).split_gate_up ? "dense split"
+                                                                             : "dense";
     return attention + "/" + gdn + "/" + f;
 }
 
@@ -1130,6 +1151,37 @@ void run(const Case& k) {
         detail::workspace_inputs(config, public_tokens, text, start_mtp, start_proposal,
                                  std::nullopt),
         plan);
+
+    if (const auto* moe = std::get_if<ex::GenericMoeParameters>(&text.layers.front().ffn);
+        moe != nullptr && moe->prompt) {
+        // A MoE by phase: a prompt's arena is SparseMoe's alone, the rounds' the generic Op's, and
+        // the start takes no more than the wider of the two.
+        const auto on_one_path = [&](bool fused) {
+            const auto one = [&](const ex::FfnParameters& ffn) -> ex::FfnParameters {
+                auto form = std::get<ex::GenericMoeParameters>(ffn);
+                if (fused) { return *form.prompt; }
+                form.prompt.reset();
+                return form;
+            };
+            ex::TextParameters t = text;
+            for (auto& block : t.layers) { block.ffn = one(block.ffn); }
+            std::optional<ex::MtpParameters> m = start_mtp;
+            if (m) { m->ffn = one(m->ffn); }
+            return detail::build_workspace_plan(
+                detail::workspace_inputs(config, public_tokens, t, m, start_proposal, std::nullopt),
+                plan);
+        };
+        const auto sparse = on_one_path(true), generic = on_one_path(false);
+        std::cout << "  SparseMoe alone: " << bytes(sparse)
+                  << "\n  the generic Op alone: " << bytes(generic) << '\n';
+        check(start.text_prefill == sparse.text_prefill,
+              k.name + ": a prompt's arena is not SparseMoe's");
+        check(start.ordinary_round == generic.ordinary_round &&
+                  start.mtp_round == generic.mtp_round,
+              k.name + ": the rounds' arenas are not the generic Op's");
+        check(start.capacity <= std::max(sparse.capacity, generic.capacity),
+              k.name + ": two paths take more than the wider one");
+    }
 
     // The same forms described again at other addresses, the view built field by field.
     Forms described_forms(config, k.layout, std::uintptr_t{1} << 44);
@@ -1724,6 +1776,9 @@ int main() {
                           .expert_up   = QType::GGML_Q4_K,
                           .expert_down = QType::GGML_Q6_K,
                           .head        = QType::GGML_Q6_K};
+        Layout nvfp4_experts    = converter_q8;
+        nvfp4_experts.expert_up = nvfp4_experts.expert_down = QType::NVFP4;
+        nvfp4_experts.shared                                = QType::NVFP4;
         // The 9B's geometry has no fused input or control projection (every load segments them);
         // the 35B-A3B's Q8 parents take the fused forms and SparseMoe, a GGUF's the generic ones.
         const std::string nine_b      = "segmented/segmented/segmented/dense";
@@ -1746,6 +1801,12 @@ int main() {
             {"Qwen3.6-35B-A3B GGUF, RTX 4060 Ti, no speculation, 1 stream", qwen36_35b_a3b, gguf,
              rtx4060ti, options_of(32768, 2048, 1, SpeculativeBackend::None, ProposalHead::Full),
              "segmented/segmented/segmented/generic moe"},
+            // An NVFP4 build's experts: SparseMoe's prompt beside the generic Op's rounds.
+            {"Qwen3.6-35B-A3B NVFP4 experts, RTX 5090, MTP 3, 4 streams", qwen36_35b_a3b,
+             nvfp4_experts, rtx5090,
+             options_of(65536, 4096, 4, SpeculativeBackend::Mtp, ProposalHead::Full),
+             ops::detail::kNativeNvfp4 ? "single/single/single/moe by phase"
+                                       : "single/single/single/generic moe"},
             // The boards of the lab's --plan against the start's log (#615 W2).
             {"Qwen3.5-9B Q8_0, RTX 4070 Ti, MTP 3 optimized head, 2 streams", qwen35_9b,
              converter_q8, rtx4070ti,
