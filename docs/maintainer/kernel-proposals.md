@@ -2408,3 +2408,124 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### BO. Pair IQ3_S operands and signs on grouped down
+
+- **Regime.** The Qwen4 35B IQ3-mix 3090 trace contains 24 IQ3_S
+  A16 grouped down calls occupying 10.7% of the recorded T=8
+  graph span. F=512, H=2048, the 4×1 tile of 64 rows. This format
+  has 512 four-value magnitude words and four independent signs
+  per group. IQ3_XXS uses a different 256-word codebook with sign
+  parity. The two formats do not share a decoder.
+- **Counted law.** Every 128-thread CTA stages a 2 KiB codebook.
+  At F=512, four K steps × two rows × eight groups × 128 threads
+  convert 8192 grid words to exact BF16 or FP16 operands and apply
+  32768 signs. Each word costs a shared read, two permutations,
+  two packed subtractions, expansion of the sign nibble, two
+  permutations of its bytes and two XOR. Pre-converting all 512
+  entries once is 1/16 of those conversions and costs another
+  2 KiB of shared memory. Sixteen pre-expanded sign patterns
+  need 128 bytes more. A thread can fetch the magnitude and sign
+  as two independent 64-bit reads, combining with two XOR.
+- **Prediction before timing.** Expect 1.08–1.23× on issue-bound
+  workloads. Allow for a loss where a 64-bit shared read, bank
+  conflicts or the extra stage limits throughput. Compare paired
+  magnitudes and signs together and apart, split banks, pre-aligned
+  sign nibbles, exact odd-scale reconstruction, a register budget
+  and a control that changes only the number of grid words in
+  flight per thread. Preserve the underlying scale placement and
+  K order. Require byte-exact results, independent reference checks
+  and a gain against the complete original menu on several devices.
+- **Measured.** The paired table with a four-CTA register budget
+  averaged 0.930× in the natural and relocated screens on 3090,
+  4070 Ti Super and 5070 Ti. The original grid with the four loads
+  in flight reached 1.027×. On GV100 the paired table gave 1.69×
+  but the old R8 Down already beat the A16 tile by 3.66–4.18×.
+  Rejected.
+
+### BP. Sign an IQ3_S magnitude before expanding its operand
+
+- **Regime.** 64-row grouped IQ3_S A16 down tiles. Staging a 4 KiB
+  table of ready operands saved work on the software MMA path but
+  often lost on tensor MMA. A control that changed only how the
+  2 KiB grid was loaded improved the latter by only 2 to 3 percent.
+- **Counted law.** Every magnitude in the 512-word IQ3_S grid is
+  odd in [1,15]. For odd m, (64+m) XOR 126 equals 64-m. Thus the
+  staged grid can add bit 6 to each byte. XOR one sign mask per
+  four codes before converting them with a 64-unit bias. Both the
+  original and biased codes give exact unscaled FP16 or BF16.
+  A 16-entry table costs 64 B. It replaces the existing multiply,
+  shift, mask, two permutations and two XORs by one independent
+  32-bit shared read and one XOR. At K=512 there are 8,192
+  sign decisions of this kind per block. The nibble expansion
+  can alternatively stay in registers and multiply by 126.
+- **Prediction before timing.** Expect 1.05–1.16× if independent
+  shared reads cover the latency and the smaller grid avoids
+  the paired table's cost. Expect less where memory dominates.
+  Test the register-only mask, the 16-word table, early activation
+  loads, integral odd scale reconstruction, constant one-tile
+  jobs and a full-chunk loop on rows and 256-value blocks.
+  Compare full rotating inputs and repeated assignments, including
+  pointer-table layouts. Verify all 512 words and all signs and
+  preserve K order. Do not select variants per device name.
+- **Measured.** Grouped IQ3_S Down, four row warps and one job
+  sub-tile, complete 64-row tiles and K divisible by 256. Load
+  both 128-value halves before computing either, then reuse the
+  existing MMA step and scales. The full-block loop under the
+  original decoder ran at 1.149× in a direct comparison on 3060,
+  4060 Ti, 4070 Ti and 4090. The sign change alone averaged
+  1.030× and both together gave 1.164×, 126/128 cases at least
+  1.05× with a minimum 1.041×. The signs cost speed relative to
+  the new loop alone in 38/128 cases. Against stock, H×F=1280×256
+  and 3072×768 gave 1.342× and 1.188×. These controls alternated
+  ABBA and BAAB on rotating GPU banks with scattered and repeated
+  assignments and plain and relocated addresses.
+- **Register bound.** The two-CTA version reached 1.172× over the
+  full original operator menu on eight hosts. A direct screen
+  found a loss on 5090 at 24 concentrated jobs. With 32 CTAs per
+  job and 170 SMs, five per SM can cover the 768 CTAs in one
+  wave. At 121 registers per thread the 128-thread CTA fits four.
+  Forecast 1.06–1.2× at the wave boundary with a five-CTA launch
+  bound. Expect a loss elsewhere if the instruction window narrows.
+  The original proposal lost all 25 paired repeats there at 0.974×
+  plain and 0.968× relocated. The five-CTA version ran at 1.145×
+  and 1.138×. Directly over the eight-host grid, both address
+  modes and both assignment patterns, the two, four, five and six
+  CTA bounds measured 1.178×, 1.203×, 1.201× and 1.127×. Five was
+  the only one with no losses. Its minimum was 1.044×.
+- **Production.** Base 2206ee76a, ninferno_moe_bench before and
+  after, IQ3_XXS gate/up and IQ3_S Down. E256 top-k 8 H2048 F512,
+  both gate layouts, T=1,2,4,8,12,16,24,32. The captured Down
+  stage ran in B A A B order with two passes of 12 samples per
+  process. Compare the mean process medians of the new fixed 4×1
+  A16 plan against the fastest old time across all 15 Down rows,
+  including R8, W4A8 and repeats from the tiles and widths lists.
+  On 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti, 5090
+  the geometric mean was 53.03→45.60 μs,
+  1.163×. 124/128 cases cleared 1.05×,
+  minimum 1.000×. The ratio of sums was
+  1.174×. The complete operation on the same plan gave
+  1.057×. All 1,920 four-way plan digests agreed.
+  The Qwen4 35B A3B UD-IQ3_XXS service on 3090 ran 24 such
+  launches per replay. Its most frequent matched replay groups
+  at 1, 4 and 8 streams measured
+  1.208×, 1.263×, 1.256×
+  across those launches. These are stage times.
+- **Guarded repeat.** Repeat the full comparison using the short-K
+  guard on the same 8 cards, 53.08→45.55 μs,
+  1.165×. 125/128 at least 1.05×, minimum 1.000×.
+  Across all 1,920 plans, digests matched all eight processes.
+  The same-plan full operation gave 1.056×. The automatic
+  Qwen4 35B service on 3090 measured
+  1.204×, 1.287×, 1.280×
+  across the matched Down launches at 1, 4 and 8 streams.
+- **Transfer.** On 8 cards, test both address modes at 1,4,8,16,24,32
+  tokens. H×K=1280×256, 3072×768,
+  2048×1024, 4096×1536, 2048×2048. Seven paired samples per case.
+  Across the two shorter shapes the stage gave 1.244×, minimum
+  1.015×, 0 losses in 192. At four or more blocks it lost 82/288
+  with a minimum 0.868×. Removing the bound still lost 13/288.
+  Limit the new loop to one through three complete blocks of K.
+- **Decision.** Keep the full-block loop with the biased grid
+  under tensor MMA for this schedule. No new layout or policy.
+  Keep the original decoder for all other cases.
