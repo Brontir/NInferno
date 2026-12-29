@@ -1586,8 +1586,9 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
 template <class Geo, int Bc, int Warps, int Batch, int Registers>
 inline auto gemma4_combine_for(int splits, int tokens, int window) {
     // The two fixed-load forms do not leave their first load loop early.
-    // Avoid a second instance of the larger, register-limited forms.
-    if constexpr (Batch <= 12) {
+    // Avoid a second instance of the larger, register-limited forms, and of the
+    // 512-wide heads: those are the full attention layers, which have no window.
+    if constexpr (Batch <= 12 && Geo::D <= 256) {
         if (gemma4_bounded_window<Bc>(splits, tokens, window)) {
             return gemma4_attention_combine_kernel<Geo, Bc, Warps, Batch, Registers, true>;
         }
