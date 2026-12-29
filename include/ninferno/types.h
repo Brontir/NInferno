@@ -214,6 +214,16 @@ struct SideDrafts {
     friend bool operator==(const SideDrafts&, const SideDrafts&) = default;
 };
 
+// How far the chains of a launch go (SpeculativeOptions::sure_chains): in a launch of `rows` rows a
+// chain drafts on, to `most` drafts, while the chance that it holds so far is at least `floor`.
+struct SureChains {
+    std::uint32_t rows = 0;
+    std::uint32_t most = 0;
+    float floor        = 0.0F;
+
+    friend bool operator==(const SureChains&, const SureChains&) = default;
+};
+
 struct SpeculativeOptions {
     SpeculativeBackend backend = SpeculativeBackend::None;
     // The default K of a request: MTP 1..5; DFlash and DFlash2 1..15 (query width K+1).
@@ -254,6 +264,19 @@ struct SpeculativeOptions {
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;
     std::vector<SideDrafts> side_drafts;
+    // Chains that stop themselves (MTP of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4). Another draft takes
+    // a step of the drafter and a column of the next verify, and is worth them only where the chain
+    // before it probably holds. How probably, the drafter says itself: the product of the
+    // probabilities it gave its drafts. In a launch of as many rows as an entry of sure_chains
+    // names, the device drafts on while that product, on the mean over the rows, is at least the
+    // entry's floor, and the next round verifies what was drafted in the narrowest window that
+    // holds it: plain text gets short chains and a repeated or formal one long ones, past
+    // draft_tokens to the entry's most. The window of every depth to there is captured. Answers
+    // do not depend on it but for near ties, as on any depth. Without an entry, or with stop_chains
+    // off, every chain is as deep as its launch. A row whose request names its depth
+    // (ExecutionOptions::speculation) keeps to it.
+    bool stop_chains = true;
+    std::vector<SureChains> sure_chains;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the
@@ -1836,6 +1859,8 @@ struct MemorySummary {
     // (SpeculativeOptions::side_drafts), by draft depth and rows. None where the model's round
     // verifies no columns beside its chain.
     std::vector<SideDrafts> side_drafts;
+    // The launches whose chains stop themselves (SpeculativeOptions::sure_chains).
+    std::vector<SureChains> sure_chains;
     std::size_t kv_payload_bytes                  = 0;
     // Cached Device StateImages of the context cache beyond the active ones; automatic when the
     // count was not configured (then chosen from [1, default] by the free memory).

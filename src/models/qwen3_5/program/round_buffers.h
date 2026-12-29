@@ -128,6 +128,8 @@ struct MtpDecodeEgress {
     std::array<float, kMaximumConcurrency * kMtpDecodeMaximumDrafts * detail::kDraftStepChoices>
         next_probabilities{};
     std::array<std::int32_t, kMaximumConcurrency> choices_arrived{};
+    // Each row's chance to hold so far (ops::draft_chain_continue); the device's own.
+    std::array<float, kMaximumConcurrency> chain_held{};
 };
 
 inline constexpr std::size_t kMtpDecodeChainEgressBytes = offsetof(MtpDecodeEgress, last_columns);
@@ -355,6 +357,7 @@ struct MtpDecodeState {
     Tensor next_choices;       // I32 [kDraftStepChoices, B, K]
     Tensor next_probabilities; // FP32 [kDraftStepChoices, B, K]
     Tensor choices_arrived;
+    Tensor chain_held;
     Tensor verify_ids;
     Tensor target_positions;
     Tensor target_argmax;
@@ -387,7 +390,7 @@ struct MtpDecodeState {
 
 private:
     // The tensors in the host's transfer formats, for `batch` rows of `drafts` drafts.
-    void bind_transfers(std::int32_t batch, std::int32_t drafts);
+    void bind_transfers(std::int32_t batch, std::int32_t drafts, std::int32_t depth);
 };
 
 struct DFlashDecodeState {

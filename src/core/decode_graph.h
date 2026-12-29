@@ -44,11 +44,24 @@ public:
     // drafts on an RTX 5090, 12.26 ms a round with one trial for both, 12.19 with one for each.
     // Nothing outside a capture or without a `walk`.
     static void seam(cudaStream_t stream);
+    // Within a body: captures work that each replay runs or skips, as the device decides there.
+    // `condition` launches on `stream` the kernel that decides, whose cudaGraphSetConditional sets
+    // the handle it is given; a replay starts with the handle at 0, which skips. `body` launches
+    // the work itself, on the same stream, and may hold further parts. What is captured after the
+    // call waits for all of the part, whether it ran or not. A companion ends before the first
+    // part: it could not know which calls come. On a stream that is not being captured the part
+    // just runs: `body` is called and nobody asks the condition.
+    //
+    // A part costs a replay about 5 us on an RTX 3060 and 9 us on an RTX 5090, its condition
+    // kernel's launch among them, run or skipped.
+    static void part(cudaStream_t stream,
+                     const std::function<void(cudaGraphConditionalHandle)>& condition,
+                     const std::function<void()>& body);
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
 
     // The kernel nodes the captured graph holds (0 before a capture): the kernels a replay
-    // launches.
+    // launches, those of its parts (part()) in full, as if every replay ran them.
     [[nodiscard]] std::uint32_t kernel_nodes() const noexcept { return kernel_nodes_; }
 
     // The graphs it holds, launched one after another: one, and one more a seam.

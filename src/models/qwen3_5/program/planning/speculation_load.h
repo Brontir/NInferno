@@ -109,6 +109,16 @@ namespace ninferno::models::qwen3_5::detail {
     return std::min(asked, most - draft_tokens);
 }
 
+// The entry of `chains` for a launch of `rows` rows (SpeculativeOptions::sure_chains); null: its
+// chains are as deep as its launch.
+[[nodiscard]] inline const SureChains* sure_chains_of(const std::vector<SureChains>& chains,
+                                                      std::size_t rows) noexcept {
+    for (const SureChains& entry : chains) {
+        if (entry.rows == rows && entry.most != 0) { return &entry; }
+    }
+    return nullptr;
+}
+
 // Whether `mask` (launch_window_batches, LaunchWindowShape::rows) holds a batch of `batch` rows.
 [[nodiscard]] inline bool window_runs_batch(std::uint32_t mask, std::uint32_t batch) noexcept {
     return batch >= 1 && batch <= 32 && ((mask >> (batch - 1U)) & 1U) != 0;
@@ -145,9 +155,10 @@ template <class Windows>
 // every menu depth (draft_tokens and request_draft_tokens) from one row, and every depth only a
 // load bound asks from the fewest lanes of the bounds that ask it (a smaller speculative batch
 // takes the next wider window; a bound of more lanes than the engine admits never applies) to the
-// most they hold for (a larger step has another bound), then the copy window. A depth whose batches
-// differ in their side drafts has a window for each number of them, ascending. None for plain
-// decode.
+// most they hold for (a larger step has another bound), every depth of the chains that stop
+// themselves (SpeculativeOptions::sure_chains) for the rows they are for, then the copy window. A
+// depth whose batches differ in their side drafts has a window for each number of them, ascending.
+// None for plain decode.
 [[nodiscard]] inline std::vector<LaunchWindowShape>
 launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_concurrency) {
     std::vector<LaunchWindowShape> out;
@@ -160,9 +171,14 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
             depths.push_back(bound.draft_tokens);
         }
     }
+    const std::uint32_t limit = speculative_batch_limit(speculative.load, max_concurrency);
+    for (const SureChains& chains : speculative.sure_chains) {
+        for (std::uint32_t depth = 1; chains.rows <= limit && depth <= chains.most; ++depth) {
+            depths.push_back(depth);
+        }
+    }
     std::sort(depths.begin(), depths.end());
     depths.erase(std::unique(depths.begin(), depths.end()), depths.end());
-    const std::uint32_t limit = speculative_batch_limit(speculative.load, max_concurrency);
     for (const std::uint32_t depth : depths) {
         std::uint32_t first = 1, last = limit;
         if (std::find(menu.begin(), menu.end(), depth) == menu.end()) {
@@ -177,14 +193,26 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
             }
             last = std::min(last, limit);
         }
-        std::map<std::uint32_t, std::uint32_t> batches; // by side drafts
+        std::uint32_t all = 0; // the batches it is for, bit (batch - 1)
         for (std::uint32_t batch = first; batch <= std::min(last, 32U); ++batch) {
+            all |= 1U << (batch - 1U);
+        }
+        const std::uint32_t asked = all;
+        for (const SureChains& chains : speculative.sure_chains) {
+            if (chains.rows >= 1 && chains.rows <= std::min(limit, 32U) && depth <= chains.most) {
+                all |= 1U << (chains.rows - 1U);
+            }
+        }
+        std::map<std::uint32_t, std::uint32_t> batches; // by side drafts
+        for (std::uint32_t batch = 1; batch <= 32U; ++batch) {
+            if (!window_runs_batch(all, batch)) { continue; }
             batches[side_draft_columns(speculative, depth, batch)] |= 1U << (batch - 1U);
         }
         if (batches.size() <= 1) {
             const std::uint32_t sides = batches.empty() ? 0U : batches.begin()->first;
+            if (all != 0) { first = static_cast<std::uint32_t>(std::countr_zero(all)) + 1U; }
             out.push_back({.drafts = depth + sides, .min_batch = first, .sides = sides});
-            if (last < limit && !batches.empty()) { out.back().rows = batches.begin()->second; }
+            if ((last < limit || all != asked) && !batches.empty()) { out.back().rows = all; }
             continue;
         }
         for (const auto& [sides, rows] : batches) {
@@ -261,11 +289,12 @@ template <class Window>
 // at most the step's bound per row (speculation_load_bound; 0 launches nothing), and takes the
 // window launch_window_of picks for its deepest row. Batches up to `batch_limit` (at most 32).
 // The copy windows (SpeculativeOptions::ngram_draft_tokens) run every batch they are for: a copy
-// round is not bounded by the load (copy_window_pays decides it).
+// round is not bounded by the load (copy_window_pays decides it). Nor is a chain that stops itself
+// (`chains`, SpeculativeOptions::sure_chains): its entry bounds it.
 [[nodiscard]] inline std::vector<std::uint32_t>
 launch_window_batches(const std::vector<LaunchWindowShape>& windows,
                       const std::vector<SpeculationLoad>& load, std::uint32_t max_concurrency,
-                      std::uint32_t batch_limit) {
+                      std::uint32_t batch_limit, const std::vector<SureChains>& chains = {}) {
     std::vector<std::uint32_t> out(windows.size(), 0U);
     if (windows.empty()) { return out; }
     std::uint32_t widest = 0; // the deepest chain a depth takes
@@ -276,6 +305,9 @@ launch_window_batches(const std::vector<LaunchWindowShape>& windows,
         std::uint32_t deepest = 0;
         for (std::uint32_t rows = batch; rows <= max_concurrency; ++rows) {
             deepest = std::max(deepest, std::min(speculation_load_bound(load, rows), widest));
+        }
+        if (const SureChains* sure = sure_chains_of(chains, batch)) {
+            deepest = std::max(deepest, std::min(sure->most, widest));
         }
         for (std::uint32_t depth = 1; depth <= deepest; ++depth) {
             if (const auto w = launch_window_of(windows, depth, batch)) {

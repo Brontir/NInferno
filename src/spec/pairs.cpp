@@ -381,6 +381,7 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
     p.joint_scale.clear();
     p.round_price_one.clear();
     p.side_price.clear();
+    p.next_draft.clear();
     p.plain_step_scale.clear();
     const auto one_step = prices.plain();
     if (!one_step) { return; }
@@ -435,6 +436,15 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
                 continue;
             }
             p.joint_scale[label]     = std::move(by_streams);
+            if (config.mode == Mode::Mtp) {
+                SpecConfig longer = config;
+                ++longer.k;
+                for (std::int32_t streams = 1; streams <= kPricedStreams; ++streams) {
+                    const auto own  = prices.round(config, rows, streams);
+                    const auto next = prices.round(longer, rows, streams);
+                    if (own && next) { p.next_draft[label][streams] = *next / *own - 1.0; }
+                }
+            }
             p.round_price_one[label] = *one;
         }
     }
@@ -871,6 +881,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         profile.joint_scale.clear();
         profile.round_price_one.clear();
         profile.side_price.clear();
+        profile.next_draft.clear();
         profile.plain_step_scale.clear();
         set_unpriced_load(profile);
         return;
@@ -880,6 +891,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.round_price_one  = std::move(runnable.round_price_one);
     profile.side_price       = std::move(runnable.side_price);
+    profile.next_draft       = std::move(runnable.next_draft);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
     profile.load_basis       = "facts";
 }

@@ -245,7 +245,7 @@ DFlashPrefillState::DFlashPrefillState(DeviceSpan backing, const DFlashPrefillSt
 MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& layout,
                                std::uint32_t batch_capacity)
     : ingress(layout.ingress.bind(backing)), egress(layout.egress.bind(backing)) {
-    bind_transfers(static_cast<std::int32_t>(batch_capacity), 1);
+    bind_transfers(static_cast<std::int32_t>(batch_capacity), 1, 1);
     verify_ids                 = layout.verify_ids.bind(backing);
     target_positions           = layout.target_positions.bind(backing);
     target_argmax              = layout.target_argmax.bind(backing);
@@ -262,7 +262,7 @@ MtpDecodeState::MtpDecodeState(DeviceSpan backing, const MtpDecodeStateLayout& l
     ar_valid_columns           = layout.ar_valid_columns.bind(backing);
 }
 
-void MtpDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) {
+void MtpDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts, std::int32_t depth) {
     static_assert(std::is_standard_layout_v<MtpDecodeIngress>);
     static_assert(std::is_standard_layout_v<MtpDecodeEgress>);
     const auto width          = drafts + 1;
@@ -310,19 +310,19 @@ void MtpDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) {
         egress_tensor(offsetof(MtpDecodeEgress, licensed_counts), DType::I32, {batch});
     accepted_drafts =
         egress_tensor(offsetof(MtpDecodeEgress, accepted_drafts), DType::I32, {batch});
-    next_drafts =
-        egress_tensor(offsetof(MtpDecodeEgress, next_drafts), DType::I32, {batch, drafts});
+    next_drafts = egress_tensor(offsetof(MtpDecodeEgress, next_drafts), DType::I32, {batch, depth});
     next_extents     = egress_tensor(offsetof(MtpDecodeEgress, next_extents), DType::I32, {batch});
     last_columns     = egress_tensor(offsetof(MtpDecodeEgress, last_columns), DType::I32, {batch});
     moved_from       = egress_tensor(offsetof(MtpDecodeEgress, moved_from), DType::I32, {batch});
     moved_to         = egress_tensor(offsetof(MtpDecodeEgress, moved_to), DType::I32, {batch});
     choices_arrived =
         egress_tensor(offsetof(MtpDecodeEgress, choices_arrived), DType::I32, {batch});
+    chain_held = egress_tensor(offsetof(MtpDecodeEgress, chain_held), DType::FP32, {batch});
     constexpr auto choices = static_cast<std::int32_t>(detail::kDraftStepChoices);
-    next_choices           = egress_tensor(offsetof(MtpDecodeEgress, next_choices), DType::I32,
-                                           {choices, batch, drafts});
+    next_choices =
+        egress_tensor(offsetof(MtpDecodeEgress, next_choices), DType::I32, {choices, batch, depth});
     next_probabilities = egress_tensor(offsetof(MtpDecodeEgress, next_probabilities), DType::FP32,
-                                       {choices, batch, drafts});
+                                       {choices, batch, depth});
 }
 
 DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeStateLayout& layout,
@@ -406,14 +406,14 @@ void DFlashDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts) 
 
 MtpDecodeState MtpDecodeState::laid_out(std::uint32_t rows, std::uint32_t drafts,
                                         std::uint32_t depth) const {
-    if (!holds_rows(rows, drafts) || depth == 0 || depth > drafts) {
+    if (!holds_rows(rows, drafts) || depth == 0 || depth > kMtpDecodeMaximumDrafts) {
         throw std::invalid_argument("MTP launch window is outside the supported domain");
     }
     const auto batch   = static_cast<std::int32_t>(rows);
     const auto width   = static_cast<std::int32_t>(drafts) + 1;
     const auto steps   = std::max(static_cast<std::int32_t>(depth) - 1, 1);
     MtpDecodeState out = *this;
-    out.bind_transfers(batch, width - 1);
+    out.bind_transfers(batch, width - 1, static_cast<std::int32_t>(depth));
     out.verify_ids       = prefix_view(verify_ids, {width, batch});
     out.target_positions = prefix_view(target_positions, {width, batch});
     out.target_argmax    = prefix_view(target_argmax, {width, batch});
@@ -456,6 +456,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.moved_from                 = cut(moved_from, 0);
     out.moved_to                   = cut(moved_to, 0);
     out.choices_arrived            = cut(choices_arrived, 0);
+    out.chain_held                 = cut(chain_held, 0);
     out.next_choices               = cut(next_choices, 1);
     out.next_probabilities         = cut(next_probabilities, 1);
     out.current_drafts             = cut(current_drafts, 1);

@@ -207,6 +207,70 @@ void DecodeGraphDefinition::seam(cudaStream_t stream) {
     capture->begin();
 }
 
+void DecodeGraphDefinition::part(cudaStream_t stream,
+                                 const std::function<void(cudaGraphConditionalHandle)>& condition,
+                                 const std::function<void()>& body) {
+    Capture* const capture = Capture::now;
+    if (capture == nullptr || capture->stream != stream) {
+        body();
+        return;
+    }
+    if (capture->walk != nullptr) { capture->walk->close(); }
+    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+    cudaGraph_t graph              = nullptr;
+    const cudaGraphNode_t* last    = nullptr;
+    std::size_t count              = 0;
+    const auto inspect             = [&] {
+        CUDA_CHECK(
+            cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, nullptr, &count));
+        if (status != cudaStreamCaptureStatusActive) {
+            throw std::logic_error("a conditional part of a capture that has failed");
+        }
+    };
+    inspect();
+    cudaGraphConditionalHandle handle{};
+    CUDA_CHECK(cudaGraphConditionalHandleCreate(&handle, graph, 0, cudaGraphCondAssignDefault));
+    condition(handle);
+
+    // A stream captures into one graph at a time: leave this one, capture the part into the graph
+    // its node brings, and go on here behind the node.
+    inspect();
+    const std::vector<cudaGraphNode_t> before(last, last + count);
+    cudaGraphNodeParams part{};
+    part.type               = cudaGraphNodeTypeConditional;
+    part.conditional.handle = handle;
+    part.conditional.type   = cudaGraphCondTypeIf;
+    part.conditional.size   = 1;
+    cudaGraphNode_t node    = nullptr;
+    CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), nullptr, before.size(), &part));
+    const cudaGraph_t part_graph = part.conditional.phGraph_out[0];
+
+    // Whatever happens in the part, the stream captures into `graph` again afterwards: the
+    // definition's own capture ends there.
+    const auto resume = [&] {
+        return cudaStreamBeginCaptureToGraph(stream, graph, &node, nullptr, 1,
+                                             cudaStreamCaptureModeThreadLocal);
+    };
+    cudaGraph_t ended = nullptr;
+    CUDA_CHECK(cudaStreamEndCapture(stream, &ended));
+    cudaError_t error = cudaStreamBeginCaptureToGraph(stream, part_graph, nullptr, nullptr, 0,
+                                                      cudaStreamCaptureModeThreadLocal);
+    if (error == cudaSuccess) {
+        try {
+            body();
+        } catch (...) {
+            log_cuda_error("cudaStreamEndCapture(part)", cudaStreamEndCapture(stream, &ended));
+            log_cuda_error("cudaStreamBeginCaptureToGraph(resume)", resume());
+            throw;
+        }
+        error = cudaStreamEndCapture(stream, &ended);
+    }
+    const cudaError_t resumed = resume();
+    CUDA_CHECK(error);
+    CUDA_CHECK(resumed);
+    capture->into.kernel_nodes_ += count_kernel_nodes(part_graph);
+}
+
 bool DecodeGraphDefinition::ready() const noexcept { return !parts_.empty(); }
 
 void DecodeGraphDefinition::reset() noexcept {

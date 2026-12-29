@@ -445,7 +445,7 @@ struct LaunchWindow {
     std::uint32_t sides  = 0; // of them side drafts (LaunchWindowShape)
     // MTP: the depth its drafter proposes for the next round. The window's chain, except in the
     // copy window (copy = true), whose rounds verify copies deeper than it and draft the deepest
-    // other window's depth.
+    // other window's depth, and for rows whose chains stop themselves (ProgramImpl::sure_chains).
     std::uint32_t depth     = 0;
     bool copy               = false;
     // One row's copy alone (LaunchWindowShape::alone): no drafter runs before its verify, and an
@@ -831,6 +831,10 @@ public:
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
     const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
+    // SpeculativeOptions::sure_chains, and whether an MTP round's drafter reports each step's best
+    // tokens (reports_choices).
+    const std::vector<SureChains> sure_chains;
+    const bool draft_choices;
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
@@ -1648,6 +1652,15 @@ private:
     // The depth a row asks of its speculative launch: its own under the step's load bound, 0 once
     // its drafting stopped.
     [[nodiscard]] std::uint32_t launch_depth(std::uint32_t lane, std::uint32_t bound) const;
+
+    // How an MTP launch of `rows` rows in `window` drafts: the most drafts, and the least chance a
+    // chain goes on at (0: every chain is as deep as that).
+    struct Drafting {
+        std::uint32_t depth = 0;
+        float floor         = 0.0F;
+    };
+
+    [[nodiscard]] Drafting drafting_of(const LaunchWindow& window, std::size_t rows) const;
     void collect_ordinary(const LaunchRows& part, double seconds, std::uint32_t steps);
     void collect_speculative(const LaunchRows& part, double seconds);
     [[nodiscard]] runtime::BatchedGeneratedRound

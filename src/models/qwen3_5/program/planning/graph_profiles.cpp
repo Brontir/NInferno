@@ -267,12 +267,15 @@ GraphRules graph_rules(const SequencePlanImpl& plan) {
 }
 
 CapturedRound captured_round(std::span<const LaunchWindowShape> windows, std::size_t w,
-                             std::uint32_t batch) {
+                             std::uint32_t batch, const std::vector<SureChains>& chains) {
     const LaunchWindowShape& window = windows[w];
+    const SureChains* const sure    = sure_chains_of(chains, batch);
     return {.batch  = batch,
             .drafts = window.drafts,
             .chain  = window_chain(window),
-            .steps  = window.alone ? 0U : launch_window_depth(windows, w)};
+            .steps  = window.alone ? 0U
+                      : sure       ? sure->most
+                                   : launch_window_depth(windows, w)};
 }
 
 std::vector<GraphExecutionProfile> graph_profiles(const GraphRules& rules,

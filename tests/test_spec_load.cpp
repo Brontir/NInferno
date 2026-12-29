@@ -112,6 +112,27 @@ int main() {
                    "a choice with another head says nothing of it");
         }
     }
+    // The floor of a chain that stops itself: (c x E / 0.7)^0.4 of the next draft's price c and the
+    // chain's tokens E.
+    {
+        sp::Profile p;
+        p.overall.config           = sp::SpecConfig::parse("mtp:3");
+        p.overall.tokens_per_round = 2.5;
+        p.next_draft               = {{"mtp:3", {{1, 0.123}, {2, 0.0}}}};
+        const auto floor_of        = [&](const char* config, std::int32_t streams) {
+            return sp::priced_chain_floor(p, sp::SpecConfig::parse(config), streams);
+        };
+        expect(floor_of("mtp:3", 1) && near(*floor_of("mtp:3", 1), 0.718, 2e-3),
+               "a draft of 0.31 tokens' time goes on at 0.72");
+        expect(floor_of("mtp:3+head", 1).has_value(), "a head nobody priced reads the other one's");
+        expect(!floor_of("mtp:3", 2) && !floor_of("mtp:3", 3) && !floor_of("mtp:2", 1),
+               "none where the next draft has no price");
+        p.next_draft["mtp:3"][1] = 0.02;
+        const auto cheap         = floor_of("mtp:3", 1);
+        p.overall                = {};
+        expect(cheap && *cheap < 0.4 && !floor_of("mtp:3", 1),
+               "a cheap draft goes on sooner; none where the rounds' tokens are not known");
+    }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the
     // table ends at the first plain count.

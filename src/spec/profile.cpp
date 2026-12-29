@@ -892,6 +892,27 @@ std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& asked,
                              : best_columns(sections_of(profile, config), prices, config.k).sides;
 }
 
+std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfig& asked,
+                                         std::int32_t streams) {
+    // Priced with the other head where not with its own, as column_prices.
+    for (const bool head : {asked.proposal_head, !asked.proposal_head}) {
+        SpecConfig config    = asked;
+        config.proposal_head = head;
+        const auto priced    = profile.next_draft.find(config.label());
+        if (priced == profile.next_draft.end()) { continue; }
+        const auto over = priced->second.find(streams);
+        const auto mix  = sections_of(profile, config);
+        if (over == priced->second.end() || over->second <= 0 || mix.empty()) {
+            return std::nullopt;
+        }
+        double weight = 0;
+        for (const ChainRounds& s : mix) { weight += s.weight; }
+        const double tokens = weight / rounds_mended(mix, 0.0);
+        return std::clamp(std::pow(over->second * tokens / 0.7, 0.4), 0.05, 0.95);
+    }
+    return std::nullopt;
+}
+
 ColumnsServed columns_served(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
                              const Measurement* section) {
     if (!profile.draft_columns || !drafts_beside_chains(asked.mode)) { return {}; }
