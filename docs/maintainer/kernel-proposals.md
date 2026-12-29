@@ -2459,3 +2459,85 @@ configuration. Decode step ratios span 0.9989–1.0053×. No request speedup cla
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+## Emit a verified q8_1 plane while writing a Gemma 4 FFN input
+
+The 5090 Gemma 4 E4B-it Q4_K_M T4 replay spends 4.7 percent of
+its span on 46 GGML activation conversions. It includes 42 gated
+Q4_K vector MMA products. The isolated q8_1 conversion experiment
+passed all byte checks yet missed five percent in all 48 cross-board
+cells against the fastest block size. Its cost is dominated by
+launching a small grid.
+
+Emit the q8_1 plane from the rounded BF16 FFN input held in the
+residual update's registers. Each group of four adjacent lanes
+owns exactly 32 values. Keep both residual and normalized BF16
+destinations and all output weights. Use identical binary32 divisions,
+round away from zero and store the existing half2 scale and sum.
+The GEMM consumer already recognizes a prepared GGML q8_1 provided
+the source, K, stride and width all match. Admit only matching
+feed-forward Vec routes and leave other representations untouched.
+
+Compare against both the unmodified residual update and the earlier
+short-row residual change, each followed by the stock converter.
+Measure programmatic and ordinary stream ordering and preserve the
+residual's incoming wait. Verify both BF16 planes and all quantized
+bytes. Reject gains due to absent output or an omitted input wait.
+Predict at least five percent against the best separate pair at
+1536 and 2560 hidden widths for T1..8. When the register pressure
+rises, reject any region slower than the separate pair. This is
+one fusion, independent of the schedule-only residual work.
+
+## Integrate the Gemma 4 FFN q8_1 producer at the existing Vec route
+
+The two-kernel screen measured a 1.357x median and 1.200x minimum
+over 24 cells on five boards for the plain shuffle reduction with
+the original division and rounding operations. Choose that exact
+form before the expanded shape sweep. Do not copy the faster
+reciprocal prototype into the engine. At D=1536 and D=2560 the two
+CTA sizes and the two norm sums are those of the existing short-row
+path. Validate width and layout boundaries and both PDL settings,
+including zeros and exceptional gains.
+
+Only a dense, non-dump, single-output FFN whose normal GeGLU route
+is GGML Vec may precompute q8_1. It must leave the residual and
+the normalized input live, store the exact half2 plane at the
+consumer's offset and provide a separate scratch slice valid through
+the product. The standard call still resolves the route and checks
+the prepared source. Any failure to meet the guard falls back to the
+separate calls. Predict the same five percent pair benefit, without
+claiming a fixed improvement in total token time.
+
+## Release the dependent Vec product after both residual reductions
+
+The first production replay of the fused q8_1 preparation on RTX
+5090 removed 42 conversion launches. Coalescing overlapping producer
+intervals shows 145.472 to 127.120 microseconds. The following
+product, however, now starts just 0.434 microseconds after the
+residual launch. The producer through the product takes 1023.7
+microseconds instead of 1017.9.
+
+Move the fused producer's outgoing trigger after the second sum.
+The dependent MMA waits before using any activation, so its early
+residency can cost a wave without fetching the weights early.
+No other variant changes its trigger. Expect the same covered
+producer gain and a shorter producer-through-product interval.
+Recheck the PDL audit, all code and BF16 planes and real graph
+timings. Treat this as a refinement of the same fusion.
+
+Results for the combined producer. The separate control uses the
+faster of the original residual or the short block version, each
+followed by GGML Vec preparation. All 1,920 isolated medians on eight
+boards exceeded the five percent target. The two Blackwell boards
+repeated all 768 cases with the delayed trigger and passed again
+(minimum 1.1281x, median 1.3185x). One warm paired 10th percentile
+fell below target in each sweep. The first release placement was
+slower through the consumer on a real model despite saving launches.
+
+With the delayed trigger on RTX 5090, Gemma 4 E4B-it Q4_K_M at T4
+used 42 combined producers. Relative to the short block version,
+the sum of producer intervals fell from 145.472 to 127.106 us,
+including any converter tail after the residual. Through the products
+it fell from 1017.521 to 997.584 us. At T1 and T8 the selector chose
+other consumers. The graph signatures at those widths were unchanged.
+This retains the selector's existing price for GGML preparation.

@@ -6,6 +6,15 @@
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "core/weight_walk.h"
+#include "ninferno/ops/linear_swiglu.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/gemma4_fused/vec_input.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/generic/route_authorities.h"
+#include <algorithm>
+#include <array>
 #include "ops/common/bf16_vector.cuh"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
@@ -591,6 +600,48 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
     }
 }
 
+struct VecInputParams : ResidualNormParams {
+    std::int8_t* codes;
+    half2* scales;
+};
+
+// Same q8_1 bytes as ggml_mmq::vec_quantize_activation. A lane has
+// eight *rounded* input values, so four adjacent lanes own one group.
+// Complete 256-value spans ensure all lanes of each active warp participate.
+__device__ __forceinline__ void emit_vec_group(const uint4& stored, std::int8_t* codes,
+                                               half2* scales, int vector) {
+    float x[8];
+    unpack8(stored, x);
+    unsigned key = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const unsigned bits = __float_as_uint(fabsf(x[i]));
+        // Match the warp quantizer's fmaxf semantics, including an all-NaN group.
+        key = max(key, bits > 0x7f800000U ? 0U : bits + 1U);
+    }
+    key               = max(key, __shfl_xor_sync(kFullWarpMask, key, 1, 4));
+    key               = max(key, __shfl_xor_sync(kFullWarpMask, key, 2, 4));
+    const float amax  = __uint_as_float(key - 1U);
+    const float inv   = amax > 0.0F ? 127.0F / amax : 0.0F;
+    unsigned words[2] = {};
+    int sum           = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const auto q = static_cast<std::int8_t>(roundf(x[i] * inv));
+        words[i / 4] |= static_cast<unsigned>(static_cast<std::uint8_t>(q)) << (8 * (i & 3));
+        sum += static_cast<int>(q);
+    }
+    *reinterpret_cast<uint2*>(codes + 8 * vector) = make_uint2(words[0], words[1]);
+    sum += __shfl_xor_sync(kFullWarpMask, sum, 1, 4);
+    sum += __shfl_xor_sync(kFullWarpMask, sum, 2, 4);
+    if ((vector & 3) == 0) {
+        constexpr float max_half = 65504.0F;
+        const float d            = amax / 127.0F;
+        scales[vector / 4]       = make_half2(
+            fminf(d, max_half), fminf(fmaxf(d * static_cast<float>(sum), -max_half), max_half));
+    }
+}
+
 // Widths that are whole 16-byte vectors (every Gemma 4 width). The one-block-per-column schedule
 // above spends most of a decode column on dependent round trips to memory: here every input and
 // weight vector a thread will need is requested in one burst into registers, the two branch
@@ -619,7 +670,9 @@ __global__ void __launch_bounds__(Threads) gemma4_residual_norm_vector_kernel(Pa
     static_assert(Threads == kResidualThreads || (!kTwoBranches && Vectors == 1));
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+    if constexpr (!std::is_same_v<Params, VecInputParams>) {
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     __shared__ float2 scratch2[kResidualThreads / 32];
     __shared__ float scratch[Threads / 32];
     __shared__ float final_sums[Threads / 32];
@@ -738,6 +791,11 @@ __global__ void __launch_bounds__(Threads) gemma4_residual_norm_vector_kernel(Pa
     } // update only: nothing reads a normalized x
     float* sums           = Threads == kResidualThreads ? scratch : final_sums;
     const float x_inverse = rsqrtf(residual_vector_sum<Threads>(sx, sums) / p.width + p.eps);
+    // Vec waits before its first weight load. Release it while packing q8_1,
+    // keeping its CTAs out of both reductions.
+    if constexpr (std::is_same_v<Params, VecInputParams>) {
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
 #pragma unroll
     for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
@@ -752,6 +810,9 @@ __global__ void __launch_bounds__(Threads) gemma4_residual_norm_vector_kernel(Pa
                                               t[c][2 * j + 1] * x_inverse * f1[2 * j + 1]);
             }
             *reinterpret_cast<uint4*>(p.out1 + base + static_cast<std::int64_t>(v) * 8) = o1;
+            if constexpr (std::is_same_v<Params, VecInputParams>) {
+                emit_vec_group(o1, p.codes + base, p.scales + base / 32, v);
+            }
             if (second) {
                 float f2[8];
                 unpack8(w2[c], f2);
@@ -1459,9 +1520,10 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
     CUDA_CHECK(cudaGetLastError());
 }
 
-void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
+static void residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                           float eps, float scale, std::span<const ResidualNormOutput> outputs,
-                          cudaStream_t stream, bool join_previous, const Tensor* feature) {
+                          cudaStream_t stream, bool join_previous, const Tensor* feature,
+                          void* activation) {
     constexpr const char* op  = "gemma4_residual_norm";
     const std::int32_t width  = x.ne[0];
     const std::int32_t tokens = x.ne[1];
@@ -1571,6 +1633,17 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
                 CUDA_CHECK(cudaGetLastError());
             }
         };
+        if (activation) {
+            auto* codes = static_cast<std::int8_t*>(activation);
+            auto* scales =
+                reinterpret_cast<half2*>(codes + ggml_mmq::vec_scales_offset(width, tokens));
+            const auto joined = [&]<int Threads>() {
+                launch(gemma4_residual_norm_vector_kernel<false, 1, 1, VecInputParams, Threads>,
+                       VecInputParams{p, codes, scales}, Threads);
+            };
+            if (width <= 8 * 256) return joined.template operator()<256>();
+            return joined.template operator()<384>();
+        }
         // A short DFlash verification call saves the copy launch. Keep long
         // prefill writes contiguous instead of interleaving three destinations.
         if (feature && tokens <= 32 && aligned(feature->data) && feature->nb[1] % 16 == 0) {
@@ -1642,6 +1715,89 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         CUDA_CHECK(cudaGetLastError());
     }
     if (feature) copy_bf16_rows(x, *feature, stream);
+}
+
+void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
+                          float eps, float scale, std::span<const ResidualNormOutput> outputs,
+                          cudaStream_t stream, bool join_previous, const Tensor* feature) {
+    residual_norm(x, branch, post_weight, eps, scale, outputs, stream, join_previous, feature,
+                  nullptr);
+}
+
+static bool vec_input_shape(int k, int tokens) {
+    return k > 0 && k <= 8 * 384 && k % 256 == 0 && tokens > 0 &&
+           tokens <= ggml_mmq::kVecMaxColumns;
+}
+
+bool detail::try_gemma4_vec_input(Tensor& x, const Tensor& branch, const Tensor& post_weight,
+                                  float eps, const ResidualNormOutput& input, DeviceSpan activation,
+                                  cudaStream_t stream, bool join_previous) {
+    const int k = x.ne[0], t = x.ne[1];
+    if (!vec_input_shape(k, t) || activation.bytes < ggml_mmq::vec_activation_bytes(k, t) ||
+        !activation.data || !aligned_to(activation.data, 16))
+        return false;
+    for (const Tensor* tensor :
+         std::array<const Tensor*, 5>{&x, &branch, &post_weight, &input.weight, &input.out}) {
+        if (!aligned_to(tensor->data, 16) ||
+            overlaps(activation.data, activation.bytes, tensor->data, tensor->bytes()))
+            return false;
+    }
+    residual_norm(x, {branch}, post_weight, eps, 1.0F, std::span(&input, 1), stream, join_previous,
+                  nullptr, activation.data);
+    return true;
+}
+
+bool try_gemma4_residual_geglu(Tensor& x, const Tensor& branch, const Tensor& post_weight,
+                               float eps, const ResidualNormOutput& input, const Weight& gate_up,
+                               Tensor& product, LinearPolicy policy, WorkspaceArena& workspace,
+                               cudaStream_t stream, bool join_previous) {
+    namespace g = detail::generic;
+    const int k = x.ne[0], t = x.ne[1];
+    if (!vec_input_shape(k, t) || !allows_a8(policy) || !g::ggml_vec_format(gate_up.qtype) ||
+        gate_up.k_order || gate_up.k != k || gate_up.n <= 0 || gate_up.n % 2 != 0 ||
+        !linear_geglu_supports(gate_up) || !aligned_to(input.out.data, 16) || !product.data ||
+        product.dtype != DType::BF16 || !product.is_contiguous() ||
+        product.ne[0] != gate_up.n / 2 || product.ne[1] != t || product.ne[2] != 1 ||
+        product.ne[3] != 1)
+        return false;
+
+    for (const Tensor* tensor :
+         std::array<const Tensor*, 5>{&x, &branch, &post_weight, &input.weight, &input.out}) {
+        if (overlaps(product.data, product.bytes(), tensor->data, tensor->bytes())) return false;
+    }
+    const auto capacity = std::max<std::size_t>(
+        256, linear_geglu_workspace_capacity_bytes(gate_up.qtype, gate_up.n, k, policy, t, t));
+    const g::Problem problem{gate_up.qtype, policy, gate_up.n / 2, k, g::Epilogue::SwiGlu};
+    // Match the contiguous, aligned single-segment Call below. Do not tune a
+    // projection using an activation the residual update has yet to produce.
+    const g::CallLayout layout{.ldx            = k,
+                               .tokens         = t,
+                               .rows           = gate_up.n / 2,
+                               .epilogue       = g::Epilogue::SwiGlu,
+                               .workspace_free = capacity,
+                               .up_offset      = gate_up.n / 2};
+    const g::ScopedFollowed followed(WeightWalk::reads_ahead(stream));
+    if (g::launch_answer(problem, gate_up, prefill_routes_active(), layout).executed.family !=
+        g::Family::GgmlVec)
+        return false;
+
+    auto scope = workspace.scope();
+    // Never consume the space passed to the selector. The dense layer has
+    // no expert branch, whose input plane also bounds this short-lived buffer.
+    WorkspaceArena scratch(workspace.alloc_bytes(capacity));
+    const auto packed = workspace.alloc_bytes(ggml_mmq::vec_activation_bytes(k, t));
+    if (!detail::try_gemma4_vec_input(x, branch, post_weight, eps, input, packed, stream,
+                                      join_previous))
+        return false;
+    const g::PreparedActivation prepared{
+        g::PreparedRepresentation::GgmlQ8_1, packed.data, input.out.data, k, k, t};
+    auto call      = g::swiglu_call(input.out, gate_up, product);
+    call.gelu_gate = true;
+    call.prepared  = &prepared;
+    // Keep the normal final selection and launch. An override which takes a
+    // different route ignores the prepared plane and sees the original BF16.
+    g::run(call, policy, &scratch, stream);
+    return true;
 }
 
 bool detail::embedding_norm_launch(const Tensor& ids, const Weight& table, float scale,

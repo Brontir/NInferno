@@ -2,6 +2,7 @@
 
 #include "core/tensor.h"
 #include "ninferno/ops/gemma4_attention.h"
+#include "ninferno/ops/linear.h"
 
 #include <cuda_runtime.h>
 
@@ -207,6 +208,17 @@ inline void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const 
                          std::span<const ResidualNormOutput>(outputs.begin(), outputs.size()),
                          stream, join_previous, feature);
 }
+
+/// If the selected dense GeGLU reads a GGML vector activation, produce it
+/// alongside the post-attention residual and normalized input and run GeGLU.
+/// Uses the ordinary projection workspace and at most one extra BF16 input
+/// plane from workspace, separate from all tensors. No launch on refusal.
+[[nodiscard]] bool try_gemma4_residual_geglu(Tensor& x, const Tensor& branch,
+                                             const Tensor& post_weight, float eps,
+                                             const ResidualNormOutput& input, const Weight& gate_up,
+                                             Tensor& product, LinearPolicy policy,
+                                             WorkspaceArena& workspace, cudaStream_t stream,
+                                             bool join_previous);
 
 /// Scale a BF16 [D,T] residual in place, round, and apply the first RMSNorm
 /// to the represented values. The BF16 [D] gain, residual and output must
