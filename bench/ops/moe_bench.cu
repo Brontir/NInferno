@@ -14,7 +14,8 @@
 //                         [--frag 0|1] [--waits 0|1] [--ctas n]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
-// q2_k q2_0 iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
+// q2_k q2_0 iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s iq1_s iq1_m and the 32-value q4_0 q4_1 q5_0
+// q5_1 iq4_nl.
 // --down-format gives the down bank its own format (a GGUF mixture keeps gate/up and down in
 // different blocks); default: --format. A ggml bank has random code bytes and FP16 scale words in
 // a small range.
@@ -107,6 +108,12 @@ __global__ void fix_scales(std::uint8_t* p, std::uint64_t n, int format) {
     case 2: // FP16 group scales (two bytes, little endian): 2^-8 .. 2^-6
         p[i] = (i & 1) ? static_cast<std::uint8_t>(0x1c + (r & 3)) : r;
         break;
+    case 4: // IQ1_M stores one FP16 d across the high nibbles of four scale words.
+        // Leave the 16 three-bit factors and the low byte of d random. Restrict its
+        // high byte to 0x1c..0x1f, the same finite interval as ordinary FP16 scales.
+        if ((i & 7) == 5) p[i] = static_cast<std::uint8_t>(r | 0xc0);
+        if ((i & 7) == 7) p[i] = static_cast<std::uint8_t>((r & 15) | 0x10);
+        break;
     case 3: // BF16 row scales / BF16 weights: small magnitudes
         p[i] = (i & 1) ? static_cast<std::uint8_t>(0x3c + (r & 1) - ((r >> 1) & 1) * 0x80) : r;
         break;
@@ -146,6 +153,8 @@ QType parse_format(const std::string& s) {
     if (s == "iq2_xxs") return QType::GGML_IQ2_XXS;
     if (s == "iq2_xs") return QType::GGML_IQ2_XS;
     if (s == "iq2_s") return QType::GGML_IQ2_S;
+    if (s == "iq1_s") return QType::GGML_IQ1_S;
+    if (s == "iq1_m") return QType::GGML_IQ1_M;
     if (s == "q4_0") return QType::GGML_Q4_0;
     if (s == "q4_1") return QType::GGML_Q4_1;
     if (s == "q5_0") return QType::GGML_Q5_0;
@@ -196,7 +205,7 @@ DeviceMatrix make_matrix(QType q, std::uint64_t n, std::uint64_t k, std::uint64_
         // GgmlBlocks keep each block's FP16 words inside its bytes: left random (the timing does
         // not depend on the values). Every other layout has a scale plane of FP16 words.
         if (layout_of(q) != QuantLayout::GgmlBlocks) {
-            scale_words(base + g.scale_offset, g.scale_bytes, 2);
+            scale_words(base + g.scale_offset, g.scale_bytes, q == QType::GGML_IQ1_M ? 4 : 2);
         }
         break;
     }

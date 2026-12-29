@@ -3070,6 +3070,34 @@ int check_concurrent_streams() {
 // --part random0|random1|random2|layers runs one share of the cases, no argument all of them:
 // ctest runs the four shares apart (tests/ops/tests.cmake), 125 s in one process on the RTX 5090.
 // Every random case is still drawn in each share, so the generator's sequence never moves.
+// Keep the plan and K order fixed. Doubling a job's capacity gives
+// each job two sub-tiles, forcing the original decoder. At T <= 8 no
+// expert spans a second job in either run.
+int check_iq1_gate(const Case& c, std::uint32_t seed) {
+    if (filtered_out(c.label)) return 0;
+    namespace moe       = ops::detail::moe;
+    const Layer l       = make_layer(c, seed);
+    const auto x        = random_bf16(8U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    int failures        = 0;
+    for (const auto* name :
+         {"rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", "rmma.m1.n1.w4x1|rmma.m1.n1.w4x1|a16"}) {
+        const auto plan = moe::parse_plan(name, c.hidden).value();
+        auto control    = plan;
+        control.job_columns *= 2;
+        for (const int t : {1, 3, 8}) {
+            const Run run    = run_op(c, l, x, 0, t, residual, &plan);
+            const Run ref    = run_op(c, l, x, 0, t, residual, &control);
+            const auto label = c.label + " " + name + " T=" + std::to_string(t);
+            failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, plan), label);
+            if (ref.out != run.out) {
+                std::cerr << label << ": bytes differ from the original decoder\n";
+                ++failures;
+            }
+        }
+    }
+    return failures;
+}
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
@@ -3649,6 +3677,22 @@ int main(int argc, char** argv) {
                 i1.gate_up = QType::GGML_IQ1_S;
                 i1.down    = QType::GGML_IQ1_M;
                 failures += check_w4a8(i1, 119U, {17, 96});
+                // A 1280-wide gate has ten 128-value steps for eight K warps.
+                // Compare both delta layouts with FP64, then shuffle the planes.
+                for (const auto gate : {QType::GGML_IQ1_S, QType::GGML_IQ1_M}) {
+                    Case short_gate         = q;
+                    short_gate.label        = std::string("IQ1 gate ") + qname(gate);
+                    short_gate.gate_up      = gate;
+                    short_gate.down         = QType::GGML_IQ2_XXS;
+                    short_gate.hidden       = 1280;
+                    short_gate.inter        = 256;
+                    short_gate.shared_gate  = false;
+                    short_gate.shared_inter = 0;
+                    short_gate.experts      = 128;
+                    short_gate.top_k = short_gate.config.top_k = 4;
+                    failures += check_iq1_gate(short_gate, 317U);
+                    failures += check_relocation(short_gate, 331U, {1, 5, 17});
+                }
                 // The low-bit K-quants of the Q2_K mixes: Q2_K (a scale and a min per 16 values)
                 // gate/up, Q3_K down.
                 Case k2    = q;
