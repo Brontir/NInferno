@@ -106,3 +106,11 @@ Local change: `cpp/grammar_matcher.cc`, `FillBitmaskForStates`, `widest_mask` ma
 change": a token that a mask stored as rejected tokens accepts is not checked again in the other
 states (upstream skips only those of the other two storage types: 80 ms at the start of such an
 argument, where a run of whitespace and the text itself are both possible).
+
+Local change: `cpp/grammar_functor.cc`, `RepetitionRangeExpanderImpl`, `SharedRules` marked
+"NInferno local change": counted repetitions of one element with different bounds share the rules
+that hold their states ("at most n more", the counted step, the last 128 elements). Upstream shares
+only repetitions with equal bounds, so each `maxLength` of a schema cost its own 256 token masks:
+2 s of a compile on a 248k vocabulary, and a strict tool with five of them passed the 10 s limit.
+What stays per pair of bounds is the count itself and the elements of a `minLength` (up to 127).
+When updating, re-apply it and run `ninferno_structured_output_test` (`length_bounds_contract`).

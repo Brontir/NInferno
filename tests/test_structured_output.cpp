@@ -1543,10 +1543,73 @@ void counted_string_lookahead_contract() {
                                     std::to_string(bytes) + " bytes");
 }
 
+// Strings of different length bounds share the states of their expansion: a schema of twenty costs
+// about the token masks of one (each mask is a walk over the vocabulary, and twenty times the masks
+// ran past the compile timeout on a real one). The bounds hold all the same.
+void length_bounds_contract() {
+    using Bounds = std::vector<std::pair<int, int>>; // the least and the most; most -1: none
+    std::atomic<int> checkpoints{0};
+    CompilerOptions options;
+    options.checkpoint_hook = [&checkpoints] { ++checkpoints; };
+    const ConstraintCompiler compiler(vocabulary(), options);
+    const auto compile = [&](const Bounds& bounds) {
+        Json schema = Json::parse(
+            R"({"type":"object","properties":{},"required":[],"additionalProperties":false})");
+        for (std::size_t index = 0; index < bounds.size(); ++index) {
+            Json property = {{"type", "string"}, {"minLength", bounds[index].first}};
+            if (bounds[index].second != -1) { property["maxLength"] = bounds[index].second; }
+            schema["properties"]["p" + std::to_string(index)] = std::move(property);
+            schema["required"].push_back("p" + std::to_string(index));
+        }
+        return compiler.compile(schema_spec(schema));
+    };
+    // A checkpoint is one token mask or one rule.
+    const auto cost = [&](const Bounds& bounds) {
+        const int before = checkpoints;
+        (void)compile(bounds);
+        return checkpoints - before;
+    };
+    const int one = cost({{0, 1000}});
+    Bounds longer, shorter;
+    for (int index = 0; index < 20; ++index) {
+        longer.emplace_back(0, 200 + 37 * index);
+        shorter.emplace_back(0, 40 + 3 * index);
+    }
+    for (const Bounds& twenty : {longer, shorter}) {
+        const int spent = cost(twenty);
+        check(spent < one * 3 / 2, "twenty length bounds take " + std::to_string(spent) +
+                                       " checkpoints, one takes " + std::to_string(one));
+    }
+
+    const Bounds bounds = {{0, 1},     {0, 127},   {0, 128},   {0, 129},   {0, 300},   {1, 127},
+                           {1, 200},   {5, 9},     {5, 5},     {100, 130}, {127, 128}, {128, 128},
+                           {128, 129}, {129, 400}, {200, 200}, {3, -1},    {140, -1}};
+    const auto compiled = compile(bounds);
+    const auto admitted = [&](std::size_t property, int length) {
+        std::string text = "{";
+        for (std::size_t index = 0; index < bounds.size(); ++index) {
+            const int count = index == property ? length : bounds[index].first;
+            text += (index == 0 ? "\"p" : ",\"p") + std::to_string(index) + "\":\"" +
+                    std::string(static_cast<std::size_t>(count), 'x') + "\"";
+        }
+        return admits(compiled, text + "}");
+    };
+    for (std::size_t index = 0; index < bounds.size(); ++index) {
+        const auto [least, most] = bounds[index];
+        const std::string label =
+            "length bounds " + std::to_string(least) + ".." + std::to_string(most) + ": ";
+        check(admitted(index, least), label + "the least");
+        check(least == 0 || !admitted(index, least - 1), label + "one less");
+        check(admitted(index, most == -1 ? least + 400 : most), label + "the most");
+        check(most == -1 || !admitted(index, most + 1), label + "one more");
+    }
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
     counted_string_lookahead_contract();
+    length_bounds_contract();
     tool_parameters_contract();
     integer_digit_bound_contract(compiler);
     schema_policy_contract();

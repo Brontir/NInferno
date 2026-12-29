@@ -1146,11 +1146,11 @@ and the grammar opens there ([reasoning output](#reasoning-output)). Whitespace 
 whitespace until `max_tokens`; a pretty-printed object with four-space indents fits it to depth 15,
 and deeper indents are written shorter. Nesting depth is not bounded.
 
-Twenty strict tools compile in about 1.2 s to 35-56 MB on the 248k (Qwen3.5) and 262k (Gemma 4)
-vocabularies, and a token mask along a call costs under 1 ms, in every syntax
-(`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a tokenizer.json). A
-free Gemma 4 argument key may be any name, so the mask at its start checks the key-like tokens at
-run time: up to 30 ms.
+Twenty strict tools, each with length bounds of its own, compile in 0.9 to 1.5 s to 34-54 MB on the
+248k (Qwen3.5) and 262k (Gemma 4) vocabularies, and a token mask along a call costs under 1 ms, in
+every syntax (`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a
+tokenizer.json). A free Gemma 4 argument key may be any name, so the mask at its start checks the
+key-like tokens at run time: up to 30 ms.
 
 `tools/smoke/serve_key_order.py` measures this against a running server: five optional fields
 asked for out of schema order, constrained and unconstrained, reporting the fields lost per run,
