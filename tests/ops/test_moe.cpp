@@ -691,6 +691,31 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
     return failures;
 }
 
+// The down tile sums K in one order. Give a job two sub-tiles to
+// force the original decoder with the same weights and arithmetic.
+int check_iq3s_down(const Case& c, std::uint32_t seed) {
+    if (filtered_out(c.label)) return 0;
+    namespace moe   = ops::detail::moe;
+    const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
+    auto control    = plan;
+    control.job_columns *= 2;
+    const Layer l       = make_layer(c, seed);
+    const auto x        = random_bf16(32U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    int failures        = 0;
+    for (const int t : {1, 3, 8, 17, 32}) {
+        const Run run    = run_op(c, l, x, 0, t, residual, &plan);
+        const Run ref    = run_op(c, l, x, 0, t, residual, &control);
+        const auto label = c.label + " T=" + std::to_string(t);
+        failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, plan), label);
+        if (ref.out != run.out) {
+            std::cerr << label << ": bytes differ from the original down decoder\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // Under the prefill profile every call gives a token the same bytes, the narrow ones a prompt's
 // last tokens may leave included; where the shared expert runs those on a kernel of their own,
 // every longer one.
@@ -3527,6 +3552,20 @@ int main(int argc, char** argv) {
                 q8.gate_up = q8.down = QType::Q8_G32_FP16;
                 failures += check_speed_w4a8(q8, 118U);
                 failures += check_relocation(q, 120U, {1, 3, 8, 24, 40});
+                // An odd number of full IQ3_S groups. Exercise the
+                // original and one-tile jobs, then shuffle the planes.
+                Case iq3s         = q;
+                iq3s.label        = "IQ3_S down";
+                iq3s.gate_up      = QType::GGML_IQ3_XXS;
+                iq3s.down         = QType::GGML_IQ3_S;
+                iq3s.hidden       = 1024;
+                iq3s.inter        = 768;
+                iq3s.shared_gate  = false;
+                iq3s.shared_inter = 0;
+                iq3s.experts      = 64;
+                iq3s.top_k = iq3s.config.top_k = 4;
+                failures += check_iq3s_down(iq3s, 463U);
+                failures += check_relocation(iq3s, 487U, {1, 5, 17});
                 Case iq    = q;
                 iq.label   = "qwen3.6-35b-a3b-like iq2_s/iq3_xxs E256 k8";
                 iq.gate_up = QType::GGML_IQ2_S;
