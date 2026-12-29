@@ -1912,6 +1912,88 @@ step measured C1 2.6520 → 2.6520 ms (1.0000×), C4 4.2175 → 4.0510 ms (1.041
   and merge each ~5-8 us), as predicted "4K may lose". Dense was ~1.4x slower than predicted at
   32K (cold L2), QSA ~1.5x slower (select latency).
 
+### Distribute the return projection reduction and store adjacent BF16 pairs
+
+On recent E2B and E4B profiles the PLE return projection with K256 costs 71–261 µs
+per replay. A single token tile uses w1x8 or w1x4. Assisted rows also use w2x2 with
+one or two token tiles. There are exactly eight 32-element K steps per output tile.
+For w1x8 a warp has only one MMA step and the final warp still reduces 7×4 floats
+per lane. Does moving each eight-row output half to its own reducing warp pay?
+Pass two float2 terms through shared memory per lane, preserving warp order.
+Exchange partner rows with one xor shuffle before storing each contiguous BF16 pair.
+Test this against a float4 one-warp control, split reduction without shuffle, and
+the real selected unclustered BF16 register-MMA Store. Keep the final round in BF16.
+The gate fusion is separate and there is no activation or other post-operation here.
+No change to the sliced-K source of #1888 or to the embedding lookup of #1980.
+
+Expect 5–20% over the current call at T1–8 and up to 10% for assisted rows. Separating
+the halves may lose to vector partials when the shuffle and additional writers cost
+more than they save. Require exact agreement at every width, including tail tokens,
+and a separate comparison against the full Store menu before proposing a change.
+
+### Validation of the split reduction on the K256 BF16 return projection
+
+The first five-card screen favoured a pair of reducing warps with two adjacent
+token partials per lane. Exchanging partner rows with a shuffle before storing
+them together gave no consistent gain and is dropped. Freeze the two-reducer
+scheme across all four observed unclustered schedules. Compare against all 18
+or 20 available register-MMA BF16 Store schedules at the actual model widths.
+The 8-, 4- and 2-way partial sums are compared separately and never exchanged
+as a selector shortcut. Expect >10% versus a matching schedule when the grid
+fits in cache. Watch for bandwidth limits with many independent weight sets.
+
+### Bound single-row-tile returns by their token span
+
+The generic target uses relocatable code for BF16 Store. The first six boards
+in the corrected comparison lost 16 paired cells in the 1- and 24-set sweep.
+Fifteen of the sixteen used w1x4, all across multiple eight-token tiles. The
+first schedule wave may issue 160 blocks for a 2560-row projection even with
+one token. A single 16-row CTA requests its whole K256 partition for only eight
+tokens. For another eight tokens the next CTA reads it again. The split reducer
+has no cross-CTA reuse. At 32 rows per CTA the same projection uses 80 blocks
+per token tile and w2x2 can also use two tiles in a block.
+
+Keep the one-row-tile schedules only on a single token tile. No schedule is
+substituted, no data is collected at runtime and there is no board test. Keep
+the measured multi-row schedules unchanged. Expect no loss of coverage on
+the existing E2B and E4B profiles. Report the full rejected grid and remaining
+misses. Require direct boundary tests and the same output checks as before.
+
+**Result against 2206ee76a.** Keep two reducing warps per row tile. Drop the shuffle that
+combines adjacent output rows. Keep the selected warp split, N tile count, MMA step order,
+BF16 rounding and original fallback. Store a pair of adjacent token partials for each
+eight-row half. This leaves both reducers busy and halves the number of additions per reducing
+lane.
+
+Matched Gemma 4 graph groups with the final guard gave 149.521 → 133.039 µs, 1.166× median
+group ratio, 40/40 ≥1.05×, minimum 1.0522×. In the initial screen before the host guard,
+209.793 → 187.226 µs, 1.113× median group ratio, 29/30 ≥1.05×, minimum 0.9960×. 0 matched
+groups took an unchanged projection. 26 entries failed the four-way match. In the guarded
+comparison, across the two candidate runs, 4051/4051 identifiable replays (100.0%) took the
+new kernel. The four-way match retained 4018/4051 replays, including 4018 changed ones. Of
+these, 4018/4018 (100.0%) belonged to groups reaching 1.05×. 28 request checks had identical
+output hashes and non-timing counters across all four runs. C1/4/8 wall-time ratios span
+0.9973–1.0143×. No whole-request speedup claim.
+
+On 8 GPUs with PDL disabled, 16 mirrored rounds and 1 or 24 weight sets, forcing all four
+schedules and all shapes gave 2.907 → 2.302 µs, 1.235× paired, 2137/2176 ≥1.05×, minimum
+0.8028×. The one-row-tile schedules now stop at eight tokens because additional CTAs repeat
+the same weight reads. Filtering by this span leaves 2.708 → 2.080 µs, 1.251× paired,
+1518/1536 ≥1.05×, minimum 0.9629×. This rescores the same sweep used to choose the bound.
+Device kernels are unchanged. Each observed split in the real traces met the bound. Take only
+timed rows matching the observed GPU, width, token count and schedule. Against the same split
+and tile count, 2.582 → 2.107 µs, 1.218× paired, 44/44 ≥1.05×, minimum 1.0615×. Against the
+fastest schedule with the same K partition, 44/44 ≥1.05×, median 1.215×, minimum 1.0636×.
+Against the fastest BF16 RMMA Store schedule including other orders, 44/44 ≥1.05×, median
+1.205×, minimum 1.0558×. The separate 160-set stress test on those routes gave 4.224 → 3.803
+µs, 1.118× paired, 16/16 ≥1.05×, minimum 1.0537×. Other schedules and unobserved hardware can
+differ.
+
+All timed cases and 288 edge cases per GPU passed the byte checks. In the harness, BF16 Store
+uses relocatable code on generic targets and whole-program compilation on 120a. The new TU
+uses the existing non-RDC archive, preserving all device-link groups. PDL reads only immutable
+weights before the wait.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
