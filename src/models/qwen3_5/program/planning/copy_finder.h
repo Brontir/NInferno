@@ -97,6 +97,8 @@ private:
     // return after another one.
     static constexpr std::size_t kMostBehind     = 64;
     static constexpr std::size_t kWorthReturning = 8;
+    // The tokens back in which a listing's number is looked for.
+    static constexpr std::size_t kLongestLine = 256;
     // The longest edit kept, on either side, and the edits kept, the newest.
     static constexpr std::size_t kEditTokens = 8;
     static constexpr std::size_t kEdits      = 16;
@@ -222,12 +224,12 @@ private:
     // much of the source as the text wrote.
     static Found resume(const Place& place, Tokens text, const CopyHints& hints) noexcept {
         const Tokens source = source_of(place, text, hints);
-        // Another number than the source's: it may end here, and equal digits say little of where.
-        if (const auto wrote = number_near(text, place.wrote, hints);
-            wrote && wrote->end == text.size()) {
-            const auto was = number_near(source, place.next, hints);
-            if (was && was->end < source.size() && source[was->end] >= 0) {
-                return {.next = was->end, .behind = 2 * kResumeMatch};
+        const auto line     = line_number(source, place.next, hints);
+        // Another line number than the source's: it may end here, and equal digits say little.
+        if (line && line->end < source.size() && source[line->end] >= 0) {
+            const auto wrote = number_near(text, place.wrote, hints);
+            if (wrote && wrote->end == text.size()) {
+                return {.next = line->end, .behind = 2 * kResumeMatch};
             }
         }
         const std::size_t written = text.size() - place.wrote;
@@ -241,8 +243,8 @@ private:
         std::size_t best_skew = 0;
         for (std::size_t next = begin + 1; next < source.size() && next <= end; ++next) {
             if (source[next - 1] != text.back() || source[next] < 0) { continue; }
-            // Not inside a number: its first digits say little of its last.
-            if (is_digit(hints, source[next]) && is_digit(hints, text.back())) { continue; }
+            // Not inside another line number: its first digits say little of its last.
+            if (line && is_digit(hints, source[next]) && is_digit(hints, text.back())) { continue; }
             const std::size_t match = copy_match(source, next, text);
             const std::size_t skew  = next > even ? next - even : even - next;
             if (match >= kResumeMatch &&
@@ -275,6 +277,23 @@ private:
         return number && number->begin > 0 ? number : std::nullopt;
     }
 
+    // That number of a source where it counts lines: the one before it behind the same token is one
+    // less.
+    static std::optional<Number> line_number(Tokens source, std::size_t at,
+                                             const CopyHints& hints) {
+        const auto number = number_near(source, at, hints);
+        if (!number) { return std::nullopt; }
+        const TokenId after = source[number->begin - 1];
+        const std::size_t first =
+            number->begin > kLongestLine ? number->begin - kLongestLine : std::size_t{1};
+        for (std::size_t i = number->begin - 1; i-- > first;) {
+            if (source[i - 1] != after || !is_digit(hints, source[i])) { continue; }
+            const auto before = number_at(source, i, hints);
+            if (before && before->value + 1 == number->value) { return number; }
+        }
+        return std::nullopt;
+    }
+
     // The edit between the break of the copy and where it goes on.
     void learn(Tokens text, const CopyHints& hints, const Found& on) {
         const Place& place = *place_;
@@ -283,7 +302,7 @@ private:
         const std::size_t equal =
             std::min({on.match, text.size() - place.wrote, on.next - place.next});
         Edit edit;
-        const auto was = number_near(source, place.next, hints);
+        const auto was = line_number(source, place.next, hints);
         const auto now = number_near(text, place.wrote, hints);
         if (was && now && source[was->begin - 1] == text[now->begin - 1]) {
             edit.after = source[was->begin - 1];
