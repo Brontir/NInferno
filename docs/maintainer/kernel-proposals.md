@@ -2508,3 +2508,50 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   four narrow schedules the same mixed and fixed workloads
   gave 1.093x and 1.004x. The 2x2 schedule is still faster
   in some high-reuse cases. This change leaves it available.
+
+### CH. Reuse an activation slab across the four grouped Down row warps
+
+- **Regime.** Qwen3.8 Flash-Next Q2_0 H2560 F640 down: four
+  warps covering 64 rows, all at the same K positions. The
+  activation for the packed slots is identical across those
+  warps. The decode-only CD arms on six devices lost here.
+- **Counted law.** Every warp of each CTA requests eight
+  8-byte chunks per activation group at every K step. Five
+  steps times four warps is 160 load instructions for the
+  same 40 addresses per lane. Have all four warps fill a
+  single 10 KiB activation slab in 40 warp loads. Compare
+  an aligned 16-byte variant. Four consumers of each chunk
+  still need a shared read, so this wins only where the
+  previous load latency was exposed. Independently let the
+  lanes representing unused activation columns load the
+  first live slot. The discarded columns no longer need
+  zeroing or a load predicate. This is safe only for a
+  positive slot count and a single tile with independent
+  MMA columns. The store predicate stays in place. Compare
+  the two ideas with removing tail predicates on complete
+  tiles, and with an unrolled four-step prefix followed by
+  one or two steps, without changing any K additions.
+- **Prediction before timing.** Expect 0.90-1.10x for shared
+  staging and 1.01-1.08x for eliminating dead-column
+  predicates. For full-tile short loops expect 1.04-1.15x.
+  Test direct and relocated banks against all four narrow
+  schedules and require exact output and the same acceptance
+  as CD.
+- **Measured.** The short unroll with inactive columns reading the
+  first live input and a five-CTA register bound gave 1.123x
+  against the fastest narrow schedule on six GPUs, 131/192
+  cells at 1.05x or above. The minimum was 0.9998x. Using the
+  16-byte shared copy with the same unroll gave 1.084x with
+  28 losses. Keep the original per-warp activation loads.
+- **Production.** Hold CE fixed. BAAB with the same Q2_0 name
+  in both executables, graph and stage replay, two passes of
+  12 repeats, H2560 F640 top ten of 512, T1, 2, 4, 8, 12, 16,
+  24 and 32. For each width take the best old Down mean over
+  all 22 gate-up, down, tiles, widths and auto rows. RTX 3060,
+  3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti and
+  5090 gave 64.90 to 58.81 us (1.1035x geometric mean).
+  42/64 were at least 1.05x. One 4090 T2 cell measured
+  0.980x against a repeat of the same plan, 1.000x in the
+  Down sweep itself. Same-plan and auto Down averaged 1.1145x
+  and 1.1125x. All 1408 plan and width digests matched across
+  the four processes. Unforced MoE calls averaged 1.031x.
