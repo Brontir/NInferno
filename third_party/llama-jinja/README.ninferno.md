@@ -44,3 +44,6 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   tests that name nothing of the loop, as nothing can change behind it. Templates look for something
   among all messages so, once for each of them, and jinja has no `break`: Gemma 4's took 20 times
   as long for 301 messages (`for_statement::over`).
+- Local: a float prints as Python's `repr` and `json.dumps` write it (`python_float` in `json.cpp`;
+  `tests/text/python_float_cases.inc` is a table made with Python). nlohmann's writer gives some
+  decimals 17 digits (0.37747) and changes to an exponent at 1e15 and not at 1e16.

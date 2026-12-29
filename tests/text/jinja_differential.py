@@ -47,7 +47,7 @@ def environment():
 
 
 CONTEXT = {
-    "s": "  Hello, World  ", "cjk": "北京欢迎你🌏", "n": 7, "f": 2.5, "neg": -3, "t": True,
+    "s": "  Hello, World  ", "cjk": "北京欢迎你🌏", "n": 7, "f": 2.5, "floats": [0.37747, 1e15, 1e16, 0.0001, 1e-05, -0.0], "neg": -3, "t": True,
     "none": None, "empty": "", "zero": 0,
     "items": [3, 1, 2], "words": ["b", "a", "c"], "nested": [[1, 2], [3], []],
     "d": {"b": 2, "a": 1, "c": {"x": [1, {"y": "z"}]}},
@@ -64,6 +64,7 @@ EXPRESSIONS = [
     "{{ -n }}|{{ neg|abs }}|{{ f|round }}|{{ 2.675|round(2) }}|{{ f|int }}|{{ '12'|int + 1 }}",
     "{{ n if zero else -1 }}|{{ n - -n }}|{{ -n|abs }}|{{ +neg }}|{{ t and -n }}|{{ s[:-n] }}|{{ -f * 2 }}",
     "{{ '3.5'|float }}|{{ n|string ~ 'x' }}|{{ 1 ~ 2 }}|{{ none ~ 'a' }}|{{ t ~ '' }}",
+    "{{ floats }}|{{ floats|tojson }}|{{ floats[1] }}|{{ f * 10000000000000000 }}|{{ f / 1000000 }}",
     "{{ [1, 2] + [3] }}|{{ 'ab' * 3 }}|{{ (1, 2) }}|{{ {'k': 1} }}",
     # strings
     "{{ s|trim }}|{{ s|lower }}|{{ s|upper }}|{{ s|title }}|{{ s|capitalize }}|{{ s|length }}",

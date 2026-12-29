@@ -1463,6 +1463,41 @@ int test_stops_and_ranges() {
     body              = base_request();
     body["n_predict"] = -1;
     failures += check(!parse(body).output_tokens_explicit, "n_predict -1 means the default");
+    for (const char* name : {"thinking_token_budget", "thinking_budget", "thinking_budget_tokens",
+                             "reasoning_budget_tokens", "thinking", "custom_params"}) {
+        const auto with = [&](const Json& value) {
+            Json sent  = base_request();
+            sent[name] = value;
+            if (name == std::string("thinking")) { sent[name] = Json{{"budget_tokens", value}}; }
+            if (name == std::string("custom_params")) {
+                sent[name] = Json{{"thinking_budget", value}};
+            }
+            return sent;
+        };
+        const GenerationRequest capped = parse(with(512)).generation;
+        failures += check(capped.thinking_budget == 512U && capped.notes.empty() &&
+                              options(capped).execution.thinking.budget == 512U,
+                          "a thinking budget reaches the Engine under other servers' names");
+        for (const Json& none : {Json(-1), Json(nullptr)}) {
+            failures += check(!parse(with(none)).generation.thinking_budget,
+                              "a thinking budget of -1 or null is none of the request's own");
+        }
+        for (const Json& bad : {Json(0), Json(-2), Json(1.5), Json("512"), Json(true),
+                                Json(std::uint64_t{1} << 40U)}) {
+            failures += check(api_error([&] { (void)parse(with(bad)); }).status == 400,
+                              "a thinking budget that is not a positive integer is refused");
+        }
+        body                          = with(512);
+        body["thinking_token_budget"] = 512;
+        failures += check(parse(body).generation.thinking_budget == 512U,
+                          "equal thinking budgets under two names agree");
+        if (name != std::string("thinking_token_budget")) {
+            body["thinking_token_budget"] = 256;
+            failures +=
+                check(api_error([&] { (void)parse(body); }).code == "conflicting_template_option",
+                      "conflicting thinking budgets rejected");
+        }
+    }
     body = base_request();
     body["think"] = false;
     failures += check(parse(body).generation.enable_thinking == std::optional<bool>(false),

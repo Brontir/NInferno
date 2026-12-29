@@ -2,11 +2,33 @@
 
 #include <nlohmann/json.hpp>
 
+#include <charconv>
+
 namespace jinja {
+namespace {
+
+// A finite number as Python's repr and json.dumps write it: the shortest digits that read back,
+// with an exponent below 1e-4 and from 1e16 on.
+std::string python_float(double number) {
+    char text[32];
+    const auto end =
+        std::to_chars(text, text + sizeof(text), number, std::chars_format::scientific).ptr;
+    const char* mark = std::find(text, end, 'e');
+    int exponent     = 0;
+    std::from_chars(mark[1] == '+' ? mark + 2 : mark + 1, end, exponent);
+    if (exponent < -4 || exponent >= 16) return std::string(text, end);
+    const auto fixed = std::to_chars(text, text + sizeof(text), number, std::chars_format::fixed);
+    std::string result(text, fixed.ptr);
+    if (result.find('.') == std::string::npos) result += ".0";
+    return result;
+}
+
+} // namespace
+
 string value_float_t::as_string() const {
     if (std::isnan(val_flt)) return std::string("nan");
     if (std::isinf(val_flt)) return std::string(val_flt < 0 ? "-inf" : "inf");
-    return nlohmann::ordered_json(val_flt).dump();
+    return python_float(val_flt);
 }
 
 namespace {
@@ -28,7 +50,7 @@ void write_json(std::ostringstream& out, const value& input, int level, int inde
         else if (std::isinf(number))
             out << (number < 0 ? "-Infinity" : "Infinity");
         else
-            out << Json(number).dump();
+            out << python_float(number);
     } else if (is_val<value_string>(input)) {
         out << Json(input->as_string().str()).dump(-1, ' ', ensure_ascii);
     } else if (is_val<value_array>(input) || is_val<value_object>(input)) {
