@@ -90,6 +90,7 @@ struct QkvParams {
     const __nv_bfloat16* norm[2]; // q, k
     const float* inv_freq;
     const std::int32_t* positions;
+    const std::int32_t* places; // where each token is rotated: positions, or the call's places
     __nv_bfloat16* q_out;
     __nv_bfloat16* k_cache;
     __nv_bfloat16* v_cache;
@@ -156,7 +157,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
     const int t       = blockIdx.x;
     const int lane    = threadIdx.x & 31;
     const int warp    = threadIdx.x >> 5;
-    const int pos     = p.positions[t];
+    const int pos     = p.places[t];
     const int half    = Full ? D / 2 : p.rotary_dim / 2;
     const bool rotary = Full || (!Plain && p.inv_freq != nullptr);
     if (rotary) {
@@ -278,7 +279,7 @@ __global__ void __launch_bounds__(kQkvThreads) dense_qkv_prepare_kernel(QkvParam
             const int binding      = detail::gemma4_kv_binding(p.kv, batch_row);
             const std::int64_t row = detail::gemma4_kv_plane_offset(p.kv, binding) / D +
                                      static_cast<std::int64_t>(ref.head) * p.kv.capacity +
-                                     detail::gemma4_kv_slot(p.kv, binding, pos);
+                                     detail::gemma4_kv_slot(p.kv, binding, p.positions[t]);
             if (p.k_scale != nullptr) {
                 if (store) {
                     detail::gemma4_fp8_store_row<E>((ref.kind == 1 ? p.k_codes : p.v_codes) +
@@ -687,6 +688,13 @@ void dense_qkv_prepare(const DenseQkvPrepare& a, cudaStream_t stream) {
             "dense_qkv_prepare: outputs must not overlap one another");
 
     p.positions    = static_cast<const std::int32_t*>(a.positions.data);
+    p.places       = p.positions;
+    if (a.places.data != nullptr) {
+        require(a.places.dtype == DType::I32 && a.places.ne[0] == tokens &&
+                    a.places.numel() == tokens && a.places.is_contiguous(),
+                "dense_qkv_prepare: places must be contiguous I32 [T]");
+        p.places = static_cast<const std::int32_t*>(a.places.data);
+    }
     p.q_out        = static_cast<__nv_bfloat16*>(a.q_out.data);
     p.kv           = binding.address;
     p.row_tokens   = row_tokens;

@@ -460,7 +460,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
         if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active() ||
             prefill_routes_active() || mask != Gemma4AttentionMask::Causal ||
             profile->head_dim < detail::kGemma4PlacesHeadDim) {
-            fail(op, "columns beside the chain need a causal decode call of heads 256 or 512 wide");
+            fail(op,
+                 "columns beside the chain need a causal decode call of heads 128 wide or wider");
         }
     }
     // The keys and values it reads, for the companion of the graph the call is captured in

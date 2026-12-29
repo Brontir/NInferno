@@ -206,7 +206,8 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
          options.activations == ActivationMode::Exact)) {
         throw std::invalid_argument(
             "side drafts (--side-drafts) need MTP or DFlash2 speculation on a model whose verify "
-            "runs them (Qwen 3.5/3.6/3.8, Gemma 4), without --activations exact");
+            "runs them (Qwen 3.5/3.6/3.8, Gemma 4, the dense decoders), without --activations "
+            "exact");
     }
     if (!speculation_load_valid(options.speculative)) {
         throw std::invalid_argument(
@@ -248,7 +249,9 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
                       spec::engine_support("gemma4_text").draft_columns ==
                           family_side_drafts(models::StateFamily::Gemma4) &&
                       spec::engine_support("qwen4_moe_text").draft_columns ==
-                          family_side_drafts(models::StateFamily::Qwen4));
+                          family_side_drafts(models::StateFamily::Qwen4) &&
+                      spec::engine_support("dense_decoder").draft_columns ==
+                          family_side_drafts(models::StateFamily::DenseDecoder));
         if (!depths_within(15)) {
             throw std::invalid_argument("masked draft window must be in [1,15]");
         }

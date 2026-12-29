@@ -14,6 +14,7 @@
 #include "ninferno/ops/candidate_selector.h"
 #include "ninferno/ops/dense_fused.h"
 #include "ninferno/ops/dynamic_grouped_conv.h"
+#include "ninferno/ops/gemma4_attention.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/kv_cache_append.h"
 #include "ninferno/ops/linear.h"
@@ -222,14 +223,14 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
             (place_taps(c_, columns) ? 0
                                      : carved(std::int64_t(traits_.draft_feature_rows) * columns)) +
             DensePass::workspace_bytes(model_, context, columns, columns);
-        // DFlash2 accepts against the selector's proposal distribution (the sparse form), but for a
-        // copy.
+        // DFlash2 accepts drawn drafts against the selector's proposal distribution (the sparse
+        // form), the likeliest ones of a round that chooses its columns and a copy's as they are.
         std::size_t accept = 0;
-        if (drafter_->config().dflash2) {
+        if (drafter_->config().dflash2 && !plan.side_drafts) {
             accept = ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
                 traits_.public_tokens, {false}, 1, chain, batch, batch);
         }
-        if (!drafter_->config().dflash2 || window > chain) {
+        if (!drafter_->config().dflash2 || plan.side_drafts || window > chain) {
             accept =
                 std::max(accept, ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                                      traits_.public_tokens, 1, window, batch, batch));
@@ -795,7 +796,8 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     // packed [., k, batch] (the frame's own buffers hold a whole block's).
     // The candidates and the distribution each draft was drawn from stay in the round's frame: the
     // verify accepts a draft d with probability min(1, p(d)/q(d)) over them (a one-hot proposal
-    // would accept with p(d) only).
+    // would accept with p(d) only). A round that chooses its columns takes the likeliest drafts of
+    // sampled rows too, a draw must not decide which draft is verified, and needs no q.
     const std::int32_t rank = dc.dflash2->selector_rank;
     if (frame.candidate_ids.data == nullptr || frame.proposal_q.data == nullptr) {
         throw std::logic_error("dflash2: the round frame has no candidate or proposal buffers");
@@ -809,10 +811,10 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     project(work, normed, dw.selector->hidden_projection, projected, s);
     Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
     Tensor chosen     = drafts.view({depth, batch_size});
-    ops::candidate_selector_path(candidates, scores, projected.view({rank, depth, batch_size}),
-                                 anchors, dw.selector->predecessor_codebook,
-                                 dw.selector->successor_codebook, frontiers, frame.sampling, chosen,
-                                 proposal_q, work, s);
+    ops::candidate_selector_path(
+        candidates, scores, projected.view({rank, depth, batch_size}), anchors,
+        dw.selector->predecessor_codebook, dw.selector->successor_codebook, frontiers,
+        state.side_drafts ? nullptr : frame.sampling, chosen, proposal_q, work, s);
 }
 
 std::function<void()>
@@ -831,8 +833,15 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         const cudaStream_t s              = core.device.stream;
         qwen3_5::DFlashDecodeState& frame = state.frame;
         const std::int32_t b              = batch_size;
-        const std::int32_t width          = static_cast<std::int32_t>(k) + 1;
-        const std::int32_t columns        = width * b;
+        // The columns the target verifies: the chain's, or in an engine with side drafts the
+        // likeliest places of the chain and beside it.
+        const std::int32_t width   = frame.verify_ids.ne[0];
+        const std::int32_t columns = width * b;
+        const bool beside          = state.verifies_sides();
+        if (beside ? frame.candidate_ids.data == nullptr
+                   : width != static_cast<std::int32_t>(k) + 1) {
+            throw std::logic_error("dense DFlash decode frame does not match its launch window");
+        }
         const std::int32_t features       = traits_.draft_feature_rows;
         CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &state.host_ingress,
                                    sizeof(qwen3_5::DFlashDecodeIngress), cudaMemcpyHostToDevice,
@@ -883,8 +892,41 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         }
 
         if (!state.alone) { propose(state, b, k, envelopes); }
-        ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
-                                               verify_positions, s);
+        const ops::SpeculativeSideDrafts sides{.valid_columns =
+                                                   frame.verified_columns.slice(0, 0, b),
+                                               .places       = frame.verify_places.slice(1, 0, b),
+                                               .last_columns = frame.last_columns.slice(0, 0, b),
+                                               .moved_from   = frame.moved_from.slice(0, 0, b),
+                                               .moved_to     = frame.moved_to.slice(0, 0, b)};
+        const Tensor verify_drafts = frame.verify_drafts.slice(1, 0, b);
+        const Tensor chain_extents = frame.chain_extents.slice(0, 0, b);
+        const Tensor& verified     = beside ? sides.valid_columns : valid_columns;
+        if (beside) {
+            ops::SpeculativeDraftColumns chosen{
+                .verify_ids     = verify_ids,
+                .verify_drafts  = verify_drafts,
+                .positions      = verify_positions,
+                .places         = sides.places,
+                .rope_positions = frame.target_rope_positions.slice(1, 0, b),
+                .valid_columns  = sides.valid_columns,
+                .chain_extents  = chain_extents,
+                .chain_columns  = frame.chain_columns.slice(0, 0, b),
+                .copied_drafts  = frame.copied_drafts.slice(0, 0, b)};
+            const ops::SpeculativeCopies copies{.tokens = frame.copies.slice(1, 0, b),
+                                                .misses = frame.copy_misses.slice(1, 0, b),
+                                                .counts = frame.copy_counts.slice(0, 0, b),
+                                                .odds   = qwen3_5::detail::kCopyOdds};
+            ops::speculative_prepare_draft_columns(
+                frame.candidate_ids.slice(2, 0, b), frame.proposal_q.slice(2, 0, b), anchors,
+                drafts, frontiers, extents, frame.draft_room.slice(0, 0, b),
+                frame.whole_chains.slice(0, 0, b),
+                {.sharpness = qwen3_5::detail::kChoiceSharpness,
+                 .cover     = qwen3_5::detail::kChoiceCover},
+                chosen, s, &copies);
+        } else {
+            ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
+                                                   verify_positions, s);
+        }
         // The drafts reach the host now, stamped with the round's epoch, so the host computes a
         // constrained row's verify masks along them while the target verifies
         // (fill_dflash_draft_masks waits for the stamp). No such row goes with a copy alone.
@@ -906,27 +948,28 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         {
             nvtx::ScopedRange target_range(nvtx::Name::DecodeDFlashTarget, nvtx::Category::DFlash,
                                            static_cast<std::uint64_t>(columns));
-            const auto layers =
-                bindings(state.text_cache, core.state_images,
-                         state.text_cache.batch_layer_view(0).block_tables, text_rows,
-                         destinations, valid_columns);
+            const auto layers     = bindings(state.text_cache, core.state_images,
+                                             state.text_cache.batch_layer_view(0).block_tables,
+                                             text_rows, destinations, verified);
+            const Tensor places   = sides.places.view({columns});
             auto scope            = work.scope();
             const bool direct     = place_taps(c_, columns);
             Tensor tapped         = direct ? pending : work.alloc(DType::BF16, {features, columns});
             FeatureTap tap        = feature_tap(tapped);
             if (direct) {
                 tap.lanes         = &active_lanes;
-                tap.valid_columns = &valid_columns;
+                tap.valid_columns = &verified;
             }
             const Tensor output = target_hidden.view({c_.hidden_size, columns});
             pass_.forward(
                 work, verify_ids.view({columns}), verify_positions.view({columns}),
-                {.layers = layers, .batch = b}, session_context(core),
+                {.layers = layers, .batch = b, .places = beside ? &places : nullptr},
+                session_context(core),
                 {.max_visible_keys = target_envelope.max_visible_keys, .max_tokens = width},
                 Activations::Recorded, &tap, &output);
             if (!direct) {
-                ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes,
-                                        valid_columns, pending, s);
+                ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, verified,
+                                        pending, s);
             }
         }
         {
@@ -938,7 +981,7 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         }
         {
             auto scope = work.scope();
-            if (frame.proposal_q.data != nullptr && !state.alone) {
+            if (frame.proposal_q.data != nullptr && !beside && !state.alone) {
                 ops::speculative_accept_sparse_drafts(
                     target_tokens, target_logits, drafts, frame.candidate_ids.slice(2, 0, b),
                     frame.proposal_q.slice(2, 0, b), extents, frontiers, anchors, licensed_tokens,
@@ -946,13 +989,27 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                     s);
             } else {
                 ops::speculative_accept_greedy_drafts(
-                    target_tokens, target_logits, drafts, extents, frontiers, anchors,
-                    licensed_tokens, licensed_counts, accepted, traits_.public_tokens,
-                    frame.sampling, work, s);
+                    target_tokens, target_logits, beside ? verify_drafts : drafts,
+                    beside ? chain_extents : extents, frontiers, anchors, licensed_tokens,
+                    licensed_counts, accepted, traits_.public_tokens, frame.sampling, work, s,
+                    beside ? &sides : nullptr);
             }
         }
-        ops::speculative_select_scatter_hidden(target_hidden, accepted, destinations,
-                                               selected_hidden, state.continuation_hidden_store, s);
+        if (beside) {
+            // An accepted side draft takes its place in the row's text, where the continuation, the
+            // drafter's next append and the next rounds read it.
+            ops::speculative_place_scatter_features(
+                verify_ids, target_hidden, accepted, sides.last_columns, destinations,
+                selected_hidden, state.continuation_hidden_store, pending, active_lanes, s);
+            ops::gemma4_kv_move(bindings(state.text_cache, core.state_images,
+                                         state.text_cache.batch_layer_view(0).block_tables,
+                                         text_rows, destinations),
+                                sides.moved_from, sides.moved_to, s);
+        } else {
+            ops::speculative_select_scatter_hidden(target_hidden, accepted, destinations,
+                                                   selected_hidden, state.continuation_hidden_store,
+                                                   s);
+        }
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
                                  qwen3_5::kDFlashDecodeRoundEgressBytes, s);
     };

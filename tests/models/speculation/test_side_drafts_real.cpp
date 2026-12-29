@@ -71,8 +71,7 @@ struct Subject {
     const char* turn;    // between an answer and the next user's text
     ninferno::SpeculativeBackend backend = ninferno::SpeculativeBackend::Mtp;
     std::uint32_t depth                  = 5; // the drafts of its chain
-    bool beside                          = true;  // its rounds verify side drafts
-    bool copies_alone                    = false; // and without them a copy alone
+    bool copies_alone                    = false; // its rounds verify one without side drafts too
 
     // The side drafts that fill a verify of sixteen columns.
     [[nodiscard]] std::uint32_t most() const { return 15 - depth; }
@@ -555,10 +554,6 @@ void run(const Subject& subject) {
         context_end(subject, passage, 63, 0);
         copying(subject, passage, references.front(), 0);
     }
-    if (!subject.beside) {
-        score_divergences(subject);
-        return;
-    }
     for (const std::uint32_t sides : {kNoMore, 2U, subject.most()}) {
         alone(subject, sides, references);
     }
@@ -607,7 +602,6 @@ int main() {
           .turn         = "<|eot|><|start|>user<|message|>",
           .backend      = ninferno::SpeculativeBackend::DFlash2,
           .depth        = 7,
-          .beside       = false,
           .copies_alone = true},
     };
     bool ran = false;

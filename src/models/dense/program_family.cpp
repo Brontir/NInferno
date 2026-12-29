@@ -44,6 +44,7 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
                       : static_cast<std::uint64_t>(c_.max_positions),
               .dflash_block_width = drafter != nullptr,
               .copy_rounds        = qwen3_5::detail::family_copy_rounds(StateFamily::DenseDecoder),
+              .side_drafts        = qwen3_5::detail::family_side_drafts(StateFamily::DenseDecoder),
               .joined_prefill     = family_joins_prefill(StateFamily::DenseDecoder)} {
     if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
         throw std::invalid_argument(
@@ -124,7 +125,7 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
     qwen3_5::detail::validate_state_storage(
         dense::state_shape(c_, nullptr, 0, 0, traits_.public_tokens), options);
     qwen3_5::detail::validate_program_options(options, traits_.max_positions, 0,
-                                              traits_.copy_rounds);
+                                              traits_.copy_rounds, traits_.side_drafts);
     try {
         require_device_support(device.device_class(), {.mma_bf16 = true},
                                "dense decoder family runtime");

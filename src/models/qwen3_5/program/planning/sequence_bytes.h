@@ -82,10 +82,11 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
     return models::CopyRounds::None;
 }
 
-// Whether a family's MTP round runs side drafts (ModelTraits::side_drafts: the families' traits
-// take it from here): Qwen 3.5 / 3.6 / 3.8 and Gemma 4.
+// Whether a family's MTP or DFlash2 round runs side drafts (ModelTraits::side_drafts: the families'
+// traits take it from here): Qwen 3.5 / 3.6 / 3.8, Gemma 4 and the dense decoders.
 [[nodiscard]] constexpr bool family_side_drafts(models::StateFamily family) noexcept {
-    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Gemma4;
+    return family == models::StateFamily::Qwen35 || family == models::StateFamily::Gemma4 ||
+           family == models::StateFamily::DenseDecoder;
 }
 
 // Whether rounds of `speculative` verify copies on a family that runs `copy_rounds`: MTP's, whose
