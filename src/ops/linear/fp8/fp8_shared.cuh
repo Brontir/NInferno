@@ -6,7 +6,9 @@
 #include <stdexcept>
 
 namespace ninferno::ops::detail {
-template <int Bytes>
+// `Scale` keeps the kernels of the two scale words from naming one array: nvlink charges an array
+// two entries name to the other entries of its link, over the limit where it is 48 KiB.
+template <int Bytes, class Scale>
 __device__ __forceinline__ unsigned char* fp8_shared_storage() {
     // No upper bound here: a tile over the build's shared memory (Turing's 64 KiB) compiles, and
     // its launch is refused on the host (*_prepare_shared). NINFERNO-SPECIAL(arch:sm75)

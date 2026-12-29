@@ -1065,7 +1065,8 @@ ProgramImpl::shared_prefix_summary(const SharedPrefixState& shared) const {
 
 PrefillProgress ProgramImpl::advance_prefill(SequenceHandle sequence,
                                              runtime::ExecutionTiming* failed_timing,
-                                             runtime::TokenMaskSource* masks) {
+                                             runtime::TokenMaskSource* masks,
+                                             std::uint32_t widest) {
     if (pending_transaction_ || !valid_sequence(sequence)) {
         throw std::logic_error("prefill sequence capability is invalid");
     }
@@ -1079,10 +1080,19 @@ PrefillProgress ProgramImpl::advance_prefill(SequenceHandle sequence,
         throw std::logic_error("prefill advance requires a prefilling sequence");
     }
     try {
-        runtime::PrefillStepResult step = advance_prefill_raw(lane, failed_timing);
+        const auto& prefill = requests[lane].prefill;
+        // An image's units end where its encoder does.
+        const bool narrower =
+            widest != 0 && widest < prefill_chunk && prefill && !prefill->vision && !prefill->ahead;
+        const std::uint64_t units = narrower ? prefill_units_left(*prefill, prefill->cursor) : 0;
+        runtime::PrefillStepResult step =
+            advance_prefill_raw(lane, narrower ? widest : prefill_chunk, failed_timing);
         if (failed_timing != nullptr) { *failed_timing += step.timing; }
         PrefillProgress progress = wrap_prefill(lane, std::move(step));
         const auto& staged       = requests[lane].prefill;
+        if (narrower && !progress.complete && staged && !staged->ahead) {
+            progress.service_units = units - prefill_units_left(*staged, staged->cursor);
+        }
         progress.holds_vision_handoff = !progress.complete && staged && staged->vision &&
                                         staged->vision->active_handoff_bytes() != 0;
         return progress;

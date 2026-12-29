@@ -1426,6 +1426,17 @@ void ProgramImpl::select_shared_captures(AdmissionCandidate& candidate,
         prefill_boundaries(prompt, plan.reuse_base, plan.capture_groups));
 }
 
+std::uint64_t ProgramImpl::prefill_units_left(const RequestControl::Prefill& staged,
+                                              std::uint32_t begin) const {
+    const auto& frontiers = staged.prompt.identity.rewrite_execution_frontiers;
+    std::vector<std::uint32_t> boundaries(frontiers.begin(), frontiers.end());
+    for (const CaptureGroup& capture : staged.capture_groups) {
+        boundaries.push_back(capture.frontier);
+    }
+    std::sort(boundaries.begin(), boundaries.end());
+    return segmented_prefill_chunks(begin, staged.prompt_tokens, prefill_chunk, boundaries);
+}
+
 std::vector<std::uint32_t>
 ProgramImpl::prefill_boundaries(const PreparedPromptData& prompt, std::uint32_t begin,
                                 std::span<const CaptureGroup> captures) const {

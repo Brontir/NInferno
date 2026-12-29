@@ -1,6 +1,7 @@
 #include "ninferno/ops/weight_input.h"
 
 #include "ops/common/native_nvfp4.h"
+#include "ops/linear/fp8/fp8_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -169,10 +170,10 @@ ProjectionWeights input_projection(std::span<const WeightInput, 4> inputs, bool 
     const auto joined = concatenate_rows(inputs);
     if (contiguous(joined)) {
         const auto format = contiguous_weight_region(joined).parent->geometry.format;
-        const bool supported = (moe && format == QType::Q8_G32_FP16) ||
-                               (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
-                                          format == QType::FP8_E4M3FN_ROW_BF16 ||
-                                          (attention && format == QType::BF16)));
+        const bool supported =
+            (moe && format == QType::Q8_G32_FP16) ||
+            (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
+                       detail::fp8_shape_kernels(format) || (attention && format == QType::BF16)));
         if (!supported) return prepare_segmented_projection_weights(inputs);
         return single(inputs);
     }
@@ -352,6 +353,10 @@ bool sparse_moe_admits(const MoeWeights& w) noexcept {
     const bool nvfp4 = detail::kNativeNvfp4 && gate == QType::NVFP4 && down == QType::NVFP4 &&
                        shared == QType::NVFP4 && shared_down == QType::NVFP4;
     return geometry && routers && (groupwise || nvfp4);
+}
+
+bool sparse_moe_wide_only(const MoeWeights& w) noexcept {
+    return w.gate_up.qtype == QType::NVFP4 && sparse_moe_admits(w);
 }
 
 SparseMoeWeights

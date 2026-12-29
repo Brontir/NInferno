@@ -31,6 +31,8 @@ CALL = re.compile(r"(?<![\w.>:])((?:\w+::)*)(" + "|".join(OPS) + r")\s*\(|(?<![\
 POLICY = re.compile(r"policy(?:_of)?(?:\((?:[^()]|\([^()]*\))*\))?$")
 PARAMETER = re.compile(r"^(?:const\s+)?(?:\w+::)*(?:Tensor|Weight|Call|WeightInput)\s*[&*]")
 
+NARROW = ("the BF16 schedule of the op's own plan, on the generic path at the widths where it is the "
+          "faster one (fp8_narrow_generic)")
 PAIR = ("a pair of the fixed Q4 and Q5 parents: its kernels compute BF16 activations, and "
         "prefill_a8_policy alone moves it to int8 inside a prefill")
 INVARIANT = "an A16 schedule of the op's own plan, on the generic path under the invariant profile"
@@ -58,6 +60,10 @@ ALLOW = {
         ("generic::run(call, LinearPolicy::A16Only,", INVARIANT),),
     "src/ops/gdn_input_proj/fp8/fp8_gdn_input_plan.cpp": (
         ("generic::run(call, LinearPolicy::A16Only,", INVARIANT),),
+    "src/ops/linear/fp8/fp8_dispatch.cpp": (
+        ("generic::run(generic::store_call(x, weight, out), LinearPolicy::A16Only,", NARROW),),
+    "src/ops/linear_swiglu/fp8/fp8_linear_swiglu_plan.cpp": (
+        ("generic::run(generic::swiglu_call(x, weight, out), LinearPolicy::A16Only,", NARROW),),
     "src/ops/linear_swiglu/nvfp4/nvfp4_linear_swiglu_plan.cpp": (
         ("linear(x, weight, destination, LinearPolicy::A16Only,",
          "the plan's A16 route, projected and then gated"),),

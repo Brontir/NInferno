@@ -12,6 +12,7 @@
 #include "ops/attn_input_proj/q8/q8_attn_input_plan.h"
 #include "ops/linear/fp8/fp8_geometry.h"
 #include "ops/linear/fp8/fp8_format.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
 #include "ops/linear/nvfp4/nvfp4_format.h"
 #include "ops/linear_swiglu/q4a8/q4a8_linear_swiglu.h"
@@ -132,7 +133,7 @@ void dispatch_single_parent(const Tensor& x, const Weight& weight, Tensor& q, Te
 #endif
     }
 
-    if (weight.qtype == QType::FP8_E4M3FN_ROW_BF16) {
+    if (detail::fp8_row_scaled(weight.qtype)) {
         constexpr std::int32_t kHidden = 5120;
         constexpr std::int32_t kQRows  = 6144;
         constexpr std::int32_t kKvRows = 1024;
@@ -264,8 +265,10 @@ bool attn_input_proj_fused_supported(QType parent_qtype, std::int32_t input_rows
         input_rows == kPairHidden && query_rows == kPairQRows && key_value_rows == kPairKvRows;
     switch (parent_qtype) {
     case QType::BF16:
-    case QType::FP8_E4M3FN_ROW_BF16:
         return pair_geometry;
+    case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
+        return pair_geometry && detail::fp8_shape_kernels(parent_qtype);
     case QType::NVFP4:
         return pair_geometry && detail::kNativeNvfp4;
     case QType::Q8_G32_FP16:
@@ -301,6 +304,7 @@ std::size_t attn_input_proj_workspace_capacity_bytes(QType parent_qtype, std::in
         return detail::nvfp4_attn_input_workspace_capacity_bytes(policy, min_tokens, max_tokens);
 #endif
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         if (parent_rows != detail::Fp8N14336K5120::kOutputRows ||
             input_rows != detail::Fp8N14336K5120::kInputRows) {
             throw std::invalid_argument("attn_input_proj workspace: unsupported FP8 profile");

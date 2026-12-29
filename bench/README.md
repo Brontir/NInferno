@@ -299,7 +299,7 @@ column where the source fixes them.
 | `ninferno_planes_bench` | #616 step 6: R8's Q6_K group loads over the three-plane layout against an interleaved block, work 0, cold L2 | `--rows`, `--k`, `--warps`, `--repeat` | n/a |
 | `ninferno_sampling_select_bench` | Sampling, MTP window selection and DFlash2 sparse-q acceptance | `--matrix`, `--sample`, `--mtp`, `--dflash2`, `--mode greedy\|stochastic`, `--batch`, `--top-k`, `--mtp-k`, `--drafts`, `--extent`, `--mixed`, `--general`, `--no-counts`, `--reject-at`, `--graph-calls` | 8 / 60 |
 | `ninferno_candidate_selector_bench` | Conditional candidate selector, `K=1..15`, `B=1..8`, 16 candidates, rank 256, BF16 codebooks `[256,248320]`; greedy, stochastic and mixed | `--steps`, `--batch`, `--flush-mib` | 8 / 50 |
-| `ninferno_sparse_moe_bench` | 35B routed-plus-shared post-mixer Op | `--codec q4-q5\|q4-q6\|q8-q8\|nvfp4\|all`, `--distribution trace-like\|independent\|same`, `--seed`, `--sweep` | 5 / 50 |
+| `ninferno_sparse_moe_bench` | 35B routed-plus-shared post-mixer Op | `--codec q4-q5\|q4-q6\|q8-q8\|nvfp4\|all`, `--distribution trace-like\|independent\|same`, `--path fused\|generic` (SparseMoe or the generic MoE Op on the same banks), `--seed`, `--sweep` | 5 / 50 |
 | `ninferno_moe_bench` | Generic MoE Op, any geometry and expert format | see [below](#generic-moe-and-gemma-4-moe) | repeat 20 |
 | `ninferno_gemma4_moe_bench` | Gemma 4 26B-A4B MoE, route by route | `--arms`, `--passes`, `--duplicate` | 3 / 20 |
 

@@ -44,9 +44,14 @@ void require_policy(LinearPolicy policy, const char* operation) {
     }
 }
 
-Fp8GdnConvPlan b1_a16_plan(std::int32_t width) {
-    const bool fused = width <= 3;
-    return {fused ? Fp8GdnConvScheduleId::FusedA16 : Fp8GdnConvScheduleId::MaterializedA16};
+// The widths of one row whose projection writes through the convolution.
+bool fused_width(QType qtype, std::int32_t width) {
+    return width <= 3 && !fp8_narrow_generic(qtype, Fp8N16384K5120::kInputRows, width);
+}
+
+Fp8GdnConvPlan b1_a16_plan(QType qtype, std::int32_t width) {
+    return {fused_width(qtype, width) ? Fp8GdnConvScheduleId::FusedA16
+                                      : Fp8GdnConvScheduleId::MaterializedA16};
 }
 
 std::size_t snapshot_capacity(Fp8GdnConvPlan maximum_plan, std::int32_t materialized_columns,
@@ -76,7 +81,7 @@ void launch_projection(const Tensor& x, const Weight& weight, Tensor& projected,
 }
 
 // FUSION-SITE: gdn_conv_fp8
-Fp8GdnConvPlan fp8_gdn_snapshot_resolve_plan(LinearPolicy policy, std::int32_t width,
+Fp8GdnConvPlan fp8_gdn_snapshot_resolve_plan(QType qtype, LinearPolicy policy, std::int32_t width,
                                              std::int32_t batch_size) {
     require_policy(policy, "fp8 GDN snapshot");
     if (width <= 0 || batch_size <= 0 || batch_size > 8 || (batch_size > 1 && width > 16)) {
@@ -89,7 +94,7 @@ Fp8GdnConvPlan fp8_gdn_snapshot_resolve_plan(LinearPolicy policy, std::int32_t w
         if (fp8_a8_allowed(policy) && width >= 17) {
             return {Fp8GdnConvScheduleId::MaterializedA8};
         }
-        return b1_a16_plan(width);
+        return b1_a16_plan(qtype, width);
     }
     if (fp8_a8_allowed(policy) && width * batch_size >= 17) {
         return {Fp8GdnConvScheduleId::MaterializedA8};
@@ -99,16 +104,19 @@ Fp8GdnConvPlan fp8_gdn_snapshot_resolve_plan(LinearPolicy policy, std::int32_t w
 
 } // namespace
 
-std::size_t fp8_gdn_snapshot_workspace_capacity_bytes(LinearPolicy policy, std::int32_t batch_size,
+std::size_t fp8_gdn_snapshot_workspace_capacity_bytes(QType qtype, LinearPolicy policy,
+                                                      std::int32_t batch_size,
                                                       std::int32_t min_width,
                                                       std::int32_t max_width) {
     if (min_width <= 0 || max_width < min_width) {
         throw std::invalid_argument("fp8 GDN snapshot workspace: invalid width interval");
     }
-    (void)fp8_gdn_snapshot_resolve_plan(policy, min_width, batch_size);
-    const Fp8GdnConvPlan maximum = fp8_gdn_snapshot_resolve_plan(policy, max_width, batch_size);
+    (void)fp8_gdn_snapshot_resolve_plan(qtype, policy, min_width, batch_size);
+    const Fp8GdnConvPlan maximum =
+        fp8_gdn_snapshot_resolve_plan(qtype, policy, max_width, batch_size);
+    // No width below the widest is materialized where that one is not.
     const std::int32_t largest_materialized_width =
-        batch_size > 1 || max_width > 3 || policy == LinearPolicy::A16Only ? max_width : 0;
+        maximum.schedule == Fp8GdnConvScheduleId::FusedA16 ? 0 : max_width;
     return snapshot_capacity(maximum, batch_size * largest_materialized_width,
                              batch_size * max_width);
 }
@@ -149,9 +157,10 @@ void fp8_gdn_snapshot_dispatch(const Tensor& x, const Weight& weight, const Tens
                                Tensor& query, Tensor& key, Tensor& value, Tensor& z,
                                LinearPolicy policy, WorkspaceArena& workspace,
                                cudaStream_t stream) {
-    launch_snapshot_plan(
-        x, weight, conv_weight, conv_states, valid_columns, initial_slot, snapshot_base_slot, query,
-        key, value, z, fp8_gdn_snapshot_resolve_plan(policy, x.ne[1], x.ne[2]), workspace, stream);
+    launch_snapshot_plan(x, weight, conv_weight, conv_states, valid_columns, initial_slot,
+                         snapshot_base_slot, query, key, value, z,
+                         fp8_gdn_snapshot_resolve_plan(weight.qtype, policy, x.ne[1], x.ne[2]),
+                         workspace, stream);
 }
 
 } // namespace ninferno::ops::detail

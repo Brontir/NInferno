@@ -125,6 +125,12 @@ prepare_sparse_moe_weights(const WeightInput& router, const WeightInput& shared_
 // Whether prepare_sparse_moe_weights admits the same layer: SparseMoe's registered geometry
 // (256 experts of 512, hidden 2048, shared 512) and one of its codec profiles with BF16 routers.
 [[nodiscard]] bool sparse_moe_admits(const MoeWeights& weights) noexcept;
+// Of the layers it admits, those that run on SparseMoe only the calls its prompt's kernels take
+// (sparse_moe_prompt_kernels_from: a prompt, and the wide rounds) and the narrower rounds on the
+// generic moe Op: the NVFP4 profile. Its prompt kernels multiply four-bit activations on the tensor
+// cores, which the generic Op has no kernel for; the few-token kernels read an expert once a token
+// that routes to it, on the CUDA cores, where the generic Op reads it once for all of them.
+[[nodiscard]] bool sparse_moe_wide_only(const MoeWeights& weights) noexcept;
 
 // Gemma 4 26B-A4B routed experts. `expert_gate_up` holds one [1408, 2816] input per expert and
 // `expert_down` one [2816, 704]; each list must be the consecutive row ranges, in expert order, of

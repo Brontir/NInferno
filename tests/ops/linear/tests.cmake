@@ -55,6 +55,10 @@ ninferno_add_op_test(ninferno_linear_fp8_a8_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_fp8_a8.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_linear_fp8_row_scales_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_fp8_row_scales.cpp"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_linear_bf16_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_bf16_a16.cpp"
   LIBRARIES ninferno_ops)
