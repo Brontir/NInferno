@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <type_traits>
 
 namespace ninferno::ops::detail::gated_delta_net {
 namespace {
@@ -71,13 +72,22 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         r.scale,
         r.eps,
     };
-    const int ctas = mixer::convolvers(c.heads.H_qk, c.width, c.batches) +
-                     mixer::kTiles * c.heads.H_v * c.batches;
+    auto kernel   = gdn_mix_record_kernel<Gate, false, StateT>;
+    int producers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
+    if constexpr (std::is_same_v<StateT, __half>) {
+        // One norm token per warp. A large grid of readers can overlap
+        // independent Q/K heads instead of waiting on a single counter.
+        if (r.sides == nullptr && c.width >= 2 && c.width <= mixer::kWarps &&
+            c.heads.H_v * c.batches >= 128) {
+            producers = mixer::head_convolvers(c.heads.H_qk, c.width, c.batches);
+            kernel    = gdn_mix_record_short_kernel<Gate>;
+        }
+    }
+    const int ctas = producers + mixer::kTiles * c.heads.H_v * c.batches;
     const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
                                    static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
     // Where the device has PDL the state loads go out under the projection's tail.
     const bool early = device_class().features.pdl;
-    auto kernel      = gdn_mix_record_kernel<Gate, false, StateT>;
     if (r.sides != nullptr) {
         // One parent word per lane suffices through 32 columns. Smaller
         // trees do not consistently amortize constructing even one mask.

@@ -2408,3 +2408,40 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+## Gated DeltaNet short verify, retain the natural occupancy of small allocations
+
+In an initial RDC screen, an unbounded FP16 per-head no-side mixer used 97 registers on
+Ampere and Ada, one above the 96-register threshold for five
+four-warp CTAs. A five-CTA bound used 96 with no local loads.
+It improved 291 of 294 cold cases by at least five percent on
+seven GPUs through Ada. On Blackwell the unbounded template
+needed only 76 registers. Five blocks raised the allocation to 96
+and lost time. A register cap by itself also forced 96 registers
+and added local memory traffic on sm_120a with CUDA 13.2.
+
+Keep one short grid entry point. Set the five-CTA minimum on
+devices before sm_120 and keep the natural allocation on sm_120
+and newer. Keep separate stock launch bounds on every other path.
+Use three independent seeds, previously held-out value head counts,
+the measured Qwen4 35B grid at sequences four and eight, both gates,
+partial batches and changing state. Predict at least a five percent
+median gain over the best existing implementation in both cache
+states on at least two generations. Check every written tensor,
+arena counters after replay, register pressure and spill traffic.
+
+The RDC screen used different flags from the engine. A fresh non-RDC
+comparison on 10 GPUs used seeds 24613 and 24709, with 54 in-scope
+cases per seed and device, 24 paired event intervals per case and
+eight distinct layers per cold interval. Against the fastest median
+of the original, grouped load and unchanged template controls,
+cold 1004/1080 reached 1.05x, minimum 0.983x and median 1.111x.
+Warm 986/1080 reached 1.05x, minimum 0.962x and median 1.153x.
+The worst forced out-of-scope case reached 0.963x.
+
+With Qwen4 35B-A3B UD-IQ3_XXS, an RTX 3090 took 18.640 and 16.159
+microseconds per mixer call at B4, 31.904 and 26.456 at B8. Across
+five matched B4/B8 graph comparisons on RTX 3090, RTX 4060 Ti and
+RTX 5090, ratios ranged from 1.154x to 1.219x. Exclude 5090 B8 due
+to varying attention launches. Both live prompts retained identical
+output hashes and speculative counts across each device's ABBA run.

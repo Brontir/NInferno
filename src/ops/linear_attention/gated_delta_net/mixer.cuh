@@ -6,10 +6,10 @@
 // its text.
 //
 // The grid's first CTAs convolve the queries and keys, a vector a warp, and count themselves in a
-// ticket. The others each hold some rows of a value head's state: they load them, convolve their
-// own value rows, wait for the queries and keys and run the tokens. The last of a head's to end
-// norms the head's output. So the state's read, the longest part of the call, hides the
-// convolution, and nothing is launched between the parts.
+// ticket or their own head counters. The others each hold some rows of a value head's state: they
+// load them, convolve their own value rows, wait for the queries and keys and run the tokens. The
+// last of a head's to end norms the head's output. So the state's read, the longest part of the
+// call, hides the convolution, and nothing is launched between the parts.
 
 #include "core/pdl.cuh"
 #include "ops/common/bf16_vector.cuh"
@@ -147,15 +147,37 @@ __device__ __forceinline__ uint2 mix_convolve(const MixCall<StateT>& c, int batc
                       bf16x2_bits(silu(conv[2]), silu(conv[3])));
 }
 
+// A release publishes all the CTA's stores before its arrival. Each acquire reads
+// the previous arrival, so the final reader acquires all earlier publications.
+__device__ __forceinline__ unsigned mix_arrive(unsigned* word, unsigned limit) {
+    unsigned before;
+    asm volatile("atom.acq_rel.gpu.global.inc.u32 %0,[%1],%2;"
+                 : "=r"(before)
+                 : "l"(word), "r"(limit)
+                 : "memory");
+    return before;
+}
+
 // A convolving CTA: a warp makes the query or the key of a head at a token, in the lanes' order,
-// and its inverse norm.
-template <bool Sides, class StateT>
+// and its inverse norm. With per-head publication no CTA straddles two Q/K heads.
+template <bool Sides, bool PerHead, class StateT>
 __device__ __forceinline__ void mix_vectors(const MixCall<StateT>& c, int index) {
-    const int lane = threadIdx.x & 31, vector = index * mixer::kWarps + (threadIdx.x >> 5);
-    const int kind = vector & 1, token = (vector >> 1) % c.width,
-              row = (vector >> 1) / c.width; // a head of a sequence
-    if (row < c.heads.H_qk * c.batches) {
-        const int batch = row / c.heads.H_qk, head = row - batch * c.heads.H_qk;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    int row, token, vector;
+    if constexpr (PerHead) {
+        // One or two CTAs per head for the short window.
+        const bool second = c.width > 2;
+        row               = second ? index / 2 : index;
+        token             = (second ? 2 * (index & 1) : 0) + (warp >> 1);
+        vector            = (row * c.width + token) * 2 + (warp & 1);
+    } else {
+        vector = index * mixer::kWarps + warp;
+        token  = (vector >> 1) % c.width;
+        row    = (vector >> 1) / c.width;
+    }
+    const int kind  = PerHead ? (warp & 1) : (vector & 1);
+    const int batch = row / c.heads.H_qk, head = row - batch * c.heads.H_qk;
+    if (PerHead ? token < c.width : row < c.heads.H_qk * c.batches) {
         const std::int32_t slot = c.initial_slots[batch], valid = c.valid(batch);
         const int channel = (kind * c.heads.H_qk + head) * kStateDim + 4 * lane;
         const uint2 bits  = mix_convolve<Sides>(c, batch, channel, token, slot);
@@ -176,7 +198,18 @@ __device__ __forceinline__ void mix_vectors(const MixCall<StateT>& c, int index)
             }
         }
     }
-    c.count();
+    if constexpr (PerHead) {
+        // Each value head reads exactly one Q/K head. Its counter first counts
+        // those producers and then the eight readers, returning to zero.
+        __syncthreads();
+        const int group      = c.heads.group_size();
+        const unsigned limit = mixer::producers_per_head(c.width) + mixer::kTiles - 1;
+        static_assert(mixer::kMostHeads < mixer::kThreads);
+        const int i = threadIdx.x;
+        if (i < group) { mix_arrive(c.arrivals + batch * c.heads.H_v + head * group + i, limit); }
+    } else {
+        c.count();
+    }
 }
 
 // What a CTA of the recurrence shares, by token (mixer::kStageBytes).
@@ -227,7 +260,7 @@ __device__ __forceinline__ void mix_values(const MixStage& stage, const MixCall<
 }
 
 // The queries and keys of the CTA's head, once the grid's first CTAs have made them all.
-template <class StateT>
+template <bool PerHead, class StateT>
 __device__ __forceinline__ void mix_fetch(const MixStage& stage, const MixCall<StateT>& c,
                                           const MixTile& t, int convolvers) {
     constexpr int kChunks = kStateDim / 8; // of 16 bytes, a vector
@@ -235,7 +268,18 @@ __device__ __forceinline__ void mix_fetch(const MixStage& stage, const MixCall<S
         (static_cast<std::int64_t>(t.batch) * c.heads.H_qk + t.qk_head) * c.width;
     const int tid = threadIdx.x;
     if (tid == 0) {
-        while (c.counted() < convolvers) {}
+        if constexpr (PerHead) {
+            const unsigned* ready = c.arrivals + t.batch * c.heads.H_v + t.head;
+            unsigned count;
+            do {
+                asm volatile("ld.acquire.gpu.global.u32 %0,[%1];"
+                             : "=r"(count)
+                             : "l"(ready)
+                             : "memory");
+            } while (count < static_cast<unsigned>(mixer::producers_per_head(c.width)));
+        } else {
+            while (c.counted() < convolvers) {}
+        }
     }
     __syncthreads();
     for (int i = tid; i < 2 * t.valid * kChunks; i += mixer::kThreads) {
@@ -244,8 +288,10 @@ __device__ __forceinline__ void mix_fetch(const MixStage& stage, const MixCall<S
                   load_vec<uint4>(c.vectors[kind] + (first + token) * kStateDim + chunk * 8));
     }
     if (tid < 2 * t.valid) { stage.scalars(tid >> 1)[3 - (tid & 1)] = c.inverses[2 * first + tid]; }
-    // Every CTA has its turn in the ticket, this one with nothing to publish.
-    if (tid == 0) { atomicInc(c.ticket, gridDim.x - 1); }
+    if constexpr (!PerHead) {
+        // Every CTA of the original grid has its turn in the ticket.
+        if (tid == 0) { atomicInc(c.ticket, gridDim.x - 1); }
+    }
     __syncthreads();
 }
 
@@ -349,10 +395,9 @@ struct MixRecurrence {
 
 // The gated norm of a head's rows at the tokens from `begin` on, a token a warp, in
 // rmsnorm_warp_bf16x2_kernel's order of sums. A warp's tokens are read at once.
-template <RmsEpilogue Gate, class StateT>
+template <RmsEpilogue Gate, int kTokens, class StateT>
 __device__ __forceinline__ void mix_norm(const MixCall<StateT>& c, const MixTile& t, int begin) {
-    constexpr int kPairs = kStateDim / 2, kPairsPerLane = kPairs / kWarpSize,
-                  kTokens = mixer::kNormTokens;
+    constexpr int kPairs = kStateDim / 2, kPairsPerLane = kPairs / kWarpSize;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     int out_head = t.head;
     if (c.groups > 0) {
@@ -412,16 +457,17 @@ __device__ __forceinline__ void mix_norm(const MixCall<StateT>& c, const MixTile
     }
 }
 
-// Grid: mixer::convolvers CTAs, then mixer::kTiles a value head and sequence; shared memory
+// Grid: producer CTAs, then mixer::kTiles a value head and sequence; shared memory
 // width * mixer::kStageBytes. Sides: a call with side columns, which cost the others registers.
-template <RmsEpilogue Gate, bool Sides, class StateT, int Masks = 0>
-__global__ void __launch_bounds__(mixer::kThreads)
-    gdn_mix_record_kernel(const __grid_constant__ MixCall<StateT> c) {
-    const int convolvers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
+template <RmsEpilogue Gate, bool Sides, int Masks, bool PerHead, class StateT>
+__device__ __forceinline__ void mix_record_grid(const MixCall<StateT>& c) {
+    static_assert(!PerHead || !Sides);
+    const int convolvers = PerHead ? mixer::head_convolvers(c.heads.H_qk, c.width, c.batches)
+                                   : mixer::convolvers(c.heads.H_qk, c.width, c.batches);
     const int index      = static_cast<int>(blockIdx.x) - convolvers;
     if (index < 0) {
         pdl::wait_for_dependencies();
-        mix_vectors<Sides>(c, blockIdx.x);
+        mix_vectors<Sides, PerHead>(c, blockIdx.x);
         return;
     }
     extern __shared__ char smem[];
@@ -444,23 +490,50 @@ __global__ void __launch_bounds__(mixer::kThreads)
                row0, lane);
     pdl::wait_for_dependencies();
     mix_values<Sides, (Masks != 0)>(stage, c, t);
-    mix_fetch(stage, c, t, convolvers);
+    mix_fetch<PerHead>(stage, c, t, convolvers);
     MixRecurrence<Sides, StateT, Masks>{c, stage, t, lane,
                                         row0 + (lane >> 4) * 2 + ((lane >> 2) & 1)}
         .run(state);
-    __threadfence();
+    if constexpr (!PerHead) { __threadfence(); }
     __syncthreads();
     auto* last = reinterpret_cast<int*>(smem);
     if (threadIdx.x == 0) {
         unsigned* arrivals = c.arrivals + t.batch * c.heads.H_v + t.head;
-        *last              = atomicInc(arrivals, mixer::kTiles - 1) == mixer::kTiles - 1;
+        if constexpr (PerHead) {
+            // No reader can arrive before all the producers. When this word
+            // wraps, every tile has finished polling and has published its rows.
+            const unsigned limit = mixer::producers_per_head(c.width) + mixer::kTiles - 1;
+            *last                = mix_arrive(arrivals, limit) == limit;
+        } else {
+            *last = atomicInc(arrivals, mixer::kTiles - 1) == mixer::kTiles - 1;
+        }
     }
     __syncthreads();
     if (*last) {
-        for (int token = 0; token < c.width; token += mixer::kNormTokens * mixer::kWarps) {
-            mix_norm<Gate>(c, t, token);
+        constexpr int per_warp = PerHead ? 1 : mixer::kNormTokens;
+        for (int token = 0; token < c.width; token += per_warp * mixer::kWarps) {
+            mix_norm<Gate, per_warp>(c, t, token);
         }
     }
+}
+
+template <RmsEpilogue Gate, bool Sides, class StateT, int Masks = 0>
+__global__ void __launch_bounds__(mixer::kThreads)
+    gdn_mix_record_kernel(const __grid_constant__ MixCall<StateT> c) {
+    mix_record_grid<Gate, Sides, Masks, false>(c);
+}
+
+// A fifth four-warp CTA fits at 96 registers per thread. The short grid otherwise
+// used 97 on Ampere and Ada. On Blackwell the natural allocation was already
+// smaller, and asking for five blocks raised the register count to 96.
+template <RmsEpilogue Gate>
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
+__global__ void __launch_bounds__(mixer::kThreads)
+#else
+__global__ void __launch_bounds__(mixer::kThreads, 5)
+#endif
+    gdn_mix_record_short_kernel(const __grid_constant__ MixCall<__half> c) {
+    mix_record_grid<Gate, false, 0, true>(c);
 }
 
 } // namespace ninferno::ops::detail::gated_delta_net

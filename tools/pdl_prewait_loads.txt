@@ -110,6 +110,8 @@ gated_delta_net::gdp_decode_kernel$ 40,56,104,?
 # (176, 180), the width (196) and the sequences (200). The projected rows, the gates and the places
 # of side columns are read after the wait.
 gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
+# The short grid reads the same state and round metadata through MixCall before its wait.
+gated_delta_net::gdn_mix_record_short_kernel<.*> 40,48,56,176,180,196,200,?
 
 # Mamba2 decode (mamba2.cu). conv_kernel launches as a programmatic dependent of a releasing input
 # projection (mamba2_conv's join_previous) and waits before it reads x (0, ldx 8): the weights (16),
