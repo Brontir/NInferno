@@ -2,6 +2,7 @@
 
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/prompt_layout.h"
+#include "text/ordered_json.h"
 #include "text/unicode.h"
 
 #include <algorithm>
@@ -54,7 +55,7 @@ void merge_option(Json& context, std::string_view key, const Json& value) {
 Json template_parameters(const ChatRenderOptions& options, const Json& special_tokens) {
     Json context = options.chat_template_kwargs_json.empty()
                        ? Json::object()
-                       : Json::parse(options.chat_template_kwargs_json);
+                       : text::parse_ordered_json(options.chat_template_kwargs_json);
     if (!context.is_object()) throw std::invalid_argument("chat_template_kwargs must be an object");
     for (const auto& item : context.items()) {
         const auto& key = item.key();
@@ -323,7 +324,7 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
         // an empty description instead.
         std::optional<ChatRenderOptions> described;
         for (std::size_t i = 0; i < options.tool_jsons.size(); ++i) {
-            Json tool = Json::parse(options.tool_jsons[i], nullptr, false);
+            Json tool = text::parse_ordered_json(options.tool_jsons[i]);
             if (tool.is_discarded() || !tool.is_object()) continue;
             Json& function =
                 tool.contains("function") && tool["function"].is_object() ? tool["function"] : tool;
@@ -484,7 +485,7 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
                 // every template can render.
                 Json arguments = Json::object();
                 if (!call.arguments_json.empty()) {
-                    arguments = Json::parse(call.arguments_json, nullptr, false);
+                    arguments = text::parse_ordered_json(call.arguments_json);
                     if (arguments.is_discarded() || !arguments.is_object()) {
                         arguments = Json{{"raw", call.arguments_json}};
                     }
@@ -502,7 +503,9 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
     if (!options.tool_jsons.empty()) {
         context["tools"] = Json::array();
         for (std::size_t i = 0; i < options.tool_jsons.size(); ++i) {
-            context["tools"].push_back(Json::parse(options.tool_jsons[i]));
+            Json tool = text::parse_ordered_json(options.tool_jsons[i]);
+            if (tool.is_discarded()) throw std::invalid_argument("tool definition is not JSON");
+            context["tools"].push_back(std::move(tool));
             tool_tags.push_back(tag("/tools/" + std::to_string(i)));
         }
     } else {
