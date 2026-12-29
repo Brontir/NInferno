@@ -1,5 +1,6 @@
 target_sources(ninferno_model_runtime PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/frontend/frontend.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/frontend/copy_hints.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/frontend/output_session.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/frontend/chat_template.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/frontend/prompt_layout.cpp"

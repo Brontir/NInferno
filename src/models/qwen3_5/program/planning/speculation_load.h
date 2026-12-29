@@ -226,7 +226,9 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
     // rows verify copies deeper than every depth. In the first, of one row to four, a copy is one
     // more drafter of the tree: an MTP round's chain is any draft the host has; a DFlash round's
     // drafter drafts the deepest depth, and the columns past it, side drafts in the other windows,
-    // hold the copies. The second, for copies past kMaximumRowDrafts, is one row's copy alone.
+    // hold the copies. The second, for copies past kMaximumRowDrafts, is one row's copy alone, and
+    // the only one of a DFlash2 round without side drafts, which verifies its drafter's chain as it
+    // is.
     if (speculative.backend != SpeculativeBackend::DFlash &&
         speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto &&
         speculative.ngram_draft_tokens > depths.back()) {
@@ -235,7 +237,9 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
         constexpr std::uint32_t kMostCopyRows = 4;
         const std::uint32_t drafts =
             std::min(speculative.ngram_draft_tokens, std::uint32_t{kMaximumRowDrafts});
-        if (drafts > depths.back()) {
+        const bool tree = speculative.backend != SpeculativeBackend::DFlash2 ||
+                          speculative.side_draft_tokens != 0;
+        if (tree && drafts > depths.back()) {
             out.push_back({.drafts    = drafts,
                            .min_batch = 1,
                            .sides     = speculative.backend == SpeculativeBackend::DFlash2
@@ -244,7 +248,7 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
                            .rows      = (1U << kMostCopyRows) - 1U,
                            .copies    = true});
         }
-        if (speculative.ngram_draft_tokens > drafts) {
+        if (!tree || speculative.ngram_draft_tokens > drafts) {
             out.push_back({.drafts    = speculative.ngram_draft_tokens,
                            .min_batch = 1,
                            .rows      = 1U,

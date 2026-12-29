@@ -3479,8 +3479,7 @@ void test_kv_options() {
 
 // An explicit --spec the model's Engine family does not run (spec::engine_support, which every
 // family's validate_options is held to): the plan refuses it as the start does (spec_not_run),
-// never shows it served. Inkling 2 runs none: the plan served dflash2:7 where the start refuses
-// "Inkling 2 runs no speculative backend".
+// never shows it served. Inkling 2 runs a DFlash2 drafter alone.
 void test_spec_not_run() {
     using ninferno::SpeculativeBackend;
     const auto ask = [](SpeculativeBackend backend, std::uint32_t k) {
@@ -3493,10 +3492,10 @@ void test_spec_not_run() {
     pr::PlanSourceFacts inkling;
     inkling.model            = moe35b(16 * kGiB);
     inkling.model.model_type = "inkling2_text";
-    for (const SpeculativeBackend b :
-         {SpeculativeBackend::Mtp, SpeculativeBackend::DFlash, SpeculativeBackend::DFlash2}) {
-        check(!pr::spec_refusal(inkling, ask(b, 3)).empty(), "Inkling 2 refuses every --spec");
-    }
+    check(!pr::spec_refusal(inkling, ask(SpeculativeBackend::Mtp, 3)).empty(),
+          "Inkling 2 refuses --spec mtp");
+    check(pr::spec_refusal(inkling, ask(SpeculativeBackend::DFlash2, 7)).empty(),
+          "Inkling 2 runs --spec dflash2");
     check(pr::spec_refusal(inkling, ask(SpeculativeBackend::None, 0)).empty() &&
               pr::spec_refusal(inkling, pr::SpeculationAsk{}).empty(),
           "--spec none and auto are not refused");

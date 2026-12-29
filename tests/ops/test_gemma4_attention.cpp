@@ -92,6 +92,10 @@ constexpr const Geometry* kGroupGeometries[] = {&kGroup3D128,       &kGroup3D64,
                                                 &kGroup10D128,      &kGroup3Sliding256,
                                                 &kGroup6D512,       &kGroup12D128};
 
+// Muse Glimmer 1.5 30B's layers: group 16 at D128, a 2048-key window or full.
+constexpr Geometry kGlimmerSliding{"Glimmer sliding D128 32q/2kv W2048", 128, 32, 2, 2048};
+constexpr Geometry kGlimmerFull{"Glimmer full D128 32q/2kv", 128, 32, 2, 0};
+
 // DFlash drafter layers: one D128 geometry per model, sliding (W2048) or full.
 constexpr Geometry kDraftSliding26{"26B draft sliding D128 32q/8kv W2048", 128, 32, 8, 2048};
 constexpr Geometry kDraftFull26{"26B draft full D128 32q/8kv", 128, 32, 8, 0};
@@ -938,7 +942,7 @@ int run_rejections() {
                               nullptr, &positions);
     };
     failures += expect_invalid("places in a prefill call", [&] { with_places(256, 17); });
-    failures += expect_invalid("places on a D128 layer", [&] { with_places(128, 8); });
+    failures += expect_invalid("places on a D64 layer", [&] { with_places(64, 8); });
     failures += expect_invalid("places under the prefill routes", [&] {
         const ops::ScopedPrefillRoutes prefill(true);
         with_places(256, 8);
@@ -998,8 +1002,9 @@ int main() {
 
         // Columns beside the chain (a verify's side drafts): one eight and two of them, from an
         // empty history, past the wrap of a ring, and with a call's keys in several splits.
-        for (const Geometry* geometry : kGeometries) {
-            if (geometry->head_dim < 256) { continue; }
+        for (const Geometry* geometry :
+             {&kSliding26, &kFull26, &kSliding31, &kFull31, &kGlimmerSliding, &kGlimmerFull,
+              &kDraftFull26, &kGroup1Sliding, &kGroup3D128}) {
             const bool sliding = geometry->window > 0;
             for (const int base : {0, sliding ? 5000 : 3001}) {
                 CallSpec eight{geometry, 8, base, 0, 0, 0, 1.0F, -1, seed++};

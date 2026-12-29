@@ -73,6 +73,9 @@ struct DFlashConfig {
         std::int32_t conv_group_size  = 0;
         std::int32_t selector_rank    = 0;
         std::int32_t selector_top_k   = 0;
+        // The soft cap over a candidate's score with the selector's correction in it (Inkling 2's
+        // drafter was trained so); 0: none.
+        float selector_softcap = 0;
     };
 
     std::optional<DFlash2> dflash2;

@@ -37,6 +37,9 @@ struct TargetShape {
     std::int32_t hidden_size = 0;
     std::int32_t vocab_size  = 0;
     std::int32_t layers      = 0;
+    // Places a drafter may tap, where they are not the layers (Inkling 2: its visits and the final
+    // norm); 0: the layers.
+    std::int32_t places = 0;
 };
 
 class DraftTarget {

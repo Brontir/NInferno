@@ -69,8 +69,16 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     // A dense or MoE decoder (gpt-oss) runs a DFlash drafter paired at load: at most a block's
     // drafts (the drafter's own block may be narrower, gpt-oss's holds 8; the Engine refuses a
     // deeper window). Both run DenseExecution's round, block width included, and a DFlash2 drafter
-    // too (its convolutions and candidate selector: Muse Glimmer 1.5's, #1617).
+    // too (its convolutions and candidate selector: Muse Glimmer 1.5's, #1617), whose rounds choose
+    // their columns.
     if (model_type == "dense_decoder" || model_type == "moe_decoder") {
+        return {.dflash_depth       = kDFlashBlockColumns - 1,
+                .dflash2            = true,
+                .dflash_block_width = true,
+                .draft_columns      = true};
+    }
+    // Inkling 2 runs its DFlash2 drafter in the same rounds (models/speculation/block_rounds.h).
+    if (model_type == "inkling2_text") {
         return {
             .dflash_depth = kDFlashBlockColumns - 1, .dflash2 = true, .dflash_block_width = true};
     }
@@ -85,6 +93,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (engine == "gemma4") { return engine_support("gemma4_text"); }
     if (engine == "nemotron_h") { return engine_support("nemotron_h"); }
     if (engine == "dense") { return engine_support("dense_decoder"); }
+    if (engine == "inkling2") { return engine_support("inkling2_text"); }
     return {};
 }
 
@@ -98,6 +107,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
     if (model_type == "gemma4_text") { return "gemma4"; }
     if (model_type == "nemotron_h" || model_type == "nemochonk") { return "nemotron_h"; }
     if (model_type == "dense_decoder" || model_type == "moe_decoder") { return "dense"; }
+    if (model_type == "inkling2_text") { return "inkling2"; }
     return {};
 }
 
@@ -105,7 +115,7 @@ static_assert(
     [] {
         for (const std::string_view type :
              {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text", "nemotron_h",
-              "nemochonk", "dense_decoder", "moe_decoder"}) {
+              "nemochonk", "dense_decoder", "moe_decoder", "inkling2_text"}) {
             const EngineSupport own    = engine_support(type);
             const EngineSupport family = engine_family_support(engine_family_of(type));
             if (own.mtp_depth != family.mtp_depth || own.dflash_depth != family.dflash_depth ||

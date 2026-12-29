@@ -262,6 +262,17 @@ struct SequencePlanImpl {
     return widest;
 }
 
+// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts
+// (nothing is proposed in one row's copy alone).
+[[nodiscard]] inline std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) noexcept {
+    if (!plan.features.masked_draft()) { return 0; }
+    std::uint32_t out = 0;
+    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
+        if (!window.alone) { out = std::max(out, window_chain(window)); }
+    }
+    return out == 0 ? plan.draft_window : out;
+}
+
 // How many rows a speculative round's workspace is planned for: the widest speculative launch.
 [[nodiscard]] inline std::uint32_t
 speculative_round_batches(const SequencePlanImpl& plan) noexcept {

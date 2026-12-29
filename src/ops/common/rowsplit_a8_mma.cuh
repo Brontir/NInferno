@@ -100,7 +100,7 @@ __device__ __forceinline__ void cp_async(void* smem, const void* gmem) {
     const unsigned addr = static_cast<unsigned>(__cvta_generic_to_shared(smem));
     if constexpr (kBytes == 16) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(addr), "l"(gmem));
+        asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16;" ::"r"(addr), "l"(gmem));
 #endif
     } else {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800

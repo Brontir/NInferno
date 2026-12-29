@@ -990,7 +990,8 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
             auto& slot      = kv[static_cast<std::size_t>(v.slot)];
             slot.k = slot.v = Tensor(buffer, DType::BF16, {c.head_dim, 4096, c.kv_heads});
             slot.window     = full ? 0 : c.sliding_window;
-            conv[static_cast<std::size_t>(v.slot)] = {static_cast<float*>(buffer), 0, nullptr};
+            conv[static_cast<std::size_t>(v.slot)] = {
+                .data = buffer, .stride = c.conv_channels(), .rows = ops::inkling2_conv_rows(1)};
         }
         const Tensor tokens(buffer, DType::I32, {1}), positions(buffer, DType::I32, {1});
         const ink::Bindings bound{.kv = kv, .conv = conv, .batch = 1};

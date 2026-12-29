@@ -56,7 +56,7 @@ DFlashRound::DFlashRound(const DFlashDrafter& drafter, DraftTarget& target, Devi
     }
     // This round prepares q/k with a plain rope of rope_theta over D128 heads without biases; a
     // drafter with biases, a resolved (scaled) rope or 64-wide heads (gpt-oss's) runs in the
-    // serving Engine's round (models/dense/dflash.cpp).
+    // serving Engine's round (models/speculation/block_rounds.cpp).
     if (dc.attention_bias || dc.rope_scaled || dc.head_dim != 128) {
         throw std::invalid_argument(
             "dflash: this drafter (attention biases, a scaled rope or D64 heads) runs through the "

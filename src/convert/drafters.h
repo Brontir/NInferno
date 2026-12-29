@@ -46,6 +46,10 @@ struct DrafterTarget {
     std::string engine;               // gemma4 | qwen3_5 | "" (no engine family)
     std::string architecture;
     spec::Geometry geometry;
+    // The passes of a layer a token makes (num_target_layers of a drafter of a looped model,
+    // Inkling 2's, counts them), and the places such a drafter may tap: each pass's input and the
+    // final norm's output. 0: the layers.
+    std::uint64_t layer_visits   = 0;
     std::uint64_t sliding_window = 0;
     std::string fingerprint;             // vocabulary fingerprint ("" when no tokenizer.json)
     bool builtin_mtp = false;            // the checkpoint carries MTP layers

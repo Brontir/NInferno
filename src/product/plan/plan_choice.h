@@ -203,7 +203,7 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 
 // Why a start refuses an explicit --spec for this model ("" when it runs it, or under --spec auto,
 // or the model type is unread): a backend or depth its Engine family does not run
-// (spec::engine_support, which every family's validate_options is held to; Inkling 2 runs none).
+// (spec::engine_support, which every family's validate_options is held to).
 [[nodiscard]] std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask);
 // A start of `artifact` with an explicit --spec (`given`, as the user gave it): throws
 // std::invalid_argument with spec_refusal's words when the model does not run it, before any

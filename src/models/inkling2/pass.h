@@ -9,6 +9,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "models/inkling2/model.h"
+#include "models/speculation/draft_target.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ninferno/ops/inkling2.h"
 
@@ -25,12 +26,15 @@ namespace ninferno::models::inkling2 {
 // One call's state, per visit slot (Visit::slot): its keys and values (a full visit's from the
 // paged pool or a slot plane, a sliding visit's from a ring a batch row: gemma4_attention.h's
 // layouts, cache.rows naming each batch row's binding), and its convolution state (the slot's
-// FP32 [3, C] planes, C = Config::conv_channels(): K, V, the attention output, the MoE output at
-// channel offsets 0, KV, 2 KV, 2 KV + H; Inkling2ConvState::slots naming each batch row's plane).
+// ring of BF16 [C, rows], C = Config::conv_channels(): K, V, the attention output, the MoE output
+// at channel offsets 0, KV, 2 KV, 2 KV + H; Inkling2ConvState::slots naming each batch row's ring;
+// the call gives it the positions). With `stored` (I32 [B]) batch row b writes the state of its
+// first stored[b] columns only (a verify's padding); the kv layers name the same.
 struct Bindings {
     std::span<const ops::Gemma4KvLayer> kv;
     std::span<const ops::Inkling2ConvState> conv;
     std::int32_t batch = 1;
+    Tensor stored;
 };
 
 class Pass {
@@ -40,9 +44,12 @@ public:
     // tokens, positions: device I32 [T * B] (positions sequential within each batch row). Appends
     // every visit's keys and values, advances its convolution state, and returns the final-normed
     // hidden of every column, BF16 [H, T * B], in `work` (with the call's stream planes: the
-    // caller's scope around the call frees them).
+    // caller's scope around the call frees them). A `tap` takes the residual stream a visit begins
+    // with, by the visit's place in visits(), and behind the last visit's the final-normed hidden:
+    // visits().size() + 1 slots.
     Tensor forward(DeviceArena& work, const Tensor& tokens, const Tensor& positions,
-                   const Bindings& bound, cudaStream_t s);
+                   const Bindings& bound, cudaStream_t s,
+                   const speculation::FeatureTap* tap = nullptr);
 
     // logits = softcap(output_head(hidden)): BF16 [vocab_rows, columns].
     void head(DeviceArena& work, const Tensor& hidden, Tensor& logits, cudaStream_t s) const;
