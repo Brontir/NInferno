@@ -288,10 +288,135 @@ void test_paired_index() {
     }
 }
 
+// The mean time of a CUDA Graph of fn's launches (as a round runs them), the first `skip` of them
+// disabled. Every run starts with a cold L2, as between two attention layers of a step.
+template <typename F>
+float graph_us(F&& fn, int skip = 0) {
+    DeviceBuffer flush(std::size_t(128) << 20);
+    cudaStream_t stream;
+    cuda_check(cudaStreamCreate(&stream), "stream");
+    fn(stream);
+    cudaGraph_t graph;
+    cudaGraphExec_t exec;
+    cuda_check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeRelaxed), "capture");
+    fn(stream);
+    cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
+    cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+    std::size_t count = 1;
+    cudaGraphNode_t node{};
+    cuda_check(cudaGraphGetRootNodes(graph, &node, &count), "root");
+    for (int i = 0; i < skip; ++i) {
+        cuda_check(cudaGraphNodeSetEnabled(exec, node, 0), "disable");
+        count = 1;
+        cudaGraphNode_t next{};
+        cuda_check(cudaGraphNodeGetDependentNodes(node, &next, nullptr, &count), "next");
+        node = next;
+    }
+    cudaEvent_t a, b;
+    cuda_check(cudaEventCreate(&a), "event");
+    cuda_check(cudaEventCreate(&b), "event");
+    constexpr int kRuns = 60;
+    std::vector<float> us;
+    for (int i = 0; i < kRuns; ++i) {
+        cuda_check(cudaMemsetAsync(flush.p, i & 0xff, flush.bytes, stream), "flush");
+        cuda_check(cudaEventRecord(a, stream), "record");
+        cuda_check(cudaGraphLaunch(exec, stream), "launch");
+        cuda_check(cudaEventRecord(b, stream), "record");
+        cuda_check(cudaEventSynchronize(b), "wait");
+        float ms = 0;
+        cuda_check(cudaEventElapsedTime(&ms, a, b), "elapsed");
+        us.push_back(ms * 1000.0F);
+    }
+    cudaEventDestroy(a);
+    cudaEventDestroy(b);
+    cudaGraphExecDestroy(exec);
+    cudaGraphDestroy(graph);
+    cudaStreamDestroy(stream);
+    std::nth_element(us.begin(), us.begin() + kRuns / 2, us.end());
+    return us[kRuns / 2];
+}
+
+// --bench: the times of the selection, of dsa_select with its scores, and of a layer's whole DSA
+// (keys, selection, attention) for the last `width` columns of a sequence of `keys` positions under
+// a promise of `promise` keys.
+void bench_case(int keys, int width, int promise) {
+    constexpr int kTopK = 2048;
+    const std::size_t rows = promise;
+    const auto fill        = [](DeviceBuffer& b, std::uint32_t seed) {
+        // A repeated random block: the reads and the spread of the scores are what is timed.
+        const auto block = randoms((std::size_t(1) << 20) + 4099, seed, -1.0F, 1.0F);
+        std::vector<std::uint16_t> bits(b.bytes / 2);
+        for (std::size_t i = 0; i < bits.size(); ++i) {
+            bits[i] = f32_to_bf16(block[i % block.size()]);
+        }
+        cuda_check(cudaMemcpy(b.p, bits.data(), b.bytes, cudaMemcpyHostToDevice), "fill");
+    };
+    DeviceBuffer d_keys(rows * kIx * 2), d_k(rows * kD * 2), d_v(rows * kD * 2);
+    fill(d_keys, 1);
+    fill(d_k, 2);
+    fill(d_v, 3);
+    std::vector<int> pos(width);
+    for (int c = 0; c < width; ++c) pos[c] = keys - width + c;
+    DeviceBuffer d_pos = to_device_i32(pos);
+    DeviceBuffer d_raw = to_device_bf16(randoms(std::size_t(kIx) * width, 4, -1.0F, 1.0F));
+    DeviceBuffer d_nw  = to_device_bf16(randoms(kIx, 5, 0.5F, 1.5F));
+    DeviceBuffer d_nb  = to_device_bf16(randoms(kIx, 6, -0.2F, 0.2F));
+    DeviceBuffer d_q   = to_device_bf16(randoms(std::size_t(kIx) * kHix * width, 7, -1.0F, 1.0F));
+    DeviceBuffer d_hw  = to_device_bf16(randoms(std::size_t(kHix) * width, 8, 0.1F, 1.0F));
+    DeviceBuffer d_qa  = to_device_bf16(randoms(std::size_t(kD) * kHq * width, 9, -1.0F, 1.0F));
+    DeviceBuffer d_out(std::size_t(kD) * kHq * width * 2), d_idx(std::size_t(kTopK) * width * 4),
+        d_cnt(std::size_t(width) * 4);
+    ops::DsaIndexCache cache;
+    cache.keys = Tensor(d_keys.p, DType::BF16, {kIx, promise});
+    ops::Gemma4KvLayer kv;
+    kv.k = Tensor(d_k.p, DType::BF16, {kD, promise});
+    kv.v = Tensor(d_v.p, DType::BF16, {kD, promise});
+    Tensor idx(d_idx.p, DType::I32, {kTopK, width}), cnt(d_cnt.p, DType::I32, {width}),
+        out(d_out.p, DType::BF16, {kD, kHq, width});
+    const Tensor positions(d_pos.p, DType::I32, {width});
+    DeviceArena arena(ops::dsa_select_workspace_bytes(promise, width) +
+                      ops::dsa_sparse_attention_workspace_bytes(width, kHq) + (1 << 20));
+    const auto select = [&](cudaStream_t s) {
+        ops::dsa_select(Tensor(d_q.p, DType::BF16, {kIx, kHix, width}),
+                        Tensor(d_hw.p, DType::BF16, {kHix, width}), 0.044F, positions, 1, cache,
+                        kTopK, promise, arena, idx, cnt, s);
+    };
+    const auto step = [&](cudaStream_t s) {
+        ops::dsa_index_keys(Tensor(d_raw.p, DType::BF16, {kIx, width}),
+                            Tensor(d_nw.p, DType::BF16, {kIx}), Tensor(d_nb.p, DType::BF16, {kIx}),
+                            1e-6F, positions, 1, cache, s);
+        select(s);
+        ops::dsa_sparse_attention(Tensor(d_qa.p, DType::BF16, {kD, kHq, width}), kv, 1, idx, cnt,
+                                  0.0625F, arena, out, s);
+    };
+    const float t_step = graph_us(step), t_both = graph_us(select), t_select = graph_us(select, 1);
+    std::uint64_t sum = 1469598103934665603ULL; // the sets, to compare two builds
+    for (int i : from_device_i32(d_idx, std::size_t(kTopK) * width)) {
+        sum = (sum ^ static_cast<std::uint32_t>(i)) * 1099511628211ULL;
+    }
+    std::printf("bench keys %6d of %6d T %2d: selection %7.1f us, with scores %7.1f us, step %7.1f "
+                "us, sets %016llx\n",
+                keys, promise, width, t_select, t_both, t_step,
+                static_cast<unsigned long long>(sum));
+    std::fflush(stdout);
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     if (cuda_unavailable()) return 0;
+    if (argc > 1 && std::string_view(argv[1]) == "--bench") {
+        // --bench [KEYS T [PROMISE]]
+        if (argc >= 4) {
+            const int keys = std::atoi(argv[2]);
+            bench_case(keys, std::atoi(argv[3]), argc >= 5 ? std::atoi(argv[4]) : keys);
+            return 0;
+        }
+        for (const int keys : {4096, 16384, 66000, 130000, 240000}) {
+            for (const int width : {1, 4, 8, 16}) bench_case(keys, width, keys);
+        }
+        return 0;
+    }
     test_paired_index();
     run_case(40, 3, 64, 11U);       // every column sees at most top_k keys: all of them
     run_case(65, 1, 64, 13U);       // one key beyond the selection threshold
