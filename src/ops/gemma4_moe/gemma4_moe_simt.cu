@@ -62,12 +62,12 @@ load_group(const std::uint8_t* __restrict__ codes, const std::uint8_t* __restric
     return out;
 }
 
-__device__ __forceinline__ float group_dot_f32(uint2 codes, const float* x) {
+__device__ __forceinline__ float group_dot_f32(uint2 codes, const float* x, int flip = 0) {
     float w[8];
-    const float4 x0 = load_vec<float4>(x);
-    const float4 x1 = load_vec<float4>(x + 4);
-    const float4 x2 = load_vec<float4>(x + 8);
-    const float4 x3 = load_vec<float4>(x + 12);
+    const float4 x0 = load_vec<float4>(x + 4 * flip);
+    const float4 x1 = load_vec<float4>(x + 4 * (1 ^ flip));
+    const float4 x2 = load_vec<float4>(x + 4 * (2 ^ flip));
+    const float4 x3 = load_vec<float4>(x + 4 * (3 ^ flip));
     const float v0[8]{x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
     const float v1[8]{x2.x, x2.y, x2.z, x2.w, x3.x, x3.y, x3.z, x3.w};
     decode_e2m1x8(codes.x, w);
@@ -869,6 +869,12 @@ __global__ __launch_bounds__(256, 2) void small_t_gate_up_kernel(
 constexpr int kDownSetsPerBlock = 8;
 constexpr int kDownTokens       = 8;
 
+// Four lanes read 16 floats apiece from a 64-channel group. At packet i their starting banks
+// were 0, 16, 0, 16 (plus 4*i). Exchanging adjacent float4 packets in the upper 32 channels
+// gives the four lanes disjoint banks. Undo the exchange before each dot, preserving its order.
+// A 64-channel boundary starts a fresh permutation, including at the next activation row.
+static_assert(kInter % 64 == 0);
+
 __global__ __launch_bounds__(kDownSetsPerBlock * 32,
                              3) void small_t_down_kernel(const float* activation, const int* meta,
                                                          const std::uint8_t* __restrict__ codes,
@@ -905,9 +911,10 @@ __global__ __launch_bounds__(kDownSetsPerBlock * 32,
         const int items = min(kDownTokens, count - token0);
         __syncthreads();
         for (int vector = tid; vector < items * (kInter / 4); vector += kDownSetsPerBlock * 32) {
-            const int item = vector / (kInter / 4);
-            const int at   = vector - item * (kInter / 4);
-            store_vec(&act[item][at * 4],
+            const int item   = vector / (kInter / 4);
+            const int at     = vector - item * (kInter / 4);
+            const int packet = at ^ ((at >> 3) & 1);
+            store_vec(&act[item][packet * 4],
                       load_vec<float4>(activation +
                                        static_cast<std::int64_t>(begin + token0 + item) * kInter +
                                        at * 4));
@@ -919,7 +926,8 @@ __global__ __launch_bounds__(kDownSetsPerBlock * 32,
 #pragma unroll
             for (int g = 0; g < kInterScaleTiles; ++g) {
                 acc = fmaf(decode_nvfp4_e4m3(loaded[g].scale),
-                           group_dot_f32(opaque(loaded[g].codes), &act[item][g * 64 + chunk * 16]),
+                           group_dot_f32(opaque(loaded[g].codes), &act[item][g * 64 + chunk * 16],
+                                         chunk >> 1),
                            acc);
             }
             acc = sum_over_row_lanes(acc);

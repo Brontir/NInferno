@@ -2146,6 +2146,32 @@ The full gemma4_moe correctness test passed on 5070 Ti, 5090.
 - **Superseded (24.12).** `select_warps` is gone: a short call routes by counting, in code an SM
   holds when the kernel starts (`moe_route_short.cuh`, DECISIONS 148).
 
+### Gemma 4 small-token expert output traffic
+
+Small-token down (S4) and its consumer (S5) spend 814–1563 and 212–246 µs per graph respectively
+in the real T3,T4,T7,T8 profiles on SM120. These ranges include dependent launch waits.
+Unlike the single-token down operation, S4 always stages activations. Reorder four-float packets
+within a 16-channel group to avoid aliasing the shared banks, and try omitting synchronization
+before the very first write to shared memory. Expect 5–12% on repeated experts, less on sparse
+traffic. Separately test writing the same down values in assignment order, resolving the inverse
+permutation once in S4 instead of a dependent gather in S5. Compare vector loads of the indices
+and route weights as a smaller alternative. The existing stripe policy (#1925) stays fixed.
+Expect a 5–20% reduction gain if indexed loads dominate. A slower combined pass disqualifies a
+layout conversion. Compare every FP32 partial and BF16 output exactly in cold and hot sets, with
+repeated, mixed and disjoint expert choices. No model-specific approximation.
+
+- **Observed against 2206ee76a.** On RTX 5070 Ti and 5090 the
+  S4 packet exchange reached 1.05× in 81/100 cases, median
+  1.193×, minimum 1.0023×. S4 with dependent S5 gave
+  81/100, median 1.173×. Same, mixed and disjoint
+  expert sets, T2–16, 18 mirrored rounds. Repeated experts won
+  more than disjoint sets. Equal FP32 partials and BF16 outputs
+  through T128. The barrier change and the S5 layout lost or
+  added little and were dropped.
+- **Model.** Gemma 4 26B-A4B NVFP4 on 5090 gave 1.056–1.083×
+  over 30 S4 calls per graph at T3,4,7,8. Four matched groups in
+  B/A/A/B order. No whole-request speed claim.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
