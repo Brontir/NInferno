@@ -2492,3 +2492,101 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   matching graph span moved by just 1.0024x and 1.0009x on average.
   Unprofiled ABBA ratios at 192 tokens ranged from 0.9954x to 1.0029x.
   Control prompt hashes matched in all four runs on each device.
+
+### BQ. A full IQ3 block in a grouped Down CTA
+
+- **Regime.** The grouped 4×1 IQ3_S schedule
+  consumes two 128-value steps for every 256-value superblock. The
+  same holds for IQ3_XXS, including ggml_frag_v1. A separate sign
+  simplification for those banks already exists in #2145. Use it as
+  the primary reference on plain banks. It bypasses relocated banks,
+  so also measure its operand decoder there as an extra competitor.
+- **Law.** In an aligned one-job CTA, issue both halves of a complete
+  256-value block before computing its first step. The two halves
+  share base addresses and scale. Remove the division by job
+  sub-tiles, row predicates and partial-step loads. An IQ3_S control
+  reduced static sm_89 instructions in the plain IQ3_S kernel by
+  31 percent together with its sign change. Isolate that loop effect
+  with the original IQ3_S decoder and the unmodified #2145 decoder.
+  The IQ3_XXS grid includes even magnitudes and cannot use XOR 126.
+  Instead, (64+m) XOR 127 followed by +1 gives 64-m for every grid
+  magnitude m in [1,63]. Since no byte result overflows, four signs
+  need one XOR and one ordinary add, with all eight operand positions
+  tested against the original. Compare parity in registers and a
+  256-entry parity-and-lane table. Keep each variant's original
+  FP16 or BF16 operands, unscaled values, accumulation and K order.
+- **Prediction before timing.** Expect 1.05–1.17× against #2145
+  or the unchanged relocated schedule if instruction issue limits
+  the hot loop. The raw layout may lose to vector-friendly fragment
+  order. Require the strongest existing kernel per layout, exact
+  operands and outputs and positive aggregate results across devices.
+  Plain IQ3_S tests also vary K=256,512,768 to falsify shape fitting.
+
+### BR. Budget for five IQ3 CTAs per SM
+
+- **Regime.** The paired loop improves all first four full-menu
+  comparisons. A second screen found a counterexample in concentrated
+  routing with 24 jobs and 2048 output rows. At four row warps per CTA
+  there are 32 blocks per job, 768 in total. With 170 SMs, five
+  resident CTAs can cover them in one wave, four cannot. The original
+  plain sm_120a IQ3_S kernel uses 96 registers per thread, allowing
+  five 128-thread CTAs in 65536 registers. The paired loop uses 121,
+  allowing only four. Its IQ3_XXS counterpart uses 110 and faces
+  the same limit. The fragment order version uses 96 or 100.
+- **Prediction before timing.** Compare compile-time launch bounds
+  requiring four, five and six CTAs with the unmodified register budget
+  and previous best decoder. Five CTAs imply 96 registers after
+  allocation granularity and six imply 80. Predict 1.06–1.2× over the
+  previous kernel at a wave boundary if scheduling can use 96 without
+  spilling. Elsewhere allow losses from the tighter issue window. Use
+  a single rule only if it transfers to sparse and repeated experts
+  and additional cards. Do not select by name, width or exact SM count.
+- **Measured.** Eight devices, direct and pointer-table banks, random
+  and repeated experts. At 24 concentrated jobs on 5090 the initial
+  natural-order tile lost all 25 samples at 0.981×. Requiring five
+  CTAs per SM restored 1.173×. Against the faster of #2145 and its
+  signed operands also on relocated banks, natural order averaged
+  1.235× and fragment order 1.183×.
+  Across 256 direct fragment cases the original two-CTA bound lost
+  seven, four lost one, five lost none and six lost 90.
+- **Production.** Base #2145 e0b7e27d4, unchanged ninferno_moe_bench,
+  IQ2_S gate/up and IQ3_XXS Down. E256 top-k 8 H2048 F512, both
+  layouts, T=1,2,4,8,12,16,24,32. B A A B with two passes of
+  12 repeats. Compare the mean process medians of the new fixed 4×1
+  A16 plan against the fastest old time across all 15 Down rows
+  from down, tiles and widths. Include R8 and the W4A8 plans where
+  available. All 1,920 four-way digests agreed. On
+  3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti, 5090
+  the geometric mean was 46.77→40.15 μs,
+  1.165×. 118/128 cases cleared 1.05×,
+  minimum 1.000×. Ratio of sums 1.184×.
+  The complete operation on the same plan gave 1.057×.
+  On 4060 Ti, Qwen4 35B A3B UD-IQ2_XXS replayed eight fragment
+  Down launches per graph. At 1, 4 and 8 streams the most frequent
+  matched groups measured
+  1.038×, 1.007×, 1.071×
+  across those launches. These are stage times.
+- **Guarded repeat.** Repeat the full comparison using the short-K
+  guard on the same 8 cards, 46.71→40.05 μs,
+  1.166×. 118/128 at least 1.05×, minimum 1.000×.
+  Across all 1,920 plans, digests matched all eight processes.
+  The same-plan full operation gave 1.058×. The automatic
+  Qwen4 35B service on 3090 measured
+  1.250×, 1.334×, 1.299×
+  across the matched Down launches at 1, 4 and 8 streams.
+- **Transfer.** On 8 cards, test both address modes at 1,4,8,16,24,32
+  tokens. H×K=1280×256, 3072×768,
+  2048×1024, 4096×1536, 2048×2048. Seven paired samples per case.
+  Across the two shorter shapes, natural and fragment order gave
+  1.237× and 1.147×, 0 losses in 384. The three longer shapes
+  lost 52 and 89 cases of 288, minima 0.863× and 0.908×. Removing
+  the cap still lost 11 and 9.
+  Limit the new loop to one through three complete blocks of K.
+- **Turing check.** RTX 2060 Super and 2070 Super, direct kernel
+  comparison only, including both bank orders and pointer tables.
+  Across H1280 K256, H2048 K512 and H3072 K768 it gave 1.167×,
+  220/224 at least 1.05×, minimum 1.044×. Both devices also
+  improved on long K. Keep the same guard given the losses above.
+- **Decision.** Keep #2145's exact signed operands and use the
+  full-block loop under tensor MMA on this schedule, natural and
+  fragment banks, direct and relocated. Other paths stay unchanged.
