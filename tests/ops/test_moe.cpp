@@ -761,7 +761,7 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
 // Every token visits all experts. A single job per expert at T=5..8
 // exercises both halves of a paired reduction, including partial tails.
 // A one-column plan uses the singleton path, even on a wide input.
-int check_iq3_gate_pair(const Case& c, std::uint32_t seed, bool frag) {
+int check_gate_pair(const Case& c, std::uint32_t seed, bool frag) {
     if (filtered_out(c.label)) return 0;
     namespace moe       = ops::detail::moe;
     const auto plan     = moe::parse_plan("r8.w4r1|r8.w4r1", c.hidden).value();
@@ -3307,7 +3307,22 @@ int main(int argc, char** argv) {
                 pair.expert_policy         = ops::LinearPolicy::AllowA8;
                 pair.epilogue              = ops::MoeEpilogue::Store;
                 const auto seed            = 549U + static_cast<std::uint32_t>(layout);
-                failures += check_iq3_gate_pair(pair, seed, layout == 1);
+                failures += check_gate_pair(pair, seed, layout == 1);
+            }
+            for (const bool bias : {false, true}) {
+                Case pair{};
+                pair.label   = bias ? "IQ2 gate pair interleaved" : "IQ2 gate pair concatenated";
+                pair.experts = pair.top_k = pair.config.top_k = 4;
+                pair.hidden                                   = bias ? 2048 : 1792;
+                pair.inter                                    = 512;
+                pair.gate_up                                  = QType::GGML_IQ2_XXS;
+                pair.down                                     = QType::GGML_IQ2_XS;
+                pair.config.gate_up_layout =
+                    bias ? ops::MoeGateUpLayout::Interleaved : ops::MoeGateUpLayout::Concatenated;
+                pair.expert_bias   = bias;
+                pair.expert_policy = ops::LinearPolicy::AllowA8;
+                pair.epilogue      = ops::MoeEpilogue::Store;
+                failures += check_gate_pair(pair, bias ? 637U : 638U, false);
             }
             // 2c. Experts of an R8 format under an A8 expert policy: the grouped R8 route at decode
             //     and decode widths (every schedule, both stages and each alone; the default

@@ -36,8 +36,8 @@ const int lane   = tid & 31;
 const int warp   = tid >> 5;
 const int blocks = a.w.k / 32;
 const int groups = blocks / kGroup;
-constexpr bool kIq3Pair = requires { C::kIq3GatePair; };
-const int lanes         = kIq3Pair ? 32 : a.r8_lanes;
+constexpr bool kR8Pair = requires { C::kR8GatePair; };
+const int lanes        = kR8Pair ? 32 : a.r8_lanes;
 const int sl     = lane & (lanes - 1); // lane within its row group
 const int local0 = static_cast<int>(blockIdx.x) * S::kRowsPerCta * (32 / lanes) +
                    (warp * (32 / lanes) + lane / lanes) * kRows;
@@ -61,8 +61,8 @@ auto* x_sum = x_scale + kNear * x_blocks; // codecs with a min: scale times the 
 // Below sm_80 a codebook codec's grid is staged in shared memory once per CTA, after the
 // activation, as generic R8 stages it (NINFERNO_R8_STAGED_GRID): from the global table a warp's
 // look-ups took a line each of an L1 that answers one line a clock.
-// The paired IQ3 row warps also reuse their small grid across both sets.
-constexpr int kGridWords = (kIq3Pair || NINFERNO_R8_STAGED_GRID) ? generic::r8_grid_words<C>() : 0;
+// The paired row warps also reuse their small grid across both sets.
+constexpr int kGridWords = (kR8Pair || NINFERNO_R8_STAGED_GRID) ? generic::r8_grid_words<C>() : 0;
 [[maybe_unused]] auto* grid_words =
     reinterpret_cast<std::uint32_t*>(moe_r8_shared + moe_r8_grid_offset<C>(kNear, x_blocks * 32));
 if constexpr (kGridWords > 0) stage_grid<kGridWords, S::kThreads>(grid_words, C::grid(), tid);
@@ -302,7 +302,7 @@ for (int g = sl; g < groups;) {
 // resident, waiting, where this grid's later ones could have run.
 if (threadIdx.x == 0) pdl::trigger_dependents();
 
-if constexpr (kIq3Pair) {
+if constexpr (kR8Pair) {
     static_assert(St == Stage::GateUp && kSets == 2 && kRows == 1);
     // All lanes own the same row. The count is uniform across the CTA.
     if (local0 >= a.rows) return;

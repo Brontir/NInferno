@@ -2480,3 +2480,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   repeated the 3090 gain at 1.222× across six groups. On RTX 4090
   the seven strictly matched groups averaged 1.040×. Other formats can
   have no affected launches. Check the actual kernel names before interpreting timings.
+
+### BZ. Transfer the gate pair fold to a packed IQ2 grid
+
+- **Regime.** The 24 IQ2_XXS calls of a mixed Qwen4 35B trace use a
+  256-word level grid. Reuse the same 32-lane IQ3 gate pair reduction,
+  retaining the packed levels and signs, its static K shared-memory
+  guard and the fallback for a one-column launch. Keep IQ2_XS and the
+  fragment IQ2_S separate. Neither is affected.
+- **Counted law.** Four slots still need ten shuffles in place of
+  forty. The 1 KiB table replaces a lane-dependent global lookup and
+  uses the same activation barrier. A single occupied slot in an
+  otherwise wide call skips inactive sums.
+- **Prediction before production timing.** The standalone gate pair
+  screen found large gains under concentrated routing but small ones
+  on some scattered workloads. Expect 1.04 to 1.15x across the 16
+  existing operation measurements. Compare the fixed new R8 entry
+  with the fastest original measurement in each case. Include the
+  synthetic forced-occupancy checks, independent activation digests
+  and real graph traces. Discard the extra sign table and arithmetic
+  expansions unless independently favorable against the fold.
+- **Screen.** Across 128 cases on eight GPUs, alternating ABBA and
+  BAAB graph replay samples, the paired entry averaged 1.253×.
+  Scattered routing averaged 1.118× and repeated hot experts
+  1.404×. A constant final trip count averaged 1.110× and the
+  fixed-width staged grid averaged 1.150×. Storing signs with the
+  levels reached 1.268×. The extra decode machinery added only
+  1.013× above the pair, so keep the existing sign decoder.
+- **Production.** IQ2_XXS GateUp with IQ2_XS Down, E256 top-k 8,
+  H2048 F512. Compare the fixed new R8 node against the fastest of
+  16 old measurements in gate-up, widths, tiles and auto. Across
+  7 GPUs at T=2,4,8,12,16,24,32 the geometric mean moved from
+  72.77 to 66.19 µs, 1.099×. 28 of 49 reached 1.05×.
+  The minimum was 1.000×. The matching auto stage reached
+  1.100× and the full operation 1.050×. All 896 per-plan
+  digests matched across four processes, including T=1.
+- **Service.** Qwen4 35B UD-IQ2_XXS, timing at startup disabled,
+  192 generated tokens. Across the RTX 3090 and RTX 4060 Ti, the
+  24 affected launches averaged 1.176× in 13 matched groups.
+  The eight IQ2_S fragment and eight IQ2_XS gates remain unchanged.
