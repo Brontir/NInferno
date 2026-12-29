@@ -4106,6 +4106,181 @@ control. Both of its output checks matched. All D128 model results exclude this 
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+## Stream Q4_K and Q5_K Store as one 128-bit nibble request per lane
+
+Qwen4 35B-A3B's RTX 4060 Ti single-stream verify graph spends
+1713.53 us on 30 Q4_K 12288×2048 projections and 1311.61 us
+on a Q5_K 248320×2048 head. Both use the register MMA four-way
+split with activation sums from the MMA with ones. At a 144-byte
+or 176-byte block pitch, every other 64-byte nibble span starts
+halfway into a 32-byte sector. Two independent 32-byte requests
+then address the same middle sector. The published block must
+stay byte-for-byte unchanged.
+
+Try issuing one contiguous 64-byte request across the lane quad,
+each lane holding 16 bytes, then an adjacent-lane exchange of
+two words when computing. That should reduce eight nibble LDG
+instructions to four per two K steps of two rows, and visit the
+middle sector once. Separately test distributing the 16-byte
+header, fast exact six-bit scale extraction and a compact loop
+for full K packets. A fourth control evaluates whether exact FP32
+activation sums of four groups can be shared by pairs of live
+columns without a separate sums plane. The sum order must stay
+identical. Keep all existing Store, Tiled, R8 and W4A8 paths as
+controls including the cost to pack activations where necessary.
+Do not count kernel variants as independent findings.
+
+Predict at least five percent on short-to-medium N at T4 if
+sector duplication limits issue. The long head is closer to its
+bandwidth limit. Measure both, reject arithmetic drift, new
+scratch or a result explained by changing the K partition.
+
+## Bound the Q4_K and Q5_K packets retained by each K warp
+
+The first Qwen4 35B-A3B Store comparison shows that the 2048 by
+4096 tile can clear five percent on both Ampere cards, but the
+first prototype ranks the unpipelined calls better at a larger
+CTA count per SM and the paired calls better when there are few.
+The 248320 head stays bandwidth bound. The previous timing used
+a single event interval as short as 10 us and showed visible
+one-microsecond steps.
+
+For the bounded row-grid regime try a single K packet for the
+eight-way partition, where the menu initially tried two packets.
+A six-bit scale packet can be cheaper than a second weight load
+issued early if it allows another resident CTA. Paired activation
+sums must remain exact at T1..4. Predict five percent over all
+applicable A16 controls on the small complete Store tile, keep
+the same K partition per schedule and disallow board-name
+selection. Repeat with rotating weight addresses for sixteen
+layers under a single CUDA event, beside repeated addresses,
+before deciding. Include controls on other shapes and GPUs.
+
+## Give each two-way K reduction its own Q4_K or Q5_K row tile
+
+The unmodified relative selector picks w2x2 at 2048 by 4096 on
+one Ampere board and w1x8 on another. Changing to the preferred
+K split of an experiment is inadmissible since the sums can change.
+The first complete-tile experiment only measured four or eight K
+warps. Extend it to two, comparing two independent row fragments
+in one CTA against two CTAs with one row fragment each. The
+second arrangement doubles the CTAs in the grid, a potential gain
+where only one or two waves fit the original grid. Both keep the
+same butterfly-free sequential K order and the full two-group sum
+optimization from the earlier experiment.
+
+Predict five percent at the 2048 by 4096 Store for each board's
+original schedule against the fastest previous schedule. Measure
+T1..4 and expose the nearby shapes separately. Use the same
+16-layer graph in two cache regimes. No board ID, model identifier
+or forced K schedule may be used for admission.
+
+## Compact the output of the two-group Q45 activation sum
+
+For T1..4 only the first two lanes of each four-lane group own live
+columns. The existing final reduction publishes four floats from every
+lane, waits, then asks one warp to read all other warps' partials. On
+the largest Ada and Blackwell boards the original Store selects a
+sixteen-way K split even at T=1. Reducing sixteen values with four
+accumulators per lane stresses both the LSU and the register file.
+
+Store two aligned pairs in contiguous shared-memory columns only from
+the two live lanes, and assign two warps one row fragment each to
+reduce 32 final values. Both warps visit K in the same increasing order,
+including warp zero first. No additional cross-warp synchronization.
+Compare a one-warp paired-reader alternative as well as an unmodified
+reduction. Test with the original 16-way split on these boards and with
+the 2-, 4- and 8-way splits from smaller devices. Use a single held
+packet and the prefetched alternative. Predict a five percent gain over
+the existing 16-way schedule at T4 with K=4096. Check lower widths,
+neighbouring shapes and all existing schedules separately.
+
+## Validate the compact Q45 Store at one grid wave
+
+The two-warp reduction with a broadcast header and packet overlap,
+using the existing eight or sixteen K warps, has the best combined
+behavior in two activation formats. Preserve that implementation for
+all boards. Confirm both Q4_K and Q5_K against paid A8 launches too,
+including the vector kernel, its bounded T4 twin and the small integer
+MMA tile on the same buffers. MMQ starts at T5. There is no A8 result
+substitution and the new kernel is only a same-K implementation of
+the original A16 dispatch.
+
+The packet uses just over 100 registers, so WK8 fits two CTAs and
+WK16 one CTA per 64K-register SM. At more than one wave of output rows
+traffic will limit the value of the epilogue optimization. Predict a
+five-percent win for the original WK8 or WK16 where all CTAs fit into
+one wave and each warp has at least two passes. Compare T1..4 and
+multiple adjacent grid and K counts to find counterexamples.
+
+### Compact Store result and scope
+
+The winning body is one change across Q4_K and Q5_K. It replaces
+four of the eight 128-element activation-sum MMAs by using the empty
+half of the column group to compute the next sum. It trades a pair
+of 64-bit spans between adjacent lanes to issue one aligned 16-byte
+nibble load per lane. Two warps reduce the live tile in K-warp order.
+The memory layout and buffers stay unchanged. No extra conversion,
+launch, activation scratch or persistent cache is needed.
+
+Admit the existing nonclustered WM1 WK8 or WK16 Store on SM86
+and SM120 only at T1..4. Use complete 16-row CTAs, 2..8 complete
+128-element steps per K warp, and at most one wave of 16 warps
+per SM. With at most one CTA per SM require WK16. Keep the existing
+body on other shapes and whenever the launch cannot supply aligned
+pointers or already has activation sums. The guard follows a sweep
+of the K steps. At 24,576 columns a warm Q5_K call fell to 0.947
+times the fastest A16 on the 5090. The SM89 screen had many misses.
+Both stay on the existing path.
+
+At 2206ee76a, ten paired and order-reversed turns per cell compared
+the eligible bodies to all available A16 controls, including two and
+eight CTAs per cluster on Blackwell. Cells include both a rotating
+16-address graph and a graph primed at one address. They cover RTX
+3060, 3090, 5070 Ti and 5090. The new output matched the old A16
+schedule bit for bit at the same K split.
+
+| Format | Cells at least 5% faster | Minimum | Median | At least 5% faster including paid A8 |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K | 216/216 | 1.059× | 1.215× | 148/216 |
+| Q5_K | 208/216 | 1.000× | 1.172× | 150/216 |
+
+The A8 comparison includes its own input preparation. Short T1..2
+can favor activation quantization. At T3..4 the combined results
+including A8 reach 1.05× on 206/216 cases. There is no new precision
+decision. The selector keeps previous evidence on the original
+schedule with its original fitted features. The live description,
+standalone physical ranking and launch use actual extracted resources.
+Repricing the prior evidence had changed 143 of 47,196 decisions,
+including regressions between unchanged operators. The final replay
+retains all 47,196 choices and relative scores. No selection golden
+changes.
+
+The two new schedules use 2,048 and 4,096 static shared bytes per
+CTA. The Linux CUDA 13.4.92 facts on both targets and the Windows
+CUDA 13.4.59 SM86 facts retained the 348 previous entries each.
+They added four spill-free instances per target. The peak register
+count across these builds is 122 per thread.
+
+On a four-stream BAAB profile, matching the changed graph positions
+individually gave the following sums in microseconds per replay.
+Each arm uses the median of two per-run replay medians. Verify the
+node ID, ordinal, shape and kernel on every replay. The first Gemma
+run pooled 46 unchanged calls with the seven sites of interest.
+
+| Board | Model | Type | Calls | Old → compact µs | Ratio |
+| --- | --- | --- | ---: | ---: | ---: |
+| 5090 | Gemma 4 E4B-it Q4_K_M | Q4_K | 7 | 68.832 → 60.144 | 1.1445× |
+| 5070 Ti | Qwen4 35B-A3B UD-IQ1_S | Q4_K | 30 | 305.235 → 237.490 | 1.2853× |
+| 5070 Ti | Qwen4 35B-A3B UD-IQ1_S | Q5_K | 10 | 109.690 → 91.776 | 1.1952× |
+| 3090 | Qwen4 35B-A3B UD-IQ1_S | Q4_K | 30 | 334.412 → 284.227 | 1.1766× |
+| 3090 | Qwen4 35B-A3B UD-IQ1_S | Q5_K | 10 | 112.394 → 94.161 | 1.1936× |
+
+The two live prompt hashes and token counts match. Four-stream
+all-in live medians on the 5090 and 5070 Ti differed by less than
+0.3 percent. Treat this as a local improvement. Keep the evidence
+archive with the draft to rerun the paired controls and graph checks.
+
 ## FP8 row-F32 Add with four K warps and four token tiles
 
 ### Prediction

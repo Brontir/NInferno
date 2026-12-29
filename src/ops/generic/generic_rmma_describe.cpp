@@ -36,7 +36,6 @@ namespace {
 
 using Facts = std::optional<kernel_facts::KernelFacts>;
 
-
 // The committed facts of the kernel instances of the kernels this thread's device runs, read once
 // per device (a substituted board's, once per substitute's content: PerDevice) and keyed by
 // integers (decoder, variant, schedule, epilogue): after the first read of an instance a priced
@@ -65,7 +64,7 @@ FactsMemo* facts_memo() {
 }
 
 // The kernel instances of one decoder a launch chooses between (launch_rmma_schedule).
-enum class Variant : int { Plain, Latency, AddSums, Wide };
+enum class Variant : int { Plain, Latency, AddSums, Wide, Q45Store };
 
 // One call's decoder, schedule and epilogue, with the device's table.
 struct Instance {
@@ -85,7 +84,7 @@ const std::optional<kernel_facts::KernelFacts>& facts_of(const Instance& in, con
                                                          Variant variant) {
     static const std::optional<kernel_facts::KernelFacts> none;
     if (in.memo == nullptr || !in.memo->arch) return none;
-    const std::uint64_t key = (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 4 +
+    const std::uint64_t key = (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 5 +
                                 static_cast<std::uint64_t>(variant)) *
                                    4096 +
                                static_cast<std::uint64_t>(in.schedule)) *
@@ -95,14 +94,19 @@ const std::optional<kernel_facts::KernelFacts>& facts_of(const Instance& in, con
     auto it = in.memo->facts.find(key);
     if (it == in.memo->facts.end()) {
         const RmmaScheduleInfo& s = in.s;
-        it                        = in.memo->facts
-                 .emplace(key,
-                          kernel_facts::rmma_facts(
-                              *in.memo->arch,
-                              {variant == Variant::Wide ? dec.wide : dec.name, s.warps_m, s.warps_k,
-                               s.m_tiles, s.n_tiles, s.cluster, static_cast<int>(in.epilogue),
-                               variant == Variant::Latency, variant == Variant::AddSums ? 1 : 0}))
-                 .first;
+        it =
+            in.memo->facts
+                .emplace(key,
+                         kernel_facts::rmma_facts(
+                             *in.memo->arch,
+                             {variant == Variant::Q45Store
+                                  ? (in.codec == WeightCodec::GgmlQ4K ? kQ4StoreName : kQ5StoreName)
+                              : variant == Variant::Wide ? dec.wide
+                                                         : dec.name,
+                              s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster,
+                              static_cast<int>(in.epilogue), variant == Variant::Latency,
+                              variant == Variant::AddSums ? 1 : 0}))
+                .first;
     }
     return it->second; // node-based map: the reference outlives the lock
 }
@@ -270,6 +274,9 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
                rmma_iq1_half_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
                rmma_iq1_half_described(tokens)) {
         variant = Variant::Latency;
+    } else if ((codec == WeightCodec::GgmlQ4K || codec == WeightCodec::GgmlQ5K) &&
+               epilogue == Epilogue::Store && rmma_q45_store_call(args, s)) {
+        variant = Variant::Q45Store;
     } else if (dec.min_term && s.n_tiles >= 4 && args.add_sums != 0) {
         variant = Variant::AddSums;
     } else {

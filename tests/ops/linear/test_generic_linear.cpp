@@ -3519,6 +3519,34 @@ int main() {
         }
     }
 
+    // Q4_K / Q5_K Store, the eight- and sixteen-way K orders. Force
+    // both sides of each complete-tile, wave, width and K boundary.
+    for (const QType qtype : {QType::GGML_Q4_K, QType::GGML_Q5_K}) {
+        const auto& f = format_of(qtype);
+        if (!on_build(f)) continue;
+        const int sms = ninferno::device_class().sms;
+        for (const int schedule : {1, 19}) {
+            const auto info = generic::rmma_schedule_info(schedule);
+            const int rows  = 16 * (info.warps_k == 16 ? sms : sms + 1);
+            const int k     = 256 * info.warps_k;
+            if (!rmma_compiled(qtype, schedule, k)) continue;
+            const generic::Route route{generic::Family::RegisterMma,
+                                       static_cast<std::uint8_t>(schedule)};
+            for (const int tokens : {1, 2, 3, 4, 5}) {
+                failures += check_case(f, Op::Linear, rows, k, tokens, ops::LinearPolicy::A16Only,
+                                       137U, &route, ActivationCompute::A16);
+            }
+            for (const int n : {rows - 16, rows - 1, rows + 16}) {
+                failures += check_case(f, Op::Linear, n, k, 4, ops::LinearPolicy::A16Only, 139U,
+                                       &route, ActivationCompute::A16);
+            }
+            for (const int cols : {k - 256, k + 256, 2 * k, 4 * k, 4 * k + k / 2}) {
+                failures += check_case(f, Op::Linear, rows, cols, 3, ops::LinearPolicy::A16Only,
+                                       149U, &route, ActivationCompute::A16);
+            }
+        }
+    }
+
     // 3. Every compiled route qualified on one awkward shape per format and epilogue.
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;

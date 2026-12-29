@@ -29,3 +29,7 @@
 86 17612d0f537125ba5d498a507d3d71d164a8b9726c3d46956604744ea7bc99ad  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): raced on RTX 3060/3090. Repeat full relative races and refit before release.
 89 bc6e9fd5441512eda59d4ae5b622f4804894f4d77e06dc567f485d58fbf294d4  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
 120 78c240f1da7d7ac512503a107f1fd3cfc3d7ffb06c3ca7bcc19bb85b84692906  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
+75 daf0c579e72daee9af613155f1aaed8622909d25e2e6f711a942bd8c66eaeae9  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+86 c54a836351e61853808649e3dc12881e4275fa8f8747c005c06d7db04e8f0c92  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+89 805c1b51064de2789bb938be36519a107d6334e485b90b59d61990e5210a70c8  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+120 46ac851baed70122c15ddbae922f6f57beff52ea35ca414a6e7fc544226da1d4  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.

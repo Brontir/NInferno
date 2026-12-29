@@ -258,8 +258,8 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     namespace ra    = route_analyzer;
     const auto card = ra::card_of(d);
     // Price and residency are features of the fitted schedule. Replacing a
-    // bit-equivalent kernel must not change the reduction order selected by the trees.
-    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens, ra::KernelView::RelativeFeatures};
+    // bit-equivalent kernel body must not change the reduction order selected by the trees.
+    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens, ra::KernelView::ScheduleEvidence};
     const ra::Settings graph{.launch = ra::LaunchMode::Graph};
     const auto price = [&](std::string_view name) {
         return card ? ra::price_ns(*card, call, name, graph, true).value_or(0) : 0;
