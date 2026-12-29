@@ -11928,3 +11928,31 @@ Under `--activations exact` the 24 answers of six conversations (first turn, the
 **Not for Qwen.** Its MTP block and DFlash drafters read the hidden state of every prompt token.
 
 **What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
+
+## 278. An async copy asks the L2 for the whole line: Qwen4 NVFP4 +4 to +6 % on an RTX 5090 at several requests (29.12, five boards)
+
+**Question.** The tensor-core kernels copy weights into shared memory by `cp.async.cg`, 16 bytes a thread. The L2 keeps lines of 128 bytes and fetches 64 on a miss. `.L2::128B` on the copy asks for all of it. Basalt reports 8 % for Inkling 2 on an RTX 5060 Ti; no kernel here carried it.
+
+**Decision.** Every `cp.async.cg` of the kernels carries `.L2::128B` (five places).
+
+**Measured.** Two servers each in turn, forty ordinary questions, tokens a second a request, on top of the kernels of entry 276 but for the RTX 3090 and Inkling:
+
+| board | model | requests | before | after |
+|---|---|---:|---:|---:|
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 4 | 271.7 | 283.1 (+4.2 %) |
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 8 | 183.5 | 194.9 (+6.2 %) |
+| RTX 5090 | Inkling-2-Mini UD-Q4_K_M | 1 | 187.0 | 187.1 |
+| RTX 4090 | Qwen3.8-27B NVFP4 | 4 | 133.8 | 135.3 (+1.1 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 8 | 151.1 | 151.8 (+0.5 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 4 | 228.6 | 227.7 (-0.4 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 4 | 253.4 | 253.9 |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 1 | 464.0 | 463.8 |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 1 | 231.0 | 230.9 |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 8 | 136.2 | 135.9 (-0.2 %) |
+| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 4 | 147.6 | 147.1 (-0.3 %) |
+
+Qwen4 NVFP4 gained nothing at one request on the RTX 5090; why was not looked into.
+
+**Not taken.** `.L2::256B` in the same places (284.0 against 283.4 with 128, RTX 5090, four requests), and the hint on the plain loads of the one-row kernels (280.5).
+
+**What would reverse it.** A kernel whose neighbours do not read the rest of a line: it would fetch 64 bytes for nothing. None of these showed one.
