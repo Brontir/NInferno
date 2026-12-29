@@ -3,6 +3,7 @@
 #include "core/device.h"
 #include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ops/op_tester.h"
 
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <vector>
 
 using namespace ninferno;
@@ -708,7 +710,36 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
                        : layout == KvLayout::Images ? "inkling2_attention images"
                        : window                     ? "inkling2_attention sliding"
                                                     : "inkling2_attention full";
-    return verify_pointwise(name, from_device_bf16(dout, expected.size()), expected, kBf16Out);
+    int failures =
+        verify_pointwise(name, from_device_bf16(dout, expected.size()), expected, kBf16Out);
+    // The invariant profile gives a token the same bytes in the whole call and in one of its own.
+    const ops::ScopedInvariantRoutes routes;
+    const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);
+    DeviceBuffer partials(most), dwhole(expected.size() * 2), dalone(expected.size() * 2);
+    const Tensor parts(partials.p, DType::FP32, {static_cast<std::int32_t>(most / 4)});
+    Tensor whole(dwhole.p, DType::BF16, {d, hq, tokens, batch});
+    Tensor alone(dalone.p, DType::BF16, {d, hq, tokens, batch});
+    ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, parts, whole, nullptr);
+    for (int b = 0; b < batch; ++b) {
+        ops::Gemma4KvLayer one = cache;
+        if (layout != KvLayout::Ring) { one.rows = cache.rows.slice(0, b, 1); }
+        for (int t = 0; t < tokens; ++t) {
+            Tensor to_one = alone.slice(3, b, 1).slice(2, t, 1);
+            ops::inkling2_attention(
+                tq.slice(3, b, 1).slice(2, t, 1), tr.slice(3, b, 1).slice(2, t, 1),
+                ts.slice(2, b, 1).slice(1, t, 1), tb, one, tp.slice(1, b, 1).slice(0, t, 1), extent,
+                parts, to_one, nullptr);
+        }
+    }
+    cuda_synchronize();
+    const auto together = from_device_bf16(dwhole, expected.size());
+    failures += verify_pointwise(std::string(name) + " invariant", together, expected, kBf16Out);
+    if (together != from_device_bf16(dalone, expected.size())) {
+        std::cerr << name << ": the invariant profile's bytes follow the width at T=" << tokens
+                  << '\n';
+        ++failures;
+    }
+    return failures;
 }
 
 } // namespace
@@ -783,6 +814,8 @@ int main() {
     failures += attention_case(0, 71, 153u, KvLayout::Ring, 5, 16);
     failures += attention_case(0, 67, 154u, KvLayout::Ring, 4, 32);
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
+    // More columns than a launch of the invariant profile takes.
+    failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
     return failures ? 1 : 0;
 }
