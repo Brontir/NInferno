@@ -2336,6 +2336,61 @@ recorded gain was on 5070 Ti, width 4 at position 3019.
 These measurements cover only the prepare kernel in CUDA graphs.
 They exclude host dispatch time, overlap and request throughput.
 
+### Fused BF16 GDN control, independent norm packets and warp partials
+
+Forecast on 2206ee76a before code. The registered 5120 / 48 launch reached 1.63% of a 4090
+profile in 48 layers. Four existing thread and token tile shapes cover 1–42 columns. Preserve
+each thread's input order, warp tree, final sum order, epilogue arithmetic and output layout.
+Keep gate and normalized output overlapping as in #1935. No change to operation selection.
+
+* The warp partial records are float4. Eight warps make successive tokens alias shared banks
+  during the final sum. Place tokens beside one another inside each warp instead. Expect a small
+  1–4% gain by itself, measurable on the four-column tile.
+* The normalized output currently assigns all tile tokens to each lane of a 14-vector head
+  slice. Use full contiguous warps over the 640 packets of one column. Distribute whole packets
+  across head CTAs and token columns. A warp with one assigned column can reuse its CTA's sum
+  by broadcast from shared memory, without a lane shuffle or a partial vector. Alternatively keep
+  several tokens per packet in the first 20 CTAs and pipeline loads ahead of the barrier. A third
+  option spreads the 14-packet slice over two tokens at once. Expect 5–15%, sensitive to register
+  usage and the number of scheduling waves.
+* Separately share normalized inputs between two independent control heads. Both dots still reduce
+  in their original order. Expect 5–20% where a grid spans multiple waves, a risk for short
+  decodes. Check exact normalized BF16, both FP32 outputs, odd tile tails, guards and extrema.
+* Compare to all existing numerically identical tile widths at the selected thread count.
+  Thread counts differ in arithmetic, so keep each registered thread count. Profile multiple
+  layer working sets alongside a single hot layer.
+
+Follow-up forecast before a second bench. H, the two-head version, was the most promising in
+the first six boards. However the four-token original can already beat the two-token original
+at 15–28 columns with identical arithmetic. Include all baseline tile widths one through four.
+Try H at two, three and four columns, folding the two gate warps into one with adjacent lanes,
+and varying the register budget for two-resident 512-thread CTAs or three 256-thread CTAs.
+Expect 5–15% over the best re-tiled original for large calls. Reject any launch losing to the
+production choice. Look for an occupancy or input-traffic explanation before dispatch changes.
+
+- **Observed against 2206ee76a.** Two-head input reuse alone
+  could lose to a re-tiled original. The final CTA uses one shared
+  gate warp and leaves room for two 512-thread or three 256-thread
+  CTAs. The launch keeps the original one-head calls for T1–4.
+  On 10 GPUs the paired kernel reached 1.05× in 752/760
+  direct-object cases at T5–42, median 1.254×. Minimum
+  1.0288×. T15–42 gave 560/560. Every case matched BF16 h
+  and both FP32 outputs byte for byte. Hot and rotating sets of
+  24 layers, 22 mirrored rounds. Control median 1.000×.
+- **Harder control.** The exploratory prototype passed 1.05×
+  in 414/430 cases against the best original width 1–4
+  per shape and device with the same reduction tree. Its worst
+  case was 0.9259× against the unpublished three-token
+  tile on Quadro GV100 at T15. No per-device dispatch.
+- **Profile.** Qwen3.8 27B NVFP4 on a 4090 in B/A/A/B order.
+  Five matching graph groups with 48 calls each improved
+  1.090–1.343×. Excluded two unmatched graph groups.
+- **Layer replay.** T16/24/28/30/32, three captured layers per
+  width on 9 devices. Baseline, candidate and engine outputs
+  matched byte for byte. 45/45 reached 1.05×, paired median
+  1.296×, minimum 1.0513×. Whole-request ratios on the
+  4090 ranged from 0.9989× to 1.0022×.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
