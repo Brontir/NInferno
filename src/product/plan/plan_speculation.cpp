@@ -15,6 +15,7 @@
 #include "spec/registry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <set>
