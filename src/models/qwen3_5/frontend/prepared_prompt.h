@@ -1,5 +1,6 @@
 #pragma once
 
+#include "models/qwen3_5/frontend/copy_hints.h"
 #include "models/qwen3_5/frontend/vision_style.h"
 #include "runtime/contract/resources.h"
 
@@ -163,6 +164,8 @@ struct PreparedPromptData {
     // The tokens a tool_choice none request must not sample (empty: none): the tool-call and
     // tool-result markers.
     std::vector<TokenId> banned_tokens;
+    // What the prompt says to the copies of its answer.
+    CopyHints copy_hints;
     // A structural tag that closes the header positions of a call under tool_choice none
     // (chat::ToolCallSyntax::refusal_structural_tag; empty: none).
     std::string refusal_tag;

@@ -39,7 +39,7 @@ struct ModelTraits {
     // Its rounds verify copies (SpeculativeOptions::ngram_draft_tokens, detail::copies_run): in the
     // copy window an MTP drafter proposes a depth below the window's
     // (MtpBatchContext::draft_depth).
-    bool copy_rounds = false;
+    models::CopyRounds copy_rounds = models::CopyRounds::None;
     // Its MTP round runs side drafts (SpeculativeOptions::side_draft_tokens): its verify attends
     // columns beside a chain and moves an accepted one's keys and values to their place.
     bool side_drafts = false;

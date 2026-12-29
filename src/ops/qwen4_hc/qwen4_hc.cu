@@ -14,7 +14,7 @@
 // wider call runs passes of 16 side by side, on tensor cores tiles cut for it (down_wide_kernel):
 // the sums keep their order and their FP32, so a column has the same bytes at every width.
 //
-// The int8 one (int8_mix.cu) cuts the work the same way and multiplies in int8.
+// The tiles' (int8_mix.cu) cuts the work the same way and multiplies in int8, BF16 weights in BF16.
 //
 // The unfused one: entry_norm_kernel (R', 1/rms, BF16 xn), linear(down), lo_inject_kernel,
 // linear(up), gate_mix_kernel.
@@ -2233,6 +2233,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         Int8Mix m;
         m.down         = weight_ref(weights.down, fd);
         m.up           = weight_ref(weights.up, fu);
+        m.down_format  = fd;
         m.up_format    = fu;
         m.rows         = weights.down.n;
         m.hidden       = hidden;
@@ -2341,15 +2342,15 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
 // token's bytes must not follow the call that carries it, so a profile takes one form at every
 // width where it can.
 //
-// A policy that admits int8 activations: the int8 form where it runs, in a prompt and in a round,
-// so that an answer's tokens have the bytes a prompt would give them. It is level with the better
-// of the others at one column and 1.05 to 2 times as fast from two on (decisions 162 and 194 have
-// the boards).
+// A policy that admits int8 activations, and any but the invariant profile over BF16 weights: the
+// int8 form where it runs, in a prompt and in a round, so that an answer's tokens have the bytes a
+// prompt would give them. It is level with the better of the others at one column and 1.05 to 2
+// times as fast from two on (decisions 162, 194 and 281 have the boards).
 //
-// A prompt's calls over weights it does not take, BF16: the fused form where the tensor cores have
-// BF16. Quadro GV100 has neither, and one form would cost its narrow calls or its wide ones two to
-// fifteen times the other's time: fused to 32 columns (18 / 59 / 124 us at 1 / 8 / 16 against 270
-// to 296, linear() being planned as a wide call's), unfused above.
+// A prompt's calls over weights it does not take, ggml's K-quants for down: the fused form where
+// the tensor cores have BF16. Quadro GV100 has no tensor cores, and one form would cost its narrow
+// calls or its wide ones two to fifteen times the other's time: fused to 32 columns (18 / 59 / 124
+// us at 1 / 8 / 16 against 270 to 296, linear() being planned as a wide call's), unfused above.
 //
 // The invariant profile, by its times fused / unfused at 1, 8 and 1024 columns:
 // - RTX 5090 6.9 / 12.5, 9.7 / 13.4, 208 / 281; RTX 4090 the last 293 / 406 (the unfused form took
@@ -2368,7 +2369,11 @@ detail::Qwen4HcForm detail::qwen4_hc_form(const Qwen4HcMixWeights& weights, Line
             dc.features.mma_tensor && !dc.features.mma_slow && !dc.features.mma_bf16_native;
         return linear_alone ? Qwen4HcForm::Unfused : Qwen4HcForm::Fused;
     }
-    if (allows_a8(policy) && qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
+    const auto bf16 = [](const Weight& w) {
+        return weight_fmt(w, "qwen4_hc_mix", "weight") == Fmt::Bf16;
+    };
+    if ((allows_a8(policy) || (bf16(weights.down) && bf16(weights.up))) &&
+        qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
         return Qwen4HcForm::Int8;
     }
     if (prefill_routes_active() && dc.features.mma_bf16_native) { return Qwen4HcForm::Fused; }

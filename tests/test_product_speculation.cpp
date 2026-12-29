@@ -2074,6 +2074,18 @@ int main() {
                 dflash2_batches[0] == batches({2, 3, 4}) && dflash2_batches[1] == batches({1}) &&
                 dflash2_batches[2] == batches({1, 2, 3, 4}),
             "a DFlash2 engine's copy window runs up to four rows beside its depths");
+        // Without side drafts its rounds choose no columns: one row's copy alone, at any length.
+        dflash_copies.side_draft_tokens = 0;
+        for (const std::uint32_t copied : {8U, 63U}) {
+            dflash_copies.ngram_draft_tokens = copied;
+            const auto chains                = plan::launch_window_shapes(dflash_copies, 4);
+            failures += check(chains.size() == 3 && chains[1].drafts == 3 && !chains[1].copies &&
+                                  chains[2].drafts == copied && chains[2].alone &&
+                                  chains[2].copies && plan::window_chain(chains[2]) == copied &&
+                                  plan::launch_window_batches(chains, copies.load, 4, 4).back() ==
+                                      batches({1}),
+                              "a DFlash2 engine without side drafts verifies a copy alone");
+        }
 
         // Side drafts (SpeculativeOptions::side_drafts): MTP 5 at C=4 with ten of them for one
         // row, two for two and three, and copy rounds. Depth 5 has a window for each number of

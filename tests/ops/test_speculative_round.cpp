@@ -757,12 +757,11 @@ struct SparseAcceptSuite {
             for (int column = 0; column < kSparseColumns; ++column) {
                 const int token =
                     column < extent ? drafts[static_cast<std::size_t>(row) * kSparseDrafts + column]
-                                    : 200000 + row * 8 + column;
+                                    : 190000 + row * 8 + column;
                 targets[static_cast<std::size_t>(row) * kSparseColumns + column] = token;
                 logits[sparse_logit_index(row, column, token)] = f32_to_bf16(12.0f);
                 if (column > extent) {
-                    // Inside every registered domain (Muse Glimmer 1.5's ends at 202048), away
-                    // from the targets above.
+                    // The domain's last tokens, away from the targets above.
                     const int poison = kSparseTokenDomain - 1 - row * kSparseColumns - column;
                     logits[sparse_logit_index(row, column, poison)] = f32_to_bf16(24.0f);
                     targets[static_cast<std::size_t>(row) * kSparseColumns + column] = poison;
@@ -1546,6 +1545,10 @@ int main(int argc, char** argv) {
         SparseAcceptSuite glimmer(k, 8, 202048, 202048);
         failures += glimmer.sparse_general_mixed_case();
         failures += glimmer.sparse_greedy_direct_case(0, true);
+        // Inkling 2's: 966 padded rows.
+        SparseAcceptSuite inkling(k, 8, 201024, 200058);
+        failures += inkling.sparse_general_mixed_case();
+        failures += inkling.sparse_greedy_direct_case(0, true);
     }
 
     if (failures != 0) {

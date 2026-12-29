@@ -44,8 +44,9 @@ struct ModelTraits;
 // (`copy_rounds`, copies_run), side drafts asked for by their count (SpeculativeOptions::
 // side_draft_tokens) one whose verify runs them (`side_drafts`).
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
-                              std::uint32_t maximum_mtp_draft_tokens, bool copy_rounds = false,
-                              bool side_drafts = false);
+                              std::uint32_t maximum_mtp_draft_tokens,
+                              models::CopyRounds copy_rounds = models::CopyRounds::None,
+                              bool side_drafts               = false);
 
 // Whether `steps` (SpeculativeOptions::step_down) descend strictly below `depth`, each at least 1,
 // with nonnegative floors (empty: always).

@@ -246,21 +246,22 @@ struct SpeculativeOptions {
     // greedy output is unchanged under --activations exact, and in the default mode but where a
     // round of another width settles a near tie otherwise. A round whose chain holds copied drafts
     // feeds no watchdog. MTP rounds of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4 verify them, and DFlash2
-    // rounds of those with side drafts; an explicit nonzero value is refused elsewhere. They pay
-    // most where the output repeats its context (edits of a given text, summaries).
+    // rounds of those and the dense decoders with side drafts (the dense decoders' without them, a
+    // copy alone). An explicit nonzero value is refused elsewhere. They pay most where the output
+    // repeats its context (edits of a given text, summaries).
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match                  = 3;
-    // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8 and Gemma
-    // 4): columns of a verify past a row's chain that hold the drafter's next best tokens for
-    // places of that chain. Where the chain breaks at such a place and the target's token is the
-    // side draft, the round goes on from it and yields one more token. Verified as every draft is:
-    // greedy output is unchanged but for near ties. side_draft_tokens columns a row, as many of
-    // them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what `side_drafts` says
-    // of the launch's depth and rows (the products fill it from the round's price; nothing said:
-    // none), and none where the family runs none or under --activations exact. In an engine with
-    // side drafts any column a row's chain leaves free in a launch holds one. A row with a token
-    // mask or a depth of its own (ExecutionOptions::speculation) has none.
+    // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8, Gemma 4
+    // and the dense decoders): columns of a verify past a row's chain that hold the drafter's next
+    // best tokens for places of that chain. Where the chain breaks at such a place and the target's
+    // token is the side draft, the round goes on from it and yields one more token. Verified as
+    // every draft is: greedy output is unchanged but for near ties. side_draft_tokens columns a
+    // row, as many of them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what
+    // `side_drafts` says of the launch's depth and rows (the products fill it from the round's
+    // price; nothing said: none), and none where the family runs none or under --activations exact.
+    // In an engine with side drafts any column a row's chain leaves free in a launch holds one. A
+    // row with a token mask or a depth of its own (ExecutionOptions::speculation) has none.
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;
     std::vector<SideDrafts> side_drafts;
