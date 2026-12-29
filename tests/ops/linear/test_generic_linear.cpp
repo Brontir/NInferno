@@ -3469,6 +3469,26 @@ int main() {
         failures += check_mmq_code_sums(f);
     }
 
+    // IQ1_S: a partial final row tile and one 256-value block leave empty K
+    // warps. Exercise both sides of the one-tile latency boundary and a
+    // full 5120-value reduction, including a non-default gate.
+    {
+        const auto& f = format_of(QType::GGML_IQ1_S);
+        for (const int index : {0, 1}) {
+            if (!on_build(f) || !rmma_compiled(f.qtype, index, 256)) continue;
+            const generic::Route route{generic::Family::RegisterMma,
+                                       static_cast<std::uint8_t>(index)};
+            for (const int tokens : {1, 7, 8, 9}) {
+                for (const Op op : {Op::Linear, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    failures += check_case(f, op, 65, 256, tokens, ops::LinearPolicy::A16Only, 107U,
+                                           &route, ActivationCompute::A16);
+                }
+            }
+            failures += check_case(f, Op::SwiGlu, 144, 5120, 6, ops::LinearPolicy::A16Only, 109U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
     // 3. Every compiled route qualified on one awkward shape per format and epilogue.
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;

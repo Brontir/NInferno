@@ -299,7 +299,20 @@ bool rmma_plane_admitted() {
 }
 
 template <class Decoder, class Schedule, Epilogue E>
+inline constexpr bool kRmmaIq1HalfTile =
+    std::is_same_v<Decoder, GgmlIq1SDecoder> && E != Epilogue::AddResidual &&
+    rmma_iq1_half_shape(Schedule::kWarpsM, Schedule::kWarpsK, Schedule::kMTiles, Schedule::kNTiles,
+                        Schedule::kCluster);
+
+template <class Decoder, class Schedule, Epilogue E>
 void launch_rmma_schedule(const GemmArgs& args, cudaStream_t stream) {
+    if constexpr (kRmmaIq1HalfTile<Decoder, Schedule, E> &&
+                  rmma_iq1_half_arch(NINFERNO_BUILD_ARCH)) {
+        if (rmma_iq1_half_width(args.tokens)) {
+            launch_rmma_kernel<Decoder, Schedule, E, true>(args, stream);
+            return;
+        }
+    }
     if constexpr (kRmmaPlaneVariant<Decoder>) {
         // The call's plane (run_route: resolve_route's group_sums), in place of the MMA with ones
         // where the device's facts admit it (rmma_plane_admitted; elsewhere the plane is not
@@ -364,13 +377,24 @@ void launch_rmma_kernel(const GemmArgs& args, cudaStream_t stream) {
         // The kernel's committed facts (the cost model describes up to 20 schedules a call: one
         // snapshot read per instance and device). Without them nothing is described: the caller
         // prices by threads alone.
-        const auto& facts = rmma_kernel_facts<Decoder, Schedule, E, Latency, Sums>();
+        // A substituted board may have a different packet variant from this binary.
+        // Look up that board's key without instantiating the other architecture's kernel.
+        bool latency      = Latency;
+        const auto& facts = [&]() -> const auto& {
+            if constexpr (kRmmaIq1HalfTile<Decoder, Schedule, E>) {
+                latency = rmma_iq1_half_described(args.tokens);
+                if (latency != Latency) {
+                    return rmma_kernel_facts<Decoder, Schedule, E, !Latency, Sums>();
+                }
+            }
+            return rmma_kernel_facts<Decoder, Schedule, E, Latency, Sums>();
+        }();
         if (kernel_facts::LiveCheckSink* live = kernel_facts::live_check_target()) {
             rmma_kernel_facts_live<Decoder, Schedule, E, Latency, Sums>(*live, facts, smem);
         }
         if (!facts) return;
         describe_kernel(*described, *facts, dim3(grid.x, grid.y, Schedule::kCluster),
-                        Schedule::kThreads, smem, Latency);
+                        Schedule::kThreads, smem, latency);
         described->sums = static_cast<int>(Sums);
         return;
     }

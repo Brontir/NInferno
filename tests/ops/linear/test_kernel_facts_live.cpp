@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/selector_facts.h"
@@ -52,7 +53,7 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 generic::LiveCheckResult host_device_check() {
     constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
                                   QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0};
+                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_IQ1_S};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -76,9 +77,22 @@ generic::LiveCheckResult host_device_check() {
         }
     }
     generic::LiveCheckResult r;
-    r.checked = reads.size();
+    r.checked     = reads.size();
+    unsigned seen = 0;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
+        const auto& k = read.key;
+        if (k.decoder == "GgmlIq1SDecoder" &&
+            k.epilogue != static_cast<int>(generic::Epilogue::AddResidual) &&
+            generic::rmma_iq1_half_shape(k.warps_m, k.warps_k, k.m_tiles, k.n_tiles, k.cluster)) {
+            const unsigned gate = k.epilogue == static_cast<int>(generic::Epilogue::SwiGlu);
+            const unsigned wide = k.warps_k == 8;
+            seen |= 1u << (4 * gate + 2 * wide + static_cast<unsigned>(k.latency));
+        }
+    }
+    // Both old and half packets must be reached for both K partitions and epilogues.
+    if (generic::rmma_iq1_half_arch(NINFERNO_BUILD_ARCH) && seen != 0xffu) {
+        throw std::runtime_error("kernel facts live: missing IQ1_S latency or plain schedule");
     }
     return r;
 }

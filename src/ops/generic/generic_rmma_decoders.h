@@ -19,6 +19,22 @@
 
 namespace ninferno::ops::detail::generic {
 
+// The Turing IQ1_S latency variant keeps the selected schedule and rank sums.
+// The alternative operand packet is available on a single token tile.
+constexpr bool rmma_iq1_half_arch(int cc) { return cc == 75; }
+
+constexpr bool rmma_iq1_half_shape(int wm, int wk, int mt, int nt, int cluster) {
+    return wm == 1 && (wk == 4 || wk == 8) && mt == 1 && nt == 1 && cluster == 1;
+}
+
+constexpr bool rmma_iq1_half_width(int tokens) { return tokens >= 1 && tokens <= 8; }
+
+inline bool rmma_iq1_half_described(int tokens) {
+    const auto* d = substituted_device_class();
+    return rmma_iq1_half_width(tokens) &&
+           rmma_iq1_half_arch(d ? d->major * 10 + d->minor : NINFERNO_BUILD_ARCH);
+}
+
 struct RmmaDecoder {
     const char* name; // the decoder's key in the kernel-facts snapshots
     const char* wide; // the wide-load decoder's key; "" where none (WideOf)

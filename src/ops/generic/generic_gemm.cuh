@@ -1862,6 +1862,8 @@ struct GgmlIq1SDecoder {
     __device__ static __forceinline__ unsigned qh_word(const Run& r, int g) {
         return ((g < 2 ? r.qh.x : r.qh.y) >> (16 * (g & 1))) & 0xffffU;
     }
+
+    template <bool Half = false>
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned w   = qh_word(r, j >> 1);
         const unsigned l   = 2U * static_cast<unsigned>(j & 1) + ((threadIdx.x >> 1) & 1U);
@@ -1869,8 +1871,15 @@ struct GgmlIq1SDecoder {
                              (((w >> (3U * l)) & 7U) << 8);
         const unsigned sel = table()[idx] >> (16U * (threadIdx.x & 1U));
         const bool minus   = (w & 0x8000U) != 0;
-        lut4_bf16(sel & 0x3333U, minus ? kIq1MinusLow : kIq1PlusLow,
-                  minus ? kIq1MinusHigh : kIq1PlusHigh, lo, hi);
+        if constexpr (Half) {
+            // All six trit-plus-delta values are exact in FP16. Low and high
+            // byte tables for (-1.125, -0.125, 0.875) or (-0.875, 0.125, 1.125).
+            lut4_bf16(sel & 0x3333U, minus ? 0x00000080U : 0x00800000U,
+                      minus ? 0x003bb0bcU : 0x003c30bbU, lo, hi);
+        } else {
+            lut4_bf16(sel & 0x3333U, minus ? kIq1MinusLow : kIq1PlusLow,
+                      minus ? kIq1MinusHigh : kIq1PlusHigh, lo, hi);
+        }
     }
     __device__ static __forceinline__ float sub_scale(const Run& r, int g) {
         return half_bits(r.d) *
@@ -1878,6 +1887,16 @@ struct GgmlIq1SDecoder {
     }
     __device__ static __forceinline__ float step_scale(const Run&) { return 1.0F; }
     __device__ static __forceinline__ float row_scale(const GemmArgs&, int) { return 1.0F; }
+};
+
+// An operand of the generic MMA step. Keep the public decoder, codebook,
+// staging, scales and every consumer outside that step in their original form.
+struct Iq1SHalfPacket : GgmlIq1SDecoder {
+    static constexpr bool kF16 = true;
+
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        GgmlIq1SDecoder::pair<true>(r, j, lo, hi);
+    }
 };
 
 // IQ1_M planes: per superblock its 32 qs bytes (codes, as IQ1_S), qh (16 bytes, high plane: byte
@@ -3664,22 +3683,28 @@ __launch_bounds__(Schedule::kThreads,
             col[n] = token < a.tokens && k0 < a.k ? x + static_cast<std::int64_t>(token) * a.ldx
                                                   : nullptr;
         }
+        // NINFERNO-SPECIAL(arch:sm75): a single row and token tile split
+        // over four or eight K warps can consume IQ1_S directly as half.
+        // Leave clustered, wider and residual launches on their original path.
+        constexpr bool kHalfIq1 =
+            Latency && kF16Operands && std::is_same_v<Decoder, GgmlIq1SDecoder>;
+        using Packet = std::conditional_t<kHalfIq1, Iq1SHalfPacket, Decoder>;
         if constexpr (kStaged) {
             if (ahead) {
                 cp_wait<1>();
             } else {
                 cp_wait<0>();
             }
-            mma_step<Decoder, NT, J, kSets, MT, true, false, kPlaneForm>(
+            mma_step<Packet, NT, J, kSets, MT, true, false, kPlaneForm>(
                 acc, runs, col, step * KStep, quad, a.k, &act_stage[slot][warp][0][lane], nullptr,
                 false, plane);
         } else if constexpr (kAhead) {
             (void)ahead;
-            mma_step<Decoder, NT, J, kSets, MT, false, true, kPlaneForm>(
+            mma_step<Packet, NT, J, kSets, MT, false, true, kPlaneForm>(
                 acc, runs, col, step * KStep, quad, a.k, nullptr, act_ring[slot][0], false, plane);
         } else {
             (void)ahead;
-            mma_step<Decoder, NT, J, kSets, MT, false, false, kPlaneForm>(
+            mma_step<Packet, NT, J, kSets, MT, false, false, kPlaneForm>(
                 acc, runs, col, step * KStep, quad, a.k, nullptr, nullptr, Sums == RmmaSums::Adds,
                 plane, plane_rows);
         }
