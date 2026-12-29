@@ -1,4 +1,5 @@
 #include "core/weight.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sparse_moe.h"
 
 #include "ops/nvfp4_activation.h"
@@ -820,7 +821,9 @@ public:
         std::vector<double> reference(static_cast<std::size_t>(kHidden) * tokens);
         std::vector<double> swapped(reference.size());
         const Oracles& oracles =
-            profile_.quantized_activation_from != 0 && tokens >= profile_.quantized_activation_from
+            profile_.quantized_activation_from != 0 &&
+                    (ops::prefill_routes_active() || ops::invariant_routes_active() ||
+                     tokens >= profile_.quantized_activation_from)
                 ? four_bits_
                 : exact_;
         for (std::int32_t token = 0; token < tokens; ++token) {
@@ -1154,6 +1157,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
     if (profile.routed_gate_up == QType::NVFP4) {
         // Both sides of the fused SIMT router limit, including an odd tail.
         for (int t : {15, 16, 17}) failures += fixture.run(execution, t, 0, true);
+    }
+    if (profile.routed_gate_up == QType::NVFP4) {
+        // Force the SIMT path at widths normally sent to small-T. Test
+        // all tails, both launch grids and the return to MMA.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t = 1; t <= 17; ++t) {
+            failures += fixture.run(execution, t, 0, t == 9 || t == 13 || t == 16);
+        }
     }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
