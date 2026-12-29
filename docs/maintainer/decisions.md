@@ -12236,7 +12236,7 @@ Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An autom
 | 16K | 522 -> 193 | 1152 -> 435 | 3851 -> 1449 |
 | 41K | 1188 -> 393 | 3137 -> 855 | not timed |
 
-RTX 4060 Ti: 1039 -> 446 at 8K, 4453 -> 1433 at 32K. In a round (1 to 16 rows, 4K to 131K keys) the four launches of a layer take 0 to 22 % less time on an RTX 5070 Ti and 0 to 10 % less on an RTX 4060 Ti. A routed MoE layer of 4096 tokens: 1413 -> 1366 us on an RTX 5070 Ti, of 512 tokens the same.
+RTX 4060 Ti: 1039 -> 446 at 8K, 4453 -> 1433 at 32K. In a round (1 to 16 rows, 4K to 131K keys) the four launches of a layer take 0 to 22 % less time on an RTX 5070 Ti and 0 to 7 % less on an RTX 4060 Ti. A routed MoE layer of 4096 tokens: 1413 -> 1366 us on an RTX 5070 Ti, of 512 tokens the same.
 
 **Qwen4-35B-A3B NVFP4 on an RTX 5090**, each start with an empty cache, before -> now (prompts: the mean of three starts and of two; requests: of two and two, in turn):
 
