@@ -155,6 +155,102 @@ __global__ void __launch_bounds__(128)
     }
 }
 
+// Each lane owns columns lane + 32*j. Form the same four XOR trees and add
+// their lane zeros in order, as in the original four-warp reduction.
+__device__ __forceinline__ void normalize_index(float (&v)[4], const float* norm, float eps,
+                                                int lane) {
+    float weight[4], square[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) weight[j] = norm[j * 32 + lane];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) square[j] = warp_sum(v[j] * v[j]);
+    const float sum   = square[0] + square[1] + square[2] + square[3];
+    const float total = __shfl_sync(0xffffffffu, sum, 0);
+    const float scale = 1.0F / sqrtf(total / kDim + eps);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) v[j] = v[j] * scale * weight[j];
+}
+
+constexpr int kPrepareThreads = 32 * kHeads;
+static_assert(kDim == 128 && kQwen4QsaRotaryDim == 64);
+
+// The grid starts with ceil(width / kPool) pool items. Even with kPool - 1
+// retained keys, no call can complete more pools. The queries follow.
+// One warp per head. Warp zero shares the phase with the other heads.
+// Pool-only calls launch a single warp per block and skip the query items.
+__global__ void __launch_bounds__(kPrepareThreads)
+    qsa_prepare_warp_kernel(const __nv_bfloat16* __restrict__ index_q,
+                            const __nv_bfloat16* __restrict__ index_k,
+                            const float* __restrict__ q_norm, const float* __restrict__ k_norm,
+                            float eps, RopeFrequencies freq, RowsView rows, CacheView cache,
+                            float* __restrict__ query) {
+    const int width = rows.width, b = blockIdx.y, live = live_rows(rows, b);
+    const int block = static_cast<int>(blockIdx.x);
+    const int pools = 1 + (width - 1) / kPool;
+    const int h = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int axis = rows.axes == 3 ? lane % 3 : 0;
+    if (block >= pools) {
+        const int item    = block - pools;
+        const auto row    = static_cast<std::int64_t>(b) * width + item;
+        const auto offset = (row * kHeads + h) * kDim;
+        if (item >= live) {
+#pragma unroll
+            for (int j = 0; j < 4; ++j) query[offset + j * 32 + lane] = 0.0F;
+            return;
+        }
+        __shared__ float sine[32], cosine[32];
+        float v[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(index_q[offset + j * 32 + lane]);
+        if (h == 0) {
+            float s, c;
+            qsa_phase(rope_position(rows, item, b, axis), freq, lane, s, c);
+            sine[lane]   = s;
+            cosine[lane] = c;
+        }
+        normalize_index(v, q_norm, eps, lane);
+        query[offset + 64 + lane] = v[2];
+        query[offset + 96 + lane] = v[3];
+        __syncthreads();
+        const float s = sine[lane], c = cosine[lane];
+        query[offset + lane]      = v[0] * c - v[1] * s;
+        query[offset + 32 + lane] = fmaf(v[0], s, v[1] * c);
+        return;
+    }
+    // A warp can read all four keys of a completed pool directly in
+    // rank order. Its first ranks may still belong to the previous call.
+    if (h != 0) return;
+    const int first     = rows.positions[b * width];
+    const int pool      = first / kPool + block;
+    const int head_rank = pool * kPool;
+    if (head_rank + kPool - 1 >= first + live) return;
+    const int table_row = rows.table_rows[b];
+    float sum[4]        = {};
+#pragma unroll
+    for (int m = 0; m < kPool; ++m) {
+        const int rank = head_rank + m;
+        const __nv_bfloat16* key =
+            rank < first
+                ? cache.tail_keys + (static_cast<std::int64_t>(table_row) * kPool + m) * kDim
+                : index_k + (static_cast<std::int64_t>(b) * width + (rank - first)) * kDim;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) sum[j] += __bfloat162float(key[j * 32 + lane]);
+    }
+    const int position = head_rank < first ? cache.tail_positions[table_row * rows.axes + axis]
+                                           : rope_position(rows, head_rank - first, b, axis);
+    float s, c;
+    qsa_phase(position, freq, lane, s, c);
+    auto* out = cache.pooled + pooled_row(table_of(cache, table_row), pool);
+#pragma unroll
+    for (float& x : sum) x *= 1.0F / kPool;
+    normalize_index(sum, k_norm, eps, lane);
+    out[lane] = __float2bfloat16_rn(sum[0] * c - sum[1] * s);
+    // Keep the original contraction: round the high product before the add.
+    out[32 + lane] = __float2bfloat16_rn(fmaf(sum[0], s, __fmul_rn(sum[1], c)));
+    out[64 + lane] = __float2bfloat16_rn(sum[2]);
+    out[96 + lane] = __float2bfloat16_rn(sum[3]);
+}
+
 // Grid (ceil(blocks / P), ceil(W / R), B), P threads: thread t scores pool P x + t for the R rows
 // y R .. y R + R - 1. The CTA's P pooled keys arrive at once (cp.async, coalesced) into shared
 // memory, the queries are broadcast from it. Also zeroes the sequence's block row masks and ticket
@@ -754,8 +850,19 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
     for (int i = 0; i < kQwen4QsaRotaryDim / 2; ++i)
         freq.inverse[i] =
             std::pow(static_cast<double>(norms.rope_theta), -2.0 * i / kQwen4QsaRotaryDim);
-    const dim3 grid((queries ? width : 0) + width / kPool + 1, batch);
-    qsa_prepare_kernel<<<grid, 128, 0, stream>>>(
+    // A joint grid issues full query blocks and one active warp per pool
+    // block. Above half the device thread budget retain the original
+    // balanced grid. Pool-only launches can always use one warp.
+    const int pools = 1 + (width - 1) / kPool;
+    const auto fits = [&] {
+        const auto& device = device_class();
+        const auto blocks  = (static_cast<std::int64_t>(width) + pools) * batch;
+        return blocks <= device.wave(device.max_threads_per_sm / kPrepareThreads) / 2;
+    };
+    const bool warp = !queries || fits();
+    const dim3 grid((queries ? width : 0) + (warp ? pools : 1 + width / kPool), batch);
+    const auto kernel = warp ? qsa_prepare_warp_kernel : qsa_prepare_kernel;
+    kernel<<<grid, queries ? kPrepareThreads : 32, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(index_q.data),
         static_cast<const __nv_bfloat16*>(index_k.data),
         static_cast<const float*>(norms.q_norm.data), static_cast<const float*>(norms.k_norm.data),

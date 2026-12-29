@@ -2152,6 +2152,129 @@ uses relocatable code on generic targets and whole-program compilation on 120a. 
 uses the existing non-RDC archive, preserving all device-link groups. PDL reads only immutable
 weights before the wait.
 
+### Prepare QSA rotary pairs and row sums in their owning warp
+
+- **Regime.** QSA index preparation. In the local graph traces the
+  long-prompt Qwen4 35B decode graph on RTX 5090 has eleven prepares
+  taking 26.4 us per replay. The recorded launch for width four has
+  six blocks, one per query row and two for completed pools. Short
+  calls, tail-only updates and three-axis rotation all remain valid.
+- **Law.** With 128 thread blocks each head has four 32-lane sums.
+  The current code publishes 16 such sums through shared memory,
+  then four 32-value high rotary halves. This costs two barriers.
+  A warp owning one head can perform all four independent reductions
+  at the same offsets in registers and add their results left to right.
+  Each lane already holds both rotary coordinates. A completed pool can
+  also use one warp, at the cost of 16 BF16 inputs per lane and more
+  loads in flight. Per-head rotation repeats the phase four times.
+  Measure the actual balance with an independent phase warp as control.
+- **Forecast.** B changes the query owner only. C changes both paths.
+  D issues one warp per CTA to place the heads on independent SMs.
+  E overlaps the unmodified query reductions with a dedicated phase
+  warp. F uses head warps with a separate phase warp and one barrier.
+  Expect 5–20% at small batches if the removed barriers dominate. In
+  long prompts redundant phase evaluations and the smaller CTAs could
+  erase the gain. This differs from #1896, which moved the existing
+  phase ahead of normalization without changing head ownership.
+- **Acceptance.** Compare all query and pooled cache bytes with master
+  on fragmented cache tables, every starting rank modulo four, query
+  and pool-only calls, padded sequences, axes one and three and various
+  batches. Require at least 1.05x on several cards and no systematic
+  loss over 1% in the retained regime. No phase approximations, cache
+  format, workspace change or summation reorder.
+- **Second pass, before timing.** The sm75 prepare screen hit a BF16
+  high rotary coordinate difference in C at byte 4446. PTX shows that
+  nvcc fused different products for the upper coordinate between the
+  shared and register paths. Pin that fused operation for the new path
+  only. Quarantine any arm with differing bytes and discard all timing
+  records of that arm, even those before a mismatch.
+
+- **Failed approaches.** The extra phase warp in F cost a wave at
+  252–256 query items on RTX 3060. Four query warps in G solved that
+  case only partly. On RTX 3090 at 656 rows G took 3.733 us against
+  3.541 us. Packing four pools in a CTA lost at B8 T63 on RTX 4090,
+  2.411 us against 2.261 us. P put one pool per CTA before the query
+  CTAs. A call of W columns with L keys cached completes at most
+  floor(((L mod 4) + W) / 4) ≤ ceil(W / 4) pools. Thus T4 needs one
+  such CTA per batch row, previously two. With joint calls limited to
+  the sparse width (16) and arbitrary B, P still lost at B32 T15 on
+  RTX 3060, B64 T8 on RTX 4070 Ti and B128 T16 on RTX 5090. The issue
+  is total block count. In joint calls, each full-sized pool block
+  retires three warps early.
+- **W forecast before timing.** Use P's warp ownership when the joint
+  grid fits in half the device thread budget, reserving headroom for
+  register pressure and overlapping work. Larger grids keep the
+  original balanced launch. Pool-only launches use one warp at all
+  widths. Predict 5–15% on small grids, no systematic change above
+  the cutoff. Keep the byte and speed checks and add shapes on both
+  sides of that cutoff at batches 1, 2, 4, 8, 16 and 32.
+
+**W results against 2206ee76a.** Rebuild both index.cu translation
+units and call the public prepare operation. Compare every query
+and pooled cache byte before timing. Include 1024 untimed inputs
+per device with widths 1–64, all four tail lengths, zero live rows,
+one and three axes, shuffled pages and both query and pool-only
+requests. The timed sweep includes batches up to 256 and positions
+up to 123456 plus batch offsets. Record 24 alternating ABBA/BAAB
+rounds, 48 calls per graph, up to 24 different input sets, seed
+59111. For each shape divide A's sum of both legs by B's and take
+the median over rounds. The counts use unrounded ratios. Loss
+means B takes over 1% longer. Times in us are medians of individual
+shape medians, so their ratio can differ from the paired speedup.
+
+| Device | Changed, ≥1.05x | Median | Min | Losses | Unchanged, ≥1.05x | Median | Min | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2080 Ti | 186/221 | 1.089x | 0.999x | 0 | 0/124 | 1.001x | 0.965x | 14 |
+| 3060 | 208/218 | 1.096x | 1.011x | 0 | 0/127 | 1.000x | 0.997x | 0 |
+| 3090 | 197/244 | 1.077x | 1.000x | 0 | 0/101 | 1.000x | 0.996x | 0 |
+| 4060 Ti | 185/222 | 1.083x | 0.987x | 1 | 0/123 | 1.000x | 0.995x | 0 |
+| 4070 Ti | 219/242 | 1.093x | 1.029x | 0 | 0/103 | 1.000x | 0.995x | 0 |
+| 4070 Ti Super | 237/244 | 1.101x | 1.030x | 0 | 0/101 | 1.000x | 0.998x | 0 |
+| 4090 | 252/263 | 1.097x | 1.022x | 0 | 0/82 | 1.000x | 0.996x | 0 |
+| 5070 Ti | 208/244 | 1.110x | 1.026x | 0 | 0/101 | 1.000x | 0.992x | 0 |
+| 5090 | 223/263 | 1.109x | 1.000x | 0 | 0/82 | 1.000x | 0.997x | 0 |
+| Quadro GV100 | 248/265 | 1.104x | 0.996x | 0 | 0/80 | 1.000x | 0.991x | 0 |
+| All | 2163/2426 | 1.095x | 0.987x | 1 | 0/1024 | 1.000x | 0.965x | 14 |
+
+The changed path measured 1.995 to 1.792 us. Its slowest ratio was
+0.9870x on 4060 Ti, B8 T4. The full sweep, controls included,
+had 2163/3450 at 1.05x, median 1.072x, minimum 0.965x. The worst unchanged
+ratio was 0.9654x on 2080 Ti at B1 T545. On CUDA 13.2 the
+retained kernel's encoded instructions matched master in sm75, sm86,
+sm89 and sm120a builds. The new kernel also matched P's instructions
+in all four builds. At sm86 both use 35 registers. Static shared memory
+fell from 720 to 256 bytes. The warp version has a 32-byte stack frame
+for the library's large-angle path and no spill traffic reported by ptxas.
+
+**Recorded Qwen4 35B-A3B UD-IQ1_S.** Capture query and key inputs,
+norms, positions, completed pool outputs and tail keys in two single
+requests on RTX 3060. Reconstruct the cache page bindings and replay
+the isolated operation. Eight single-token groups, five width-four
+groups (one to eleven layers), first positions 181–190 and 3019–3025.
+Use four separate allocations per layer, two cycles and 24 paired
+rounds. Every A and B output matched the recorded bytes.
+
+| Device | A us | W us | ≥1.05x | Median | Min | Losses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2080 Ti | 3.265 | 3.055 | 13/13 | 1.088x | 1.063x | 0 |
+| 3060 | 2.432 | 2.228 | 13/13 | 1.086x | 1.073x | 0 |
+| 3090 | 2.624 | 2.432 | 13/13 | 1.079x | 1.062x | 0 |
+| 4060 Ti | 1.984 | 1.792 | 8/13 | 1.072x | 1.030x | 0 |
+| 4070 Ti | 1.920 | 1.792 | 13/13 | 1.071x | 1.071x | 0 |
+| 4070 Ti Super | 1.975 | 1.856 | 11/13 | 1.067x | 1.034x | 0 |
+| 4090 | 2.103 | 1.920 | 13/13 | 1.093x | 1.061x | 0 |
+| 5070 Ti | 1.792 | 1.587 | 8/13 | 1.100x | 1.000x | 0 |
+| 5090 | 1.785 | 1.642 | 13/13 | 1.082x | 1.062x | 0 |
+| Quadro GV100 | 3.828 | 3.648 | 10/13 | 1.118x | 1.044x | 0 |
+| All | 2.024 | 1.880 | 115/130 | 1.079x | 1.000x | 0 |
+
+The recorded median was within the forecast. At width one,
+79/80 at 1.05x, median 1.086x, minimum 1.046x. At width four,
+36/50 at 1.05x, median 1.070x, minimum 1.000x. The smallest
+recorded gain was on 5070 Ti, width 4 at position 3019.
+These measurements cover only the prepare kernel in CUDA graphs.
+They exclude host dispatch time, overlap and request throughput.
+
 ### AD. The Qwen4 PLE / engram kernels (`src/ops/qwen4_ple/qwen4_ple.cu`)
 - **Regime.** Qwen4-35B-A3B (GGUF `qwen4exp`) layer 1, T 1-8 a stream (decode and verify), plus
   prefill chunks. The ops have no counterpart in another family: the n-gram hash and the gather
