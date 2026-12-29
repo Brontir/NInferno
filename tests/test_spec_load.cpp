@@ -122,7 +122,7 @@ int main() {
         const auto floor_of        = [&](const char* config, std::int32_t streams) {
             return sp::priced_chain_floor(p, sp::SpecConfig::parse(config), streams);
         };
-        expect(floor_of("mtp:3", 1) && near(*floor_of("mtp:3", 1), 0.718, 2e-3),
+        expect(floor_of("mtp:3", 1) && near(*floor_of("mtp:3", 1), 0.719613, 1e-5),
                "a draft of 0.31 tokens' time goes on at 0.72");
         expect(floor_of("mtp:3+head", 1).has_value(), "a head nobody priced reads the other one's");
         expect(!floor_of("mtp:3", 2) && !floor_of("mtp:3", 3) && !floor_of("mtp:2", 1),
