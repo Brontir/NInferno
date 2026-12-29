@@ -45,6 +45,7 @@ constexpr int kKvHeads = 2;
 // The kernel's MMA rows are a tile's (token, head) pairs in order, row = token * Group + head, 16
 // a row group: at Group 8 a row group is two tokens' heads, at 12 the tokens straddle row groups.
 constexpr bool supported_group(int group) { return group == 8 || group == 12; }
+
 constexpr int kTileBlocks   = 8;
 constexpr int kTileKeys     = kTileBlocks * kPool; // 32
 constexpr int kPrefillGroup = 8;                   // rows a group when W > 16

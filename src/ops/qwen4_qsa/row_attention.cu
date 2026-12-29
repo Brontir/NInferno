@@ -2,6 +2,7 @@
 #include "ops/qwen4_qsa/row_attention.h"
 
 #include "core/device.h"
+#include "core/device_class.h"
 #include "core/per_device.h"
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
@@ -38,6 +39,14 @@ std::int32_t row_groups(std::int32_t width, std::int32_t batch) {
 }
 
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+// The longest context they do it over. A CTA a row waits for the L2, whose width goes by the memory
+// bus; one of four rows for its steps, which grow with the union of their choices and are the
+// longest, against that, on Blackwell.
+int group_keys_limit(DeviceExecutionView execution) {
+    const bool narrow = 3.3 * execution.multiprocessor_count > device_class().facts.bus_bits;
+    return NINFERNO_BUILD_ARCH < 120 || narrow ? 48 * 1024 : 20 * 1024;
+}
+
 template <class Launch>
 void for_group(int heads, const Launch& launch) {
     if (heads == 8 * kRowKvHeads)
@@ -75,7 +84,7 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
     const int all             = rows.width * rows.batch;
     const float scale_l2      = 0.0625F * kLog2E;
     const cudaStream_t stream = execution.stream;
-    if (all >= group_rows_floor(execution)) {
+    if (all >= group_rows_floor(execution) && words * 32 * kPool <= group_keys_limit(execution)) {
         const int groups = row_groups(rows.width, rows.batch);
         auto* plans =
             static_cast<std::uint32_t*>(workspace.alloc(DType::I32, {kRowPlanWords, groups}).data);
