@@ -87,9 +87,9 @@ generic::LiveCheckResult host_device_check() {
         }
     }
     generic::LiveCheckResult r;
-    r.checked     = reads.size();
-    unsigned seen = 0;
-    int full      = 0;
+    r.checked        = reads.size();
+    unsigned seen    = 0;
+    int full         = 0;
     unsigned compact = 0;
     bool plain = false, packet = false, store = false;
     for (const auto& read : reads) {

@@ -572,8 +572,8 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 const auto up         = ple->slice(0, i * pw, pw);
                 const auto policy_of  = [&](const auto& projection) {
                     return activations == Activations::Verify
-                               ? ops::verify_linear_policy(projection.policy)
-                               : projection.policy;
+                                ? ops::verify_linear_policy(projection.policy)
+                                : projection.policy;
                 };
                 if (!ops::try_gemma4_ple_gate(x, layer.ple_gate.weight, up, gated,
                                               policy_of(layer.ple_gate), work_, s)) {
