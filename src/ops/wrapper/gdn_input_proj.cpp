@@ -753,8 +753,8 @@ std::size_t gdn_input_proj_conv_snapshot_workspace_capacity_bytes(
     if (detail::fp8_row_scaled(parent_qtype) &&
         parent_rows == detail::Fp8N16384K5120::kOutputRows &&
         input_rows == detail::Fp8N16384K5120::kInputRows) {
-        return detail::fp8_gdn_snapshot_workspace_capacity_bytes(policy, batch_size, min_width,
-                                                                 max_width);
+        return detail::fp8_gdn_snapshot_workspace_capacity_bytes(parent_qtype, policy, batch_size,
+                                                                 min_width, max_width);
     }
     if (q8_parent(parent_qtype, parent_rows, input_rows)) {
         (void)resolve_q8_conv_plan(min_width, batch_size);

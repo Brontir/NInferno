@@ -1,7 +1,7 @@
 // The FP8 kernels read a row's multiplier as a BF16 or as an FP32 word. Each op of a registered
 // shape is checked at both, over the widths where its schedules change:
 //   - the same multipliers in either word give the same bytes, where both run on the kernels of
-//     the shape (fp8_shape_kernels);
+//     the shape (fp8_shape_kernels, fp8_narrow_generic);
 //   - an FP32 multiplier no BF16 word holds is applied whole. The other tests' bounds are wider
 //     than the error of rounding it to BF16, so here every token has one nonzero value: its output
 //     is one product, which has to be the BF16 value nearest to the exact one.
@@ -12,6 +12,7 @@
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
 
@@ -238,8 +239,7 @@ int check(const Case& c) {
     const DeviceBuffer dense     = to_device(
         qw::patterned_input(c.k, kWidest, 7U, qw::detail::PatternPlane::Activation, 1.0F / 256.0F));
 
-    const bool one_kernel = fp8_mma_available();
-    int failures          = 0;
+    int failures = 0;
     for (const bool prefill : {false, true}) {
         const ops::ScopedPrefillRoutes routes(prefill);
         for (const ops::LinearPolicy policy :
@@ -249,6 +249,8 @@ int check(const Case& c) {
                     std::string(c.name) + " [" + std::to_string(c.n) + "," + std::to_string(c.k) +
                     "] " + (policy == ops::LinearPolicy::A16Only ? "a16" : "a8") +
                     (prefill ? " prefill" : "") + " T=" + std::to_string(tokens);
+                const bool one_kernel = ops::detail::fp8_shape_kernels(kF32Scales) &&
+                                        !ops::detail::fp8_narrow_generic(kF32Scales, c.k, tokens);
                 if (one_kernel && run(c, bf16.weight, dense, tokens, policy) !=
                                       run(c, same.weight, dense, tokens, policy)) {
                     std::cerr << label << ": FP32 words of BF16 multipliers change the output\n";

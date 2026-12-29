@@ -2,6 +2,7 @@
 
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/shape_routes.h"
+#include "ops/generic/generic_gemm.h"
 #include "ops/linear/fp8/fp8_shapes.h"
 #include "ops/linear/fp8/fp8_format.h"
 #include "ops/linear/fp8/fp8_policy.h"
@@ -52,7 +53,12 @@ void fp8_dispatch(const Tensor& x, const Weight& weight, Tensor& out, LinearPoli
         if (const auto pinned = pinned_shape_quantized(tokens, std::nullopt)) a8 = *pinned;
     }
     note_shape_activations(tokens, std::nullopt, a8);
-    if (!a8) return shape.a16(x, weight, out, stream);
+    if (!a8) {
+        if (!fp8_narrow_generic(weight.qtype, weight.k, x.ne[1]))
+            return shape.a16(x, weight, out, stream);
+        return generic::run(generic::store_call(x, weight, out), LinearPolicy::A16Only, nullptr,
+                            stream);
+    }
     if (workspace == nullptr)
         throw std::invalid_argument("fp8 A8 linear requires caller workspace");
     auto scope         = workspace->scope();
