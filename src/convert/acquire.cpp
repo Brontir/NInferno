@@ -588,8 +588,16 @@ std::optional<ConvertedName> converted_name(const fs::path& artifact) {
 
 namespace {
 
+// Whether `artifact` was converted from a file that only its name takes (FetchResult::by_name): a
+// repository may hold two models under one label, and the label is the other one's.
+bool taken_by_name(const fs::path& artifact) {
+    std::error_code ec;
+    return fs::exists(artifact.string() + ".by-name", ec);
+}
+
 // The complete conversions in `commit_dir` converted_artifact chooses from: those matching `quant`
-// and `recipe`, narrowed to the one whose own label `quant` is where it is part of another's.
+// and `recipe`, narrowed to the one whose own label `quant` is where it is part of another's. One
+// that only its name takes matches that name alone.
 std::vector<fs::path> converted_matches(const fs::path& commit_dir, const std::string& quant,
                                         const std::string& recipe) {
     const int width = quant_width_tag(quant);
@@ -599,6 +607,11 @@ std::vector<fs::path> converted_matches(const fs::path& commit_dir, const std::s
         const auto path = entry.path();
         const auto name = converted_name(path);
         if (!name || !complete(path, false) || (!recipe.empty() && name->recipe != recipe)) {
+            continue;
+        }
+        if (taken_by_name(path)) {
+            const auto file = quant.substr(quant.find_last_of('/') + 1);
+            if (ascii_lower(file) == ascii_lower(name->stem)) { found.emplace_back(path, *name); }
             continue;
         }
         const bool matches =
@@ -1521,6 +1534,7 @@ static AcquiredModel acquire(const std::string& spec, AcquireOptions options) {
                 !own.empty()) {
                 write_file_atomic(out.artifact.string() + ".snapshot-resources", own);
             }
+            if (fetched.by_name) { write_file_atomic(out.artifact.string() + ".by-name", "\n"); }
         } catch (const std::exception&) {}
     };
     // Whatever fails here, the model itself is served as it was before drafters were planned.

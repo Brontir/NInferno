@@ -702,6 +702,33 @@ int main() {
         }
         check(legacy_walk == std::vector<fs::path>{legacy_dir / name},
               "an older release's walk never sees the epoch's conversion");
+        // Another model of the repository under the same label, converted by its name (#1777): a
+        // start that names the label does not get it, whether the label's own conversion is there
+        // or not; its name does.
+        const std::string small = "q-0.6B-Q4_K_M.qwen4_gguf.ninferno";
+        std::ofstream(epoch_dir / small) << "x";
+        std::ofstream(epoch_dir / (small + ".conversion.json"))
+            << R"({"components": {"text": {}, "dflash": {}}})";
+        std::ofstream(epoch_dir / (small + ".by-name")) << "\n";
+        const auto kept_as = [&](const std::string& quant) {
+            const auto found = cv::kept_artifact(root / "hub", "org/q-GGUF", "", quant, "");
+            return found ? found->filename().string() : std::string();
+        };
+        check(kept_as("Q4_K_M") == name && kept_as("4bit") == name && kept_as("") == name &&
+                  kept_as("q-0.6B-Q4_K_M") == small && kept_as("old/q-0.6b-q4_k_m") == small,
+              "a conversion taken by its name answered to a label, or not to its name");
+        fs::rename(epoch_dir / name, epoch_dir / "kept.aside");
+        fs::remove_all(legacy_dir);
+        check(kept_as("Q4_K_M").empty() && kept_as("").empty() &&
+                  !cv::cached_conversion_with_drafters(root / "hub", "org/q-GGUF", "", "Q4_K_M"),
+              "with the label's own conversion gone, another model's was taken for it");
+        fs::rename(epoch_dir / "kept.aside", epoch_dir / name);
+        for (const char* suffix : {"", ".conversion.json", ".by-name"}) {
+            fs::remove(epoch_dir / (small + suffix));
+        }
+        fs::create_directories(legacy_dir);
+        std::ofstream(legacy_dir / name) << "x";
+        std::ofstream(legacy_dir / (name + ".conversion.json")) << R"({"components": {"text": {}}})";
         const auto stamp = cv::conversions_stamp(root / "hub", "org/q-GGUF");
         std::ofstream(epoch_dir / name) << "written again";
         check(cv::conversions_stamp(root / "hub", "org/q-GGUF") != stamp,
