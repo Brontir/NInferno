@@ -252,6 +252,11 @@ struct Profile {
     // 1 on as far as 15 drafts a row and the price go (not for a MoE). Priced with joint_scale. Not
     // written to a profile file; empty where nobody priced it (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
+    // The price of one draft more a row (Profile::side_price's peer for a longer chain): the round
+    // of k + 1 drafts over the round of k, less one, by the label at k (MTP's) and number of
+    // streams. Priced with joint_scale. Not written to a profile file; empty where nobody priced
+    // it.
+    std::map<std::string, std::map<std::int32_t, double>> next_draft;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
     // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
@@ -424,6 +429,22 @@ struct ColumnsServed {
 // rounds. A configuration not priced with its proposal head is read as with the other.
 [[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
                                               std::int32_t streams);
+
+// The least chance a chain of `config` should hold at for its drafter to go on by a draft, in a
+// launch of `streams` rows whose chains stop themselves (SpeculativeOptions::sure_chains). A round
+// of k drafts yields E tokens in the time t, and a draft more takes c x t (Profile::next_draft),
+// the time of c x E tokens. It is worth that where the chain holds to its end and the draft too.
+// The drafter knows the first at that point and not the second: over the rounds recorded of Qwen4
+// on an RTX 3090 and an RTX 5090 and of Gemma 4 12B on an RTX 4070 Ti SUPER the floor of the least
+// time is
+//
+//     (c x E / 0.7)^0.4,
+//
+// flat around it: a floor 0.15 off costs at most 1 % of the time. E is the mix's, as
+// priced_side_drafts has it. nullopt where the draft is not priced, or nothing is known of the
+// chain's rounds.
+[[nodiscard]] std::optional<double>
+priced_chain_floor(const Profile& profile, const SpecConfig& config, std::int32_t streams);
 
 // ---------------------------------------------------------------------------------------------
 // Published profiles: the "profiles" list of a registry model entry or a bundle declaration, one

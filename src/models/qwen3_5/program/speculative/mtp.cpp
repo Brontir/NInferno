@@ -3,6 +3,7 @@
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/program/context.h"
+#include "models/qwen3_5/program/speculative/draft_chain.h"
 #include "core/nvtx.h"
 #include "ninferno/ops/mtp_round.h"
 #include "ninferno/ops/scatter.h"
@@ -77,7 +78,7 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
         const std::uint32_t depth = state.draft_depth == 0 ? k : state.draft_depth;
         if (batch_size <= 0 || batch_size > static_cast<std::int32_t>(kMaximumConcurrency) ||
             !holds_rows(static_cast<std::uint64_t>(batch_size), k) ||
-            depth > std::min(k, kMaximumMtpDraftTokens) || state.mtp_cache == nullptr) {
+            depth > kMaximumMtpDraftTokens || state.mtp_cache == nullptr) {
             throw std::logic_error("MTP decode batch state is incomplete");
         }
 
@@ -156,56 +157,39 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     fb.ar_hidden, state.execution.device.stream);
 
-            // Draft step `step`, with its best tokens where the engine verifies side drafts.
-            const auto propose = [&](const Tensor& hidden, std::uint32_t step) {
-                static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
-                const auto i  = static_cast<std::int32_t>(step);
-                Tensor logits = fb.proposal_logits;
-                Tensor drafts = fb.next_drafts.slice(1, i, 1).view({batch_size});
-                if (!state.side_drafts) {
-                    card.mtp_propose_batch(hidden, logits, drafts);
-                    return;
-                }
-                ops::DraftChoices choices{
-                    fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, batch_size}),
-                    fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, batch_size}),
-                    fb.choices_arrived};
-                card.mtp_propose_batch(hidden, logits, drafts, &choices);
-            };
-            propose(fb.ar_hidden, 0);
-            // Each step reads one hidden buffer and writes the other, then they trade places;
-            // the last step's hidden ends in fb.ar_hidden (copied once when it lands in the other).
+            // Each step past the first reads one hidden buffer and writes the other, then they
+            // trade places.
             Tensor current = fb.ar_hidden;
             Tensor spare   = fb.next_hidden;
-            for (std::uint32_t step = 0; step + 1 < depth; ++step) {
-                Tensor previous =
-                    fb.next_drafts.slice(1, static_cast<std::int32_t>(step), 1).view({batch_size});
-                Tensor position = fb.ar_positions.slice(1, static_cast<std::int32_t>(step), 1)
-                                      .view({1, batch_size});
-                Tensor rope = fb.ar_rope_positions.slice(1, static_cast<std::int32_t>(step), 1)
-                                  .view({1, batch_size});
-                Tensor valid = fb.ar_valid_columns.slice(1, static_cast<std::int32_t>(step), 1)
-                                   .view({batch_size});
-                Tensor previous_batch = previous.view({1, batch_size});
-                // The carried hidden's width (Qwen4: its whole residual).
-                Tensor hidden_batch      = current.view({current.ne[0], 1, batch_size});
-                Tensor next_hidden_batch = spare.view({spare.ne[0], 1, batch_size});
-                card.mtp_forward_decode_batch(previous_batch, hidden_batch, position, rope, valid,
-                                              fb.mtp_kv_table_rows, envelopes.ar[step],
-                                              next_hidden_batch);
-                propose(spare, step + 1);
-                std::swap(current, spare);
-            }
-            if (current.data != fb.ar_hidden.data) {
-                CUDA_CHECK(cudaMemcpyAsync(fb.ar_hidden.data, current.data, fb.ar_hidden.bytes(),
-                                           cudaMemcpyDeviceToDevice,
-                                           state.execution.device.stream));
-            }
+            draft_chain(state, fb, depth, [&](std::uint32_t step) {
+                const auto i = static_cast<std::int32_t>(step);
+                if (step != 0) {
+                    const auto of   = [&](const Tensor& steps) { return steps.slice(1, i - 1, 1); };
+                    Tensor previous = of(fb.next_drafts).view({1, batch_size});
+                    Tensor position = of(fb.ar_positions).view({1, batch_size});
+                    Tensor rope     = of(fb.ar_rope_positions).view({1, batch_size});
+                    Tensor valid    = of(fb.ar_valid_columns).view({batch_size});
+                    // The carried hidden's width (Qwen4: its whole residual).
+                    Tensor hidden = current.view({current.ne[0], 1, batch_size});
+                    Tensor next   = spare.view({spare.ne[0], 1, batch_size});
+                    card.mtp_forward_decode_batch(previous, hidden, position, rope, valid,
+                                                  fb.mtp_kv_table_rows, envelopes.ar[step - 1],
+                                                  next);
+                    std::swap(current, spare);
+                }
+                Tensor logits = fb.proposal_logits;
+                Tensor drafts = fb.next_drafts.slice(1, i, 1).view({batch_size});
+                // With its best tokens where the engine asks for them.
+                ops::DraftChoices choices;
+                if (state.draft_choices) { choices = step_choices(fb, step); }
+                card.mtp_propose_batch(current, logits, drafts,
+                                       state.draft_choices ? &choices : nullptr);
+            });
         }
 
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                 state.side_drafts ? sizeof(qwen3_5::MtpDecodeEgress)
-                                                   : qwen3_5::kMtpDecodeChainEgressBytes,
+                                 state.draft_choices ? sizeof(qwen3_5::MtpDecodeEgress)
+                                                     : qwen3_5::kMtpDecodeChainEgressBytes,
                                  state.execution.device.stream);
     };
 }

@@ -531,7 +531,8 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 [[nodiscard]] std::uint32_t speculative_window(const SpeculativeOptions& options) noexcept;
 // A bound depth the menu does not capture costs the Engine a set of speculative graphs of its own
 // (about 130 MiB for DFlash at C=8). When that does not fit, a product moves each such bound to the
-// deepest captured depth within it (the shallowest captured depth when none is) and retries. A
+// deepest captured depth within it (the shallowest captured depth when none is) and retries, and
+// gives up the chains that stop themselves, whose depths are windows of their own. A
 // bound whose lanes exceed `max_concurrency` plans nothing (no step is that wide) and stays. True
 // when a bound moved, so a retry can plan differently.
 [[nodiscard]] bool snap_load_to_captured(SpeculativeOptions& options,
@@ -546,5 +547,20 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 // (drafter_priced_profile): what a named --spec mtp or dflash2 takes.
 [[nodiscard]] std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                                          const SpeculationSubject& subject);
+
+// The chains that stop themselves of a speculation whose depth the products chose
+// (SpeculativeOptions::sure_chains; a --draft-tokens is the depth its rounds draft at): a launch of
+// one row goes on while the chain's chance is at least spec::priced_chain_floor's, to
+// kDeepestSureChain drafts or the model's deepest (`deepest`). A launch of more rows verifies every
+// row at the width of its longest chain, and drafts on for the sake of some of its rows: chains
+// that stopped themselves were as fast as fixed ones at two requests and 4 to 5 % slower at four
+// (Qwen4 35B, RTX 3090), so those keep the depth the load bounds give them. Empty for a backend but
+// MTP, or where `priced` does not price another draft.
+[[nodiscard]] std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                                         const spec::Profile& priced,
+                                                         std::int32_t deepest);
+[[nodiscard]] std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                                         const SpeculationSubject& subject);
+inline constexpr std::uint32_t kDeepestSureChain = 9;
 
 } // namespace ninferno::product

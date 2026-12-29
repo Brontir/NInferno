@@ -210,6 +210,10 @@ carried = post_projection(h)                    # H -> backbone
 The drafter's layers follow the target's sandwich schedule without an expert branch. The prefill
 writes the first carried state; every accepted round writes the state behind its new pending token.
 
+### Chains that stop themselves
+
+As [the Qwen family's](qwen3_5-model.md#chains-that-stop-themselves), to nine drafts.
+
 ### Side drafts
 
 A round ends where the target takes another token than the chain's. In 33 to 40 % of those breaks it

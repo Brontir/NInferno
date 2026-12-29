@@ -272,6 +272,28 @@ synchronization, and the pending batch resolves the plain rows one by one and th
 launch's rows in launch order. A plain row's drafter state stops at its switch: it never
 speculates again and its endpoint is not catalogued for reuse.
 
+### Chains that stop themselves
+
+Another draft takes a step of the drafter and a column of the next verify. It is worth them only
+where the chain before it holds, and how probable that is the drafter says itself: the product of the
+probabilities it gave its drafts (`ops::draft_choices`). In a launch of one row the round drafts on
+while that product is at least a floor (`SpeculativeOptions::sure_chains`, DECISIONS 274).
+
+- **On the device.** Every draft step past the first is a part of the graph inside the one before
+  (`DecodeGraphDefinition::part`, a conditional node). `ops::draft_chain_continue` multiplies the
+  chance, sets the next part's condition or ends the chain in `next_extents`
+  (`speculative/draft_chain.h`, one loop for this family and Gemma 4). A part costs about 9 us.
+  The first launch after a graph is instantiated or updated runs every part
+  (`MtpDecodeIngress::run_all_steps`): one the driver has never run keeps every kernel slower.
+- **The next verify** runs in the narrowest window that holds what was drafted: every depth to the
+  entry's most is captured for one row. A draft made is verified; a second floor for the verify gained
+  nothing.
+- **The floor** is `(c E / 0.7)^0.4`, `c` the price of one more draft over the round's and `E` the
+  tokens a round yields (`spec::priced_chain_floor`).
+- **Not** in launches of more rows, where the width is the longest chain's; nor in the first round
+  after a prefill, which drafts at the default depth, for a request that names its depth, or without
+  CUDA graphs. Rounds of such chains feed no watchdog, whose floor is a depth's.
+
 ### Side drafts
 
 A side draft (`--side-drafts`) is one of the drafter's next choices for a place of the chain,

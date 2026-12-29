@@ -2127,6 +2127,36 @@ int main() {
                               plan::launch_window_shapes(masked, 4)[0].drafts == 5,
                           "side drafts are MTP's");
 
+        // Chains that stop themselves (SpeculativeOptions::sure_chains): one row's launches have a
+        // window for every depth to the entry's most, beside the load bound's for more rows; the
+        // rows of an entry past the engine's count for nothing.
+        ninferno::SpeculativeOptions stopping;
+        stopping.backend            = SpeculativeBackend::Mtp;
+        stopping.draft_tokens       = 3;
+        stopping.load               = {{.lanes = 2, .draft_tokens = 2}};
+        stopping.ngram_draft_tokens = 0;
+        stopping.sure_chains        = {{.rows = 1, .most = 5, .floor = 0.7F},
+                                       {.rows = 8, .most = 5, .floor = 0.7F}};
+        const auto stop_shapes      = plan::launch_window_shapes(stopping, 4);
+        const auto stop_batches =
+            plan::launch_window_batches(stop_shapes, stopping.load, 4, 4, stopping.sure_chains);
+        failures +=
+            check(stop_shapes.size() == 5 && plan::launch_window_of(stop_shapes, 1, 1) == 0U &&
+                      plan::launch_window_of(stop_shapes, 2, 1) == 1U &&
+                      plan::launch_window_of(stop_shapes, 5, 1) == 4U &&
+                      plan::launch_window_of(stop_shapes, 1, 2) == 1U &&
+                      stop_batches ==
+                          std::vector<std::uint32_t>{batches({1}), batches({1, 2, 3, 4}),
+                                                     batches({1}), batches({1}), batches({1})},
+                  "a chain that stops itself has a window for each of its depths");
+        failures += check(plan::sure_chains_of(stopping.sure_chains, 1)->most == 5 &&
+                              plan::sure_chains_of(stopping.sure_chains, 2) == nullptr,
+                          "only the rows an entry names stop their chains");
+        failures += check(ninferno::product::snap_load_to_captured(stopping, 4) &&
+                              stopping.sure_chains.empty() &&
+                              plan::launch_window_shapes(stopping, 4).size() == 1,
+                          "a start short of graph memory drafts at its one depth");
+
         // Which places a row's columns hold: the likeliest to bring a token, a place's chance being
         // that the target takes every draft before it and then it (choose_draft_columns).
         {

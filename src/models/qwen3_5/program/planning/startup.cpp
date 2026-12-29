@@ -237,6 +237,13 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
                                         std::to_string(maximum_mtp_draft_tokens) +
                                         "] for this model");
         }
+        for (const SureChains& chains : options.speculative.sure_chains) {
+            if (chains.rows == 0 || chains.most > maximum_mtp_draft_tokens ||
+                !(chains.floor > 0.0F && chains.floor < 1.0F)) {
+                throw std::invalid_argument("a chain that stops itself needs rows, a floor within "
+                                            "(0,1) and a depth of the model's");
+            }
+        }
         break;
     case SpeculativeBackend::DFlash:
     case SpeculativeBackend::DFlash2:

@@ -11859,6 +11859,34 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 **What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.
 
+## 274. One request drafts on while its chain probably holds: +2 to +6 % (29.12, five boards; reverses 44)
+
+**Question.** The best MTP depth is one number a start: three drafts for Qwen4 on most boards. By the text it is anything from one, in prose, to eight, where a file is written out. Entry 44 left the depth to the start, because a choice by the text needs a sign that comes before the drafts do. The drafter has one: the probability it gives each of its own drafts.
+
+**What the sign is worth.** Replayed over the rounds of forty questions, the product of the probabilities so far says how often a chain of that length held, within a few points at every depth, for Qwen4 and for Gemma 4. No table is needed.
+
+**Decision.** In a launch of one row the chain goes on while the product is at least a floor, to nine drafts or the model's deepest, and the next verify runs in the narrowest window that holds it.
+
+- **The floor** is `(c E / 0.7)^0.4`: `c` the price of one more draft over the round's, `E` the tokens a round yields, both from the profile priced for the card. It came out at 0.63 for Qwen4 on an RTX 3090, 0.61 on an RTX 5090, 0.39 for Gemma 4 12B on an RTX 4070 Ti Super. The gain is flat around it.
+- **One row only.** The verify is as wide as its longest chain, so more rows pay for each other's columns: 0 % at two requests, -4 to -5 % at four, in a lab build that let them.
+- **An explicit `--draft-tokens`** and a request that names its depth keep theirs.
+
+**Measured.** Automatic starts of one build with `--stop-chains auto` and `off` in turn, two servers each, forty ordinary questions, tokens a second:
+
+| board | model | off | auto |
+|---|---|---:|---:|
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 507.9 | 527.7 (+3.9 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 464.2 | 491.8 (+5.9 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 433.2 | 441.1 (+1.8 %) |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 231.0 | 240.3 (+4.0 %) |
+| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 325.8 | 345.9 (+6.2 %) |
+
+Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
+
+**The trap.** At four requests, where no chain stops itself, Qwen4 lost 2 % on the RTX 3090, 4090 and 5090. The graphs of one-row launches hold conditional parts. When a launch skips a part that has not run since its graph was instantiated or updated, the driver stays in the slow state of an upload that is not launched: a small kernel, anywhere in the process, takes 1.13 us instead of 0.86 until the part runs once. The round of 995 kernels took 11.97 ms instead of 11.77. So the first launch after either runs every part, and the chains end where they would have (`DecodeGraphExecutable::parts_unrun`). The RTX 3090 then ran four requests at 168.7 with `auto` and 169.0 with `off`.
+
+**What would reverse it.** A drafter whose probabilities do not say how often it is right: its chains would stop in the wrong places, and a fixed depth would win on the forty questions.
+
 ## 275. Qwen4's MTP block, which the NVFP4 checkpoint leaves in BF16, drafts in Q8 (29.12, one board)
 
 **Question.** Of a round of `kenwaylabs/Qwen4-35B-A3B-NVFP4` on an RTX 5090 a draft step takes 215 us. The ranked head in Q4 is 68 of them. Most of the rest are the matrices of the MTP block, which the checkpoint keeps in BF16: the experts 36, the attention's output 25, the input projection 12. Of the target's own matrices none is that wide.
