@@ -5,7 +5,7 @@
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
-#include "models/qwen3_5/program/planning/copy_proposal.h"
+#include "models/qwen3_5/program/planning/copy_finder.h"
 #include "core/debug_poison.h"
 #include "core/nvtx.h"
 #include "core/device.h"
@@ -318,6 +318,9 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
     request.copy_count       = 0;
     request.copied_drafts    = 0;
     request.copies           = {};
+    request.copy_finder      = {};
+    request.copy_hints =
+        request.prefill ? std::move(request.prefill->prompt.copy_hints) : CopyHints{};
     request.watchdog         = spec::AcceptanceWatchdog(spec::WatchdogPolicy{
                 .floor_tokens_per_round =
             speculation.acceptance_floor,
@@ -801,9 +804,9 @@ std::size_t ProgramImpl::launch_window_for(std::uint32_t drafts, std::uint32_t b
     throw std::logic_error("no speculative launch window covers the step's rows");
 }
 
-// Copies (SpeculativeOptions::ngram_draft_tokens): what followed the most recent longest occurrence
-// of a row's last tokens is a second drafter of its tree (choose_draft_columns). None for a row
-// whose drafting stopped, or whose depth caps its drafts (a depth the client named), nor for a
+// Copies (SpeculativeOptions::ngram_draft_tokens): what follows the place of its context a row's
+// text copies from (CopyFinder) is a second drafter of its tree (choose_draft_columns). None for a
+// row whose drafting stopped, or whose depth caps its drafts (a depth the client named), nor for a
 // constrained DFlash row, whose masks follow its drafter's chain. The launch takes the copy window
 // where the copies promise enough tokens past its own window's drafts (copy_window_pays), and one
 // row's copy goes alone where that brings more a second (copy_alone_pays; no row with a token
@@ -836,9 +839,8 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
             std::min({static_cast<std::size_t>(copy_window_drafts), request.copy.size(),
                       static_cast<std::size_t>(remaining > 1 ? remaining - 1 : 0U),
                       static_cast<std::size_t>(capacity - sequence.execution_frontier - 1U)});
-        const CopyProposal copy =
-            copy_proposal(std::span<const TokenId>(sequence.ledger.data(), sequence.ledger.size()),
-                          copy_min_match, limit, request.copy.data());
+        const CopyProposal copy = request.copy_finder.propose(
+            sequence.ledger, request.copy_hints, copy_min_match, limit, request.copy.data());
         request.copy_count = static_cast<std::uint32_t>(copy.tokens);
         request.copy_match = static_cast<std::uint32_t>(copy.match);
         gain += copy_tokens(request.copy_drafts(), launch_windows[tree].drafts) -

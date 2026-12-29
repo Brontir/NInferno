@@ -16,6 +16,7 @@
 #include "models/qwen3_5/program/model_family.h"
 #include "models/qwen3_5/program/numeric_status.h"
 #include "models/qwen3_5/program/round_pacing.h"
+#include "models/qwen3_5/program/planning/copy_finder.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/storage/draft_context.h"
 #include "models/qwen3_5/program/storage/host_kv_store.h"
@@ -579,6 +580,9 @@ struct RequestControl {
     std::uint32_t copy_match    = 0;
     std::uint32_t copied_drafts = 0;
     CopyRecord copies;
+    // Where its text copies from, and what its prompt says of that.
+    CopyFinder copy_finder;
+    CopyHints copy_hints;
 
     [[nodiscard]] CopyDrafts copy_drafts() const noexcept {
         return {.tokens = {copy.data(), copy_count}, .match = copy_match, .miss = copies.miss()};

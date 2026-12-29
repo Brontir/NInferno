@@ -15,36 +15,55 @@ struct CopyProposal {
     std::size_t match  = 0;
 };
 
-// A copy proposal (SpeculativeOptions::ngram_draft_tokens): what followed the most recent earlier
-// occurrence of the longest suffix of `history` that recurs, at least `min_match` and at most
-// kLongestCopyMatch tokens long; at most `limit` of its tokens, written to `out`. One pass from the
-// end: a candidate must end in the history's last token.
 inline constexpr std::size_t kLongestCopyMatch = 32;
 
-inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::size_t min_match,
-                                  std::size_t limit, std::int32_t* out) {
-    const std::size_t size = history.size();
-    if (limit == 0 || min_match == 0 || size <= min_match) { return {}; }
-    const std::int32_t* h   = history.data();
-    const std::int32_t last = h[size - 1];
-    std::size_t best        = 0;
-    std::size_t best_end    = 0;
-    // `end`: the last token of a candidate occurrence, before the suffix itself.
-    for (std::size_t end = size - 1; end-- > min_match - 1;) {
-        if (h[end] != last) { continue; }
-        std::size_t n = 1;
-        while (n < kLongestCopyMatch && n <= end && h[end - n] == h[size - 1 - n]) { ++n; }
-        if (n >= min_match && n > best) {
-            best     = n;
-            best_end = end;
+// The tokens before `end` (past the last one) of `source` that equal the text's last ones.
+[[nodiscard]] inline std::size_t copy_match(std::span<const std::int32_t> source, std::size_t end,
+                                            std::span<const std::int32_t> text) noexcept {
+    const std::size_t most = std::min({kLongestCopyMatch, end, text.size()});
+    std::size_t n          = 0;
+    while (n < most && source[end - 1 - n] == text[text.size() - 1 - n]) { ++n; }
+    return n;
+}
+
+// Where in `source` the longest suffix of `text` recurs, at least `min_match` and at most
+// kLongestCopyMatch tokens long, the last such place: the token after it, one of the first `last`
+// + 1 of `source`. One pass from the end: a candidate must end in the text's last token. A negative
+// token ends a part of the source: nothing follows there.
+struct CopyPlace {
+    std::size_t next  = 0;
+    std::size_t match = 0;
+};
+
+[[nodiscard]] inline CopyPlace copy_place(std::span<const std::int32_t> source, std::size_t last,
+                                          std::span<const std::int32_t> text,
+                                          std::size_t min_match) noexcept {
+    CopyPlace best;
+    if (min_match == 0 || text.empty()) { return best; }
+    const std::int32_t* s     = source.data();
+    const std::int32_t ending = text.back();
+    for (std::size_t next = last + 1; next-- > min_match;) {
+        if (s[next - 1] != ending) { continue; }
+        const std::size_t n = copy_match(source, next, text);
+        if (n >= min_match && n > best.match && s[next] >= 0) {
+            best = {.next = next, .match = n};
             if (n == kLongestCopyMatch) { break; }
         }
     }
-    if (best == 0) { return {}; }
-    const std::size_t from = best_end + 1;
-    const std::size_t take = std::min(limit, size - from);
-    std::copy_n(h + from, take, out);
-    return {.tokens = take, .match = best};
+    return best;
+}
+
+// A copy proposal (SpeculativeOptions::ngram_draft_tokens) of a history alone: what followed that
+// place of it, at most `limit` tokens, written to `out`.
+inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::size_t min_match,
+                                  std::size_t limit, std::int32_t* out) {
+    const std::size_t size = history.size();
+    if (limit == 0 || size <= min_match) { return {}; }
+    const CopyPlace place = copy_place(history, size - 1, history, min_match);
+    if (place.match == 0) { return {}; }
+    const std::size_t take = std::min(limit, size - place.next);
+    std::copy_n(history.data() + place.next, take, out);
+    return {.tokens = take, .match = place.match};
 }
 
 // Whether a launch of `rows` rows takes the copy window, whose copies promise `gain` tokens in all
