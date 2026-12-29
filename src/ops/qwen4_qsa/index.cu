@@ -341,10 +341,11 @@ void launch_score(const float* query, RowsView rows, CacheView cache, SelectionV
                   cudaStream_t stream) {
     const int tile  = min(sel.score_rows, rows.width - sel.row0);
     const int tiles = (sel.blocks + kScorePools - 1) / kScorePools, groups = (tile + R - 1) / R;
-    // A CTA streams more pools once the board has two waves of work.
+    // A wide call's CTA streams more pools once the board has two waves of work; a narrow one's
+    // tiles all start at once and wait for the pooled keys together.
     const std::int64_t waves =
         std::int64_t(tiles) * groups * rows.batch / (2 * std::max(device_class().sms, 1));
-    const int steps = static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8));
+    const int steps = R > 8 ? static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8)) : 1;
     const dim3 grid((tiles + steps - 1) / steps, groups, rows.batch);
     qsa_score_kernel<R><<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
     CUDA_CHECK(cudaGetLastError());
