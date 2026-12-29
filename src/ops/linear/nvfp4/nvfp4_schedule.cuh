@@ -2,7 +2,6 @@
 #include "ops/common/arch_limits.h"
 #include "ops/linear/nvfp4/nvfp4_layout.h"
 #include "ops/common/memory.cuh"
-#include <cuda.h>
 #include <cuda_bf16.h>
 
 namespace ninferno::ops::detail {
@@ -129,8 +128,7 @@ struct Nvfp4A4MmaSchedule {
     static_assert((kSegmentsPerRow & (kSegmentsPerRow - 1)) == 0);
 };
 
-template <int BlockTokens, int Stages, int MinBlocksPerSm,
-          CUtensorMapL2promotion WeightCodePromotion = CU_TENSOR_MAP_L2_PROMOTION_NONE>
+template <int BlockTokens, int Stages, int MinBlocksPerSm>
 struct Nvfp4A4TmaMmaSchedule {
     static constexpr int kStaticK = 0;
     // Each scale tile serves two consecutive K stages. Before a slot is reused,
@@ -141,8 +139,6 @@ struct Nvfp4A4TmaMmaSchedule {
     static_assert(BlockTokens == 128 || BlockTokens == 256);
     static_assert(Stages >= 2 && Stages <= 4);
     static_assert(MinBlocksPerSm > 0);
-
-    static constexpr auto kWeightCodePromotion = WeightCodePromotion;
 
     static constexpr int kBlockTokens      = BlockTokens;
     static constexpr int kBlockRows        = 128;

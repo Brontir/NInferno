@@ -131,7 +131,7 @@ Activation activation_of(Route r) {
 #ifdef NINFERNO_WITHOUT_NVFP4
 constexpr int kW4a4Schedules = 0;
 #else
-constexpr int kW4a4Schedules = 4;
+constexpr int kW4a4Schedules = 2;
 #endif
 
 struct FamilyCount {

@@ -37,7 +37,7 @@ inline constexpr std::array kRmmaSchedules{NINFERNO_GENERIC_RMMA_SCHEDULES(NINFE
 #undef NINFERNO_RMMA_INFO
 
 // block_m, block_n.
-#define NINFERNO_W4A4_INFO(i, bm, bn, wm, wn, st) W4a4ScheduleInfo{bm, bn},
+#define NINFERNO_W4A4_INFO(i, bm, bn, st) W4a4ScheduleInfo{bm, bn},
 inline constexpr std::array kW4a4Schedules{NINFERNO_GENERIC_W4A4_SCHEDULES(NINFERNO_W4A4_INFO)};
 #undef NINFERNO_W4A4_INFO
 
@@ -63,7 +63,7 @@ inline constexpr std::array kTiledSchedules{NINFERNO_GENERIC_TILED_SCHEDULES(NIN
 inline constexpr std::array kStagedSchedules{
     NINFERNO_GENERIC_STAGED_SCHEDULES(NINFERNO_STAGED_INFO)};
 #undef NINFERNO_STAGED_INFO
-static_assert(kRmmaSchedules.size() == 20 && kW4a4Schedules.size() == 4 &&
+static_assert(kRmmaSchedules.size() == 20 && kW4a4Schedules.size() == 2 &&
               kW4a8Schedules.size() == 6 && kR8Schedules.size() == 4 &&
               kTiledSchedules.size() == 3 && kStagedSchedules.size() == 13);
 

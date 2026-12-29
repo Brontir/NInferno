@@ -944,13 +944,13 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "5120 rows (80 CTAs) stay on 64x64; the line (half the SMs) is not separately measured, it "
      "lies between those grids",
      ""},
-    {"heuristic_w4a4: widest tile that fills the SMs", Basis::Unknown, "generic_select.cpp",
-     "if (grid(128, 128) >= sms) return 3; if (grid(64, 128) >= sms) return 2; if (grid(32, 128) "
-     ">= sms) return 1;",
-     0, kUnknown, kUnknown,
-     "outside the prefill band, the widest W4A4 tile that still gives every SM a CTA, else the "
-     "narrow ones; the comment records no board or margin for the ladder (for the prefill band "
-     "it records the tuner's winner on every recorded NVFP4 problem but one, within noise)",
+    {"heuristic_w4a4: turns of a 256-token tile", Basis::Fitted, "generic_select.cpp",
+     "return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;", 0, "gb202:170sm, gb203:70sm",
+     "RTX 5090, RTX 5070 Ti",
+     "a turn of the 256-token W4A4 tile priced at 5/3 turns of the 128-token one (1.25 to 1.61 "
+     "where the call is one turn, 1.61 to 1.79 over many): over 103 calls (T 64 to 4096, ten "
+     "shapes) the tile it names costs 0.07 % more than the better one on average, 4.6 % at most; "
+     "at a tie the RTX 5090 wants 256 and the RTX 5070 Ti 128; no held-out board",
      ""},
     {"invariant_rmma: token tiles", Basis::Unknown, "generic_select.cpp",
      "const int n_tiles = tokens <= 8 ? 1 : 4;", 8, kUnknown, kUnknown,
