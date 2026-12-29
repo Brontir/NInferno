@@ -574,17 +574,19 @@ struct Run {
 
 Run run_op(const Case& c, const Layer& l, const std::vector<std::uint16_t>& x, std::int32_t offset,
            std::int32_t t, const std::vector<std::uint16_t>& residual,
-           const ops::detail::moe::MoePlan* plan = nullptr) {
+           const ops::detail::moe::MoePlan* plan = nullptr, std::size_t forced_bytes = 0) {
     DeviceBuffer dx(static_cast<std::size_t>(t) * c.hidden * 2);
     dx.copy_from_host(x.data() + static_cast<std::size_t>(offset) * c.hidden, dx.bytes);
     DeviceBuffer dout(dx.bytes);
     if (c.epilogue == ops::MoeEpilogue::AddResidual) {
-        dout.copy_from_host(residual.data() + static_cast<std::size_t>(offset) * c.hidden, dout.bytes);
+        dout.copy_from_host(residual.data() + static_cast<std::size_t>(offset) * c.hidden,
+                            dout.bytes);
     } else {
         check(cudaMemset(dout.p, 0xff, dout.bytes), "poison");
     }
     Run run;
-    run.capacity = ops::moe_workspace_bytes(l.weights, c.config, t, t);
+    run.capacity =
+        forced_bytes != 0 ? forced_bytes : ops::moe_workspace_bytes(l.weights, c.config, t, t);
     DeviceArena workspace(std::max<std::size_t>(run.capacity, 256));
     Tensor tx(dx.p, DType::BF16, {c.hidden, t});
     Tensor tout(dout.p, DType::BF16, {c.hidden, t});
@@ -752,6 +754,46 @@ int check_invariant_profile(const Case& c, std::uint32_t seed) {
     }
     if (failures == 0) {
         std::cout << c.label << ": invariant profile, 13 windows x 2 byte-identical to the wide call\n";
+    }
+    return failures;
+}
+
+// Every token visits all experts. A single job per expert at T=5..8
+// exercises both halves of a paired reduction, including partial tails.
+// A one-column plan uses the singleton path, even on a wide input.
+int check_iq3_gate_pair(const Case& c, std::uint32_t seed, bool frag) {
+    if (filtered_out(c.label)) return 0;
+    namespace moe       = ops::detail::moe;
+    const auto plan     = moe::parse_plan("r8.w4r1|r8.w4r1", c.hidden).value();
+    auto control        = plan;
+    control.job_columns = 1;
+    Layer l             = make_layer(c, seed);
+    if (frag) {
+        auto& m                     = l.gate_up;
+        auto bytes                  = m.packed.payload;
+        const std::size_t row_bytes = m.packed.code_plane_bytes / m.n;
+        for (int r = 0; r < m.n; ++r) {
+            const std::size_t at = r * row_bytes;
+            ggml_frag_row(m.qtype, m.k, m.packed.payload.data() + at, bytes.data() + at, true);
+        }
+        m.device.copy_from_host(bytes.data(), bytes.size());
+        l.weights.gate_up.layout = QuantLayout::GgmlFrag;
+    }
+    const auto x        = random_bf16(17U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    int failures        = 0;
+    for (const int t : {1, 2, 3, 4, 5, 6, 7, 8, 17}) {
+        const Run run = run_op(c, l, x, 0, t, residual, &plan);
+        // A one-column control can have more jobs than the narrowest
+        // production plan. Keep the public bound for the tested plan.
+        const auto bytes = moe::plan_workspace_bytes(l.weights, c.config, t, control);
+        const Run ref    = run_op(c, l, x, 0, t, residual, &control, bytes);
+        const auto label = c.label + " T=" + std::to_string(t);
+        failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, plan), label);
+        if (ref.out != run.out) {
+            std::cerr << label << ": bytes differ from one-column jobs\n";
+            ++failures;
+        }
     }
     return failures;
 }
@@ -3246,6 +3288,26 @@ int main(int argc, char** argv) {
                 failures += check_case(c, 91U, {1, 4, 17, 64});
                 failures += check_invariance(c, 92U);
                 failures += check_invariant_profile(c, 92U);
+            }
+            for (int layout = 0; layout < 3; ++layout) {
+                Case pair{};
+                pair.label   = std::string("IQ3 gate pair ") + (layout == 0   ? "XXS"
+                                                                : layout == 1 ? "fragment"
+                                                                              : "S");
+                pair.experts = pair.top_k = pair.config.top_k = 4;
+                pair.hidden                                   = layout == 0 ? 1792 : 2048;
+                pair.inter                                    = 256;
+                pair.gate_up = layout == 2 ? QType::GGML_IQ3_S : QType::GGML_IQ3_XXS;
+                pair.down    = QType::GGML_IQ3_S;
+                pair.config.activation =
+                    layout == 1 ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+                pair.config.gate_up_layout = layout == 1 ? ops::MoeGateUpLayout::Interleaved
+                                                         : ops::MoeGateUpLayout::Concatenated;
+                pair.expert_bias           = layout != 0;
+                pair.expert_policy         = ops::LinearPolicy::AllowA8;
+                pair.epilogue              = ops::MoeEpilogue::Store;
+                const auto seed            = 549U + static_cast<std::uint32_t>(layout);
+                failures += check_iq3_gate_pair(pair, seed, layout == 1);
             }
             // 2c. Experts of an R8 format under an A8 expert policy: the grouped R8 route at decode
             //     and decode widths (every schedule, both stages and each alone; the default

@@ -13,7 +13,7 @@
 // (GemmArgs::x_codes); a down CTA quantizes its slots' rows of the intermediate, while its first
 // weight blocks are in flight. A warp owns kRows output rows (GateUp: each with its gate and up
 // row), its lanes take whole 32-value blocks through the format's W4A8 codec (a codebook's grid
-// read through L1 from sm_80 on, from a copy in shared memory before), eight dp4a per block and
+// staged below sm_80 or for paired IQ3 gate rows, otherwise in L1), eight dp4a per block and
 // slot, and one butterfly ends each row. A slot's result depends on its own activation only: its
 // bytes do not change with T or the job.
 //
@@ -749,8 +749,9 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
                  args.x_group != generic::w4a8_span<C>() * generic::w4a8_stride<C>())) {
         throw std::logic_error("moe R8: a gate/up stage without the router's rows in its order");
     }
-    const std::size_t staged =
-        generic::r8_stage_grid() ? sizeof(std::uint32_t) * generic::r8_grid_words<C>() : 0;
+    const std::size_t staged = (requires { C::kIq3GatePair; } || generic::r8_stage_grid())
+                                   ? sizeof(std::uint32_t) * generic::r8_grid_words<C>()
+                                   : 0;
     const int slots = moe_r8_near_slots(NT, St), k = kPre ? args.x_ld : args.w.k;
     const std::size_t smem =
         staged + static_cast<std::size_t>(staged > 0 ? moe_r8_grid_offset<C>(slots, k)
