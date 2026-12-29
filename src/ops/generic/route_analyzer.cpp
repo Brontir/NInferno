@@ -1584,10 +1584,26 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
 // post-selection optimization. Its plain instance remains the relative fit's
 // schedule reference until that fit is trained with the new implementation.
 std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, const RmmaName& m,
-                                             bool adds) {
+                                             bool adds, int* actual_tiles = nullptr) {
     const std::string dec = rmma_decoder(c, call.qtype, call.k);
     if (dec.empty()) return std::nullopt;
     const Epilogue ep = call.epilogue;
+    if (call.kernels == KernelView::Execution && call.qtype == QType::FP8_E4M3FN_ROW_F32 &&
+        ep == Epilogue::Store && detail::generic::rmma_fp8_packet_arch(c.cc) &&
+        detail::generic::rmma_fp8_packet_shape(m.A, m.B, m.M, m.N, m.C) &&
+        detail::generic::rmma_fp8_three_width(call.tokens)) {
+        const auto plain    = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false);
+        const auto three    = rmma_row(c, dec, m.A, m.B, m.M, 3, m.C, ep, true);
+        const auto resident = [&](const std::optional<KernelFacts>& f) {
+            if (!f || f->spill_bytes() != 0) return 0;
+            return static_cast<int>(occupancy(c, m.A * m.B, f->registers, f->static_shared_bytes));
+        };
+        if (!detail::generic::rmma_fp8_three_grid(call.n, static_cast<int>(c.sms), resident(plain),
+                                                  resident(three)))
+            return plain;
+        if (actual_tiles) *actual_tiles = 3;
+        return three;
+    }
     if (call.kernels == KernelView::Execution && call.qtype == QType::FP8_E4M3FN_ROW_F32 &&
         ep == Epilogue::AddResidual && detail::generic::rmma_fp8_packet_arch(c.cc) &&
         detail::generic::rmma_fp8_packet_shape(m.A, m.B, m.M, m.N, m.C) &&
@@ -1622,13 +1638,14 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         }
         // Clusters are sm_90+, and a cN schedule is priced from its cluster facts.
         if (m->C > 1 && (c.cc < 90 || c.cluster(m->C) == nullptr)) return std::nullopt;
-        const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
+        int tiles    = m->N;
+        const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds, &tiles);
         if (!r) return std::nullopt;
         if (s.queue_law && queue_scored(c, call.qtype, *r)) {
             return price_rmma_queue(c, s, *r, call.qtype, n, k, T, sets * k * bits / 8.0, m->M,
-                                    m->N, m->A, m->B, m->C, sets);
+                                    tiles, m->A, m->B, m->C, sets);
         }
-        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
+        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, tiles, m->A, m->B, m->C,
                           issue, sets, finite_launch);
     }
     if (const auto m = parse_r8(route)) {

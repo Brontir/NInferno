@@ -3373,6 +3373,55 @@ __device__ __forceinline__ void load_group_sums(float* dst, const GemmArgs& a, i
         }
 }
 
+// A 16x24 Store has twelve values per lane. Owner k writes row half
+// k%2, token parity k/2, in all three tiles. One plane per tile keeps
+// each warp's scalar handoff contiguous. Warp zero occupies the slot
+// the owner's own packet vacated. Insert each term at its old K rank.
+__device__ __forceinline__ void fp8_store_three(const GemmArgs& a, const float (&acc)[3][4],
+                                                int warp, int lane, int row, int token0,
+                                                float scale) {
+    struct Planes {
+        float x[3][4][3][32];
+
+        __device__ __forceinline__ void put(int w, int d, int l, float3 v) {
+            x[w][d][0][l] = v.x;
+            x[w][d][1][l] = v.y;
+            x[w][d][2][l] = v.z;
+        }
+
+        __device__ __forceinline__ float3 get(int w, int d, int l) const {
+            return make_float3(x[w][d][0][l], x[w][d][1][l], x[w][d][2][l]);
+        }
+    };
+
+    __shared__ Planes part;
+    static_assert(sizeof(part) == geometry::rmma_partial_bytes(1, 4, 1, 1, 3));
+    float3 own{};
+#pragma unroll
+    for (int owner = 0; owner < 4; ++owner) {
+        const int e    = 2 * (owner & 1) + owner / 2;
+        const float3 v = make_float3(acc[0][e], acc[1][e], acc[2][e]);
+        if (warp == owner)
+            own = v;
+        else
+            part.put((warp == 0 ? owner : warp) - 1, owner, lane, v);
+    }
+    __syncthreads();
+    if (row >= a.rows) return;
+    float3 sum = warp == 0 ? own : part.get(warp - 1, warp, lane);
+#pragma unroll
+    for (int src = 1; src < 4; ++src) {
+        const float3 term = src == warp ? own : part.get(src - 1, warp, lane);
+        sum.x += term.x;
+        sum.y += term.y;
+        sum.z += term.z;
+    }
+    const int t = token0 + 2 * (lane & 3) + warp / 2;
+    if (t < a.tokens) store_output<Epilogue::Store>(a, row, t, sum.x * scale);
+    if (t + 8 < a.tokens) store_output<Epilogue::Store>(a, row, t + 8, sum.y * scale);
+    if (t + 16 < a.tokens) store_output<Epilogue::Store>(a, row, t + 16, sum.z * scale);
+}
+
 // A 1x4-warp, m1 n4 tile produces four 2-by-2 C fragments per lane. Warp k
 // finishes row half k%2, token tiles k/2 and k/2+2. Its four values share a
 // row scale and a destination segment. The producer's own packet remains in
@@ -3454,8 +3503,9 @@ __launch_bounds__(Schedule::kThreads,
     const int token0 = static_cast<int>(blockIdx.y) * (NT * 8);
     constexpr int C  = Schedule::kCluster;
     constexpr bool kFinishRow = Latency && std::is_same_v<Decoder, Fp8RowF32Decoder>;
-    static_assert(!kFinishRow || (E == Epilogue::AddResidual && Schedule::kWarpsM == 1 && WK == 4 &&
-                                  MT == 1 && NT == 4 && C == 1));
+    static_assert(!kFinishRow ||
+                  (Schedule::kWarpsM == 1 && WK == 4 && MT == 1 && C == 1 &&
+                   ((E == Epilogue::AddResidual && NT == 4) || (E == Epilogue::Store && NT == 3))));
     // This CTA's K steps: all of them, or its cluster rank's share (blockIdx.z is the rank).
     // The packet path peels the last incomplete K step so the main loop
     // can load all four runs unconditionally.
@@ -3798,7 +3848,12 @@ __launch_bounds__(Schedule::kThreads,
             fetch(Slot0{}, steps, true, true);
             compute(Slot0{}, steps, false, true);
         }
-        fp8_row_finish<E>(a, acc[0][0], warp_k, lane, finish_row, token0, finish_scale);
+        if constexpr (E == Epilogue::Store) {
+            fp8_store_three(a, acc[0][0], warp_k, lane, finish_row, token0, finish_scale);
+            if (a.join_previous != 0) pdl::wait_for_dependencies();
+        } else {
+            fp8_row_finish<E>(a, acc[0][0], warp_k, lane, finish_row, token0, finish_scale);
+        }
         return;
     }
 

@@ -304,8 +304,25 @@ inline constexpr bool kRmmaFp8PacketTile =
     rmma_fp8_packet_shape(Schedule::kWarpsM, Schedule::kWarpsK, Schedule::kMTiles,
                           Schedule::kNTiles, Schedule::kCluster);
 
+// The three-tile Store is a latency instance, so it has its own facts
+// but does not add a schedule to the public menu.
+using Fp8ThreeStore = RmmaSchedule<1, 4, 1, 3, 1>;
+using Fp8FourStore  = RmmaSchedule<1, 4, 1, 4, 1>;
+
+template <class Decoder, class Schedule, Epilogue E>
+inline constexpr bool kRmmaFp8Store =
+    std::is_same_v<Decoder, Fp8RowF32Decoder> && E == Epilogue::Store &&
+    std::is_same_v<Schedule, Fp8FourStore>;
+
 template <class Decoder, class Schedule, Epilogue E>
 void launch_rmma_schedule(const GemmArgs& args, cudaStream_t stream) {
+    if constexpr (kRmmaFp8Store<Decoder, Schedule, E> &&
+                  rmma_fp8_packet_arch(NINFERNO_BUILD_ARCH)) {
+        if (rmma_fp8_three_takes(args)) {
+            launch_rmma_kernel<Decoder, Fp8ThreeStore, E, true>(args, stream);
+            return;
+        }
+    }
     if constexpr (kRmmaFp8PacketTile<Decoder, Schedule, E> &&
                   rmma_fp8_packet_arch(NINFERNO_BUILD_ARCH)) {
         if (rmma_fp8_packet_width(args.tokens)) {
@@ -385,6 +402,15 @@ void launch_rmma_kernel(const GemmArgs& args, cudaStream_t stream) {
                 latency = rmma_fp8_packet_described(args.tokens);
                 if (latency != Latency) {
                     return rmma_kernel_facts<Decoder, Schedule, E, !Latency, Sums>();
+                }
+            }
+            if constexpr (kRmmaFp8Store<Decoder, Schedule, E> ||
+                          (std::is_same_v<Decoder, Fp8RowF32Decoder> && E == Epilogue::Store &&
+                           std::is_same_v<Schedule, Fp8ThreeStore>)) {
+                latency = rmma_fp8_three_takes(args);
+                if (latency != Latency) {
+                    using Other = std::conditional_t<Latency, Fp8FourStore, Fp8ThreeStore>;
+                    return rmma_kernel_facts<Decoder, Other, E, !Latency, Sums>();
                 }
             }
             return rmma_kernel_facts<Decoder, Schedule, E, Latency, Sums>();

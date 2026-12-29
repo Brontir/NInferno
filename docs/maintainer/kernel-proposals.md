@@ -2508,3 +2508,115 @@ Using the fitted schedule reference preserved all 5040 choices and the
 scores. The execution price changed for 2218 calls using the new packet
 kernel. The replay included Add, Store and SwiGLU. It checks simulated
 route selection independently from the two physical timing boards.
+
+## A three-tile epilogue bound once per output row
+
+The four-K-warp split Store for the 14336 x 5120 FP8 projection
+has a 24-token gap. Measured on 3060, assigning three tile owners
+inside a four-warp CTA improved a cold 17-token call by 9.4 percent
+but a warm 24-token call lost 4.1 percent. A token tile owner handles
+two rows, two scales and repeated output segment lookups. Instead
+assign a (row half, token parity) pair to each of four warp owners.
+Each owner receives three values, one from each 8-token tile, with
+one scale and one bound segment. This preserves the lane, MMA and
+K order of the four-warp baseline. The same row binding on an
+eight-warp projection can exploit the existing two-value owners.
+Compare scalar planes and paired plus scalar transfers, each with
+one barrier and no additional shared bytes, and quantify segment
+lookup separately using an otherwise identical owner organization.
+At T17..24 predict 5..10 percent over the best current stock RMMA
+for split Store on at least two GPUs and no wrong output bits even
+for uneven segment lengths, nonzero row offsets and K tails. Reject
+architecture coverage where any median loses against stock on this
+workload. Also compare the earlier plain/three-owner instantiations,
+unsegmented Store, Add, neighboring widths and cold and warm caches.
+
+The offline sm86/89 three-owner implementation uses 80 registers, while
+the four-owner instance uses 83 before a cap. This crosses a register
+allocation boundary and can cost one of six resident 128-thread CTAs.
+Before on-device timing, compile a six-CTA version alongside it on
+these builds, keeping it only if the compiler produces no spills.
+
+## FP8 row-F32 Store in three token tiles
+
+A Qwen 27B Store on 16,384 by 5,120 weights runs n4 x WK4 on the
+two Ampere boards. For T=17..24 it requests one column using four
+token tiles while at most three contribute. Each unused token tile
+takes one fourth of the tile's unrolled MMAs and accumulator storage.
+Keep all four K warps, compute three live tiles, and assign each warp
+one row half and one token parity for the three output packets. Only
+the tile count changes, with exactly one CTA column at these widths.
+The two-way and eight-way K splits remain in their original kernels.
+The old four-tile slot continues to define the fitted schedule choice.
+
+Before measuring the complete build expect 5..14 percent over the
+fastest register-MMA control on the full Store at all measured in-band
+widths. Require byte equivalence to both WK4 controls, matching
+execution and fit descriptions, no change to unrelated launches and
+a secondary sweep on additional matrix sizes. Reject broad activation
+if a tested in-band workload loses materially under the selected
+schedule. The earlier three-owner experiment lost on full tiles.
+The split output lagged on one board in the first four-owner run.
+
+The first secondary sweep found six losses to the existing WK4 kernel
+in 72 cells on RTX 3090. The compiled instances have 101 and 83
+registers per thread, respectively. Their allocation rounds to 104
+and 88 in the SM's 65,536-register file, four and five resident CTAs.
+Where the higher occupancy leaves an extra, thinner final wave, the
+lower instruction count may not compensate. Use three tiles only
+when the entire projection fits in one original wave or the number
+of waves falls. Derive waves as ceil(ceil(rows / 16) / (SMs * CTAs)).
+Test this rule independently with seed 20801, T=17,21,24, both
+cache states and different shapes from 3,072 to 24,576 rows. Before
+that test, predict at least five percent median over the best stock
+control on both cards for activated cells. Keep equal multi-wave
+cases on the old kernel even where that discards some gains.
+
+**Measurements.** The pre-integration harness compared the median
+of 24 interleaved turns with the fastest stock register-MMA at each
+width, T=17 through 24, seed 18601. It checked the BF16 bits against
+the controls with four K warps, guarded the allocations and sampled
+a double-precision reference. The 16,384 by 5,120 Store figures below
+are medians over the eight widths in microseconds.
+
+| GPU | Cache | Fastest stock | Three tiles | Widths at least 1.05x |
+| --- | --- | ---: | ---: | ---: |
+| RTX 3060 | cold | 313.832 | 277.760 | 8/8 |
+| RTX 3060 | warm | 308.736 | 274.536 | 8/8 |
+| RTX 3090 | cold | 128.512 | 113.664 | 8/8 |
+| RTX 3090 | warm | 123.920 | 105.896 | 8/8 |
+
+The minimum ratio across both cache states was 1.093 on 3060 and
+1.126 on 3090. The best cold control on 3090 used eight K warps.
+It is a timing comparison only. Replacing the eight-warp execution
+would reorder sums. Only a selected four-warp tile can use this path.
+On the 14,336 by 5,120 segmented projection the unrestricted variant
+won 16 of 16 cells on 3060 but only two on 3090. The wave test keeps
+the original implementation on 3090. The full Store median ratio
+on 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090 was 1.022, 1.000,
+1.018, 1.039 and 1.000. Those builds do not compile the extra kernel.
+
+Seed 19681 covered twelve full or segmented cases on each Ampere
+board at T=17,20,24 with 12 turns in both cache states. Unrestricted,
+70 of 72 on 3060 and 54 of 72 on 3090 cleared five percent against
+the fastest control. The rule above retained 66 and 42 cells, all
+above five percent, with minimum ratios 1.063 and 1.068. This was
+the development set for the rule. It discarded some wins, including
+10,240 by 5,120 on 3090.
+
+For sm80 and sm86 the unrolled loop now issues 24 instead of
+32 BF16 MMA instructions and shared storage drops from 6144 to
+4608 bytes. The device-linked Linux facts used CUDA 13.4.92.
+Independent Windows device links with 13.4.59 matched all 61 prior
+FP8 rows on both architectures and produced the identical new row.
+The Windows snapshot retains the 13.4.92 full-build provenance.
+Verify against a full link using the release compiler before release.
+
+Replay the public path on each build with
+`ninferno_linear_bench --qtype fp8r32 --policy a16 --n 16384 --k 5120
+--sweep 16:25:1 --execution graph --graph-calls 1 --warmup 8
+--repeat 40 --flush-mib 256`. Record the projection route separately
+with `NINFERNO_PROJECTION_RECORD`. The fitted slot still reads
+`rmma.m1.n4.w1x4`. Its three-tile execution appears as a distinct
+latency variant in kernel facts. The fit keeps its original inputs
+until a new race. The numbers above concern one projection only.

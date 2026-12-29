@@ -3471,7 +3471,7 @@ int main() {
 
     // FP8 row-F32, one 16-row tile split over four K warps and four token tiles.
     // Peel a partial K step on each possible warp, including an empty full-step loop.
-    // Cross both edges of the output tile and exercise the real 5120x6144 Add.
+    // Exercise both latency widths, the real 5120x6144 Add and a 16384x5120 Store.
     {
         const auto& f = format_of(QType::FP8_E4M3FN_ROW_F32);
         const generic::Route route{generic::Family::RegisterMma, 15};
@@ -3479,11 +3479,21 @@ int main() {
             for (const int k : {16, 80, 160, 240, 512, 6160}) {
                 failures += check_case(f, Op::Add, 65, k, 31, ops::LinearPolicy::A16Only, 89U,
                                        &route, ActivationCompute::A16);
+                failures += check_case(f, Op::Linear, 65, k, 23, ops::LinearPolicy::A16Only, 91U,
+                                       &route, ActivationCompute::A16);
             }
             for (const int tokens : {16, 17, 32, 33}) {
                 failures += check_case(f, Op::Add, 65, 6160, tokens, ops::LinearPolicy::A16Only,
                                        95U, &route, ActivationCompute::A16);
             }
+            for (const int tokens : {16, 17, 24, 25}) {
+                for (const auto op : {Op::Linear, Op::Relu2}) {
+                    failures += check_case(f, op, 65, 6160, tokens, ops::LinearPolicy::A16Only, 99U,
+                                           &route, ActivationCompute::A16);
+                }
+            }
+            failures += check_case(f, Op::Linear, 16384, 5120, 24, ops::LinearPolicy::A16Only, 101U,
+                                   &route, ActivationCompute::A16);
             failures += check_case(f, Op::Add, 5120, 6144, 24, ops::LinearPolicy::A16Only, 97U,
                                    &route, ActivationCompute::A16);
         }

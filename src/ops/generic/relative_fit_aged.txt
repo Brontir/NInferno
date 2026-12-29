@@ -21,3 +21,7 @@
 86 6a1083e82352d88be10d627d53837d513f66a746b7baf0a0bc76b22526e86f21  FP8 row-F32 Add packet finish, T 17-32 (kernel-proposals.md): raced on RTX 3060/3090. Repeat full relative races and refit before release.
 89 43567d6ffcb04695254932ddc8dd75cdbf603c99d39e0e50f951bead4e9f811b  FP8 row-F32 Add packet finish (kernel-proposals.md): no packet kernel in this build. No change to its projection kernels.
 120 eb0ac108fdc101d74a5744e5d6cca0484812e58f8da7e7549dde940245ee9ebd  FP8 row-F32 Add packet finish (kernel-proposals.md): no packet kernel in this build. No change to its projection kernels.
+75 4f31e020198be0c318835046eea82786832974f501002870034e05f46284c3d5  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
+86 17612d0f537125ba5d498a507d3d71d164a8b9726c3d46956604744ea7bc99ad  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): raced on RTX 3060/3090. Repeat full relative races and refit before release.
+89 bc6e9fd5441512eda59d4ae5b622f4804894f4d77e06dc567f485d58fbf294d4  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
+120 78c240f1da7d7ac512503a107f1fd3cfc3d7ffb06c3ca7bcc19bb85b84692906  FP8 row-F32 three-tile Store, T 17-24 (kernel-proposals.md): the three-tile kernel is absent from this build.
