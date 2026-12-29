@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 457,
+  "version": 459,
   "published": "2026-12-29",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -10774,7 +10774,181 @@
           "license": "apache-2.0"
         }
       ],
-      "profiles": []
+      "profiles": [
+        {
+          "applies_to": [
+            "unsloth/Inkling-2-Mini-GGUF"
+          ],
+          "measured_repo": "unsloth/Inkling-2-Mini-GGUF",
+          "quant": "UD-Q4_K_M",
+          "default": {
+            "acceptance": 0.4779788323659952,
+            "config": "dflash2:5",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.7569187492812604,
+            "plain_tok_s": 131.9408071137596,
+            "speedup": 1.8977111845681118,
+            "tok_s": 250.3855453607255,
+            "tokens_per_round": 3.3708721422523285
+          },
+          "gpu": "NVIDIA GeForce RTX 4090",
+          "gpu_class": "ad102",
+          "measured_on": "unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M, RTX 4090, NInferno 0.1.0 (built for sm_89, CUDA 13.4)",
+          "measured_at": "2026-12-29",
+          "non_thinking": {
+            "acceptance": 0.4972264841260474,
+            "config": "dflash2:5",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.7577984039418448,
+            "plain_tok_s": 131.93052814235247,
+            "speedup": 1.9030956122151195,
+            "tok_s": 251.07640922493434,
+            "tokens_per_round": 3.462302746931619
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.4779788323659952,
+              "config": "dflash2:5",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.7569187492812604,
+              "plain_tok_s": 131.9408071137596,
+              "speedup": 1.8977111845681118,
+              "tok_s": 250.3855453607255,
+              "tokens_per_round": 3.3708721422523285
+            },
+            "non_thinking": {
+              "acceptance": 0.4972264841260474,
+              "config": "dflash2:5",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.7577984039418448,
+              "plain_tok_s": 131.93052814235247,
+              "speedup": 1.9030956122151195,
+              "tok_s": 251.07640922493434,
+              "tokens_per_round": 3.462302746931619
+            },
+            "thinking": {
+              "acceptance": 0.35225334957369064,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.8736272647213865,
+              "plain_tok_s": 132.1364123466502,
+              "speedup": 1.8391843515675823,
+              "tok_s": 243.0232218602405,
+              "tokens_per_round": 3.4425675675675675
+            }
+          },
+          "source": "spec-tune 2026-12-29T13:26:29Z (ninferno-spec-3, 107 s)",
+          "thinking": {
+            "acceptance": 0.35225334957369064,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.8736272647213865,
+            "plain_tok_s": 132.1364123466502,
+            "speedup": 1.8391843515675823,
+            "tok_s": 243.0232218602405,
+            "tokens_per_round": 3.4425675675675675
+          },
+          "revision": "0587adb0cca1"
+        },
+        {
+          "applies_to": [
+            "unsloth/Inkling-2-Mini-GGUF"
+          ],
+          "measured_repo": "unsloth/Inkling-2-Mini-GGUF",
+          "quant": "UD-Q4_K_M",
+          "default": {
+            "acceptance": 0.3843589572638176,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.8297317328539593,
+            "plain_tok_s": 186.989605697392,
+            "speedup": 1.9676019005966883,
+            "tok_s": 367.9211035620138,
+            "tokens_per_round": 3.65179392824287
+          },
+          "gpu": "NVIDIA GeForce RTX 5090",
+          "gpu_class": "gb202",
+          "measured_on": "unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M, RTX 5090, NInferno 0.1.0 (built for sm_120, CUDA 13.4)",
+          "measured_at": "2026-12-29",
+          "non_thinking": {
+            "acceptance": 0.39611223179900973,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.8307174523847831,
+            "plain_tok_s": 186.96816672509536,
+            "speedup": 1.9713064347803153,
+            "tok_s": 368.5715501642593,
+            "tokens_per_round": 3.732447817836812
+          },
+          "portable": {
+            "default": {
+              "acceptance": 0.3843589572638176,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.8297317328539593,
+              "plain_tok_s": 186.989605697392,
+              "speedup": 1.9676019005966883,
+              "tok_s": 367.9211035620138,
+              "tokens_per_round": 3.65179392824287
+            },
+            "non_thinking": {
+              "acceptance": 0.39611223179900973,
+              "config": "dflash2:7",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.8307174523847831,
+              "plain_tok_s": 186.96816672509536,
+              "speedup": 1.9713064347803153,
+              "tok_s": 368.5715501642593,
+              "tokens_per_round": 3.732447817836812
+            },
+            "thinking": {
+              "acceptance": 0.4511061237576146,
+              "config": "dflash2:5",
+              "drafter": "dflash2",
+              "floor_tokens_per_round": 1.7036011265622837,
+              "plain_tok_s": 187.39788237626567,
+              "speedup": 1.8977232989065904,
+              "tok_s": 355.62932755119607,
+              "tokens_per_round": 3.2297939778129954
+            }
+          },
+          "source": "spec-tune 2026-12-29T13:29:41Z (ninferno-spec-3, 77 s)",
+          "thinking": {
+            "acceptance": 0.3530417786464696,
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.810960016991053,
+            "plain_tok_s": 187.39788237626567,
+            "speedup": 1.8996194697700284,
+            "tok_s": 355.9846659556279,
+            "tokens_per_round": 3.436762225969646
+          },
+          "revision": "9846321257a0"
+        },
+        {
+          "gpu_class": "*",
+          "applies_to": [],
+          "measured_on": "fallback for unmeasured GPUs: the shallowest choices within 2% of the best measured on NVIDIA GeForce RTX 5090 (gb202), unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M, RTX 5090, NInferno 0.1.0 (built for sm_120, CUDA 13.4)",
+          "measured_at": "2026-12-29",
+          "source": "spec-tune 2026-12-29T13:29:41Z (ninferno-spec-3, 77 s)",
+          "default": {
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.8297317328539593
+          },
+          "non_thinking": {
+            "config": "dflash2:7",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.8307174523847831
+          },
+          "thinking": {
+            "config": "dflash2:5",
+            "drafter": "dflash2",
+            "floor_tokens_per_round": 1.7036011265622837
+          },
+          "revision": "f3890ec191f6"
+        }
+      ]
     },
     {
       "id": "nemochonk-nano-95b-a7b",
