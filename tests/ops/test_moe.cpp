@@ -1960,13 +1960,13 @@ int check_short_plan() {
 // bound (256), top-k 1..8, one to eight tokens, the three scorings, with and without an expert
 // scale, and ties: router rows repeated, so whole groups of experts share a logit and the lower id
 // must win; and rows of zeros, whose logits are +0.
-int check_router_route() {
-    if (filtering()) return 0;
+int check_router_width(int H, bool full) {
     namespace mo    = ops::detail::moe;
     int failures    = 0;
     int cases       = 0;
-    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
-    constexpr int kInts = 6 * kMaxA + 1;
+    constexpr int kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
+    constexpr int kTickets = 197;
+    constexpr int kInts    = 6 * kMaxA + 1 + kTickets + 1;
     std::mt19937 rng(20261204U);
     std::uint16_t* w = nullptr;
     std::uint16_t* x = nullptr;
@@ -1997,6 +1997,7 @@ int check_router_route() {
               "x");
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
+        if (full && experts != 256) continue;
         for (const int ties : {0, 1, 2, 3}) {
             // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a lane's
             // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id);
@@ -2018,9 +2019,12 @@ int check_router_route() {
                              cudaMemcpyHostToDevice),
                   "router");
             for (const int top_k : {1, 2, 4, 6, 8}) {
-                if (top_k > experts) continue;
+                if (top_k > experts || (full && top_k != 8)) continue;
                 for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
-                    for (const int scoring : {0, 1, 2}) {
+                    for (const int scoring : {0, 1, 2, 3}) {
+                        // A job that cannot hold all tokens still needs the general planner.
+                        const bool narrow = scoring == 3;
+                        if (narrow && (!full || tokens == 1)) continue;
                         for (const bool scaled : {false, true}) {
                             check(cudaMemset(ints, 0xff, sizeof(int) * 2 * kInts), "clear");
                             std::vector<std::uint32_t> out[2];
@@ -2041,9 +2045,11 @@ int check_router_route() {
                                 sel.tokens         = tokens;
                                 sel.ids            = base;
                                 sel.weights        = weights + arm * kMaxA;
-                                sel.sigmoid        = scoring != 0;
+                                sel.sigmoid        = scoring == 1 || scoring == 2;
                                 sel.selection_bias = scoring == 1 ? bias : nullptr;
-                                sel.routed_scale   = scoring == 1 ? 2.5F : 1.0F;
+                                sel.routed_scale   = scoring == 1        ? 2.5F
+                                                     : full && ties == 2 ? 1.25F
+                                                                         : 1.0F;
                                 sel.expert_scale   = scaled ? scale : nullptr;
                                 sel.renormalize    = scoring != 2;
                                 mo::PlanArgs pl;
@@ -2051,13 +2057,17 @@ int check_router_route() {
                                 pl.assignments  = tokens * top_k;
                                 pl.top_k        = top_k;
                                 pl.experts      = experts;
-                                pl.job_columns  = mo::kJobColumns;
+                                pl.job_columns  = narrow ? tokens - 1
+                                                  : full ? tokens
+                                                         : mo::kJobColumns;
                                 pl.slot_of      = base + kMaxA;
                                 pl.packed_token = base + 2 * kMaxA;
                                 pl.job_expert   = base + 3 * kMaxA;
                                 pl.job_begin    = base + 4 * kMaxA;
                                 pl.job_count    = base + 5 * kMaxA;
                                 pl.job_total    = base + 6 * kMaxA;
+                                pl.zero_tickets = pl.job_total + 1;
+                                pl.zero_count   = full ? kTickets : 0;
                                 if (arm == 0) {
                                     mo::launch_router_simt(g, nullptr);
                                     mo::launch_select(sel, nullptr);
@@ -2074,6 +2084,14 @@ int check_router_route() {
                                 check(cudaMemcpy(out[arm].data() + kInts, weights + arm * kMaxA,
                                                  sizeof(float) * a, cudaMemcpyDeviceToHost),
                                       "copy weights");
+                                const auto first = out[arm].begin() + 6 * kMaxA + 1;
+                                if (!std::all_of(first, first + pl.zero_count,
+                                                 [](std::uint32_t v) { return v == 0; }) ||
+                                    first[pl.zero_count] != 0xffffffffU) {
+                                    ++failures;
+                                    std::cout << "FAIL router route H" << H << " T" << tokens
+                                              << " arm " << arm << ": ticket range\n";
+                                }
                                 if (arm == 0) continue;
                                 std::vector<std::uint32_t> left(static_cast<std::size_t>(tokens) *
                                                                 experts);
@@ -2084,15 +2102,16 @@ int check_router_route() {
                                 if (std::any_of(left.begin(), left.end(),
                                                 [](std::uint32_t v) { return v != 0; })) {
                                     ++failures;
-                                    std::cout << "FAIL router route E" << experts << " T" << tokens
+                                    std::cout << "FAIL router route H" << H << " E" << experts
+                                              << " T" << tokens
                                               << ": a logit's word is not cleared\n";
                                 }
                             }
                             ++cases;
                             if (out[0] != out[1]) {
                                 ++failures;
-                                std::cout << "FAIL router route E" << experts << " k" << top_k
-                                          << " T" << tokens << " scoring " << scoring
+                                std::cout << "FAIL router route H" << H << " E" << experts << " k"
+                                          << top_k << " T" << tokens << " scoring " << scoring
                                           << (scaled ? " scaled" : "")
                                           << (ties == 1   ? " ties"
                                               : ties == 2 ? " ties64"
@@ -2111,7 +2130,17 @@ int check_router_route() {
                     static_cast<void*>(scale), static_cast<void*>(ints)}) {
         check(cudaFree(p), "free");
     }
-    std::cout << "router route: " << cases << " cases, " << failures << " failures\n";
+    std::cout << "router route H" << H << ": " << cases << " cases, " << failures << " failures\n";
+    return failures;
+}
+
+int check_router_route() {
+    if (filtering()) return 0;
+    int failures = check_router_width(512, false);
+    // Both sides of the short weight window, every token count, one- and two-word planning.
+    for (const int width : {1024, 1280, 2048, 3072, 3328}) {
+        failures += check_router_width(width, true);
+    }
     return failures;
 }
 

@@ -10,7 +10,7 @@
 //     at every T (decode and speculative verify agree), not those of the MMA router; the invariant
 //     profile keeps that one.
 //   - One routes. The others leave it their logits word by word and it waits for each
-//     (await_logits), from a rehearsal of its own code on. When the CTA that finished last did this
+//     (await_logits), rehearsing its code first. When the CTA that finished last did this
 //     instead, its fence, its ticket and its loads were three round trips to the L2 one after the
 //     other, and its SM met the code then: DECISIONS 213.
 // The first CTAs of rows quantize x for an R8 gate/up once their logits are out: the one that
@@ -60,6 +60,10 @@ struct RouterRows {
     int bias_bf16;
 };
 
+// Both kernels below prefetch only the immutable router weights before
+// the PDL wait. Keep tools/pdl_prewait_loads.txt tied to their address.
+static_assert(offsetof(RouterRows, codes) == 0 && offsetof(RouterRows, k) == 32);
+
 // The tasks of GemmArgs::xq, a thread each.
 struct RouterQuantize {
     const __nv_bfloat16* x;
@@ -70,11 +74,119 @@ struct RouterQuantize {
     int tasks;
 };
 
+// The full route selects eight distinct experts per token. A job that
+// holds all T tokens is the expert's only job. Compare two words a lane
+// with all 64 at once, using one ballot per expert bit and word. The
+// last word of a partial second half has no vote.
+template <int T>
+__device__ __forceinline__ void plan_two_words(const PlanArgs& p, int lane, const int* words,
+                                               volatile unsigned* rehearsal) {
+    static_assert(T > 4 && T <= 8);
+    constexpr unsigned full    = 0xffffffffU;
+    constexpr unsigned live[2] = {full, full >> ((8 - T) * 8)};
+    const unsigned before      = (1U << lane) - 1U;
+    const int w[2]             = {rehearsal ? lane : words[lane], rehearsal ? lane + 32
+                                                                  : lane + 32 < T * 8 ? words[lane + 32]
+                                                                                      : 0};
+    unsigned lower[2][2] = {}, same[2][2] = {{full, live[1]}, {full, live[1]}};
+#pragma unroll
+    for (int b = 0; b < 8; ++b) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const unsigned mask = __ballot_sync(full, (w[j] >> b) & 1);
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                const bool bit = (w[i] >> b) & 1;
+                lower[i][j]    = bit ? lower[i][j] | ~mask : lower[i][j] & ~mask;
+                same[i][j] &= bit ? mask : ~mask;
+            }
+        }
+    }
+    unsigned heads[2];
+    int slots[2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        lower[i][1] &= live[1];
+        const unsigned earlier = same[i][i] & before;
+        const int preceding    = __popc(earlier) + (i ? __popc(same[i][0]) : 0);
+        heads[i]               = __ballot_sync(full, preceding == 0) & live[i];
+        slots[i]               = __popc(lower[i][0]) + __popc(lower[i][1]) + preceding;
+    }
+    if (rehearsal) {
+        rehearsal[lane] = heads[0] ^ heads[1] ^ slots[0] ^ slots[1];
+        return;
+    }
+    if (lane == 0) *p.job_total = __popc(heads[0]) + __popc(heads[1]);
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int index = lane + 32 * i;
+        if (index >= T * 8) continue;
+        p.slot_of[index]         = slots[i];
+        p.packed_token[slots[i]] = w[i] >> 16;
+        if ((heads[i] >> lane) & 1U) {
+            const int job     = __popc(heads[0] & lower[i][0]) + __popc(heads[1] & lower[i][1]);
+            p.job_expert[job] = w[i] & 0xffff;
+            p.job_begin[job]  = slots[i];
+            p.job_count[job]  = __popc(same[i][0]) + __popc(same[i][1]);
+        }
+    }
+}
+
+template <int T>
+__device__ __forceinline__ void route_full(const SelectArgs& s, const PlanArgs& p, int warp,
+                                           int lane, unsigned char* smem) {
+    // The full plain selection has no bias or expert-scale table.
+    constexpr int n = 32 * kRoutePlanWarps<T>;
+    auto* words     = reinterpret_cast<int*>(smem);
+    auto* scratch   = reinterpret_cast<unsigned*>(words + n);
+    auto* tokens    = reinterpret_cast<ShortSelect<8>*>(scratch + 32);
+    // Warm both instruction streams concurrently. Neither warp needs
+    // the other's outputs for this pass. The real plan waits for all T.
+#pragma unroll 1
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool dry = pass == 0;
+        if (warp < (dry ? 1 : T)) {
+            float logits[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) logits[i] = static_cast<float>(lane + 32 * i);
+            if (!dry) {
+                await_logits<8>(const_cast<float*>(s.logits) + warp * 256, 256, lane, logits);
+            }
+            select_short<8>(s, warp, lane, logits, tokens[warp], nullptr, words, dry);
+        }
+        if (!dry) {
+            __syncthreads();
+            for (int i = warp * 32 + lane; i < p.zero_count; i += blockDim.x) p.zero_tickets[i] = 0;
+        }
+        if (warp == (dry ? 1 : 0)) {
+            if constexpr (T <= 4) {
+                plan_one_job<8>(p, lane, words, dry ? scratch : nullptr);
+            } else {
+                plan_two_words<T>(p, lane, words, dry ? scratch : nullptr);
+            }
+        }
+    }
+}
+
 // Route: 0, or the experts a lane of the routing CTA selects from (route_short's C).
-template <int T, int Route, bool Staged>
-__global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows r, RouterQuantize q,
-                                                                     SelectArgs s, PlanArgs p) {
+template <int T, int Route, bool Staged, bool Full>
+__device__ __forceinline__ void router_simt_body(RouterRows r, RouterQuantize q, SelectArgs s,
+                                                 PlanArgs p) {
     constexpr int kThreads = kWarps<T> * 32;
+    if constexpr (Full) {
+        static_assert(Route == 8 && Staged);
+        r.rows           = Route * 32;
+        r.ctas           = r.rows / kWarps<T>;
+        r.bias           = nullptr;
+        s.experts        = r.rows;
+        s.top_k          = 8;
+        s.tokens         = T;
+        s.sigmoid        = 0;
+        s.renormalize    = 1;
+        s.selection_bias = s.expert_scale = nullptr;
+        p.top_k                           = 8;
+        p.assignments                     = T * 8;
+    }
     extern __shared__ __align__(16) unsigned char router_smem[];
     const int tid       = static_cast<int>(threadIdx.x);
     const int lane      = tid & 31;
@@ -91,7 +203,11 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
         pdl::wait_for_dependencies();
         if constexpr (Route != 0) {
             if (cta == r.ctas) {
-                route_short<Route, kRoutePlanWarps<T>, true>(s, p, warp, lane, router_smem);
+                if constexpr (Full) {
+                    route_full<T>(s, p, warp, lane, router_smem);
+                } else {
+                    route_short<Route, kRoutePlanWarps<T>, true>(s, p, warp, lane, router_smem);
+                }
                 return;
             }
         }
@@ -112,7 +228,17 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
             wv[st]       = live && kk < k ? __ldcs(wrow + kk / 8) : make_uint4(0, 0, 0, 0);
         }
     };
-    ask(0, 0);
+    if constexpr (Full) {
+        // The first complete turn is guaranteed. All other steps
+        // are whole 256-column groups, predicated uniformly.
+#pragma unroll
+        for (int st = 0; st < kSimtSteps; ++st) {
+            wv[st] = st < kTurnSteps || st * 256 < k ? __ldcs(wrow + st * 32 + lane)
+                                                     : make_uint4(0, 0, 0, 0);
+        }
+    } else {
+        ask(0, 0);
+    }
     pdl::wait_for_dependencies();
     // Routing, the next launch is the expert kernel, which waits for the route: no trigger, so it
     // launches as the last CTA exits after the plan. Triggered early, its CTAs sat resident on the
@@ -174,7 +300,9 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
         }
 #pragma unroll
         for (int st = 0; st < kSimtSteps - kTurnSteps; ++st) wv[st] = wv[st + kTurnSteps];
-        ask(base + kTurnSteps * 256, kSimtSteps - kTurnSteps);
+        // The entire row was prefetched for Full. No further turn
+        // can reach beyond the values already in its registers.
+        if constexpr (!Full) ask(base + kTurnSteps * 256, kSimtSteps - kTurnSteps);
     }
     // One butterfly step for all tokens at once: their shuffles wait together.
 #pragma unroll
@@ -202,6 +330,19 @@ __global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows 
         }
     }
     quantize(cta);
+}
+
+template <int T, int Route, bool Staged>
+__global__ __launch_bounds__(kWarps<T> * 32) void router_simt_kernel(RouterRows r, RouterQuantize q,
+                                                                     SelectArgs s, PlanArgs p) {
+    router_simt_body<T, Route, Staged, false>(r, q, s, p);
+}
+
+template <int T>
+__global__ __launch_bounds__(kWarps<T> *
+                             32) void router_simt_full_kernel(RouterRows r, RouterQuantize q,
+                                                              SelectArgs s, PlanArgs p) {
+    router_simt_body<T, 8, true, true>(r, q, s, p);
 }
 
 template <int T, int Route, bool Staged>
@@ -237,7 +378,16 @@ void launch_route(const GemmArgs& args, const SelectArgs& select, const PlanArgs
     if constexpr (Route != 0) {
         smem = std::max(smem, route_short_smem_bytes<Route, kRoutePlanWarps<T>>(T));
     }
-    const auto kernel = router_simt_kernel<T, Route, Staged>;
+    auto kernel = router_simt_kernel<T, Route, Staged>;
+    if constexpr (Route == 8 && Staged) {
+        // More than one turn and at most one original load window.
+        if (r.rows == 32 * Route && !r.bias && r.k > kTurnSteps * 256 && r.k <= kSimtSteps * 256 &&
+            r.k % 256 == 0 && r.ldx % 8 == 0 && select.top_k == 8 && !select.sigmoid &&
+            select.renormalize && !select.selection_bias && !select.expert_scale &&
+            plan.top_k == 8 && plan.assignments == T * 8 && plan.job_columns >= T) {
+            kernel = router_simt_full_kernel<T>;
+        }
+    }
     // Urgent: a decode layer's shared expert runs beside it on the branch stream (moe.cpp
     // shared_branch), and its pending CTAs otherwise go first.
     CUDA_CHECK(pdl::launch({dim3(static_cast<unsigned>(ctas)), dim3(kThreads), smem, stream},

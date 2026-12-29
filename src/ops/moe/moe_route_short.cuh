@@ -400,9 +400,10 @@ __device__ __forceinline__ void await_logits(float* row, int experts, int lane, 
 // One warp holds all assignments. No token visits an expert twice, so when a
 // job can hold every token the first lane for each expert publishes its only job.
 template <int C>
-__device__ __forceinline__ void plan_one_job(const PlanArgs& a, int lane, const int* words) {
+__device__ __forceinline__ void plan_one_job(const PlanArgs& a, int lane, const int* words,
+                                             volatile unsigned* rehearsal = nullptr) {
     const bool valid    = lane < a.assignments;
-    const int word      = valid ? words[lane] : 0;
+    const int word      = rehearsal ? lane : valid ? words[lane] : 0;
     const int e         = word & 0xffff;
     const unsigned live = __ballot_sync(0xffffffffU, valid);
     unsigned lower      = 0;
@@ -416,6 +417,10 @@ __device__ __forceinline__ void plan_one_job(const PlanArgs& a, int lane, const 
     const unsigned same    = __match_any_sync(0xffffffffU, e) & live;
     const unsigned earlier = same & ((1U << lane) - 1U);
     const unsigned heads   = __ballot_sync(0xffffffffU, valid && !earlier);
+    if (rehearsal) {
+        rehearsal[lane] = heads ^ lower ^ earlier;
+        return;
+    }
     if (lane == 0) *a.job_total = __popc(heads);
     if (valid) {
         const int slot       = __popc(lower) + __popc(earlier);

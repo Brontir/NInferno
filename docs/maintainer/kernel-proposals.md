@@ -2408,3 +2408,185 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### BJ. Full-width SIMT router, waiting CTA and activation staging
+
+- **Regime.** Qwen4 35B A3B, 8 streams on RTX 2080 Ti sm214prof:
+  40 routed SIMT calls (E=256, top=8) in 657 us. The 32 producer CTAs
+  each issue eight 16-byte words per lane at K=2048; the 256-thread
+  shared activation stage declares up to 2 × 8 × 16 more bytes per
+  thread, live beside the weights. One CTA consumes all logits, selects
+  each token and generates a plan. At T=8 the general rank plan uses ten
+  ballots, two CTA exchanges and a loop over job rounds, while at most
+  64 assignments fit in one job per expert at a width of at least T.
+- **Frozen variants.** O is the actual kernel. A supplies the full-width
+  softmax invariants (32 C experts, top 8, no selection bias or expert
+  scale, renormalized), removing dead transforms and dynamic row tails.
+  B drops the selection rehearsal on that smaller code. D lets one warp
+  handle up to 64 assignments in two words per lane with register ballots
+  and no inter-warp exchanges after selection. Expect 0.96–1.14×.
+  C stages x by 16-byte asynchronous copies on SM80+, earlier SMs by
+  direct scattered transfers, reducing the live vector count. F uses a
+  shorter weight prefetch window, G bypasses staged x. E uses a full
+  256-value weight step at each iteration rather than four steps per
+  turn. Expect 0.90–1.18×. Compare the best combined cases separately.
+- **Acceptance.** Compare with the production SIMT route, including its
+  R8 quantizer and cleared logits, under both warmed and displaced data.
+  Require byte equality of ids, weights, quantized activations and jobs,
+  stable lowest-ID tie handling and independent CPU oracle verification.
+  Require ≥1.05× on multiple devices and remeasure production builds with
+  the complete router and branch-stream conditions. Widths outside the
+  contract keep the original dispatch.
+- **Prior work.** #1403 and #1680 changed the top-k selection algorithms,
+  #1759 introduced the waiting CTA and #2055 handles the standalone
+  one-warp short plan only. The two-word plan here applies to the fused
+  waiting CTA. Sparse-MoE changes #2074, #2080 and #2082 use a different
+  router.
+
+### BK. Give the SIMT router a second warp per output row
+
+- **Regime.** The previous fused route (DECISIONS 215) makes 32 row
+  CTAs at T=8, E=256, even if a device can schedule over 100 CTAs. A
+  warp streams up to 6 KiB of weights and makes 512 FMAs per lane at
+  K=2048. rt246's path H was only 1.02× on a 4070 Ti Super, F was
+  0.984×. Lowering registers alone does not fill the empty SMs.
+- **Prediction before timing.** Use two or four warps per row over
+  disjoint token slices. The grid grows by that factor without changing
+  any reduction, quantization or placement. The row loads become duplicate
+  in L1 unless the CTA stages its weights once. At 8 tokens and >64 SMs
+  estimate 1.07–1.28× when T×K fits shared and weights are hot. Expect
+  0.8–1.1× on a narrow device or a cold pass. I/J duplicate cacheable
+  weights over two/four warps, direct x. K/L stage x with asynchronous
+  copies. M/N stage the row weights once, direct x. P/Q stage both
+  with a 48 KiB fallback to direct x. Compare O, A, F, H in the same grid.
+- **Prior work.** #1558 / #1680 adjusted the number of tokens per
+  selection warp. #1759 changed the waiting CTA, producer loop length and
+  ordering of x quantization. Here the producer CTA assigns several
+  warps to the same output row, preserving each token's accumulation
+  order. The waiting CTA uses the rt246 direct two-word plan as H.
+- **Checks.** Random, ties, equal heads and no-quantization, all bytes.
+  Verify both warmed and displaced data at 4/8 tokens and 1536–3072
+  columns. Require at least 1.05× on multiple devices over the strongest
+  relevant prior. Confirm the full call with its branch and device-aware
+  launch after the initial screen.
+
+### BL. Survivor pairs and measured router graph trains
+
+- **Regime.** rt253 found fewer than five percent on most cold cases.
+  Its O and K single-node measurements also cluster on 0.5–1 µs event
+  steps, even when the entire call takes under 7 µs. A 128 MiB train of
+  distinct weight matrices allows timing one node without an event in
+  every 5–10 µs interval. Thirty-two repeats of one bank are the hot
+  control. Retain O, A, F, H, K as anchors. Keep all graph nodes ordered.
+- **Prediction before timing.** An exact smaller top-8 of 256 can use the
+  eighth group head as a lower bound. At least eight experts attain it.
+  At that threshold the expected candidate count for exchangeable
+  continuous scores is under 10. A ballot over each half of the 32
+  retained pairs therefore often leaves at most sixteen full scores.
+  Compact these directly and skip counting the heads of those pairs.
+  The original count handles the overflow case, including uniform scores.
+  The threshold never excludes an equal-score expert. Expect 0.95–1.10×.
+- **Other probes.** Stage only the active CTA's first x vectors and
+  preserve one warp per row. Try eight warps at T≤4 to halve the grid
+  under register pressure. Keep the two-word plan and measure a second
+  case with the shortened load window of F. Expect 0.95–1.20× on boards
+  where the original grid requires two waves. Prior #1403 distributes
+  a single selection over multiple warps, #1680 and #1759 count groups
+  and pairs in sequence. These alternatives retain each token's warp.
+- **Acceptance.** Compare complete shuffled ABBA pairs on multiple cards
+  using hot and rotated banks over hidden sizes 1536–3072. Demand exact
+  production output on every repeat, rank and job checks against a CPU
+  oracle, stable ties and untimed byte-guard checks. Use both cold and
+  hot sets before selecting a physical guard or proposing a deployment.
+
+### BM. Plain full-width softmax in the production SIMT router
+
+- **Regime.** The leading general schedule in the repeated router graphs
+  of BL stages x directly, keeps one four-step weight window and handles
+  up to two assignments per lane in the waiting CTA. Its first 72 cells
+  had a geometric mean of 1.114× on three boards, with 69/72 above 1.05×
+  in both pairs. Adding the survivor shortcut changed that mean by
+  only 0.1%. Leave out the shortcut and keep the existing selection.
+- **Scope.** Full 8 x 32 experts and top 8, a complete token job, plain
+  renormalized softmax and unbiased BF16 logits. One token never visits
+  the same expert twice. The short-plan one-job function already used
+  for standalone calls up to 32 assignments can run here too. At 33–64
+  assignments a warp holds a pair of words per lane. Fewer than one
+  full load window and more than the original window stay on the
+  general path. This caps staging at 16 aligned copies per thread.
+- **Prediction before integration.** Reuse the production staging
+  primitive and the standalone planner. Expect 1.05–1.14× over master
+  for one to eight tokens. Validate every width, the activation codes,
+  zeroed logits, tie behavior, both sides of the launch conditions and
+  identical full-model prompts. Retain the original path if the actual
+  graph or the layer loses at the new launch.
+
+### BN. Producer load window when direct activation staging is unavailable
+
+- **Regime.** The full SIMT router kept one four-step weight window in
+  the first integrated measurements. The first six SM80+ boards lost
+  four out of 768 cells by under 1%. Without asynchronous copy the first
+  Volta run lost 22 of 128, mostly with one to four tokens and more than
+  two weight turns. At 2,816 columns and four tokens the cold median was
+  0.907×. Reissuing the next turn after the previous arithmetic can leave
+  the warp without pending memory requests when its peers wait too.
+- **Prediction before timing.** Retain that integrated kernel S as the
+  control beside master O. Hold the full selection, waiting and planning
+  unchanged. Compare the original twelve-step schedule and original
+  register x staging (P), twelve steps with the direct staging loop (M),
+  two four-step turns of weight lookahead with the direct staging loop
+  (J), or the matching two-turn register load (Q). An intermediate window
+  retains pending memory requests across the end of one turn at half
+  the register cost of two *extra* turns. Expect 1.00–1.14× relative to
+  the original, up to 1.15× against the affected cold S cells.
+- **Acceptance.** Use the same complete grid of 384 correctness cases
+  and 128 timing cells. Require correct jobs, weights, quantization and
+  ticket resets. Compare S and each competing schedule at identical
+  widths before choosing a rule based on copy capability. Report losses
+  and guard unaffected calls, or retain the existing router if necessary.
+
+### BO. Rehearse the full route while producer CTAs issue their first window
+
+- **Regime.** The repeated graph of BN displaced weights while running
+  the same kernel many times. On the first two production ABBA profiles,
+  the full S route in Qwen4 35B improved eight streams on the 3060 by
+  1.085× but slowed the 3090 to 0.791×. On the 3090 at a single stream
+  the actual four-token launches took 8.035 instead of 6.239 us. Repeated
+  graph measurements on both cards had improved by more than 1.05×.
+- **Hypothesis.** DECISIONS 213 found the instruction footprint of the
+  waiting CTA to matter beside other layers' kernels. The current short
+  selector and rank calculation fit in a smaller body but still execute
+  only after the row CTAs finish. Try the original concurrent rehearsal
+  principle with no synthetic reads of the job words, using separate
+  warps for a dry selection and a dry one- or two-word plan. Keep the
+  same code on the second pass. Retain the producer window of S as the
+  first control. For P retain the original producer and shared staging.
+- **Prediction before timing.** Expect 1.03–1.14× against master for
+  actual launches following unrelated work, with the largest recovery
+  relative to S at four and eight tokens. Compare exact graph shapes in
+  the real model before making a decision. Check both pairs separately,
+  graph span and output digests. Standalone timings cannot establish
+  this effect. Keep the original route without an improvement.
+
+### BP. Single-window router prefetch with no late row reads
+
+- **Regime.** At 256 experts, hidden 2048 and eight live tokens the
+  full short-window route with rehearsal (D) took 10.326 us to the
+  original 8.046 on a production RTX 3090 trace. With twelve steps and
+  the prior register activation staging (L) it took 7.617 to 8.040.
+  The same D on a 3060 was 10.707 to 13.046. Rehearsal alone did not
+  correct the losses, even though isolated measurements improved. Each
+  four-step turn consumes 2 KiB per warp. With a one-turn window, one
+  half of a 2048-column row and two thirds of a 3072-column row arrive
+  only after the PDL wait, activation staging and the first arithmetic,
+  potentially contending with the branch stream.
+- **Prediction before timing.** The guarded region fits in one 12-step
+  window. Ask for the entire weight row before the wait and shift it
+  between turns without issuing the always-masked refill. Leave the
+  generic producer untouched. Combine the exact same full routing CTA
+  with direct x staging (Y) or register staging (X). A four-step turn
+  always fits and the final two turns remain masked by row width.
+  Expect 1.03–1.12× on a real model, and at least 1.10× against D in
+  the adverse large-grid tests. Compare both directions of the paired
+  production trace and reject any material regression. Check PDL loads
+  and exact output parity under the original dispatch conditions.
