@@ -223,7 +223,7 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
     const cudaGraphNode_t* last    = nullptr;
     std::size_t count              = 0;
     const auto inspect             = [&] {
-#if CUDART_VERSION >= 130000
+#if CUDART_VERSION >= 13000
         CUDA_CHECK(
             cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, nullptr, &count));
 #else
@@ -248,7 +248,7 @@ void DecodeGraphDefinition::part(cudaStream_t stream,
     part.conditional.type   = cudaGraphCondTypeIf;
     part.conditional.size   = 1;
     cudaGraphNode_t node    = nullptr;
-#if CUDART_VERSION >= 130000
+#if CUDART_VERSION >= 13000
     CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), nullptr, before.size(), &part));
 #else
     CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), before.size(), &part));
