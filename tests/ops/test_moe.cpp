@@ -575,6 +575,7 @@ bool filter_matched(const std::string& part) {
 int check_shared_gate() {
     namespace g = ops::detail::generic;
     if (filtered_out("BF16 shared expert single-row gate")) return 0;
+    DeviceContext context;
     std::vector<int> schedules;
     for (int i = 0; i < g::rmma_schedule_count(); ++i) {
         const auto s = g::rmma_schedule_info(i);
@@ -594,7 +595,6 @@ int check_shared_gate() {
             auto dyadic = [&] { return to_bf16((static_cast<int>(rng() % 33) - 16) / 32.0); };
             if (exact) {
                 for (auto& v : w.bf16) v = dyadic();
-                w.device.copy_from_host(w.bf16.data(), w.device.bytes);
             }
             std::vector<std::uint16_t> x(33 * k);
             for (auto& v : x)
@@ -608,15 +608,26 @@ int check_shared_gate() {
                 }
             }
             DeviceBuffer dx(x.size() * 2), dy(128 * 2);
-            dx.copy_from_host(x.data(), dx.bytes);
+            // The matrix fixture uses the default stream for its initial copy.
+            check(cudaDeviceSynchronize(), "gate fixture ready");
+            if (exact) {
+                check(cudaMemcpyAsync(w.device.p, w.bf16.data(), w.device.bytes,
+                                      cudaMemcpyHostToDevice, context.stream),
+                      "gate weights");
+            }
+            check(cudaMemcpyAsync(dx.p, x.data(), dx.bytes, cudaMemcpyHostToDevice, context.stream),
+                  "gate input");
             for (int t = 1; t <= 33; ++t) {
                 Tensor input(dx.p, DType::BF16, {k, t});
                 Tensor output(static_cast<std::uint16_t*>(dy.p) + 32, DType::BF16, {1, t});
                 auto result = [&](auto launch) {
-                    check(cudaMemset(dy.p, 0xa5, dy.bytes), "gate poison");
+                    check(cudaMemsetAsync(dy.p, 0xa5, dy.bytes, context.stream), "gate poison");
                     launch();
                     std::array<std::uint16_t, 128> y{};
-                    check(cudaMemcpy(y.data(), dy.p, dy.bytes, cudaMemcpyDeviceToHost), "gate");
+                    check(cudaMemcpyAsync(y.data(), dy.p, dy.bytes, cudaMemcpyDeviceToHost,
+                                          context.stream),
+                          "gate");
+                    context.synchronize();
                     for (int j = 0; j < 128; ++j) {
                         if (j < 32 || j >= 32 + t) {
                             if (y[j] != 0xa5a5) throw std::runtime_error("gate output guard");
@@ -628,10 +639,11 @@ int check_shared_gate() {
                 };
                 const auto before = result([&] {
                     g::linear(input, w.weight, output, ops::LinearPolicy::A16Only, nullptr,
-                              nullptr);
+                              context.stream);
                 });
                 if (before != result([&] {
-                        ops::detail::moe::shared_gate(input, w.weight, output, nullptr, nullptr);
+                        ops::detail::moe::shared_gate(input, w.weight, output, nullptr,
+                                                      context.stream);
                     }))
                     throw std::runtime_error("shared gate changed selected route's output");
 
@@ -645,10 +657,11 @@ int check_shared_gate() {
                 a.out[0] = output.data;
                 a.ld[0] = a.segment_end[0] = 1;
                 for (int schedule : schedules) {
-                    const auto stock = result(
-                        [&] { g::launch_rmma_bf16(schedule, g::Epilogue::Store, a, nullptr); });
+                    const auto stock = result([&] {
+                        g::launch_rmma_bf16(schedule, g::Epilogue::Store, a, context.stream);
+                    });
                     const auto small = result([&] {
-                        if (!ops::detail::moe::try_single_row_bf16(schedule, a, nullptr))
+                        if (!ops::detail::moe::try_single_row_bf16(schedule, a, context.stream))
                             throw std::runtime_error("shared gate not exercised");
                     });
                     if (small != stock) throw std::runtime_error("shared gate order mismatch");
