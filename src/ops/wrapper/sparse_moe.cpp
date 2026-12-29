@@ -205,6 +205,11 @@ void validate_weights(const SparseMoeWeights& weights, std::vector<AddressRange>
 
 } // namespace
 
+std::int32_t sparse_moe_prompt_kernels_from(QType routed_gate_up, QType routed_down) noexcept {
+    return detail::sparse_moe_prefill_min_tokens(routed_gate_up, routed_down,
+                                                 prefill_routes_active());
+}
+
 std::size_t sparse_moe_workspace_capacity_bytes(QType routed_gate_up, QType routed_down,
                                                 std::int32_t min_tokens, std::int32_t max_tokens) {
     if (min_tokens <= 0 || max_tokens < min_tokens) {
