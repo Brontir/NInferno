@@ -2519,3 +2519,53 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   192 generated tokens. Across the RTX 3090 and RTX 4060 Ti, the
   24 affected launches averaged 1.176× in 13 matched groups.
   The eight IQ2_S fragment and eight IQ2_XS gates remain unchanged.
+
+### BX. Reuse expert divisors and load the scale plane by row groups
+
+- **Regime.** The Gemma 4 26B NVFP4 4090 trace with eight streams
+  shows 30 grouped R8 GateUp launches taking 5.90 ms per graph.
+  Each of four warps owns one gated row pair. K 2816 gives 88
+  32-value blocks, hence two or three iterations per lane. The
+  current load reads a divisor at row / divisor_rows and the ready
+  step forms its precise reciprocal in each round. The scale plane
+  packs four 16-group rows 32 rows apart into a 16-byte stripe.
+  A warp issues 16 two-halfword pairs 512 bytes apart for 64 bytes.
+- **Counted law.** Hoist both reciprocals out of the round loop.
+  If a divisor covers an expert or a concatenated half, index by
+  the expert or expert and set. Other divisors retain the general
+  row division. Compare a separate row mapping that co-locates
+  rows 0,1,32,33 of each 64-row span, so one CTA can load four
+  32-bit words from one sector for each scale tile. Measure the
+  row grouping on its own and with a cooperative copy. Compare a
+  direct scale prefetch to synchronous and asynchronous copies.
+  Prior #2095 and #2102 change dense A16, #2085 changes the A4
+  quantizer. These experiments target routed W4A8 row pairs.
+- **Prediction before timing.** Expect 1.03–1.14x from the row
+  divisor reuse and 0.94–1.12x from the cooperative scale copy.
+  Include independent full-warp and paired-fold controls. Require
+  matching bytes for global, per-expert, split-half and smaller
+  divisor groups, both layouts and jobs holding one to eight
+  slots. Test real Gemma dimensions and a second width. Reject
+  losses on common shapes and verify the winning mechanism against
+  the strongest production menu with its exact output digest.
+- **Decision.** Leave the divisor and scale plane unchanged. Use
+  the paired reduction from BU on the non-native grouped NVFP4
+  GateUp path. Its codec has no codebook. Share the existing gate
+  helper, retaining the stage, full-warp and slot guards. Direct
+  trials on seven devices eligible for this codec averaged
+  1.044× scattered and 1.290× on the same hot experts.
+  The two native NVFP4 boards from the screen are excluded here.
+- **Production.** Two width pairs H2816 F704 E128 and H2048 F512
+  E256, top-k 8, T=2,4,8,12,16,24,32. Compare the paired R8 gate
+  node with the fastest of 17 old timings per shape. Across
+  56 affected cases on four GPUs the mean was 1.027×.
+  RTX 3060 and RTX 3090 each passed 1.05× on average. RTX 4070 Ti
+  and RTX 4090 were near parity. Five cases were slower than the
+  old best RMMA, minimum 0.974×. Equivalent R8 plans reached
+  1.030×, minimum 0.994×. All 1,088 per-plan digests matched
+  four ways, including one-slot controls.
+- **Service.** The most frequent Gemma 4 26B eight-stream graph
+  summed 30 GateUp calls on RTX 3090 at 3708.70 to 3318.51 µs,
+  1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
+  live steps measured 1.035× and 1.024×. Smaller groups can gain
+  little or lose slightly. There is no change to the native path.

@@ -3324,6 +3324,23 @@ int main(int argc, char** argv) {
                 pair.epilogue      = ops::MoeEpilogue::Store;
                 failures += check_gate_pair(pair, bias ? 637U : 638U, false);
             }
+            if (!ops::detail::kNativeNvfp4) {
+                for (bool split : {false, true}) {
+                    Case pair{};
+                    pair.label   = split ? "NVFP4 gate pair split" : "NVFP4 gate pair global";
+                    pair.experts = pair.top_k = pair.config.top_k = 4;
+                    pair.hidden                                   = split ? 2816 : 2048;
+                    pair.inter                                    = split ? 704 : 512;
+                    pair.gate_up = pair.down   = QType::NVFP4;
+                    pair.split_divisors        = split;
+                    pair.config.gate_up_layout = split ? ops::MoeGateUpLayout::Concatenated
+                                                       : ops::MoeGateUpLayout::Interleaved;
+                    pair.expert_bias           = !split;
+                    pair.expert_policy         = ops::LinearPolicy::AllowA8;
+                    pair.epilogue              = ops::MoeEpilogue::Store;
+                    failures += check_gate_pair(pair, split ? 613U : 614U, false);
+                }
+            }
             // 2c. Experts of an R8 format under an A8 expert policy: the grouped R8 route at decode
             //     and decode widths (every schedule, both stages and each alone; the default
             //     route), in every codebook, K-quant and 32-value ggml format (activations, row
