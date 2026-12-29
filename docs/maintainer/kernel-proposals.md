@@ -3289,3 +3289,149 @@ The full gemma4_moe correctness test passed on 5070 Ti, 5090.
   The two boards used different graph shapes at that concurrency.
   Matched groups covered at least 97% of recurring launches. Graph
   spans improved by 1.0128x and 1.0135x across the three stream counts.
+### CD. Decode one Q2_0 code byte directly into a four-value MMA operand
+
+- **Regime.** Qwen3.8-Flash-Next published Q2_0, H2560 F640,
+  top ten of 512, eight-stream decode on RTX 4070 Ti Super, base
+  2206ee76a, start timing off. A graph with 48 relocated 1x8
+  GateUp launches and 48 relocated 4x1 Down launches spends
+  6505.16 and 3084.05 microseconds there. At one stream the same
+  stages take 1122.67 and 566.28 microseconds. The 1x8 GateUp
+  has two or three K steps per warp. The Down warp has five.
+- **Counted law.** Every step decodes eight Q2_0 bytes per row
+  and lane. Each byte expands two-bit fields to four bytes, forms
+  two positive pairs at an artificial exponent and subtracts a
+  bias from both. That is at least two shifts, two combines, two
+  permutes and two pair operations for a known set of only 256
+  inputs. A 2 KiB shared lookup replaces those with a byte index
+  and one 64-bit load, amortized over 16*2560*2/4 = 20,480
+  lookups per GateUp CTA or 64*640/4 = 10,240 per Down CTA.
+  A register-only alternative uses the same four values as byte
+  constants. A second observation is that each lane reads two
+  16-byte vectors to pick eight bytes while its quad reads the
+  same vectors. A quad exchange can reduce these requested bytes
+  fourfold. The actual DRAM footprint stays the same, at most
+  80*1280*2560*18/64 = 73.728 MB for one GateUp call at T8,
+  half that for Down. The bound can dominate on an already
+  bandwidth-limited device. Predict 1.07-1.22x per affected
+  stage on decode-limited devices and 0.96-1.04x if bandwidth
+  dominates. Bank conflicts, extra barriers and register pressure
+  can erase the gain.
+- **Acceptance before experiments.** Compare unmodified and
+  candidate grouped paths at 1,2,4,8,12,16,24,32 tokens with
+  rotating banks. Use top ten spread and concentrated jobs,
+  paired ABBA/BAAB event samples inside identical graphs and
+  exact output checks including relocated rows. Require unchanged
+  BF16 output bits and at least 1.05x on two GPUs in a common
+  active regime, followed by full production plan controls and a
+  real model trace before proposing. Exclude hot-only wins.
+- **Measured.** Across seven boards the 2 KiB code table
+  averaged 0.906x on GateUp and 0.908x on Down. Register-only
+  conversion gave 1.008x and 0.983x. No cell of these paths
+  reached 1.05x. Keep the published decoder and address map.
+
+### CE. Assign the gated K reduction to the live column warps
+
+- **Regime.** The Q2_0 1x8 gated projection has one to eight
+  columns in a job. Eight warps compute a 16 by 8 tile for each
+  of two projections. The other seven warps send their fragments
+  to warp zero, including dead columns. On sm89 the relocated
+  production kernel has 56 LDS in this fold. Even single-column
+  jobs pay the same price. In the first screen on 5070 Ti, the
+  2-KiB code dictionary lost (0.874x gate GM) and direct register
+  unpacking gained only 1.010x. This test keeps the published
+  decoder and changes where the full-precision reduction runs.
+- **Counted law.** Put all eight partials in shared memory and
+  give each live column one warp. Its first 16 lanes sum gates,
+  its last 16 sum up values. Preserve the FP32 K summation order
+  and shuffle the up values once. When a job has one column the
+  reduction issues 8 shared loads and 7 adds instead of 56 and
+  56. This costs 8 more shared stores across the whole CTA.
+  For eight columns the warps make 64 loads in parallel in place
+  of 56 in series. XOR the two low bits of the bank with the
+  independent gate/row-half bits to keep stores and reads conflict
+  free. A second design loads gate and up partials into the same
+  lane, one warp per pair of columns. Alternative: reduce in
+  warp zero and dynamically skip absent odd columns.
+- **Independent control.** Remove predicates on closed row and
+  K tiles where the launch guarantees them. A single-subtile
+  job takes its index directly without the integer division.
+  A short 2-3 step schedule can issue the initial loads
+  unconditionally. These changes do not alter the decoder,
+  number of warps or order of MMA updates.
+- **Prediction before timing.** Expect 1.04-1.15x for one
+  live column, 0.96-1.06x for dense jobs. Removing known-true
+  predicates may add another 1.02-1.08x. Retain the same
+  correctness and acceptance criteria as CD, testing each
+  mechanism independently before a joint comparison.
+- **Measured.** On rotating relocated inputs the column-pair
+  reduction alone gave 1.041x and the short loop with the late
+  final load 1.130x. Together they gave 1.181x over 112 cells
+  on seven GPUs, two below 1.0x. The loop gain exceeded the
+  initial estimate. Keep the original decoder and use the
+  pair fold only on the closed tiles with two to three waves.
+- **Production.** Base 2206ee76a, both binaries with Q2_0 enabled
+  in moe_bench. BAAB, graph, stage replay, two passes of 12
+  repeats, H2560 F640 E512 top ten, T1,2,4,8,12,16,24,32.
+  Take the best old mean of each gate-up, tiles, widths and
+  auto row independently per cell. Across RTX 3060, 4060 Ti,
+  4070 Ti, 4090, 5070 Ti and 5090, the geometric mean fell
+  from 132.01 to 117.61 us, 1.122x. 47/48 reached 1.05x.
+  The 5090 at T32 gave 1.044x. All 672 plan and width
+  digests matched across builds and reruns. The unforced
+  projection gave 1.207x and the whole MoE call 1.115x.
+- **Limits.** A separate direct/relocated control at H2048,
+  2560 and 3072 measured 1.190x over the old 1x8 on mixed
+  routing, all 288 cells faster. For ten fixed hot experts
+  five of 288 cells were slower on a 5090 with relocated
+  pointers, as low as 0.945x. Against the fastest of all
+  four narrow schedules the same mixed and fixed workloads
+  gave 1.093x and 1.004x. The 2x2 schedule is still faster
+  in some high-reuse cases. This change leaves it available.
+
+### CH. Reuse an activation slab across the four grouped Down row warps
+
+- **Regime.** Qwen3.8 Flash-Next Q2_0 H2560 F640 down: four
+  warps covering 64 rows, all at the same K positions. The
+  activation for the packed slots is identical across those
+  warps. The decode-only CD arms on six devices lost here.
+- **Counted law.** Every warp of each CTA requests eight
+  8-byte chunks per activation group at every K step. Five
+  steps times four warps is 160 load instructions for the
+  same 40 addresses per lane. Have all four warps fill a
+  single 10 KiB activation slab in 40 warp loads. Compare
+  an aligned 16-byte variant. Four consumers of each chunk
+  still need a shared read, so this wins only where the
+  previous load latency was exposed. Independently let the
+  lanes representing unused activation columns load the
+  first live slot. The discarded columns no longer need
+  zeroing or a load predicate. This is safe only for a
+  positive slot count and a single tile with independent
+  MMA columns. The store predicate stays in place. Compare
+  the two ideas with removing tail predicates on complete
+  tiles, and with an unrolled four-step prefix followed by
+  one or two steps, without changing any K additions.
+- **Prediction before timing.** Expect 0.90-1.10x for shared
+  staging and 1.01-1.08x for eliminating dead-column
+  predicates. For full-tile short loops expect 1.04-1.15x.
+  Test direct and relocated banks against all four narrow
+  schedules and require exact output and the same acceptance
+  as CD.
+- **Measured.** The short unroll with inactive columns reading the
+  first live input and a five-CTA register bound gave 1.123x
+  against the fastest narrow schedule on six GPUs, 131/192
+  cells at 1.05x or above. The minimum was 0.9998x. Using the
+  16-byte shared copy with the same unroll gave 1.084x with
+  28 losses. Keep the original per-warp activation loads.
+- **Production.** Hold CE fixed. BAAB with the same Q2_0 name
+  in both executables, graph and stage replay, two passes of
+  12 repeats, H2560 F640 top ten of 512, T1, 2, 4, 8, 12, 16,
+  24 and 32. For each width take the best old Down mean over
+  all 22 gate-up, down, tiles, widths and auto rows. RTX 3060,
+  3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti and
+  5090 gave 64.90 to 58.81 us (1.1035x geometric mean).
+  42/64 were at least 1.05x. One 4090 T2 cell measured
+  0.980x against a repeat of the same plan, 1.000x in the
+  Down sweep itself. Same-plan and auto Down averaged 1.1145x
+  and 1.1125x. All 1408 plan and width digests matched across
+  the four processes. Unforced MoE calls averaged 1.031x.

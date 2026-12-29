@@ -673,6 +673,47 @@ int compare_run(const Case& c, const Layer& l, const std::vector<std::uint16_t>&
     return failures;
 }
 
+// A 16-slot job uses the original two-subtile kernels with the same K splits. Compare the
+// complete layer byte-for-byte, as well as against the CPU reference. Selecting both experts
+// gives each of them every column, including the last odd half-warp and the next job.
+int check_q20_short(int hidden, int inter, bool interleaved) {
+    Case c{};
+    c.label = inter == 128
+                  ? "Q2_0 two waves H" + std::to_string(hidden)
+                  : "Q2_0 short Down F" + std::to_string(inter) + " H" + std::to_string(hidden);
+    if (filtered_out(c.label)) return 0;
+    c.experts = c.top_k = c.config.top_k = 2;
+    c.hidden                             = hidden;
+    c.inter                              = inter;
+    c.gate_up = c.down  = QType::GGML_Q2_0;
+    c.config.activation = interleaved ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+    c.config.gate_up_layout =
+        interleaved ? ops::MoeGateUpLayout::Interleaved : ops::MoeGateUpLayout::Concatenated;
+    c.expert_bias       = interleaved;
+    c.epilogue          = ops::MoeEpilogue::Store;
+    const auto seed     = 600U + static_cast<std::uint32_t>(hidden);
+    const Layer l       = make_layer(c, seed);
+    const auto x        = random_bf16(17U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    ops::detail::moe::MoePlan plan{};
+    plan.gate_up_schedule = ops::detail::moe::streaming_schedule(c.hidden);
+    plan.down_schedule    = ops::detail::moe::down_streaming_schedule(c.inter / 128);
+    auto control          = plan;
+    control.job_columns   = 16;
+    int failures          = 0;
+    for (const int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 17}) {
+        const Run run    = run_op(c, l, x, 0, t, residual, &plan);
+        const Run ref    = run_op(c, l, x, 0, t, residual, &control);
+        const auto label = c.label + " T=" + std::to_string(t);
+        failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, plan), label);
+        if (ref.out != run.out) {
+            std::cerr << label << ": bytes differ from two-subtile jobs\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t>& widths) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
@@ -3170,6 +3211,13 @@ int main(int argc, char** argv) {
             }
         }
         if (runs("layers")) {
+            failures += check_q20_short(2048, 128, false);
+            failures += check_q20_short(2560, 128, true);
+            failures += check_q20_short(3072, 128, false);
+            failures += check_q20_short(512, 512, false);
+            failures += check_q20_short(512, 640, true);
+            failures += check_q20_short(512, 768, false);
+            failures += check_q20_short(2560, 640, true);
             // 2. Shipped-class geometries (oss_like, qwen3_like) on the default routes.
             // 1b. A gate/up bank zero-padded past H (Nemotron-H's padded GGUF: H 2688, K 2816): the
             //     Op widens x with zeros, at decode (R8 and A16) and prefill widths.
