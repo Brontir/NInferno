@@ -908,10 +908,8 @@ struct RowTileInSlots {
     __device__ __forceinline__ int bank(int key) const { return (slot(key) & 1) * 4 + (key & 3); }
 };
 
-// Grid (KV heads, groups), a CTA an SM, two warps a row: the steps of the group's plan. The values
-// follow the keys a step behind, in the same slots: a step makes the scores of its tiles and the
-// sums of the last step's, and one barrier ends it, for the scores, for the slots that no row waits
-// for any more and for the next step's blocks. A row's tiles, and its sums, are those it has alone.
+// Grid (KV heads, groups), a CTA an SM, two warps a row: the steps of the group's plan. A row's
+// tiles, and its sums, are those it has alone.
 template <int Group>
 __global__ void __launch_bounds__(kRowGroup * 64, 1)
     qsa_row_group_kernel(const __nv_bfloat16* __restrict__ q, RowCache cache, RowsView rows,
@@ -964,9 +962,7 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
         }
         return step;
     };
-    const auto issue = [&]<bool Keys>(const Step& step) {
-        std::int8_t* codes        = Keys ? s.keys : s.values;
-        const std::int8_t* source = Keys ? cache.keys : cache.values;
+    const auto issue = [&](const Step& step) {
 #pragma unroll
         for (int i = 0; i < kEach; ++i) {
             const std::uint32_t load = step.loads[i];
@@ -977,26 +973,23 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
 #pragma unroll
             for (int e = lane; e < kPool * 16; e += 32) {
                 const int key = e >> 4, c = e & 15;
-                cp_async<16>(codes + (slot * kPool + key) * kRowDim +
-                                 ((c ^ ((slot & 1) * 4 + key)) << 4),
-                             source + (at + key) * kRowDim + c * 16);
+                const int to = (slot * kPool + key) * kRowDim + ((c ^ ((slot & 1) * 4 + key)) << 4);
+                const std::int64_t from = (at + key) * kRowDim + c * 16;
+                cp_async<16>(s.keys + to, cache.keys + from);
+                cp_async<16>(s.values + to, cache.values + from);
             }
-            if (lane < kPool)
-                cp_async<8>((Keys ? s.key_scale : s.value_scale) + slot * kPool + lane,
-                            (Keys ? cache.key_scales : cache.value_scales) + (at + lane) * 4);
+            if (lane < kPool) {
+                cp_async<8>(s.key_scale + slot * kPool + lane, cache.key_scales + (at + lane) * 4);
+                cp_async<8>(s.value_scale + slot * kPool + lane,
+                            cache.value_scales + (at + lane) * 4);
+            }
         }
+        cp_commit();
     };
     std::uint32_t after = info_of(3);
     Step next           = read(info_of(2));
-    Step last           = read(info_of(1));
-    {
-        const Step first = read(info_of(0));
-        issue.template operator()<true>(first);
-        cp_commit();
-        issue.template operator()<true>(last);
-        issue.template operator()<false>(first);
-        cp_commit();
-    }
+    issue(read(info_of(0)));
+    issue(read(info_of(1)));
 
     // The query while the first blocks are in flight.
     row_encode_query(x, part * kOwn, lane, s.query[mine], s.query_scale[mine]);
@@ -1006,45 +999,31 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
     sums.read_query(s.query[mine], s.query_scale[mine]);
     RowState<Sums> state;
 
-    uint2 slots = __ldg(plan.tile(mine, 0)), scored{};
+    uint2 slots = __ldg(plan.tile(mine, 0));
     int tile    = 0;
-    bool behind = false; // the last step scored a tile
-    cp_wait<1>();
-    __syncthreads();
 #pragma unroll 1
-    for (int k = 2; k <= steps; ++k) {
-        const Step now       = next;
-        next                 = read(after);
-        after                = info_of(k + 2);
-        const bool ahead     = now.info >> (24 + mine) & 1U;
-        const uint2 to_score = slots, to_add = scored;
-        if (ahead) {
-            scored = slots;
-            if (keys > (tile + 1) * kRowTileKeys) slots = __ldg(plan.tile(mine, tile + 1));
-        }
-        // Half the rows make their sums first, so that the tensor cores have work while the other
-        // half weighs its keys.
-#pragma unroll 1
-        for (int turn = 0; turn < 2; ++turn) {
-            if (turn == mine >> 1) {
-                if (ahead)
-                    sums.score(RowTileInSlots{to_score}, s.keys, s.key_scale,
-                               s.logits[mine][tile & 1]);
-            } else if (behind) {
-                const int left = keys - (tile - 1) * kRowTileKeys;
-                sums.weigh(s.logits[mine][(tile - 1) & 1], left, scale_l2);
-                sums.add_values(RowTileInSlots{to_add}, s.values, s.value_scale);
-                if (tile % kRowSplitTiles == 0 || left <= kRowTileKeys) state.take(sums, scale_l2);
-            }
-        }
-        behind = ahead;
-        tile += ahead;
-        cp_wait<0>();
+    for (int k = 2; k < steps; ++k) {
+        const Step now = next;
+        next           = read(after);
+        after          = info_of(k + 2);
+        cp_wait<1>();
         __syncthreads();
-        issue.template operator()<true>(now);
-        issue.template operator()<false>(last);
-        cp_commit();
-        last = now;
+        if (now.info >> (24 + mine) & 1U) {
+            const RowTileInSlots at{slots};
+            const int left = keys - tile * kRowTileKeys;
+            if (left > kRowTileKeys) slots = __ldg(plan.tile(mine, tile + 1));
+            auto* logits = s.logits[mine][tile & 1];
+            sums.score(at, s.keys, s.key_scale, logits);
+            // The row's two warps: each made the scores of half the keys. A tile writes its own
+            // while the other warp may still read the last one's.
+            asm volatile("bar.sync %0, 64;\n" : : "r"(1 + mine) : "memory");
+            sums.weigh(logits, left, scale_l2);
+            sums.add_values(at, s.values, s.value_scale);
+            ++tile;
+            if (tile % kRowSplitTiles == 0 || left <= kRowTileKeys) state.take(sums, scale_l2);
+        }
+        __syncthreads(); // the slots that no row waits for any more take the next blocks
+        issue(now);
     }
     if (column < rows.width)
         state.template store<Group>(sums, gate ? gate + output : nullptr, out + output);
