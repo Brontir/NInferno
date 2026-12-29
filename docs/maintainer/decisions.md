@@ -11905,7 +11905,7 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
 
-## 277. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
+## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
 
 **Question.** The rounds of Qwen 3.5 to 3.8 and Gemma 4 give their columns to the likeliest places of the draft tree
 ([156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards))
