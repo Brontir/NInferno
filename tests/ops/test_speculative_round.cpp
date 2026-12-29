@@ -995,15 +995,15 @@ int deterministic_sampling_case(int k = 5, int accepted = 2) {
 // top_k past the single-block cap of 20 (0 = the full 64) on a 248K vocabulary: the multi-block
 // route keeps 64 candidates per partial, group and final merge. One logit dominates, so the
 // sample is the oracle's.
-int deterministic_wide_topk_case(int top_k) {
-    constexpr int physical_rows = 248320;
-    constexpr int token_domain  = 248077;
+int deterministic_wide_topk_case(int top_k, bool adjusted = false, bool tail = false) {
+    const int physical_rows     = tail ? 524288 : 248320;
+    const int token_domain      = tail ? 524285 : 248077;
     constexpr int k             = 5;
     constexpr int accepted      = 2;
     const std::vector<std::int32_t> drafts{17, 7919, 65537, 131071, 200003};
     std::vector<std::int32_t> targets(static_cast<std::size_t>(k + 1));
     for (int i = 0; i <= k; ++i) targets[static_cast<std::size_t>(i)] = 101 + i;
-    constexpr std::int32_t correction = 150001;
+    const std::int32_t correction = tail ? 524270 : 150001;
 
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * (k + 1), -20.0f);
     for (int col = 0; col <= k; ++col) {
@@ -1031,6 +1031,10 @@ int deterministic_wide_topk_case(int top_k) {
     config.top_p       = 1.0f;
     config.min_p       = 0.0f;
     config.seed        = 0x123456789abcdef0ull;
+    if (adjusted) {
+        config.presence_penalty  = 0.125f;
+        config.frequency_penalty = 0.0625f;
+    }
     return execute_accept_case("speculative sampling wide top_k", targets, logits_bits,
                                physical_rows, drafts, initial_length, token_domain, config,
                                token_counts, expected);
@@ -1487,6 +1491,11 @@ int main(int argc, char** argv) {
     failures += deterministic_sampling_case();
     failures += deterministic_sampling_case(31, 31);
     failures += deterministic_sampling_case(63, 50);
+    for (const int cap : {1, 8, 9, 20, 32, 33}) {
+        failures += deterministic_wide_topk_case(cap);
+        failures += deterministic_wide_topk_case(cap, true);
+    }
+    failures += deterministic_wide_topk_case(1, true, true);
     failures += deterministic_wide_topk_case(0);
     failures += deterministic_wide_topk_case(40);
     failures += batched_sampling_workspace_stride_case();

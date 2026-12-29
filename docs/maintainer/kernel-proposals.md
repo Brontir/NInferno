@@ -3281,6 +3281,113 @@ kernels. At eight streams the combined build measured 112.02 → 90.58 µs
 for selection plus indexing, compared to 105.76 µs with #2171 alone.
 This is a kernel result. The combined eight-stream step was 0.9994×.
 
+### Cut a partial shortlist before sorting its lower half
+
+Prediction before integration. The two 32-key sequences within a warp
+are already oppositely ordered. For any requested support no wider
+than 32, drop the lower half of that bitonic sequence in the first
+comparison. All three exchanges between warps can then move one
+word or pair of words per lane. This applies before the partial
+lists reach the existing group merge. For adjusted speculative
+scores, keep the warp-ballot selection through eight candidates.
+Compare the same code at nine, twenty and thirty-two candidates.
+
+Expect a larger gain on adjusted lists where this also replaces
+the serial ballot walk. Check the original wider and smaller cases
+in the same build. No changes to final sampling or random draws.
+
+Results against 2206ee76a. The eight-device comparison on ordinary
+and speculative kernels reached 1.05x in 965 of 1032 changed cases,
+geometric mean 1.185x, worst 0.987x. At support sizes 9, 12, 20, 24
+and 32 this was 676/720, geometric mean 1.201x. The unchanged
+adjusted speculative path at 1, 2 and 8 averaged 1.001x. Wider
+controls averaged 0.996x, worst 0.935x. All partial entries,
+including ranks outside the support and guards, agreed bytewise.
+
+With temperature 0.7 and top-k 20, every one of 21 matched graph
+groups on Qwen3.8 27B and Qwen4 35B reached 1.05x in both pairs.
+The geometric mean was 1.214x, with the slowest pair at 1.114x.
+Four-stream partial times in microseconds on the main graphs were
+337.24 to 301.20, 244.88 to 218.16, 119.09 to 104.29 and 43.39
+to 30.67 on 4060 Ti, 4070 Ti, 4090 and 5090. The independent
+round ratios ranged from 0.9971x to 1.0016x. A separate singleton
+experiment is deliberately excluded. Combining it without further
+work harmed small adjusted supports on the oldest device.
+
+### Singleton stochastic supports within a partial tile
+
+Prediction. A nonzero temperature still routes a one-key support
+through the sampling pipeline. One maximum per 512-token tile can
+replace both the 64-key sorting network and the adjusted path's
+warp merge followed by a ballot. The ordered key already includes
+the token tie break. Preserve the existing conversion of BF16 scores
+and the entire downstream probability, correction and emission code.
+
+Compare the short-tile partial kernel at top-k one with and without
+penalties or a token mask. Expect at least 1.3x at one candidate
+and no systematic gain on wider lists. Check masking at a partial
+tail, counters, stochastic decisions under fixed seeds and graph
+replay. Count ordinary sampling and speculative acceptance together.
+
+A speculative column with a one-key support can also finish in a
+single CTA. Its inputs are already complete at the preceding launch
+boundary. Read one key per partial and avoid the group buffer and
+completion ticket. Reuse the column acceptance path for both adjusted
+greedy and stochastic rows. Expect shorter group times and check
+the last tile, incomplete chains, and bypasses with larger supports.
+
+### Resolve independent speculative token draws at their column owners
+
+Regime: the stochastic full-vocabulary speculative group finalizer, non-sparse
+proposals. At k=40 and eight columns the last thread may search 7×40
+indices and read a further 2×40 distant entries for correction. The RNG
+is keyed by position and purpose. The order of the draws is therefore
+independent of the scheduling order. Let the final block for each
+column resolve its own accept or next-token result from shared memory
+before the ticket. This replaces up to 360 serial global reads with at
+most eight one-word decisions. It can cost up to seven unused draws
+in a row that rejects early. Retain the exact order of each FP32 sum.
+
+Expect 1.10–1.5× for stochastic supports of 20–64 with a long chain,
+less on very short supports. Require a paired median of at least
+1.05× on each of two architectures, identical tokens, lengths and
+selected columns, no material loss on the singleton, adjusted greedy
+and sparse controls. Compare with and without publishing the old scratch
+distributions. Check mixed lengths, early and late rejection and side
+drafts before integration.
+
+### Resolve ordered draw intervals cooperatively
+
+Same regime and accuracy gates as column ownership. A thread scanning
+a 64-token support can do 64 index tests, 64 dependent adds for mass
+and 64 more for the draw. Each support index instead forms its own
+prefix from shared probabilities in the original order, excluding the
+proposed index. The longest dependency chain then needs at most 64
+adds. The first 64 threads know both the ordered mass and the first
+winning index. Compare that with a single scan that first writes
+cumulative mass and then searches those cached prefixes. Count the
+extra block barriers. Expect 1.15× against the shipped group on wide
+supports and require 1.05× on two architectures against the earlier
+independent draw before considering this a separate improvement.
+
+Nine-device check at 20, 32, 33, 40 and 64 candidates, including
+the one-row and busy layouts. The warp prefix with independent column
+ownership measured 13.973 to 11.605 us, 1.194x paired median against
+the singleton-support parent, minimum 1.045x, 313/315 above 1.05x.
+Against scalar column owners the median was 1.107x. Block-wide
+cooperation instead of the warp gave 1.157x against the parent. Count
+ownership and cooperative intervals together, since the simpler
+column-only variant lost up to 9.7%. Below 20 candidates the warp
+measured 1.061x on the four sampled sizes, minimum 0.980x.
+
+In Qwen3.8 27B and Qwen4 35B speculative graphs across four devices,
+19/20 fully matched groups at top-k 40 exceeded 1.05x in aggregate.
+18/20 did so in both pairs, with the two exceptions at eight streams
+on RTX 4060 Ti. The median was 1.153x. End-to-end step ratios were
+0.9984x to 1.0048x. The checks compared the tokens, separate sampled
+responses, counter values, side columns and moves. The internal
+non-sparse distribution scratch has no subsequent reader.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.

@@ -250,8 +250,17 @@ __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPer
             b                 = low ? max(b, other_b) : min(b, other_b);
         }
     }
-    sampling_order_run(a, b);
-    sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+    // At most a warp of survivors per tile. The two halves are
+    // oppositely sorted, so each pair's loser has at least 32
+    // keys ahead of it. Discard it before sorting the winning run.
+    if (cap <= 32) {
+        a = max(a, b);
+        sampling_order_run<32>(a, b);
+        sampling_merge_lists<kSamplingTileWarps, 32>(scratch, a, b);
+    } else {
+        sampling_order_run(a, b);
+        sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+    }
     if (threadIdx.x >= 32) return;
 #pragma unroll
     for (int i = 0; i < 2; ++i) {
