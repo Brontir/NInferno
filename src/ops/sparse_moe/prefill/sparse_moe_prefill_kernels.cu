@@ -121,7 +121,7 @@ __global__ __launch_bounds__(kRouterSimtThreads, 4) void sparse_moe_prefill_rout
 }
 
 // Use the deeper stage when every block can run on a distinct SM. For a
-// single wave, trade column reuse for a deeper K stage and half the handoffs.
+// single wave, trade column reuse for a deeper K stage and fewer handoffs.
 constexpr int kRouterNarrow = 32;
 constexpr int kRouterBlocks = (kRouterRows + kRouterBM - 1) / kRouterBM;
 
@@ -130,10 +130,14 @@ constexpr bool narrow_router(int tokens, int sms) {
     return kRouterBlocks * columns <= sms;
 }
 
-template <int BN, int BK>
+template <int BN, int StageK>
 __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
     float* __restrict__ scores, int tokens) {
+    // The short native tile fits two 24 KiB stages. Without async copies retain
+    // the smaller stage so a thread does not stage twelve packets through registers.
+    constexpr int BK = StageK == 256 && !NINFERNO_HAS_CP_ASYNC ? 128 : StageK;
+    static_assert(BK != 256 || BN == 32);
     static_assert(BN % 8 == 0 && BK % 64 == 0 && kHidden % BK == 0);
     // Each warp produces eight tokens, preserving the original K16 MMA chain.
     __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][kRouterBM * BK];
@@ -183,30 +187,80 @@ __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kerne
     const int b_rin    = lane & 7;
     const int b_koff   = ((lane >> 3) & 1) << 3;
 
-#pragma unroll 1
+    constexpr int kUnroll = BK == 256 ? 2 : 1;
+#pragma unroll kUnroll
     for (int kt = 0; kt < kHidden / BK; ++kt) {
         const int stage = kt & 1;
         cp_wait<kRouterStages - 1>();
         __syncthreads();
 
-#pragma unroll
-        for (int ki = 0; ki < BK / 16; ++ki) {
-            unsigned af[4];
-            unsigned bf[2];
-            const int arow = a_rowoff;
-            const int acol = ki * 16 + a_coloff;
-            const int brow = warp * 8 + b_rin;
-            const int bcol = ki * 16 + b_koff;
-            ldmatrix_x4(af[0], af[1], af[2], af[3],
-                        smem_addr(&Ws[stage][arow * BK + gemm_swz64(arow, acol)]));
-            ldmatrix_x2(bf[0], bf[1], smem_addr(&Xs[stage][brow * BK + gemm_swz64(brow, bcol)]));
-            mma_bf16(acc[0], acc[1], acc[2], acc[3], af[0], af[1], af[2], af[3], bf[0], bf[1]);
-        }
+        if constexpr (BK == 256) {
+            // A single x4 activation load serves two adjacent K16 products.
+            // Retain the second half of the slab across the refill so the
+            // next copies overlap eight dependent MMAs in their original order.
+            struct Pair {
+                unsigned weights[2][4];
+                unsigned values[4];
+            };
 
-        __syncthreads();
-        const int next = kt + kRouterStages;
-        if (next < kHidden / BK) { stage_inputs(stage, next); }
-        cp_commit();
+            auto gather = [&](int slot, Pair& p) {
+                const int brow = warp * 8 + b_rin;
+                const int bcol = slot * 32 + (lane >> 3) * 8;
+                auto& v        = p.values;
+                ldmatrix_x4(v[0], v[1], v[2], v[3],
+                            smem_addr(&Xs[stage][brow * BK + gemm_swz64(brow, bcol)]));
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const int col = slot * 32 + j * 16 + a_coloff;
+                    auto& w       = p.weights[j];
+                    ldmatrix_x4(w[0], w[1], w[2], w[3],
+                                smem_addr(&Ws[stage][a_rowoff * BK + gemm_swz64(a_rowoff, col)]));
+                }
+            };
+            auto accumulate = [&](const Pair& p) {
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const auto& w = p.weights[j];
+                    mma_bf16(acc[0], acc[1], acc[2], acc[3], w[0], w[1], w[2], w[3],
+                             p.values[2 * j], p.values[2 * j + 1]);
+                }
+            };
+            constexpr int kHalf = BK / 64;
+#pragma unroll
+            for (int i = 0; i < kHalf; ++i) {
+                Pair p;
+                gather(i, p);
+                accumulate(p);
+            }
+            Pair tail[kHalf];
+#pragma unroll
+            for (int i = 0; i < kHalf; ++i) gather(i + kHalf, tail[i]);
+            __syncthreads();
+            const int next = kt + kRouterStages;
+            if (next < kHidden / BK) { stage_inputs(stage, next); }
+            cp_commit();
+#pragma unroll
+            for (int i = 0; i < kHalf; ++i) accumulate(tail[i]);
+        } else {
+#pragma unroll
+            for (int ki = 0; ki < BK / 16; ++ki) {
+                unsigned af[4];
+                unsigned bf[2];
+                const int arow = a_rowoff;
+                const int acol = ki * 16 + a_coloff;
+                const int brow = warp * 8 + b_rin;
+                const int bcol = ki * 16 + b_koff;
+                ldmatrix_x4(af[0], af[1], af[2], af[3],
+                            smem_addr(&Ws[stage][arow * BK + gemm_swz64(arow, acol)]));
+                ldmatrix_x2(bf[0], bf[1],
+                            smem_addr(&Xs[stage][brow * BK + gemm_swz64(brow, bcol)]));
+                mma_bf16(acc[0], acc[1], acc[2], acc[3], af[0], af[1], af[2], af[3], bf[0], bf[1]);
+            }
+            __syncthreads();
+            const int next = kt + kRouterStages;
+            if (next < kHidden / BK) { stage_inputs(stage, next); }
+            cp_commit();
+        }
     }
     cp_wait<0>();
 
@@ -2044,7 +2098,7 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         } else {
             if (narrow_router(tokens, execution.multiprocessor_count)) {
                 const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);
-                sparse_moe_prefill_router_mma_kernel<kRouterNarrow, 128>
+                sparse_moe_prefill_router_mma_kernel<kRouterNarrow, 256>
                     <<<grid, kRouterNarrow * 4, 0, stream>>>(input, router, scores, tokens);
             } else {
                 const dim3 grid(kRouterBlocks, (tokens + kRouterBN - 1) / kRouterBN);

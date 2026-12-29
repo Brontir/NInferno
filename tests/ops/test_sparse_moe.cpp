@@ -1194,8 +1194,8 @@ int main() {
         {1, 2, 5, 6, 19, 20, 63, 65, 257, 768, 4097}};
     // NVFP4 walks both frontiers: its Small-T edge and first prefill T, where the activation stops
     // being represented, and then the prefill tile boundary and the internal slice.
-    constexpr std::array<std::int32_t, 11> kNvfp4Tokens{
-        {1, 2, 3, 12, 13, 32, 33, 64, 65, 768, 4097}};
+    constexpr std::array<std::int32_t, 15> kNvfp4Tokens{
+        {1, 2, 3, 12, 13, 16, 17, 31, 32, 33, 63, 64, 65, 768, 4097}};
     const std::array<CodecProfile, 4> profiles{{
         {"sparse_moe q4+q5 a16", QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q8_G32_FP16,
          &kSparseMoeA16Tolerance, 0, kQ4Q5Tokens, true},

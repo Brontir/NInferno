@@ -1968,6 +1968,62 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### SparseMoE single-wave router, paired activation fragments
+
+**Scope and evidence.** The Qwen4 35B-A3B NVFP4 8-stream graph on a 5090 runs 40
+BF16 router calls in 227.6 µs on 2206ee76a. The one-wave rule and both original
+kernel geometries come from #2082. This proposal keeps that rule and the long-grid
+fallback. The new design groups adjacent K16 products into pairs, overlaps the last
+four pairs with the next stage's copy, and uses the 48 KiB static shared budget.
+
+**Counts.** Per warp and 2048 input columns, the current 32-token tile consumes 128
+weight and 128 activation matrix-load instructions. A paired activation fragment
+needs 64 x4 loads in place of 128 x2 loads. The same 128 products still update a
+single FP32 accumulator in the same order. Across a block, two stages of 16 weight
+and 32 activation rows at K256 take exactly 2 × 48 × 256 × 2 bytes. Each lane
+issues 12 sixteen-byte packets per stage and 96 per traversal, the same traffic as
+the K128 path. There are 16 block barriers instead of 32. Holding the last four
+pairs in registers costs up to 48 extra registers per thread. It lets the copies
+for K step n+2 start before the last eight dependent MMAs of step n. At larger
+grids those registers, shared memory and the repeated weight traffic can cost a
+second wave. Do not select the new path there or for synchronous staging.
+
+**Forecast for independent validation.** Exploratory tile and load-order screens
+preceded this entry. The 16-stage and 8-stage probes on short Ada rows took about
+6.5 and 5.3 µs. A first-order estimate treating eight handoffs as exposed gives
+0.15 µs per handoff, with the remaining 4.1 µs including issue and memory costs.
+This is a screening estimate, not a fitted coefficient for the runtime. Before
+building the final version or running the held-out ABBA, expect 1.10–1.40× over
+the faster shipping MMA kernel for one-wave T18, 27 and 32. Expect 1.00–1.40×
+near the wave edge. The copy overlap alone may add 0–5% over a bare K256 tile.
+Check 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti and 5090.
+Use independent input sets, both rotated and cache-swept, T18–321. Require
+bit-identical scores, including the 257th row and unchanged padding. Reject
+a geometric mean below 1.05× on any GPU, a repeated loss over 2% in unchanged
+controls or an unsupported launch. Confirm the kernel against the live NVFP4
+model. No prediction for request time or unrelated model graphs.
+
+**Measured results.** On 2206ee76a the K128 kernel beat the K64 option in all
+316 eligible GPU, width and cache combinations in a fresh 31-width check on
+eight GPUs. The two SM120a measurements use the production non-RDC build.
+The new stage ran 1.248× as fast by geometric mean. Both the
+median and the lower paired order statistic passed 1.05× in 312 combinations.
+The four misses were warm widths 227, 264, 298 and 315 on the 5090
+(1.009–1.038×). The smaller additional benefit over a K256 prototype
+(1.022× geometric mean) is part of this one result. In 180 fallback
+controls the smallest median ratio was 0.996×. Comparing the complete
+instruction words for the K64 control caught an earlier code-generation
+change from a common refill lambda. The explicit refills restore the
+same words on all eight devices in the paired build.
+
+Two eight-stream Qwen4 35B NVFP4 graph groups on a 5090 took 227.248 →
+167.088 and 227.440 → 166.840 µs per 40 router calls in BAAB captures
+with startup timing disabled. The groups have the same kernel signatures,
+launch geometry and call counts apart from the K template argument.
+Their replay frequencies differ. Graph spans changed by less than 1%.
+The four-stream graph uses the existing SIMT kernel. The longer route
+and the rest of the model are outside the speed claim.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
