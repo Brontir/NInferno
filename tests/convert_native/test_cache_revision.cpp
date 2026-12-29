@@ -728,7 +728,8 @@ int main() {
         }
         fs::create_directories(legacy_dir);
         std::ofstream(legacy_dir / name) << "x";
-        std::ofstream(legacy_dir / (name + ".conversion.json")) << R"({"components": {"text": {}}})";
+        std::ofstream(legacy_dir / (name + ".conversion.json"))
+            << R"({"components": {"text": {}}})";
         const auto stamp = cv::conversions_stamp(root / "hub", "org/q-GGUF");
         std::ofstream(epoch_dir / name) << "written again";
         check(cv::conversions_stamp(root / "hub", "org/q-GGUF") != stamp,
