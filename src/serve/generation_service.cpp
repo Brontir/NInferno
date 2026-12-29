@@ -650,6 +650,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                                       : "the default (the model has no profile for this GPU)";
         }
         options_.speculative.draft_tokens = engine_options.speculative.draft_tokens;
+        engine_options.speculative.sure_chains =
+            product::priced_sure_chains(engine_options.speculative, speculation_subject());
+        options_.speculative.sure_chains = engine_options.speculative.sure_chains;
     }
     // An explicit --spec mtp or dflash2 takes its side drafts by the price of the model's own
     // rounds, as the served choice does (product::served_speculation).

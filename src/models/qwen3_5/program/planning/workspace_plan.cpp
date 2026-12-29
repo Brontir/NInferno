@@ -495,14 +495,15 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
     [[maybe_unused]] const auto& [model, capacity, kv_capacity, main_page_groups, max_concurrency,
                                   prefill_chunk, draft_window, copy_window, launch_windows,
                                   launch_window_shapes, launch_window_batches, side_drafts,
-                                  speculative_batch_limit, default_draft_depth, speculative_backend,
-                                  kv_storage, ring_storage, recurrent_state_dtype, proposal_head,
-                                  draft_width, acceptance_floor, step_down, load, context_limit,
-                                  watchdog_window, watchdog_min_rounds, shared_trip_floor,
-                                  ngram_draft_tokens, ngram_min_match, kv_lease_window,
-                                  decode_pacing, features, use_cuda_graph, weight_walk,
-                                  causal_scoring, device, compute_capability, multiprocessor_count,
-                                  context_cache, persistent, workspace, graph_allowance_bytes,
+                                  sure_chains, speculative_batch_limit, default_draft_depth,
+                                  speculative_backend, kv_storage, ring_storage,
+                                  recurrent_state_dtype, proposal_head, draft_width,
+                                  acceptance_floor, step_down, load, context_limit, watchdog_window,
+                                  watchdog_min_rounds, shared_trip_floor, ngram_draft_tokens,
+                                  ngram_min_match, kv_lease_window, decode_pacing, features,
+                                  use_cuda_graph, weight_walk, causal_scoring, device,
+                                  compute_capability, multiprocessor_count, context_cache,
+                                  persistent, workspace, graph_allowance_bytes,
                                   launch_window_graph_bytes, device_reservation_bytes] = plan;
     return {.capacity                = capacity,
             .max_concurrency         = max_concurrency,
@@ -513,6 +514,7 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
             .launch_windows          = launch_windows,
             .launch_window_batches   = launch_window_batches,
             .side_drafts             = side_drafts,
+            .draft_choices           = reports_choices(plan),
             .speculative_batch_limit = speculative_batch_limit,
             .speculative_backend     = speculative_backend,
             .kv_storage              = kv_storage,
@@ -731,8 +733,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         } else {
             linear_scratch(layout, inputs.mtp->output_head, columns, columns);
         }
-        // A round with side drafts reports each step's best tokens (TextContext::proposal_argmax).
-        if (plan.side_drafts) {
+        // A round may report each step's best tokens (TextContext::proposal_argmax).
+        if (reports_choices(plan)) {
             scratch(layout, ops::draft_choices_workspace_bytes(rows, columns));
         }
     };

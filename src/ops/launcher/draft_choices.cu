@@ -213,7 +213,45 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     }
 }
 
+// One thread for the few rows of a round.
+__global__ void draft_chain_continue_kernel(const float* probabilities, std::int32_t rows,
+                                            std::int32_t done, float floor, float row_floor,
+                                            const std::int32_t* run_all, float* held,
+                                            std::int32_t* extents,
+                                            cudaGraphConditionalHandle next) {
+    float sum = 0.0F;
+    for (std::int32_t row = 0; row < rows; ++row) {
+        if (extents[row] <= done) { continue; }
+        const float product = probabilities[row * kBest] * (done == 1 ? 1.0F : held[row]);
+        held[row]           = product;
+        if (product >= row_floor) {
+            sum += product;
+        } else {
+            extents[row] = done;
+        }
+    }
+    if (sum > 0.0F && sum >= floor * static_cast<float>(rows)) {
+        cudaGraphSetConditional(next, 1);
+        return;
+    }
+    for (std::int32_t row = 0; row < rows; ++row) {
+        if (extents[row] > done) { extents[row] = done; }
+    }
+    if (run_all[0] != 0) { cudaGraphSetConditional(next, 1); }
+}
+
 } // namespace
+
+void draft_chain_continue_launch(const Tensor& probabilities, std::int32_t done, float floor,
+                                 float row_floor, const Tensor& run_all, Tensor& held,
+                                 Tensor& extents, cudaGraphConditionalHandle next,
+                                 cudaStream_t stream) {
+    draft_chain_continue_kernel<<<1, 1, 0, stream>>>(
+        static_cast<const float*>(probabilities.data), probabilities.ne[1], done, floor, row_floor,
+        static_cast<const std::int32_t*>(run_all.data), static_cast<float*>(held.data),
+        static_cast<std::int32_t*>(extents.data), next);
+    CUDA_CHECK(cudaGetLastError());
+}
 
 void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
                           Tensor& next, DraftChoices& choices, void* records, cudaStream_t stream) {

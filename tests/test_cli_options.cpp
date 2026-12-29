@@ -54,6 +54,11 @@ int main() {
                           side_drafts("off") == 0 && side_drafts("14") == 14 &&
                           rejects([&] { (void)side_drafts("15"); }),
                       "--side-drafts was not parsed (default: by the round's price)");
+    failures += check(
+        configured.speculative.stop_chains &&
+            !parse({"ninferno-cli", "model.ninferno", "--prompt", "hello", "--stop-chains", "off"})
+                 .speculative.stop_chains,
+        "--stop-chains was not parsed (default: auto)");
     failures += check(ninferno::cli::usage_text("ninferno-cli").find("--thinking-budget") !=
                           std::string::npos,
                       "CLI help omits --thinking-budget");

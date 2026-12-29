@@ -3,6 +3,7 @@
 #include "serve/request_json.h"
 #include "serve/request_validation.h"
 #include "media/pdf/pdf_text.h"
+#include "text/ordered_json.h"
 
 #include <nlohmann/json.hpp>
 
@@ -255,11 +256,11 @@ std::string render_tool_definition(const ToolDefinition& tool) {
         } else if (field == "description") {
             if (declared || !tool.description.empty()) { function["description"] = tool.description; }
         } else if (field == "parameters") {
-            function["parameters"] = Json::parse(tool.input_schema_json);
+            function["parameters"] = text::parse_ordered_json(tool.input_schema_json);
         } else if (field == "strict") {
             function["strict"] = tool.strict;
         } else if (field == "input_examples" && tool.input_examples_json) {
-            function["input_examples"] = Json::parse(*tool.input_examples_json);
+            function["input_examples"] = text::parse_ordered_json(*tool.input_examples_json);
         }
     }
     if (!function.contains("name")) { function["name"] = tool.name; }
@@ -273,7 +274,7 @@ ResolvedPromptSemantics resolve_prompt_semantics(const GenerationRequest& reques
     using Json  = RequestJson;
     Json kwargs = request.chat_template_kwargs_json.empty()
                       ? Json::object()
-                      : Json::parse(request.chat_template_kwargs_json);
+                      : text::parse_ordered_json(request.chat_template_kwargs_json);
     if (!kwargs.is_object())
         invalid_prompt_option("chat_template_kwargs must be an object", "chat_template_kwargs",
                               "invalid_template_option");

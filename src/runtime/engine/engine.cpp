@@ -33,6 +33,7 @@
 #include "structured/constraint.h"
 #include "structured/output_constraint.h"
 #include "structured/schema_support.h"
+#include "text/ordered_json.h"
 
 #include <cuda_runtime_api.h>
 #include <nlohmann/json.hpp>
@@ -602,8 +603,7 @@ Engine::compile_output_constraint(const OutputConstraintSpec& spec) const {
     std::vector<ToolCallConstraintTool> tools = spec.tools;
     for (ToolCallConstraintTool& tool : tools) {
         if (!tool.strict) { continue; }
-        const nlohmann::ordered_json schema =
-            nlohmann::ordered_json::parse(tool.parameters_json, nullptr, false);
+        const nlohmann::ordered_json schema = text::parse_ordered_json(tool.parameters_json);
         if (schema.is_discarded() || !schema.is_object()) {
             throw OutputConstraintError("invalid_schema", "tool '" + tool.name +
                                                               "' parameters are not a JSON object");

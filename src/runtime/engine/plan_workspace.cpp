@@ -357,6 +357,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         own.launch_windows          = in.launch_windows;
         own.launch_window_shapes    = in.launch_window_shapes;
         own.side_drafts             = in.side_drafts;
+        own.sure_chains             = in.sure_chains;
         own.launch_window_batches   = in.launch_window_batches;
         own.speculative_batch_limit = in.speculative_batch_limit;
         own.speculative_backend     = in.speculative_backend;
@@ -377,8 +378,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // mtp_round).
         std::string why;
         const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, coded, why);
-        const auto round =
-            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, coded, why);
+        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows,
+                                              detail::reports_choices(*plan), coded, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {

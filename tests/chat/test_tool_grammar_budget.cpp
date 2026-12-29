@@ -1,6 +1,7 @@
 // Compile cost of strict tool-call grammars with a real vocabulary: twenty strict tools, each with
-// required and optional arguments, a length-bounded string, an enum, an array and a nested object
-// of six optional properties, in every call syntax, strict and not.
+// required and optional arguments, a length-bounded string, an enum, an array of length-bounded
+// strings (every tool has lengths of its own) and a nested object of six optional properties, in
+// every call syntax, strict and not.
 // Bounds per syntax: the compile ends within half the default compile timeout, the compiled grammar
 // stays within 1/8 of the default cache, and a token mask along a call costs at most 20 ms (50 ms
 // for free Gemma 4 arguments: a bare key of any identifier name settles no token at compile time,
@@ -10,7 +11,8 @@
 // Prediction (key order rule, structured/README): a tool's object has 3 required and 5 optional
 // properties, (3 + 1) * 2^5 = 128 states, the nested object 2^6 = 64; states hold only rule
 // references, so the vocabulary-wide mask work grows with the property terminals (about 30 per
-// tool), not the states. Expected: a compile of a few seconds or less, tens of MB at most.
+// tool), not the states, and the bounded strings share theirs whatever their lengths. Expected: a
+// compile of a few seconds or less, tens of MB at most.
 //
 // Needs NINFERNO_GRAMMAR_TOKENIZER (a tokenizer.json, e.g. Qwen3.5's); skipped (77) without it.
 #include "chat/conventions.h"
@@ -51,45 +53,65 @@ Json tool_schema(int index) {
         "street":{"type":"string"},"city":{"type":"string"},"zip":{"type":"string"},
         "country":{"type":"string"},"lat":{"type":"number"},"lon":{"type":"number"}},
         "additionalProperties":false})");
-    Json schema = Json::parse(R"({"type":"object","properties":{
+    Json schema                               = Json::parse(R"({"type":"object","properties":{
         "query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},
         "mode":{"enum":["fast","exact","fuzzy"]},
-        "note":{"type":"string","maxLength":200},"weight":{"type":"number"},
+        "note":{"type":"string"},"weight":{"type":"number"},
         "verbose":{"type":"boolean"},"tags":{"type":"array","items":{"type":"string"}}},
         "required":["query","limit","mode"],"additionalProperties":false})");
+    schema["properties"]["note"]["maxLength"] = 200 + 37 * index;
+    schema["properties"]["tags"]["items"]["maxLength"] = 20 + 3 * index;
     schema["properties"]["address"]                = nested;
     schema["properties"]["query"]["description"]   = "query " + std::to_string(index);
     return schema;
 }
 
-// One call of tool_0 in each syntax: the required arguments after two optional ones.
+// One call of tool_0 in each syntax: the required arguments after three optional ones, the last of
+// them a note that comes within ten characters of its length bound.
 std::string call_text(ToolCallFormat format) {
+    std::string note;
+    while (note.size() < 190) { note += "a few words "; }
+    note.resize(190, '.');
     switch (format) {
     case ToolCallFormat::QwenXml:
         return "<tool_call>\n<function=tool_0>\n<parameter=verbose>\ntrue\n</parameter>\n"
                "<parameter=address>\n{\"city\": \"Oslo\", \"street\": \"Main\"}\n</parameter>\n"
+               "<parameter=note>\n" +
+               note +
+               "\n</parameter>\n"
                "<parameter=query>\nweather\n</parameter>\n<parameter=limit>\n5\n</parameter>\n"
                "<parameter=mode>\nfast\n</parameter>\n</function>\n</tool_call>";
     case ToolCallFormat::HermesJson:
         return "<tool_call>\n{\"name\": \"tool_0\", \"arguments\": {\"verbose\": true, "
-               "\"address\": {\"city\": \"Oslo\", \"street\": \"Main\"}, \"query\": \"weather\", "
-               "\"limit\": 5, \"mode\": \"fast\"}}\n</tool_call>";
+               "\"address\": {\"city\": \"Oslo\", \"street\": \"Main\"}, \"note\": \"" +
+               note +
+               "\", "
+               "\"query\": \"weather\", \"limit\": 5, \"mode\": \"fast\"}}\n</tool_call>";
     case ToolCallFormat::Harmony:
         return "<|start|>assistant<|channel|>commentary to=functions.tool_0 <|constrain|>json"
                "<|message|>{\"verbose\": true, \"address\": {\"city\": \"Oslo\", \"street\": "
-               "\"Main\"}, \"query\": \"weather\", \"limit\": 5, \"mode\": \"fast\"}<|call|>";
+               "\"Main\"}, \"note\": \"" +
+               note +
+               "\", \"query\": \"weather\", \"limit\": 5, "
+               "\"mode\": \"fast\"}<|call|>";
     case ToolCallFormat::Gemma4:
         return "<|tool_call>call:tool_0{verbose:true,address:{city:<|\"|>Oslo<|\"|>,"
-               "street:<|\"|>Main<|\"|>},query:<|\"|>weather<|\"|>,limit:5,"
+               "street:<|\"|>Main<|\"|>},note:<|\"|>" +
+               note +
+               "<|\"|>,query:<|\"|>weather<|\"|>,limit:5,"
                "mode:<|\"|>fast<|\"|>}<tool_call|>";
     case ToolCallFormat::Pythonic:
         return "<function_calls>tool_0(verbose=true, address={\"city\": \"Oslo\", \"street\": "
-               "\"Main\"}, query=\"weather\", limit=5, mode=\"fast\")</function_calls>";
+               "\"Main\"}, note=\"" +
+               note + "\", query=\"weather\", limit=5, mode=\"fast\")</function_calls>";
     case ToolCallFormat::Atem:
         return " to=tool_0<|message|><atem:function_calls>\n<atem:invoke name=\"tool_0\">\n"
                "<atem:parameter name=\"verbose\">true</atem:parameter>\n"
                "<atem:parameter name=\"address\">{\"city\": \"Oslo\", \"street\": \"Main\"}"
-               "</atem:parameter>\n<atem:parameter name=\"query\">weather</atem:parameter>\n"
+               "</atem:parameter>\n<atem:parameter name=\"note\">" +
+               note +
+               "</atem:parameter>\n"
+               "<atem:parameter name=\"query\">weather</atem:parameter>\n"
                "<atem:parameter name=\"limit\">5</atem:parameter>\n"
                "<atem:parameter name=\"mode\">fast</atem:parameter>\n</atem:invoke>\n"
                "</atem:function_calls>";

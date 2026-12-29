@@ -755,6 +755,13 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
         logger_->info("speculation | side drafts {}",
                       product::side_drafts_label(memory.side_drafts));
     }
+    // The launches whose chains stop themselves.
+    for (const auto& chains : memory.sure_chains) {
+        logger_->info(
+            "speculation | a chain of {} request{} drafts on, to {} drafts, while its chance "
+            "is {:.2f} or more",
+            chains.rows, chains.rows == 1 ? "" : "s", chains.most, chains.floor);
+    }
     // One line with what runs since startup, whatever chose it (/v1/models meta.speculation).
     {
         const StartupSpeculation& startup = service.startup_speculation();

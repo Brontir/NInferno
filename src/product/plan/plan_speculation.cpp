@@ -545,6 +545,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
             const auto depth   = subject != nullptr ? profile_depth(*subject, given.backend, ask.thinking)
                                                     : std::nullopt;
             given.draft_tokens = depth.value_or(default_draft_tokens(given.backend));
+            if (subject != nullptr) { given.sure_chains = priced_sure_chains(given, *subject); }
         }
         if (subject != nullptr && drafts_beside_chains(given.backend)) {
             given.side_drafts = priced_side_drafts(given, *subject);
@@ -802,6 +803,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
         }
         r.depth_at_concurrency = depth_at(r.engine, concurrency);
         r.side_drafts          = out.plan.side_drafts;
+        r.sure_chains          = out.plan.sure_chains;
     }
     return out;
 }
@@ -856,6 +858,7 @@ Json to_json(const SpeculationReport& r) {
             {"depth_at_concurrency", r.depth_at_concurrency},
             {"side_drafts", side_drafts_label(r.side_drafts)},
             {"side_price", by_label(r.side_price)},
+            {"sure_chains", sure_chains_label(r.sure_chains)},
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
             {"round_cost", r.round_cost},

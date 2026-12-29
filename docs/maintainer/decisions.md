@@ -11859,6 +11859,34 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 **What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.
 
+## 274. One request drafts on while its chain probably holds: +2 to +6 % (29.12, five boards; reverses 44)
+
+**Question.** The best MTP depth is one number a start: three drafts for Qwen4 on most boards. By the text it is anything from one, in prose, to eight, where a file is written out. Entry 44 left the depth to the start, because a choice by the text needs a sign that comes before the drafts do. The drafter has one: the probability it gives each of its own drafts.
+
+**What the sign is worth.** Replayed over the rounds of forty questions, the product of the probabilities so far says how often a chain of that length held, within a few points at every depth, for Qwen4 and for Gemma 4. No table is needed.
+
+**Decision.** In a launch of one row the chain goes on while the product is at least a floor, to nine drafts or the model's deepest, and the next verify runs in the narrowest window that holds it.
+
+- **The floor** is `(c E / 0.7)^0.4`: `c` the price of one more draft over the round's, `E` the tokens a round yields, both from the profile priced for the card. It came out at 0.63 for Qwen4 on an RTX 3090, 0.61 on an RTX 5090, 0.39 for Gemma 4 12B on an RTX 4070 Ti Super. The gain is flat around it.
+- **One row only.** The verify is as wide as its longest chain, so more rows pay for each other's columns: 0 % at two requests, -4 to -5 % at four, in a lab build that let them.
+- **An explicit `--draft-tokens`** and a request that names its depth keep theirs.
+
+**Measured.** Automatic starts of one build with `--stop-chains auto` and `off` in turn, two servers each, forty ordinary questions, tokens a second:
+
+| board | model | off | auto |
+|---|---|---:|---:|
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 507.9 | 527.7 (+3.9 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 464.2 | 491.8 (+5.9 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 433.2 | 441.1 (+1.8 %) |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 231.0 | 240.3 (+4.0 %) |
+| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 325.8 | 345.9 (+6.2 %) |
+
+Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
+
+**The trap.** At four requests, where no chain stops itself, Qwen4 lost 2 % on the RTX 3090, 4090 and 5090. The graphs of one-row launches hold conditional parts. When a launch skips a part that has not run since its graph was instantiated or updated, the driver stays in the slow state of an upload that is not launched: a small kernel, anywhere in the process, takes 1.13 us instead of 0.86 until the part runs once. The round of 995 kernels took 11.97 ms instead of 11.77. So the first launch after either runs every part, and the chains end where they would have (`DecodeGraphExecutable::parts_unrun`). The RTX 3090 then ran four requests at 168.7 with `auto` and 169.0 with `off`.
+
+**What would reverse it.** A drafter whose probabilities do not say how often it is right: its chains would stop in the wrong places, and a fixed depth would win on the forty questions.
+
 ## 275. Qwen4's MTP block, which the NVFP4 checkpoint leaves in BF16, drafts in Q8 (29.12, one board)
 
 **Question.** Of a round of `kenwaylabs/Qwen4-35B-A3B-NVFP4` on an RTX 5090 a draft step takes 215 us. The ranked head in Q4 is 68 of them. Most of the rest are the matrices of the MTP block, which the checkpoint keeps in BF16: the experts 36, the attention's output 25, the input projection 12. Of the target's own matrices none is that wide.
@@ -11904,6 +11932,30 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 **What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
+
+## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
+
+**Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?
+
+**What it is.** The keys and values are all a later token needs of an earlier one. In layers without keys of their own (E2B: the last 20 of 35, E4B: the last 18 of 42) nothing of a token is needed but its output. In the last layer that has them, or the last of all where every layer does, the same is true of the feed-forward.
+
+**Decision.** Behind that layer's attention the call keeps the tokens whose outputs are read (`KvBindings::outputs`) and drops the rest. Several of them go on as a batch of one-token rows over the same sequence. Scoring reads every output and drops none.
+
+**Measured.** Time to the first token, one request, fresh prompts, master -> this:
+
+| board, model | about 140 tokens | 470 | 900 | 3,560 | 14,100 | 42,300 |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 5090, E2B Q4_K_M | 6.2 -> 4.6 ms | 11.0 -> 6.9 ms | | 71 -> 36 ms | 299 -> 141 ms | 1.09 -> 0.50 s |
+| RTX 3060, E4B Q4_K_M | 46.8 -> 32.8 ms | 110 -> 69 ms | 213 -> 126 ms | 814 -> 483 ms | 3.38 -> 1.99 s | |
+| RTX 4090, E4B Q4_K_M | | | | 155 -> 108 ms | 638 -> 418 ms | 2.20 -> 1.37 s |
+| RTX 4090, 26B-A4B NVFP4 | | | 64.7 -> 64.9 ms | 210 -> 210 ms | 876 -> 859 ms | 3.01 -> 2.95 s |
+| RTX 4090, 12B NVFP4 | | | 161 -> 161 ms | 605 -> 596 ms | 2.47 -> 2.44 s | 8.03 -> 7.93 s |
+
+Under `--activations exact` the 24 answers of six conversations (first turn, the same again, second turn, the same again) are master's byte for byte, in calls of 1024 and of 256 tokens.
+
+**Not for Qwen.** Its MTP block and DFlash drafters read the hidden state of every prompt token.
+
+**What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
 
 ## 286. An NVFP4 MoE layer of Qwen takes its path by the width of the call (#2136) (29.12, one board live, two in the op bench)
 
