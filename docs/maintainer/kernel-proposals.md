@@ -2220,6 +2220,147 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - The served-round share is to be measured with nsys on a DFlash2 run. Both are follow-ups in
     #1626.
 
+### Fuse Gemma 4 prefill tile bases with the assignment scatter
+
+The prefill slice launches the packed scan from #2017, writes
+one 32-bit base per expert and tile to a scratch tensor, then
+launches index_kernel to fetch the bases and scatter assignments.
+For at most 32 tiles the entire matrix occupies 16 KiB. Produce
+the bases in shared memory and consume them in the scanning CTA
+after its existing syncthreads_count. Retain the same expert
+offsets, tile order and local ranks. Compare scalar and paired
+input reads, early reads of ids and local ranks, and different
+numbers of warps per CTA. Compare the original packed scan plus
+index with a register-resident scan plus index on identical
+metadata. Do not change the selector, the workspace contract or
+the long striped scan in this experiment.
+
+Expect 15–35% below 16 tiles from one fewer launch and round trip.
+A single CTA can lose on 32 or more tiles. Determine where the
+combined pass still wins on both native SM120 devices. Require
+all job fields, inverse maps, expert and token maps to match a
+serial reference. Check tails, clustered, repeated, random and
+disjoint experts with varied permutations inside an expert run.
+Verify forced boundaries from one through 4096 tokens.
+
+### Coalesce prefill map writes inside the fused scan
+
+The first scan and scatter fusion saved 1.5–1.9× on SM120 at
+17–64 tokens. At 128 it fell to about parity with a separate
+register scan and at 256 even lost to master. The inverse map
+already writes contiguous rows, but both expert-major outputs
+scatter words across the whole slice.
+
+Test producing a packed token and expert in shared memory at the
+final assignment index. After one CTA barrier, write both arrays
+in packed order. This adds one shared round trip per assignment,
+but makes all three final output streams contiguous. Compare
+early single and paired rank loads and one or two groups of 256
+threads. A second control specializes the maximum jobs per expert
+using the fact that the top eight always contain distinct ids.
+T<=64 can never have two jobs per expert. T<=128 can have two.
+Use 8 and 16 route tile capacities and leave wider calls on the
+existing control unless the larger tests justify further work.
+Require all inverse maps and job fields to agree with the host.
+Predict another 8–20% over the best existing scatter at 96–128
+and possible losses at 32 or fewer tokens.
+
+### Reuse the prefill tile prefix for up to 512 tokens
+
+Direct tests of the fused map cleared 5% against both split
+versions throughout T1–256 on Ampere, Ada and Blackwell. Running
+the shared prefix helper on idle groups lost 1–4% relative to
+the screening kernel. Compare the same scan with four live
+warps only. Keep the existing split helper and its reductions
+available as a control.
+
+For wider matrices try dividing the contiguous route tiles per
+expert into two or four stripes. Each stripe scans a row of 128
+experts. Add stripe prefixes of the same expert before writing
+tile bases. Pair consecutive bases as two unsigned 16-bit
+fields per word. At T512 all 4,096 assignments fit, and the
+pairing leaves enough shared memory for a second coalescing
+pass. Compare scalar and paired input reads and a second pass
+that packs a 9-bit token plus a 7-bit expert. A short-map
+alternative uses ballots and popcounts for bit planes of the
+warp prefix instead of a chain of five dependent shuffles.
+
+Expect 1–5% over the existing fusion from keeping extra warps
+out of the prefix. At 257–512 expect 5–15% over the original
+two launches. Additional barriers, bank conflicts and scatter
+stores could cost more than the saved launch. Check all fields
+including untouched scratch against the same CPU reference.
+Leave the existing T>256 path in place if any large-slice
+gain is weak or architecture-sensitive.
+
+### Leave prefetched ids and ranks in separate registers
+
+In the compiled short-row fusion for SM86 and SM89 the shift
+of the rank into the high byte is scheduled before loading
+the per-expert tile counts. This instruction consumes the
+rank, adding a dependency between two otherwise independent
+sets of loads. The same operation moves below the count loads
+in an isolated screening kernel. Compare keeping the two
+integers separately through the scan. Use the existing int2
+reads on the widest row. Keep the two coalesced outputs and
+all other phases unchanged.
+
+Inspect SM86, SM89 and SM120a instructions and register counts.
+Expect 3–8% on short rows with unchanged maps and no strong
+gain above 64 tokens. Reject if wider rows spill, if a wave
+edge regresses or if profile coverage changes.
+
+**Decision.** Fuse up to 32 routing tiles. Keep the split kernels for larger slices.
+
+Across 8 GPUs at T1–256, 2.409 → 1.372 µs, 1.815× paired, 864/864 ≥1.05×, minimum 1.1471×.
+The unchanged split fallback at T257–4096 gave 4.500 → 4.494 µs, 1.000× paired, 0/192
+≥1.05×, minimum 0.9847×. T1–16 includes small prefill slices, e.g. T7 on the measured model.
+Default small-token decode dispatch is unchanged.
+
+A/C chooses the faster split implementation by median time for each case. C keeps the tile
+counts in registers and still writes global tile bases before launching index. Against that
+pair B gave 2.206 → 1.372 µs, 1.649× paired, 864/864 ≥1.05×, minimum 1.0664×. D/E are
+experiments from this branch that fuse the two launches with straight scatter at 256 and 512
+threads. Against the fastest A/C/D/E, B gave 1.504 → 1.372 µs, 1.103× paired, 804/864
+≥1.05×, minimum 0.9865×. 5 cases fell below parity with that menu.
+
+F is the isolated screening version of this same method. Against F, B measured 1.401 → 1.372
+µs, 1.019× paired, 44/864 ≥1.05×, minimum 0.9629×. Below or at T64 the ratio to F was
+1.031×. B keeps the two input integers in separate registers through the scan. F packs each
+id and rank into one register. The first production version using that packing issued a
+dependent shift before the count loads on SM86. Wider tests did not support extending the
+fusion past T256. At T512 a striped packed map fell below 0.9× on some expert sets in the
+wider sweep.
+
+The first shared scan used extra warps for dummy prefixes. In the initial board set all
+active cases cleared 5% against the two split controls. On adding the 3060, three cases
+missed 5% against C. The next version left only four warps doing the scan. Its real-model
+median was 2.069×. On Ampere and Ada its T1–64 schedule lagged the isolated packed screening
+kernel. Removing the dependency leaves the four-warp prefix intact. A single shared
+primitive still computes the warp prefix for both short and long slices.
+
+Gemma 4 26B-A4B NVFP4 on RTX 5090. BAAB, A4 prefill. Across 8 matched groups the sum of the
+two published kernel times against one fused kernel gave 2.2504 → 1.0875 µs (2.0624×). The
+minimum of fastest A divided by slowest B was 1.9445×. The groups covered 780/780 candidate
+calls.
+
+Separate ABBA requests agreed on both checks across all arms. The two prompt ratios were
+1.0083× and 1.0128×. Steady generation C1/C4/C8 gave 1.0002×/0.9999×/1.0003×. The change is
+confined to the prefill map.
+
+The selector never repeats an expert within a token. Each expert therefore owns at most one,
+two or four jobs for the three capacities. The assignment and job prefixes cannot carry into
+each other. Four whole warps perform the scan. Every thread reaches each block barrier. The
+existing count barrier publishes the shared tile bases. Adding the existing local rank gives
+the same bijection as the old scatter. Pairs start at even indices in aligned arrays and the
+final token also supplies eight entries.
+
+The Gemma 4 MoE test passed on 5070 Ti and 5090, including the new T65, T128, T129 and T257
+comparisons to the original T1024 striped path. A4, A16 and invariant prefill all matched
+the corresponding leading output bytes at both sides of each change. The direct tests on
+SM86 and SM89 exercise map kernels in isolation. Real-model evidence here covers one A4
+model and short prompts only.
+
 ### AM. The ring tile: a verify's weight read once, by every SM, to the end (PR B): built before its entry
 - **Regime.** A dense projection of a speculative round: 5 to 64 tokens (streams × (drafts + 1)), GGUF
   block formats, boards with `mma.sync` on int8 (sm_80 on).
