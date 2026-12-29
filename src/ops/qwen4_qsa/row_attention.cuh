@@ -54,7 +54,11 @@ template <int Group, bool Whole>
 struct RowShared {
     static constexpr int kHeads  = Group > 8 ? 16 : 8;
     static constexpr int kBlocks = (Whole ? kRowMaxTiles : kRowSplitTiles) * kRowTileBlocks;
-    std::int8_t query[kHeads * kRowDim];
+
+    union {
+        std::int8_t query[kHeads * kRowDim];
+        float4 logits[kHeads / 8][2][32];
+    };
     std::int8_t keys[kRowTileKeys * kRowDim];
     std::int8_t values[kRowTileKeys * kRowDim];
     uint2 key_scale[kRowTileKeys]; // four FP16 group scales a key
@@ -158,6 +162,9 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     const int live_end        = live_rows(rows, b);
     const int table_row       = rows.table_rows[b];
     const std::uint32_t* bits = row_blocks + static_cast<std::int64_t>(row) * words;
+    static_assert(Group % Warps == 0);
+    constexpr int kOwnQuery = Group / Warps;
+    __nv_bfloat16 early[kOwnQuery][8];
     int first, last, n_keys;
     if constexpr (WarpMap) {
         // Every warp can independently locate its assigned split. The short
@@ -176,6 +183,12 @@ __global__ void __launch_bounds__(Warps * 32, 4)
             if (tid < Group) partials.maximum[partial + tid] = -CUDART_INF_F;
             return;
         }
+        // Issue the independent loads before the selected-page search.
+#pragma unroll
+        for (int i = 0; i < kOwnQuery; ++i)
+#pragma unroll
+            for (int k = 0; k < 8; ++k)
+                early[i][k] = q[output + lane + (warp * kOwnQuery + i) * kRowDim + 32 * k];
         const int held    = min(32, count - lo);
         first             = kRowSplitTiles * split;
         last              = first + (held + 7) / 8;
@@ -304,14 +317,15 @@ __global__ void __launch_bounds__(Warps * 32, 4)
     // The query while the first tile is in flight: rotated into the cache's basis and encoded as
     // its rows are, each warp its part of the heads.
     {
-        constexpr int kOwn          = (Group + Warps - 1) / Warps;
+        constexpr int kOwn          = kOwnQuery;
         const __nv_bfloat16* source = q + output + lane;
         float x[kOwn][8];
 #pragma unroll
         for (int i = 0; i < kOwn; ++i)
 #pragma unroll
             for (int k = 0; k < 8; ++k)
-                x[i][k] = __bfloat162float(source[(warp * kOwn + i) * kRowDim + 32 * k]);
+                x[i][k] = __bfloat162float(WarpMap ? early[i][k]
+                                                   : source[(warp * kOwn + i) * kRowDim + 32 * k]);
 #pragma unroll
         for (int i = 0; i < kOwn; ++i) {
             const int h = warp * kOwn + i;
@@ -337,20 +351,24 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         }
     }
     __syncthreads();
-    // The query as the MMA's B: head column gid of each eight.
-    unsigned qb[kQkSteps][kHt][2];
-    float unit[kHt][2][4]; // of the lane's heads 2 lid, 2 lid + 1
-#pragma unroll
-    for (int h = 0; h < kHt; ++h) {
+    // QK is shared by the warps doing PV. Each of its producer warps loads eight heads.
+    // Two producers per eight heads normally split the keys in halves. A whole CTA with
+    // two groups of heads has just one producer per group, so each takes both halves.
+    static_assert(kKt == 2 && (Warps == 2 || Warps == 4));
+    constexpr int kPerHeadTile = Warps / kHt < kKt ? Warps / kHt : kKt;
+    const int head_tile        = warp / kPerHeadTile;
+    unsigned qb[kQkSteps][2];
+    float unit[2][4];
+    if (head_tile < kHt) {
 #pragma unroll
         for (int k = 0; k < kQkSteps; ++k)
-            ldmatrix_x2(
-                qb[k][h][0], qb[k][h][1],
-                smem_addr(s.query + (h * 8 + in) * kRowDim + (((k * 2 + (mat & 1)) ^ in) << 4)));
+            ldmatrix_x2(qb[k][0], qb[k][1],
+                        smem_addr(s.query + (head_tile * 8 + in) * kRowDim +
+                                  (((k * 2 + (mat & 1)) ^ in) << 4)));
 #pragma unroll
         for (int i = 0; i < 2; ++i)
 #pragma unroll
-            for (int g = 0; g < 4; ++g) unit[h][i][g] = s.query_scale[h * 8 + 2 * lid + i][g];
+            for (int g = 0; g < 4; ++g) unit[i][g] = s.query_scale[head_tile * 8 + 2 * lid + i][g];
     }
 
     // Of a chunk of 16 dimensions a lane holds dimensions 2 gid, 2 gid + 1 of its two heads: the
@@ -374,48 +392,44 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         const bool more = tile + 1 < last;
         cp_wait<1>();
         __syncthreads();
-        // Scores of keys 16 m + gid + 8 j for heads 2 lid + i.
-        float score[kKt][2][kHt][2];
+        // The query has been read by every producer before this barrier. Its bytes
+        // now carry the scores of keys 16 m + gid + 8 j for heads 8 h + 2 lid + i.
+        if (head_tile < kHt) {
 #pragma unroll
-        for (int m = 0; m < kKt; ++m) {
-            __half2 ks[2][2];
-#pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                const uint2 x = s.key_scale[m * 16 + gid + 8 * j];
-                ks[j][0]      = load_vec<__half2>(&x.x);
-                ks[j][1]      = load_vec<__half2>(&x.y);
-#pragma unroll
-                for (int h = 0; h < kHt; ++h) score[m][j][h][0] = score[m][j][h][1] = 0.0F;
-            }
-#pragma unroll
-            for (int g = 0; g < 4; ++g) {
-                int c[kHt][4];
-#pragma unroll
-                for (int h = 0; h < kHt; ++h) c[h][0] = c[h][1] = c[h][2] = c[h][3] = 0;
-#pragma unroll
-                for (int k = 2 * g; k < 2 * g + 2; ++k) {
-                    unsigned a[4];
-                    const int key = m * 16 + ((mat & 1) << 3) + in;
-                    ldmatrix_x4(
-                        a[0], a[1], a[2], a[3],
-                        smem_addr(s.keys + key * kRowDim + (((k * 2 + (mat >> 1)) ^ in) << 4)));
-#pragma unroll
-                    for (int h = 0; h < kHt; ++h)
-                        mma_s8(c[h][0], c[h][1], c[h][2], c[h][3], a[0], a[1], a[2], a[3],
-                               qb[k][h][0], qb[k][h][1]);
-                }
+            for (int tile_half = 0; tile_half < kKt / kPerHeadTile; ++tile_half) {
+                const int m = tile_half + warp % kPerHeadTile;
+                __half2 ks[2][2];
+                float value[2][2]{};
 #pragma unroll
                 for (int j = 0; j < 2; ++j) {
-                    const float2 pair = __half22float2(ks[j][g >> 1]);
-                    const float x     = g & 1 ? pair.y : pair.x;
+                    const uint2 x = s.key_scale[m * 16 + gid + 8 * j];
+                    ks[j][0]      = load_vec<__half2>(&x.x);
+                    ks[j][1]      = load_vec<__half2>(&x.y);
+                }
 #pragma unroll
-                    for (int h = 0; h < kHt; ++h)
+                for (int g = 0; g < 4; ++g) {
+                    int c[4]{};
+#pragma unroll
+                    for (int k = 2 * g; k < 2 * g + 2; ++k) {
+                        unsigned a[4];
+                        const int key = m * 16 + ((mat & 1) << 3) + in;
+                        ldmatrix_x4(
+                            a[0], a[1], a[2], a[3],
+                            smem_addr(s.keys + key * kRowDim + (((k * 2 + (mat >> 1)) ^ in) << 4)));
+                        mma_s8(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], qb[k][0], qb[k][1]);
+                    }
+#pragma unroll
+                    for (int j = 0; j < 2; ++j) {
+                        const float2 pair = __half22float2(ks[j][g >> 1]);
+                        const float x     = g & 1 ? pair.y : pair.x;
 #pragma unroll
                         for (int i = 0; i < 2; ++i)
-                            score[m][j][h][i] =
-                                __fmaf_rn(unit[h][i][g] * x, static_cast<float>(c[h][2 * j + i]),
-                                          score[m][j][h][i]);
+                            value[j][i] = __fmaf_rn(unit[i][g] * x,
+                                                    static_cast<float>(c[2 * j + i]), value[j][i]);
+                    }
                 }
+                s.logits[head_tile][m][lane] =
+                    make_float4(value[0][0], value[0][1], value[1][0], value[1][1]);
             }
         }
         __syncthreads(); // the next tile's keys take the place of these
@@ -423,6 +437,19 @@ __global__ void __launch_bounds__(Warps * 32, 4)
             issue.template operator()<true>(tile + 1);
         else
             cp_commit();
+
+        // Every PV warp reads the same scores before the barrier for V.
+        float score[kKt][2][kHt][2];
+#pragma unroll
+        for (int m = 0; m < kKt; ++m)
+#pragma unroll
+            for (int h = 0; h < kHt; ++h) {
+                const float4 v    = s.logits[h][m][lane];
+                score[m][0][h][0] = v.x;
+                score[m][0][h][1] = v.y;
+                score[m][1][h][0] = v.z;
+                score[m][1][h][1] = v.w;
+            }
 
         // The probabilities against the split's maximum so far, in units of 1 / 128 so that a
         // group scale keeps them in FP16's normal range; the sums before them rescaled.

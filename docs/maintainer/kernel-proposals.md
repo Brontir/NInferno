@@ -2980,6 +2980,123 @@ shapes per board plus 100 correctness cases.
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+## Share QK results between output-dimension warps in QSA INT8 rows
+
+- **Regime.** Qwen4 35B trace, INT8-G64 row kernel. In the most common captured
+  graph on the RTX 4060 Ti, the eleven main calls span 166/514/1139 us at batch
+  1/4/8 respectively. At batch eight this is a whole-row grid of 2x1x24 CTAs
+  with two warps each. The RTX 5090 uses four warps and split grids of 2x17x24
+  at that batch, about 214 us. Durations overlap. Also test 24 query heads.
+- **Law.** A warp owns only 256/Warps output dimensions but computes all 32 keys'
+  logits for every query head. Each 16-key half needs four groups of two INT8 MMA
+  instructions for each eight heads. For 16 query heads, a split CTA now issues 64
+  INT8 MMAs a tile and a whole-row CTA issues 32. Each logit is repeated four or
+  two times. The final FP32 four-lane result of one 16-key half occupies 512 bytes
+  per eight heads. The original shared query buffer fits four of these sets once
+  its MMA fragments and scales are in registers.
+- **Variants.** B exchanges the two halves within each warp pair. C uses exactly
+  two producers, one per half, regardless of the CTA size. D distributes heads
+  and key halves over available warps to limit idle lanes at 24 query heads.
+  Keep each integer and floating operation in order, and reuse existing barriers.
+  No layout, grid, shared size, tensor, workspace, routing or FP precision change.
+- **Prediction before timing, 2026-12-28.** B saves 3–10% for four warps, C 4–14%
+  when more CTAs can hide the idle warps, both 1–8% for whole rows. D can save
+  5–12% on 24 heads. Extra shared traffic or spilling can reverse the result.
+- **Prototype.** Compare all against master using identical masks and random INT8
+  pages, irregular pending blocks, inactive rows and both head counts. Check all
+  live split partials including sums and maxima, and whole-row output bytes.
+- **Acceptance / refutation.** Require identical bytes, no added spills in the
+  winning regime and at least 5% over the best equivalent launch on real inputs.
+  Reject >1% consistent regressions in served groups. Confirm on multiple boards.
+- **Follow-up before E.** At 24 heads a whole CTA still spills more than
+  master under B on sm89. E allocates one eight-head register set per warp
+  in both geometries and consumes both 16-key halves there only when two
+  warps must cover both groups. It should remove these spills and improve
+  whole rows by 6–13% over A. At 16 heads only two warps need to load the
+  query fragments. Expect no reliable gain over C there, with the same
+  acceptance gate over A. Check each arm against A independently.
+
+- **Follow-up before L.** In the split launch for 2–32 bitmap words, each
+  warp can issue its own BF16 query loads as soon as the bitmap confirms
+  the split is live. There are 16 or 24 independent BF16 loads per lane for
+  two or three heads. Overlap them with five shuffle steps of rank lookup,
+  the page-table reads and a block barrier. Hold the results to the same
+  Hadamard transform, with the original operation order. Expect 1–6% over E
+  at 16 heads, subject to register pressure. No issue order changes on
+  whole rows or when using the wide selection path.
+
+- **A/B, 2026-12-28.** E+L against `2206ee76a` with the original INT8-G64
+  dispatcher and scratch size. Two private shared libraries each contain
+  the full `row_attention.cu`. Check the entire scratch buffer and final
+  BF16 bytes for every layer, and outputs after synthetic replay. Capture
+  host calls and take just their row nodes in stream order to time the
+  producer. Also time the original graphs including any merge. These are
+  CUDA event times per call. Each round alternates ABBA and BAAB order.
+  Report the median of paired ratios of the two leg means.
+- **Synthetic coverage.** Random paged INT8 K and V with independent FP16
+  group scales, partial pools, masked tails and both query head counts. Up
+  to eleven independent layers, sixteen rounds. Test RTX 3060, 3090,
+  4060 Ti, 4070 Ti, 4070 Ti Super, 4090, 5070 Ti and 5090.
+  All bytes matched. Time seven shapes including the merge for eight rounds.
+  The producer cleared 1.05x in 194/288 cases at batches one through eight.
+  The median was 1.109x.
+  The proposed four-warp whole launch in #2048 takes at most two words and
+  16 heads. None of the timings reported here uses that regime.
+
+| Synthetic cases | Shapes × boards | At least 1.05x | Median | Minimum | >1% slower |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16 heads, split | 108 | 52 | 1.045x | 0.998x | 0 |
+| 16 heads, whole | 36 | 8 | 1.016x | 1.001x | 0 |
+| 24 heads, split | 108 | 103 | 1.281x | 1.017x | 0 |
+| 24 heads, whole | 36 | 31 | 1.155x | 1.006x | 0 |
+| 16 heads, merge included | 56 | 24 | 1.041x | 1.000x | 0 |
+| 24 heads, merge included | 56 | 56 | 1.239x | 1.062x | 0 |
+| Producer stress, batch 16/32/48 | 48 | 11 | 1.009x | 0.996x | 0 |
+
+- **Captured model inputs.** Record each complete live call at the row
+  boundary in a diagnostic build. Replay on the same board with recorded
+  masks, queries, gates, K/V codes and scales, and page numbers. Both
+  versions matched the engine's BF16 output exactly. The ring uses five
+  separately allocated copies of the input set, repeated twice in each
+  graph. These are microseconds per producer in 24 alternating rounds.
+  The instrumented model supplied input data only. At batch one the
+  Qwen4-35B-A3B case uses the ten target layers at width four, first
+  rank 3019 and 32 bitmap words. The MTP layer is outside this comparison.
+  Qwen3.8-Flash-Next Q2_0 uses twelve layers at width one, rank 3007
+  and 33 words. The wide path does not issue the early query loads.
+
+| GPU | Heads | Before | After | A/B | Lowest round | ≥1.05x | With merge A/B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3090 | 16 | 11.261 | 9.321 | 1.208x | 1.204x | 24/24 | 1.143x |
+| 4060 Ti | 16 | 15.554 | 13.911 | 1.118x | 1.115x | 24/24 | 1.098x |
+| 5090 | 16 | 6.962 | 6.191 | 1.124x | 1.119x | 24/24 | 1.086x |
+| 4070 Ti Super | 24 | 13.318 | 10.046 | 1.327x | 1.323x | 24/24 | 1.254x |
+
+- **Where the prediction missed.** Sharing also halves the query fragments
+  per warp with 24 heads. CUDA 13.2 reports 76/88 spill store/load bytes
+  in the original sm89 split kernel with a warp map and 4/4 after the
+  change. Without that map it drops from 80/96 to zero. On sm120a these
+  are 136/132 and 168/148 before, both 16/16 after. Both whole versions
+  go to zero from 16/24 and 36/24. The 16-head cases had no such spills.
+  Nsight Compute for E alone on 5090 at width four and batch one showed
+  tensor instructions falling from 49728 to 24864 while the long-scoreboard
+  stall fraction rose from 18.37% to 24.22%. E alone measured 0.994x on
+  those captured inputs. The later L experiment against E, with the same
+  target layers, gave 1.112x on 3090, 1.057x on 4060 Ti, 1.127x on 5090.
+  Larger batches often show much smaller gains. At the one-row batch-48
+  stress point the RTX 3090 DRAM reads held near 104.44 MB and tensor
+  instructions halved, with little time saved by E.
+- **Checks outside the kernel.** The Qwen4 QSA and Qwen prefill token
+  invariance tests passed on 3090, 4060 Ti, 5070 Ti and 5090. In a separate
+  one-ABBA whole-engine control on 3090, 4060 Ti and 5090 at one, four
+  and eight streams, ratios lay between 1.001x and 1.007x. That small
+  difference is insufficient to claim an end-to-end speedup.
+- **Decision.** Keep E+L as one producer algorithm with the existing split
+  and whole launch geometries. Reuse two existing barriers and the dead
+  shared query storage. The merge, workspace and cache format stay unchanged.
+  Run `ninferno_qwen4_qsa_test row_qk` for the split/whole parity check
+  crossing the bitmap's 32-word boundary at both head counts.
+
 ## QSA top-512 selection with word ranks and an exhausted-bin cutoff
 
 - **Regime.** Qwen4 selection after the four rectified head scores. One CTA per row,
