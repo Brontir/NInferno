@@ -94,16 +94,110 @@ __device__ __forceinline__ unsigned long long warp_max64(unsigned long long v) {
 #endif
 }
 
+inline constexpr int kWideExperts = 512;
+
+__device__ __forceinline__ unsigned wide_max(const unsigned (&keys)[16]) {
+    unsigned maxima[4] = {};
+#pragma unroll
+    for (int i = 0; i < 16; ++i) maxima[i & 3] = max(maxima[i & 3], keys[i]);
+    return warp_max(max(max(maxima[0], maxima[1]), max(maxima[2], maxima[3])));
+}
+
+// Try one reduction per pick. Order buckets of 512 adjacent keys using the low
+// nine bits for inverse expert id. Every real rank (including -infinity) has a
+// nonzero bucket. Keep the full keys for the check and the original selection.
+__device__ __forceinline__ bool try_wide_picks(const unsigned (&key)[16], int k, int lane,
+                                               unsigned* row, int& pick) {
+    constexpr unsigned mask = kWideExperts - 1;
+    unsigned packed[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const int e = lane + 32 * i;
+        row[e]      = key[i];
+        packed[i]   = key[i] ? (key[i] & ~mask) | (mask - e) : 0U;
+    }
+    __syncwarp();
+    int id = 0;
+    for (int slot = 0; slot < k; ++slot) {
+        const unsigned winner = wide_max(packed);
+        if (lane == slot) id = static_cast<int>(mask - (winner & mask));
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            if (packed[i] == winner) packed[i] = 0U;
+        }
+    }
+
+    // Check full keys in pick order, including the boundary with all nonwinners.
+    // Equal full keys share a bucket and already occur in increasing id order.
+    // No approximate ordering reaches the output.
+    const unsigned mine = row[id];
+    __syncwarp();
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        if (packed[i]) packed[i] = key[i];
+    }
+    const unsigned remaining = wide_max(packed);
+    const unsigned next      = __shfl_down_sync(0xffffffffU, mine, 1);
+    const bool ordered       = mine >= (lane == k - 1 ? remaining : next);
+    if (!__all_sync(0xffffffffU, lane >= k || ordered)) return false;
+    pick = id;
+    return true;
+}
+
+// The rank window has 28 bits and retains exact differences, leaving four bits for
+// the inverse index within one lane. Its local maximum already knows its winner.
+// Each discarded key is at most floor, strictly below every survivor.
+// A failed count leaves the original keys intact for the full selection below.
+__device__ __forceinline__ bool pick_wide_window(const unsigned (&key)[16], int k, int lane,
+                                                 int& pick) {
+    const unsigned peak     = wide_max(key);
+    constexpr unsigned span = ~0U >> 4;
+    const unsigned floor    = peak > span ? peak - span : 0U;
+    unsigned packed[16];
+    unsigned count = 0;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const bool kept = key[i] > floor;
+        packed[i]       = kept ? ((key[i] - floor) << 4) | (15U - i) : 0U;
+        count += kept;
+    }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    count = __reduce_add_sync(0xffffffffU, count);
+#else
+#    pragma unroll
+    for (int o = 16; o > 0; o >>= 1) count += __shfl_xor_sync(0xffffffffU, count, o);
+#endif
+    if (count < static_cast<unsigned>(k)) return false;
+    for (int slot = 0; slot < k; ++slot) {
+        unsigned winners[4] = {};
+#pragma unroll
+        for (int i = 0; i < 16; ++i) winners[i & 3] = max(winners[i & 3], packed[i]);
+        const unsigned local = max(max(winners[0], winners[1]), max(winners[2], winners[3]));
+        const unsigned high  = warp_max(local >> 4);
+        // Among ties use inverse id = 32 * (15 - i) + (31 - lane), highest first.
+        const unsigned inverse = ((local & 15U) << 5) | (31U - lane);
+        const int id = 511 - static_cast<int>(warp_max((local >> 4) == high ? inverse : 0U));
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            if (i * 32 + lane == id) packed[i] = 0U;
+        }
+        if (lane == slot) pick = id;
+    }
+    return true;
+}
+
 // One warp per token; lane l holds experts l, l + 32, ... (PerLane of them at most). The k picks
 // are k arg-max reductions over the experts not yet taken, by (rank, then the lower id): rank =
 // score + selection bias, NaN ranked last. A pick is two warp max reductions, over the key and
 // then over ~id among the lanes that hold it; the logits load independently. The picks, the
 // softmax sum and the weights are those of the published order: each weight is its score over
-// the warp's sum, the picked scores summed in pick order. Every load (logits, selection bias,
-// expert scale) is issued up front: beside a streaming GEMV each dependent L2 round trip waits
-// behind its loads.
-template <int PerLane, bool Standalone = false>
-__device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane) {
+// the warp's sum, the picked scores summed in pick order. The wide fused plan looks up
+// only its winners' scales and uses one score row in shared memory per selecting warp.
+// Other routes issue every load (logits, selection bias, expert scale) up front.
+template <int PerLane, bool Standalone = false, bool Wide = false, bool SigmoidWindow = false>
+__device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane,
+                                                   int* words = nullptr, unsigned* row = nullptr) {
+    static_assert(!Wide || PerLane == 16);
     const float* logits = a.logits + static_cast<std::int64_t>(token) * a.experts;
     const float NegInf  = -CUDART_INF_F;
     float l[PerLane], bias[PerLane], escale[PerLane];
@@ -113,7 +207,7 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
         const bool in = e < a.experts;
         l[i]          = in ? logits[e] : NegInf;
         bias[i]       = in && a.selection_bias != nullptr ? a.selection_bias[e] : 0.0F;
-        escale[i]     = in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
+        escale[i]     = !Wide && in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
     }
     float m = NegInf;
     if (!a.sigmoid) {
@@ -221,7 +315,16 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
             }
         }
     } else {
-        for (int k = 0; k < a.top_k; ++k) {
+        bool picked = false;
+        if constexpr (Wide) {
+            // Sigmoid saturates near 1, often putting many distinct ranks in one bucket.
+            if constexpr (SigmoidWindow) {
+                picked = pick_wide_window(key, a.top_k, lane, my_id);
+            } else if (!a.sigmoid) {
+                picked = try_wide_picks(key, a.top_k, lane, row, my_id);
+            }
+        }
+        for (int k = picked ? a.top_k : 0; k < a.top_k; ++k) {
             // Zero is below every real rank. Reduce independent chains first,
             // then resolve ties with the smallest index from each matching lane.
             unsigned maxima[4] = {};
@@ -270,7 +373,14 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
             }
         }
     }
-    if constexpr (PerLane <= 16) {
+    if constexpr (Wide) {
+#pragma unroll
+        for (int i = 0; i < PerLane; ++i) row[lane + 32 * i] = __float_as_uint(score[i]);
+        __syncwarp();
+        my_score = __uint_as_float(row[my_id]);
+        my_scale = a.expert_scale ? a.expert_scale[my_id] : 1.0F;
+        if (!a.sigmoid) my_score /= z;
+    } else if constexpr (PerLane <= 16) {
         // Lane k's pick's score and expert scale from the lane that holds it, then the sum in
         // pick order (lane 0's first), as the scan added them.
         const int owner = my_id & 31, at = my_id >> 5;
@@ -287,9 +397,12 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
         if (!a.sigmoid) s /= z;
         my_score = s;
         my_scale = sc;
+    }
+    if constexpr (PerLane <= 16) {
         for (int k = 0; k < a.top_k; ++k) picked_sum += __shfl_sync(0xffffffffU, my_score, k);
     }
     if (lane < a.top_k) {
+        if constexpr (Wide) words[token * a.top_k + lane] = my_id | (token << 16);
         float w = a.renormalize ? my_score / picked_sum : my_score;
         w *= a.routed_scale;
         if (a.expert_scale != nullptr) w *= my_scale;

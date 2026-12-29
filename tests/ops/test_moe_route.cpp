@@ -70,6 +70,73 @@ void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
     }
 }
 
+// Compare every word of the fused route with separate selection and planning.
+// Guard the output vectors, unused jobs, ticket clear and the 128-assignment boundary.
+void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sigmoid) {
+    const int n           = tokens * k;
+    const int width       = 3;
+    const int jobs        = moe::max_jobs(n, experts, width);
+    constexpr int tickets = 513;
+    const int words       = 2 + 4 * n + 3 * jobs + 1 + tickets;
+    std::vector<float> logits(tokens * experts), bias(experts), scale(experts);
+    for (int e = 0; e < experts; ++e) {
+        bias[e]  = e % 5 == 0 ? -1.0F : 0.125F * (e % 3);
+        scale[e] = 1.0F + (e % 7) * 0.25F;
+        for (int t = 0; t < tokens; ++t) {
+            // Equal, many winners in one lane, the last id, then too few scores in the window.
+            logits[t * experts + e] = t % 4 == 0   ? 0.0F
+                                      : t % 4 == 1 ? (e % 32 == 1 ? 2.0F : -2.0F)
+                                      : t % 4 == 2 ? (e == experts - 1 ? 0.000001F : 0.0F)
+                                                   : (e < k - 1 ? 40.0F : -40.0F);
+        }
+    }
+    auto x = to_device(logits), b = to_device(bias), g = to_device(scale);
+    DeviceBuffer output(words * sizeof(int));
+    const auto run = [&](bool fused) {
+        CUDA_CHECK(cudaMemsetAsync(output.p, 0xa5, output.bytes, device.stream));
+        auto* ids = static_cast<int*>(output.p) + 1;
+        moe::SelectArgs a;
+        a.logits         = static_cast<float*>(x.p);
+        a.experts        = experts;
+        a.top_k          = k;
+        a.tokens         = tokens;
+        a.sigmoid        = sigmoid;
+        a.renormalize    = !sigmoid;
+        a.routed_scale   = 1.25F;
+        a.selection_bias = sigmoid ? static_cast<float*>(b.p) : nullptr;
+        a.expert_scale   = sigmoid ? static_cast<float*>(g.p) : nullptr;
+        a.ids            = ids;
+        a.weights        = reinterpret_cast<float*>(ids + n);
+        moe::PlanArgs p;
+        p.ids          = ids;
+        p.assignments  = n;
+        p.top_k        = k;
+        p.experts      = experts;
+        p.job_columns  = width;
+        p.packed_token = ids + 2 * n;
+        p.slot_of      = p.packed_token + n;
+        p.job_expert   = p.slot_of + n;
+        p.job_begin    = p.job_expert + jobs;
+        p.job_count    = p.job_begin + jobs;
+        p.job_total    = p.job_count + jobs;
+        p.zero_tickets = p.job_total + 1;
+        p.zero_count   = tickets;
+        if (fused) {
+            moe::launch_select_plan(a, p, device.stream);
+        } else {
+            moe::launch_select(a, device.stream);
+            moe::launch_plan(p, device.stream);
+        }
+        std::vector<int> result(words);
+        CUDA_CHECK(cudaMemcpyAsync(result.data(), output.p, output.bytes, cudaMemcpyDeviceToHost,
+                                   device.stream));
+        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+        return result;
+    };
+    const auto reference = run(false);
+    if (run(true) != reference) { throw std::runtime_error("incorrect fused MoE route"); }
+}
+
 void check_plan(DeviceContext& device, int experts, int tokens) {
     constexpr int k = 8, width = 7;
     const int n    = tokens * k;
@@ -134,6 +201,14 @@ int main() {
         for (int e : {255, 256, 257, 512, 513, 640}) {
             check_plan(device, e, 19);
             check_plan(device, e, 8193);
+        }
+        for (int e : {257, 512, 513}) {
+            for (int t : {1, 3, 4, 6, 7, 8, 9, 12, 13, 16}) {
+                check_fused(device, e, t, 10, false);
+                check_fused(device, e, t, 10, true);
+            }
+            check_fused(device, e, 4, 32, false);
+            check_fused(device, e, 16, 8, true);
         }
         for (int e : {32, 64, 65, 128, 129, 256, 257, 384, 512, 513, 1024}) {
             for (int k : {1, 2, 8, 32}) {
