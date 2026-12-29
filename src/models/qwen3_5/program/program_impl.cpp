@@ -68,7 +68,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       watchdog_policy{plan.acceptance_floor, plan.watchdog_window, plan.watchdog_min_rounds},
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
       copy_min_match(plan.ngram_min_match), side_drafts(plan.side_drafts),
-      default_step_down(plan.step_down), speculation_load(plan.load),
+      sure_chains(plan.sure_chains), default_step_down(plan.step_down), speculation_load(plan.load),
       speculation_context_limit(plan.context_limit),
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
       use_cuda_graph(plan.use_cuda_graph), causal_scoring(plan.causal_scoring),
@@ -382,7 +382,13 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             w < plan.launch_window_graph_bytes.size() ? plan.launch_window_graph_bytes[w] : 0;
         // Its frame and records hold as many rows as its widest launch has.
         const auto rows = static_cast<std::uint32_t>(std::max(std::bit_width(window.batches), 1));
-        if (io.mtp_decode) { window.mtp = io.mtp_decode->laid_out(rows, drafts, window.depth); }
+        if (io.mtp_decode) {
+            std::uint32_t deepest = window.depth;
+            for (std::uint32_t batch = 1; batch <= rows; ++batch) {
+                deepest = std::max(deepest, drafting_of(window, batch).depth);
+            }
+            window.mtp = io.mtp_decode->laid_out(rows, drafts, deepest);
+        }
         if (io.dflash_decode) {
             window.dflash = io.dflash_decode->laid_out(
                 rows, drafts, shape.alone ? 0U : window_chain(shape), window.append);
@@ -855,6 +861,7 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
     out.cuda_graph_allowance_bytes   = graph_allowance_bytes;
     out.cuda_graphs                  = graph_shapes;
     out.cuda_graphs_planned          = graph_shapes_planned;
+    out.sure_chains                  = sure_chains;
     for (const LaunchWindow& window : launch_windows) {
         // The first and last batch its graphs cover (0 and 0: none).
         std::uint32_t first = 0;

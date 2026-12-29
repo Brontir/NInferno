@@ -85,6 +85,26 @@ inline void validate_draft_width(const SpeculativeOptions& options, bool from_pr
     return count;
 }
 
+// --stop-chains auto|off (SpeculativeOptions::stop_chains).
+[[nodiscard]] inline bool parse_stop_chains(std::string_view value) {
+    if (value == "auto") { return true; }
+    if (value == "off") { return false; }
+    throw std::invalid_argument("invalid --stop-chains (auto or off): " + std::string(value));
+}
+
+// The chains of a server's launches that stop themselves (MemorySummary::sure_chains) as "rows: up
+// to depth while floor" ("1:5@0.67"), "none" without any.
+[[nodiscard]] inline std::string sure_chains_label(const std::vector<SureChains>& chains) {
+    std::string out;
+    for (const SureChains& entry : chains) {
+        if (!out.empty()) { out += ','; }
+        const int hundredths = static_cast<int>(entry.floor * 100.0F + 0.5F);
+        out += std::to_string(entry.rows) + ':' + std::to_string(entry.most) + "@0." +
+               (hundredths < 10 ? "0" : "") + std::to_string(hundredths);
+    }
+    return out.empty() ? "none" : out;
+}
+
 // The side drafts a server's launches run (MemorySummary::side_drafts) as "depth x rows: columns"
 // ("5x1:10,5x2:4"), "none" without any.
 [[nodiscard]] inline std::string side_drafts_label(const std::vector<SideDrafts>& side_drafts) {

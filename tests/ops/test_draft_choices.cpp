@@ -1,6 +1,7 @@
 // ops::draft_choices (a draft step's token and the seven next best with their probabilities)
 // against a host oracle, its first token against argmax() and proposal_remap_token_ids(), eager and
-// replayed from a graph over one `arrived` buffer.
+// replayed from a graph over one `arrived` buffer; and ops::draft_chain_continue, which ends chains
+// of such steps, against a host oracle.
 #include "ninferno/ops/draft_choices.h"
 
 #include "core/decode_graph.h"
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -200,6 +202,103 @@ int rejections() {
            attempt(64, 64, 1, 1, kBest - 1);
 }
 
+// Chains of `chances` ([step][row], a draft's probability) that stop themselves at `floor` and
+// `row_floor`: from a graph each ends where the host's does and the steps past the last one's end
+// do not run; eager, every step runs and no chain ends.
+int run_chain(const std::string& label, const std::vector<std::vector<float>>& chances, float floor,
+              float row_floor) {
+    const int steps = static_cast<int>(chances.size());
+    const int batch = static_cast<int>(chances[0].size());
+    // The oracle: how deep each row's chain goes, and how many steps run.
+    std::vector<std::int32_t> want(batch, steps);
+    std::vector<float> held(batch, 1.0F);
+    int ran = steps;
+    for (int done = 1; done < steps; ++done) {
+        float sum = 0.0F;
+        for (int b = 0; b < batch; ++b) {
+            if (want[b] <= done) { continue; }
+            held[b] *= chances[done - 1][b];
+            if (held[b] >= row_floor) {
+                sum += held[b];
+            } else {
+                want[b] = done;
+            }
+        }
+        if (sum <= 0.0F || sum < floor * static_cast<float>(batch)) {
+            for (std::int32_t& extent : want) { extent = std::min(extent, done); }
+            ran = done;
+            break;
+        }
+    }
+    DeviceContext context;
+    GuardedDeviceBuffer d_source(steps * batch * kBest * 4), d_step(batch * kBest * 4),
+        d_held(batch * 4), d_extents(batch * 4), d_ran(4);
+    std::vector<float> source(static_cast<std::size_t>(steps) * batch * kBest, 0.0F);
+    for (int step = 0; step < steps; ++step) {
+        for (int b = 0; b < batch; ++b) {
+            source[static_cast<std::size_t>(step * batch + b) * kBest] = chances[step][b];
+        }
+    }
+    d_source.copy_from_host(source.data(), d_source.bytes());
+    std::vector<std::int32_t> counted(steps + 1);
+    std::iota(counted.begin(), counted.end(), 0);
+    GuardedDeviceBuffer d_counted((steps + 1) * 4);
+    d_counted.copy_from_host(counted.data(), d_counted.bytes());
+    const Tensor probabilities(d_step.data(), DType::FP32, {kBest, batch});
+    Tensor t_held(d_held.data(), DType::FP32, {batch});
+    Tensor t_extents(d_extents.data(), DType::I32, {batch});
+    GuardedDeviceBuffer d_all(4);
+    const Tensor t_all(d_all.data(), DType::I32, {1});
+    const std::function<void(int)> from = [&](int step) {
+        // A step leaves its rows' probabilities and its number.
+        CUDA_CHECK(cudaMemcpyAsync(d_step.data(),
+                                   static_cast<const std::byte*>(d_source.data()) +
+                                       static_cast<std::size_t>(step) * d_step.bytes(),
+                                   d_step.bytes(), cudaMemcpyDeviceToDevice, context.stream));
+        CUDA_CHECK(cudaMemcpyAsync(d_ran.data(),
+                                   static_cast<const std::int32_t*>(d_counted.data()) + step + 1, 4,
+                                   cudaMemcpyDeviceToDevice, context.stream));
+        if (step + 1 == steps) { return; }
+        DecodeGraphDefinition::part(
+            context.stream,
+            [&](cudaGraphConditionalHandle next) {
+                ops::draft_chain_continue(probabilities, step + 1, floor, row_floor, t_all, t_held,
+                                          t_extents, next, context.stream);
+            },
+            [&] { from(step + 1); });
+    };
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(context.stream, [&] { from(0); });
+    graph.instantiate(definition);
+    int failures = 0;
+    // Eager, then a replay that runs every step, then one that stops where the chains do.
+    for (int pass = 0; pass < 3; ++pass) {
+        const std::vector<std::int32_t> all(batch, steps);
+        const std::int32_t run_all = pass == 1 ? 1 : 0;
+        d_all.copy_from_host(&run_all, sizeof(run_all));
+        d_extents.copy_from_host(all.data(), d_extents.bytes());
+        d_held.fill(0xff);
+        if (pass == 0) {
+            from(0);
+        } else {
+            graph.launch(context.stream);
+        }
+        context.synchronize();
+        failures += verify_exact((label + " extents").c_str(),
+                                 from_device<std::int32_t>(d_extents.data(), batch),
+                                 pass == 0 ? all : want);
+        failures +=
+            verify_exact((label + " steps").c_str(), from_device<std::int32_t>(d_ran.data(), 1),
+                         std::vector<std::int32_t>{pass < 2 ? steps : ran});
+        for (GuardedDeviceBuffer* buffer : {&d_step, &d_held, &d_extents, &d_ran}) {
+            failures += buffer->verify_guards(label);
+        }
+    }
+    std::cout << "  " << label << (failures == 0 ? " ok" : " FAIL") << '\n';
+    return failures;
+}
+
 } // namespace
 
 int main() {
@@ -226,6 +325,14 @@ int main() {
         failures += run_case(rows, 3, Fill::Normal, false, seed, beyond);
         seed += 20;
     }
+    failures += run_chain("one chain to the end", {{0.99F}, {0.98F}, {0.97F}, {0.1F}}, 0.7F, 0.2F);
+    failures += run_chain("one chain ends", {{0.9F}, {0.8F}, {0.9F}, {0.99F}}, 0.7F, 0.2F);
+    failures += run_chain("one unsure draft", {{0.3F}, {0.99F}, {0.99F}}, 0.7F, 0.2F);
+    // A row that ends leaves the others going while they carry the mean.
+    failures +=
+        run_chain("rows end apart",
+                  {{0.1F, 0.99F, 0.99F}, {0.99F, 0.99F, 0.9F}, {0.99F, 0.5F, 0.4F}}, 0.5F, 0.2F);
+    failures += run_chain("a NaN ends its row", {{std::nanf("")}, {0.9F}}, 0.7F, 0.2F);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " draft_choices (" << failures
               << " failures)\n";
     return failures == 0 ? 0 : 1;

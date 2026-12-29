@@ -129,10 +129,24 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                                       : double(config.k);
         const double r1 =
             (one->second * plain + miss(config, 1, drafted)) / (plain + miss(SpecConfig{}, 1, 0));
+        // A draft more decodes experts too, whose misses are in both rounds' price.
+        const auto next     = p.next_draft.find(label);
+        const auto one_more = [&](std::int32_t streams, double round) {
+            if (next == p.next_draft.end()) { return; }
+            const auto over = next->second.find(streams);
+            if (over == next->second.end()) { return; }
+            SpecConfig longer = config;
+            ++longer.k;
+            over->second = ((1.0 + over->second) * round + miss(longer, streams, drafted + 1.0)) /
+                               (round + miss(config, streams, drafted)) -
+                           1.0;
+        };
+        one_more(1, one->second * plain);
         for (auto& [streams, scale] : by_streams) {
             if (scale <= 0) { continue; }
             const auto ps        = p.plain_step_scale.find(streams);
             const double plain_c = plain * (ps != p.plain_step_scale.end() ? ps->second : 1.0);
+            one_more(streams, one->second / scale * plain_c);
             const double rc = (one->second / scale * plain_c + miss(config, streams, drafted)) /
                               (plain_c + miss(SpecConfig{}, streams, 0));
             scale = r1 / rc;

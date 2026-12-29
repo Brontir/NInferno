@@ -9,6 +9,7 @@
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/ordinary_decode.h"
+#include "models/qwen3_5/program/speculative/draft_chain.h"
 #include "models/qwen3_5/program/speculative/mtp_verify_accept.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/ring_kv_bindings.h"
@@ -362,7 +363,8 @@ public:
                 Target::workspace_bytes(model_, context, columns, columns, coded) +
                 ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                     traits_.public_tokens, 1, width - 1, 1, rows) +
-                DrafterPass::workspace_bytes(*drafter_, context, rows, plan.side_drafts, coded) +
+                DrafterPass::workspace_bytes(*drafter_, context, rows,
+                                             qwen3_5::detail::reports_choices(plan), coded) +
                 1024;
         }
         // Causal scoring (ninferno-perplexity): the Program's scoring tiles over the output head.
@@ -637,7 +639,7 @@ private:
             const std::uint32_t depth = state.draft_depth == 0 ? k : state.draft_depth;
             if (!drafter_pass_ || batch_size <= 0 ||
                 !qwen3_5::holds_rows(static_cast<std::uint64_t>(batch_size), k) ||
-                depth > std::min<std::uint32_t>(k, gemma4::kMaximumMtpDraftTokens)) {
+                depth > gemma4::kMaximumMtpDraftTokens) {
                 throw std::logic_error("Gemma 4 MTP decode batch state is incomplete");
             }
             program::ExecutionCore& core   = state.execution;
@@ -708,27 +710,22 @@ private:
             ops::offset_i32_immediate(fb.base_frontiers, -1, key_positions, s);
             const ops::Gemma4AttentionEnvelope envelope{envelopes.target_verify.max_visible_keys,
                                                         1};
-            for (std::uint32_t step = 0; step < depth; ++step) {
+            program::draft_chain(state, fb, depth, [&](std::uint32_t step) {
                 const auto i = static_cast<std::int32_t>(step);
                 const Tensor input =
                     i == 0 ? fb.anchors : fb.next_drafts.slice(1, i - 1, 1).view({b});
                 Tensor next = fb.next_drafts.slice(1, i, 1).view({b});
-                static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
                 ops::DraftChoices choices;
-                if (state.side_drafts) {
-                    choices = {fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.choices_arrived};
-                }
+                if (state.draft_choices) { choices = program::step_choices(fb, step); }
                 drafter_pass_->step(
                     core.work, input, i == 0 ? fb.target_continuation_hidden : fb.ar_hidden,
                     fb.base_frontiers, key_positions, layers[drafter_pass_->sliding_source()],
                     layers[drafter_pass_->full_source()], envelope, next, fb.ar_hidden,
-                    state.side_drafts ? &choices : nullptr);
-            }
+                    state.draft_choices ? &choices : nullptr);
+            });
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                     state.side_drafts ? sizeof(qwen3_5::MtpDecodeEgress)
-                                                       : qwen3_5::kMtpDecodeChainEgressBytes,
+                                     state.draft_choices ? sizeof(qwen3_5::MtpDecodeEgress)
+                                                         : qwen3_5::kMtpDecodeChainEgressBytes,
                                      s);
         };
     }

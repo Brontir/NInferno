@@ -691,6 +691,11 @@ SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_round
     if (!side_drafts || options.activations == ActivationMode::Exact) {
         speculative.side_draft_tokens = 0;
     }
+    // The families of copy_rounds report their drafts' chances (family_draft_chances).
+    if (!speculative.stop_chains || !copy_rounds ||
+        speculative.backend != SpeculativeBackend::Mtp) {
+        speculative.sure_chains.clear();
+    }
     return resolve_copy_window(std::move(speculative), copy_rounds);
 }
 
@@ -720,7 +725,8 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .launch_windows       = launch_windows,
         .launch_window_shapes = shapes,
         .launch_window_batches =
-            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit),
+            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit,
+                                  speculative.sure_chains),
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,
@@ -740,6 +746,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .ngram_min_match         = speculative.ngram_min_match,
         .side_drafts             = !shapes.empty() && speculative.side_draft_tokens != 0 &&
                        drafts_beside_chains(speculative.backend),
+        .sure_chains          = speculative.sure_chains,
         .kv_lease_window      = options.kv_lease_window,
         .decode_pacing        = options.pacing,
         .features             = models::load_options(options),
@@ -798,6 +805,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->ngram_draft_tokens      = inputs.ngram_draft_tokens;
     impl->ngram_min_match         = inputs.ngram_min_match;
     impl->side_drafts             = inputs.side_drafts;
+    impl->sure_chains             = inputs.sure_chains;
     impl->kv_lease_window         = inputs.kv_lease_window;
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;
@@ -842,7 +850,8 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
         for (std::uint32_t batch = 1; batch <= plan.speculative_batch_limit; ++batch) {
             if (!window_runs_batch(plan.launch_window_batches.at(w), batch)) { continue; }
             window_bytes = checked_add(
-                window_bytes, round_bytes(captured_round(plan.launch_window_shapes, w, batch)),
+                window_bytes,
+                round_bytes(captured_round(plan.launch_window_shapes, w, batch, plan.sure_chains)),
                 "speculative graphs");
         }
         plan.graph_allowance_bytes =

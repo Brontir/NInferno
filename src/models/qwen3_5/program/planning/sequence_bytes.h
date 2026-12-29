@@ -78,6 +78,13 @@ void validate_state_storage(const StateShape& shape, const EngineOptions& option
     return family == models::StateFamily::Qwen35 || family == models::StateFamily::Gemma4;
 }
 
+// Whether a family's MTP steps report the chances of their drafts, which chains that stop
+// themselves go by (SpeculativeOptions::sure_chains): Qwen 3.5 / 3.6 / 3.8, Qwen4 and Gemma 4, the
+// families whose rounds run copies. So ModelTraits::copy_rounds says this too.
+[[nodiscard]] constexpr bool family_draft_chances(models::StateFamily family) noexcept {
+    return family_copy_rounds(family);
+}
+
 // Whether rounds of `speculative` verify copies on a family that runs them (`copy_rounds`): MTP's,
 // whose columns the host chooses, and DFlash2's where the round itself chooses them (side drafts).
 [[nodiscard]] constexpr bool copies_run(const SpeculativeOptions& speculative,

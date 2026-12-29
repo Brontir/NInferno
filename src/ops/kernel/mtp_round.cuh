@@ -28,15 +28,14 @@ __global__ void mtp_prepare_next_round_kernel(
     }
     const int row = static_cast<int>(blockIdx.y);
     const int T   = k + 1;
-    const int j   = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-    if (j >= T) return;
+    const int j                = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     const int a                = min(k, max(0, accepted[row]));
     const int frontier         = updated_frontiers[row];
     const int remaining        = remaining_budgets[row] - licensed_counts[row];
     const int delta            = rope_deltas[row];
     const int anchor           = next_anchors[row];
     const int next             = max(0, min(depth, min(max_context - frontier - 1, remaining - 1)));
-    alignment_ids[row * T + j] = j < a ? verify_ids[row * T + j + 1] : anchor;
+    if (j < T) alignment_ids[row * T + j] = j < a ? verify_ids[row * T + j + 1] : anchor;
     if (j == 0) next_extents[row] = next;
     if (j < max(depth - 1, 1)) {
         const int offset = j * ar_step_stride + row;

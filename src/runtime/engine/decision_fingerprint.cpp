@@ -132,6 +132,15 @@ std::string side_drafts_text(const std::vector<SideDrafts>& side_drafts) {
     return joined(items);
 }
 
+// Chains that stop themselves as "rows: depth @ floor" ("1:5@<the floor>").
+std::string sure_chains_text(const std::vector<SureChains>& chains) {
+    std::vector<std::string> items;
+    for (const SureChains& entry : chains) {
+        items.push_back(number(entry.rows) + ":" + number(entry.most) + "@" + bits(entry.floor));
+    }
+    return joined(items);
+}
+
 std::string_view activation_name(ActivationMode mode) {
     switch (mode) {
     case ActivationMode::Fast:
@@ -447,6 +456,8 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.ngram_min_match"]      = number(s.ngram_min_match);
     out["speculative.side_draft_tokens"]       = number(s.side_draft_tokens);
     out["speculative.side_drafts"]             = side_drafts_text(s.side_drafts);
+    out["speculative.stop_chains"]             = flag(s.stop_chains);
+    out["speculative.sure_chains"]             = sure_chains_text(s.sure_chains);
     out["speculative.proposal_head"]        = std::string(head_name(s.proposal_head));
     out["speculative.draft_width"]          = std::string(width_name(s.draft_width));
     out["speculative.drafter_source_identity"] = std::string(drafter_source_identity);
@@ -514,6 +525,7 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
     }
     out["speculative_windows"] = joined(windows);
     out["side_drafts"]         = side_drafts_text(memory.side_drafts);
+    out["sure_chains"]         = sure_chains_text(memory.sure_chains);
     std::vector<std::string> breakpoints;
     for (const std::int32_t t : route_breakpoints) { breakpoints.push_back(number(t)); }
     out["route_breakpoints"] = joined(breakpoints);

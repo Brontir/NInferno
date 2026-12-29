@@ -710,68 +710,41 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
     require_tensor_window(logits, DType::BF16, dimension(config_.vocab_size), T, "proposal logits");
     nvtx::ScopedRange proposal_range(nvtx::Name::MtpProposal, nvtx::Category::Mtp,
                                      static_cast<std::uint64_t>(T));
-    if (choices != nullptr && config_.qwen4) {
-        throw std::logic_error("Qwen4 drafts no side drafts");
-    }
+    Tensor row = hidden;
     if (config_.qwen4) {
         // Qwen4: the MTP head mixer over the block's residual (widened from the BF16 carried
-        // hidden), then the shared head.
+        // hidden) gives the row the heads read.
         const auto h    = dimension(config_.hidden_size);
         Tensor residual = work_.alloc(DType::FP32, {carried_hidden(), T});
-        Tensor head     = work_.alloc(DType::BF16, {h, T});
+        row             = work_.alloc(DType::BF16, {h, T});
         ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Widen, Tensor{}, hidden, Tensor{}};
-        ops::Qwen4HcMixOutputs out{residual, head, Tensor{}};
-        const auto& m = parameters_.qwen4_mtp->head;
-        {
-            auto mix_scope = work_.scope();
-            ops::qwen4_hc_mix(entry, m.weights, config_.rms_norm_eps, m.policy, out, work_,
-                              ctx_.stream);
-        }
-        if (proposal_head_ != nullptr) {
-            // The ranked draft head (the artifact's proposal rows), as below.
-            Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
-            project(head, *proposal_head_, proposal_logits, work_, ctx_.stream);
-            ops::argmax(proposal_logits, proposal_tokens,
-                        proposal_head_ids_
-                            ? proposal_head_n_
-                            : dimension(parameters_.model.resources().public_token_count),
-                        ctx_.stream);
-            if (proposal_head_ids_ != nullptr) {
-                ops::proposal_remap_token_ids(proposal_tokens, proposal_head_ids_, proposal_head_n_,
-                                              ctx_.stream);
-            }
-            return;
-        }
-        Tensor output_logits = matrix_window(logits, T);
-        project(head, *lm_head_, output_logits, work_, ctx_.stream);
-        ops::argmax(output_logits, proposal_tokens,
-                    dimension(parameters_.model.resources().public_token_count), ctx_.stream);
-    } else if (proposal_head_ != nullptr) {
-        Tensor proposal_logits = work_.alloc(DType::BF16, {proposal_head_n_, T});
-        project(hidden, *proposal_head_, proposal_logits, work_, ctx_.stream);
-        const std::int32_t rows = proposal_head_ids_
-                                      ? proposal_head_n_
-                                      : dimension(parameters_.model.resources().public_token_count);
-        if (choices != nullptr) {
-            ops::draft_choices(proposal_logits, rows, proposal_head_ids_, proposal_tokens, *choices,
-                               work_, ctx_.stream);
-            return;
-        }
-        ops::argmax(proposal_logits, proposal_tokens, rows, ctx_.stream);
-        if (proposal_head_ids_ != nullptr) {
-            ops::proposal_remap_token_ids(proposal_tokens, proposal_head_ids_, proposal_head_n_,
-                                          ctx_.stream);
-        }
+        ops::Qwen4HcMixOutputs out{residual, row, Tensor{}};
+        const auto& m  = parameters_.qwen4_mtp->head;
+        auto mix_scope = work_.scope();
+        ops::qwen4_hc_mix(entry, m.weights, config_.rms_norm_eps, m.policy, out, work_,
+                          ctx_.stream);
+    }
+    const std::int32_t public_rows = dimension(parameters_.model.resources().public_token_count);
+    // The ranked draft head's rows (the artifact's proposal rows), or the output head's.
+    const bool ranked = proposal_head_ != nullptr;
+    Tensor drafted =
+        ranked ? work_.alloc(DType::BF16, {proposal_head_n_, T}) : matrix_window(logits, T);
+    if (ranked) {
+        project(row, *proposal_head_, drafted, work_, ctx_.stream);
+    } else if (config_.qwen4) {
+        project(row, *lm_head_, drafted, work_, ctx_.stream);
     } else {
-        Tensor output_logits = matrix_window(logits, T);
-        project(hidden, mtp_->output_head, output_logits, work_, ctx_.stream);
-        const std::int32_t rows = dimension(parameters_.model.resources().public_token_count);
-        if (choices != nullptr) {
-            ops::draft_choices(output_logits, rows, nullptr, proposal_tokens, *choices, work_,
-                               ctx_.stream);
-            return;
-        }
-        ops::argmax(output_logits, proposal_tokens, rows, ctx_.stream);
+        project(row, mtp_->output_head, drafted, work_, ctx_.stream);
+    }
+    const std::int32_t* ids = ranked ? proposal_head_ids_ : nullptr;
+    const std::int32_t rows = ids != nullptr ? proposal_head_n_ : public_rows;
+    if (choices != nullptr) {
+        ops::draft_choices(drafted, rows, ids, proposal_tokens, *choices, work_, ctx_.stream);
+        return;
+    }
+    ops::argmax(drafted, proposal_tokens, rows, ctx_.stream);
+    if (ids != nullptr) {
+        ops::proposal_remap_token_ids(proposal_tokens, ids, proposal_head_n_, ctx_.stream);
     }
 }
 
