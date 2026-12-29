@@ -12,7 +12,7 @@ set -u
 cd "${1:-.}" || exit 2
 # file|expected count|what a recording meets there
 ALLOW=$(cat <<'LIST'
-src/core/decode_graph.cpp|1|the graph a part of a round goes into: asked in a definition's own capture alone
+src/core/decode_graph.cpp|2|the graph a part of a round goes into (a call for each form of CUDA 12 and 13): asked in a definition's own capture alone
 src/core/paged_kv_cache.cpp|2|the host's fences of an execution row: no kernel; the row's copy is the same
 src/models/common/layer_dump.h|1|the debug layer dump, off in a server
 src/models/qwen3_5/execution/qwen4_engram.cpp|1|how the copy's event is recorded: no kernel
