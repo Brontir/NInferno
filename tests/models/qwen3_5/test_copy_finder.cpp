@@ -216,6 +216,15 @@ void test_numbers() {
     check(moved <= answer.size() / 16 + 12 && plain > 2 * moved,
           "line numbers that all move by two are written (" + std::to_string(moved) + " and " +
               std::to_string(plain) + " rounds)");
+    // The numbers move and the token before them goes.
+    V bare_numbers;
+    for (int line = 0; line < 120; ++line) {
+        const auto at = body.begin() + line * 10;
+        bare_numbers  = joined({bare_numbers, number(102 + line), {3}, V(at, at + 10)});
+    }
+    const std::size_t alone = run(prompt, bare_numbers, digit_hints()).rounds;
+    check(alone <= bare_numbers.size() / 16 + 12,
+          "line numbers are written without their spaces (" + std::to_string(alone) + " rounds)");
     // The same file without its numbers.
     CopyHints hints = digit_hints();
     hints.listings  = body;

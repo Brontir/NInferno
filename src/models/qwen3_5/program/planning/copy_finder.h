@@ -124,11 +124,13 @@ private:
     };
 
     // Something the text wrote for something of its source: `now` for `was`, or, behind the token
-    // `after`, a number `moved` away from the source's (a listing's line numbers).
+    // `after`, a number `moved` away from the source's (a listing's line numbers), with `after`
+    // itself, the spaces before it, left out where the number stands `bare`.
     struct Edit {
         std::vector<TokenId> was, now;
         std::optional<TokenId> after;
         std::int64_t moved = 0;
+        bool bare          = false;
         std::uint32_t held = 1, missed = 0;
 
         [[nodiscard]] bool same_place(const Edit& other) const {
@@ -136,7 +138,7 @@ private:
         }
 
         [[nodiscard]] bool same(const Edit& other) const {
-            return now == other.now && moved == other.moved;
+            return now == other.now && moved == other.moved && bare == other.bare;
         }
 
         // A number may have changed for its own sake: it moves with the last once two have.
@@ -179,6 +181,13 @@ private:
     // source.
     void follow(Tokens text, const CopyHints& hints) {
         if (text.size() < read_) { *this = {}; } // another text
+        // A number the text had perhaps not written whole is an edit once the copy went on behind
+        // it.
+        const auto guess =
+            read_ < text.size() && !said_.empty() && said_.front().token == text[read_]
+                ? std::exchange(guess_, std::nullopt)
+                : std::nullopt;
+        guess_.reset();
         if (place_ && !place_->broken) {
             Place& place        = *place_;
             const Tokens source = source_of(place, text, hints);
@@ -207,6 +216,7 @@ private:
                 ++place.held;
             }
         }
+        if (guess) { keep(*guess); }
         read_ = text.size();
     }
 
@@ -278,11 +288,12 @@ private:
         return number && number->begin > 0 ? number : std::nullopt;
     }
 
-    // That number of a source where it counts lines: the one before it behind the same token is one
-    // less.
+    // That number of a source, or the one behind the spaces at the break, where it counts lines:
+    // the one before it behind the same token is one less.
     static std::optional<Number> line_number(Tokens source, std::size_t at,
                                              const CopyHints& hints) {
-        const auto number = number_near(source, at, hints);
+        auto number = number_near(source, at, hints);
+        if (!number) { number = number_at(source, at + 1, hints); }
         if (!number) { return std::nullopt; }
         const TokenId after = source[number->begin - 1];
         const std::size_t first =
@@ -303,11 +314,15 @@ private:
         const std::size_t equal =
             std::min({on.match, text.size() - place.wrote, on.next - place.next});
         Edit edit;
-        const auto was = line_number(source, place.next, hints);
-        const auto now = number_near(text, place.wrote, hints);
-        if (was && now && source[was->begin - 1] == text[now->begin - 1]) {
+        const auto was         = line_number(source, place.next, hints);
+        const auto now         = number_near(text, place.wrote, hints);
+        const bool same_spaces = was && now && source[was->begin - 1] == text[now->begin - 1];
+        const bool no_spaces   = was && now && !same_spaces && was->begin >= 2 &&
+                               source[was->begin - 2] == text[now->begin - 1];
+        if (same_spaces || no_spaces) {
             edit.after = source[was->begin - 1];
             edit.moved = now->value - was->value;
+            edit.bare  = no_spaces;
         } else {
             const Tokens gone  = source.subspan(place.next, on.next - equal - place.next);
             const Tokens wrote = text.subspan(place.wrote, text.size() - equal - place.wrote);
@@ -315,15 +330,23 @@ private:
             edit.was.assign(gone.begin(), gone.end());
             edit.now.assign(wrote.begin(), wrote.end());
         }
+        if (now && now->end == text.size()) {
+            guess_ = std::move(edit);
+        } else {
+            keep(edit);
+        }
+    }
+
+    void keep(const Edit& edit) {
         const auto known =
             std::ranges::find_if(edits_, [&](const Edit& other) { return other.same_place(edit); });
         if (known == edits_.end()) {
             if (edits_.size() == kEdits) { edits_.erase(edits_.begin()); }
-            edits_.push_back(std::move(edit));
+            edits_.push_back(edit);
         } else if (known->same(edit)) {
             ++known->held;
         } else {
-            *known = std::move(edit);
+            *known = edit;
         }
     }
 
@@ -347,13 +370,16 @@ private:
                         edit = static_cast<int>(e);
                         next = at + known.was.size();
                     }
-                } else if (edit < 0 && at > 0 && source[at - 1] == *known.after) {
-                    const auto was = number_at(source, at, hints);
-                    if (was && was->begin == at && was->value + known.moved >= 0) {
-                        edit   = static_cast<int>(e);
-                        next   = was->end;
-                        number = std::to_string(was->value + known.moved);
-                    }
+                    continue;
+                }
+                // Behind the spaces, or in place of them.
+                const std::size_t begin = known.bare ? at + 1 : at;
+                if (edit >= 0 || begin == 0 || source[begin - 1] != *known.after) { continue; }
+                const auto was = number_at(source, begin, hints);
+                if (was && was->begin == begin && was->value + known.moved >= 0) {
+                    edit   = static_cast<int>(e);
+                    next   = was->end;
+                    number = std::to_string(was->value + known.moved);
                 }
             }
             if (edit < 0) {
@@ -387,6 +413,7 @@ private:
 
     std::optional<Place> place_, left_; // the copy, and the one before it, broken
     std::vector<Edit> edits_;
+    std::optional<Edit> guess_;
     std::vector<Said> said_; // the last proposal
     Said said_end_;          // the place behind it
     std::size_t read_ = 0;   // the text's tokens at the last call
