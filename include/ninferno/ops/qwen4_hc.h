@@ -97,15 +97,16 @@ struct Qwen4HcMixOutputs {
  * the four 1/rms factors multiply the per-stream partial sums, the slices are summed in a fixed
  * order), then the up projection with the gate, the norm and the stream mean in its epilogue.
  * Everything is FP32 up to the BF16 mixed. The int8 one: the same split, with gamma R' rounded to
- * int8 and lo to two (16 bits), a scale a group of 32 values. Of either a column's bytes do not
- * depend on the width. The unfused one: the entry update and norm (xn rounded to BF16), linear()
- * for down and up (BF16 outputs), and the elementwise SiLU and gate-mix kernels.
+ * int8 and lo to two (16 bits), a scale a group of 32 values, or either to BF16 where it meets BF16
+ * weights. Of either form a column's bytes do not depend on the width. The unfused one: the entry
+ * update and norm (xn rounded to BF16), linear() for down and up (BF16 outputs), and the
+ * elementwise SiLU and gate-mix kernels.
  *
- * Where the policy allows A8, down is Q8_0, up an integer format and the board has int8 tensor
- * cores, every call takes the int8 form, a prompt's and a round's. The invariant route profile
- * (ops/prefill_routes.h) has one form for every call too, the fused but on Turing, and so have a
- * prompt's calls over BF16 weights where the tensor cores take BF16. The others go by width: decode
- * and verify calls take the fused form, wider ones the unfused.
+ * Where the policy allows A8 or both projections are BF16, down is Q8_0 or BF16 and the board's
+ * tensor cores take the formats, every call takes the int8 form, a prompt's and a round's. The
+ * invariant route profile (ops/prefill_routes.h) has one form for every call too, the fused but on
+ * Turing. The others go by width: decode and verify calls take the fused form, wider ones the
+ * unfused.
  *
  * Aliasing: out.residual equals entry.residual exactly in Plain (nothing is written), and is
  * disjoint from it otherwise (ping-pong buffers; the decode kernels read R while others write
