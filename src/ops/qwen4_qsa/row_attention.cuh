@@ -638,15 +638,51 @@ __global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
         }
 }
 
-// The union of the blocks that kRowGroup consecutive rows of a sequence chose, a list of
-// kRowListWords words a group: the keys of each row, the number of blocks (kRowListHeader words),
-// then the blocks in order, each its place among the cache's pools and in the top four bits the
-// rows that chose it. Grid: groups.
+// What a group of kRowGroup consecutive rows of a sequence shares: one copy of each block that any
+// of them chose, in a slot of shared memory for as long as a row waits for it. A plan holds it
+// all, in words:
+//   keys   [4]         the keys of each row, then the number of steps
+//   steps  [kSteps]    place of the step's loads, their number (bit 16 on), the rows that run a
+//                      tile (bit 24 on)
+//   loads  [kLoads]    the blocks in order: the place among the cache's pools, the slot (bit 26 on)
+//   tiles  [4][65][2]  the slots of a row's tiles in the row's order, a byte each
+struct RowPlan {
+    static constexpr int kWindow = 16; // the most blocks a step asks for
+    // A step without a tile leaves each row fewer than eight blocks, so two of them in turn ask for
+    // 11 blocks and more.
+    static constexpr int kSteps = 560, kLoads = kRowGroup * kRowMaxBlocks;
+    static constexpr int kStepsAt = 8, kLoadsAt = kStepsAt + kSteps, kTilesAt = kLoadsAt + kLoads;
+    static_assert(kTilesAt + kRowGroup * kRowMaxTiles * 2 <= kRowPlanWords);
+
+    std::uint32_t* words;
+
+    __device__ __forceinline__ RowPlan(std::uint32_t* plans, int group)
+        : words(plans + static_cast<std::int64_t>(group) * kRowPlanWords) {}
+
+    __device__ __forceinline__ std::uint32_t* step(int k) const { return words + kStepsAt + k; }
+
+    __device__ __forceinline__ std::uint32_t* load(int i) const { return words + kLoadsAt + i; }
+
+    __device__ __forceinline__ uint2* tile(int row, int t) const {
+        return reinterpret_cast<uint2*>(words + kTilesAt) + row * kRowMaxTiles + t;
+    }
+};
+
+// Fewer than a tile's blocks are left over to a row, so a group can hold 7 kRowGroup slots at most.
+template <int Group>
+inline constexpr int kRowSlots = Group > 8 ? 39 : 43;
+
+// Grid: groups. The threads list the union of the rows' blocks, then one warp plans.
+template <int Group>
 __global__ void __launch_bounds__(256)
-    qsa_row_union_kernel(const std::int32_t* __restrict__ tables, int table_stride, RowsView rows,
-                         const std::uint32_t* __restrict__ row_blocks, int words,
-                         std::uint32_t* __restrict__ lists) {
+    qsa_row_plan_kernel(const std::int32_t* __restrict__ tables, int table_stride, RowsView rows,
+                        const std::uint32_t* __restrict__ row_blocks, int words,
+                        std::uint32_t* __restrict__ plans) {
+    constexpr int kSlots = kRowSlots<Group>, kQueue = 64;
+    static_assert(kSlots > kRowGroup * (kRowTileBlocks - 1) && kSlots <= kQueue);
     __shared__ int totals[8], own[kRowGroup], last[kRowGroup];
+    __shared__ std::uint32_t list[RowPlan::kLoads];   // in the top four bits the rows that chose it
+    __shared__ std::uint8_t queue[kRowGroup][kQueue]; // a ring of each row's slots in its order
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int a_sequence = (rows.width + kRowGroup - 1) / kRowGroup;
     const int b = blockIdx.x / a_sequence, column = blockIdx.x % a_sequence * kRowGroup;
@@ -654,7 +690,7 @@ __global__ void __launch_bounds__(256)
     const std::int64_t row = static_cast<std::int64_t>(b) * rows.width + column;
     const std::int32_t* table =
         tables + static_cast<std::int64_t>(rows.table_rows[b]) * table_stride;
-    std::uint32_t* list = lists + static_cast<std::int64_t>(blockIdx.x) * kRowListWords;
+    const RowPlan plan(plans, blockIdx.x);
     if (tid < kRowGroup) own[tid] = 0, last[tid] = -1;
     int count = 0;
     for (int from = 0; from < words; from += 256) {
@@ -692,50 +728,118 @@ __global__ void __launch_bounds__(256)
             std::uint32_t entry = __ldg(table + pool / kPagePools) * kPagePools + pool % kPagePools;
 #pragma unroll
             for (int r = 0; r < kRowGroup; ++r) entry |= (x[r] >> bit & 1U) << (28 + r);
-            list[kRowListHeader + place++] = entry;
+            list[place++] = entry;
         }
     }
     __syncthreads();
-    if (tid < kRowGroup) {
+    if (warp != 0) return;
+    int blocks[kRowGroup];
+#pragma unroll
+    for (int r = 0; r < kRowGroup; ++r) blocks[r] = own[r];
+    if (lane < kRowGroup) {
         // The row's own block, its last one, misses the keys after it.
-        const int rank = tid < live ? rows.positions[row + tid] : 0;
-        list[tid] = own[tid] * kPool - (last[tid] == rank / kPool ? kPool - 1 - rank % kPool : 0);
+        const int rank = lane < live ? rows.positions[row + lane] : 0;
+        plan.words[lane] =
+            own[lane] * kPool - (last[lane] == rank / kPool ? kPool - 1 - rank % kPool : 0);
     }
-    if (tid == kRowGroup) list[kRowGroup] = count;
+
+    // Lane l follows slots l and l + 32: the rows that wait for the block there and its place in
+    // each row's queue, modulo 256. used, there and asked count a row's blocks: behind it, in
+    // shared memory at this step, and in or on their way to it.
+    unsigned waits[2]{}, places[2]{};
+    int used[kRowGroup]{}, there[kRowGroup]{}, next[kRowGroup]{}, asked[kRowGroup]{};
+    int listed = 0, step = 0;
+    // Steps -2 and -1 only ask; step k runs with the loads of step k - 2 and frees slots for its
+    // own.
+    for (int k = -2;; ++k) {
+        unsigned tiles = 0;
+        bool more      = k < 0 ? count > 0 : listed < count;
+        if (k >= 0) {
+            // A tile a row, so that the rows of a step end together.
+#pragma unroll
+            for (int r = 0; r < kRowGroup; ++r)
+                if (there[r] - used[r] >= kRowTileBlocks ||
+                    (there[r] == blocks[r] && used[r] < blocks[r]))
+                    tiles |= 1U << r;
+            const int r = lane >> 3, i = lane & 7;
+            if (tiles >> r & 1U)
+                reinterpret_cast<std::uint8_t*>(plan.tile(r, used[r] / kRowTileBlocks))[i] =
+                    queue[r][(used[r] + (used[r] + i < blocks[r] ? i : 0)) & (kQueue - 1)];
+#pragma unroll
+            for (int q = 0; q < kRowGroup; ++q) {
+                if (tiles >> q & 1U) used[q] = min(used[q] + kRowTileBlocks, blocks[q]);
+                more |= used[q] < blocks[q];
+            }
+        }
+#pragma unroll
+        for (int o = 0; o < 2; ++o)
+#pragma unroll
+            for (int r = 0; r < kRowGroup; ++r)
+                if (static_cast<std::int8_t>((places[o] >> (8 * r)) - used[r]) < 0)
+                    waits[o] &= ~(1U << r);
+        const unsigned free[2]{__ballot_sync(0xffffffffU, waits[0] == 0),
+                               __ballot_sync(0xffffffffU, waits[1] == 0 && lane + 32 < kSlots)};
+        const int low = __popc(free[0]);
+        const int n   = min(min(low + __popc(free[1]), +RowPlan::kWindow), count - listed);
+        const std::uint32_t entry = lane < n ? list[listed + lane] : 0U;
+        unsigned chose[kRowGroup]; // bit j: the row chose the j-th of them
+#pragma unroll
+        for (int r = 0; r < kRowGroup; ++r)
+            chose[r] = __ballot_sync(0xffffffffU, entry >> (28 + r) & 1U);
+#pragma unroll
+        for (int o = 0; o < 2; ++o) {
+            const int j         = o * low + __popc(free[o] & ((1U << lane) - 1U));
+            const bool takes    = (free[o] >> lane & 1U) && j < n;
+            const int slot      = lane + 32 * o;
+            const unsigned what = __shfl_sync(0xffffffffU, entry, j & 31);
+            if (!takes) continue;
+            *plan.load(listed + j) = (what & 0x03ffffffU) | static_cast<unsigned>(slot) << 26;
+            waits[o]               = what >> 28;
+            places[o]              = 0;
+#pragma unroll
+            for (int r = 0; r < kRowGroup; ++r) {
+                if (!(waits[o] >> r & 1U)) continue;
+                const unsigned place = asked[r] + __popc(chose[r] & ((1U << j) - 1U));
+                places[o] |= (place & 255U) << (8 * r);
+                queue[r][place & (kQueue - 1)] = static_cast<std::uint8_t>(slot);
+            }
+        }
+        if (lane == 0) *plan.step(step) = listed | n << 16 | tiles << 24;
+        ++step;
+        listed += n;
+#pragma unroll
+        for (int r = 0; r < kRowGroup; ++r) {
+            there[r] = next[r];
+            next[r]  = asked[r] += __popc(chose[r]);
+        }
+        if (!more) break;
+    }
+    if (lane == 0) plan.words[kRowGroup] = step;
 }
 
-// A group of rows shares one copy of each block, in a slot for as long as a row waits for it. Fewer
-// than a tile's blocks are left over to a row, so 7 kRowGroup slots can be held at most.
 template <int Group>
 struct RowGroupShared {
     static constexpr int kHeads = Group > 8 ? 16 : 8;
-    static constexpr int kSlots = Group > 8 ? 38 : 42;
-    static constexpr int kList = 128, kQueue = 64;
-    static_assert(kSlots > kRowGroup * (kRowTileBlocks - 1) && kSlots <= 64);
+    static constexpr int kKeys  = kRowSlots<Group> * kPool;
 
     union {
         std::int8_t query[kRowGroup][kHeads * kRowDim];
         float4 logits[kRowGroup][2][kHeads / 8][2][32];
     };
 
-    std::int8_t keys[kSlots * kPool * kRowDim];
-    std::int8_t values[kSlots * kPool * kRowDim];
-    uint2 key_scale[kSlots * kPool]; // four FP16 group scales a key
-    uint2 value_scale[kSlots * kPool];
-    std::uint32_t list[kList];             // a ring of the union's blocks
-    std::uint8_t queue[kRowGroup][kQueue]; // a ring of each row's slots, in the row's order
+    std::int8_t keys[kKeys * kRowDim];
+    std::int8_t values[kKeys * kRowDim];
+    uint2 key_scale[kKeys]; // four FP16 group scales a key
+    uint2 value_scale[kKeys];
     float query_scale[kRowGroup][kHeads][4];
 };
 
-// The slots of a row's tile of 32 keys, a byte each; a short tile repeats its first block, whose
-// keys the softmax leaves out again.
+// A tile's keys by its blocks' slots, a byte each.
 struct RowTileInSlots {
     uint2 slots;
-    int blocks;
 
     __device__ __forceinline__ int slot(int key) const {
-        const int i = key >> 2, at = i < blocks ? i : 0;
-        return ((at & 4 ? slots.y : slots.x) >> ((at & 3) * 8)) & 255;
+        return ((key & 16 ? slots.y : slots.x) >> ((key & 12) * 2)) & 255;
     }
 
     __device__ __forceinline__ int row(int key) const { return slot(key) * kPool + (key & 3); }
@@ -743,18 +847,17 @@ struct RowTileInSlots {
     __device__ __forceinline__ int bank(int key) const { return (slot(key) & 1) * 4 + (key & 3); }
 };
 
-// Grid (KV heads, groups), a CTA an SM: two warps a row. The union's blocks stream through the
-// slots in order; a row takes a tile as soon as its next eight blocks are there, so its tiles, and
-// its sums, are those it has alone.
+// Grid (KV heads, groups), a CTA an SM, two warps a row: the steps of the group's plan. A row's
+// tiles, and its sums, are those it has alone.
 template <int Group>
 __global__ void __launch_bounds__(kRowGroup * 64, 1)
     qsa_row_group_kernel(const __nv_bfloat16* __restrict__ q, RowCache cache, RowsView rows,
-                         const std::uint32_t* __restrict__ lists, float scale_l2,
+                         std::uint32_t* __restrict__ plans, float scale_l2,
                          const __nv_bfloat16* __restrict__ gate, __nv_bfloat16* __restrict__ out) {
-    constexpr int kThreads = kRowGroup * 64, kQueryHeads = Group * kRowKvHeads;
-    constexpr int kWarps = kThreads / 32, kWindow = 2 * kWarps; // blocks a step
-    using Shared = RowGroupShared<Group>;
-    using Sums   = RowSums<Group, 2>;
+    constexpr int kWarps = kRowGroup * 2, kQueryHeads = Group * kRowKvHeads;
+    constexpr int kEach = RowPlan::kWindow / kWarps; // a warp's blocks of a step
+    using Shared        = RowGroupShared<Group>;
+    using Sums          = RowSums<Group, 2>;
     extern __shared__ __align__(16) unsigned char group_smem[];
     Shared& s = *reinterpret_cast<Shared*>(group_smem);
 
@@ -766,16 +869,10 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
         ((static_cast<std::int64_t>(blockIdx.y / a_sequence) * rows.width + column) * kQueryHeads +
          kvh * Group) *
         kRowDim;
-    const std::uint32_t* list = lists + static_cast<std::int64_t>(blockIdx.y) * kRowListWords;
+    const RowPlan plan(plans, blockIdx.y);
+    const int steps = __ldg(plan.words + kRowGroup), keys = __ldg(plan.words + mine);
 
-    // The first blocks of the list and the query in one trip to the memory.
-    constexpr int kFirst = 96;
-    for (int e = tid; e < kFirst / 4; e += kThreads)
-        cp_async<16>(s.list + e * 4, list + kRowListHeader + e * 4);
-    cp_commit();
-    const uint4 row_keys = load_vec<uint4>(list);
-    const int blocks     = list[kRowGroup];
-    constexpr int kOwn   = Group / 2;
+    constexpr int kOwn = Group / 2;
     float x[kOwn][8];
 #pragma unroll
     for (int i = 0; i < kOwn; ++i)
@@ -785,62 +882,31 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
                 column < rows.width
                     ? __bfloat162float(q[output + (part * kOwn + i) * kRowDim + 32 * k + lane])
                     : 0.0F;
-    const int keys[kRowGroup]{static_cast<int>(row_keys.x), static_cast<int>(row_keys.y),
-                              static_cast<int>(row_keys.z), static_cast<int>(row_keys.w)};
 
-    // Every warp follows the slots: lane l knows of slots l and l + 32 which rows chose the block
-    // there and its place in each row's queue, modulo 256. head, arrived and tail count a row's
-    // blocks used, in shared memory and asked for.
-    unsigned rows_of[2]{}, places[2]{};
-    int head[kRowGroup]{}, arrived[kRowGroup]{}, coming[kRowGroup]{}, tail[kRowGroup]{};
-    int listed = 0, loaded = kFirst;
-    // Asks for the next blocks, as many as there are free slots.
-    const auto advance = [&] {
+    struct Step {
+        std::uint32_t info, loads[kEach];
+    };
+
+    // A step's words, asked for two steps ahead of their use.
+    const auto info_of = [&](int k) { return k < steps ? __ldg(plan.step(k)) : 0U; };
+    const auto read    = [&](std::uint32_t info) {
+        Step step;
+        step.info = info;
 #pragma unroll
-        for (int o = 0; o < 2; ++o)
-#pragma unroll
-            for (int r = 0; r < kRowGroup; ++r)
-                if (static_cast<std::int8_t>((places[o] >> (8 * r)) - head[r]) < 0)
-                    rows_of[o] &= ~(1U << r);
-        const unsigned free[2]{
-            __ballot_sync(0xffffffffU, rows_of[0] == 0),
-            __ballot_sync(0xffffffffU, rows_of[1] == 0 && lane + 32 < Shared::kSlots)};
-        const int low        = __popc(free[0]);
-        const int n          = min(min(low + __popc(free[1]), kWindow), blocks - listed);
-        const unsigned entry = lane < n ? s.list[(listed + lane) & (Shared::kList - 1)] : 0U;
-        unsigned chose[kRowGroup]; // bit j: the row chose the j-th of them
-#pragma unroll
-        for (int r = 0; r < kRowGroup; ++r)
-            chose[r] = __ballot_sync(0xffffffffU, entry >> (28 + r) & 1U);
-        const unsigned below = (1U << lane) - 1U;
-        int taker[2]; // which of them a lane's slots take
-#pragma unroll
-        for (int o = 0; o < 2; ++o) {
-            const int j = o * low + __popc(free[o] & below);
-            taker[o]    = (free[o] >> lane & 1U) && j < n ? j : -1;
-            if (taker[o] < 0) continue;
-            places[o] = 0;
-#pragma unroll
-            for (int r = 0; r < kRowGroup; ++r) {
-                if (!(chose[r] >> j & 1U)) continue;
-                const unsigned place = tail[r] + __popc(chose[r] & ((1U << j) - 1U));
-                rows_of[o] |= 1U << r;
-                places[o] |= (place & 255U) << (8 * r);
-                if (part == 0 && r == mine)
-                    s.queue[r][place & (Shared::kQueue - 1)] =
-                        static_cast<std::uint8_t>(lane + 32 * o);
-            }
+        for (int i = 0; i < kEach; ++i) {
+            const int j   = warp + i * kWarps;
+            step.loads[i] = j < static_cast<int>(info >> 16 & 255U)
+                                ? __ldg(plan.load((info & 0xffffU) + j))
+                                : ~0U;
         }
+        return step;
+    };
+    const auto issue = [&](const Step& step) {
 #pragma unroll
-        for (int r = 0; r < kRowGroup; ++r) tail[r] += __popc(chose[r]);
-#pragma unroll
-        for (int i = 0; i < kWindow / kWarps; ++i) {
-            const int j          = warp + i * kWarps;
-            const unsigned at0   = __ballot_sync(0xffffffffU, taker[0] == j),
-                           at1   = __ballot_sync(0xffffffffU, taker[1] == j);
-            const unsigned block = __shfl_sync(0xffffffffU, entry, j) & 0x0fffffffU;
-            if (j >= n) continue;
-            const int slot = at0 ? __ffs(at0) - 1 : __ffs(at1) + 31;
+        for (int i = 0; i < kEach; ++i) {
+            const std::uint32_t load = step.loads[i];
+            if (load == ~0U) continue;
+            const int slot = load >> 26, block = load & 0x03ffffffU;
             const std::int64_t source =
                 page_offset(1, block / kPagePools, kvh, block % kPagePools * kPool, 0);
 #pragma unroll
@@ -858,22 +924,12 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
                             cache.value_scales + (source + lane) * 4);
             }
         }
-        // The list stays two steps and a half ahead.
-        for (; loaded < blocks && loaded < listed + 4 * kWindow; loaded += 16)
-            if (tid < 4)
-                cp_async<16>(s.list + (loaded & (Shared::kList - 1)) + tid * 4,
-                             list + kRowListHeader + loaded + tid * 4);
-        listed += n;
         cp_commit();
     };
-    cp_wait<0>();
-    __syncthreads();
-    advance();
-#pragma unroll
-    for (int r = 0; r < kRowGroup; ++r) arrived[r] = tail[r];
-    advance();
-#pragma unroll
-    for (int r = 0; r < kRowGroup; ++r) coming[r] = tail[r];
+    std::uint32_t after = info_of(3);
+    Step next           = read(info_of(2));
+    issue(read(info_of(0)));
+    issue(read(info_of(1)));
 
     // The query while the first blocks are in flight.
     row_encode_query(x, part * kOwn, lane, s.query[mine], s.query_scale[mine]);
@@ -884,67 +940,59 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
     float state[Sums::kChunks][Sums::kHt][4]{};
     RowFold folds[Sums::kHt][2];
 
-    const int row_blocks = (keys[mine] + kPool - 1) / kPool;
-    const auto run_tile  = [&](int from) {
-        const int tile = from / kRowTileBlocks;
-        const RowTileInSlots at{load_vec<uint2>(s.queue[mine] + (from & (Shared::kQueue - 1))),
-                                min(kRowTileBlocks, row_blocks - from)};
-        auto* logits = s.logits[mine][tile & 1];
-        sums.score(at, s.keys, s.key_scale, logits);
-        // The row's two warps: each made the scores of half the keys. A tile writes its own while
-        // the other warp may still read the last one's.
-        asm volatile("bar.sync %0, 64;\n" : : "r"(1 + mine) : "memory");
-        sums.weigh(logits, keys[mine] - from * kPool, scale_l2);
-        sums.add_values(at, s.values, s.value_scale);
-        if ((tile + 1) % kRowSplitTiles != 0 && from + kRowTileBlocks < row_blocks) return;
-#pragma unroll
-        for (int h = 0; h < Sums::kHt; ++h)
-#pragma unroll
-            for (int i = 0; i < 2; ++i) {
-                const auto weights = folds[h][i].take(
-                    sums.top[h][i], row_over_keys<false>(sums.sum[h][i]), scale_l2);
-#pragma unroll
-                for (int d = 0; d < Sums::kChunks; ++d)
-#pragma unroll
-                    for (int e = i; e < 4; e += 2)
-                        state[d][h][e] = weights(state[d][h][e], sums.acc[d][h][e]);
-                sums.clear(h, i);
-            }
-    };
-    for (bool more = true; more;) {
+    uint2 slots = __ldg(plan.tile(mine, 0));
+    int tile    = 0;
+#pragma unroll 1
+    for (int k = 2; k < steps; ++k) {
+        const Step now = next;
+        next           = read(after);
+        after          = info_of(k + 2);
         cp_wait<1>();
         __syncthreads();
-        more = false;
+        if (now.info >> (24 + mine) & 1U) {
+            const RowTileInSlots at{slots};
+            const int left = keys - (tile + 1) * kRowTileKeys;
+            slots          = left > 0 ? __ldg(plan.tile(mine, tile + 1)) : slots;
+            auto* logits   = s.logits[mine][tile & 1];
+            sums.score(at, s.keys, s.key_scale, logits);
+            // The row's two warps: each made the scores of half the keys. A tile writes its own
+            // while the other warp may still read the last one's.
+            asm volatile("bar.sync %0, 64;\n" : : "r"(1 + mine) : "memory");
+            sums.weigh(logits, left + kRowTileKeys, scale_l2);
+            sums.add_values(at, s.values, s.value_scale);
+            ++tile;
+            if (tile % kRowSplitTiles == 0 || left <= 0) {
 #pragma unroll
-        for (int r = 0; r < kRowGroup; ++r) {
-            const int all = (keys[r] + kPool - 1) / kPool, from = head[r];
-            head[r] = arrived[r] == all ? all : arrived[r] / kRowTileBlocks * kRowTileBlocks;
-            more |= head[r] < all;
-            if (r != mine) continue;
-#pragma unroll 1
-            for (int at = from; at < head[r]; at += kRowTileBlocks) run_tile(at);
+                for (int h = 0; h < Sums::kHt; ++h)
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        const auto weights = folds[h][i].take(
+                            sums.top[h][i], row_over_keys<false>(sums.sum[h][i]), scale_l2);
+#pragma unroll
+                        for (int d = 0; d < Sums::kChunks; ++d)
+#pragma unroll
+                            for (int e = i; e < 4; e += 2)
+                                state[d][h][e] = weights(state[d][h][e], sums.acc[d][h][e]);
+                        sums.clear(h, i);
+                    }
+            }
         }
-        if (!more) break;
         __syncthreads(); // the slots that no row waits for any more take the next blocks
-#pragma unroll
-        for (int r = 0; r < kRowGroup; ++r) arrived[r] = coming[r];
-        advance();
-#pragma unroll
-        for (int r = 0; r < kRowGroup; ++r) coming[r] = tail[r];
+        issue(now);
     }
     if (column >= rows.width) return;
 #pragma unroll
     for (int h = 0; h < Sums::kHt; ++h)
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
-            const int head_of   = h * 8 + 2 * lid + i;
+            const int head = h * 8 + 2 * lid + i;
+            if (head >= Group) continue;
             const float total   = folds[h][i].sum;
             const float inverse = total > 0.0F ? 1.0F / total : 0.0F;
-            if (head_of >= Group) continue;
 #pragma unroll
             for (int d = 0; d < Sums::kChunks; ++d) {
                 const std::int64_t o =
-                    output + head_of * kRowDim + (part * Sums::kChunks + d) * 16 + 2 * gid;
+                    output + head * kRowDim + (part * Sums::kChunks + d) * 16 + 2 * gid;
                 const __nv_bfloat162 y = row_output(state[d][h][i], state[d][h][2 + i], inverse,
                                                     gate ? gate + o : nullptr);
                 store_vec(out + o, load_vec<unsigned>(&y));

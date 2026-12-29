@@ -154,13 +154,21 @@ __global__ __launch_bounds__(
 // single wave, trade column reuse for a deeper K stage and fewer handoffs.
 constexpr int kRouterNarrow = 32;
 constexpr int kRouterBlocks = (kRouterRows + kRouterBM - 1) / kRouterBM;
+// A call with work for half the board takes more rows a tile: each tile reads its tokens' whole
+// activation, so three of them read a sixth of what seventeen do.
+constexpr int kRouterWideBM     = 96;
+constexpr int kRouterWideBlocks = (kRouterRows + kRouterWideBM - 1) / kRouterWideBM;
+
+constexpr bool wide_router(int tokens, int sms) {
+    return 2 * kRouterWideBlocks * ((tokens + kRouterBN - 1) / kRouterBN) >= sms;
+}
 
 constexpr bool narrow_router(int tokens, int sms) {
     const int columns = (tokens + kRouterNarrow - 1) / kRouterNarrow;
     return kRouterBlocks * columns <= sms;
 }
 
-template <int BN, int StageK>
+template <int BM, int BN, int StageK>
 __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kernel(
     const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
     float* __restrict__ scores, int tokens) {
@@ -168,22 +176,23 @@ __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kerne
     // the smaller stage so a thread does not stage twelve packets through registers.
     constexpr int BK = StageK == 256 && !NINFERNO_HAS_CP_ASYNC ? 128 : StageK;
     static_assert(BK != 256 || BN == 32);
-    static_assert(BN % 8 == 0 && BK % 64 == 0 && kHidden % BK == 0);
+    static_assert(BM % 16 == 0 && BN % 8 == 0 && BK % 64 == 0 && kHidden % BK == 0);
     // Each warp produces eight tokens, preserving the original K16 MMA chain.
-    __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][kRouterBM * BK];
+    __shared__ __align__(16) __nv_bfloat16 Ws[kRouterStages][BM * BK];
     __shared__ __align__(16) __nv_bfloat16 Xs[kRouterStages][BN * BK];
 
     const int tid    = static_cast<int>(threadIdx.x);
     const int warp   = tid >> 5;
     const int lane   = tid & 31;
-    const int row0   = static_cast<int>(blockIdx.x) * kRouterBM;
+    const int row0   = static_cast<int>(blockIdx.x) * BM;
     const int token0 = static_cast<int>(blockIdx.y) * BN;
 
-    float acc[4] = {};
+    constexpr int kTiles = BM / 16;
+    float acc[kTiles][4]{};
 
     auto stage_inputs = [&](int stage, int kt) {
         const int k0 = kt * BK;
-        for (int item = tid; item < kRouterBM * (BK / 8); item += BN * 4) {
+        for (int item = tid; item < BM * (BK / 8); item += BN * 4) {
             const int row   = item / (BK / 8);
             const int k8    = item - row * (BK / 8);
             const int rr    = row0 + row;
@@ -229,7 +238,7 @@ __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kerne
             // Retain the second half of the slab across the refill so the
             // next copies overlap eight dependent MMAs in their original order.
             struct Pair {
-                unsigned weights[2][4];
+                unsigned weights[2][kTiles][4];
                 unsigned values[4];
             };
 
@@ -242,17 +251,24 @@ __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kerne
 #pragma unroll
                 for (int j = 0; j < 2; ++j) {
                     const int col = slot * 32 + j * 16 + a_coloff;
-                    auto& w       = p.weights[j];
-                    ldmatrix_x4(w[0], w[1], w[2], w[3],
-                                smem_addr(&Ws[stage][a_rowoff * BK + gemm_swz64(a_rowoff, col)]));
+#pragma unroll
+                    for (int n = 0; n < kTiles; ++n) {
+                        const int row = n * 16 + a_rowoff;
+                        auto& w       = p.weights[j][n];
+                        ldmatrix_x4(w[0], w[1], w[2], w[3],
+                                    smem_addr(&Ws[stage][row * BK + gemm_swz64(row, col)]));
+                    }
                 }
             };
             auto accumulate = [&](const Pair& p) {
 #pragma unroll
                 for (int j = 0; j < 2; ++j) {
-                    const auto& w = p.weights[j];
-                    mma_bf16(acc[0], acc[1], acc[2], acc[3], w[0], w[1], w[2], w[3],
-                             p.values[2 * j], p.values[2 * j + 1]);
+#pragma unroll
+                    for (int n = 0; n < kTiles; ++n) {
+                        const auto& w = p.weights[j][n];
+                        mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], w[0], w[1], w[2], w[3],
+                                 p.values[2 * j], p.values[2 * j + 1]);
+                    }
                 }
             };
             constexpr int kHalf = BK / 64;
@@ -276,15 +292,19 @@ __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kerne
             for (int ki = 0; ki < BK / 16; ++ki) {
                 unsigned af[4];
                 unsigned bf[2];
-                const int arow = a_rowoff;
                 const int acol = ki * 16 + a_coloff;
                 const int brow = warp * 8 + b_rin;
                 const int bcol = ki * 16 + b_koff;
-                ldmatrix_x4(af[0], af[1], af[2], af[3],
-                            smem_addr(&Ws[stage][arow * BK + gemm_swz64(arow, acol)]));
                 ldmatrix_x2(bf[0], bf[1],
                             smem_addr(&Xs[stage][brow * BK + gemm_swz64(brow, bcol)]));
-                mma_bf16(acc[0], acc[1], acc[2], acc[3], af[0], af[1], af[2], af[3], bf[0], bf[1]);
+#pragma unroll
+                for (int n = 0; n < kTiles; ++n) {
+                    const int arow = n * 16 + a_rowoff;
+                    ldmatrix_x4(af[0], af[1], af[2], af[3],
+                                smem_addr(&Ws[stage][arow * BK + gemm_swz64(arow, acol)]));
+                    mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], af[0], af[1], af[2], af[3],
+                             bf[0], bf[1]);
+                }
             }
             __syncthreads();
             const int next = kt + kRouterStages;
@@ -296,22 +316,16 @@ __global__ __launch_bounds__(BN * 4, 2) void sparse_moe_prefill_router_mma_kerne
 
     const int gid = lane >> 2;
     const int lid = lane & 3;
-    const int r0  = row0 + gid;
-    const int r1  = r0 + 8;
-    const int c0  = token0 + warp * 8 + 2 * lid;
-    const int c1  = c0 + 1;
-    if (r0 < kRouterRows && c0 < tokens) {
-        scores[static_cast<std::int64_t>(c0) * kSparseMoeRouterScoreRows + r0] = acc[0];
-    }
-    if (r0 < kRouterRows && c1 < tokens) {
-        scores[static_cast<std::int64_t>(c1) * kSparseMoeRouterScoreRows + r0] = acc[1];
-    }
-    if (r1 < kRouterRows && c0 < tokens) {
-        scores[static_cast<std::int64_t>(c0) * kSparseMoeRouterScoreRows + r1] = acc[2];
-    }
-    if (r1 < kRouterRows && c1 < tokens) {
-        scores[static_cast<std::int64_t>(c1) * kSparseMoeRouterScoreRows + r1] = acc[3];
-    }
+    const int c   = token0 + warp * 8 + 2 * lid;
+#pragma unroll
+    for (int n = 0; n < kTiles; ++n)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int row = row0 + n * 16 + gid + (i >> 1) * 8, token = c + (i & 1);
+            if (row < kRouterRows && token < tokens)
+                scores[static_cast<std::int64_t>(token) * kSparseMoeRouterScoreRows + row] =
+                    acc[n][i];
+        }
 }
 
 __global__ void sparse_moe_prefill_select_count_kernel(const float* __restrict__ scores,
@@ -1593,6 +1607,7 @@ using Nvfp4RoutedDownGeometry   = Nvfp4Geometry<kExperts * kHidden, kIntermediat
 using Nvfp4SharedGateUpGeometry = Nvfp4Geometry<2 * kIntermediate, kHidden>;
 using Nvfp4SharedDownGeometry   = Nvfp4Geometry<kHidden, kIntermediate>;
 using Nvfp4InputGeometry        = Nvfp4ActivationGeometry<kHidden>;
+
 union alignas(16) SparseMoeBf16x8 {
     uint4 raw;
     __nv_bfloat162 pair[4];
@@ -1652,7 +1667,7 @@ __global__ void sparse_moe_prefill_reduce_kernel(const __nv_bfloat16* __restrict
 // expert's assignments are guaranteed to fit that tile.
 constexpr int kNvfp4JobColumns = 64;
 
-#ifndef NINFERNO_WITHOUT_NVFP4  // NVFP4 expert banks: Blackwell-only schedule and kernel code
+#ifndef NINFERNO_WITHOUT_NVFP4 // NVFP4 expert banks: Blackwell-only schedule and kernel code
 
 using Nvfp4RoutedSchedule = Nvfp4A4MmaSchedule<64, 128, 128, 2, 4, 2, 3>;
 using Nvfp4DenseSchedule  = Nvfp4A4MmaSchedule<64, 128, 256, 4, 4, 2, 1>;
@@ -1924,7 +1939,7 @@ __device__ __forceinline__ void nvfp4_store_half_group(std::uint8_t* codes, std:
     };
     float2 values[4];
     float max_abs = 0.0F;
-#pragma unroll
+#    pragma unroll
     for (int pair = 0; pair < 4; ++pair) {
         values[pair] = bf16x2_bits_to_float2(bits[pair]);
         max_abs      = fmaxf(max_abs, fabsf(values[pair].x));
@@ -1941,7 +1956,7 @@ __device__ __forceinline__ void nvfp4_store_half_group(std::uint8_t* codes, std:
     std::uint32_t word          = 0;
     if (scale != 0) {
         const float reciprocal = __frcp_rn(decode_nvfp4_e4m3(scale));
-#pragma unroll
+#    pragma unroll
         for (int pair = 0; pair < 4; ++pair) {
             values[pair].x = values[pair].x * divisor * reciprocal;
             values[pair].y = values[pair].y * divisor * reciprocal;
@@ -2024,14 +2039,14 @@ struct Nvfp4SharedDownOutput {
         const std::int64_t base = static_cast<std::int64_t>(column) * kHidden + row;
         const float gain        = shared_scale[column];
         float routed[8]         = {};
-#pragma unroll
+#    pragma unroll
         for (int route = 0; route < kTopK; ++route) {
             const int packed   = packed_index[column * kTopK + route];
             const float weight = alpha[column * kTopK + route];
             const uint4 raw =
                 load_vec<uint4>(grouped_output + static_cast<std::int64_t>(packed) * kHidden + row);
             const std::uint32_t words[4]{raw.x, raw.y, raw.z, raw.w};
-#pragma unroll
+#    pragma unroll
             for (int index = 0; index < 4; ++index) {
                 const Nvfp4Bf16Pair slot{words[index]};
                 const float2 decoded = __bfloat1622float2(slot.values);
@@ -2040,7 +2055,7 @@ struct Nvfp4SharedDownOutput {
             }
         }
         const Nvfp4Bf16Pair pair[4] = {{values.x}, {values.y}, {values.z}, {values.w}};
-#pragma unroll
+#    pragma unroll
         for (int index = 0; index < 4; ++index) {
             const float2 shared   = __bfloat1622float2(pair[index].values);
             const std::int64_t at = base + 2 * index;
@@ -2257,14 +2272,14 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         auto* output             = static_cast<__nv_bfloat16*>(output_slice.data);
         const int route_tiles =
             (tokens + kSparseMoeRouteTileTokens - 1) / kSparseMoeRouteTileTokens;
-        const int assignments   = tokens * kTopK;
+        const int assignments = tokens * kTopK;
 #ifdef NINFERNO_WITHOUT_NVFP4
         if (weights.routed_gate_up.qtype == QType::NVFP4) {
             throw std::logic_error("sparse_moe prefill: NVFP4 banks are not built for this arch");
         }
-        const bool nvfp4        = false;
+        const bool nvfp4 = false;
 #else
-        const bool nvfp4        = weights.routed_gate_up.qtype == QType::NVFP4;
+        const bool nvfp4 = weights.routed_gate_up.qtype == QType::NVFP4;
 #endif
         const int adaptive_last = weights.routed_down.qtype == QType::Q5_G64_FP16   ? 51
                                   : weights.routed_down.qtype == QType::Q6_G64_FP16 ? 52
@@ -2302,12 +2317,19 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         } else {
             if (narrow_router(tokens, execution.multiprocessor_count)) {
                 const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);
-                sparse_moe_prefill_router_mma_kernel<kRouterNarrow, 256>
+                sparse_moe_prefill_router_mma_kernel<kRouterBM, kRouterNarrow, 256>
                     <<<grid, kRouterNarrow * 4, 0, stream>>>(input, router, scores, tokens);
             } else {
-                const dim3 grid(kRouterBlocks, (tokens + kRouterBN - 1) / kRouterBN);
-                sparse_moe_prefill_router_mma_kernel<kRouterBN, kRouterBK>
-                    <<<grid, kRouterThreads, 0, stream>>>(input, router, scores, tokens);
+                const auto launch = [&]<int BM>() {
+                    const dim3 grid((kRouterRows + BM - 1) / BM,
+                                    (tokens + kRouterBN - 1) / kRouterBN);
+                    sparse_moe_prefill_router_mma_kernel<BM, kRouterBN, kRouterBK>
+                        <<<grid, kRouterThreads, 0, stream>>>(input, router, scores, tokens);
+                };
+                if (wide_router(tokens, execution.multiprocessor_count))
+                    launch.template operator()<kRouterWideBM>();
+                else
+                    launch.template operator()<kRouterBM>();
             }
         }
         CUDA_CHECK(cudaGetLastError());

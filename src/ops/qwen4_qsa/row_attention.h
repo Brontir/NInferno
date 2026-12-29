@@ -21,8 +21,8 @@ inline constexpr int kRowMaxBlocks  = kTopPools + 1; // a row's pools and its ta
 inline constexpr int kRowMaxTiles   = (kRowMaxBlocks + kRowTileBlocks - 1) / kRowTileBlocks;
 inline constexpr int kRowSplits     = (kRowMaxTiles + kRowSplitTiles - 1) / kRowSplitTiles;
 inline constexpr int kRowGroup      = 4; // the rows that share the copies of their blocks
-inline constexpr int kRowListHeader = 16;
-inline constexpr int kRowListWords  = kRowListHeader + kRowGroup * kRowMaxBlocks + 12;
+// The words of a group's plan (RowPlan).
+inline constexpr int kRowPlanWords = 568 + kRowGroup * (kRowMaxBlocks + 2 * kRowMaxTiles);
 
 /// The storages whose calls run the row kernel on this build: INT8-G64 from sm_80 on (integer
 /// MMA).

@@ -71,19 +71,19 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
     const cudaStream_t stream = execution.stream;
     if (all > split_rows_limit(execution)) {
         const int groups = row_groups(rows.width, rows.batch);
-        auto* lists =
-            static_cast<std::uint32_t*>(workspace.alloc(DType::I32, {kRowListWords, groups}).data);
-        qsa_row_union_kernel<<<groups, 256, 0, stream>>>(view.tables, view.table_stride, rows,
-                                                         row_blocks, words, lists);
-        CUDA_CHECK(cudaGetLastError());
+        auto* plans =
+            static_cast<std::uint32_t*>(workspace.alloc(DType::I32, {kRowPlanWords, groups}).data);
         const auto launch = [&]<int Group>() {
+            qsa_row_plan_kernel<Group><<<groups, 256, 0, stream>>>(view.tables, view.table_stride,
+                                                                   rows, row_blocks, words, plans);
+            CUDA_CHECK(cudaGetLastError());
             constexpr int bytes = sizeof(RowGroupShared<Group>);
             static_assert(bytes <= 99 * 1024);
             static constexpr auto kernel = qsa_row_group_kernel<Group>;
             static ::ninferno::PerDevice<bool> status;
             ::ninferno::allow_dynamic_smem(status, kernel, bytes);
             kernel<<<dim3(kRowKvHeads, groups), kRowGroup * 64, bytes, stream>>>(
-                q, view, rows, lists, scale_l2, gate, out);
+                q, view, rows, plans, scale_l2, gate, out);
             CUDA_CHECK(cudaGetLastError());
         };
         return for_group(heads, launch);
@@ -144,10 +144,10 @@ std::size_t row_attention_cached_bytes(std::int32_t width, std::int32_t batch, s
     const std::size_t n =
         std::size_t(partial_rows(width * batch, execution)) * kRowSplits * std::size_t(heads);
     const auto pad          = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
-    const std::size_t lists = width * batch > split_rows_limit(execution)
-                                  ? std::size_t(row_groups(width, batch)) * kRowListWords * 4
+    const std::size_t plans = width * batch > split_rows_limit(execution)
+                                  ? std::size_t(row_groups(width, batch)) * kRowPlanWords * 4
                                   : 0;
-    return std::max(pad(n * kRowDim * 4) + 2 * pad(n * 4), pad(lists));
+    return std::max(pad(n * kRowDim * 4) + 2 * pad(n * 4), pad(plans));
 }
 
 } // namespace ninferno::ops::detail::qsa
