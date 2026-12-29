@@ -313,6 +313,32 @@ int main() {
     check(cache_current(
               artifact(dir, "new", kCacheRevision, "dflash/layers/0/attention/query", "bf16")),
           "this revision is current");
+    // Revision 13: the MTP block a Qwen4 checkpoint left in BF16 is stored in Q8.
+    {
+        const auto report = [&](const std::string& name, const std::string& type,
+                                const std::string& text_format, const std::string& mtp_format) {
+            const auto path = dir / (name + ".ninferno");
+            std::ofstream(path) << "x";
+            std::ofstream(path.string() + ".revision") << 12 << "\n";
+            std::ofstream(path.string() + ".conversion.json")
+                << R"({"components": {"text": {"config": {"model_type": ")" << type
+                << R"("}, "proposal": {"domain": "indexed", "rows": 98304}}}, "methods": [)"
+                << R"({"parameters": ["proposal/head"], "format": "q4_g64_fp16"},)"
+                << R"({"parameters": ["text/layers/0/moe/experts/0/down"], "format": ")"
+                << text_format << R"("}, {"parameters": ["mtp/layers/0/moe/experts/0/down"], )"
+                << R"("format": ")" << mtp_format << R"("}]})";
+            return path;
+        };
+        const auto wide = report("mtp-bf16", "qwen4_moe_text", "nvfp4", "bf16");
+        check(!cache_current(wide) && cached_revision(wide) == 12,
+              "a Qwen4 MTP block in BF16 at revision 12 is converted again");
+        check(cache_current(report("mtp-q8", "qwen4_moe_text", "nvfp4", "q8_g32_fp16")),
+              "one in Q8 is current");
+        check(cache_current(report("mtp-all-bf16", "qwen4_moe_text", "bf16", "bf16")),
+              "one of a model kept in BF16 is current");
+        check(cache_current(report("mtp-qwen36", "qwen3_5_moe_text", "nvfp4", "bf16")),
+              "another family's is current");
+    }
     // Revision 9: a GGUF's tokenizer pair from one source (#1218): an artifact converted from a
     // GGUF (its report's "gguf" summary) is converted again, a checkpoint's is current.
     {

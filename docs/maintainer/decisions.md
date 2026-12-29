@@ -11859,6 +11859,25 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 **What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.
 
+## 275. Qwen4's MTP block, which the NVFP4 checkpoint leaves in BF16, drafts in Q8 (29.12, one board)
+
+**Question.** Of a round of `kenwaylabs/Qwen4-35B-A3B-NVFP4` on an RTX 5090 a draft step takes 215 us. The ranked head in Q4 is 68 of them. Most of the rest are the matrices of the MTP block, which the checkpoint keeps in BF16: the experts 36, the attention's output 25, the input projection 12. Of the target's own matrices none is that wide.
+
+**Decision.** `qwen4_published` stores that block's matrices in Q8 (`Q8_G32_FP16`), but for its mixers, its router and the shared expert's score. A drafter proposes and the target decides, so no answer rests on it (as the companions of 158). A GGUF's block stays as the file has it. A cached conversion with the block in BF16 is made again once, at the first start (cache revision 13), and serves as it is without the download.
+
+**Measured.** RTX 5090, forty ordinary questions of 256 tokens, one request at a time, greedy, tokens a second; the same build, the conversion made anew for each:
+
+| the MTP block | three drafts | a chain to eight that stops itself (274) |
+|---|---:|---:|
+| BF16, as published | 507.3 | 525.1 |
+| Q8 | 520.6 (+2.6 %) | 546.6 (+4.1 %) |
+| Q8, the routed experts in Q4 | 517.9 | 544.8 |
+| Q4 | 520.4 | 539.3 |
+
+Q4 reads fewer bytes still and its drafts are taken less often, most of all deep in a chain. Q8 is as fast as any and the nearest to the published weights.
+
+**What would reverse it.** A served cell of this model that loses 1 % against the block in BF16, twice, in the paired protocol.
+
 ## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
 
 **Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?
