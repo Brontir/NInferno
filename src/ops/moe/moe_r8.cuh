@@ -24,6 +24,8 @@
 // lanes and the butterfly adds the same values (the lanes past the loads hold +0): the bytes do
 // not depend on the split.
 
+#include "ops/common/arch_limits.h"
+#include "ops/common/companion_room.h"
 #include "ops/generic/generic_r8.cuh"
 #include "ops/moe/moe_gemm.cuh"
 #include "ops/moe/moe_iq2_levels.cuh"
@@ -719,6 +721,26 @@ __device__ __forceinline__ void stage_short_down(const GemmArgs& a, int col0, in
 #    define NINFERNO_MOE_R8_BOUNDS(S) __launch_bounds__(S::kThreads)
 #endif
 
+// Two sets of rows and staged activations, as in the one-tile
+// SwiGLU latency rule. More resident warps help only where there
+// is bandwidth left. Missing board facts keep the ordinary kernel.
+inline bool iq2_gate_tail_pays() {
+    try {
+        return generic::dram_bytes_per_sm_cycle() >= generic::kRmmaLatencySwiGluBytes;
+    } catch (const std::exception&) { return false; }
+}
+
+// A full warp per row and a whole number of row tiles. Keep the two
+// most common activation slots near on wide jobs and the tail sums in
+// contiguous shared words, one per thread.
+template <class Base, int NT>
+struct Iq2GateSlots : Base {
+    static_assert(NT == 8);
+    static constexpr int kIq2XsSharedNear = 2;
+    static constexpr std::size_t kExtraBytes =
+        2 * (NT - kIq2XsSharedNear) * Base::kRows * Base::kThreads * sizeof(float);
+};
+
 // Two activation rows for the common short jobs. A staged fragment
 // grid shares the CTA's space with those rows, never with partial sums.
 template <class Base, int NT>
@@ -781,6 +803,27 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
                                        moe_r8_kernel<C, Tile, NT, St>, args));
             }
             return;
+        }
+    }
+    if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
+                  std::is_same_v<C, W4a8Iq2XsLevels>) {
+        if (staged == 0 && args.r8_lanes == 32 && args.rows % S::kRowsPerCta == 0 &&
+            args.expert_codes == nullptr) {
+            using Tile = Iq2GateSlots<S, NT>;
+            const auto bytes =
+                Tile::kExtraBytes +
+                static_cast<std::size_t>(moe_r8_grid_offset<C>(Tile::kIq2XsSharedNear, k));
+            // Do not limit a 64-register schedule by the shared sums.
+            // Eight CTAs must fit in shared memory even when register
+            // pressure or the weight walk ends up allowing fewer.
+            constexpr int kBlocks  = kRegistersPerSm / (S::kThreads * 64);
+            constexpr auto kBudget = kSharedBytesPerSm / kBlocks / 512 * 512;
+            if (bytes <= kStaticSharedBytesPerBlock &&
+                bytes + kSharedBytesReservedPerBlock <= kBudget && iq2_gate_tail_pays()) {
+                CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), bytes, stream}, args.pdl != 0,
+                                       false, moe_r8_kernel<C, Tile, NT, St>, args));
+                return;
+            }
         }
     }
     if constexpr (St == Stage::Down && NT <= 2 && S::kThreads >= 128) {

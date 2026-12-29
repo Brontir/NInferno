@@ -2447,3 +2447,57 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   kernel from the prior build, with the original contiguous path as
   a separate control. Check shuffled planes, mapped memory, staging,
   cache replacement and file fetches against contiguous results.
+
+### BG. Thread-private sums on eight-slot IQ2 R8 gate/up
+
+- **Regime.** Four full warps and one row per warp. On the Qwen4 35B
+  A3B UD-IQ2_XXS graph at H=2048, F=512 most jobs have few tokens.
+  The original kernel stages four activation rows but uses a dynamically
+  indexed local array for the last four pairs of sums. A warp butterfly
+  alone leaves that array in place.
+- **Prediction before the first screen.** Stage the tail sums as
+  [slot][set][row][thread] so each lane owns consecutive bank indices
+  across a warp. A first version with four near activations predicted
+  0.94–1.14x and reduced occupancy on the smaller shared configurations.
+  With two near rows and six pairs of sums the prediction was 0.91–1.17x.
+  Reject activation staging changes for short jobs.
+- **Isolated test after the screen.** Eight-slot jobs only. The tail
+  costs 6144 bytes. At H=2048 two packed activations cost 4608 bytes.
+  Include any staged table, shared allocation granularity and driver
+  reserve. Only use the specialization if shared memory accommodates
+  eight CTAs, the capacity of 65536 registers at 128 threads and 64
+  registers per thread. At 80 registers the bound is six CTAs. A
+  companion using 12288 registers can reduce those bounds to six and
+  five. Eight is a shared capacity requirement, not a residency claim.
+  Check actual code generation and active blocks for each codec.
+  H=2304 and H=2560 straddle the shared boundary on a 100 KiB SM
+  without a staged table. H=1536 and H=1792 straddle the full-warp
+  boundary. Compare the selected path with both 2206ee76a and the
+  previous fixed butterfly across the measured menu and in the full
+  graph. Expect 0.97–1.14x against the faster control. Require exact
+  same-plan bytes and at least 1.05x on multiple devices.
+- **Dispatch hypothesis before the held-out check.** Enough resident
+  blocks alone did not predict a gain. At H=2048, F=512 the same
+  eight-slot path beat the faster control by 9.8–12.0% on RTX 5070 Ti
+  and only 0.5–1.1% on RTX 4090 across the two measured banks in the
+  operator sweep. Reuse the existing SwiGLU bandwidth boundary from
+  generic_gemm_launch.cuh for two sets of rows and staged activations.
+  It is an independent prior for the crossover between a streamed
+  kernel and a latency-sensitive one. Keep the shared capacity check
+  as a second condition. No threshold was fitted to these timings.
+  Check the unchanged rule on RTX 3060, absent from the operator sweep.
+  Expect 1.03–1.15x against the faster control in the active range.
+  The known risks are compiler register shifts and expert congestion.
+- **Restriction after the operator sweep.** IQ2_S in published order at
+  H=1792, F=256 lost to the fixed butterfly across four widths on RTX
+  3090 despite higher occupancy. Keep only the parity-coded IQ2_XS
+  layout with the full grid in L1. It used 64 registers instead of
+  79 and removed 32 bytes per thread of local memory in the R8 build
+  on RTX 3060 and RTX 3090. Across the two devices, H/F=1792/256,
+  2048/512 and 2304/768, T=5,8,16,32 and 256 experts, top 8, 23 of 24
+  cases beat every measured prior GateUp by at least 5% in both halves
+  of the O AZ S S AZ O sweep. AZ was the previous fixed butterfly.
+  The broader build measured 1.093x on RTX 3060 and 1.078x on RTX 3090.
+  These numbers apply to the gate-up sweep only. Check the restricted
+  build against the full measured operator menu. Expect 1.04–1.12x on
+  enabled calls. The inactive path is unchanged from the base tree.

@@ -45,21 +45,27 @@ constexpr bool relocated      = kRelocated;
 [[maybe_unused]] const auto w = moe_expert_planes<relocated>(a, expert);
 const std::int64_t row_base =
     relocated ? std::int64_t{0} : static_cast<std::int64_t>(expert) * a.expert_rows;
-// On ordinary gate/up jobs the first four activation rows and sums
-// stay near. For a staged IQ2_S fragment grid on complete rows, keep
-// two activation rows near but unroll the sums of all eight slots.
-// Both paths read other activations at the router's token positions.
-constexpr bool kFullGate = requires { S::kIq2GateNear; };
+// The fragment path unrolls all sums into registers. The XS path
+// unrolls only its two near rows and puts the other sums in shared
+// memory. Both own full row tiles and a full warp per row.
+constexpr bool kRegisterGate = requires { S::kIq2GateNear; };
+constexpr bool kSharedGate   = requires { S::kIq2XsSharedNear; };
+constexpr bool kFullGate     = kRegisterGate || kSharedGate;
+static_assert(!(kRegisterGate && kSharedGate));
 static_assert(!kFullGate || St == Stage::GateUp);
 constexpr int kNear = [] {
     if constexpr (requires { S::kIq2GateNear; }) {
         return S::kIq2GateNear;
+    } else if constexpr (requires { S::kIq2XsSharedNear; }) {
+        return S::kIq2XsSharedNear;
     } else {
         return moe_r8_near_slots(NT, St);
     }
 }();
-constexpr int kAccSlots = kFullGate ? NT : kNear;
+constexpr int kAccSlots = kRegisterGate ? NT : kNear;
 constexpr int kFar      = NT - kAccSlots;
+static_assert(!kSharedGate || (kFar == 6 && !kRelocated && std::is_same_v<C, W4a8Iq2XsLevels>));
+static_assert(!kRegisterGate || (kFar == 0 && std::is_same_v<C, W4a8Iq2SFrag>));
 const int x_blocks  = (kPre ? a.x_ld : a.w.k) / 32;
 auto* x_lo          = reinterpret_cast<uint4*>(moe_r8_shared);
 auto* x_hi          = x_lo + kNear * x_blocks;
@@ -153,15 +159,25 @@ for (int s = 0; s < kSets; ++s)
     for (int r = 0; r < kRows; ++r)
 #pragma unroll
         for (int n = 0; n < kAccSlots; ++n) acc[s][r][n] = 0.0F;
-// Indexed by the slot, so ptxas keeps them in local memory.
+// An ordinary launch indexes the tail in local memory. The shared variant
+// lays it out [slot][set][row][tid] after the last staged grid word.
+// Adjacent threads access adjacent words and never share a sum.
 [[maybe_unused]] float far_acc[kFar > 0 ? kFar : 1][kSets][kRows];
+const auto tail_sum = [&](int n, int s, int r) -> float& {
+    if constexpr (kSharedGate) {
+        auto* slots = reinterpret_cast<float*>(grid_words + kGridWords);
+        return slots[(((n - kNear) * kSets + s) * kRows + r) * S::kThreads + tid];
+    } else {
+        return far_acc[n - kNear][s][r];
+    }
+};
 if constexpr (kFar > 0) {
 #pragma unroll 1
     for (int n = kNear; n < count; ++n)
 #pragma unroll
         for (int s = 0; s < kSets; ++s)
 #pragma unroll
-            for (int r = 0; r < kRows; ++r) far_acc[n - kNear][s][r] = 0.0F;
+            for (int r = 0; r < kRows; ++r) tail_sum(n, s, r) = 0.0F;
 }
 
 using Ready = decltype(moe_r8_ready<C>(a.w, ring[0][0][0]));
@@ -251,7 +267,7 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
             // read (most jobs hold one token at decode widths).
             if (n >= count) break;
             if (n > 0) {
-                if constexpr (kFullGate) {
+                if constexpr (kRegisterGate) {
                     x = n < kNear ? near_column(n * x_blocks + slot) : far_column(n, slot);
                 } else {
                     x = near_column(n * x_blocks + slot);
@@ -272,7 +288,9 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
                 for (int s = 0; s < kSets; ++s)
 #pragma unroll
                     for (int r = 0; r < kRows; ++r) {
-                        if (local0 + r < a.rows) add(far_acc[n - kNear][s][r], rows[s][r], x);
+                        if (kFullGate || local0 + r < a.rows) {
+                            add(tail_sum(n, s, r), rows[s][r], x);
+                        }
                     }
             }
         }
@@ -354,7 +372,18 @@ for (int n = 0; n < kAccSlots; ++n) {
 }
 if constexpr (kFar > 0) {
 #pragma unroll 1
-    for (int n = kNear; n < count; ++n) finish(n, far_acc[n - kNear]);
+    for (int n = kNear; n < count; ++n) {
+        if constexpr (kSharedGate) {
+            float sum[kSets][kRows];
+#pragma unroll
+            for (int s = 0; s < kSets; ++s)
+#pragma unroll
+                for (int r = 0; r < kRows; ++r) sum[s][r] = tail_sum(n, s, r);
+            finish(n, sum);
+        } else {
+            finish(n, far_acc[n - kNear]);
+        }
+    }
 }
 if constexpr (St == Stage::Down) {
     if (a.combine_tickets != nullptr) {

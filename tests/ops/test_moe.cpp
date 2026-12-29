@@ -3253,6 +3253,30 @@ int main(int argc, char** argv) {
                 // The repeated hit probe needs a working set that fits all 12 slots.
                 failures += check_relocation(c, 160U, {1, 4, 5, 8, 24});
             }
+            // Every expert receives every token, exercising all six tail
+            // slots. Include the split-warp boundary and both sides of
+            // the eight-block shared limit on a 100 KiB SM.
+            for (const int h : {1536, 1792, 2048, 2304, 2560, 3072}) {
+                Case c{};
+                c.label         = "IQ2 shared tail XS H" + std::to_string(h);
+                c.hidden        = h;
+                c.inter         = h == 2304 ? 768 : h == 2048 ? 512 : 256;
+                c.experts       = 8;
+                c.top_k         = 8;
+                c.config.top_k  = 8;
+                c.gate_up       = QType::GGML_IQ2_XS;
+                c.down          = QType::GGML_IQ2_XS;
+                c.expert_policy = ops::LinearPolicy::AllowA8;
+                c.epilogue      = ops::MoeEpilogue::Store;
+                failures += check_case(c, 207U, {4, 5, 6, 7, 8});
+                if (h == 2048) {
+                    c.label += " sparse";
+                    c.experts               = 32;
+                    c.expert_bias           = true;
+                    c.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                    failures += check_case(c, 208U, {5, 8, 9});
+                }
+            }
             // 2a'. Published NVFP4 experts of a divisor each whose rows end inside a 128-row scale
             //      tile (nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4: 1856-row up matrices
             //      of 80 distinct divisors): relu^2 up and SwiGLU gate, up: 192 rows each, down
