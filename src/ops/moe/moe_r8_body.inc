@@ -45,13 +45,21 @@ constexpr bool relocated      = kRelocated;
 [[maybe_unused]] const auto w = moe_expert_planes<relocated>(a, expert);
 const std::int64_t row_base =
     relocated ? std::int64_t{0} : static_cast<std::int64_t>(expert) * a.expert_rows;
-// The job's activation, x_blocks blocks a slot (kPre: the router's rows, K padded to x_ld), its
-// first kNear slots in shared memory and their sums in registers. A gate/up job's slots past them,
-// which few jobs have, are read from the router's rows where they are summed, their sums in local
-// memory: held as the first four are they cost every CTA of the grid registers and shared memory
-// (moe_r8_near_slots).
-constexpr int kNear = moe_r8_near_slots(NT, St);
-constexpr int kFar  = NT - kNear;
+// On ordinary gate/up jobs the first four activation rows and sums
+// stay near. For a staged IQ2_S fragment grid on complete rows, keep
+// two activation rows near but unroll the sums of all eight slots.
+// Both paths read other activations at the router's token positions.
+constexpr bool kFullGate = requires { S::kIq2GateNear; };
+static_assert(!kFullGate || St == Stage::GateUp);
+constexpr int kNear = [] {
+    if constexpr (requires { S::kIq2GateNear; }) {
+        return S::kIq2GateNear;
+    } else {
+        return moe_r8_near_slots(NT, St);
+    }
+}();
+constexpr int kAccSlots = kFullGate ? NT : kNear;
+constexpr int kFar      = NT - kAccSlots;
 const int x_blocks  = (kPre ? a.x_ld : a.w.k) / 32;
 auto* x_lo          = reinterpret_cast<uint4*>(moe_r8_shared);
 auto* x_hi          = x_lo + kNear * x_blocks;
@@ -94,7 +102,7 @@ const auto fetch = [&](int group) {
 #pragma unroll
         for (int r = 0; r < kRows; ++r) {
             const int l = local0 + r;
-            if (l < a.rows) {
+            if (kFullGate || l < a.rows) {
 #pragma unroll
                 for (int q = 0; q < kStride; ++q) {
                     if constexpr (relocated) {
@@ -138,13 +146,13 @@ if constexpr (kPre) {
 }
 __syncthreads();
 
-float acc[kSets][kRows][kNear];
+float acc[kSets][kRows][kAccSlots];
 #pragma unroll
 for (int s = 0; s < kSets; ++s)
 #pragma unroll
     for (int r = 0; r < kRows; ++r)
 #pragma unroll
-        for (int n = 0; n < kNear; ++n) acc[s][r][n] = 0.0F;
+        for (int n = 0; n < kAccSlots; ++n) acc[s][r][n] = 0.0F;
 // Indexed by the slot, so ptxas keeps them in local memory.
 [[maybe_unused]] float far_acc[kFar > 0 ? kFar : 1][kSets][kRows];
 if constexpr (kFar > 0) {
@@ -224,7 +232,9 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
         for (int s = 0; s < kSets; ++s)
 #pragma unroll
             for (int r = 0; r < kRows; ++r) {
-                if (local0 + r < a.rows) add(acc[s][r][0], decode_block(raws[s][r][q], sp), x);
+                if (kFullGate || local0 + r < a.rows) {
+                    add(acc[s][r][0], decode_block(raws[s][r][q], sp), x);
+                }
             }
     } else {
         // The first slot's codes are read beside the rows' decode, not after it: a codebook's grid
@@ -236,16 +246,22 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
 #pragma unroll
             for (int r = 0; r < kRows; ++r) rows[s][r] = decode_block(raws[s][r][q], sp);
 #pragma unroll
-        for (int n = 0; n < kNear; ++n) {
+        for (int n = 0; n < kAccSlots; ++n) {
             // CTA-uniform: a slot past the job's count adds nothing, and its activation is not
             // read (most jobs hold one token at decode widths).
             if (n >= count) break;
-            if (n > 0) x = near_column(n * x_blocks + slot);
+            if (n > 0) {
+                if constexpr (kFullGate) {
+                    x = n < kNear ? near_column(n * x_blocks + slot) : far_column(n, slot);
+                } else {
+                    x = near_column(n * x_blocks + slot);
+                }
+            }
 #pragma unroll
             for (int s = 0; s < kSets; ++s)
 #pragma unroll
                 for (int r = 0; r < kRows; ++r) {
-                    if (local0 + r < a.rows) add(acc[s][r][n], rows[s][r], x);
+                    if (kFullGate || local0 + r < a.rows) add(acc[s][r][n], rows[s][r], x);
                 }
         }
         if constexpr (kFar > 0) {
@@ -308,12 +324,12 @@ const auto finish = [&](int n, float (&sum)[kSets][kRows]) {
     for (int s = 0; s < kSets; ++s)
 #pragma unroll
         for (int r = 0; r < kRows; ++r)
-            for (int m = lanes >> 1; m > 0; m >>= 1)
+            for (int m = (kFullGate ? 32 : lanes) >> 1; m > 0; m >>= 1)
                 sum[s][r] += __shfl_xor_sync(0xffffffffU, sum[s][r], m);
 #pragma unroll
     for (int r = 0; r < kRows; ++r) {
         const int l = local0 + r;
-        if (l >= a.rows || sl != ((r * NT + n) & (lanes - 1))) continue;
+        if ((!kFullGate && l >= a.rows) || sl != ((r * NT + n) & (lanes - 1))) continue;
         const int row0 = weight_row(l, 0);
         float value    = sum[0][r] + moe_bias(a, row0);
         if constexpr (St == Stage::GateUp) {
@@ -327,7 +343,7 @@ const auto finish = [&](int n, float (&sum)[kSets][kRows]) {
     }
 };
 #pragma unroll
-for (int n = 0; n < kNear; ++n) {
+for (int n = 0; n < kAccSlots; ++n) {
     if (NT > 1 && n >= count) break; // CTA-uniform
     float sum[kSets][kRows];
 #pragma unroll

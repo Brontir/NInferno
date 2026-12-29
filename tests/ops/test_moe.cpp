@@ -246,6 +246,7 @@ struct Case {
     std::int32_t input_pad = 0;
     // MXFP4 banks: added to the E8M0 block scales (see PatternedWeightOptions).
     int mx_shift = 0;
+    bool frag_experts = false;
 };
 
 struct Layer {
@@ -265,6 +266,20 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
     l.router  = make_matrix(QType::BF16, E, H, seed + 1, 0.08);
     l.gate_up = make_matrix(c.gate_up, E * sets * F, H + c.input_pad, seed + 2, 0.05, c.mx_shift);
     l.down    = make_matrix(c.down, E * H, F, seed + 3, 0.05, c.mx_shift);
+    if (c.frag_experts) {
+        // Only the device sees the permutation. Matrix::at still decodes
+        // the original stored planes for the FP64 reference.
+        for (auto* m : {&l.gate_up, &l.down}) {
+            auto bytes        = m->packed.payload;
+            const auto stride = m->packed.code_plane_bytes / m->n;
+            for (int r = 0; r < m->n; ++r) {
+                ggml_frag_row(m->qtype, m->k, m->packed.payload.data() + r * stride,
+                              bytes.data() + r * stride, true);
+            }
+            m->device.copy_from_host(bytes.data(), bytes.size());
+            m->weight.layout = QuantLayout::GgmlFrag;
+        }
+    }
     if (c.split_divisors) {
         split_divisors(l.gate_up, F, seed + 12); // gate and up quantized apart
         split_divisors(l.down, H, seed + 13);
@@ -2186,8 +2201,10 @@ int check_relocation(const Case& base, std::uint32_t seed,
 
     std::vector<Call> calls;
     for (const std::int32_t t : widths) calls.push_back({t, false});
-    if (moe::select_plan(l.weights, c.config, wide, true).w4a8() ||
-        ops::detail::generic::w4a8_supports(c.gate_up)) {
+    // The grouped W4A8 path cannot read fragment-order IQ2_S or
+    // IQ3_XXS. Test those banks on the selected R8 and RMMA paths.
+    if (!c.frag_experts && (moe::select_plan(l.weights, c.config, wide, true).w4a8() ||
+                            ops::detail::generic::w4a8_supports(c.gate_up))) {
         calls.push_back({wide, true});
     }
     const auto plan_of = [&](const Call& call) {
@@ -2231,6 +2248,11 @@ int check_relocation(const Case& base, std::uint32_t seed,
         const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
         const auto p  = plan_of(calls[i]);
         const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+        if (c.frag_experts && (calls[i].t == 5 || calls[i].t == 8)) {
+            const auto label = c.label + " relocated T=" + std::to_string(calls[i].t) + " (" +
+                               moe::plan_name(p) + ")";
+            failures += compare_run(c, l, x, residual, 0, calls[i].t, run, a8_stages(c, p), label);
+        }
         if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
             std::cerr << c.label << " relocated T=" << calls[i].t << (calls[i].w4a8 ? " W4A8" : "")
                       << ": bytes differ from the banks'\n";
@@ -3205,6 +3227,31 @@ int main(int argc, char** argv) {
                 c.epilogue            = ops::MoeEpilogue::Store;
                 failures += check_case(c, 95U, {1, 2, 4, 17, 40});
                 failures += check_invariance(c, 96U);
+            }
+            // The first four widths beyond the four-slot boundary all
+            // use the same eight-slot launch. Fill every expert and
+            // check the first and last tail sums against the FP64 oracle.
+            {
+                Case c{};
+                c.label         = "IQ2_S fragment gate/up";
+                c.hidden        = 2048;
+                c.inter         = 512;
+                c.experts       = 8;
+                c.top_k         = 8;
+                c.config.top_k  = 8;
+                c.gate_up       = QType::GGML_IQ2_S;
+                c.down          = QType::GGML_IQ3_XXS;
+                c.frag_experts  = true;
+                c.expert_policy = ops::LinearPolicy::AllowA8;
+                c.expert_bias   = true;
+                c.epilogue      = ops::MoeEpilogue::Store;
+                failures += check_case(c, 159U, {4, 5, 6, 7, 8});
+                // Relocation does not accept expert biases. More than
+                // twelve experts exercise eviction in the cache fixture.
+                c.experts     = 32;
+                c.expert_bias = false;
+                // The repeated hit probe needs a working set that fits all 12 slots.
+                failures += check_relocation(c, 160U, {1, 4, 5, 8, 24});
             }
             // 2a'. Published NVFP4 experts of a divisor each whose rows end inside a 128-row scale
             //      tile (nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4: 1856-row up matrices

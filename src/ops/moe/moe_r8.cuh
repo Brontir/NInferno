@@ -719,6 +719,14 @@ __device__ __forceinline__ void stage_short_down(const GemmArgs& a, int col0, in
 #    define NINFERNO_MOE_R8_BOUNDS(S) __launch_bounds__(S::kThreads)
 #endif
 
+// Two activation rows for the common short jobs. A staged fragment
+// grid shares the CTA's space with those rows, never with partial sums.
+template <class Base, int NT>
+struct Iq2GateRows : Base {
+    static_assert(NT == 8);
+    static constexpr int kIq2GateNear = 2;
+};
+
 template <class C, class S, int NT, Stage St>
 __global__ NINFERNO_MOE_R8_BOUNDS(S) void moe_r8_kernel(GemmArgs a) {
     constexpr bool kRelocated = false;
@@ -756,6 +764,25 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
         staged + static_cast<std::size_t>(staged > 0 ? moe_r8_grid_offset<C>(slots, k)
                                                      : generic::r8_smem_bytes(slots, k, C::kMin));
     const pdl::LaunchConfig launch{grid, dim3(S::kThreads), smem, stream};
+    if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
+                  std::is_same_v<C, W4a8Iq2SFrag>) {
+        // With a staged 4 KiB grid, reducing the near activation rows from four
+        // to two buys space for more CTAs. A full warp owns each complete row.
+        if (staged != 0 && args.r8_lanes == 32 && args.rows % S::kRowsPerCta == 0) {
+            using Tile = Iq2GateRows<S, NT>;
+            const auto bytes =
+                staged + static_cast<std::size_t>(moe_r8_grid_offset<C>(Tile::kIq2GateNear, k));
+            const pdl::LaunchConfig compact{grid, dim3(S::kThreads), bytes, stream};
+            if (args.expert_codes != nullptr) {
+                CUDA_CHECK(pdl::launch(compact, args.pdl != 0, false,
+                                       relocated_moe_r8<C, Tile, NT, St>, args));
+            } else {
+                CUDA_CHECK(pdl::launch(compact, args.pdl != 0, false,
+                                       moe_r8_kernel<C, Tile, NT, St>, args));
+            }
+            return;
+        }
+    }
     if constexpr (St == Stage::Down && NT <= 2 && S::kThreads >= 128) {
         // Keep the larger calls on their existing register allocation.
         if (k <= 16 * 32 && args.ldx == k) {

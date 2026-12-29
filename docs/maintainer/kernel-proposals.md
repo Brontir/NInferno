@@ -2408,3 +2408,42 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### BF. Eight-slot R8 gate/up with a staged fragment-order IQ2_S grid
+
+- **Regime.** The Qwen4 35B A3B UD-IQ2_XXS graph includes eight
+  fragment-order IQ2_S gate/up calls per decode step. At H=2048 each
+  activation costs 2304 bytes. Four activation rows and the staged 4 KiB
+  table take 13312 bytes per CTA. The last four slots keep two sums per
+  thread each in local memory, even when few experts receive that many
+  tokens. A fixed full-warp reduction alone (AZ) leaves that cost intact.
+- **Prediction before the first screen.** Move the tail into shared
+  memory (0.94–1.14x against AZ). This lost on 2080 Ti with the
+  smaller IQ2_XXS table when occupancy fell from six to four CTAs.
+  With two near activation rows the alternatives were six shared
+  slots (S, 0.91–1.17x) or all sums in registers (T, 0.91–1.12x).
+  Compare both with 2206ee76a and AZ in the ordinary MoE build.
+  Require byte equality at the same plan and at least 1.05x against the
+  fastest existing gate/up across multiple GPUs.
+- **Restriction after the screen.** Try T only on eight-slot calls
+  with a staged fragment-order IQ2_S table and complete rows, one
+  full warp per row. With H=2048 a CTA takes 8704 bytes. The two
+  near activations and table stay in shared memory. The other six
+  activations use the router's packed rows. Unroll all eight sums
+  separately in the original order, including the fixed butterfly.
+  Compare this restricted build again. Expect 1.10–1.20x against
+  the faster control on the two devices with a staged table.
+  The broader experiment left short calls and non-staged grids
+  near parity on some devices. Keep those on the original schedule.
+- **Relocation follow-up, before the measurement.** The Qwen4 graph
+  on RTX 2080 Ti used eight relocated fragment gate/up launches at
+  eight streams. An address table selects the expert's three planes,
+  with the first row at offset zero. The same full-row geometry,
+  packed router columns and slot count still apply. Instantiate the
+  same two-near-row schedule with the relocated loader. Hold the
+  table lookup, row stride, pointer lifetimes and synchronization
+  fixed. Expect 1.02–1.28x on resident relocated experts. Transfers
+  from mapped memory can mask the gain. Compare to the relocated
+  kernel from the prior build, with the original contiguous path as
+  a separate control. Check shuffled planes, mapped memory, staging,
+  cache replacement and file fetches against contiguous results.
