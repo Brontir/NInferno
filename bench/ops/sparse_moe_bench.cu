@@ -535,8 +535,7 @@ Weight dense_weight(void* data, std::int32_t rows, std::int32_t columns) {
 // the routed gate/up plane carries one divisor per 512 rows, and routed down one per 2048. A shared
 // bank is one matrix and keeps a single divisor. Only NVFP4 stores divisors at all.
 bench::PackedQuantizedWeight make_expert_plane(QType qtype, std::int32_t n, std::int32_t k,
-                                               std::uint64_t seed,
-                                               std::int32_t divisor_rows = 0) {
+                                               std::uint64_t seed, std::int32_t divisor_rows = 0) {
     return qtype == QType::NVFP4 ? bench::make_nvfp4_weight(n, k, divisor_rows, seed)
                                  : bench::make_row_split_weight(qtype, n, k, k, seed);
 }
@@ -545,13 +544,13 @@ class BenchmarkWeights {
 public:
     BenchmarkWeights(CodecProfile profile, std::uint32_t seed, std::size_t flush_bytes)
         : router_(static_cast<std::size_t>(kRouterRows) * kHidden * 2),
-          routed_gate_(make_expert_plane(gate_codec(profile), kExperts * 1024, kHidden,
-                                         seed ^ 501U, 512)),
+          routed_gate_(
+              make_expert_plane(gate_codec(profile), kExperts * 1024, kHidden, seed ^ 501U, 512)),
           routed_down_(make_expert_plane(down_codec(profile), kExperts * kHidden, kIntermediate,
                                          seed ^ 503U, kIntermediate * 4)),
           shared_gate_(make_expert_plane(shared_codec(profile), 1024, kHidden, seed ^ 505U)),
-          shared_down_(make_expert_plane(shared_codec(profile), kHidden, kIntermediate,
-                                         seed ^ 507U)),
+          shared_down_(
+              make_expert_plane(shared_codec(profile), kHidden, kIntermediate, seed ^ 507U)),
           flush_(flush_bytes) {
         std::vector<std::uint16_t> router(static_cast<std::size_t>(kRouterRows) * kHidden,
                                           bench::f32_to_bf16(0.0F));

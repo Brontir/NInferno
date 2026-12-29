@@ -444,8 +444,8 @@ void native_uses() {
     std::vector<std::byte> other_bytes(geometry.bytes);
     const WeightParent other{geometry, other_bytes.data(), 8.0F};
     const WeightView other_up{{64, 64}, {{&other, 4096, 8192}}};
-    const auto split = ops::prepare_dense_gate_up_weights({gate, ops::LinearPolicy::A16Only, 2.0F},
-                                                          {other_up, ops::LinearPolicy::A16Only, 2.0F});
+    const auto split = ops::prepare_dense_gate_up_weights(
+        {gate, ops::LinearPolicy::A16Only, 2.0F}, {other_up, ops::LinearPolicy::A16Only, 2.0F});
     const auto* bank = std::get_if<ops::SegmentedProjectionWeights>(&split);
     require(bank && bank->slices.size() == 2 && bank->rows() == 128 && bank->columns() == 64 &&
                 bank->slices[0].parent.payload == bytes.data() && bank->slices[0].row_begin == 0 &&
@@ -589,8 +589,7 @@ void text_only_artifact() {
         (void)qwen::plan_load(reader, {.vision = true});
     } catch (const std::exception& error) { refusal = error.what(); }
     require(refusal.find("no vision component") != std::string::npos,
-            ("a text-only artifact refused Vision without naming the missing component: " +
-             refusal)
+            ("a text-only artifact refused Vision without naming the missing component: " + refusal)
                 .c_str());
 }
 
@@ -603,9 +602,11 @@ void draft_positions() {
     d.max_position_embeddings = 262144;
     d.layer_types.assign(5, qwen::DraftAttentionKind::SlidingAttention);
     d.layer_types.push_back(qwen::DraftAttentionKind::FullAttention);
-    require(d.position_capacity() == 262144, "a full-attention drafter layer lost its trained positions");
+    require(d.position_capacity() == 262144,
+            "a full-attention drafter layer lost its trained positions");
     d.fold_window = 4096;
-    require(d.full_layer_count() == 1 && d.position_capacity() == std::numeric_limits<std::uint64_t>::max(),
+    require(d.full_layer_count() == 1 &&
+                d.position_capacity() == std::numeric_limits<std::uint64_t>::max(),
             "a folding full layer kept a position bound");
     qwen::DraftConfig sliding = d;
     sliding.fold_window       = 0;

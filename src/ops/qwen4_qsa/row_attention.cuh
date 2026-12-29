@@ -11,8 +11,8 @@
 //   * A CTA holds one tile, its codes raw: four CTAs share an SM and wait for the memory by turns.
 //   * The keys are the MMA's 16 rows and the query heads its 8 columns, so eight heads fill it. QK
 //     is integer MMA on the query's own INT8-G64 codes, as the dense INT8 kernels take it. PV is
-//     FP16 MMA with FP32 sums: V enters as its codes' exact values, its group scale with the
-//     probabilities.
+//     FP16 MMA with FP32 sums: V enters as its codes' exact values plus a constant, which the
+//     whole sums give back, its group scale with the probabilities.
 
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
@@ -106,18 +106,14 @@ __device__ __forceinline__ __nv_bfloat162 row_output(float a, float b, float inv
     return __floats2bfloat162_rn(a, b);
 }
 
-// Two keys' codes of two adjacent dimensions (one ldmatrix.trans b16 lane) as the exact FP16 pairs
-// of each dimension.
+// Two keys' codes of two adjacent dimensions (one ldmatrix.trans b16 lane) as the FP16 pairs of
+// each dimension, exactly, plus kRowValueLift: 0x6400 | byte is the FP16 value 1024 + byte.
+inline constexpr float kRowValueLift = 1024.0F + 128.0F;
+
 __device__ __forceinline__ void row_values(unsigned codes, unsigned& even, unsigned& odd) {
-    // code ^ 0x80 is code + 128; 0x6400 | byte is the FP16 value 1024 + byte.
-    const unsigned biased = codes ^ 0x80808080U;
-    unsigned e            = __byte_perm(biased, 0x64646464U, 0x4240);
-    unsigned o            = __byte_perm(biased, 0x64646464U, 0x4341);
-    const __half2 offset  = __float2half2_rn(1152.0F);
-    const __half2 ve      = __hsub2(load_vec<__half2>(&e), offset);
-    const __half2 vo      = __hsub2(load_vec<__half2>(&o), offset);
-    even                  = load_vec<unsigned>(&ve);
-    odd                   = load_vec<unsigned>(&vo);
+    const unsigned biased = codes ^ 0x80808080U; // code + 128
+    even                  = __byte_perm(biased, 0x64646464U, 0x4240);
+    odd                   = __byte_perm(biased, 0x64646464U, 0x4341);
 }
 
 // The sum (or the maximum) over the lanes that hold a head pair, lanes 4 g + t of one t.
@@ -158,6 +154,8 @@ struct RowSums {
     // Of a chunk of 16 dimensions a lane holds dimensions 2 gid, 2 gid + 1 of its two heads: the
     // MMA's C.
     float acc[kChunks][kHt][4];
+    // What the lift added to the values of a group of 64 dimensions, a lane's part, over the lift.
+    float lifted[kGroups][kHt][2];
     float top[kHt][2], sum[kHt][2];
     __half2 p[kKt][2][kHt];
 
@@ -173,6 +171,8 @@ struct RowSums {
     __device__ __forceinline__ void clear(int h, int i) {
 #pragma unroll
         for (int d = 0; d < kChunks; ++d) acc[d][h][i] = acc[d][h][2 + i] = 0.0F;
+#pragma unroll
+        for (int g = 0; g < kGroups; ++g) lifted[g][h][i] = 0.0F;
         top[h][i] = -CUDART_INF_F;
         sum[h][i] = 0.0F;
     }
@@ -292,6 +292,10 @@ struct RowSums {
             for (int d = 0; d < kChunks; ++d)
 #pragma unroll
                 for (int i = 0; i < 4; ++i) acc[d][h][i] *= alpha[i & 1];
+#pragma unroll
+            for (int g = 0; g < kGroups; ++g)
+#pragma unroll
+                for (int i = 0; i < 2; ++i) lifted[g][h][i] *= alpha[i];
         }
     }
 
@@ -325,6 +329,9 @@ struct RowSums {
                     for (int h = 0; h < kHt; ++h) {
                         const __half2 x = __hmul2(p[m][j][h], load_vec<__half2>(&both));
                         pb[m][h][j]     = movmatrix_trans(load_vec<unsigned>(&x));
+                        const float2 y  = __half22float2(x);
+                        lifted[g][h][0] += y.x;
+                        lifted[g][h][1] += y.y;
                     }
                 }
 #pragma unroll
@@ -348,6 +355,18 @@ struct RowSums {
                         }
                     }
                 }
+        }
+    }
+
+    // Takes the lift out of head pair h's sums, once they are whole.
+    __device__ __forceinline__ void settle(int h, int i) {
+#pragma unroll
+        for (int g = 0; g < kGroups; ++g) {
+            const float lift = __fmul_rn(row_over_keys<false>(lifted[g][h][i]), -kRowValueLift);
+#pragma unroll
+            for (int d = 0; d < 4; ++d)
+#pragma unroll
+                for (int e = i; e < 4; e += 2) acc[g * 4 + d][h][e] += lift;
         }
     }
 };
@@ -625,6 +644,7 @@ __global__ void __launch_bounds__(kRowSplitWarps * 32, 4)
         for (int i = 0; i < 2; ++i) {
             const int head    = h * 8 + 2 * lid + i;
             const float total = row_over_keys<false>(sums.sum[h][i]);
+            sums.settle(h, i);
             if (head >= Group) continue;
             if (tid < 4) {
                 partials.maximum[partial + head] = sums.top[h][i];
@@ -968,6 +988,7 @@ __global__ void __launch_bounds__(kRowGroup * 64, 1)
                     for (int i = 0; i < 2; ++i) {
                         const auto weights = folds[h][i].take(
                             sums.top[h][i], row_over_keys<false>(sums.sum[h][i]), scale_l2);
+                        sums.settle(h, i);
 #pragma unroll
                         for (int d = 0; d < Sums::kChunks; ++d)
 #pragma unroll

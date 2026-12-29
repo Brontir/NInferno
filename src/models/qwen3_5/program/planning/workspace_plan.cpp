@@ -186,7 +186,7 @@ void qwen4_qsa_call(WorkspaceLayoutBuilder& layout,
                     std::int32_t width, std::int32_t rows, std::int32_t heads,
                     KvCacheStorage storage, ops::CausalAttentionExecutionEnvelope envelope,
                     DeviceExecutionView device_execution) {
-    auto qsa         = layout.scope();
+    auto qsa               = layout.scope();
     const auto dim         = ops::kQwen4QsaIndexDim;
     const auto index_heads = ops::kQwen4QsaIndexHeads;
     alloc_matrix(layout, DType::BF16, dim * index_heads, tokens);
@@ -1162,7 +1162,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
                     append = std::max(append, dflash_context_capacity(
                                                   static_cast<std::int32_t>(columns), batch, true));
                 }
-                out.dflash_round_append    = std::max(out.dflash_round_append, append);
+                out.dflash_round_append = std::max(out.dflash_round_append, append);
                 out.dflash_round =
                     std::max({out.dflash_round, finish(target), accept, append, proposal});
             }

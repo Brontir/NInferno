@@ -38,11 +38,10 @@ std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t fi
         }
         if (mtp) { (void)layout.alloc(DType::BF16, {down.n, last}); }
         auto scope = layout.scope();
-        (void)layout.alloc_bytes(
-            mtp ? ops::linear_workspace_capacity_bytes(down.qtype, down.n, down.k, p.down.policy,
-                                                       first, last)
-                : ops::linear_add_workspace_capacity_bytes(down.qtype, down.n, down.k,
-                                                           p.down.policy, first, last));
+        (void)layout.alloc_bytes(mtp ? ops::linear_workspace_capacity_bytes(
+                                           down.qtype, down.n, down.k, p.down.policy, first, last)
+                                     : ops::linear_add_workspace_capacity_bytes(
+                                           down.qtype, down.n, down.k, p.down.policy, first, last));
         return layout.peak_bytes(1);
     }
     if (mtp) {
@@ -77,7 +76,7 @@ std::size_t ffn_workspace_bytes(const FfnParameters& parameters, std::int32_t fi
 void ffn(const Tensor& hidden, const FfnParameters& parameters, Tensor& residual,
          const ops::SparseMoeHints& hints, WorkspaceArena& workspace, DeviceExecutionView execution,
          bool mtp, bool store) {
-    const auto stream = execution.stream;
+    const auto stream  = execution.stream;
     auto scope         = workspace.scope();
     const auto columns = hidden.ne[1];
     if (store && std::holds_alternative<GenericMoeParameters>(parameters)) {
