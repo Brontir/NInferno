@@ -1,4 +1,5 @@
 #include "core/weight.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sparse_moe.h"
 
 #include "ops/nvfp4_activation.h"
@@ -1154,6 +1155,14 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
     if (profile.routed_gate_up == QType::NVFP4) {
         // Both sides of the fused SIMT router limit, including an odd tail.
         for (int t : {15, 16, 17}) failures += fixture.run(execution, t, 0, true);
+    }
+    if (profile.routed_gate_up != QType::Q8_G32_FP16) {
+        // Decode and the adaptive path would hide some of these shapes.
+        // Seven experts occur in every row, forcing a second job above 32 columns.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {13, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, 64, 65}) {
+            failures += fixture.run(execution, t, 0, t == 32 || t == 33 || t == 64);
+        }
     }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());

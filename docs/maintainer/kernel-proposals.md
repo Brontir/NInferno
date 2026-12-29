@@ -1968,6 +1968,46 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### SparseMoE prefill, a bounded scan for indexed routes
+
+The indexed route in #2073 has one CTA for all experts and builds both
+maps in place over the count plane. On Qwen4 35B NVFP4, the eight-stream
+graph spends roughly 45 µs per forty calls in that scan. The route has
+one to eight tiles at graph creation. A token cannot select an expert
+twice. This bounds the column count by 64 and gives one nonempty job per
+expert, with just one exception. A 32-column job can have a second job
+when more than four tiles are present. Emit those jobs directly, fold the
+touched count into the packed scan where possible and replicate the last
+warp-prefix sum to save a CTA barrier. Load IDs and ranks before the scan.
+
+A six-way register and barrier experiment found exact tile counts ahead
+of two count buckets and a single generic loop. The cost is twelve kernel
+instances at the same dispatch site. Expect at least 1.15× for T17–64
+in isolation and a 5–30% shorter indexed scan on the device timeline.
+Check both job sizes and concentrated routes at 32/33 and 64/65, including
+the map alias. Retain the original selection, scan-only and adaptive paths.
+
+### SparseMoE prefill, bounded scan results
+
+Against 2206ee76a, tested on GV100, 3060, 3090, 4060 Ti, 4070 Ti,
+4070 Ti Super, 4090, 5070 Ti and 5090. The selector and every other
+kernel stay the same. Across 846 isolated comparisons the geometric
+means were 1.838 → 1.308 µs, 1.405×. The weakest case was 1.138×.
+The candidate cleared 1.05× in all 846 paired medians and all 846
+lower deciles. Each captured graph scans 48 planes, with either warm
+input or a 160 MiB write before the graph. The maps are separate from
+the input during timing so each replay sees the same counts. For exact
+output comparisons they alias the input as in the actual operator.
+
+Qwen4 35B A3B NVFP4 on 5090 had five comparable groups across 1/4/8
+streams. The forty scans in each group went from 44.65–44.86 to
+28.53–29.65 µs (1.51–1.57×). Independent step ratios were
+1.0003/1.0004/1.0046×. Combining with #2171 removes this scan on
+one or two tiles. Above two tiles there are still two independent
+kernels. At eight streams the combined build measured 112.02 → 90.58 µs
+for selection plus indexing, compared to 105.76 µs with #2171 alone.
+This is a kernel result. The combined eight-stream step was 0.9994×.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
