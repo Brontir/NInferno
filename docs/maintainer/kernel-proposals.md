@@ -2108,6 +2108,212 @@ The full gemma4_moe correctness test passed on 5070 Ti, 5090.
   fixed CPU set per layer, never cached) to make CPU experts deterministic; overlap of prefill
   copies with compute; the miss price in the cost model.
 
+### Publish wide expert picks directly to the short assignment planner
+
+The generic fused route above 256 experts reloads each selected id
+from global memory to form the planner words. Qwen3.8 Flash-Next Q2_0
+traces show 48 select_plan launches per decode graph on a 4070 Ti
+Super, about 451 µs at T1, 512 experts. A token warp already owns
+each id and its token. Send the packed words directly to shared
+memory while publishing the public ids. For at most 128 assignments
+the planner does not need its large expert counters.
+
+Keep the rank and score arithmetic of #2053. Test a launch sized to
+the active token warps, direct shared publication, a shared score
+lookup in place of the lane-by-lane shuffle gather, and overlap of
+weight normalization and short planning. Keep the existing plan_short
+and ticket clearing protocol. Do not change the router, short_route,
+large-assignment or standalone select paths.
+
+Expect 8–20% at E257–512, T1–8 and up to 128 assignments, less with
+expert scales or many equal ranks. Check all ids, weights, forward
+and inverse slot maps, packed job lists and zeroed tickets. Cover
+ties, tiny scores, infinities, shared bias, sigmoid, expert scale,
+different job widths, boundary counts and consecutive graph replay.
+
+### Compress only a provable top window of exact expert ranks
+
+The first E257–512 short-plan pass still spent two local scans and
+two warp maxima per pick. With score and planner words in shared
+memory it reached 1.064× at T1, E512, K10 on the 5070 Ti. Try a
+different representation of the rank tournament. Get the largest
+monotone 32-bit rank and measure each rank's unsigned distance below
+it. A 28-bit distance leaves four bits for the local expert number.
+A 23-bit distance leaves nine bits for the full inverse expert id.
+A packed local maximum now carries its tie key in the same word.
+
+Use a packed window only when it contains at least top_k experts.
+Fall back to the original exact tournament otherwise. Never discard
+rank bits or change the score summation. Keep an uncompressed arm as
+a control and test both widths, fixed-window and adaptive. Expect
+10–30% at wide top-8/10 sigmoid and softmax with moderate logits.
+Probe tied values, tiny positive differences, mixed signs, large and
+subnormal bias spans, all-invalid logits and windows too narrow for
+the requested count. Compare all output words and the plan to master
+and the best short-plan prototype.
+
+### Certify top-k with exact ranks after a coarse tournament
+
+The 9-bit id window hit 193/3456 token rows from Flash-Next E512
+top-10. The 4-bit local id window covered every row, but still needs
+two dependent warp maxima per pick. Try grouping 32-bit ranks by
+their upper 23 bits and temporarily using the low 9 bits to break
+ties by inverse expert id. This grouping preserves the order
+between different buckets regardless of exponent range.
+
+Certify every tentative list before use. Either prove that the first
+K+1 buckets all differ, or check the original rank of every pick in
+order and compare the last pick against the largest unpicked rank.
+Within equal ranks, bucket order already gives the lower id first.
+Fall back to the full tournament on a failed certificate. Preserve
+the original score sequence for normalization, including NaNs.
+Measure against master and the fastest exact packed-window option
+on captured inputs and broad synthetic cases. Predict a further
+5–12% on E512 K10 softmax with separated ranks and up to 35%
+loss for near-equal, differently ordered ranks. Reject on broad
+regressions. Include ties, adjacent representable values, a swapped
+boundary at K, mixed signs and all-invalid rows.
+
+### Separate the sigmoid and softmax rank checks
+
+On two Blackwell cards the short-plan sigmoid branch lost up to
+2.4% on the weighted rows. Keep the existing sigmoid dispatch in
+the first patch. Test the previously proposed 28-bit exact window
+for sigmoid only, while retaining the bucket certificate for
+softmax. Predict 6–16% for sigmoid and below 2% change for softmax
+versus the retained softmax-only patch. Compare the earlier direct
+shared sigmoid gather on the same inputs. Include broad logits,
+narrow windows, softmax controls and assignment bypasses.
+
+### Keep the sigmoid window out of the softmax control flow
+
+The 28-bit exact window for sigmoid won 359/360 cases by 5% or
+more on the first two devices, but compiling it into the same
+entry point also changed softmax code generation. The slowest
+softmax pair was 0.939×. Give each score law its own instantiation
+of the same selection and plan. Predict no material change in
+softmax (±2%) versus the softmax-only patch, and 5–20% over master
+on sigmoid. Check the two softmax CTA disassemblies and rerun all
+word comparisons and activation bypasses.
+
+#### Measurement and limits
+
+Publishing direct planner words, staging exact scores and selecting 1, 2 or 4 planning warps
+reached 1.176×. Packing a 9-bit inverse id and a 23-bit rank difference reached 1.347× on
+bounded synthetic logits, but hit only 241/4704 actual rows. With broader logits, a 4-bit
+local id and 28-bit exact difference reached 1.262×, 1264/1323 ≥1.05×, minimum 1.0031×.
+
+Checking only distinct buckets fell to 0.8184×. Checking every original rank fixed the
+ordering ambiguity, but a sigmoid saturating near 1 often failed the check and repeated the
+tournament (0.8127× worst case). Leaving sigmoid on a shared full scan also lost on Blackwell
+(0.9762× minimum). Combining the two new checks in one entry point changed softmax to 0.994×,
+0/630 ≥1.05×, minimum 0.9273× relative to a softmax-only build.
+
+Separate compile-time specializations preserved both softmax CTA instruction streams on local
+SM89 and SM120a builds. The controlled rerun gave 1.000× softmax relative to the softmax-only
+branch, minimum 0.9819×. Sigmoid against the stock fallback reached 1.250×, 1073/1080 ≥1.05×,
+minimum 0.9887×. All these are development screens. Count one fused route change.
+
+Direct comparison with 2206ee76a, 7 GPUs, 5.760 → 4.415 µs, 1.288× paired, 2131/2142 ≥1.05×,
+minimum 0.9855× over 306 active shapes per device. Softmax 1.331×, 878/882 ≥1.05×, minimum
+1.0108×. Sigmoid 1.255×, 1253/1260 ≥1.05×, minimum 0.9855×. 11 active cases missed 1.05×, 1
+below parity. 5070 Ti K1 flags=0 input=0, 5070 Ti K10 flags=4 input=10, 5090 K1 flags=0
+input=0, 5090 K10 flags=4 input=10, Quadro GV100 K10 flags=4 input=10. The slowest was 5090,
+E512 T8 K10 flags=4 input=10, 4.800 → 4.872 µs.
+
+Ten unchanged shapes per device took 8.064 → 8.065 µs, 1.000× paired, 0/70 ≥1.05×, minimum
+0.9977×. Separate selection T17/32/128 on 7 boards took 3.466 → 3.465 µs, 1.000× paired,
+0/1386 ≥1.05×, minimum 0.9572×. These controls measure possible regressions, and do not count
+as wins.
+
+Other entry points keep the same routing policy. The 14 pre-existing entry points in these
+objects had matching disassembly on SM120a. On SM89 four standalone selection widths differed
+in generated instructions despite identical register counts. The standalone E1024 K32 T17
+sigmoid control with bias and scales lost over 1% on 3060 0.9572×, 4060 Ti 0.9765×, 4070 Ti
+0.9877×, 4090 0.9625×. This input sits outside the new dispatch.
+
+Private replays of 18 captured 48-layer routing batches. 4.458 → 3.221 µs, 1.388× paired,
+18/18 ≥1.05×, minimum 1.3573× per launch. The softmax order check accepted 4699/4704 rows and
+all rows in 859/864 layers. All others used the full keys. The alternative 9-bit id window
+covered 241/4704 rows.
+
+Qwen3.8 Flash-Next Q2_0, 4070 Ti Super, 48 calls per replay. At four streams the main
+graph took 554.580 → 201.297 µs (2.755×). Across the five groups the median paired
+ratio was 2.444×, 5/5 ≥1.05×, minimum 2.3451×. 578/578 candidate replays matched all four runs. 578/578
+occurred in groups reaching 1.05×. Unprofiled requests (ABBA) matched 2/2 output hashes and
+counters. Steady generation per step measured C1 1.0095×, C4 1.0122×, C8 1.0074×. Prompt
+ratios were 0.9998×, 1.0004×.
+
+The Qwen run and capture replay used the earlier softmax entry point. Its 8- and 16-warp
+machine instructions match the final softmax entry point in separate local SM89 and SM120a
+object builds. These graph sums include scheduling and cache effects. Isolated warm launches
+showed a smaller benefit. No real sigmoid model was exercised.
+
+SM89 uses 128 registers in the softmax kernels. The sigmoid kernel uses 168 at eight warps and
+128 at sixteen, where ptxas reports a 32-byte stack frame, 128 bytes of spill stores and 32 of
+spill loads. SM120a uses 74–87 registers without spills. The compile-time split preserves the
+original score order and one warp per token.
+
+An earlier sigmoid score store avoided the SM89 spill, but achieved only 1.001×, 26/720
+≥1.05×, minimum 0.9669× relative to the faster of baseline and the selected implementation
+across 4 devices. Retain the later store.
+
+### Keep the original standalone selector's compiled schedule
+
+The fused route shares select_token_lanes with standalone selection.
+Even with identical register counts, four standalone entry points
+differ on SM89 after adding the wide path. The E1024 K32 T17
+sigmoid guard lost 2–4% in two rounds on Ampere and Ada. Try moving
+the wide kernel definition below the original dispatch so the same
+entry points instantiate in their original order. Check whether a
+separate translation unit is necessary to isolate the wide code.
+Do not change any policy or generated arithmetic for the guard.
+Predict identical machine code without a performance tradeoff if
+the relative instantiation order is the cause. Check disassembly
+on SM89 and SM120a before spending any GPU time on this control.
+
+#### Restoring the original separate selection code
+
+The earlier combined version reached 5.754 → 4.384 µs, 1.292× paired, 2437/2448 ≥1.05×,
+minimum 0.9855× over 8 boards. Adding two default pointer arguments to select_token_lanes
+changed four standalone kernel instruction streams on SM89. The separate E1024 K32 T17 sigmoid
+with bias and scales reached 3060 0.9572×, 4060 Ti 0.9765×, 4070 Ti 0.9877×, 4070 Ti Super
+0.9795×, 4090 0.9625×, 5070 Ti 1.0000×, 5090 1.0003×, Quadro GV100 1.0009×. A second seed
+confirmed losses on 3060 0.9584×, 4060 Ti 0.9748×, 4090 0.9669×.
+
+Moving the wide kernel definition did not restore the standalone machine code. A variadic
+parameter list keeps the original parameter count for every old instantiation. The
+compile-time assertion requires exactly two pointers for the new path and none for existing
+callers. With CUDA 13.2, cuobjdump -sass gave the same instruction lines for all 14 original
+kernels as master and all four added kernels as the earlier combined version, each on SM75,
+SM86, SM89, SM90a and SM120a. This check compares each entry point separately and does not
+guarantee identity with another compiler.
+
+After the correction, the same separate E1024 K32 T17 case measured 3060 1.0006×, 4060 Ti
+0.9986×, 4070 Ti 1.0015×, 4090 1.0022×, 5070 Ti 0.9999×, 5090 0.9998×, Quadro GV100 1.0000×.
+
+Direct comparison with 2206ee76a, 7 GPUs, 5.760 → 4.441 µs, 1.286× paired, 2132/2142 ≥1.05×,
+minimum 0.9879× over 306 active shapes per device. Softmax 1.329×, 879/882 ≥1.05×, minimum
+1.0278×. Sigmoid 1.255×, 1253/1260 ≥1.05×, minimum 0.9879×. 10 active cases missed 1.05×, 1
+below parity. 5070 Ti K1 flags=0 input=0, 5070 Ti K10 flags=4 input=10, 5090 K1 flags=0
+input=0, 5090 K10 flags=4 input=10, Quadro GV100 K10 flags=4 input=10. The slowest was 5090,
+E512 T8 K10 flags=4 input=10, 4.809 → 4.867 µs.
+
+Ten unchanged shapes per device took 8.045 → 8.048 µs, 1.000× paired, 0/70 ≥1.05×, minimum
+0.9977×. Separate selection T17/32/128 on 7 boards took 3.466 → 3.466 µs, 1.000× paired,
+0/1386 ≥1.05×, minimum 0.9889×. These controls measure possible regressions, and do not count
+as wins.
+
+Plain E512 K10 softmax across all tested distributions and batch sizes gave 4.752 → 3.722 µs,
+1.367× paired, 294/294 ≥1.05×, minimum 1.1599×. Input 0 is bounded uniform, input 10 assigns
++40 to K−1 experts and −40 to all others. Flag 0 is normalized softmax and flag 4 normalized
+sigmoid, both without auxiliary arrays.
+
+Timing protocol remains the same. This seven-device rerun used seed 64775 and compared the
+retained translation unit directly with 2206ee76a. The real Qwen and earlier capture checks
+above exercised the same softmax machine instructions. The separate control covers 198 timed
+shapes per board plus 100 correctness cases.
+
 ### AG. MoE expert offload: prefill prestaging beside the next layer's attention (#1578, PR #1580)
 - **Regime.** Generic MoE under `--expert-offload`, a prefill-width call (at least 8 assignments an
   expert: nearly every routed expert) whose layer misses a large share of its experts (cache well

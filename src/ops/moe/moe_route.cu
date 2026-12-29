@@ -64,6 +64,38 @@ __global__ __launch_bounds__(kPlanWarps * 32) void select_plan_kernel(SelectArgs
                                 reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32));
 }
 
+// plan_short needs 32 assignment words and 16 ballot words per planning warp.
+// Selection owns the rest, one row of ranks or scores per token. All 16 rows still fit in 48 KiB.
+constexpr int kWidePlanWords = (32 + 16) * kPlanShortWarps;
+
+constexpr std::size_t wide_shared_bytes(int tokens) {
+    return kWidePlanWords * sizeof(int) + tokens * kWideExperts * sizeof(unsigned);
+}
+
+static_assert(wide_shared_bytes(kPlanWarps) <= kStaticSharedBytesPerBlock);
+
+template <int Warps, bool SigmoidWindow = false>
+__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p) {
+    static_assert(Warps >= kPlanShortWarps);
+    extern __shared__ __align__(16) int plan_smem[];
+    const int tid  = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5, lane = tid & 31;
+    if (warp < s.tokens) {
+        auto* scores = reinterpret_cast<unsigned*>(plan_smem + kWidePlanWords);
+        select_token_lanes<16, false, true, SigmoidWindow>(s, warp, lane, plan_smem,
+                                                           scores + warp * kWideExperts);
+    }
+    __syncthreads();
+    auto* workspace = reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32);
+    if (p.assignments <= 32) {
+        plan_short<1>(p, warp, lane, plan_smem, workspace);
+    } else if (p.assignments <= 64) {
+        plan_short<2>(p, warp, lane, plan_smem, workspace);
+    } else {
+        plan_short<kPlanShortWarps>(p, warp, lane, plan_smem, workspace);
+    }
+}
+
 // The same for at most 32 C experts and top-k 8 (moe_route_short.cuh).
 template <int C, bool Single>
 __global__ __launch_bounds__(kPlanWarps * 32) void route_short_kernel(SelectArgs s, PlanArgs p) {
@@ -241,6 +273,18 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
         } else {
             launch_route_short<8>(select, plan, stream, pdl);
         }
+        return;
+    }
+    if (select.experts > 256 && select.experts <= kWideExperts &&
+        plan.assignments <= kPlanShortWarps * 32) {
+        const bool small  = select.tokens <= kSelectWarps;
+        const auto kernel = select.sigmoid ? (small ? select_plan_wide_kernel<kSelectWarps, true>
+                                                    : select_plan_wide_kernel<kPlanWarps, true>)
+                                           : (small ? select_plan_wide_kernel<kSelectWarps>
+                                                    : select_plan_wide_kernel<kPlanWarps>);
+        const unsigned threads = 32 * (small ? kSelectWarps : kPlanWarps);
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), wide_shared_bytes(select.tokens), stream},
+                               false, true, kernel, select, plan));
         return;
     }
     const std::size_t smem =
