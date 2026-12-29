@@ -2069,6 +2069,170 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   - a union kernel only if the gathers come to dominate. On 30k-121k prompts the union of 16
     neighbouring columns' sets is 4.1-4.8 x 2048 keys.
 
+### Short K partitions in BF16 register MMA
+
+RTX 4090, Gemma 4 E4B Q4_K_M T1. The 42 PLE gate projections [256,2560] take 163 µs
+with w1x16, followed by 44 µs of separate BF16 GeGLU multiplies. The [2560,256] return
+projections take another 126 µs on w1x8. The 16-way split has just five K steps per warp
+and the 8-way split just one. The long-matrix ring streams two steps at a time. Compare
+against that exact BF16 Store implementation, including its selected warp split, reduction
+order, K permutation, rounding and output. Also compare with the faster existing warp split
+where a different choice wins. Consider T1–8 and held-out widths with a short K partition.
+
+* Issue a bounded partition's weights in one burst. Load before each compute only the
+  activation needed for that step. Keep the existing decoder and MMA primitive. Compare
+  against earlier activation issue and a smaller bound. Expect 5–20% on small grids, with
+  the risk of occupancy loss or spilling on longer partitions.
+* Preserve ascending warp order but store each lane's four partials as one float4. Reduce
+  memory instructions with the same shared bytes. Expect a smaller effect unless the final
+  warp stalls dominate.
+* Fold the independent PLE multiplier into the gate store, overlapping its load with the
+  last reduction. Preserve the BF16 intermediate rounding and the precise GELU tanh formula.
+  Compare against each unfused winner plus the real standalone activation, across padded
+  strides and tail tokens. Expect 10–20% for the pair. Keep only a mechanism compatible
+  with the existing route and PDL contract. Exclude prior #1980 embedding normalization.
+
+### Fused PLE projection validation
+
+The exploratory 16-warp schedule with independent register loads and packed partials wins
+both gate projections on Ada. The short unrolled form of a dynamic partition can lose.
+Keep the existing decision and require a complete K partition on every warp instead. Try
+the full 2–6 step range at one tile (T1–8) on register MMA w1x16. Compare the fused kernel
+with the real BF16 Store and multiplier across these step counts and widths up to 256.
+Include held-out row counts, all token tails, padded multiplier strides and every warp
+split used as a control. Refuse alternate projection routes. Keep all previous rounding
+boundaries. Check the pre-wait loads and use only already-complete weights there. Expect
+15–45% for the pair, at risk on small cards and where PDL overlap dominates. Keep other
+projections and the long-row path unchanged.
+
+### PLE gate over the token tiles chosen during speculative verification
+
+The first real-model check on RTX 3060 and 4070 Ti did not enter the one-tile variant.
+One stream can still submit 16 tokens and the verification batches reached 48. Map the
+second grid dimension to the same eight-column tile as the selected register-MMA call.
+Preserve the 16-warp split and avoid a second reduction or any cross-block communication.
+Include both sides of the prefetch threshold (16), ragged tiles, and up to eight tiles.
+Keep all other selector responses unchanged. Expect 10–35% for the pair at two tiles,
+5–20% at three to four, with potential losses on small GPUs beyond one wave as the
+extra epilogue ties up a 512-thread block. Compare 8- and 4-warp standalone schedules
+separately. Verify exact results with padding before judging the threshold.
+
+### Reuse the preloaded PLE weights across token tiles
+
+The first wider run leaves losses relative to a different mathematical reduction on
+T48–64. In particular w1x8 n4 can reuse a loaded partition four times. Compare the
+one-tile fusion with two and four tiles in the SAME 16-warp reduction. Publish one
+float4 per tile per lane, with one warp per tile reducing in ascending warp order.
+This avoids serializing the epilogue for all tiles on one warp. Require exact agreement
+on the standalone 16-warp route. Include w1x8 n4 as a timing control. Expect 5–20%
+on multi-wave grids with >16 tokens. Test ragged tiles, CTA exhaustion on wide GPUs and
+register pressure before proposing any wider production change.
+
+### Fixed wave rule for the PLE gate
+
+The first four devices in the wider comparison all win with paired tiles once the
+one-tile grid has more blocks than SMs. Four tiles trade too much parallelism for
+reuse on smaller grids. Starting with an eight-token tile, double the token tile
+while (rows/16) × ceil(tokens/tile) exceeds the SM count, up to 32 tokens. Do not
+inspect architecture names, model IDs or measured timings. Keep the 16-way split
+and output rounding on every path. Hold this rule fixed for the next GPU families.
+Expect ≥10% over the original pair at most shapes and ≥5% over the fastest standalone
+BF16 register-MMA schedule on the real projection widths. Check cold weights and
+speculative widths where the before/after profile showed weaker gains. Keep losses.
+
+### Diagnose the whole-model PLE loss with independent layer slices
+
+The isolated 160-set test on RTX 4070 Ti T32 K2560 gave 5.82 → 4.54 µs.
+A whole-model graph with the same geometry gave 7.01 → 8.10 µs per projection.
+The actual layer plane spans 42 output widths. The synthetic spacing and cache
+state may bias the result. Cross the physical plane stride with an intervening
+read of unrelated data. Include a weight-row-major launch order. Neighbouring
+token CTAs then request the same weights together and may share cold misses.
+Retain the original reduction and measure single, paired and four-tile choices
+without changing the existing wave rule. Expect little from ordering in L2,
+0–10% for cold misses. Do not select by GPU name. If neither mechanism explains
+the gap, test a real model instead of accepting the synthetic outcome.
+
+Prefetch the multiplier immediately after the dependency wait and before the
+MMA loop as another independent arm. Every live reducing lane needs four BF16
+elements. The engine's 42-layer multiplier plane can produce scattered misses
+on this dependent edge. Hiding them behind activation fetch and MMA may recover
+5–15% when this edge is late. Confirm no load moves above the PDL wait.
+
+### Schedule the layer multiplier first after the wait
+
+The first production wave rule regressed at C4 T32 on RTX 4070 Ti in two orders.
+The four multiplier reads appeared just before the barrier on SM89. The independent
+early-load control advanced them by about 170 instructions. The real T32 diagnostic
+then gave 294.31 → 291.17 µs. Swapping the CTA order also regressed. Retain the
+original grid order. Expect 5–15% over the previous fusion under memory contention
+and smaller effects in isolation. Keep all original projection schedules, thresholds
+and quality controls. Compare all 18 or 20 standalone BF16 Store schedules at each
+real N/K point and report every miss before accepting a new rule.
+
+### Size the per-layer gate for the capture's unoccupied SMs
+
+The same default graph regressed at 32 actual tokens on 4070 Ti despite the
+isolated 160-weight-set test. Disabling the weight-walk companion in both arms
+gave 259.32 → 222.12 µs, while two default repeats lost about 15%. Independent
+8 MiB reads and the exact 42-layer multiplier stride did not reproduce the loss.
+A 32-block launch on a device with 60 SMs and 33 potential companion blocks
+uses five SMs with another reader (see take_place). There are 27 free SMs.
+
+Use the capture's existing WeightWalk::sms_held estimate without changing the
+reservation. If the grid fits on the unoccupied SMs at any available tile width,
+seek one CTA per free SM. When none of the tile widths can avoid the companion,
+retain the plain full-device rule. There is no change to other models, the trial
+decision or its sampling. Compare the same default graphs and the no-walk control.
+Expect a 5–15% recovery at the wave boundary. Risk when the trial declines the
+companion after capture, and for wider tiles under high register pressure.
+
+### Leave the selected per-layer projection intact on shared SMs
+
+Forcing four tiles in the assisted graph gave 0.7700× at T32 and 0.7616× at T24.
+Doubling the token tile to fit a smaller free-SM budget risks a further regression.
+Keep the full-device tile choice. If a capture may use a weight-walk companion,
+require at most one CTA per remaining SM at this tile width. Fall back before
+tuning or launching otherwise. This is intentionally conservative. The capture
+cannot know which replays will keep the companion, or how its reads will line up
+with the layer projection. No changes to the companion, its schedule or its trial.
+
+Expect parity on the declined groups. Check real default captures for C1, C4 and C8,
+including T32. With the companion absent or a short eligible grid, expect the same
+5–30% gain over the selected two operations. Verify the isolated kernel, all real
+BF16 alternatives, output bytes and unchanged fallback separately.
+
+**Result against 2206ee76a.** The one-tile variant missed T16–48 entirely. The next
+fixed-width variant lost to w1x8 n4 at large T. Keep the wave rule above. Compared with the
+selected w1x16 gate and separate multiplier, this saves a launch and 4 × N × T bytes of gate
+traffic per layer. It also loads each 16-row partition once per 8, 16 or 32 tokens. The
+original workspace remains reserved. The BF16 gate rounding, per-operand MMA sequence and
+ascending 16-way partial sum are unchanged.
+
+On 8 GPUs with PDL disabled, 16 mirrored rounds and 1 or 24 weight sets, 3.926 → 2.780 µs,
+1.443× paired, 1593/1600 ≥1.05×, minimum 1.0214×. At actual N256 K1536/2560, versus the
+fastest of 18 or 20 standalone BF16 Store schedules including other reduction orders, 340/352
+≥1.05×, median 1.368×, minimum 0.9570×. With 160 weight sets against the selected schedule,
+5.291 → 3.821 µs, 1.435× paired, 111/112 ≥1.05×, minimum 1.0286×. Against the fastest schedule
+in that run, 107/112 ≥1.05×, median 1.391×, minimum 0.9717×. Earlier multiplier reads failed
+to repair the T32 loss on RTX 4070 Ti. Decline the fusion when the grid can require SMs shared
+with a weight-walk companion. The prediction was at least 10% for most selected pairs and 5%
+against the menu. Some shapes missed those thresholds. Separate PDL stress tests exaggerate
+overlap and are excluded here.
+
+Matched graph groups with a changed gate on Gemma 4 reached 238.037 → 172.627 µs, 1.306×
+median group ratio, 22/23 ≥1.05×, minimum 1.0306×. 17 matched groups took an unchanged gate.
+11 entries failed the four-way match. Across the two candidate runs, 2092/3704 identifiable
+replays (56.5%) took the new kernel. The four-way match retained 3680/3704 replays, including
+2077 changed ones. Of these, 1887/2077 (90.9%) belonged to groups reaching 1.05×. 16 request
+checks had identical output hashes and non-timing counters across all four runs. C1/4/8
+wall-time ratios span 0.9995–1.0798×. No whole-request speedup claim.
+
+Exact A/B and padding checks passed, including 360 edge cases per GPU. All compiled PLE bodies
+and standalone controls in the benchmark matched production SASS on SM75/89/120a. PDL reads
+only immutable weights before the wait. Only the matching unclustered BF16 RegisterMma route
+uses this fusion.
+
 ### AL. Top 16 of a logit column for DFlash2's candidate selector (#1617, PR #1625): built before its entry
 - **Regime.** The DFlash2 round of a dense-family target (Muse Glimmer 1.5).
   - The drafter's head writes one BF16 logit column per draft position: V = 202048 rows, k = 7-15

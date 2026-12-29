@@ -2,6 +2,7 @@
 // and the join of the two feed-forward branches. Contracts in ninferno/ops/gemma4_fused.h.
 #include "core/pdl.cuh"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_gate.h"
 #include "ninferno/ops/scatter.h"
 
 #include "core/device.h" // CUDA_CHECK
@@ -10,7 +11,13 @@
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
 #include "ops/common/warp.cuh"
+#include "core/weight_walk.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_gemm.cuh"
+#include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/route_authorities.h"
 #include "ops/launcher/embed_gather.h"
+#include "ops/linear/linear_registry.h"
 #include "ops/softmax_attention/gemma4/fp8_row.cuh"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
@@ -1683,6 +1690,214 @@ bool try_gemma4_vision_norm(Tensor& x, const Tensor& branch, const Tensor& post,
             next ? static_cast<__nv_bfloat162*>(out.data) : nullptr, d);
     });
     CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+namespace {
+
+// The selected BF16 Store schedule splits the reduction across sixteen warps.
+// A complete short partition lets each lane request all its weights together.
+// Keep the original m16n8k16 mapping, K-step order and ascending warp sum.
+template <int Steps, int Tiles>
+__global__ void __launch_bounds__(512)
+    gemma4_ple_gate_kernel(const std::uint8_t* codes, const __nv_bfloat16* x,
+                           const __nv_bfloat16* up, __nv_bfloat16* out, std::int64_t up_stride,
+                           int tokens, int rows) {
+    namespace g          = detail::generic;
+    constexpr int kWarps = 16;
+    constexpr int kStep  = 4 * g::Bf16Decoder::kRun;
+    constexpr int kWidth = Steps * kWarps * kStep;
+    const int lane       = int(threadIdx.x) & 31;
+    const int warp       = int(threadIdx.x) / 32;
+    const int group      = lane / 4;
+    const int quad       = lane & 3;
+    const int row        = int(blockIdx.x) * 16 + group;
+    const int first      = int(blockIdx.y) * 8 * Tiles;
+    const g::GemmArgs a{.k = kWidth, .codes = codes};
+    g::Bf16Decoder::Run runs[Steps][1][1][2];
+#pragma unroll
+    for (int j = 0; j < Steps; ++j) {
+        const int at     = (warp + j * kWarps) * kStep + quad * g::Bf16Decoder::kRun;
+        runs[j][0][0][0] = g::Bf16Decoder::load(a, row, at);
+        runs[j][0][0][1] = g::Bf16Decoder::load(a, row + 8, at);
+    }
+
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    // The layer slice may be cold and its columns far apart. Issue these
+    // independent reads as soon as the producer is complete.
+    const int start = first + 8 * warp;
+    __nv_bfloat16 multiplier[4];
+    if (warp < Tiles) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int t = start + 2 * quad + (i & 1);
+            if (t < tokens) multiplier[i] = up[t * up_stride + row + (i >= 2 ? 8 : 0)];
+        }
+    }
+    const __nv_bfloat16* cols[Tiles];
+#pragma unroll
+    for (int u = 0; u < Tiles; ++u) {
+        const int col = first + 8 * u + group;
+        cols[u]       = col < tokens ? x + col * kWidth : nullptr;
+    }
+    float acc[1][1][Tiles][4] = {};
+#pragma unroll
+    for (int j = 0; j < Steps; ++j) {
+        g::mma_step<g::Bf16Decoder, Tiles, 2, 1, 1>(acc, runs[j], cols, (warp + j * kWarps) * kStep,
+                                                    quad, kWidth);
+    }
+    // Give each tile one warp for the ordered sum and activation. With just
+    // one tile warp zero already owns the first term, so keep it in registers.
+    constexpr int kSkip = Tiles == 1 ? 1 : 0;
+    __shared__ float4 partial[Tiles][kWarps - kSkip][32];
+    if (warp >= kSkip) {
+#pragma unroll
+        for (int u = 0; u < Tiles; ++u) {
+            const float* term              = acc[0][0][u];
+            partial[u][warp - kSkip][lane] = make_float4(term[0], term[1], term[2], term[3]);
+        }
+    }
+    __syncthreads();
+    if (warp >= Tiles || start >= tokens) return;
+    float* f = acc[0][0][0];
+    if constexpr (Tiles > 1) {
+        const float4 v = partial[warp][0][lane];
+        f[0]           = v.x;
+        f[1]           = v.y;
+        f[2]           = v.z;
+        f[3]           = v.w;
+    }
+#pragma unroll
+    for (int w = 1; w < kWarps; ++w) {
+        const float4 v = partial[warp][w - kSkip][lane];
+        f[0] += v.x;
+        f[1] += v.y;
+        f[2] += v.z;
+        f[3] += v.w;
+    }
+
+    // A materialized gate is rounded to BF16 before the tanh GELU.
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int t = start + 2 * quad + (i & 1);
+        if (t < tokens) {
+            const float gate = __bfloat162float(__float2bfloat16_rn(f[i]));
+            out[t * rows + row + (i >= 2 ? 8 : 0)] =
+                __float2bfloat16_rn(gelu_tanh(gate) * __bfloat162float(multiplier[i]));
+        }
+    }
+}
+
+// Merge neighbouring token tiles only when the smaller tile would
+// already require more than one 512-thread block per SM.
+constexpr int ple_gate_tiles(int rows, int tokens, int sms, int held = 0) {
+    const auto blocks = [&](int tiles) {
+        return (rows / 16) * ((tokens + 8 * tiles - 1) / (8 * tiles));
+    };
+    int tiles = 1;
+    while (tiles < 4 && blocks(tiles) > sms) tiles *= 2;
+    // Keep the original calls if this grid may need to share SMs with
+    // the weight-walk companion. Its replay choice follows capture.
+    if (held > 0 && blocks(tiles) > sms - held) return 0;
+    return tiles;
+}
+
+static_assert(ple_gate_tiles(128, 32, 32) == 1);
+static_assert(ple_gate_tiles(128, 32, 32, 1) == 0);
+static_assert(ple_gate_tiles(128, 32, 24, 8) == 2);
+static_assert(ple_gate_tiles(128, 32, 24, 9) == 0);
+static_assert(ple_gate_tiles(256, 64, 16) == 4);
+
+} // namespace
+
+bool try_gemma4_ple_gate(const Tensor& x, const Weight& weight, const Tensor& up, Tensor& out,
+                         LinearPolicy policy, WorkspaceArena& workspace, cudaStream_t stream) {
+    namespace g = detail::generic;
+    const int n = weight.n, k = weight.k, t = x.ne[1];
+    if (t < 1 || t > 64 || n < 16 || n > 256 || n % 16 || k < 1024 || k > 3072 || k % 512 ||
+        weight.qtype != QType::BF16 || weight.layout != QuantLayout::Contiguous ||
+        weight.padded_shape[1] != k || !aligned_to(weight.qdata, 16) || weight.k_order ||
+        weight.payload_bytes < std::size_t(n) * k * 2 || !device_class().features.mma_tensor)
+        return false;
+    const auto plane = [&](const Tensor& a, int rows) {
+        return a.dtype == DType::BF16 && a.ne[0] == rows && a.ne[1] == t && a.ne[2] == 1 &&
+               a.ne[3] == 1 && aligned_to(a.data, 2) && a.nb[0] == 2;
+    };
+    if (!plane(x, k) || !x.is_contiguous() || !aligned_to(x.data, 16) || !plane(up, n) ||
+        up.nb[1] < 2 * n || up.nb[1] % 4 || !aligned_to(up.data, 4) ||
+        up.nb[1] > std::numeric_limits<std::int64_t>::max() / t || !plane(out, n) ||
+        !out.is_contiguous() || extents_overlap(out, x) || extents_overlap(up, out))
+        return false;
+    const auto bytes = std::size_t(n) * k * 2;
+    if (overlaps(weight.qdata, bytes, out.data, out.bytes()) ||
+        overlaps(weight.qdata, bytes, x.data, x.bytes()))
+        return false;
+
+    const int tiles = ple_gate_tiles(n, t, device_class().sms, WeightWalk::sms_held(stream));
+    if (!tiles) return false;
+
+    // Ask the same question as the standalone linear call. A different warp
+    // split can change rounding, even for one token.
+    const auto decision = detail::linear_decision(weight, policy, t);
+    if (decision.claim == detail::LinearClaim::Owned || !g::supports(weight)) return false;
+    const g::ScopedFollowed followed(WeightWalk::reads_ahead(stream));
+    const g::Problem problem{weight.qtype, decision.policy, n, k, g::Epilogue::Store};
+    const auto call = g::store_call(x, weight, out);
+    g::tune_dense(problem, call, stream);
+    const auto free = workspace.capacity() - workspace.used();
+    const auto at   = reinterpret_cast<std::uintptr_t>(workspace.base()) + workspace.used();
+    const auto pad  = (-at) & std::uintptr_t(255);
+    const g::CallLayout layout{
+        .ldx = k, .tokens = t, .rows = n, .workspace_free = free >= pad ? free - pad : 0};
+    const auto selected = g::launch_answer(problem, weight, prefill_routes_active(), layout);
+    if (selected.executed.family != g::Family::RegisterMma) return false;
+    const auto s = g::rmma_schedule_info(selected.executed.schedule);
+    if (s.warps_m != 1 || s.warps_k != 16 || s.m_tiles != 1 || s.n_tiles != 1 || s.cluster != 1)
+        return false;
+
+    const auto issue = [&](auto kernel) {
+        const auto* w   = static_cast<const std::uint8_t*>(weight.qdata);
+        const auto* src = static_cast<const __nv_bfloat16*>(x.data);
+        const auto* mul = static_cast<const __nv_bfloat16*>(up.data);
+        auto* dst       = static_cast<__nv_bfloat16*>(out.data);
+        const dim3 grid(n / 16, (t + 8 * tiles - 1) / (8 * tiles));
+        if (pdl::supported() && t <= g::kPdlPrefetchMaxTokens) {
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(512), 0, stream}, kernel, w, src, mul, dst,
+                                             up.nb[1] / 2, t, n));
+        } else {
+            kernel<<<grid, 512, 0, stream>>>(w, src, mul, dst, up.nb[1] / 2, t, n);
+            CUDA_CHECK(cudaGetLastError());
+        }
+    };
+    const auto launch = [&]<int Steps>() {
+        if (tiles == 1)
+            issue(gemma4_ple_gate_kernel<Steps, 1>);
+        else if (tiles == 2)
+            issue(gemma4_ple_gate_kernel<Steps, 2>);
+        else
+            issue(gemma4_ple_gate_kernel<Steps, 4>);
+    };
+    switch (k / 512) {
+    case 2:
+        launch.template operator()<2>();
+        break;
+    case 3:
+        launch.template operator()<3>();
+        break;
+    case 4:
+        launch.template operator()<4>();
+        break;
+    case 5:
+        launch.template operator()<5>();
+        break;
+    case 6:
+        launch.template operator()<6>();
+        break;
+    default:
+        return false;
+    }
+    g::stands_for(call, decision.policy, selected, ".ple_gate", stream);
     return true;
 }
 

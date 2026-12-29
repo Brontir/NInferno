@@ -260,6 +260,9 @@ NOT_DECIDING = {
     # Inkling 2 asks for each original projection's route and combines launches only when both
     # answers use the same RegisterMma schedule. The selector never calls this consumer.
     "src/ops/inkling2/control_pair.cpp",
+    # Gemma 4 PLE only consumes the gate projection's existing launch_answer. It fuses the
+    # epilogue for the returned RegisterMma schedule and cannot change the selector's answer.
+    "src/ops/gemma4_fused/gemma4_fused.cu",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
     # the round's price: it asks the dispatch's rules which route a call takes, it gives none

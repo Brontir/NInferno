@@ -1,6 +1,7 @@
 #include "core/device.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_gate.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/embedding.h"
@@ -704,6 +705,61 @@ int run_geglu_planes(const std::string& label, int width, int slices, int slice,
 
 double round_bf16(double value) { return bf16_to_f32(f32_to_bf16(static_cast<float>(value))); }
 
+int run_ple_gate(int k, int tokens) {
+    constexpr int n = 256, pitch = 3 * n + 12;
+    const auto input   = random_bf16_values(k * tokens, 315, -0.25f, 0.25f);
+    const auto weights = random_bf16_values(k * n, 316, -0.25f, 0.25f);
+    const auto wide    = random_bf16_values(pitch * tokens, 317, -1.f, 1.f);
+    auto dx = upload(bits(input)), dw = upload(bits(weights)), du = upload(bits(wide));
+    GuardedDeviceBuffer tmp(2 * n * tokens), result(2 * n * tokens), reference(2 * n * tokens);
+    Tensor x(dx.data(), DType::BF16, {k, tokens});
+    Tensor plane(du.data(), DType::BF16, {pitch, tokens});
+    auto up = plane.slice(0, n, n);
+    Tensor gate(tmp.data(), DType::BF16, {n, tokens});
+    Tensor out(result.data(), DType::BF16, {n, tokens});
+    Tensor ref(reference.data(), DType::BF16, {n, tokens});
+    Weight w{};
+    w.qtype  = QType::BF16;
+    w.layout = QuantLayout::Contiguous;
+    w.qdata = w.payload = dw.data();
+    w.payload_bytes     = dw.bytes();
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    DeviceArena work(4U << 20);
+    constexpr auto policy = ops::LinearPolicy::A16Only;
+    ops::linear(x, w, gate, policy, work, nullptr);
+    ops::gelu_tanh_mul(gate, up, ref, nullptr);
+    if (ops::try_gemma4_ple_gate(x, w, up, up, policy, work, nullptr)) return 1;
+    auto bad_stride = up;
+    bad_stride.nb[1] += 2;
+    if (ops::try_gemma4_ple_gate(x, w, bad_stride, out, policy, work, nullptr)) return 1;
+    const bool fused = ops::try_gemma4_ple_gate(x, w, up, out, policy, work, nullptr);
+    if ((tokens > 64 || k % 512) && fused) return 1;
+    cuda_synchronize();
+    const auto label = "ple_gate K" + std::to_string(k) + " T" + std::to_string(tokens) +
+                       (fused ? " fused" : " fallback");
+    const auto got = download_bf16(fused ? result : reference, n * tokens);
+    std::cout << label << "\n";
+    int failures = 0;
+    if (fused && from_device<std::uint16_t>(result.data(), n * tokens) !=
+                     from_device<std::uint16_t>(reference.data(), n * tokens)) {
+        std::cerr << label << " differs from the selected projection\n";
+        ++failures;
+    }
+    std::vector<double> oracle(n * tokens);
+    for (int t = 0; t < tokens; ++t) {
+        for (int r = 0; r < n; ++r) {
+            double v = 0;
+            for (int j = 0; j < k; ++j) v += double(weights[r * k + j]) * input[t * k + j];
+            oracle[t * n + r] = gelu_tanh_oracle(round_bf16(v)) * wide[t * pitch + n + r];
+        }
+    }
+    failures += verify_pointwise(label, got, oracle, kCriterion);
+    failures += result.verify_guards(label + " guards");
+    return failures;
+}
+
 // The embedding normalizer on gathered rows: bf16(x * s) for a BF16 s is one correctly rounded
 // product (both factors have 8-bit significands, so the FP32 product is exact), bit for bit.
 int run_scale(const std::string& label, int width, int tokens) {
@@ -1160,6 +1216,11 @@ int main() {
                                   true);
     failures += run_residual_norm("residual_norm update only scalar width", 1540, 2, false, 1.0f,
                                   false, true);
+    for (int k : {1024, 1536, 2048, 2560, 3072}) {
+        for (int t : {1, 3, 8, 9, 16, 23, 33, 64}) failures += run_ple_gate(k, t);
+    }
+    failures += run_ple_gate(1792, 1);
+    failures += run_ple_gate(1536, 65);
     failures += run_geglu_planes("geglu E2B per-layer slice", 256, 35, 17, 5);
     failures += run_geglu_planes("geglu E4B per-layer slice decode", 256, 42, 41, 1);
     failures += run_ple_inputs("ple_inputs dense lookup", 256, 35, 3, 1536, true);
