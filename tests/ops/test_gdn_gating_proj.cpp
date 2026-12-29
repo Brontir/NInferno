@@ -993,7 +993,10 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
             ++failures;
         }
         const FusedForm form{true, 0};
-        for (const std::int32_t tokens : {kMaxT, ops::kSegmentedFusedControlMaxTokens, 8, 1}) {
+        // Reuse the same ticket across full and partial narrow fold CTAs. An odd
+        // token count can leave the last CTA with just one line to consume.
+        for (const std::int32_t tokens :
+             {kMaxT, ops::kSegmentedFusedControlMaxTokens, 31, 8, 1, 31}) {
             if (!same(run(tokens, &form, true), split->second, tokens)) {
                 std::cerr << base_label << " split T=" << tokens
                           << ": a token's bytes follow the room on the board\n";

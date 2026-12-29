@@ -71,6 +71,34 @@ struct GdnSplitCall {
         if (threadIdx.x == 0) atomicInc(ticket, static_cast<unsigned>(grid.ctas() - 1));
     }
 
+    // A narrow producer publishes all the CTA's partials or scales. Its leader has
+    // observed every store at the barrier, so only the leader needs a device fence.
+    __device__ __forceinline__ void publish() const {
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            __threadfence();
+            atomicInc(ticket, static_cast<unsigned>(grid.ctas() - 1));
+        }
+    }
+
+    // Narrow folds publish no data to each other. The acquire observes the producers
+    // through the ticket's chain of atomic increments. The final increment can wrap
+    // only once every fold leader has already seen all producers. Share the acquire
+    // with the rest of the CTA before reading the partials and scales.
+    __device__ __forceinline__ void enter_fold() const {
+        if (threadIdx.x == 0) {
+            unsigned done;
+            do {
+                asm volatile("ld.acquire.gpu.global.u32 %0, [%1];"
+                             : "=r"(done)
+                             : "l"(ticket)
+                             : "memory");
+            } while (done < static_cast<unsigned>(grid.parts()));
+            atomicInc(ticket, static_cast<unsigned>(grid.ctas() - 1));
+        }
+        __syncthreads();
+    }
+
     // Relaxed, not weak: ptxas takes weak memory for unchanged within a kernel and drops the loop
     // that waits for it.
     __device__ __forceinline__ int counted() const {
@@ -237,7 +265,7 @@ __device__ __forceinline__ void gdn_split_dots(const GdnSplitCall& c, unsigned c
         gdn_split_tile(d, ws, xs, m, n);
         gdn_split_leave(c, d, split, c.grid.splits, lines, lane, m, n);
     }
-    c.count();
+    c.publish();
 }
 
 // Split CTA of a wide call: the splits of a chain for a tile of tokens, one after another, the next
@@ -332,8 +360,10 @@ __device__ __forceinline__ void gdn_split_norms(const GdnSplitCall& c, unsigned 
     }
     if constexpr (SeparateFold)
         __syncthreads(); // inverse is shared by all warps
-    else
+    else if constexpr (kWide)
         c.count();
+    else
+        c.publish();
 #pragma unroll
     for (int j = 0; j < kTokens; ++j) {
         const float scale = inverse[j];
@@ -358,7 +388,7 @@ template <bool kWide, bool SeparateFold = false>
 __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned char* smem,
                                                 int fold) {
     using namespace gdn_split;
-    if constexpr (!SeparateFold) {
+    if constexpr (kWide && !SeparateFold) {
         if (threadIdx.x == 0) {
             while (c.counted() < c.grid.parts()) {}
         }
@@ -404,6 +434,17 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
         bool on[kPairs];
 #pragma unroll
         for (int p = 0; p < kPairs; ++p) on[p] = line[p] < lines * c.tokens;
+        // The per-head parameters do not depend on the producers. Issue their loads
+        // before waiting, from the warp which will write this line's gates.
+        float a_log[kPairs], bias[kPairs];
+#pragma unroll
+        for (int p = 0; p < kPairs; ++p) {
+            const int row   = line[p] % lines * 32 + lane;
+            const bool gate = on[p] && warp % kHalf == 0 && row < c.H;
+            a_log[p]        = gate ? c.a_log[row] : 0.0F;
+            bias[p]         = gate ? c.bias[row] : 0.0F;
+        }
+        if constexpr (!SeparateFold) c.enter_fold();
         float4 v[kPairs][kLoads];
         float scale[kPairs];
 #pragma unroll
@@ -444,7 +485,7 @@ __device__ __forceinline__ void gdn_split_folds(const GdnSplitCall& c, unsigned 
         dot *= scale[p];
         const std::int64_t out = std::int64_t(line[p] / lines) * c.H;
         if (row < c.H) {
-            c.g[out + row] = -expf(c.a_log[row]) * softplus(dot + c.bias[row]);
+            c.g[out + row] = -expf(a_log[p]) * softplus(dot + bias[p]);
         } else {
             c.beta[out + row - c.H] = sigmoid(dot);
         }
