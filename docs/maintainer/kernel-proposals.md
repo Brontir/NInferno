@@ -2408,3 +2408,95 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+### BJ. Retain the single BF16 row of a register-MMA projection
+
+- **Regime.** The Qwen4 35B shared expert uses a one-row BF16 projection
+  of width 2048. On a production eight-stream trace its 40 launches of
+  RegisterMma w1x16 cost 169.1 us on a 3090. On a device using clusters
+  the equivalent w1x8 c8 has 40 calls at 3.25 us on a 5070 Ti. The matrix
+  is only 4 KiB plus 4 KiB per token of input. The generic reduction
+  still stores 15 × 16 × 8 FP32 partials per non-cluster CTA. Only
+  15 × 8 of these are consumed by the live output. In the cluster case
+  only one sixteenth of each rank's partial tile reaches the output.
+- **Prediction before timing.** Retain the same BF16 MMA operand order,
+  warp K assignment, sequential warp reduction and sequential cluster
+  rank addition. Store only the first quad of every warp's first row.
+  Compare a compact epilogue with a short prefetched dot-product loop.
+  For clustered reductions also compare emulating all logical ranks in
+  one CTA, with one warp computing the eight independent rank sums before
+  the ordered fold. The latter avoids both distributed memory barriers.
+  Expect 1.15–1.65× at decode widths and 1.05–1.35× for wider calls.
+- **Acceptance.** Compare against the actual selected register-MMA
+  geometry and other applicable schedules. Byte equality with the source
+  kernel includes padding and partial token tiles. Check independent
+  dyadic CPU results, realistic arbitrary BF16 activations, row offsets
+  and strides. Repeat across multiple GPUs, 1–32 tokens, hot and rotated
+  working sets. Reject policy changes, a change to the summation order,
+  PDL violations, or speed claims without production traces.
+- **Prior work.** #1651 is a ring tile family and #459 concerned pricing
+  a one-row low-bit projection. The multi-row clustered BF16 path for
+  grouped GDN matrices is a different regime. The proposed change never
+  exposes the unused 15 rows to a downstream reduction.
+
+### BK. One live row under a clustered register-MMA reduction
+
+- **Regime.** The one-row shared gate used with eight cluster ranks and
+  eight K warps splits 64 logical accumulators over eight SMs. Simply
+  packing four accumulators into each of sixteen physical warps regressed
+  against the strongest schedule. In row293 on the 5090, K=2048 warm
+  took 1.641 rather than 2.185 us, but rotating inputs took 2.875 rather
+  than 2.560 us. Asking for all inputs together reverses this cold loss
+  at the cost of a long startup and 91 registers for an eight-turn bound.
+  The compact noncluster kernel from BJ keeps its original 16-warp sum.
+  It cannot replace this schedule because its reduction order differs.
+- **Prediction before timing.** When K <= 2048 each of 64 logical warps
+  performs at most one step. For K <= 4096 it performs at most two.
+  Compare a CTA of 16 or 32 physical warps that prefetches just this
+  many steps, a 32-warp CTA with the straight loop, and the original
+  cluster split with parallel distributed shared-memory (DSM) reduction.
+  Compare a pull of each rank's compact sum against a push of uncombined
+  partials to rank zero. Both folds preserve ascending K-warp and rank
+  order. Expect 1.08–1.28× for at least one mechanism on warm and
+  rotated 2048-column inputs. A failure at larger K is plausible because
+  the clustered control streams the operands over eight independent SMs.
+- **Acceptance.** Use row303's full menu to identify competitive existing
+  geometries. Include C8, C2 and W16 in every trial. Check the same dyadic
+  CPU oracle, all output bytes, partial final steps, strides, row starts,
+  guards and token counts as BJ. Keep a proposal only if subsequent
+  production profiles also improve. No GPU name or model identifier
+  may participate in dispatch.
+- **Measured, BJ and BK.** Keep the compact noncluster warp fold and
+  the parallel pull of eight rank sums. Both preserve the selected
+  schedule's addition order. Flattening the ranks into one block lost
+  134 of 224 trials. Pushing individual warp results through DSM lost
+  56 of 392. The pull won all 392 against the best of C2, C8 and W16.
+- **Prediction check.** Relative to the fastest shipping register-MMA
+  geometry, the 16-warp path measured 1.176× at T=1 and 1.150× at
+  T=9–32, inside BJ's ranges. The clustered path at K=2048 measured
+  1.566× warm and 1.579× rotating operands, above BK's 1.08–1.28×.
+  These are geometric means across the measured widths and devices.
+- **Controls.** Compare all 18 or 20 register-MMA schedules on RTX
+  3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and
+  5090. Each T from 1 to 32, K in 1024, 1536, 1984, 2048, 2080,
+  3072 and 4096, warm and rotating operands after a 128 MiB sweep.
+  Seven alternating ABBA/BAAB samples per rival, 16 projection nodes
+  in one graph per leg. Take the median of each arm's pair
+  averages. The best existing schedule to compact went from 2.777
+  to 2.260 us (1.229× geometric mean). All 3584 cells beat 1.05×
+  on both halves, with a 1.081× minimum on the combined samples.
+- **Other families.** A separate linked run compared W16 or C8,
+  Scalar and each admitted staged kernel on five GPUs at T in 1, 4,
+  8, 16, 24 and 32. Compact won 420 of 420, with 417 at least 1.05×.
+  Three comparisons to Scalar at K=1024, T=1 on the 4060 Ti and
+  4070 Ti were 1.032–1.043×. No exception by device or model.
+- **Production.** The Qwen4 35B A3B BF16 shared gate at K=2048 on
+  3060 (IQ1_S), 3090 (IQ3_XXS), 4060 Ti and 5070 Ti (IQ2_XXS),
+  1, 4 and 8 streams, startup timing at its default. Across matching
+  CUDA graphs the node took 3.877 to 3.114 us per call, 1.245×
+  geometric mean with 1.098× minimum. Both BAAB pairs cleared 1.05×
+  in all 12 comparisons. All eight live output hashes matched.
+  Unprofiled steady rounds were 0.998–1.005×. Exclude an earlier
+  build that changed the dense benchmark digest and unrelated route
+  choices. Keeping the device implementation with MoE leaves the
+  benchmark input set and the selection rules intact.
