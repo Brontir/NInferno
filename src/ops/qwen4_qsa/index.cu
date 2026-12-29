@@ -5,6 +5,7 @@
 #include "core/device.h"
 #include "core/per_device.h"
 #include "ops/common/memory.cuh"
+#include "ops/common/mma.cuh"
 #include "ops/common/tensor_checks.h"
 #include "ops/common/warp.cuh"
 #include "ops/qwen4_qsa/rows.h"
@@ -249,6 +250,107 @@ __global__ void __launch_bounds__(kPrepareThreads)
     out[96 + lane] = __float2bfloat16_rn(sum[3]);
 }
 
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+inline constexpr int kScorePools = 64; // pools a step
+
+// The scores on tensor cores: pooled keys and queries in BF16, FP32 sums over the 128 values in
+// one order, so a score's bytes follow its row and pool alone. Grid (ceil(blocks / (64 Steps)),
+// ceil(W / R), B): a CTA scores R rows against Steps tiles of 64 pools, one tile ahead in flight;
+// a warp takes 16 pools of a tile. The keys are the MMA's rows, two rows' four heads its columns.
+template <int R>
+__global__ void __launch_bounds__(kScorePools * 2)
+    qsa_score_kernel(const float* __restrict__ query, RowsView rows, CacheView cache,
+                     SelectionView sel, int steps) {
+    static_assert(R % 2 == 0);
+    __shared__ __align__(16) uint4 qs[R * kHeads][kDim / 8], ks[2][kScorePools][kDim / 8];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, b = blockIdx.z;
+    const int in = lane & 7, matrix = lane >> 3, gid = lane >> 2, lid = lane & 3;
+    const int i0 = sel.row0 + blockIdx.y * R, first = rows.positions[b * rows.width];
+    const int here    = min(R, min(live_rows(rows, b), sel.row0 + sel.score_rows) - i0);
+    const int visible = (first + i0 + here) / kPool; // by the tile's last live row
+    int j0            = blockIdx.x * steps * kScorePools;
+    // Up to 512 pools every one is selected.
+    if (here <= 0 || visible <= kTopPools || j0 >= visible) return;
+    const int end             = min(visible, j0 + steps * kScorePools);
+    const std::int32_t* table = table_of(cache, rows.table_rows[b]);
+    // The rows of an ldmatrix fragment on the eight 16-byte columns of the banks.
+    const auto issue = [&](int stage, int from) {
+        for (int e = tid; e < kScorePools * (kDim / 8); e += kScorePools * 2) {
+            const int p = e / (kDim / 8), c = e % (kDim / 8);
+            cp_async<16>(&ks[stage][p][c ^ (p & 7)],
+                         cache.pooled + pooled_row(table, min(from + p, end - 1)) + c * 8);
+        }
+    };
+    issue(0, j0);
+    cp_commit();
+    if (j0 + kScorePools < end) issue(1, j0 + kScorePools);
+    cp_commit();
+    const float* q = query + (static_cast<std::int64_t>(b) * rows.width + i0) * kHeads * kDim;
+    for (int e = tid; e < R * kHeads * (kDim / 8); e += kScorePools * 2) {
+        const int h = e / (kDim / 8), c = e % (kDim / 8);
+        const bool live = h < here * kHeads;
+        const float4 lo = live ? load_vec<float4>(q + e * 8) : float4{},
+                     hi = live ? load_vec<float4>(q + e * 8 + 4) : float4{};
+        const __nv_bfloat162 v[4]{
+            __floats2bfloat162_rn(lo.x, lo.y), __floats2bfloat162_rn(lo.z, lo.w),
+            __floats2bfloat162_rn(hi.x, hi.y), __floats2bfloat162_rn(hi.z, hi.w)};
+        qs[h][c ^ (h & 7)] = make_uint4(load_vec<unsigned>(v), load_vec<unsigned>(v + 1),
+                                        load_vec<unsigned>(v + 2), load_vec<unsigned>(v + 3));
+    }
+    for (int stage = 0; j0 < end; j0 += kScorePools, stage ^= 1) {
+        cp_wait<1>();
+        __syncthreads();
+        float acc[R / 2][4]{};
+#    pragma unroll
+        for (int k = 0; k < kDim / 16; ++k) {
+            unsigned a[4], x[2];
+            const int key = warp * 16 + (matrix & 1) * 8 + in;
+            ldmatrix_x4(a[0], a[1], a[2], a[3],
+                        smem_addr(&ks[stage][key][(k * 2 + (matrix >> 1)) ^ in]));
+#    pragma unroll
+            for (int n = 0; n < R / 2; ++n) {
+                ldmatrix_x2(x[0], x[1], smem_addr(&qs[n * 8 + in][(k * 2 + (matrix & 1)) ^ in]));
+                mma_bf16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], a[0], a[1], a[2], a[3], x[0],
+                         x[1]);
+            }
+        }
+        // Two lanes hold a row's four heads for pools gid and gid + 8, and store one each.
+        const int j = j0 + warp * 16 + gid + (lid & 1) * 8;
+#    pragma unroll
+        for (int n = 0; n < R / 2; ++n) {
+            const auto part = [](float dot0, float dot1) {
+                return fmaxf(dot0, 0.0F) * kInvSqrtDim + fmaxf(dot1, 0.0F) * kInvSqrtDim;
+            };
+            const float near = part(acc[n][0], acc[n][1]), far = part(acc[n][2], acc[n][3]);
+            const float own = lid & 1 ? far : near;
+            const float s   = own + __shfl_xor_sync(0xffffffffU, lid & 1 ? near : far, 1);
+            const int r = n * 2 + (lid >> 1), rank = first + i0 + r;
+            if (r < here && j < end)
+                sel.scores[(static_cast<std::int64_t>(b) * sel.score_rows + i0 - sel.row0 + r) *
+                               sel.pools +
+                           j] = j < (rank + 1) / kPool ? s : -INFINITY;
+        }
+        __syncthreads();
+        if (j0 + 2 * kScorePools < end) issue(stage, j0 + 2 * kScorePools);
+        cp_commit();
+    }
+}
+
+template <int R>
+void launch_score(const float* query, RowsView rows, CacheView cache, SelectionView sel,
+                  cudaStream_t stream) {
+    const int tile  = min(sel.score_rows, rows.width - sel.row0);
+    const int tiles = (sel.blocks + kScorePools - 1) / kScorePools, groups = (tile + R - 1) / R;
+    // A wide call's CTA streams more pools once the board has two waves of work; a narrow one's
+    // tiles all start at once and wait for the pooled keys together.
+    const std::int64_t waves =
+        std::int64_t(tiles) * groups * rows.batch / (2 * std::max(device_class().sms, 1));
+    const int steps = R > 8 ? static_cast<int>(std::clamp<std::int64_t>(waves, 1, 8)) : 1;
+    const dim3 grid((tiles + steps - 1) / steps, groups, rows.batch);
+    qsa_score_kernel<R><<<grid, kScorePools * 2, 0, stream>>>(query, rows, cache, sel, steps);
+    CUDA_CHECK(cudaGetLastError());
+}
+#else
 // Grid (ceil(blocks / P), ceil(W / R), B), P threads: thread t scores pool P x + t for the R rows
 // y R .. y R + R - 1. The CTA's P pooled keys arrive at once (cp.async, coalesced) into shared
 // memory, the queries are broadcast from it. Also zeroes the sequence's block row masks and ticket
@@ -299,12 +401,12 @@ __global__ void __launch_bounds__(P* RS)
     if (Shares == 1 && j >= nv_last) return;
     const auto* key = reinterpret_cast<const uint4*>(ks + pool * kKeyStride);
     float acc[RR][Heads];
-#pragma unroll
+#    pragma unroll
     for (int r = 0; r < RR; ++r)
-#pragma unroll
+#    pragma unroll
         for (int h = 0; h < Heads; ++h) acc[r][h] = 0.0F;
     if (j < nv_last) {
-#pragma unroll 2
+#    pragma unroll 2
         for (int c = 0; c < kDim / 8; ++c) {
             const uint4 packed = key[c];
             float k[8];
@@ -316,9 +418,9 @@ __global__ void __launch_bounds__(P* RS)
             unpack(packed.y, k[2], k[3]);
             unpack(packed.z, k[4], k[5]);
             unpack(packed.w, k[6], k[7]);
-#pragma unroll
+#    pragma unroll
             for (int r = 0; r < RR; ++r)
-#pragma unroll
+#    pragma unroll
                 for (int h = 0; h < Heads; ++h) {
                     const float* qv = qs + ((rs * RR + r) * kHeads + first_head + h) * kDim + c * 8;
                     const float4 a  = *reinterpret_cast<const float4*>(qv);
@@ -338,9 +440,9 @@ __global__ void __launch_bounds__(P* RS)
     }
     if constexpr (Shares > 1) {
 // The output owner still applies the four ReLUs and weights in head order.
-#pragma unroll
+#    pragma unroll
         for (int r = 0; r < RR; ++r) {
-#pragma unroll
+#    pragma unroll
             for (int h = 0; h < Heads; ++h) {
                 partial[((rs * RR + r) * kHeads + first_head + h) * P + pool] = acc[r][h];
             }
@@ -348,12 +450,12 @@ __global__ void __launch_bounds__(P* RS)
         __syncthreads();
         if (first_head != 0 || j >= nv_last) return;
     }
-#pragma unroll
+#    pragma unroll
     for (int r = 0; r < RR; ++r) {
         if (rs * RR + r >= rows_here) break;
         const int rank = first + i0 + rs * RR + r;
         float s        = 0.0F;
-#pragma unroll
+#    pragma unroll
         for (int h = 0; h < kHeads; ++h) {
             float dot;
             if constexpr (Shares == 1)
@@ -368,6 +470,22 @@ __global__ void __launch_bounds__(P* RS)
                    j] = s;
     }
 }
+
+template <int R, int P = 64, int RS = 1, int Shares = 1>
+void launch_score(const float* query, RowsView rows, CacheView cache, SelectionView sel,
+                  cudaStream_t stream) {
+    constexpr int bytes = score_shared_bytes<R, P>();
+    static_assert(bytes <= 64 * 1024); // Turing's shared memory a block
+    if constexpr (bytes > 48 * 1024) {
+        static ::ninferno::PerDevice<bool> status;
+        ::ninferno::allow_dynamic_smem(status, qsa_score_kernel<R, P, RS, Shares>, bytes);
+    }
+    const int tile = min(sel.score_rows, rows.width - sel.row0);
+    const dim3 grid((sel.blocks + P - 1) / P, (tile + R - 1) / R, rows.batch);
+    qsa_score_kernel<R, P, RS, Shares><<<grid, P * RS, bytes, stream>>>(query, rows, cache, sel);
+    CUDA_CHECK(cudaGetLastError());
+}
+#endif
 
 // At most 512 complete pools plus a partial one. The final partial pool
 // participates even though it has no index score. A warp writes all words.
@@ -764,21 +882,6 @@ CacheView cache_view(const Qwen4QsaIndexCache& cache, int axes, const char* op) 
             static_cast<std::int32_t*>(cache.tail_positions.data), cache.block_tables.ne[0]};
 }
 
-template <int R, int P = 64, int RS = 1, int Shares = 1>
-void launch_score(const float* query, RowsView rows, CacheView cache, SelectionView sel,
-                  cudaStream_t stream) {
-    constexpr int bytes = score_shared_bytes<R, P>();
-    static_assert(bytes <= 64 * 1024); // Turing's shared memory a block
-    if constexpr (bytes > 48 * 1024) {
-        static ::ninferno::PerDevice<bool> status;
-        ::ninferno::allow_dynamic_smem(status, qsa_score_kernel<R, P, RS, Shares>, bytes);
-    }
-    const int tile = min(sel.score_rows, rows.width - sel.row0);
-    const dim3 grid((sel.blocks + P - 1) / P, (tile + R - 1) / R, rows.batch);
-    qsa_score_kernel<R, P, RS, Shares><<<grid, P * RS, bytes, stream>>>(query, rows, cache, sel);
-    CUDA_CHECK(cudaGetLastError());
-}
-
 } // namespace
 } // namespace detail::qsa
 
@@ -900,6 +1003,14 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     // The rows in tiles of the scores' rows (#1577): each tile's scores, then its selection.
     for (s.row0 = 0; s.row0 < width; s.row0 += s.score_rows) {
         const int tile = std::min(s.score_rows, width - s.row0);
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
+        if (tile <= 2)
+            launch_score<2>(q, r, c, s, stream);
+        else if (tile <= 8)
+            launch_score<8>(q, r, c, s, stream);
+        else
+            launch_score<16>(q, r, c, s, stream);
+#else
         // Trade per-lane accumulators for more warps on short query tiles.
         const int blocks = (s.blocks - 1) / 64 + 1;
         // Only split heads while the original grid leaves most SMs idle.
@@ -921,6 +1032,7 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
             launch_score<8, 64, 4>(q, r, c, s, stream);
         else
             launch_score<16, 64, 4>(q, r, c, s, stream);
+#endif
         auto kernel = select;
         // Limit the additional tie bookkeeping to short grids.
         if (tile <= 32 / batch && s.pools > kTopPools && s.pools <= 2 * kSelectThreads) {

@@ -2193,6 +2193,57 @@ int check_nvfp4_tiled_order(const Format& f, Op op, std::int32_t k, std::uint32_
     return failures;
 }
 
+// A W4A4 call on rows that start and end inside the 128-row tiles of weight scales, its outputs in
+// two segments split off the eight a store writes, against the call on every row: the same bytes.
+int check_w4a4_row_range(const Format& f, Op op, std::int32_t k, std::uint32_t seed,
+                         generic::Route route) {
+    constexpr std::int32_t kRows = 512, kTokens = 300, kBegin = 100, kCount = 333, kSplit = 75;
+    const HostWeight host = make_weight(f.qtype, gated(op) ? 2 * kRows : kRows, k, seed);
+    DeviceWeight device   = upload_weight(host);
+    const auto activation = make_linear_activation(k, kTokens, seed + 5U, ActivationCompute::A4);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    const auto residual = make_linear_activation(kRows, kTokens, seed + 7U, ActivationCompute::A16);
+    DeviceArena workspace(generic::route_workspace_bytes(route, k, kTokens));
+    const auto run = [&](std::int32_t begin, std::int32_t rows, std::int32_t split) {
+        DeviceBuffer out(residual.size() * 2);
+        out.copy_from_host(residual.data(), out.bytes);
+        Tensor tx(x.p, DType::BF16, {k, kTokens});
+        Tensor whole(out.p, DType::BF16, {kRows, kTokens});
+        generic::Call call;
+        call.x         = &tx;
+        call.weight    = &device.weight;
+        call.row_begin = begin;
+        call.rows      = rows;
+        call.up_offset = gated(op) ? kRows : 0;
+        call.gelu_gate = op == Op::GeGlu;
+        call.relu2     = op == Op::Relu2;
+        call.epilogue  = gated(op)       ? generic::Epilogue::SwiGlu
+                         : op == Op::Add ? generic::Epilogue::AddResidual
+                                         : generic::Epilogue::Store;
+        call.segments  = split < rows ? 2 : 1;
+        for (int s = 0; s < call.segments; ++s) {
+            call.out[s]            = &whole;
+            call.out_row_offset[s] = begin + (s == 0 ? 0 : split);
+            call.segment_rows[s]   = s == 0 ? std::min(split, rows) : rows - split;
+        }
+        generic::run_route(route, call, &workspace, nullptr);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        return download_bf16(out.p, residual.size());
+    };
+    auto want      = run(0, kRows, kRows);
+    const auto got = run(kBegin, kCount, kSplit);
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const auto row = static_cast<std::int32_t>(i % kRows);
+        if (row < kBegin || row >= kBegin + kCount) want[i] = residual[i];
+    }
+    if (want == got) return 0;
+    std::cerr << "FAIL " << f.name << ' ' << op_name(op) << " K=" << k << ' '
+              << generic::route_name(route) << ": rows " << kBegin << '+' << kCount
+              << " differ from the call on every row\n";
+    return 1;
+}
+
 } // namespace
 
 // IQ3_XXS with its sign plane 4 bytes off an 8-byte boundary: route admission refuses the
@@ -2910,7 +2961,9 @@ int main() {
     // 2. NVFP4 W4A4 through the public entry points (AllowA4, T >= 17 takes it).
     const Format& nvfp4 = format_of(QType::NVFP4);
     std::vector<std::pair<std::int32_t, std::int32_t>> w4a4_shapes;
-    if (kNativeNvfp4) { w4a4_shapes = {{384, 1088}, {1152, 960}, {256, 3840}, {200, 1088}}; }
+    if (kNativeNvfp4) {
+        w4a4_shapes = {{384, 1088}, {1152, 960}, {256, 3840}, {200, 1088}, {40, 64}};
+    }
     for (const auto& [n, k] : w4a4_shapes) {
         for (const std::int32_t t : {1, 16, 17, 64, 200}) {
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
@@ -3605,17 +3658,22 @@ int main() {
         const generic::Route r{generic::Family::W4a4Mma, static_cast<std::uint8_t>(i)};
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             for (const std::int32_t n : {384, 200}) {
-                failures += check_case(nvfp4, op, n, 1088, 77, ops::LinearPolicy::AllowA4, 9U + i,
-                                       &r, ActivationCompute::A4);
+                for (const std::int32_t t : {77, 300}) {
+                    failures += check_case(nvfp4, op, n, 1088, t, ops::LinearPolicy::AllowA4,
+                                           9U + i, &r, ActivationCompute::A4);
+                }
+            }
+            for (const std::int32_t k : {1088, 128, 64}) {
+                failures += check_w4a4_row_range(nvfp4, op, k, 87U + k, r);
             }
         }
     }
     // W4A4 route names parse on every build (a shipped Blackwell table names them); a build without
     // the NVFP4 MMA refuses them in admission and on the explicit-route path.
     {
-        const auto route = generic::parse_route("w4a4.32x64");
+        const auto route = generic::parse_route("w4a4.128x128");
         if (!route || route->family != generic::Family::W4a4Mma) {
-            std::cerr << "FAIL w4a4.32x64 does not parse as a W4A4 route\n";
+            std::cerr << "FAIL w4a4.128x128 does not parse as a W4A4 route\n";
             ++failures;
         } else {
             const HostWeight host = make_weight(QType::NVFP4, 256, 1024, 41U);
@@ -3623,7 +3681,7 @@ int main() {
             const bool admitted =
                 generic::route_admits(*route, device.weight, ops::LinearPolicy::AllowA4);
             if (admitted != kNativeNvfp4) {
-                std::cerr << "FAIL w4a4.32x64 admitted=" << admitted << " on a build with"
+                std::cerr << "FAIL w4a4.128x128 admitted=" << admitted << " on a build with"
                           << (kNativeNvfp4 ? "" : "out") << " the NVFP4 MMA\n";
                 ++failures;
             }

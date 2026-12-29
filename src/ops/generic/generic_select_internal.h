@@ -212,9 +212,8 @@ std::optional<Route> few_rows_route(const Problem& problem, const Weight& weight
                                     std::int32_t tokens);
 // The invariant profile's register MMA: the decode split of K for every T.
 int invariant_rmma(std::int32_t k, std::int32_t tokens);
-// The W4A4 tile: the widest under the prefill band, else the widest that still gives every SM a
-// CTA.
-int heuristic_w4a4(std::int32_t rows, std::int32_t tokens, bool prefill_band);
+// The W4A4 tile's schedule.
+int heuristic_w4a4(const Problem& problem, std::int32_t tokens);
 // Index of the register-MMA schedule with this shape (generic_gemm_launch.cuh's list); 0 where
 // none has it. A cluster split asks for the C == 1 schedule on a build without them.
 int rmma_index(int warps_m, int warps_k, int m_tiles, int n_tiles, int cluster = 1);
