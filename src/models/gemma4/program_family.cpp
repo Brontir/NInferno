@@ -855,13 +855,13 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope          = core.work.scope();
-        const Tensor normed =
-            pass_.forward(core.work, device_ids, positions,
-                          {.layers = layers, .image_block = embeddings != nullptr},
-                          {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded,
-                          nullptr, embeddings);
-        CUDA_CHECK(
-            cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
+        const Tensor normed = pass_.forward(
+            core.work, device_ids, positions,
+            {.layers = layers, .image_block = embeddings != nullptr},
+            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded, nullptr,
+            embeddings);
+        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
+                                   cudaMemcpyDeviceToDevice, s));
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
     program::finish_prefill_text(
