@@ -12469,3 +12469,47 @@ The 13 % of the last line come from one half of the corpus (0.00160 -> 0.00197, 
 **Left.** Boards before sm_89 run the joined parent on the generic path, as they run the other 55 layers. Their speed with it was not measured. The gain of a round is smaller than predicted at four and eight requests on the RTX 5090 (0.6 and 0.5 % against 1 to 3).
 
 **What would reverse it.** A kernel that reads rows with both words, or a fused consumer of `row_bf16` alone that such a layer would miss.
+
+## 290. The last kernel of Gemma 4's dense branch goes ahead of the experts: 26B -1.5 to -2.5 % a round on an RTX 3090 from two requests on (#2124), and no card waited for its graph (#2125) (29.12, three boards)
+
+**Question.** In a layer of Gemma 4 26B the dense MLP and the experts run side by side. The dense branch ends in a kernel of 352 workgroups, 16 to 20 us alone on an RTX 3090. In a round of several requests it becomes ready together with the experts' first stage of 7,000 to 14,000 workgroups, and which of the two comes first is a race of 0.2 us. Second, it waits until the whole stage has its places: 25 us a layer.
+
+**Decision.** In a call of more than eight tokens the kernel has the device's greatest priority in the captured graph (`DecodeGraphDefinition::urgent`): its workgroups take the next places that come free, and neither branch waits for the other. One rule for every board and format.
+
+**Why above eight tokens.** Up to there the router selects and plans as well (`kRouterSimtMaxTokens`), so the experts already run when the dense kernel becomes ready, and they set the layer's length. Going ahead then takes places from them: in a plain step of one request their first stage took 34 us for 27 (NVFP4) and 34.4 for 30.5 (UD-Q4_K_XL). With the priority at every width, the time of a plain step:
+
+| tokens a call | RTX 3090, NVFP4 | RTX 3090, UD-Q4_K_XL | RTX 4060 Ti, UD-IQ3_XXS |
+|---:|---:|---:|---:|
+| 1 | +2.5 % | +1.3 % | +0.7 % |
+| 2 | +1.6 % | -1.2 % | +0.7 % |
+| 4 | +0.4 % | -2.0 % | +0.4 % |
+| 8 | 0.0 % | -2.8 % | +0.2 % |
+
+The bound gives up what UD-Q4_K_XL would gain below it, 1 % of a round at one request.
+
+**Forecast.** 25 us in each of 30 layers are 0.75 ms, 3.6 % of a round of eight requests, if every layer loses the race.
+
+**Measured.** Rounds with the MTP drafter, two builds in turn, ms a round, the mean of three servers each (two where marked *):
+
+| requests | RTX 3090, UD-Q4_K_XL | RTX 3090, NVFP4* | RTX 3090, UD-IQ3_XXS* | RTX 4060 Ti, UD-IQ3_XXS | RTX 4060 Ti, QAT Q4_0* |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.0 % | 0.0 % | 0.0 % | 0.0 % | 0.0 % |
+| 2 | 11.45 -> 11.17 (-2.5 %) | -0.2 % | 0.0 % | +0.1 % | -0.6 % |
+| 3 | 12.93 -> 12.65 (-2.2 %) | -0.6 % | -0.1 % | -0.1 % | -0.7 % |
+| 4 | 13.36 -> 13.07 (-2.2 %) | -0.2 % | +0.6 % | 0.0 % | -0.1 % |
+| 5 | 14.72 -> 14.46 (-1.8 %) | -0.9 % | +0.1 % | -0.9 % | -0.7 % |
+| 6 | 15.82 -> 15.58 (-1.5 %) | -0.7 % | -0.2 % | -0.3 % | -0.3 % |
+| 8 | 18.35 -> 17.93 (-2.3 %) | -0.6 % | +0.1 % | -0.5 % | -0.9 % |
+
+Servers of one build lie up to 0.4 % apart at two requests, 1 to 2 % at three and more. The +0.6 % is within that: the two builds' servers read 12.78 and 12.84, 12.86 and 12.91. An RTX 3060 with UD-IQ2_XXS, measured without the bound: -0.2 % at eight requests, -0.1 % at four, 0.0 % at one.
+
+**Left out: the experts wait for the dense branch.** An event between the two, as #2124 tried: -2.0 % at eight requests on the RTX 3090 where the priority gives -2.4 %, -1.3 % where it gives -2.9 % at four, and 0.6 % longer at one.
+
+**No card waited for its graph (#2125).** An RTX 3090 seemed to idle for 270 us until the driver had sent a round's graph, and a 4-byte memset after its eighth kernel to give 1.4 %. Neither is so, and nothing was changed.
+
+- The wait is the profiler's. With `--cuda-graph-trace=node` a launch of 1,000 kernels takes 484 us, without a profiler 2.1. Traced as a whole the graph starts 5.6 us after the work before it, with the memset 5.8.
+- The 1.4 % was another text. Each arm had a cache directory of its own and so its own duel of routes. One close pair, 153 us against 150 (`q5k`, gated, eight columns), went to the ring tile in the memset's arm alone, in both of its campaigns: 2,540 rounds for the same 10,240 tokens instead of 2,572, each as long as before. With one cache for all arms: 25.38 ms a round with it and without.
+
+So arms of one comparison share the cache of timed routes, or start with `--start-timing off`, and are compared by the time of a round beside tokens a second.
+
+**What would reverse it.** A served cell of Gemma 4 26B that loses 1 % by the priority, twice, in the paired protocol. RTX 40 boards above the 4060 Ti, RTX 50 and the generations before RTX 30 have not run it.

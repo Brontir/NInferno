@@ -2,6 +2,7 @@
 #include "models/gemma4/workspace.h"
 
 #include "core/debug_poison.h"
+#include "core/decode_graph.h"
 #include "core/nvtx.h"
 #include "core/weight_walk.h"
 #include "models/common/layer_dump.h"
@@ -15,6 +16,7 @@
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ops/linear/linear_registry.h"
+#include "ops/moe/moe_internal.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -563,6 +565,13 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
             }
             project(product, layer.down, branch, work_, s, activations);
             if (layer.has_moe()) {
+                // Above the calls whose router selects and plans too, this last kernel becomes
+                // ready together with the experts' first stage, and behind it it waited until all
+                // of that stage had its place: 25 us a layer on an RTX 3090. In a shorter call the
+                // stage runs by then, and going ahead only made it longer.
+                if (t > ops::detail::moe::kRouterSimtMaxTokens) {
+                    DecodeGraphDefinition::urgent(s);
+                }
                 join_.wait(s);
                 WeightWalk::passes(s, layer.generic_moe
                                           ? ops::moe_expected_bytes(*layer.generic_moe,
