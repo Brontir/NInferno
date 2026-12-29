@@ -4106,6 +4106,86 @@ control. Both of its output checks matched. All D128 model results exclude this 
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+### AY. A short MoE's eight-way combine with one BF16 pair per lane
+- **Regime.** Generic MoE, separate combine with eight experts, H=2048–5120 and
+  T=1–16 on SM70 to SM120a, including the A16 path. Baseline 2206ee76a,
+  `combine_kernel<0>`. CW15 (#1836) found that specializing eight experts and
+  pairing their indices alone regressed. This proposal changes where the
+  permutation runs. Fused R8 and native Gemma4Moe bypass this operation.
+- **Law.** The current CTA covers 512 features of a token with 64 threads.
+  Each thread needs the slot indices before it can read any of its eight
+  16-byte Y vectors. A CTA covering 64 features across all T tokens can read
+  the 8T slots in order immediately. A warp stages eight consecutive slots,
+  each thread copies two 16-byte vectors into a 1024T-byte shared tile, then
+  the warp takes its token's slots in rank order, one BF16 pair per lane.
+  Saves one dependent load (L2 latency at eight warps in isa_facts.json,
+  94–143 ns). The new cost is a shared store, barrier and eight shared reads,
+  offset by reducing 64 FMAs per lane to 16. Test 64 and 128 features per
+  tile (B and C), and ordinary 2- and 4-value gathers (D and E) as controls.
+- **Prediction** (28.12, before code). H=2816, 2048 and 4096, unshared store:
+  T=1–4 expect 0.72–0.91 times baseline for B, 0.80–0.98 for C, 0.85–1.00
+  for D/E. At T=5–16 expect 0.85–1.05 for B/C, 0.88–1.06 for D/E. The tile
+  can lose to a gather if the ticket barrier dominates the saved latency.
+- **Acceptance.** Byte equality for the full permutation and the optional
+  shared expert, gate and residual including partial final tiles. Verify
+  FP32 rank order independently. Require at least 5% over current master
+  on multiple generations without a repeatable loss over 2%. Pick a tile
+  only where it beats the simple gather control. Same PDL protocol, no
+  workspace or state change. Require production Op controls before adoption.
+- **First screen.** Warm ABBA on RTX 2080 Ti, 3060, 4070 Ti and 5070 Ti.
+  B fell to 0.77x and C to 0.74x on wider calls. The straightforward two-value
+  gather D gave the strongest minimum (1.023x) across H=2048,2816,4096,5120,
+  T=1–16 and store, shared and gated stores. It wins without staging.
+- **Production test frozen before implementation.** Keep the D geometry but
+  give the existing kernel a vector width and retain its grid order, PDL,
+  and epilogue. Expect 1.10–1.30x geometric mean against 2206ee76a, ordered
+  FMA and exact packed output over all epilogues and adjacent controls. The
+  separate eight-way combine covers one BF16 pair per lane through the short
+  planning band. Wider calls keep the old path. Compare the earlier D layout
+  too. Same acceptance gate. No fallback is changed to force the combine.
+- **Second screen.** Keeping the original grid order and loading metadata
+  after the shared expert was slower than D on all eight devices. On GV100
+  the former lost in 46 of 192 cases, while D lost in two (largest H, T=15
+  and 16, store only). A 128-CTA grid of the old width covers 65536 output
+  scalars. At that size the wider packets can already use many SMs. Test
+  adjacent feature blocks per token and preload the rank metadata before
+  optional inputs. Predict D's 1.18–1.30x means at ordinary sizes. Keep
+  the original packets above that grid size if wide-call losses reproduce.
+- **Third screen.** With D's order the candidate averaged 1.18–1.33x on
+  nine cards. The wider sweep revealed two caveats. GV100 lost 2% even on
+  calls outside the new dispatch where a templated fallback changed the
+  generated code. Above 128 original CTAs the small packets lost up to 15%
+  on RTX 3060. Retain the wide kernel verbatim. Use an empirical ceiling
+  of 96 original CTAs, the range with no losses across the six-device
+  width sweep, and test the corresponding longer, narrower calls as a
+  holdout. Predict at least 1.10x in aggregate and neutral speed outside.
+  The real Qwen4 35B trace on RTX 4060 Ti includes 24 x 2048 output
+  scalars (96 CTAs) as well as smaller grids.
+- **Result, 2206ee76a versus pair gather.** The short grids benefit
+  from less register pressure and more CTAs. A shared tile cost more than
+  it saved. The retained path keeps the original gather and ordered FP32
+  FMAs, with a BF16 pair per lane, no staging, and no new allocation.
+  The original kernel handles every other fan-in and larger grids.
+- **Measurement.** Warm, ordered-stream CUDA Graphs, nine ABBA samples
+  with 96 nodes per graph, reporting geometric means of per-cell median
+  paired speedups. Tested Quadro GV100 and RTX 2080 Ti, 3060, 3090,
+  4070 Ti, 4070 Ti SUPER and 4090, with plain, shared and gated stores.
+  On the initial grid above, the 1,113 changed cases took 1.830 to 1.460
+  us (geometric means), 1.253x versus the predicted minimum of 1.10x.
+  The 231 unchanged controls measured 1.000x. A second sweep over 14
+  widths from 520 to 8192 and ten token counts from 1 to 32 gave 1.265x
+  across 1,701 changed cases and 1.000x across 1,239 controls. These
+  sweeps overlap. The previously untested longer narrow calls (T > 16)
+  alone gave 1.206x over 504 cases. All changed cases improved, with
+  three and nine below 1.05x respectively (2080 Ti, minimum 1.025x).
+  Compare only the separate kernel. Neither an Op nor an engine speedup
+  follows from these numbers.
+- **Correctness.** The graph harness compared both paths byte for byte
+  with guarded output and a separate ordered-FMA reference for ungated
+  results. The layers test checks all six epilogues independently with
+  exact sigmoid cases. It crosses the dispatch boundary in both T and H.
+  The SM120a object passed the PDL pre-wait load audit.
+
 ## Stream Q4_K and Q5_K Store as one 128-bit nibble request per lane
 
 Qwen4 35B-A3B's RTX 4060 Ti single-stream verify graph spends

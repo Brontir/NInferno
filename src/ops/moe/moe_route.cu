@@ -212,6 +212,65 @@ void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
     CUDA_CHECK(cudaGetLastError());
 }
 
+// At full fan-in the wide gather holds 8 x 16 bytes of Y per thread.
+// On small grids, give each lane just one pair. This cuts the live Y to
+// 32 bytes and exposes up to four times as many CTAs. Visit adjacent runs
+// of one token together and ask for its metadata before optional inputs.
+__global__ void combine_pairs_kernel(CombineArgs a) {
+    // CombineArgs::pdl: y comes from the down stage.
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int t = static_cast<int>(blockIdx.y);
+    const int h =
+        (static_cast<int>(blockIdx.x) * kCombineThreads + static_cast<int>(threadIdx.x)) * 2;
+    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
+    int slot[kCombineBatch];
+    float weight[kCombineBatch];
+#pragma unroll
+    for (int i = 0; i < kCombineBatch; ++i) {
+        slot[i]   = a.slot_of[t * kCombineBatch + i];
+        weight[i] = a.weights[t * kCombineBatch + i];
+    }
+    if (h >= a.hidden) return;
+    const auto offset = static_cast<std::int64_t>(t) * a.hidden + h;
+    auto* out = reinterpret_cast<__nv_bfloat162*>(static_cast<__nv_bfloat16*>(a.out) + offset);
+    __nv_bfloat162 shared{}, residual{};
+    if (a.shared != nullptr) {
+        shared = *reinterpret_cast<const __nv_bfloat162*>(
+            static_cast<const __nv_bfloat16*>(a.shared) + offset);
+    }
+    if (a.add_residual) residual = *out;
+    float gate = 1.0F;
+    if (a.shared_gate != nullptr) {
+        const float l = __bfloat162float(static_cast<const __nv_bfloat16*>(a.shared_gate)[t]);
+        gate          = 1.0F / (1.0F + expf(-l));
+    }
+    __nv_bfloat162 raw[kCombineBatch];
+#pragma unroll
+    for (int i = 0; i < kCombineBatch; ++i) {
+        raw[i] = *reinterpret_cast<const __nv_bfloat162*>(
+            y + static_cast<std::int64_t>(slot[i]) * a.hidden + h);
+    }
+    float2 sum{};
+#pragma unroll
+    for (int i = 0; i < kCombineBatch; ++i) {
+        const auto v = __bfloat1622float2(raw[i]);
+        sum.x        = fmaf(weight[i], v.x, sum.x);
+        sum.y        = fmaf(weight[i], v.y, sum.y);
+    }
+    if (a.shared != nullptr) {
+        const auto v = __bfloat1622float2(shared);
+        sum.x        = fmaf(gate, v.x, sum.x);
+        sum.y        = fmaf(gate, v.y, sum.y);
+    }
+    if (a.add_residual) {
+        const auto v = __bfloat1622float2(residual);
+        sum.x += v.x;
+        sum.y += v.y;
+    }
+    *out = __floats2bfloat162_rn(sum.x, sum.y);
+}
+
 } // namespace
 
 void launch_select(const SelectArgs& args, cudaStream_t stream) {
@@ -296,6 +355,24 @@ void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStre
 }
 
 void launch_combine(const CombineArgs& args, cudaStream_t stream) {
+    // Once the original grid exposes enough parallelism, its wider loads
+    // are cheaper than four sets of metadata loads. See proposal AY.
+    constexpr int max_wide_ctas = 96;
+    const int wide_runs         = (args.hidden / 8 + kCombineThreads - 1) / kCombineThreads;
+    if (args.top_k == kCombineBatch &&
+        static_cast<std::int64_t>(args.tokens) * wide_runs <= max_wide_ctas) {
+        const dim3 grid(
+            static_cast<unsigned>((args.hidden / 2 + kCombineThreads - 1) / kCombineThreads),
+            static_cast<unsigned>(args.tokens));
+        if (args.pdl != 0) {
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(kCombineThreads), 0, stream},
+                                             combine_pairs_kernel, args));
+        } else {
+            combine_pairs_kernel<<<grid, kCombineThreads, 0, stream>>>(args);
+            CUDA_CHECK(cudaGetLastError());
+        }
+        return;
+    }
     switch (args.top_k) {
     case 2:
         return launch_combine_k<2>(args, stream);
