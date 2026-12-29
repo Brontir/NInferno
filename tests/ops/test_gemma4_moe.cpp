@@ -1274,7 +1274,7 @@ int main() {
     failures += check_decode_parity(fixture, 16, g4::Route::PrefillA16);
     // The same comparison through a replayed graph whose workspace is cleared first: decode (T=1),
     // the verify width of a four-token draft, one full tile, a ragged tile and the frontier.
-    for (const int tokens : {1, 5, 8, 15, g4::kSmallTMax}) {
+    for (const int tokens : {1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 15, g4::kSmallTMax}) {
         failures += check_replayed_against_decode(fixture, tokens, kPdlReplays);
     }
     // Every other route at the boundaries it could be chosen at.
