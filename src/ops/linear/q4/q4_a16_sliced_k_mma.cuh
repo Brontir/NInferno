@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ops/common/math.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/linear/q4/q4_schedule.cuh"
 
@@ -18,6 +19,25 @@ struct Q4IdentityRows {
 
 __device__ __forceinline__ int q4_sliced_k_swizzle(int row, int col) {
     return (((col >> 3) ^ (row & 7)) << 3) | (col & 7);
+}
+
+// NINFERNO-SPECIAL(arch:sm75): mma_bf16_prepared consumes f16 A packets on Turing.
+// Every nibble is an exact integer in both types. Form 1024 + (n ^ 8) and subtract
+// 1032 directly in f16, skipping emulated BF16 subtraction and conversion.
+__device__ __forceinline__ void q4_sliced_k_prepare_a(unsigned word, unsigned (&out)[4]) {
+    if constexpr (NINFERNO_SM75_MMA) {
+        constexpr unsigned kBias = 0x64086408U;
+        const unsigned high      = word >> 4;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const unsigned pair   = __byte_perm(word, high, 0x0400U + i * 0x0101U);
+            const unsigned biased = (pair & 0x000f000fU) ^ kBias;
+            const __half2 value   = __hsub2(half2_from_bits(biased), half2_from_bits(kBias));
+            out[i]                = *reinterpret_cast<const unsigned*>(&value);
+        }
+    } else {
+        Q4MmaDecodeAtom::decode_eight(word, out);
+    }
 }
 
 template <class Schedule, bool Full, bool FullTokens, class Output, class Epilogue, class RowPolicy>
@@ -148,9 +168,8 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
             unsigned a_top[MT][4], a_bottom[MT][4];
 #pragma unroll
             for (int mi = 0; mi < MT; ++mi) {
-                Q4MmaDecodeAtom::decode_eight(half == 0 ? top[mi].x : top[mi].y, a_top[mi]);
-                Q4MmaDecodeAtom::decode_eight(half == 0 ? bottom[mi].x : bottom[mi].y,
-                                              a_bottom[mi]);
+                q4_sliced_k_prepare_a(half == 0 ? top[mi].x : top[mi].y, a_top[mi]);
+                q4_sliced_k_prepare_a(half == 0 ? bottom[mi].x : bottom[mi].y, a_bottom[mi]);
             }
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {
@@ -161,10 +180,10 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
 #pragma unroll
                 for (int mi = 0; mi < MT; ++mi) {
                     float (&g)[4] = group_acc[mi][ni];
-                    mma_bf16(g[0], g[1], g[2], g[3], a_top[mi][0], a_bottom[mi][0], a_top[mi][1],
-                             a_bottom[mi][1], b.x, b.y);
-                    mma_bf16(g[0], g[1], g[2], g[3], a_top[mi][2], a_bottom[mi][2], a_top[mi][3],
-                             a_bottom[mi][3], b.z, b.w);
+                    mma_bf16_prepared(g[0], g[1], g[2], g[3], a_top[mi][0], a_bottom[mi][0],
+                                      a_top[mi][1], a_bottom[mi][1], b.x, b.y);
+                    mma_bf16_prepared(g[0], g[1], g[2], g[3], a_top[mi][2], a_bottom[mi][2],
+                                      a_top[mi][3], a_bottom[mi][3], b.z, b.w);
                 }
             }
         }

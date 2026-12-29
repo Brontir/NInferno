@@ -63,6 +63,49 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Q4 sliced-K gate and up, native weight packets on Turing
+
+A Qwen3.8 27B trace includes the 34,816 by 5,120 Q4 gate and up
+projection. The Turing route uses 32 weight rows and four K warps.
+Every unscaled signed nibble is an exact FP16 integer. Previously,
+each group of eight went through four emulated BF16 pair subtractions
+and the conversions to FP16 at MMA. Pack the nibbles directly with
+FP16 bias 1,032. Keep the existing activation conversion, K order,
+FP32 accumulation and epilogue. Other builds keep BF16 packets.
+
+The prediction was at least 10% at 8 and 16 tokens on Turing.
+Acceptance required byte equality with the original launch and a
+5% gain over the fastest prior control. Row XOR saved 1 KiB of
+staging per stage but failed the speed gate on native BF16 boards.
+
+The comparison used generated inputs at model dimensions and CUDA
+Graph events. Use the best median of four K warps, eight K warps,
+two stages with four K warps, and k-split. Only the original four-warp
+schedule is the byte reference. Other K orders can change rounding.
+A cold event follows an L2 scrub. A warm event covers six calls.
+Each shuffled turn is followed by the reverse order. Full tiles used
+seed 23947 and 32 turns. Masked tiles used seed 23983 and 16 turns.
+
+| GPU | Cold T8, prior to new in us | Cold T16, prior to new in us | Min ratio | Median ratio |
+|---|---:|---:|---:|---:|
+| RTX 2060 | 1444.94 to 880.61 | 1353.26 to 1229.07 | 1.066 | 1.316 |
+| RTX 2070 SUPER | 821.15 to 578.13 | 1059.44 to 889.46 | 1.155 | 1.404 |
+| RTX 2080 Ti | 608.34 to 418.26 | 669.46 to 569.87 | 1.100 | 1.286 |
+
+Ratios cover T = 2 to 9, 11, 12, 15, 16, 17, 20, 23, 24, 25, 28,
+31 and 32, cold and warm. All 120 cells cleared 5%. The smallest
+margin was cold T15 on the 2060. The independent integer test checks
+65,536 packed byte pairs. Four masked widths also checked sampled
+rows against FP64 with dyadic inputs. The results are for this Op.
+
+There is no extra shared memory or workspace. For full T8, registers
+fell from 126 to 68 but the compiled body grew from 2,528 to 13,152
+static instructions. For T24 those counts went from 128 to 118 and
+4,128 to 2,208. Check instruction-cache pressure in large graphs.
+On 3060, 4090 and 5090 the full T8 and T16 comparisons returned equal
+output bytes and matched their original resource counts. Their timing
+ratios against the same schedule ranged from 0.974 to 1.001.
+
 ### A. Pre-summed activation groups for the min-term formats (#619 steps 5-6, #709)
 - Regime: the register MMA on the min-term formats, T >= 17; Gemma heads and SwiGLU. The formats
   are those codec_traits marks `min` (Q4_K, Q5_K, Q4_1, Q5_1) or `half_min` (Q2_K).
