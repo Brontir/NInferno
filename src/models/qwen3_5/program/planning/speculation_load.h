@@ -88,9 +88,24 @@ namespace ninferno::models::qwen3_5::detail {
     return max_concurrency;
 }
 
+// The entry of `chains` for a launch of `rows` rows (SpeculativeOptions::sure_chains); null: its
+// chains are as deep as its launch.
+[[nodiscard]] inline const SureChains* sure_chains_of(const std::vector<SureChains>& chains,
+                                                      std::size_t rows) noexcept {
+    for (const SureChains& entry : chains) {
+        if (entry.rows == rows && entry.most != 0) { return &entry; }
+    }
+    return nullptr;
+}
+
+// The columns a verify's narrow kernels take: one more changes the tiles of most of its calls.
+inline constexpr std::uint32_t kNarrowColumns = 8;
+
 // The side drafts of a row in a launch of `rows` rows whose chains are `draft_tokens` deep
 // (SpeculativeOptions::side_draft_tokens): as many as asked and fit beside its chain, or what the
-// first entry of side_drafts for them says.
+// first entry of side_drafts for them says, and beside a chain that stopped itself at least what
+// fills the verify to kNarrowColumns: it stopped where the drafter was in doubt, which is where its
+// next choices are worth a column.
 [[nodiscard]] inline std::uint32_t side_draft_columns(const SpeculativeOptions& options,
                                                       std::uint32_t draft_tokens,
                                                       std::uint32_t rows) noexcept {
@@ -105,18 +120,12 @@ namespace ninferno::models::qwen3_5::detail {
                 break;
             }
         }
+        const std::uint32_t chain = draft_tokens + 1U;
+        if (sure_chains_of(options.sure_chains, rows) != nullptr && chain < kNarrowColumns) {
+            asked = std::max(asked, kNarrowColumns - chain);
+        }
     }
     return std::min(asked, most - draft_tokens);
-}
-
-// The entry of `chains` for a launch of `rows` rows (SpeculativeOptions::sure_chains); null: its
-// chains are as deep as its launch.
-[[nodiscard]] inline const SureChains* sure_chains_of(const std::vector<SureChains>& chains,
-                                                      std::size_t rows) noexcept {
-    for (const SureChains& entry : chains) {
-        if (entry.rows == rows && entry.most != 0) { return &entry; }
-    }
-    return nullptr;
 }
 
 // Whether `mask` (launch_window_batches, LaunchWindowShape::rows) holds a batch of `batch` rows.
@@ -266,9 +275,9 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
 // does; never one row's copy alone. ProgramImpl::launch_window_for, the masks of
 // launch_window_batches and the riding budget (stopped_rows_ride) all take this one.
 template <class Window>
-[[nodiscard]] std::optional<std::size_t>
-launch_window_of(const std::vector<Window>& windows, std::uint32_t drafts,
-                 std::uint32_t batch) noexcept {
+[[nodiscard]] std::optional<std::size_t> launch_window_of(const std::vector<Window>& windows,
+                                                          std::uint32_t drafts,
+                                                          std::uint32_t batch) noexcept {
     for (std::size_t i = 0; i < windows.size(); ++i) {
         if (!windows[i].alone && window_chain(windows[i]) >= drafts &&
             windows[i].min_batch <= batch && window_runs_batch(windows[i].rows, batch)) {
