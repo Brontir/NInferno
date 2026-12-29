@@ -9,8 +9,8 @@
 // With a DFlash drafter (the published block-diffusion assistant of a dense target, loaded as its
 // own artifact) the family also runs the DFlash speculative backend: the target's forward taps the
 // drafter's feature layers, the drafter keeps its own keys and values in fixed cyclic rings of
-// each sequence's state image, and models/dense/dflash.cpp drafts a whole block per round and
-// verifies it through the target.
+// each sequence's state image, and models/speculation/block_rounds.h drafts a whole block per round
+// and verifies it through the target.
 
 #include "core/device.h"
 #include "models/dense/model.h"

@@ -161,7 +161,7 @@ select kernels. Recipes are Python functions in
 | MoE decoders (gpt-oss, Qwen3-MoE, Nemotron-H) | `moe_published`, `moe_q8` | `moe_published` keeps MXFP4 and NVFP4 experts as published | DFlash |
 | Mistral 5 Nano (GGUF) | `nemochonk_published` (default) | Every matrix as published: K- and I-quants, a Q8_0 trunk, MXFP4 experts | none yet |
 | NemotronH MTP sidecar | `nemotron_h_mtp_published` (default) | GGUF Q4_0/Q8_0 blocks kept word for word, rest as stored | (is a drafter) |
-| Block-diffusion drafter (Muse Glimmer assistant, Muse Glimmer 1.5 DFlash2 assistant, `dflash` GGUF) | `dflash_published`, `dflash_q8` | Quantizes nothing; `dflash_q8`: Q8 projections, a DFlash2 drafter's convolution and selector projections BF16 | (is a drafter) |
+| Block-diffusion drafter (Muse Glimmer assistant, the DFlash2 drafters of Muse Glimmer 1.5 and Inkling 2, `dflash` GGUF) | `dflash_published`, `dflash_q8` | Quantizes nothing; `dflash_q8`: Q8 projections, a DFlash2 drafter's convolution and selector projections BF16 | (is a drafter) |
 
 ¹ Qwen4's engram table is part of the converted file but not of the Device sizes: with
 `--host-table auto` it goes to the card only where a 32K context still fits beside it (a 48 GB card, for one),

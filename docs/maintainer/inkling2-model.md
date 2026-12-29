@@ -2,9 +2,10 @@
 
 This reference describes the text mathematics of Thinking Machines' Inkling 2 Mini
 (`Inkling2LoopForConditionalGeneration`, `model_type = inkling2_loop`) as NInferno's Inkling 2
-family implements it, and maps every step onto an existing or a new Op. The family will live in
-`src/models/inkling2/` beside Gemma 4 and Qwen3.5. The vision tower, the 3-layer MTP block and the
-DSpark drafter are out of scope for the first stage.
+family implements it, and maps every step onto an existing or a new Op. The family lives in
+`src/models/inkling2/` beside Gemma 4 and Qwen3.5. It drafts with a [DFlash2 drafter](#the-drafter).
+The vision tower, the 3-layer MTP block and the checkpoint's own DSpark drafter are not
+implemented.
 
 The reference implementation is llama.cpp's `src/models/inkling2.cpp` and `inkling2-loop.cpp`
 (ggml-org/llama.cpp 29b52d398 and 690b87d88, November 2026); the GGUF names and the conversion
@@ -84,7 +85,7 @@ conv(x, w, dyn)_t = (x_t + sum_{k<4} w_k x_{t-3+k} + [dyn] sum_{lag<4} dyn_{t,he
 ```
 
 where `dyn = Wkc h_k` (or `Wvc h_v`) gives four taps per KV head and token. The four convolutions
-of a visit share one state slot of `3 x (2 x 1024 + 2 x 2304)` channels.
+of a visit share one state slot of `2 x 1024 + 2 x 2304` channels.
 
 The loop: every pass starts from the prelude output (after layer 5) with the prelude's blocks.
 Pass 2 and 3 of looped layer i first build its four messages from the previous pass:
@@ -116,22 +117,38 @@ family (`models/inkling2/program_family.cpp`, loaded by `runtime/engine/inkling2
   BF16 pages), a ring in each sequence's state image for the 40 sliding slots (`sliding_layers`,
   window + the widest call - 1 rows), both through `program::ring_decoder_bindings`;
 - visit slot i's convolution history: layer i of the state image's linear planes
-  (`recurrent_layers` 48, `conv_channels` 6656 = K + V + attention output + expert output,
-  `conv_width` 3, FP32), the kernel's `Inkling2ConvState` with the slot stride 3 x 6656 and each
-  batch row's state slot;
+  (`recurrent_layers` 48, `conv_channels` 6656 = K + V + attention output + expert output, BF16),
+  a ring of the inputs by absolute position: a call at position p reads the rows of p - 3 .. p - 1
+  and leaves its own behind. The ring holds the widest verify and three more
+  (`ops::inkling2_conv_rows`: 4 rows without a drafter, 16 with one of 7 drafts), so a round whose
+  drafts were not all accepted has nothing to undo: the next one begins behind the accepted ones;
 - a fork (a prefix checkpoint's first write) copies the source's rings and its linear slot; a
   fresh sequence's slot is zeroed by the Program.
 
 `StateFamily::Inkling2` names that layout (`sequence_bytes.cpp`, `inkling2_layout`); the keys and
 values stay BF16 (`validate_state_storage`). Prefill and ordinary decode (captured as a decode
-graph) follow the Gemma 4 family without its MTP and vision paths. No speculative backend. The
+graph) follow the Gemma 4 family without its MTP and vision paths. The
 plan without the weights (`product/plan/plan_facts.cpp`, `state_of`) sizes Inkling 2 from its
 config, or from a GGUF header's `loop.start` / `loop.end` / `loop.count`: a state slot a visit of
 the looped schedule, counted by kind (`inkling2_visits`: 8 full and 40 sliding attention visits
 and 48 convolution slots for Inkling-2-Mini's 24 layers looped 6-18 three times), each sliding
-visit's window and every slot's FP32 convolution history (`sequence_bytes.cpp inkling2_layout`). Its `offline_reason` is empty, so the
+visit's window and every slot's convolution history (`sequence_bytes.cpp inkling2_layout`). Its `offline_reason` is empty, so the
 server's automatic configuration choice sizes the context and streams of an Inkling 2 model as it
 does any other family's (`tests/test_plan_facts.cpp`, "inkling2 plans" and "inkling2 gguf plans").
+
+## The drafter
+
+`incoai/Inkling-2-Mini-DFlash2` is a DFlash2 drafter ([its mathematics](dflash.md)): five sliding
+layers of window 2048 and width 2304, a block of 8, a selector over the head's 16 best tokens. The
+rounds are `speculation::BlockRounds`'s, the same as Muse Glimmer 1.5's; the family gives its side of
+them (`speculation::BlockTarget`). What is this target's own:
+
+- **The features** are what visits 5, 23 and 41 begin with, and the final-normed hidden behind
+  visit 47 (its `target_layer_ids` are 5, 23, 41 and 48, over 48 "layers"). Its converter, the
+  drafter plan (`DrafterTarget::layer_visits`) and the loader (`TargetShape::places`) count visits.
+- **The block's embeddings** are the target's behind `tok_norm`, the mask token's too.
+- **The soft cap** of 30 lies over a candidate's score with the selector's correction in it
+  (`selector_softcap`), where other DFlash2 drafters go without one.
 
 First serve measurement (RTX 4090, Inkling-2-Mini UD-Q4_K_M, 256 tokens a stream, greedy):
 97.3 tokens/s at one stream and 260 at four, against llama.cpp's llama-server on the same GGUF
