@@ -93,9 +93,11 @@ int run_target_projection_case(DevicePackedWeight& parent, DevicePackedWeight* g
         if (const auto* pair = std::get_if<ops::PairedProjectionWeights>(&prepared)) {
             ops::attn_input_proj(x, pair->first, pair->second, q, g, k, v, device.stream);
         } else {
-            const auto& single = std::get<ops::SingleProjectionWeight>(prepared);
-            ops::attn_input_proj(x, single.weight, q, g, k, v, single.policy, workspace,
-                                 device.stream);
+            // A device whose generic path serves FP32 row scales prepares the parts apart
+            // (fp8_shape_kernels): the op still takes the parent.
+            const auto* single = std::get_if<ops::SingleProjectionWeight>(&prepared);
+            ops::attn_input_proj(x, single ? single->weight : parent.view(), q, g, k, v,
+                                 single ? single->policy : policy, workspace, device.stream);
         }
     };
     DecodeGraphDefinition definition;
