@@ -625,7 +625,8 @@ const GrammarVocabulary& ConstraintCompiler::vocabulary() const noexcept {
 }
 
 std::shared_ptr<const CompiledConstraint>
-ConstraintCompiler::compile(const OutputConstraintSpec& spec) const {
+ConstraintCompiler::compile(const OutputConstraintSpec& spec,
+                            const CancellationView& cancellation) const {
     const CompilerOptions& options = impl_->options;
     std::size_t bytes              = spec.definition.size();
     for (const std::string& choice : spec.choices) { bytes += choice.size(); }
@@ -670,10 +671,23 @@ ConstraintCompiler::compile(const OutputConstraintSpec& spec) const {
                                      "grammar compilation did not finish within " +
                                          std::to_string(options.compile_timeout.count()) + " ms");
     };
+    const auto cancelled = [] {
+        return RequestError(RequestErrorKind::Cancelled,
+                            "inference request was cancelled during grammar compilation");
+    };
+    // The end of the next wait: every kCancellationPoll the caller is asked whether it still waits.
+    const auto next_look = [&] {
+        return std::min(deadline, std::chrono::steady_clock::now() + kCancellationPoll);
+    };
     const auto wait_for = [&](const std::string& key, const std::shared_ptr<Impl::Inflight>& job) {
-        if (job->result.wait_until(deadline) != std::future_status::ready &&
-            job->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        while (job->result.wait_until(next_look()) != std::future_status::ready) {
+            const bool gone = cancellation.requested();
+            if (!gone && std::chrono::steady_clock::now() < deadline) { continue; }
+            if (job->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                break;
+            }
             impl_->leave_inflight(key, job);
+            if (gone) { throw cancelled(); }
             throw timed_out();
         }
         return job->result.get();
@@ -720,9 +734,19 @@ ConstraintCompiler::compile(const OutputConstraintSpec& spec) const {
                 impl_->cancel_oldest_orphan();
                 lock.lock();
             }
-            const bool got = impl_->slot_cv.wait_until(
-                lock, deadline, [&] { return impl_->active < options.max_concurrent; });
+            const auto free = [&] { return impl_->active < options.max_concurrent; };
+            bool got        = false;
+            bool gone       = false;
+            while (!(got = impl_->slot_cv.wait_until(lock, next_look(), free)) &&
+                   !(gone = cancellation.requested()) &&
+                   std::chrono::steady_clock::now() < deadline) {}
             if (full) { impl_->slot_waiters.fetch_sub(1, std::memory_order_relaxed); }
+            if (gone) {
+                lock.unlock();
+                // A request that joined this one starts the compile itself.
+                abandon(std::make_exception_ptr(ninferno_xgrammar::CompileCancelled()));
+                throw cancelled();
+            }
             if (!got) {
                 const OutputConstraintError busy("constraint_compiler_busy",
                                                  "no grammar compiler slot became free in time");

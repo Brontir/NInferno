@@ -582,7 +582,8 @@ ModelSamplingDefaults Engine::sampling_defaults() const {
 }
 
 std::shared_ptr<const OutputConstraint>
-Engine::compile_output_constraint(const OutputConstraintSpec& spec) const {
+Engine::compile_output_constraint(const OutputConstraintSpec& spec,
+                                  const CancellationView& cancellation) const {
     if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
     if (impl_->options.purpose != EnginePurpose::Generation) {
         throw std::logic_error("compile_output_constraint requires a Generation Engine");
@@ -590,13 +591,13 @@ Engine::compile_output_constraint(const OutputConstraintSpec& spec) const {
     structured::ConstraintCompiler& compiler = impl_->constraint_compiler();
     if (spec.kind != OutputConstraintKind::ToolCalls) {
         if (!spec.engine_rendered) {
-            return std::make_shared<const OutputConstraint>(compiler.compile(spec), &compiler);
+            return std::make_shared<const OutputConstraint>(compiler.compile(spec, cancellation), &compiler);
         }
         // Only the tool-call markup rendered below is the Engine's own: a caller's structural tag
         // keeps its EBNF formats priced as free grammars (structured::declares_free_grammar).
         OutputConstraintSpec caller = spec;
         caller.engine_rendered      = false;
-        return std::make_shared<const OutputConstraint>(compiler.compile(caller), &compiler);
+        return std::make_shared<const OutputConstraint>(compiler.compile(caller, cancellation), &compiler);
     }
     // Tool calls are model markup: the Frontend renders it as a structural tag after every strict
     // argument schema passed the same support policy as a response_format schema.
@@ -630,7 +631,7 @@ Engine::compile_output_constraint(const OutputConstraintSpec& spec) const {
     } catch (const std::invalid_argument& error) {
         throw OutputConstraintError("invalid_tool_constraint", error.what());
     }
-    return std::make_shared<const OutputConstraint>(compiler.compile(rendered), &compiler);
+    return std::make_shared<const OutputConstraint>(compiler.compile(rendered, cancellation), &compiler);
 }
 
 GenerationHandle Engine::submit(PreparedPrompt prompt, RequestOptions options,

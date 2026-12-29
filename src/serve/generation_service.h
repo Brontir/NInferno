@@ -349,7 +349,8 @@ private:
                      DeadlinePolicy deadline_policy, const char* full_message) const;
     [[nodiscard]] std::shared_ptr<const ninferno::OutputConstraint>
     compile_output_constraint(const OutputConstraintRequest& constraint, bool follows_reasoning,
-                              bool special_tokens_visible) const;
+                              bool special_tokens_visible,
+                              const ninferno::CancellationView& cancellation) const;
 
     // Refuses (HTTP 400) a request draft depth past the window the Engine captured at startup.
     void check_draft_depth(std::uint32_t depth) const;

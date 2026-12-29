@@ -1300,7 +1300,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
         if (request.output_constraint) {
             request_options.constraint.compiled = compile_output_constraint(
                 *request.output_constraint, prompt.summary().starts_in_reasoning,
-                request_options.output.raw || request_options.output.preserve_special_tokens);
+                request_options.output.raw || request_options.output.preserve_special_tokens,
+                control.cancellation);
             check_preparation_control(prepared.lifetime->deadline, is_cancelled);
         }
         prepared.enable_thinking = prompt.summary().thinking();
@@ -1331,7 +1332,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
             try {
                 request_options.constraint.compiled = compile_output_constraint(
                     steer, prompt.summary().starts_in_reasoning,
-                    request_options.output.raw || request_options.output.preserve_special_tokens);
+                    request_options.output.raw || request_options.output.preserve_special_tokens,
+                    control.cancellation);
                 prepared.steer_constraint = request_options.constraint.compiled != nullptr;
             } catch (const ApiException& exception) {
                 // A plain none request never fails for its steer: the cut alone answers.
@@ -1460,7 +1462,8 @@ void GenerationService::choose_speculation(bool thinking, std::optional<std::uin
 std::shared_ptr<const ninferno::OutputConstraint>
 GenerationService::compile_output_constraint(const OutputConstraintRequest& constraint,
                                              bool follows_reasoning,
-                                             bool special_tokens_visible) const {
+                                             bool special_tokens_visible,
+                                             const CancellationView& cancellation) const {
     ninferno::OutputConstraintSpec spec;
     spec.kind                   = constraint.kind;
     spec.definition             = constraint.definition;
@@ -1475,7 +1478,7 @@ GenerationService::compile_output_constraint(const OutputConstraintRequest& cons
     spec.special_tokens_visible = special_tokens_visible;
     spec.reads_answer_header    = constraint.reads_answer_header;
     try {
-        return engine_->compile_output_constraint(spec);
+        return engine_->compile_output_constraint(spec, cancellation);
     } catch (const ninferno::OutputConstraintError& exception) {
         ApiError error;
         error.param   = constraint.param;
