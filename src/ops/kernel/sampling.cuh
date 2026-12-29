@@ -145,7 +145,7 @@ __launch_bounds__(kSamplerBlock) __global__
                 raw_keys[item]    = sampling_bf16_tile_sort_key(ranked, local);
             }
         }
-        if (greedy) {
+        if (cap == 1) {
             const unsigned int best =
                 sampling_tile_max(max(raw_keys[0], raw_keys[1]), topk_storage.bf16);
             if (threadIdx.x == 0) {
@@ -164,7 +164,7 @@ __launch_bounds__(kSamplerBlock) __global__
         stage = mask_stage;
     }
     sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
-    if (greedy) {
+    if (cap == 1) {
         unsigned long long best = keys[0];
 #pragma unroll
         for (int item = 1; item < kSamplerItemsPerThread; ++item) {

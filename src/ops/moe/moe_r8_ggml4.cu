@@ -37,7 +37,7 @@ bool launch_r8_gemm_ggml4(generic::WeightCodec codec, bool frag, Stage stage, in
         return true;
 #ifdef NINFERNO_WITHOUT_NVFP4
     case generic::WeightCodec::Nvfp4: // r8_supports admits NVFP4 only without kNativeNvfp4
-        launch_moe_r8<W4a8Nvfp4Held>(stage, schedule, slots, args, grid, stream);
+        launch_paired_moe_r8<W4a8Nvfp4Held>(stage, schedule, slots, args, grid, stream);
         return true;
 #endif
     default:

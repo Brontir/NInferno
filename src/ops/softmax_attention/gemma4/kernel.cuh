@@ -1398,6 +1398,22 @@ inline constexpr int kGemma4CombineMostSplits =
     return form;
 }
 
+// A single token can see at most the window. Prove a one- or two-tile
+// split stride from launch metadata alone, with no position read on the host.
+template <int Bc>
+constexpr bool gemma4_bounded_window(int splits, int tokens, int window) {
+    return tokens == 1 && window > 0 && window <= static_cast<std::int64_t>(splits) * Bc * 2;
+}
+
+// The visible length is min(position + 1, window). A split owns
+// ceil(ceil(length / Bc) / splits) tiles. The owner of the last key
+// therefore has index last or last / 2 in the bounded case.
+template <int Bc>
+__host__ __device__ __forceinline__ int gemma4_bounded_count(int position, int window, int splits) {
+    const unsigned last = static_cast<unsigned>(position < window ? position : window - 1) / Bc;
+    return static_cast<int>((last < static_cast<unsigned>(splits) ? last : last / 2) + 1);
+}
+
 // Merge the live splits of one (token, query head) row over a 128-wide feature chunk. Grid is
 // (D / 128, Hq, T * B): the head, the token and the batch row come from the grid, and the head
 // counts enter only as the stride between splits, so no head count is divided at run time.
@@ -1408,7 +1424,7 @@ inline constexpr int kGemma4CombineMostSplits =
 // from those same values instead of a separate pass over partial_m. A split's maximum and key sum
 // are one value for the whole warp: lane i loads those of the warp's split i, and leaves its weight
 // to the others. The arithmetic is the chains' (kGemma4CombineChains), whatever the form.
-template <class Geo, int Bc, int Warps, int Batch, int Registers>
+template <class Geo, int Bc, int Warps, int Batch, int Registers, bool Bounded = false>
 __global__
 __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4AttentionArgs args) {
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
@@ -1429,7 +1445,7 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
     const int warp       = tid >> 5;
     const int lane       = tid & 31;
     const int head       = static_cast<int>(blockIdx.y);
-    const int tokens     = args.tokens;
+    const int tokens          = Bounded ? 1 : args.tokens;
     const int batch_row  = static_cast<int>(blockIdx.z) / tokens;
     const int token      = static_cast<int>(blockIdx.z) - batch_row * tokens;
     const Gemma4BatchRow row_ = gemma4_batch_row(args, batch_row, Geo::D);
@@ -1448,9 +1464,14 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
     const std::int64_t first_row    = batch_row * (args.splits * split_stride) +
                                    static_cast<std::int64_t>(kv_head) * rows_total + row;
 
-    int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
-    gemma4_union_range(row_.positions, tokens, args.window, lo, hi);
-    gemma4_split_range(lo, hi, args.splits, Bc, 0, begin, end, active);
+    int active = 0;
+    if constexpr (Bounded) {
+        active = gemma4_bounded_count<Bc>(args.positions[batch_row], args.window, args.splits);
+    } else {
+        int lo = 0, hi = 0, begin = 0, end = 0;
+        gemma4_union_range(row_.positions, tokens, args.window, lo, hi);
+        gemma4_split_range(lo, hi, args.splits, Bc, 0, begin, end, active);
+    }
     // Launched as the attention grid's dependent (where the device has PDL): the partials are its
     // output. What stands above is the call's own input, which that grid has read itself.
     pdl::wait_for_dependencies();
@@ -1560,6 +1581,19 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
         row_.out + (static_cast<std::int64_t>(token) * args.q_heads + head) * D + feature;
     store_vec(dst, make_uint2(pack_bf16x2(sum.x * inv, sum.y * inv),
                               pack_bf16x2(sum.z * inv, sum.w * inv)));
+}
+
+template <class Geo, int Bc, int Warps, int Batch, int Registers>
+inline auto gemma4_combine_for(int splits, int tokens, int window) {
+    // The two fixed-load forms do not leave their first load loop early.
+    // Avoid a second instance of the larger, register-limited forms, and of the
+    // 512-wide heads: those are the full attention layers, which have no window.
+    if constexpr (Batch <= 12 && Geo::D <= 256) {
+        if (gemma4_bounded_window<Bc>(splits, tokens, window)) {
+            return gemma4_attention_combine_kernel<Geo, Bc, Warps, Batch, Registers, true>;
+        }
+    }
+    return gemma4_attention_combine_kernel<Geo, Bc, Warps, Batch, Registers, false>;
 }
 
 // Bit-exact row copy into a layer's storage: one thread per 16-byte chunk of K and of V. Column c

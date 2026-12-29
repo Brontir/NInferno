@@ -61,6 +61,10 @@ q5_a16_direct_simt_kernel<.*Q5GdnProjectionEpilogue.*, true>$ 0,8,16,24,40,48,56
 # the step's activations, or with the activation ring after the first wait); run_route never
 # joins or prefetches such a call (its pre-pass sits between it and the kernel before), and the
 # audit cannot tell those paths apart, so the plane is listed as x is.
+# The compact Q4_K / Q5_K Store (q45_store.cuh, up to four tokens, no spare columns) also takes the
+# token count (16) into the address of x: a lane of a token past the last reads the last one's. It
+# loads x where the kernels above do, after the wait on the pdl_prefetch path.
+generic::rmma_kernel<.*GgmlQ45KStoreDecoder<[45]>.*Epilogue\)0, false, \(.*RmmaSums\)0> 0,8,12,16,24,32,48,76,168,172,?
 generic::rmma_kernel<.*Epilogue\)0, (false|true), \(.*RmmaSums\)[0-2]> 0,8,12,24,32,40,48,52,64,72,76,168,172,192,200,?
 generic::rmma_kernel<.*Epilogue\)[12], (false|true), \(.*RmmaSums\)[0-2]> 0,8,12,24,32,40,48,52,64,72,76,80,84,168,172,192,200,?
 
@@ -110,6 +114,9 @@ gated_delta_net::gdp_decode_kernel$ 40,56,104,?
 # (176, 180), the width (196) and the sequences (200). The projected rows, the gates and the places
 # of side columns are read after the wait.
 gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
+# The packed entry uses the same MixCall and reads only these same parameters before the wait.
+# The indirect state address still follows the initial slot. A padded row skips its state read.
+gated_delta_net::gdn_mix_packed_kernel<.*> 40,48,56,176,180,196,200,?
 
 # Mamba2 decode (mamba2.cu). conv_kernel launches as a programmatic dependent of a releasing input
 # projection (mamba2_conv's join_previous) and waits before it reads x (0, ldx 8): the weights (16),
@@ -139,11 +146,23 @@ gated_norm_warp_kernel<.*GroupedInput> 40,52
 # round's places (MtpDecodeIngress::target_rope_positions) - call inputs uploaded before the step,
 # and the host-formed inverse frequencies ('?'); the q/k/v sources are read after the wait.
 gemma4_qkv_prepare_kernel< 72,?
+# Only the D256 one-row-per-warp specialization also fetches the immutable Q and K gains
+# (48,56). The preceding projection writes the source rows only. launch_prepare excludes
+# overlap between either gain and any of those rows before enabling the preload under PDL.
+gemma4_qkv_prepare_kernel<256,\s*false,\s*true> 48,56
 
 # Gemma 4 decode combine: a programmatic dependent of the attention grid. It works out the live
 # splits before the wait from positions (40) at the batch row's offset (tokens, 80): the call's
 # input, which that grid has read itself. The partials, its output, are read after the wait.
 gemma4_attention_combine_kernel< 40,80
+
+# Gemma 4 BF16 return projection. Only the immutable weights (0) may
+# be prefetched before the producing kernel finishes.
+ple_return_kernel< 0
+
+# Gemma 4 PLE gate. Before the wait each warp reads only the immutable BF16
+# projection weights (0). The residual and layer slice follow the wait.
+gemma4_ple_gate_kernel< 0
 
 # Gemma 4 residual norm (vector schedule) joined to the output projection: before the wait it
 # loads only the norm weights - a_weight (16), b_weight (32), post_weight (40), out_weight1 (48),

@@ -39,14 +39,16 @@ struct Gemma4MoeWeights {
 };
 
 /**
- * How the prefill route (T > 16) of gemma4_moe represents the expert inputs.
+ * How the prefill route of gemma4_moe represents the expert inputs.
  *
  * - Recorded: each expert's gate/up input and its GeGLU product are encoded to NVFP4 against the
  *   checkpoint's per-expert activation divisors (W4A4), as the NVFP4 checkpoint was calibrated.
  * - A16Only: the activations stay BF16 against the stored NVFP4 weights decoded exactly (W4A16).
  *
- * Decode (T = 1) and the small-T route (2 <= T <= 16) keep every activation represented under
- * either value; only calls of more than 16 tokens differ.
+ * Outside the prefill and invariant profiles, decode (T = 1) and small-T (2 <= T <= 16) keep
+ * every activation represented under either value. A prompt tail under ScopedPrefillRoutes
+ * takes the prefill route at its actual column count, including one. The invariant profile
+ * always uses the A16 prefill route.
  */
 enum class Gemma4MoeActivations : std::uint8_t { Recorded, A16Only };
 

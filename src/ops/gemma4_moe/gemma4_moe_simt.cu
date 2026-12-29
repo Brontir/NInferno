@@ -26,6 +26,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 
@@ -61,12 +62,12 @@ load_group(const std::uint8_t* __restrict__ codes, const std::uint8_t* __restric
     return out;
 }
 
-__device__ __forceinline__ float group_dot_f32(uint2 codes, const float* x) {
+__device__ __forceinline__ float group_dot_f32(uint2 codes, const float* x, int flip = 0) {
     float w[8];
-    const float4 x0 = load_vec<float4>(x);
-    const float4 x1 = load_vec<float4>(x + 4);
-    const float4 x2 = load_vec<float4>(x + 8);
-    const float4 x3 = load_vec<float4>(x + 12);
+    const float4 x0 = load_vec<float4>(x + 4 * flip);
+    const float4 x1 = load_vec<float4>(x + 4 * (1 ^ flip));
+    const float4 x2 = load_vec<float4>(x + 4 * (2 ^ flip));
+    const float4 x3 = load_vec<float4>(x + 4 * (3 ^ flip));
     const float v0[8]{x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w};
     const float v1[8]{x2.x, x2.y, x2.z, x2.w, x3.x, x3.y, x3.z, x3.w};
     decode_e2m1x8(codes.x, w);
@@ -82,7 +83,7 @@ __device__ __forceinline__ float sum_over_row_lanes(float value) {
 }
 
 // ---- router -------------------------------------------------------------------------------------
-// One block per (expert row, run of kRouterBlockTokens tokens); each of the 352 threads owns eight
+// One block per (expert row, run of tokens). Each of the 352 threads owns eight
 // hidden channels. The row times the router scale is formed once and the block's tokens are
 // streamed through it. The token's mean square is accumulated from the same loads, so no block
 // needs the norm beforehand. A token's logit is the same whichever block computes it, so a
@@ -92,19 +93,23 @@ constexpr int kRouterWarps       = kRouterThreads / 32;
 constexpr int kRouterBlockTokens = 4;
 static_assert(kRouterThreads % 32 == 0);
 
+// Run > 0 gives each expert one or two consecutive CTAs. Each CTA processes a full,
+// unpredicated run. Run = 0 keeps the ordinary layout including a possible partial block.
+template <int Run>
 __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     const __nv_bfloat16* __restrict__ x, int tokens, const __nv_bfloat16* __restrict__ router,
     const float* __restrict__ router_scale, float* __restrict__ dot_out,
     float* __restrict__ square_out) {
-    __shared__ float partial[kRouterWarps][kRouterBlockTokens][2];
+    constexpr int kTokens = Run ? Run : kRouterBlockTokens;
+    __shared__ float partial[kRouterWarps][kTokens][2];
     if (threadIdx.x == 0) { pdl::trigger_dependents(); }
-    const int expert = static_cast<int>(blockIdx.x);
+    const int expert = static_cast<int>(Run ? blockIdx.y : blockIdx.x);
     const int tid    = static_cast<int>(threadIdx.x);
     const int warp   = tid >> 5;
     const int lane   = tid & 31;
     const int h      = tid * 8;
-    const int first  = static_cast<int>(blockIdx.y) * kRouterBlockTokens;
-    const int last   = min(tokens, first + kRouterBlockTokens);
+    const int first  = static_cast<int>(Run ? blockIdx.x : blockIdx.y) * kTokens;
+    const int last   = min(tokens, first + kTokens);
 
     float weight[8];
     bf16x8_to_float(load_vec<uint4>(router + static_cast<std::int64_t>(expert) * kHidden + h),
@@ -120,9 +125,9 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
     weight[6] *= s1.z;
     weight[7] *= s1.w;
 
-    const int count = last - first;
+    const int count = Run ? Run : last - first;
 #pragma unroll
-    for (int item = 0; item < kRouterBlockTokens; ++item) {
+    for (int item = 0; item < kTokens; ++item) {
         if (item < count) {
             float value[8];
             bf16x8_to_float(
@@ -153,8 +158,18 @@ __global__ __launch_bounds__(kRouterThreads) void router_simt_kernel(
 // One K slice: RouterPartials{dot, square, 1, tokens}.
 void launch_router_simt(const __nv_bfloat16* x, int tokens, const Gemma4MoeWeights& weights,
                         float* dot, float* square, cudaStream_t stream) {
-    const dim3 grid(kExperts, (tokens + kRouterBlockTokens - 1) / kRouterBlockTokens);
-    router_simt_kernel<<<grid, kRouterThreads, 0, stream>>>(
+    // Never increase the number of row reads. Keep one CTA when the original block
+    // fits all tokens, and cap longer full runs at two CTAs per expert.
+    static constexpr std::array kRuns{router_simt_kernel<3>, router_simt_kernel<4>,
+                                      router_simt_kernel<5>, router_simt_kernel<6>,
+                                      router_simt_kernel<7>, router_simt_kernel<8>};
+    static_assert(kRouterBlockTokens == 4 && kSmallTMax == 2 * (kRuns.size() + 2));
+    const bool full   = tokens >= kRouterBlockTokens && tokens <= kSmallTMax && tokens % 2 == 0;
+    const int blocks  = tokens == kRouterBlockTokens ? 1 : 2;
+    const auto kernel = full ? kRuns[tokens / blocks - 3] : router_simt_kernel<0>;
+    const dim3 grid   = full ? dim3(blocks, kExperts)
+                             : dim3(kExperts, (tokens + kRouterBlockTokens - 1) / kRouterBlockTokens);
+    kernel<<<grid, kRouterThreads, 0, stream>>>(
         x, tokens, static_cast<const __nv_bfloat16*>(weights.router.qdata),
         static_cast<const float*>(weights.router_scale.data), dot, square);
     CUDA_CHECK(cudaGetLastError());
@@ -441,6 +456,157 @@ __global__ __launch_bounds__(kTopK * 32, 3) void decode_down_kernel(
 // carries no numerics - every (token, expert) product is computed on its own
 // and read back through packed_index in rank order - so a shared-memory atomic
 // may hand out the ranks.
+
+// The contiguous four-expert runs from publish_group_rank are ordered once.
+// Each adjacent exchange is strict, so equal keys retain ascending expert id.
+// Keep the original value alongside the canonical key, even for signed zero
+// and NaN. Only the elected lane advances its queue.
+struct GroupPick {
+    int id;
+    float probability;
+    float gain;
+};
+
+__device__ __forceinline__ GroupPick group_pick(RouterPartials router, int token, float eps,
+                                                const float* scale, int* ids) {
+    static_assert(kExperts == 128 && kTopK == 8);
+    const int lane       = threadIdx.x & 31;
+    const unsigned below = (1u << lane) - 1;
+    float logits[4];
+    load_token_logits<1, true>(router, token, eps, logits);
+    unsigned keys[4];
+    int slots[4] = {0, 1, 2, 3};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) { keys[i] = ordered_score_bits(logits[i]); }
+    const auto exchange = [&](int i, int j) {
+        const auto a = keys[i], b = keys[j];
+        const bool flip = a < b;
+        keys[i]         = max(a, b);
+        keys[j]         = min(a, b);
+        const int ii = slots[i], jj = slots[j];
+        slots[i]      = flip ? jj : ii;
+        slots[j]      = flip ? ii : jj;
+        const float v = logits[i], w = logits[j];
+        logits[i] = flip ? w : v;
+        logits[j] = flip ? v : w;
+    };
+    exchange(0, 1);
+    exchange(2, 3);
+    exchange(1, 2);
+    exchange(0, 1);
+    exchange(2, 3);
+    exchange(1, 2);
+
+    GroupPick pick{};
+    float first = 0.0F, selected = 0.0F, denominator = 0.0F;
+#pragma unroll
+    for (int rank = 0; rank < kTopK; ++rank) {
+        const unsigned local   = keys[0];
+        const unsigned best    = group_rank_max(local);
+        const unsigned winners = __ballot_sync(kFullWarpMask, local == best);
+        const int owner        = __ffs(winners) - 1;
+        // The next maximum need not wait for the owner index or either shuffle.
+        const bool take   = local == best && !(winners & below);
+        const int slot    = slots[0];
+        const float value = logits[0];
+#pragma unroll
+        for (int i = 0; i < 3; ++i) {
+            keys[i]   = take ? keys[i + 1] : keys[i];
+            slots[i]  = take ? slots[i + 1] : slots[i];
+            logits[i] = take ? logits[i + 1] : logits[i];
+        }
+        // Zero sorts strictly below ordered_score_bits(-infinity).
+        if (take) { keys[3] = 0; }
+        const int winner  = 4 * owner + __shfl_sync(kFullWarpMask, slot, owner);
+        const float score = __shfl_sync(kFullWarpMask, value, owner);
+        if (rank == 0) { first = score; }
+        denominator += expf(score - first);
+        if (rank == lane) {
+            pick.id  = winner;
+            selected = score;
+        }
+    }
+    if (lane < kTopK) {
+        ids[token * kTopK + lane] = pick.id;
+        pick.gain                 = scale[pick.id];
+        pick.probability          = expf(selected - first) / denominator;
+    }
+    return pick;
+}
+
+// Up to sixteen tokens, one warp per token can hold the rank and its
+// weight across the assignment scan. Do not wait on the indexed gain
+// load before starting that scan.
+template <int Warps>
+__global__ __launch_bounds__(Warps * 32) void small_t_group_queue_kernel(
+    RouterPartials router, float eps, const float* __restrict__ expert_scale, int tokens,
+    int* __restrict__ ids, float* __restrict__ route_weights, int* __restrict__ meta,
+    int* __restrict__ slot_assignment, int* __restrict__ packed_index) {
+    static_assert(Warps * 32 >= kExperts && Warps <= 16);
+    __shared__ __align__(16) int count[kExperts];
+    __shared__ __align__(16) int offsets[kExperts];
+    const int tid  = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    if (tid == 0) { pdl::trigger_dependents(); }
+    if (tid < kExperts) { count[tid] = 0; }
+    pdl::wait_for_dependencies();
+    __syncthreads();
+
+    GroupPick pick{};
+    int rank = 0;
+    if (warp < tokens) {
+        pick = group_pick(router, warp, eps, expert_scale, ids);
+        if (lane < kTopK) { rank = atomicAdd(&count[pick.id], 1); }
+    }
+    __syncthreads();
+    if (warp == 0) {
+        // The two prefixes fit side by side. There are at most 128
+        // assignments and at most 128 nonempty experts.
+        static_assert(Warps * kTopK <= 128 && kMetaOffsets == 0);
+        const int4 v   = load_vec<int4>(count + lane * 4);
+        const int c[4] = {v.x, v.y, v.z, v.w};
+        int total = 0, nonzero = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            total += c[i];
+            nonzero += c[i] > 0;
+        }
+        const int local = total | (nonzero << 16);
+        int prefix      = local;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int from = __shfl_up_sync(kFullWarpMask, prefix, o);
+            if (lane >= o) { prefix += from; }
+        }
+        int running = (prefix - local) & 0xffff;
+        int unique  = (prefix - local) >> 16;
+        int bases[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            bases[i] = running;
+            if (c[i]) { meta[kMetaUnique + unique++] = lane * 4 + i; }
+            running += c[i];
+        }
+        const int4 start = make_int4(bases[0], bases[1], bases[2], bases[3]);
+        store_vec(offsets + lane * 4, start);
+        // allocate_small_t_workspace aligns the start of meta to 256 bytes.
+        store_vec(meta + kMetaOffsets + lane * 4, start);
+        if (lane == 31) {
+            meta[kMetaOffsets + kExperts] = running;
+            meta[kMetaCount]              = unique;
+        }
+    }
+    __syncthreads();
+    if (warp < tokens && lane < kTopK) {
+        const int assignment      = warp * kTopK + lane;
+        const int packed          = offsets[pick.id] + rank;
+        route_weights[assignment] = pick.probability * pick.gain;
+        slot_assignment[packed]   = assignment;
+        packed_index[assignment]  = packed;
+    }
+}
+
 constexpr int kGroupThreads = 1024;
 
 __global__ __launch_bounds__(kGroupThreads) void small_t_group_kernel(
@@ -570,7 +736,31 @@ constexpr int kPaddedHidden = kGateChunksPerRow * kChunkStride;
 // Selected experts up to which the down planes are warmed: 16 of them are 18 MB of L2.
 constexpr int kPrefetchDownExperts = 16;
 
-__global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
+// Eight of eleven unrolled steps stay on one row. The others cross into the
+// next row at lanes 24, 16 and 8. The first row of the warp is a multiple of
+// four, so adding a row never carries out of the low five row bits.
+static_assert(kGateSteps == 11 && kGateRowsPerWarp == 4 && kGateChunksPerRow == 88);
+static_assert(kInter % 4 == 0 && kGatePairsPerBlock % 4 == 0 && kGateUpRows % 4 == 0);
+
+__device__ __forceinline__ int gate_row(int step, int lane) {
+    const int origin = step * 32 / kGateChunksPerRow;
+    const int left   = kGateChunksPerRow - step * 32 % kGateChunksPerRow;
+    return origin + int(left < 32 && lane >= left);
+}
+
+__device__ __forceinline__ void add_gate_step(float (&acc)[kGateRowsPerWarp], int step, int lane,
+                                              float value) {
+    const int origin = step * 32 / kGateChunksPerRow;
+    const int left   = kGateChunksPerRow - step * 32 % kGateChunksPerRow;
+#pragma unroll
+    for (int r = 0; r < kGateRowsPerWarp; ++r) {
+        if (r == origin) { acc[r] += left >= 32 || lane < left ? value : 0.0F; }
+        if (left < 32 && r == origin + 1) { acc[r] += lane >= left ? value : 0.0F; }
+    }
+}
+
+// At three resident blocks the compiler spills the live packed words between tokens.
+__global__ __launch_bounds__(256, 2) void small_t_gate_up_kernel(
     const __nv_bfloat16* __restrict__ x, const int* meta, const int* slot_assignment,
     const std::uint8_t* __restrict__ codes, const std::uint8_t* __restrict__ scales,
     const float* __restrict__ divisors, const std::uint8_t* __restrict__ down_codes,
@@ -590,15 +780,19 @@ __global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
     const int half               = warp >> 2;
     const std::int64_t first_row = static_cast<std::int64_t>(expert) * kGateUpRows + half * kInter +
                                    j0 + (warp & 3) * kGateRowsPerWarp;
-    const std::uint8_t* base = codes + first_row * (kHidden / 2);
+    const std::uint8_t* base      = codes + first_row * (kHidden / 2);
+    const std::int64_t scale_base = (first_row >> 7) * (kHiddenScaleTiles * 512) +
+                                    (first_row & 31) * 16 + ((first_row >> 5) & 3) * 4;
     uint4 code[kGateSteps];
     std::uint16_t scale[kGateSteps];
 #pragma unroll
     for (int step = 0; step < kGateSteps; ++step) {
-        const int chunk = step * 32 + lane;
-        code[step]      = load_vec<uint4>(base + chunk * 16);
-        scale[step]     = load_scale_pair<kHiddenScaleTiles>(
-            scales, first_row + chunk / kGateChunksPerRow, chunk % kGateChunksPerRow);
+        const int chunk  = step * 32 + lane;
+        code[step]       = load_vec<uint4>(base + chunk * 16);
+        const int row    = gate_row(step, lane);
+        const int column = chunk - row * kGateChunksPerRow;
+        const int at     = (column >> 1) * 512 + row * 16 + (column & 1) * 2;
+        scale[step]      = load_vec<std::uint16_t>(scales + scale_base + at);
     }
     if (prefetch_down != 0) {
         constexpr int kCodeLines  = kHidden * kInter / 2 / 128 / (kInter / kGatePairsPerBlock);
@@ -637,14 +831,17 @@ __global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
             float acc[kGateRowsPerWarp] = {};
 #pragma unroll
             for (int step = 0; step < kGateSteps; ++step) {
-                const int chunk = step * 32 + lane;
-                const int row   = chunk / kGateChunksPerRow;
-                const float value =
-                    chunk_dot_f32(opaque(code[step]), scale[step],
-                                  &x_shared[item][(chunk % kGateChunksPerRow) * kChunkStride]);
-#pragma unroll
-                for (int r = 0; r < kGateRowsPerWarp; ++r) { acc[r] += row == r ? value : 0.0F; }
+                const int chunk   = step * 32 + lane;
+                const int row     = gate_row(step, lane);
+                const float value = chunk_dot_f32(
+                    opaque(code[step]), scale[step],
+                    &x_shared[item][(chunk - row * kGateChunksPerRow) * kChunkStride]);
+                add_gate_step(acc, step, lane, value);
             }
+            // Keep the final positive zero after the last contribution to each
+            // earlier row, including when that contribution produced negative zero.
+#pragma unroll
+            for (int r = 0; r < kGateRowsPerWarp - 1; ++r) { acc[r] += 0.0F; }
 #pragma unroll
             for (int r = 0; r < kGateRowsPerWarp; ++r) {
                 const float value = warp_sum(acc[r]);
@@ -671,6 +868,12 @@ __global__ __launch_bounds__(256, 3) void small_t_gate_up_kernel(
 // token's packed slot.
 constexpr int kDownSetsPerBlock = 8;
 constexpr int kDownTokens       = 8;
+
+// Four lanes read 16 floats apiece from a 64-channel group. At packet i their starting banks
+// were 0, 16, 0, 16 (plus 4*i). Exchanging adjacent float4 packets in the upper 32 channels
+// gives the four lanes disjoint banks. Undo the exchange before each dot, preserving its order.
+// A 64-channel boundary starts a fresh permutation, including at the next activation row.
+static_assert(kInter % 64 == 0);
 
 __global__ __launch_bounds__(kDownSetsPerBlock * 32,
                              3) void small_t_down_kernel(const float* activation, const int* meta,
@@ -708,9 +911,10 @@ __global__ __launch_bounds__(kDownSetsPerBlock * 32,
         const int items = min(kDownTokens, count - token0);
         __syncthreads();
         for (int vector = tid; vector < items * (kInter / 4); vector += kDownSetsPerBlock * 32) {
-            const int item = vector / (kInter / 4);
-            const int at   = vector - item * (kInter / 4);
-            store_vec(&act[item][at * 4],
+            const int item   = vector / (kInter / 4);
+            const int at     = vector - item * (kInter / 4);
+            const int packet = at ^ ((at >> 3) & 1);
+            store_vec(&act[item][packet * 4],
                       load_vec<float4>(activation +
                                        static_cast<std::int64_t>(begin + token0 + item) * kInter +
                                        at * 4));
@@ -722,7 +926,8 @@ __global__ __launch_bounds__(kDownSetsPerBlock * 32,
 #pragma unroll
             for (int g = 0; g < kInterScaleTiles; ++g) {
                 acc = fmaf(decode_nvfp4_e4m3(loaded[g].scale),
-                           group_dot_f32(opaque(loaded[g].codes), &act[item][g * 64 + chunk * 16]),
+                           group_dot_f32(opaque(loaded[g].codes), &act[item][g * 64 + chunk * 16],
+                                         chunk >> 1),
                            acc);
             }
             acc = sum_over_row_lanes(acc);
@@ -837,8 +1042,13 @@ void launch_small_t(const Tensor& router_input, const Tensor& expert_input,
     auto* packed_index    = static_cast<int*>(workspace.packed_index.data);
     auto* activation      = static_cast<float*>(workspace.activation.data);
     auto* expert_out      = static_cast<float*>(workspace.expert_out.data);
-    CUDA_CHECK(pdl::launch_dependent({dim3(1), dim3(kGroupThreads), 0, stream},
-                                     small_t_group_kernel,
+    static_assert(kSmallTMax == 16 && kGroupThreads == 1024);
+    const int warps  = tokens <= 4 ? 4 : tokens <= 8 ? 8 : tokens <= kSmallTMax ? 16 : 32;
+    const auto group = warps == 4    ? small_t_group_queue_kernel<4>
+                       : warps == 8  ? small_t_group_queue_kernel<8>
+                       : warps == 16 ? small_t_group_queue_kernel<16>
+                                     : small_t_group_kernel;
+    CUDA_CHECK(pdl::launch_dependent({dim3(1), dim3(warps * 32), 0, stream}, group,
                                      RouterPartials{router_dot, router_square, 1, tokens}, eps,
                                      static_cast<const float*>(weights.expert_scale.data), tokens,
                                      ids, route_weights, meta, slot_assignment, packed_index));

@@ -22,7 +22,11 @@ enum class RopeKernelMode : std::int32_t {
     Vision2D,
 };
 
-static __device__ __constant__ float kTextRopeInvFrequency[32] = {
+struct TextRopeFrequencies {
+    float values[32];
+};
+
+inline constexpr TextRopeFrequencies kTextRopeTable{{
     1.000000000e+00F, 6.042963902e-01F, 3.651741273e-01F, 2.206734069e-01F, 1.333521432e-01F,
     8.058421878e-02F, 4.869675252e-02F, 2.942727176e-02F, 1.778279410e-02F, 1.074607828e-02F,
     6.493816316e-03F, 3.924189758e-03F, 2.371373706e-03F, 1.433012570e-03F, 8.659643234e-04F,
@@ -30,7 +34,9 @@ static __device__ __constant__ float kTextRopeInvFrequency[32] = {
     4.216965034e-05F, 2.548296748e-05F, 1.539926526e-05F, 9.305720409e-06F, 5.623413252e-06F,
     3.398208329e-06F, 2.053525026e-06F, 1.240937761e-06F, 7.498942093e-07F, 4.531583638e-07F,
     2.738419634e-07F, 1.654817100e-07F,
-};
+}};
+
+static __device__ __constant__ TextRopeFrequencies kTextRopeInvFrequency = kTextRopeTable;
 
 static __device__ __constant__ float kVisionRopeInvFrequency[18] = {
     1.000000000e+00F, 5.994842503e-01F, 3.593813664e-01F, 2.154434690e-01F, 1.291549665e-01F,
@@ -46,7 +52,7 @@ __device__ __forceinline__ void fixed_axis_frequency(int pair, int* axis, float*
         *frequency = kVisionRopeInvFrequency[pair % 18];
     } else {
         *axis      = Mode == RopeKernelMode::TextMrope ? pair % 3 : 0;
-        *frequency = kTextRopeInvFrequency[pair];
+        *frequency = kTextRopeInvFrequency.values[pair];
     }
 }
 

@@ -461,7 +461,7 @@ struct CombineKernel {
 };
 
 template <class Geo, int Bc>
-CombineKernel combine_kernel(int splits) {
+CombineKernel combine_kernel(int splits, int tokens, int window) {
     const int form = gemma4_combine_form(splits);
     CombineKernel picked;
     [&]<int... Forms>(std::integer_sequence<int, Forms...>) {
@@ -469,7 +469,8 @@ CombineKernel combine_kernel(int splits) {
             [&] {
                 constexpr Gemma4CombineForm f = kGemma4CombineForms[Forms];
                 if (Forms != form) { return; }
-                picked = {gemma4_attention_combine_kernel<Geo, Bc, f.warps, f.batch, f.registers>,
+                picked = {gemma4_combine_for<Geo, Bc, f.warps, f.batch, f.registers>(splits, tokens,
+                                                                                     window),
                           static_cast<unsigned>(f.warps * 32)};
             }(),
             ...);
@@ -806,8 +807,10 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
             // The combine launches under the attention grid's tail (programmatic dependent): its
             // launch and prologue leave the chain.
             const CombineKernel combine =
-                volta ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits)
-                      : combine_kernel<Geo, kGeoDecodeBc<Geo>>(plan.splits);
+                volta
+                    ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits, args.tokens,
+                                                                args.window)
+                    : combine_kernel<Geo, kGeoDecodeBc<Geo>>(plan.splits, args.tokens, args.window);
             CUDA_CHECK(pdl::launch({combine_grid, dim3(combine.threads), 0, stream},
                                    device_class().features.pdl, false, combine.kernel, row));
         }
