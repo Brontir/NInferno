@@ -27,7 +27,7 @@ namespace ninferno::ops::detail {
 // Whether a call of 2 to 16 tokens with BF16 activations leaves the shape's kernels for the
 // generic path: FP32 row scales at K = 5120 on Ada (the E4M3 mma.sync without TMA). The tiles
 // there hold one K stage: on an RTX 4090 [14336,5120] takes 90 us at 8 tokens and [16384,5120]
-// 104, the generic path 83 and 94 (an RTX 4070 is within 3 % either way).
+// 104, the generic path 83 and 94 (an RTX 4070 Ti is within 3 %).
 [[nodiscard]] inline bool fp8_narrow_generic(QType qtype, std::int32_t k, std::int32_t tokens) {
     if (qtype != QType::FP8_E4M3FN_ROW_F32 || k != 5120 || tokens < 2 || tokens > 16) return false;
     const auto features = generic::current_features();
