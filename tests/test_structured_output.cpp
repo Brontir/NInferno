@@ -1456,7 +1456,7 @@ void tool_parameters_contract() {
           "a combinator root is left to its branches");
 }
 
-// Two vendored xgrammar fixes. An optional regex group admits its tail only after its head
+// Vendored xgrammar fixes. An optional regex group admits its tail only after its head
 // (xgrammar #1032). The token trie keeps a token under another only when that one is its prefix:
 // a vocabulary sorted "ab", "cab" with nothing between had "cab" masked with the rejected "ab"
 // (xgrammar #1006).
@@ -1505,6 +1505,23 @@ void xgrammar_fixes_contract(const ConstraintCompiler& compiler) {
     request.fill_round({}, row.data(), row.size());
     check(allowed(row.data(), 1) && !allowed(row.data(), 0),
           "a token containing a rejected token (not as its prefix) is admitted");
+
+    // A token that ends in a UTF-8 lead no character of the following class can have: the mask
+    // must not admit what the matcher refuses (xgrammar #1207).
+    GrammarVocabulary overlong;
+    overlong.token_domain   = 5;
+    overlong.token_bytes    = {"<", "a\xE0", "a\n", "a>", "<|im_end|>"};
+    overlong.special        = {false, false, false, false, true};
+    overlong.stop_token_ids = {4};
+    const ConstraintCompiler leads(overlong);
+    grammar.definition = "root ::= \"<\" r [ \\n]* \">\"\nr ::= \"a\"";
+    RequestConstraint led(leads.compile(grammar), false);
+    const TokenId open[] = {0};
+    led.commit(open);
+    row.assign(led.mask_words(), 0U);
+    led.fill_round({}, row.data(), row.size());
+    check(!allowed(row.data(), 1) && allowed(row.data(), 2) && allowed(row.data(), 3),
+          "a token ending in an overlong UTF-8 lead is not admitted");
 }
 
 int main() {

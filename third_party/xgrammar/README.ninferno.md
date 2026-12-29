@@ -87,3 +87,9 @@ JSON-string regex whose counted repeat exceeds the unroll threshold (128) compil
 as a JSON-string regex too, so the subrule keeps the filter of `"`, `\` and control bytes (upstream
 v0.2.7 dropped it: a `{1,900}` pattern inside a strict string could end the string early). The same
 change as mlc-ai/xgrammar#949 (merged 2026-11-07); drop it when updating past that fix.
+
+Local change: `cpp/earley_parser.cc`, `UTF8CodepointRange` and its four callers, marked "NInferno
+(xgrammar #1207)": a character class outside an automaton (a lookahead) no longer keeps a UTF-8 lead
+that can only spell an overlong code point, so a mask does not admit a token (" " and the byte E0
+before a run of whitespace) that the matcher then refuses. The same change as the open upstream PR
+mlc-ai/xgrammar#1207; drop it once that is merged and released.
