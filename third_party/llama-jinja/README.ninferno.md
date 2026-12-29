@@ -33,6 +33,9 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   through untraced, and `src/text/jinja.cpp` hands its message on without the source name, so a
   template's refusal ("No user query found in messages.") reaches the client as written; genuine
   template errors keep the source name and the source-location trace.
+- Local: templates nested too deep are refused (400 levels and 10,000 tokens a tag in the parser,
+  3,000 statements inside one another at a render); a macro that calls itself without end took the
+  process down (#1782).
 - llama.cpp #29776 and #32396 (a scope holds what it sets and looks outward for the rest; a loop
   opens one for its filter only where it has a filter) and #32023 (a value is as large as its kind
   needs, literals and names are made once, a lookup copies no builtin table), ported by hand. Here a
