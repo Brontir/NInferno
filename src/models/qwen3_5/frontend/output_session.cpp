@@ -195,6 +195,10 @@ struct DecoderState {
     // bytes held while they match one.
     std::string content_header_pending;
     bool awaiting_content_header   = false;
+    bool joins_messages            = false; // join_messages
+    // The answer's message was ended by its control token and another message may continue the
+    // answer: that token and what follows it while it may be such a message's header.
+    std::string message_end_pending;
     // Non-whitespace content has been published.
     bool content_started = false;
     // A reasoning close was written where no reasoning is open and the answer has not begun.
@@ -404,6 +408,37 @@ void feed_content(DecoderState& state, std::string text, const StopPolicy& polic
                  best_match);
 }
 
+// An answer in several messages reads as one, a paragraph each: Muse Glimmer writes what it does
+// between its calls "to=commentary" and answers "to=user". Returns the text to publish as content,
+// or nothing while the held bytes may still be the end of one message and the next one's header.
+// Only a message ended by the control token itself counts; a call's header is left to the parser
+// of the calls, with that token before it.
+std::optional<std::string> join_messages(DecoderState& state, std::string_view text,
+                                         const OutputConventions& conventions, bool control_close) {
+    const std::string_view close = conventions.reasoning_close;
+    if (control_close && text.ends_with(close)) {
+        std::string before = std::move(state.message_end_pending);
+        before.append(text.substr(0, text.size() - close.size()));
+        state.message_end_pending = close;
+        return before;
+    }
+    if (state.message_end_pending.empty()) { return std::string(text); }
+    state.message_end_pending.append(text);
+    const std::string_view next = std::string_view(state.message_end_pending).substr(close.size());
+    bool partial                = false;
+    for (const std::string& header : conventions.content_open) {
+        if (next.starts_with(header)) {
+            std::string joined = state.content_started ? "\n\n" : "";
+            joined.append(next.substr(header.size()));
+            state.message_end_pending.clear();
+            return joined;
+        }
+        partial = partial || header.starts_with(next);
+    }
+    if (partial) { return std::nullopt; }
+    return std::exchange(state.message_end_pending, {});
+}
+
 void feed_decoded_text(DecoderState& state, std::string_view text, const StopPolicy& policy,
                        const OutputConventions& conventions, PublishedOutput& emitted,
                        std::uint32_t committed_tokens, StopMatch* best_match,
@@ -432,8 +467,14 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
         text                  = opened;
     }
     if (!state.in_reasoning) {
-        feed_content(state, std::string(text), policy, emitted, committed_tokens, best_match,
-                     conventions.content_open);
+        std::optional<std::string> content = std::string(text);
+        if (state.joins_messages) {
+            content = join_messages(state, text, conventions, control_close);
+        }
+        if (content && !content->empty()) {
+            feed_content(state, std::move(*content), policy, emitted, committed_tokens, best_match,
+                         conventions.content_open);
+        }
         return;
     }
     while (!state.reasoning_strip.empty() && !text.empty()) {
@@ -504,6 +545,8 @@ void terminalize(DecoderState& state, const StopPolicy& policy,
                      nullptr, conventions.content_open);
         state.open_pending.clear();
     }
+    // The output ended behind a message: its end is no content, nor is a header it cut short.
+    state.message_end_pending.clear();
     if (state.awaiting_content_header) {
         // The output ended on a prefix of a header: those bytes are content after all, unless
         // they are header markup the budget cut short (chat::is_cut_content_header).
@@ -539,6 +582,7 @@ DecoderState terminal_state(DecoderState state) {
     state.awaiting_open = false;
     state.content_header_pending.clear();
     state.awaiting_content_header = false;
+    state.message_end_pending.clear();
     state.stop_pending = {};
     state.terminal     = true;
     return state;
@@ -576,6 +620,7 @@ public:
         // An answer the model begins without reasoning may carry its header too.
         state.awaiting_content_header = !output.raw && !starts_in_reasoning &&
                                         !conventions->content_open.empty();
+        state.joins_messages          = !output.raw && !conventions->content_open.empty();
         state.quoted_close_is_text    = start.quoted_close_is_text;
         semantic.quoted_close_is_text = start.quoted_close_is_text;
         prefix_execution.tracking     = starts_in_reasoning;

@@ -907,8 +907,9 @@ int test_atem_missing_tags() {
                 got.emplace_back(call.name, Json::parse(call.arguments_json));
             }
             const std::string shown = seen + done.content;
+            const std::string gap   = before.empty() || item.content.empty() ? "" : "\n";
             failures += check(got == item.calls, "atem calls: " + item.label);
-            failures += check(shown == (item.calls.empty() ? text : before + item.content),
+            failures += check(shown == (item.calls.empty() ? text : before + gap + item.content),
                               "atem content: " + item.label + ": " + shown);
         }
     }

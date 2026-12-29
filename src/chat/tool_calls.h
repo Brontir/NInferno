@@ -74,6 +74,7 @@ struct ToolCallOutputContract {
 struct ParsedToolCallOutput {
     bool is_tool_call_response = false;
     std::string content;
+    bool content_follows_calls = false; // no text stands before the first call
     std::vector<GeneratedToolCall> tool_calls;
     ToolCallParseDiagnostics diagnostics;
 };

@@ -2870,6 +2870,82 @@ int test_harmony_analysis_ending_in_a_quotation() {
                  "an analysis ending in a quotation kept the answer");
 }
 
+// Muse Glimmer 1.5 addresses what it tells the user between its calls "to=commentary" and its
+// answer "to=user", a message each: the text reaches the client without their headers, and the
+// calls between them stay calls.
+int test_commentary_messages() {
+    FrontendResources source = resources(
+        "{%- for m in messages -%}<|start|>{{ m.role }}<|message|>{{ m.content }}<|eot|>"
+        "{%- endfor -%}{%- if false -%}<|start|>assistant to=self<|message|>r<|eom|>"
+        "<atem:function_calls><atem:invoke name=\"f\"></atem:invoke></atem:function_calls>"
+        "{%- endif -%}{%- if add_generation_prompt -%}<|start|>assistant{%- endif -%}");
+    nlohmann::json tokenizer_json = nlohmann::json::parse(source.tokenizer_json);
+    nlohmann::json config         = nlohmann::json::parse(source.tokenizer_config_json);
+    const std::array<std::pair<int, const char*>, 4> specials{
+        {{100, "<|start|>"}, {101, "<|message|>"}, {102, "<|eom|>"}, {103, "<|eot|>"}}};
+    for (const auto& [id, content] : specials) {
+        tokenizer_json["added_tokens"].push_back(added(id, content, true));
+        config["added_tokens_decoder"][std::to_string(id)] = decoder_added(content, true);
+    }
+    source.tokenizer_json         = tokenizer_json.dump();
+    source.tokenizer_config_json  = config.dump();
+    source.generation_config_json = R"({"eos_token_id":[103]})";
+    const Frontend frontend       = make_frontend(source, false);
+
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "hi"});
+    ninferno::PromptInput input;
+    input.messages.push_back(std::move(message));
+    input.options.continuation = ninferno::PromptContinuationMode::NewAssistantTurn;
+    input.options.tool_jsons.push_back(
+        R"({"type":"function","function":{"name":"run","parameters":{"type":"object",)"
+        R"("properties":{"command":{"type":"string"}},"required":["command"]}}})");
+    const auto prompt = frontend.prepare(std::move(input));
+
+    const auto call = [](const std::string& command) {
+        return "<|start|>assistant to=run<|message|><atem:function_calls>\n<atem:invoke "
+               "name=\"run\">\n<atem:parameter name=\"command\">" +
+               command + "</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+    };
+
+    struct Case {
+        std::string output;
+        std::string reasoning;
+        std::string content;
+        std::size_t calls;
+    };
+
+    int failures = 0;
+    for (const Case& item : std::vector<Case>{
+             {" to=commentary<|message|>I look.<|eom|>" + call("ls"), "", "I look.", 1},
+             {" to=self<|message|>Plan.<|eom|><|start|>assistant to=commentary<|message|>I look."
+              "<|eom|>" +
+                  call("ls") +
+                  "<|eom|><|start|>assistant to=commentary<|message|>And build.<|eom|>" +
+                  call("make"),
+              "Plan.", "I look.\nAnd build.", 2},
+             {" to=commentary<|message|>One.<|eom|><|start|>assistant to=user<|message|>Two.", "",
+              "One.\n\nTwo.", 0},
+             {" to=commentary<|message|>One.<|eom|>", "", "One.", 0},
+             {" to=commentary<|message|>One.<|eom|><|start|>assistant to=us", "", "One.", 0}}) {
+        auto session =
+            frontend.make_output_session(prompt, frontend.default_stop_policy(), {}, {}, true);
+        std::string reasoning, content;
+        for (const int id : frontend.tokenize_text(item.output + "<|eot|>")) {
+            (void)session.preview_model(std::array<ninferno::TokenId, 1>{id}, 4096U,
+                                        ninferno::FinishReason::OutputLimit);
+            const auto part = session.commit_preview();
+            reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+            content += channel_text(part, ninferno::OutputChannel::Content);
+        }
+        failures += check(reasoning == item.reasoning && content == item.content &&
+                              session.take_tool_calls().size() == item.calls,
+                          ("commentary: " + item.output + " gave: " + content).c_str());
+    }
+    return failures;
+}
+
 // tool_choice none on harmony (#578): the prompt carries the header steer (the harmony refusal
 // tag) where the model may open its analysis at the first token, never for a continuation nor on
 // another template; the request's constraint, built from this frontend's own grammar vocabulary,
@@ -4544,6 +4620,7 @@ int main() {
     failures += test_none_drop_tools_keeps_the_contract();
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
+    failures += test_commentary_messages();
     failures += test_harmony_analysis_ending_in_a_quotation();
     failures += test_none_harmony_header_steer();
     failures += test_explicit_leading_instruction_cache_boundary();

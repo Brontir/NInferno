@@ -1035,35 +1035,40 @@ std::uint32_t count_undeclared(const Contract& contract, const Calls& calls) {
 // keeps them too): a model that adds a remark after its call would otherwise lose the call and end
 // the agent's turn. A remark that leads to another call ("Now the tests:") keeps that call as
 // well: `parse_next(text, start, calls)` reads the calls from `start` on, `next_call(from)` finds
-// where they begin. Nothing is returned, and the whole output stays text, when what follows the
-// remark is no whole call of a declared tool, or stands in the remark's code (after an odd number
-// of backticks), which quotes one.
+// where they begin. False, and the whole output stays text, when the region holds no calls, or
+// what follows a remark is no whole call of a declared tool or stands in the remark's code (after
+// an odd number of backticks), which quotes one.
 template <class Calls, class NextCall, class ParseNext>
-std::optional<std::string> content_around_calls(const std::string& text, const CallRegion& region,
-                                                Calls& calls, ToolCallParseDiagnostics& diagnostics,
-                                                NextCall&& next_call, ParseNext&& parse_next) {
-    std::string content(rtrim_format_whitespace(std::string_view(text).substr(0, region.start)));
-    FallbackReason failure = region.failure;
-    std::size_t at         = region.start + calls.trailing;
+bool take_content_around_calls(const std::string& text, const CallRegion& region, Calls& calls,
+                               ParsedToolCallOutput& out, NextCall&& next_call,
+                               ParseNext&& parse_next) {
+    if (region.failure != FallbackReason::None &&
+        region.failure != FallbackReason::TrailingContent) {
+        return false;
+    }
+    out.content = rtrim_format_whitespace(std::string_view(text).substr(0, region.start));
+    out.content_follows_calls = out.content.empty();
+    FallbackReason failure    = region.failure;
+    std::size_t at            = region.start + calls.trailing;
     while (failure == FallbackReason::TrailingContent) {
         const std::size_t next = next_call(at);
         const std::string_view remark =
             trim_format_whitespace(std::string_view(text).substr(at, next - at));
-        diagnostics.trailing_content_bytes += static_cast<std::uint32_t>(remark.size());
-        if (!content.empty() && !remark.empty()) { content += '\n'; }
-        content += remark;
+        out.diagnostics.trailing_content_bytes += static_cast<std::uint32_t>(remark.size());
+        if (!out.content.empty() && !remark.empty()) { out.content += '\n'; }
+        out.content += remark;
         if (next == std::string::npos) { break; }
-        if (std::count(remark.begin(), remark.end(), '`') % 2 != 0) { return std::nullopt; }
+        if (std::count(remark.begin(), remark.end(), '`') % 2 != 0) { return false; }
         Calls more;
         failure = parse_next(next, more);
         if (failure != FallbackReason::None && failure != FallbackReason::TrailingContent) {
-            return std::nullopt;
+            return false;
         }
         calls.insert(calls.end(), std::make_move_iterator(more.begin()),
                      std::make_move_iterator(more.end()));
         at = next + more.trailing;
     }
-    return content;
+    return true;
 }
 
 ParsedToolCallOutput fallback(const std::string& text, ToolCallParseDiagnostics diagnostics = {}) {
@@ -1103,20 +1108,15 @@ ParsedToolCallOutput parse_qwen_calls(const std::string& text, std::size_t max_t
         find_call_region(text, first, open, [&](std::size_t start, bool enforce_names) {
             return parse(start, enforce_names, raw_calls);
         });
-    std::optional<std::string> content =
-        region.failure == FallbackReason::None || region.failure == FallbackReason::TrailingContent
-            ? content_around_calls(
-                  text, region, raw_calls, out.diagnostics,
-                  [&](std::size_t from) { return text.find(open, from); },
-                  [&](std::size_t start, RawCalls& more) { return parse(start, true, more); })
-            : std::nullopt;
-    if (!content) {
+    const bool complete = take_content_around_calls(
+        text, region, raw_calls, out, [&](std::size_t from) { return text.find(open, from); },
+        [&](std::size_t start, RawCalls& more) { return parse(start, true, more); });
+    if (!complete) {
         out.diagnostics                 = {};
         out.diagnostics.marker_seen     = true;
         out.diagnostics.fallback_reason = region.failure;
         return fallback(text, out.diagnostics);
     }
-    out.content = std::move(*content);
 
     out.tool_calls.reserve(raw_calls.size());
     for (const RawToolCall& raw : raw_calls) {
@@ -1789,6 +1789,10 @@ ToolCallOutputDecoder::finish_region(bool cut_off, std::optional<std::string_vie
 ToolCallOutputDecoder::Terminal ToolCallOutputDecoder::take_calls(ParsedToolCallOutput parsed) {
     held_.clear();
     tool_region_.clear();
+    // Text after the calls is a paragraph of its own behind the text published before them.
+    if (emitted_text_ && parsed.content_follows_calls && !parsed.content.empty()) {
+        parsed.content.insert(0, 1, '\n');
+    }
     return Terminal{.content     = std::move(parsed.content),
                     .tool_calls  = std::move(parsed.tool_calls),
                     .diagnostics = parsed.diagnostics};
@@ -2065,20 +2069,15 @@ ParsedToolCallOutput parse_calls(const std::string& text, std::string_view open,
         find_call_region(text, first, open, [&](std::size_t start, bool enforce_names) {
             return parse(start, enforce_names, calls);
         });
-    std::optional<std::string> content =
-        region.failure == FallbackReason::None || region.failure == FallbackReason::TrailingContent
-            ? content_around_calls(
-                  text, region, calls, out.diagnostics,
-                  [&](std::size_t from) { return text.find(open, from); },
-                  [&](std::size_t start, ParsedCalls& more) { return parse(start, true, more); })
-            : std::nullopt;
-    if (!content) {
+    const bool complete = take_content_around_calls(
+        text, region, calls, out, [&](std::size_t from) { return text.find(open, from); },
+        [&](std::size_t start, ParsedCalls& more) { return parse(start, true, more); });
+    if (!complete) {
         out.diagnostics                 = {};
         out.diagnostics.marker_seen     = true;
         out.diagnostics.fallback_reason = region.failure;
         return fallback(text, out.diagnostics);
     }
-    out.content                      = std::move(*content);
     out.diagnostics.undeclared_calls = count_undeclared(contract, calls);
     out.tool_calls.reserve(calls.size());
     for (ParsedCall& call : calls) {
@@ -3298,20 +3297,15 @@ public:
         // No quoted-marker retry: an undeclared name is a call (find_call_region).
         RawCalls raw_calls;
         const FallbackReason failure = parse_from(start, raw_calls);
-        std::optional<std::string> content =
-            failure == FallbackReason::None || failure == FallbackReason::TrailingContent
-                ? content_around_calls(
-                      text, CallRegion{start, failure}, raw_calls, out.diagnostics,
-                      [&](std::size_t from) { return find_call_message(text, from, contract); },
-                      parse_from)
-                : std::nullopt;
-        if (!content) {
+        const bool complete          = take_content_around_calls(
+            text, CallRegion{start, failure}, raw_calls, out,
+            [&](std::size_t from) { return find_call_message(text, from, contract); }, parse_from);
+        if (!complete) {
             out.diagnostics                 = {};
             out.diagnostics.marker_seen     = true;
             out.diagnostics.fallback_reason = failure;
             return fallback(text, out.diagnostics);
         }
-        out.content                      = std::move(*content);
         out.diagnostics.undeclared_calls = count_undeclared(contract, raw_calls);
         out.tool_calls.reserve(raw_calls.size());
         for (const RawToolCall& raw : raw_calls) {

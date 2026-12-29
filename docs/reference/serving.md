@@ -1067,6 +1067,8 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   closed parameter or a whole list or object (`closed_calls`). An argument that may be a string and has
   no closing tag may be unfinished: that output stays text. A message without a body is a call without
   arguments when the tool requires none, and a tool's name written twice (`run.run`) is that tool.
+  What the model addresses to `commentary` (text for the user between calls) and to `user` is one
+  answer, a paragraph for each message.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 
