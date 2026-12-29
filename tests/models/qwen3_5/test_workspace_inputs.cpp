@@ -1752,7 +1752,18 @@ void moe_by_phase(const DeviceClass& device, const Layout& layout) {
         std::cout << name << "\n  by phase: " << bytes(by_phase)
                   << "\n  SparseMoe: " << bytes(sparse) << "\n  generic: " << bytes(generic)
                   << '\n';
-        check(by_phase.text_prefill == sparse.text_prefill,
+        const auto moe_region = [](const detail::WorkspacePlan& p) {
+            std::size_t widest = 0;
+            for (const WorkspaceRegion& r : p.text_prefill_regions) {
+                if (r.op == "L00.ffn") { widest = std::max(widest, r.bytes); }
+            }
+            return widest;
+        };
+        std::cout << "  a prompt's MoE region: " << moe_region(by_phase) << ", SparseMoe "
+                  << moe_region(sparse) << ", generic " << moe_region(generic) << '\n';
+        check(moe_region(by_phase) == moe_region(sparse) &&
+                  moe_region(by_phase) != moe_region(generic) &&
+                  by_phase.text_prefill == sparse.text_prefill,
               name + ": a prompt's arena is not SparseMoe's");
         check(by_phase.ordinary_round == generic.ordinary_round &&
                   by_phase.mtp_round == generic.mtp_round,
