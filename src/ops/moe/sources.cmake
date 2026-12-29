@@ -59,3 +59,8 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/moe_gemm_ggml_iq3xxs_frag.cu"
   "${CMAKE_CURRENT_LIST_DIR}/moe_gemm_ggml_iq2s_frag.cu"
 )
+
+# This projection belongs only to a shared expert and has no cross-object
+# device calls. Keep the existing RDC link groups and the dense kernels intact.
+ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/moe_shared_gate.cu")

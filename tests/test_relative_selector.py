@@ -134,6 +134,25 @@ class RelativeSelector(unittest.TestCase):
                 compared += 1
         self.assertGreater(compared, 60)
 
+    def test_packet_finish_preserves_the_fitted_schedule_cost(self):
+        # Four token tiles cover all these widths in one pass. The plain
+        # schedule priced by the fit has the same cost and residency at
+        # every width, even when execution switches to the cooperative finish.
+        if self.fitted != 86:
+            self.skipTest("packet finish is an Ampere implementation")
+        target = "rmma.m1.n4.w1x4"
+        for ep, n, k in (("add", 5120, 6144), ("store", 16384, 5120)):
+            rows = self.query([projection(self.pci, format="fp8r32", epilogue=ep,
+                                          policy="a16", n=n, k=k, tokens=t,
+                                          relative=True, features_for=[target])
+                               for t in (16, 17, 24, 25, 32)])
+            inputs = [r["relative_inputs"][0] for r in rows]
+            # raw[] in relative_score.cpp: cost/stream, bank pressure and waves/CTA.
+            for i in (43, 61, 62):
+                self.assertGreater(inputs[0][i], 0)
+                for x in inputs[1:]:
+                    self.assertEqual(inputs[0][i], x[i])
+
     def test_the_fit_was_raced_on_this_builds_kernels(self):
         # An aged fit keeps ranking, and nothing else would say so before a release ships it:
         # a kernel change either comes with its races or is listed with its reason.

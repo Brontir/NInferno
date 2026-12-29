@@ -125,7 +125,8 @@ detail::KVCacheAppendPrefixPlan validate_projected(const KVCachePrefixProjection
                                                    const Tensor& positions, const Tensor& counts,
                                                    const Tensor& selectors,
                                                    KVCacheAppendPrefixExecutionEnvelope envelope,
-                                                   int d, bool quantized) {
+                                                   int d, bool quantized,
+                                                   bool single_ring = false) {
     const auto plan =
         validate_metadata(positions, counts, selectors, envelope, positions.ne[0], positions.ne[1]);
     const auto columns = static_cast<std::int64_t>(positions.ne[0]) * positions.ne[1];
@@ -152,11 +153,12 @@ detail::KVCacheAppendPrefixPlan validate_projected(const KVCachePrefixProjection
     };
     using Transform = KVCachePrefixProjection::Transform;
     vector(src.k_norm, d, DType::BF16);
-    if (quantized) {
-        if ((src.transform != Transform::DraftRope && src.transform != Transform::DraftFold) ||
+    if (quantized || (single_ring && src.transform == Transform::DraftRope)) {
+        if (d != kHeadDim ||
+            (src.transform != Transform::DraftRope && src.transform != Transform::DraftFold) ||
             src.k_bias.data || src.v_bias.data || src.inv_freq.data || src.rotary_scale != 1.f ||
             !aligned_to(src.k_norm.data, 4)) {
-            throw std::invalid_argument("kv_cache_append_prefix: invalid G64 draft transform");
+            throw std::invalid_argument("kv_cache_append_prefix: invalid draft transform");
         }
         return plan;
     }
@@ -336,8 +338,8 @@ void kv_cache_append_prefix(const KVCachePrefixProjection& source, const Tensor&
     if (cache.num_kv_heads != kKVHeads) {
         throw std::invalid_argument("kv_cache_append_prefix: expected eight KV heads");
     }
-    const auto plan =
-        validate_projected(source, positions, counts, lanes, envelope, cache.head_dim, cache.int8);
+    const auto plan = validate_projected(source, positions, counts, lanes, envelope, cache.head_dim,
+                                         cache.int8, true);
     detail::append_projected_prefix_launch(source, positions, counts, lanes, cache.k, cache.v,
                                            nullptr, static_cast<int>(cache.capacity),
                                            static_cast<int>(cache.padded_capacity), plan, stream);

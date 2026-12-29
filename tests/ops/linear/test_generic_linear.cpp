@@ -3469,6 +3469,105 @@ int main() {
         failures += check_mmq_code_sums(f);
     }
 
+    // IQ1_S: a partial final row tile and one 256-value block leave empty K
+    // warps. Exercise both sides of the one-tile latency boundary and a
+    // full 5120-value reduction, including a non-default gate.
+    {
+        const auto& f = format_of(QType::GGML_IQ1_S);
+        for (const int index : {0, 1}) {
+            if (!on_build(f) || !rmma_compiled(f.qtype, index, 256)) continue;
+            const generic::Route route{generic::Family::RegisterMma,
+                                       static_cast<std::uint8_t>(index)};
+            for (const int tokens : {1, 7, 8, 9}) {
+                for (const Op op : {Op::Linear, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    failures += check_case(f, op, 65, 256, tokens, ops::LinearPolicy::A16Only, 107U,
+                                           &route, ActivationCompute::A16);
+                }
+            }
+            failures += check_case(f, Op::SwiGlu, 144, 5120, 6, ops::LinearPolicy::A16Only, 109U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
+    // Q3_K Store, four-way reduction. The complete tile needs two m16
+    // fragments and at least one full four-warp K step. Also force its
+    // neighboring fallback shapes through the same public route.
+    {
+        const auto& f = format_of(QType::GGML_Q3_K);
+        const generic::Route route{generic::Family::RegisterMma, 0};
+        if (on_build(f) && rmma_compiled(f.qtype, 0, 512)) {
+            for (const int tokens : {1, 2, 6, 7, 8, 9}) {
+                for (const int rows : {31, 32, 48, 64}) {
+                    for (const int k : {256, 512, 768, 1536}) {
+                        failures +=
+                            check_case(f, Op::Linear, rows, k, tokens, ops::LinearPolicy::A16Only,
+                                       127U, &route, ActivationCompute::A16);
+                    }
+                }
+            }
+            failures += check_case(f, Op::Linear, 96, 5120, 6, ops::LinearPolicy::A16Only, 131U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
+    // FP8 row-F32, one 16-row tile split over four K warps and four token tiles.
+    // Peel a partial K step on each possible warp, including an empty full-step loop.
+    // Exercise both latency widths, the real 5120x6144 Add and a 16384x5120 Store.
+    {
+        const auto& f = format_of(QType::FP8_E4M3FN_ROW_F32);
+        const generic::Route route{generic::Family::RegisterMma, 15};
+        if (on_build(f) && rmma_compiled(f.qtype, route.schedule, 16)) {
+            for (const int k : {16, 80, 160, 240, 512, 6160}) {
+                failures += check_case(f, Op::Add, 65, k, 31, ops::LinearPolicy::A16Only, 89U,
+                                       &route, ActivationCompute::A16);
+                failures += check_case(f, Op::Linear, 65, k, 23, ops::LinearPolicy::A16Only, 91U,
+                                       &route, ActivationCompute::A16);
+            }
+            for (const int tokens : {16, 17, 32, 33}) {
+                failures += check_case(f, Op::Add, 65, 6160, tokens, ops::LinearPolicy::A16Only,
+                                       95U, &route, ActivationCompute::A16);
+            }
+            for (const int tokens : {16, 17, 24, 25}) {
+                for (const auto op : {Op::Linear, Op::Relu2}) {
+                    failures += check_case(f, op, 65, 6160, tokens, ops::LinearPolicy::A16Only, 99U,
+                                           &route, ActivationCompute::A16);
+                }
+            }
+            failures += check_case(f, Op::Linear, 16384, 5120, 24, ops::LinearPolicy::A16Only, 101U,
+                                   &route, ActivationCompute::A16);
+            failures += check_case(f, Op::Add, 5120, 6144, 24, ops::LinearPolicy::A16Only, 97U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
+    // Q4_K / Q5_K Store, the eight- and sixteen-way K orders. Force
+    // both sides of each complete-tile, wave, width and K boundary.
+    for (const QType qtype : {QType::GGML_Q4_K, QType::GGML_Q5_K}) {
+        const auto& f = format_of(qtype);
+        if (!on_build(f)) continue;
+        const int sms = ninferno::device_class().sms;
+        for (const int schedule : {1, 19}) {
+            const auto info = generic::rmma_schedule_info(schedule);
+            const int rows  = 16 * (info.warps_k == 16 ? sms : sms + 1);
+            const int k     = 256 * info.warps_k;
+            if (!rmma_compiled(qtype, schedule, k)) continue;
+            const generic::Route route{generic::Family::RegisterMma,
+                                       static_cast<std::uint8_t>(schedule)};
+            for (const int tokens : {1, 2, 3, 4, 5}) {
+                failures += check_case(f, Op::Linear, rows, k, tokens, ops::LinearPolicy::A16Only,
+                                       137U, &route, ActivationCompute::A16);
+            }
+            for (const int n : {rows - 16, rows - 1, rows + 16}) {
+                failures += check_case(f, Op::Linear, n, k, 4, ops::LinearPolicy::A16Only, 139U,
+                                       &route, ActivationCompute::A16);
+            }
+            for (const int cols : {k - 256, k + 256, 2 * k, 4 * k, 4 * k + k / 2}) {
+                failures += check_case(f, Op::Linear, rows, cols, 3, ops::LinearPolicy::A16Only,
+                                       149U, &route, ActivationCompute::A16);
+            }
+        }
+    }
+
     // 3. Every compiled route qualified on one awkward shape per format and epilogue.
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;

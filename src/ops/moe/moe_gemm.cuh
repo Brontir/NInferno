@@ -98,6 +98,7 @@ __global__
 __launch_bounds__(Schedule::kThreads,
                   S == Stage::Router ? 1 : Schedule::kMinBlocks) void moe_gemm_kernel(GemmArgs a) {
     constexpr bool kRelocated = false;
+    constexpr bool kSingleSubtile = false;
 #include "ops/moe/moe_gemm_body.inc"
 }
 
@@ -107,6 +108,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
                                  ? 1
                                  : Schedule::kMinBlocks) void relocated_moe_gemm(GemmArgs a) {
     constexpr bool kRelocated = true;
+    constexpr bool kSingleSubtile = false;
 #include "ops/moe/moe_gemm_body.inc"
 }
 

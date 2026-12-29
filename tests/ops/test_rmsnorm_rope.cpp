@@ -281,6 +281,47 @@ int expect_pair_refused(int query_heads, int key_heads) {
     return 1;
 }
 
+// Compare the active K warps in a full and a partial pair CTA against a single-K launch.
+// The gains are signed and different for Q and K. The integer positions straddle 2^24.
+int check_d128_key_groups() {
+    constexpr int width = 7, batch = 3, tokens = width * batch;
+    constexpr int row = kHeadDim * kKeyHeads;
+    const auto keys   = bf16_bits(make_bf16_values(tokens * row, 0x1251U, -3.F, 3.F));
+    auto k_gain       = to_device(bf16_bits(make_bf16_values(kHeadDim, 0x1252U, -2.F, 2.F)));
+    auto q_gain       = to_device(bf16_bits(make_bf16_values(kHeadDim, 0x1253U, -2.F, 2.F)));
+    auto pos          = to_device(make_positions(tokens, (1 << 24) - width));
+    auto ref          = to_device(keys);
+    Tensor single(ref.p, DType::BF16, {kHeadDim, kKeyHeads, tokens});
+    const Tensor k_weight(k_gain.p, DType::BF16, {kHeadDim});
+    const Tensor q_weight(q_gain.p, DType::BF16, {kHeadDim});
+    ops::rmsnorm_rope(Tensor(pos.p, DType::I32, {tokens}), k_weight, single, nullptr);
+    cuda_synchronize();
+    const auto expected = from_device<std::uint16_t>(ref, keys.size());
+
+    const Tensor positions(pos.p, DType::I32, {width, batch});
+    int failures = 0;
+    for (const auto& [qh, kh] : {std::pair{16, 2}, std::pair{32, 8}}) {
+        const int live = kh * kHeadDim;
+        std::vector<std::uint16_t> input(tokens * live), target(tokens * live);
+        for (int t = 0; t < tokens; ++t) {
+            std::copy_n(keys.data() + t * row, live, input.data() + t * live);
+            std::copy_n(expected.data() + t * row, live, target.data() + t * live);
+        }
+        GuardedDeviceBuffer k_buf(input.size() * sizeof(std::uint16_t));
+        k_buf.copy_from_host(input.data(), k_buf.bytes());
+        auto q_buf =
+            to_device(bf16_bits(make_bf16_values(tokens * qh * kHeadDim, 0x1254U, -1.F, 1.F)));
+        Tensor q(q_buf.p, DType::BF16, {kHeadDim, qh, width, batch});
+        Tensor k(k_buf.data(), DType::BF16, {kHeadDim, kh, width, batch});
+        ops::rmsnorm_rope(positions, q_weight, k_weight, q, k, nullptr);
+        cuda_synchronize();
+        failures += verify_exact("D128 paired K versus single K",
+                                 from_device<std::uint16_t>(k_buf.data(), target.size()), target);
+        failures += k_buf.verify_guards("D128 K guards");
+    }
+    return failures;
+}
+
 int run_single_case(int tokens, int first_position, std::uint32_t seed, bool graph = false) {
     const std::size_t count     = static_cast<std::size_t>(kHeadDim) * kKeyHeads * tokens;
     const auto input            = make_bf16_values(count, seed, -4.0F, 4.0F);
@@ -465,14 +506,15 @@ int run_text_case(int query_heads, int key_heads, int tokens, int first_position
 // A prefill chunk may be any positive multiple of 128, so the Op has to take widths far past the
 // ones the oracle can afford to check. Here the reference is the split route only: the FP64 oracle
 // already covers the arithmetic at the widths above, and what is at stake here is dispatch.
-int run_text_wide_case(int query_heads, int key_heads, int tokens, std::uint32_t seed) {
+int run_text_wide_case(int query_heads, int key_heads, int tokens, std::uint32_t seed,
+                       int first_position = 0) {
     const std::size_t q_count = static_cast<std::size_t>(kTextHeadDim) * query_heads * tokens;
     const std::size_t k_count = static_cast<std::size_t>(kTextHeadDim) * key_heads * tokens;
     const auto q_bits         = bf16_bits(make_bf16_values(q_count, seed, -4.0F, 4.0F));
     const auto k_bits         = bf16_bits(make_bf16_values(k_count, seed + 1U, -4.0F, 4.0F));
     const auto q_weight_bits  = bf16_bits(make_bf16_values(kTextHeadDim, seed + 2U, 0.25F, 1.75F));
     const auto k_weight_bits  = bf16_bits(make_bf16_values(kTextHeadDim, seed + 3U, 0.25F, 1.75F));
-    const auto positions      = make_positions(tokens, 0);
+    const auto positions      = make_positions(tokens, first_position);
 
     DeviceBuffer q_in_device     = to_device(q_bits);
     DeviceBuffer k_in_device     = to_device(k_bits);
@@ -538,6 +580,7 @@ int main() {
                                       0x1100U + width * 8 + batch, false, 16, 2);
     failures += run_pair_case(3, 3, 0, 0x1101U, true, 16, 2);
     failures += run_pair_case(16, 8, 262000, 0x1102U, true, 16, 2);
+    failures += check_d128_key_groups();
     failures += expect_pair_refused(16, 8);
     failures += expect_pair_refused(32, 2);
     failures += expect_pair_refused(24, 4);
@@ -568,6 +611,10 @@ int main() {
     // calls and the oracle, including the final CTA with only one live head at 24+4.
     failures += run_text_case(16, 2, 256, 131'072, 0x3102U, true);
     failures += run_text_case(24, 4, 256, 262'000, 0x4102U, true);
+    // Check both frequency tables through the large-angle reduction against the split route.
+    constexpr auto last = std::numeric_limits<std::int32_t>::max();
+    failures += run_text_wide_case(16, 2, 32, 0x5003U, last - 31);
+    failures += run_text_wide_case(24, 4, 17, 0x5004U, 1 << 24);
     // Past the widths the FP64 oracle can afford, and past any ceiling of our own: a prefill
     // chunk is only required to be a positive multiple of 128.
     failures += run_text_wide_case(16, 2, 8320, 0x5001U);

@@ -7,42 +7,53 @@
 #include <cstdint>
 
 namespace ninferno::ops {
-// A CTA owns up to eight heads of one token, one warp per complete head. The pair form spends
-// QHeads / 8 CTAs on the query heads and ceil(KHeads / 8) on the key heads (32/8: four and one;
-// 16/2: two and one, the key CTA with two live warps); the single-K form (QHeads 0) uses one CTA.
+// The last two warps prepare all 64 angles and gains while the first eight normalize
+// independent heads. Every lane of each producer reads a different frequency.
+inline constexpr int kD128HeadThreads  = 8 * kWarpSize;
+inline constexpr int kD128Pairs        = 64;
+inline constexpr int kD128BlockThreads = kD128HeadThreads + kD128Pairs;
+static __device__ __align__(128) const DflashRopeFrequencies kD128Frequencies = kDflashRopeTable;
+
 template <int QHeads, int KHeads>
-__global__ __launch_bounds__(256) void rmsnorm_rope_d128_kernel(
+__global__ __launch_bounds__(kD128BlockThreads) void rmsnorm_rope_d128_kernel(
     const std::int32_t* __restrict__ positions, const __nv_bfloat16* __restrict__ q_norm,
     const __nv_bfloat16* __restrict__ k_norm, __nv_bfloat16* __restrict__ q,
     __nv_bfloat16* __restrict__ k) {
     static_assert(QHeads % 8 == 0 && KHeads >= 1 && KHeads <= 8);
-    constexpr int kPairs    = 64;
     constexpr int kQueryCta = QHeads / 8;
     const int token         = blockIdx.x;
     const bool query        = static_cast<int>(blockIdx.y) < kQueryCta;
-    const int head =
-        (query ? static_cast<int>(blockIdx.y) * 8 : 0) + static_cast<int>(threadIdx.x) / 32;
-    const int lane     = threadIdx.x % 32;
-    auto* data         = reinterpret_cast<__nv_bfloat162*>(query ? q : k);
-    const auto* weight = reinterpret_cast<const __nv_bfloat162*>(query ? q_norm : k_norm);
-    __shared__ float cos_cache[kPairs];
-    __shared__ float sin_cache[kPairs];
-    __shared__ __nv_bfloat162 weight_cache[kPairs];
-    if (threadIdx.x < kPairs) {
-        const int pair = threadIdx.x;
-        dflash_rope_sincos(positions, token, pair, &sin_cache[pair], &cos_cache[pair]);
-        weight_cache[pair] = weight[pair];
+    const int tid           = threadIdx.x;
+    const int head          = (query ? static_cast<int>(blockIdx.y) * 8 : 0) + tid / kWarpSize;
+    const int lane          = tid % kWarpSize;
+    auto* data              = reinterpret_cast<__nv_bfloat162*>(query ? q : k);
+    const auto* weight      = reinterpret_cast<const __nv_bfloat162*>(query ? q_norm : k_norm);
+    __shared__ __align__(16) float cos_cache[kD128Pairs], sin_cache[kD128Pairs];
+    __shared__ __nv_bfloat162 weight_cache[kD128Pairs];
+
+    const auto base = (std::int64_t(token) * (query ? QHeads : KHeads) + head) * kD128Pairs;
+    const bool live = tid < kD128HeadThreads && (query || head < KHeads);
+    detail::D128Scaled scaled{};
+    if (live) { scaled = detail::d128_scale(data[base + lane], data[base + lane + 32]); }
+    if (tid >= kD128HeadThreads) {
+        const int pair         = tid - kD128HeadThreads;
+        weight_cache[pair]     = weight[pair];
+        const double frequency = __ldg(kD128Frequencies.values + pair);
+        rope_angle_sincos(static_cast<double>(positions[token]) * frequency, sin_cache + pair,
+                          cos_cache + pair);
     }
+    // The partially filled key CTA still needs both producers. No warp leaves before this point.
     __syncthreads();
-    if (!query && head >= KHeads) { return; }
-    const std::int64_t base =
-        (static_cast<std::int64_t>(token) * (query ? QHeads : KHeads) + head) * kPairs;
-    const auto out    = detail::rmsnorm_rope_d128_head(data[base + lane], data[base + lane + 32],
-                                                       weight_cache[lane], weight_cache[lane + 32],
-                                                       cos_cache, sin_cache, lane);
+    if (!live) return;
+    const auto out = detail::rmsnorm_rope_d128_head(
+        scaled, weight_cache[lane], weight_cache[lane + 32], cos_cache, sin_cache, lane);
     data[base + lane] = out.first;
     data[base + lane + 32] = out.second;
 }
+
+// Every warp reads all 32 distinct text frequencies. Read one aligned 128-byte span
+// with coalesced loads. Standalone kernels keep the existing constant-space table.
+static __device__ __align__(128) const TextRopeFrequencies kFusedTextFrequencies = kTextRopeTable;
 
 // Text form: D=256 heads, rotary width 64, out of place. One warp owns one head; HeadsPerBlock
 // warps share a block. The Q and K heads of one token are laid out as one combined range so a
@@ -83,7 +94,8 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
     const bool low = lane < kHalfPair;
     const int pair = (lane & (kHalfPair - 1)) * 2 + (low ? 0 : 1);
     float s, c;
-    fixed_sincos<RopeKernelMode::Text1D>(positions, tokens, token, pair, &s, &c);
+    const float frequency = __ldg(kFusedTextFrequencies.values + pair);
+    sincosf(static_cast<float>(positions[token]) * frequency, &s, &c);
     const float other_s = __shfl_xor_sync(kFullWarpMask, s, kHalfPair);
     const float other_c = __shfl_xor_sync(kFullWarpMask, c, kHalfPair);
     output[base + lane] =

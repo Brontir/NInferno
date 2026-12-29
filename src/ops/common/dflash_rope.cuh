@@ -8,7 +8,13 @@
 namespace ninferno::ops {
 
 // D128 full-head 1-D RoPE frequencies for theta=1e7.
-static __device__ __constant__ double kDflashRopeInvFrequency[64] = {
+struct DflashRopeFrequencies {
+    double values[64];
+
+    __device__ __forceinline__ double operator[](int pair) const { return values[pair]; }
+};
+
+inline constexpr DflashRopeFrequencies kDflashRopeTable{{
     1.00000000000000000e+00, 7.77365030238775789e-01, 6.04296390238132863e-01,
     4.69758881670649164e-01, 3.65174127254837722e-01, 2.83873596475875456e-01,
     2.20673406908458991e-01, 1.71543789634287902e-01, 1.33352143216332403e-01,
@@ -31,7 +37,9 @@ static __device__ __constant__ double kDflashRopeInvFrequency[64] = {
     5.82941534713607427e-07, 4.53158363760081793e-07, 3.52269465147310129e-07,
     2.73841963426436139e-07, 2.12875166179637264e-07, 1.65481709994318135e-07,
     1.28639694493697462e-07,
-};
+}};
+
+static __device__ __constant__ DflashRopeFrequencies kDflashRopeInvFrequency = kDflashRopeTable;
 
 // sin and cos of an FP64 RoPE angle: the reduction to [-pi, pi] in FP64 (a position near 2^18
 // times a frequency near 1 leaves an FP32 product a few hundredths of a radian off), the sine and

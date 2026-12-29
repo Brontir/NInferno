@@ -1,7 +1,10 @@
 #pragma once
 
+#include "ops/common/math.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/linear/q4/q4_schedule.cuh"
+
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 
@@ -20,6 +23,25 @@ __device__ __forceinline__ int q4_sliced_k_swizzle(int row, int col) {
     return (((col >> 3) ^ (row & 7)) << 3) | (col & 7);
 }
 
+// NINFERNO-SPECIAL(arch:sm75): mma_bf16_prepared consumes f16 A packets on Turing.
+// Every nibble is an exact integer in both types. Form 1024 + (n ^ 8) and subtract
+// 1032 directly in f16, skipping emulated BF16 subtraction and conversion.
+__device__ __forceinline__ void q4_sliced_k_prepare_a(unsigned word, unsigned (&out)[4]) {
+    if constexpr (NINFERNO_SM75_MMA) {
+        constexpr unsigned kBias = 0x64086408U;
+        const unsigned high      = word >> 4;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const unsigned pair   = __byte_perm(word, high, 0x0400U + i * 0x0101U);
+            const unsigned biased = (pair & 0x000f000fU) ^ kBias;
+            const __half2 value   = __hsub2(half2_from_bits(biased), half2_from_bits(kBias));
+            out[i]                = *reinterpret_cast<const unsigned*>(&value);
+        }
+    } else {
+        Q4MmaDecodeAtom::decode_eight(word, out);
+    }
+}
+
 template <class Schedule, bool Full, bool FullTokens, class Output, class Epilogue, class RowPolicy>
 __global__
 __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sliced_k_mma_kernel(
@@ -33,11 +55,19 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
     constexpr int MT = Schedule::kMmaRows;
     constexpr int NT = Schedule::kMmaTokens;
 
+    // One or two row fragments fit in registers with the signed half packets.
+    // Each K warp owns the corresponding scales, codes and activation columns.
+    constexpr bool kDirect = NINFERNO_SM75_MMA && Full && W == 4 && S == 1 &&
+                             ((NT == 1 && R == 16) || (NT >= 2 && NT <= 4 && R == 32)) &&
+                             RowPolicy::kOutputRowsPerCta * 2 == R && Schedule::kStaticK != 0 &&
+                             Schedule::kReduction == Q4SlicedKReduction::Pairwise;
+
     // A code row holds the W warps' 32-byte groups and a 32-byte pad: a half-warp's 64-bit code
     // loads span four rows, and the pad staggers them by eight banks (row stride 32 or 96 mod 128)
     // where W * 32 bytes alone would put all four on the same banks.
     constexpr int kCodeRow = W * 32 + Schedule::kCodeRowPad;
-    union SharedStorage {
+
+    union StageStorage {
         struct {
             alignas(16) std::uint8_t codes[S][R][kCodeRow];
             alignas(16) std::uint16_t scales[S][R][W];
@@ -47,7 +77,12 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
         float partial[W][MT][NT][32][4];
     };
 
-    static_assert(sizeof(SharedStorage) == Schedule::kSharedBytes);
+    struct PartialStorage {
+        float partial[W][MT][NT][32][4];
+    };
+
+    static_assert(sizeof(StageStorage) == Schedule::kSharedBytes);
+    using SharedStorage = std::conditional_t<kDirect, PartialStorage, StageStorage>;
     __shared__ SharedStorage shared;
     const int tid        = static_cast<int>(threadIdx.x);
     const int warp       = tid >> 5;
@@ -61,7 +96,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
     const int row_groups = (Schedule::kStaticK ? Schedule::kStaticK : padded_k) / 64;
     const int tiles      = (groups + W - 1) / W;
 
-    const auto stage_inputs = [&](int slot, int tile) {
+    const auto stage_inputs = [&](auto& dst, int slot, int tile) {
         const int first_group = tile * W;
         for (int item = tid; item < R * W * 2; item += Schedule::kThreads) {
             const int half   = item & 1;
@@ -74,14 +109,14 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
                             first_group + group
                       : 0;
             cp_async_zfill<16, Schedule::kWeightCache>(
-                &shared.staging.codes[slot][row][group * 32 + half * 16],
-                codes + index * 32 + half * 16, valid ? 16 : 0);
+                &dst.codes[slot][row][group * 32 + half * 16], codes + index * 32 + half * 16,
+                valid ? 16 : 0);
         }
         if constexpr (Full) {
             for (int row = tid; row < R; row += Schedule::kThreads) {
                 const std::int64_t index =
                     std::int64_t(row_policy.weight_row(row_begin, row)) * row_groups + first_group;
-                cp_async<W * 2>(&shared.staging.scales[slot][row][0], scales + index * 2);
+                cp_async<W * 2>(&dst.scales[slot][row][0], scales + index * 2);
             }
         } else {
             // Partial K tiles only guarantee scale-pair alignment of each stored row.
@@ -94,8 +129,7 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
                     valid ? std::int64_t(row_policy.weight_row(row_begin, row)) * row_groups +
                                 first_group + pair
                           : 0;
-                cp_async_zfill<4>(&shared.staging.scales[slot][row][pair], scales + index * 2,
-                                  valid ? 4 : 0);
+                cp_async_zfill<4>(&dst.scales[slot][row][pair], scales + index * 2, valid ? 4 : 0);
             }
         }
         for (int item = lane; item < Schedule::kTokenCapacity * 8; item += 32) {
@@ -107,26 +141,33 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
                 valid ? std::int64_t(token0 + token) * logical_k + (first_group + warp) * 64 + k8
                       : 0;
             cp_async_zfill<16, Schedule::kActivationCache>(
-                &shared.staging.x[slot][warp][token][q4_sliced_k_swizzle(token, k8)], x + index,
+                &dst.x[slot][warp][token][q4_sliced_k_swizzle(token, k8)], x + index,
                 valid ? 16 : 0);
         }
         cp_commit();
     };
 
     float acc[MT][NT][4] = {};
+    if constexpr (!kDirect) {
 #pragma unroll
-    for (int slot = 0; slot < S; ++slot) {
-        if (slot < tiles)
-            stage_inputs(slot, slot);
-        else
-            cp_commit();
+        for (int slot = 0; slot < S; ++slot) {
+            if (slot < tiles)
+                stage_inputs(shared.staging, slot, slot);
+            else
+                cp_commit();
+        }
     }
-    constexpr int kUnroll = Schedule::kStaticK ? (Schedule::kStaticK / 64 + W - 1) / W : 1;
+    // A short loop keeps two groups in flight without expanding every K step.
+    constexpr int kUnroll = kDirect              ? 2
+                            : Schedule::kStaticK ? (Schedule::kStaticK / 64 + W - 1) / W
+                                                 : 1;
 #pragma unroll kUnroll
     for (int tile = 0; tile < tiles; ++tile) {
         const int slot = tile % S;
-        cp_wait<S - 1>();
-        __syncthreads();
+        if constexpr (!kDirect) {
+            cp_wait<S - 1>();
+            __syncthreads();
+        }
         // K order. The MMA's k slots may carry any permutation of the group's 64 k as long as A and
         // B agree: lane lid takes k 16 * lid .. 16 * lid + 15, so for step ks its slots (2 lid,
         // 2 lid + 1) carry k 16 lid + 4 ks + {0, 1} and slots (2 lid + 8, 2 lid + 9) carry
@@ -136,44 +177,105 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
         // costs a byte load and two conversions per A pair and an ldmatrix per B fragment. The
         // swizzle moves whole 8-element chunks, so each 128-bit load stays contiguous.
         float group_acc[MT][NT][4] = {};
-        uint2 top[MT], bottom[MT];
+
+        struct Packet {
+            uint2 top[MT], bottom[MT];
+            std::uint16_t scale0[MT], scale1[MT];
+            uint4 xpair[NT][2];
+        };
+
+        Packet p;
+        if constexpr (kDirect) {
+            const int group = tile * W + warp;
 #pragma unroll
-        for (int mi = 0; mi < MT; ++mi) {
-            const int r0 = mi * 16 + gid;
-            top[mi]      = load_vec<uint2>(&shared.staging.codes[slot][r0][warp * 32 + 8 * lid]);
-            bottom[mi] = load_vec<uint2>(&shared.staging.codes[slot][r0 + 8][warp * 32 + 8 * lid]);
+            for (int mi = 0; mi < MT; ++mi) {
+                const int r0   = mi * 16 + gid;
+                const auto idx = [&](int r) {
+                    return std::int64_t(row_policy.weight_row(row_begin, r)) * row_groups + group;
+                };
+                p.top[mi]         = load_vec<uint2>(codes + idx(r0) * 32 + 8 * lid);
+                p.bottom[mi]      = load_vec<uint2>(codes + idx(r0 + 8) * 32 + 8 * lid);
+                const auto* words = reinterpret_cast<const std::uint16_t*>(scales);
+                p.scale0[mi]      = words[idx(r0)];
+                p.scale1[mi]      = words[idx(r0 + 8)];
+            }
+#pragma unroll
+            for (int ni = 0; ni < NT; ++ni) {
+                const int tok = token0 + ni * 8 + gid;
+                // Only live columns reach the epilogue. Use one valid source for
+                // all discarded columns instead of predicating the warp's loads.
+                const int col = FullTokens ? tok : min(tok, tokens - 1);
+#pragma unroll
+                for (int half = 0; half < 2; ++half) {
+                    const std::int64_t off =
+                        std::int64_t(col) * logical_k + group * 64 + 16 * lid + 8 * half;
+                    p.xpair[ni][half] = load_vec<uint4>(x + off);
+                }
+            }
+        } else {
+#pragma unroll
+            for (int mi = 0; mi < MT; ++mi) {
+                const int r0 = mi * 16 + gid;
+                p.top[mi] = load_vec<uint2>(&shared.staging.codes[slot][r0][warp * 32 + 8 * lid]);
+                p.bottom[mi] =
+                    load_vec<uint2>(&shared.staging.codes[slot][r0 + 8][warp * 32 + 8 * lid]);
+            }
         }
+        auto& top    = p.top;
+        auto& bottom = p.bottom;
 #pragma unroll
         for (int half = 0; half < 2; ++half) {
             unsigned a_top[MT][4], a_bottom[MT][4];
 #pragma unroll
             for (int mi = 0; mi < MT; ++mi) {
-                Q4MmaDecodeAtom::decode_eight(half == 0 ? top[mi].x : top[mi].y, a_top[mi]);
-                Q4MmaDecodeAtom::decode_eight(half == 0 ? bottom[mi].x : bottom[mi].y,
-                                              a_bottom[mi]);
+                if constexpr (kDirect) {
+                    q4_sliced_k_prepare_a(half == 0 ? top[mi].x : top[mi].y, a_top[mi]);
+                    q4_sliced_k_prepare_a(half == 0 ? bottom[mi].x : bottom[mi].y, a_bottom[mi]);
+                } else {
+                    Q4MmaDecodeAtom::decode_eight(half == 0 ? top[mi].x : top[mi].y, a_top[mi]);
+                    Q4MmaDecodeAtom::decode_eight(half == 0 ? bottom[mi].x : bottom[mi].y,
+                                                  a_bottom[mi]);
+                }
             }
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {
-                const int token = ni * 8 + gid;
-                const uint4 b   = load_vec<uint4>(
-                    &shared.staging
-                         .x[slot][warp][token][q4_sliced_k_swizzle(token, 16 * lid + 8 * half)]);
+                const uint4 b = [&] {
+                    if constexpr (kDirect)
+                        return p.xpair[ni][half];
+                    else {
+                        const int token = ni * 8 + gid;
+                        return load_vec<uint4>(
+                            &shared.staging.x[slot][warp][token]
+                                             [q4_sliced_k_swizzle(token, 16 * lid + 8 * half)]);
+                    }
+                }();
 #pragma unroll
                 for (int mi = 0; mi < MT; ++mi) {
                     float (&g)[4] = group_acc[mi][ni];
-                    mma_bf16(g[0], g[1], g[2], g[3], a_top[mi][0], a_bottom[mi][0], a_top[mi][1],
-                             a_bottom[mi][1], b.x, b.y);
-                    mma_bf16(g[0], g[1], g[2], g[3], a_top[mi][2], a_bottom[mi][2], a_top[mi][3],
-                             a_bottom[mi][3], b.z, b.w);
+                    if constexpr (kDirect) {
+                        mma_bf16_prepared(g[0], g[1], g[2], g[3], a_top[mi][0], a_bottom[mi][0],
+                                          a_top[mi][1], a_bottom[mi][1], b.x, b.y);
+                        mma_bf16_prepared(g[0], g[1], g[2], g[3], a_top[mi][2], a_bottom[mi][2],
+                                          a_top[mi][3], a_bottom[mi][3], b.z, b.w);
+                    } else {
+                        mma_bf16(g[0], g[1], g[2], g[3], a_top[mi][0], a_bottom[mi][0],
+                                 a_top[mi][1], a_bottom[mi][1], b.x, b.y);
+                        mma_bf16(g[0], g[1], g[2], g[3], a_top[mi][2], a_bottom[mi][2],
+                                 a_top[mi][3], a_bottom[mi][3], b.z, b.w);
+                    }
                 }
             }
         }
 #pragma unroll
         for (int mi = 0; mi < MT; ++mi) {
-            const float top =
-                __half2float(__ushort_as_half(shared.staging.scales[slot][mi * 16 + gid][warp]));
-            const float bottom = __half2float(
-                __ushort_as_half(shared.staging.scales[slot][mi * 16 + gid + 8][warp]));
+            const auto scale = [&](int part) {
+                if constexpr (kDirect)
+                    return part == 0 ? p.scale0[mi] : p.scale1[mi];
+                else
+                    return shared.staging.scales[slot][mi * 16 + gid + 8 * part][warp];
+            };
+            const float top    = __half2float(__ushort_as_half(scale(0)));
+            const float bottom = __half2float(__ushort_as_half(scale(1)));
 #pragma unroll
             for (int ni = 0; ni < NT; ++ni) {
                 acc[mi][ni][0] = fmaf(group_acc[mi][ni][0], top, acc[mi][ni][0]);
@@ -182,17 +284,21 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void q4_a16_sli
                 acc[mi][ni][3] = fmaf(group_acc[mi][ni][3], bottom, acc[mi][ni][3]);
             }
         }
-        if (tile + S < tiles) {
-            // Only a reused stage needs a barrier here. The final reduction
-            // barrier covers the drained stages without an extra CTA stall.
-            __syncthreads();
-            stage_inputs(slot, tile + S);
-        } else if constexpr (S > 1) {
-            cp_commit();
+        if constexpr (!kDirect) {
+            if (tile + S < tiles) {
+                // Only a reused stage needs a barrier here. The final reduction
+                // barrier covers the drained stages without an extra CTA stall.
+                __syncthreads();
+                stage_inputs(shared.staging, slot, tile + S);
+            } else if constexpr (S > 1) {
+                cp_commit();
+            }
         }
     }
-    cp_wait<0>();
-    __syncthreads();
+    if constexpr (!kDirect) {
+        cp_wait<0>();
+        __syncthreads();
+    }
     constexpr bool kPairwise = Schedule::kReduction == Q4SlicedKReduction::Pairwise;
     if (!kPairwise || (warp & 1) != 0) {
 #pragma unroll

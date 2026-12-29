@@ -8,6 +8,10 @@ ninferno_add_op_test(ninferno_linear_q8_pair_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q8_pair.cpp"
   LIBRARIES ninferno_linear_test_support)
 
+ninferno_add_op_test(ninferno_linear_q4_prepared_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q4_prepared.cu"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_linear_q4_a16_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_q4_a16.cpp"
   LIBRARIES ninferno_linear_test_support)
@@ -503,3 +507,7 @@ ninferno_add_op_test(ninferno_mmq_unit_test LABELS host
 ninferno_add_op_test(ninferno_w4a8_unit_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_w4a8_unit.cpp"
   LIBRARIES ninferno_linear_test_support)
+
+ninferno_add_op_test(ninferno_linear_iq1s_half_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_iq1s_half.cu"
+  LIBRARIES ninferno_ops)
