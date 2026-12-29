@@ -2,6 +2,7 @@ set(ninferno_op_tests
   add_bias
   gelu
   logit_softcap
+  pruned_head
   dense_fused
   gemma4_fused
   inkling2

@@ -246,6 +246,7 @@ NOT_DECIDING = {
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
     # route_pins or machine_facts and act on the answer; the golden is made in the listed files
+    "src/ops/pruned_head/pruned_head.cpp",  # asks for the head's route, to sum in its order
     "src/models/gemma4/load_target.cpp", "src/models/qwen3_5/execution/parameters.cpp",  # model load
     "src/ops/attn_input_proj/fp8/fp8_attn_input_plan.cpp",  # per-op plans
     "src/ops/attn_input_proj/nvfp4/nvfp4_attn_input_plan.cpp",
