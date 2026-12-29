@@ -53,7 +53,9 @@ struct ReasoningMarkup {
     // canonical_close when that is set. Empty: this template supports no thinking budget.
     std::string budget_control;
     // Headers the model writes before its answer, after reasoning or in place of it (a harmony
-    // "final" channel); the presentation drops the one the answer begins with. Empty: none.
+    // "final" channel; Muse Glimmer's "user", and the "commentary" it writes for the user between
+    // calls); the presentation drops the one the answer begins with, and one that follows the end
+    // of an earlier message of the answer. Empty: none.
     std::vector<std::string> content_open;
     // The template reads a tool-call turn's analysis from message.thinking and refuses a turn that
     // also has text (gpt-oss: "Cannot pass both content and thinking"). Detected by that refusal

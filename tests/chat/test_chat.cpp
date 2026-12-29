@@ -458,6 +458,44 @@ int test_parsers() {
          true,
          "",
          {{"note", Json{{"t", "x"}}}}},
+        // Mistral 5 Nano leaves out a list's ']' now and then: put back where it can only stand
+        // there, with the calls after it kept.
+        {ToolCallFormat::MistralJson,
+         "[TOOL_CALLS]note[ARGS]{\"ops\": [{\"op\": \"init\", \"items\": [\"a ]\", \"b\"}]}"
+         "[TOOL_CALLS]weather[ARGS]{\"city\": \"Oslo\"}",
+         true,
+         "",
+         {{"note", Json::parse(R"({"ops":[{"op":"init","items":["a ]","b"]}]})")},
+          {"weather", Json{{"city", "Oslo"}}}}},
+        {ToolCallFormat::MistralJson,
+         "[TOOL_CALLS]note[ARGS]{\"list\": [{\"a\": 1}}",
+         true,
+         "",
+         {{"note", Json::parse(R"({"list":[{"a":1}]})")}}},
+        {ToolCallFormat::MistralJson,
+         "[TOOL_CALLS]note[ARGS]{\"list\": [\"a\"}, \"op\": \"init\"}",
+         false,
+         "",
+         {}},
+        {ToolCallFormat::MistralJson, "[TOOL_CALLS]note[ARGS]{\"l\": [[1, 2]}", false, "", {}},
+        {ToolCallFormat::MistralJson, "[TOOL_CALLS]note[ARGS]{\"l\": [\"a\", \"b", false, "", {}},
+        // A remark between two calls keeps both; one that leads to no whole call keeps the text.
+        {ToolCallFormat::MistralJson,
+         "[TOOL_CALLS]weather[ARGS]{\"city\": \"Oslo\"}\nAnd a note:\n[TOOL_CALLS]note[ARGS]{}",
+         true,
+         "And a note:",
+         {{"weather", Json{{"city", "Oslo"}}}, {"note", Json::object()}}},
+        {ToolCallFormat::HermesJson,
+         "<tool_call>\n{\"name\": \"note\", \"arguments\": {}}\n</tool_call>\nThen:\n"
+         "<tool_call>\n{\"name\": \"weather\", \"arguments\": {\"city\": \"Oslo\"}}\n</tool_call>",
+         true,
+         "Then:",
+         {{"note", Json::object()}, {"weather", Json{{"city", "Oslo"}}}}},
+        {ToolCallFormat::HermesJson,
+         "<tool_call>\n{\"name\": \"note\", \"arguments\": {}}\n</tool_call>\nThen:\n<tool_call>x",
+         false,
+         "",
+         {}},
         {ToolCallFormat::Llama3Json,
          "{\"name\": \"weather\", \"parameters\": {\"city\": \"Kyiv\", \"days\": 3}}",
          true,
@@ -740,6 +778,146 @@ int test_streaming_decoder() {
                               (want_calls == 0 || done.content.empty()),
                           "atem decoder on " + feed_text + ": visible " + seen + " | " +
                               done.content);
+    }
+    return failures;
+}
+
+// Muse Glimmer leaves ATEM tags out. A message whose header names the tool and whose arguments are
+// whole is its call; a value that may be cut, or whose end is uncertain, leaves the output text.
+int test_atem_missing_tags() {
+    const Json object_of = Json{{"type", "object"}};
+    Json edit            = object_of;
+    edit["properties"]   = Json::parse(R"({"path":{"type":"string"},"edits":{"type":"array"},
+        "note":{"anyOf":[{"type":"string"},{"type":"null"}]}})");
+    edit["required"]     = Json::array({"path", "edits"});
+    Json run             = object_of;
+    run["properties"]    = Json{{"command", Json{{"type", "string"}}}};
+    run["required"]      = Json::array({"command"});
+    Json games           = object_of;
+    games["properties"]  = Json{{"limit", Json{{"type", "integer"}}}};
+
+    const std::vector<std::string> definitions = {tool_definition("edit", edit),
+                                                  tool_definition("run", run),
+                                                  tool_definition("get_games", games)};
+    const auto contract =
+        ninferno::chat::build_tool_call_output_contract(definitions, true, ToolCallFormat::Atem);
+
+    const auto header = [](const std::string& name) {
+        return "<|start|>assistant to=" + name + "<|message|>";
+    };
+    const auto open = [](const std::string& name) {
+        return "<atem:function_calls>\n<atem:invoke name=\"" + name + "\">\n";
+    };
+    const auto param = [](const std::string& name, const std::string& value) {
+        return "<atem:parameter name=\"" + name + "\">" + value;
+    };
+    const std::string end_param = "</atem:parameter>";
+    const std::string end_call  = "\n</atem:invoke>\n</atem:function_calls>";
+    const std::string edits_a   = R"([{"oldText": "a", "newText": "b </x>"}])";
+    const std::string edits_b   = R"([{"oldText": "c", "newText": "d"}])";
+    const std::string edit_a    = " to=edit<|message|>" + open("edit") +
+                               param("path", "a.py" + end_param) + "\n" + param("edits", edits_a);
+    const std::string edit_b = header("edit") + open("edit") + param("path", "b.py" + end_param) +
+                               "\n" + param("edits", edits_b);
+    const std::string closed = end_param + end_call;
+    const Json call_a{{"path", "a.py"}, {"edits", Json::parse(edits_a)}};
+    const Json call_b{{"path", "b.py"}, {"edits", Json::parse(edits_b)}};
+    using Calls = std::vector<std::pair<std::string, Json>>;
+
+    struct Case {
+        std::string label;
+        std::string text;
+        Calls calls; // none: the text comes back
+        std::string content = {};
+    };
+
+    const std::string run_open    = " to=run<|message|>" + open("run");
+    const std::vector<Case> cases = {
+        {"first unclosed",
+         edit_a + "<|eom|>" + edit_b + closed,
+         {{"edit", call_a}, {"edit", call_b}}},
+        {"both unclosed", edit_a + "<|eom|>" + edit_b, {{"edit", call_a}, {"edit", call_b}}},
+        {"no eom between", edit_a + edit_b + closed, {{"edit", call_a}, {"edit", call_b}}},
+        {"parameter closed only",
+         edit_a + end_param + "<|eom|>" + edit_b + end_param,
+         {{"edit", call_a}, {"edit", call_b}}},
+        {"function_calls not closed", edit_a + end_param + "\n</atem:invoke>", {{"edit", call_a}}},
+        // A string may be unfinished, and a list may too.
+        {"string unclosed",
+         run_open + param("command", "rm -rf build") + "<|eom|>" + edit_b + closed,
+         {}},
+        {"string unclosed at the end", run_open + param("command", "rm -rf /tmp"), {}},
+        {"list cut",
+         " to=edit<|message|>" + open("edit") + param("path", "a.py" + end_param) +
+             param("edits", R"([{"oldText": "a")") + "<|eom|>" + edit_b + closed,
+         {}},
+        {"a string before the next parameter",
+         " to=edit<|message|>" + open("edit") + param("path", "a.py\n") + param("edits", edits_a) +
+             closed,
+         {}},
+        // The tool's name written twice.
+        {"doubled invoke",
+         " to=run<|message|>" + open("run.run") + param("command", "ls") + closed,
+         {{"run", Json{{"command", "ls"}}}}},
+        {"doubled header",
+         " to=run.run<|message|>" + open("run") + param("command", "ls") + closed,
+         {{"run", Json{{"command", "ls"}}}}},
+        {"another tool's prefix",
+         " to=run<|message|>" + open("x.run") + param("command", "ls") + closed,
+         {}},
+        // The opening tags left out: the header names the tool.
+        {"no opening tags",
+         " to=run<|message|>" + param("command", "dir \"D:\\a\" & dir") + closed,
+         {{"run", Json{{"command", "dir \"D:\\a\" & dir"}}}}},
+        {"no function_calls",
+         " to=run<|message|><atem:invoke name=\"run\">\n" + param("command", "ls") + closed,
+         {{"run", Json{{"command", "ls"}}}}},
+        // An empty message calls a tool that needs no argument.
+        {"empty", " to=get_games<|message|>", {{"get_games", Json::object()}}},
+        {"empty before a call",
+         " to=get_games<|message|><|eom|>" + edit_b + closed,
+         {{"get_games", Json::object()}, {"edit", call_b}}},
+        {"empty for a tool with a required argument", " to=run<|message|>", {}},
+        {"empty for no tool", " to=town<|message|>", {}},
+        // A value that holds the closing tags of a call.
+        {"quoted closers",
+         run_open + param("command", "x" + closed + "\ny") + closed,
+         {{"run", Json{{"command", "x" + closed + "\ny"}}}}},
+        // A remark between calls.
+        {"remark",
+         edit_a + closed + "\n\nNow the other.<|eom|>" + edit_b + closed,
+         {{"edit", call_a}, {"edit", call_b}},
+         "Now the other."},
+        {"null",
+         " to=edit<|message|>" + open("edit") + param("note", "null") + closed,
+         {{"edit", Json{{"note", nullptr}}}}},
+    };
+    int failures = 0;
+    for (const Case& item : cases) {
+        for (const std::string& before : {std::string(), std::string("Checking.")}) {
+            // Behind text the message opens with its own header.
+            const std::string text =
+                before.empty() ? item.text : before + "<|eom|><|start|>assistant" + item.text;
+            ninferno::chat::ToolCallOutputDecoder decoder(contract, 64);
+            std::string seen;
+            for (const char byte : text) { seen += decoder.feed(std::string_view(&byte, 1)); }
+            const auto done = decoder.finish();
+            Calls got;
+            for (const auto& call : done.tool_calls) {
+                got.emplace_back(call.name, Json::parse(call.arguments_json));
+            }
+            const std::string shown = seen + done.content;
+            const std::string gap   = before.empty() || item.content.empty() ? "" : "\n";
+            failures += check(got == item.calls, "atem calls: " + item.label);
+            failures += check(shown == (item.calls.empty() ? text : before + gap + item.content),
+                              "atem content: " + item.label + ": " + shown);
+        }
+    }
+    // What the output limit cut is not completed.
+    for (const std::string& text : {edit_a, std::string(" to=get_games<|message|>")}) {
+        ninferno::chat::ToolCallOutputDecoder decoder(contract, 64);
+        (void)decoder.feed(text);
+        failures += check(decoder.finish(true).tool_calls.empty(), "a cut atem call was completed");
     }
     return failures;
 }
@@ -2192,6 +2370,7 @@ int main() {
     failures += test_refusal_structural_tag();
     failures += test_refusal_tag_gpt_oss_tokens();
     failures += test_parsers();
+    failures += test_atem_missing_tags();
     failures += test_streaming_decoder();
     failures += test_forced_stop_cut();
     failures += test_structural_tags();
