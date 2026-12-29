@@ -2026,6 +2026,12 @@ int main(int argc, char** argv) {
     }
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 127);
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 128);
+    // The INT8 writer gives short grids two warps a CTA: from eight rows (tokens times four heads)
+    // to two rows an SM. A token before, at and past either end.
+    const int last_short = device_class().sms / 2;
+    for (const int tokens : {1, 2, last_short, last_short + 1}) {
+        failures += full_append_case(4, KvCacheStorage::Int8Group64, tokens);
+    }
     for (const int tokens : {1, 16, 33, 65}) {
         failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, tokens);
         failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, tokens);
