@@ -671,6 +671,44 @@ int compare_run(const Case& c, const Layer& l, const std::vector<std::uint16_t>&
     return failures;
 }
 
+// With both experts selected each token, force one or two subtiles of the same K split.
+// Both calls use A16 and the same weights. The wider job uses the original decoder.
+int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
+    Case c{};
+    c.label = "NVFP4 Down shift F" + std::to_string(inter) + " schedule " + std::to_string(down) +
+              (split ? " split" : " global") + (bias ? " biased" : "");
+    if (filtered_out(c.label)) return 0;
+    c.experts = c.top_k = c.config.top_k = 2;
+    c.hidden                             = 512;
+    c.inter                              = inter;
+    c.gate_up = c.down  = QType::NVFP4;
+    c.config.activation = ops::MoeActivation::SwiGlu;
+    c.expert_bias       = bias;
+    c.split_divisors    = split;
+    c.epilogue          = ops::MoeEpilogue::Store;
+    const auto seed     = 900U + static_cast<std::uint32_t>(inter);
+    const Layer l       = make_layer(c, seed);
+    const auto x        = random_bf16(17U * c.hidden, seed + 21, -1.0, 1.0);
+    const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
+    ops::detail::moe::MoePlan plan{};
+    plan.gate_up_schedule = ops::detail::moe::streaming_schedule(c.hidden);
+    plan.down_schedule    = down;
+    auto control          = plan;
+    control.job_columns   = 16;
+    int failures          = 0;
+    for (const int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 17}) {
+        const Run run    = run_op(c, l, x, 0, t, residual, &plan);
+        const Run ref    = run_op(c, l, x, 0, t, residual, &control);
+        const auto label = c.label + " T=" + std::to_string(t);
+        failures += compare_run(c, l, x, residual, 0, t, run, a8_stages(c, plan), label);
+        if (ref.out != run.out) {
+            std::cerr << label << ": bytes differ from two-subtile jobs\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t>& widths) {
     if (filtered_out(c.label)) return 0;
     const Layer l = make_layer(c, seed);
@@ -3078,6 +3116,15 @@ int main(int argc, char** argv) {
             }
         }
         if (runs("layers")) {
+            failures += check_nvfp4_down_shift(448, 2, false);
+            failures += check_nvfp4_down_shift(512, 2, true);
+            failures += check_nvfp4_down_shift(576, 2, false);
+            failures += check_nvfp4_down_shift(640, 2, true);
+            failures += check_nvfp4_down_shift(704, 2, true);
+            failures += check_nvfp4_down_shift(768, 2, false);
+            failures += check_nvfp4_down_shift(832, 2, false);
+            failures += check_nvfp4_down_shift(704, 2, true, true);
+            failures += check_nvfp4_down_shift(704, 1, false);
             // 2. Shipped-class geometries (oss_like, qwen3_like) on the default routes.
             // 1b. A gate/up bank zero-padded past H (Nemotron-H's padded GGUF: H 2688, K 2816): the
             //     Op widens x with zeros, at decode (R8 and A16) and prefill widths.
