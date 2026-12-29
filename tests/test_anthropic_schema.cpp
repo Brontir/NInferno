@@ -534,6 +534,97 @@ int test_system_messages_anywhere() {
     return failures;
 }
 
+// Tools offered, defined and withdrawn inside the conversation (Claude Code sends some tools only
+// as tool_addition blocks of a system message, and others deferred behind its own tool search).
+int test_tool_changes() {
+    const auto tool = [](const std::string& name, bool deferred = false) {
+        Json value{{"name", name},
+                   {"description", "about " + name},
+                   {"input_schema", Json{{"type", "object"}, {"properties", Json::object()}}}};
+        if (deferred) { value["defer_loading"] = true; }
+        return value;
+    };
+    const auto change = [](const char* type, Json value) {
+        return Json{{"type", type}, {"tool", std::move(value)}};
+    };
+    const auto by_name = [](const std::string& name) {
+        return Json{{"type", "tool_reference"}, {"name", name}};
+    };
+    const auto by_value = [](Json definition) {
+        return Json{{"type", "tool_definition"}, {"definition", std::move(definition)}};
+    };
+    const auto system = [](Json blocks) {
+        return Json{{"role", "system"}, {"content", std::move(blocks)}};
+    };
+    const auto offered = [](const GenerationRequest& request) {
+        std::string names;
+        for (const ToolDefinition& known : request.tools) { names += known.name + " "; }
+        return names;
+    };
+
+    Json body       = base_request();
+    body["tools"]   = Json::array({tool("read"), tool("late", true), tool("never", true)});
+    Json with_cache = change("tool_addition", by_value(tool("docs")));
+    with_cache["cache_control"] = Json{{"type", "ephemeral"}, {"ttl", "1h"}};
+    body["messages"] =
+        Json::array({Json{{"role", "user"}, {"content", "hi"}},
+                     system(Json::array({change("tool_addition", by_name("late")), with_cache})),
+                     Json{{"role", "assistant"}, {"content", "ok"}},
+                     Json{{"role", "user"}, {"content", "go"}}});
+    GenerationRequest request = parse(body).generation;
+    int failures              = check(offered(request) == "read late docs ",
+                                      "tool additions were not offered: " + offered(request));
+    failures += check(request.messages.size() == 3 &&
+                          request.messages[0].role == ninferno::ChatRole::User &&
+                          request.messages[0].content.back().cache_boundary_after &&
+                          request.messages[0].content.back().cache_boundary_after->ttl ==
+                              CacheBoundary::Ttl::OneHour,
+                      "a system message of tool changes left a message or lost its breakpoint");
+
+    // Withdrawn, defined again with another schema, and beside text of its own.
+    Json newer           = tool("docs");
+    newer["description"] = "newer";
+    body["messages"].push_back(system(Json::array({Json{{"type", "text"}, {"text", "note"}},
+                                                   change("tool_removal", by_name("read")),
+                                                   change("tool_addition", by_value(newer))})));
+    request = parse(body).generation;
+    failures +=
+        check(offered(request) == "late docs " && request.tools.back().description == "newer" &&
+                  request.messages.back().role == ninferno::ChatRole::System &&
+                  request.messages.back().content.size() == 1,
+              "a tool removal or a new definition was not applied: " + offered(request));
+    body["tool_choice"] = Json{{"type", "tool"}, {"name", "read"}};
+    failures += check(api_param([&] { (void)parse(body); }) == "tool_choice",
+                      "a withdrawn tool could be forced");
+
+    // The result of the client's tool search loads what it names.
+    body          = base_request();
+    body["tools"] = Json::array({tool("search"), tool("late", true)});
+    failures += check(offered(parse(body).generation) == "search ", "a deferred tool was offered");
+    Json found       = tool_result("toolu_a", "");
+    found["content"] = Json::array({Json{{"type", "tool_reference"}, {"tool_name", "late"}},
+                                    Json{{"type", "tool_reference"}, {"tool_name", "gone"}}});
+    body["messages"] =
+        Json::array({Json{{"role", "user"}, {"content", "find it"}},
+                     Json{{"role", "assistant"}, {"content", Json::array({tool_use("toolu_a")})}},
+                     Json{{"role", "user"}, {"content", Json::array({found})}}});
+    request = parse(body).generation;
+    failures += check(offered(request) == "search late " &&
+                          request.messages.back().content.front().text == "Tool available: late\n",
+                      "a tool_reference did not load its tool");
+
+    body["messages"] =
+        Json::array({Json{{"role", "user"}, {"content", "hi"}},
+                     system(Json::array({change("tool_addition", by_name("gone"))}))});
+    failures += check(api_code([&] { (void)parse(body); }) == "tool_reference_unresolved",
+                      "an addition of an undeclared tool was accepted");
+    body           = base_request();
+    body["system"] = Json::array({change("tool_addition", by_value(tool("docs")))});
+    failures += check(api_code([&] { (void)parse(body); }) == "content_block_not_supported",
+                      "the top-level system took a tool change");
+    return failures;
+}
+
 int test_tools() {
     Json body                       = base_request();
     body["tools"]                   = Json::array({ordinary_tool()});
@@ -1355,6 +1446,7 @@ int main() {
     failures += test_attribution_system_block();
     failures += test_tool_history();
     failures += test_system_messages_anywhere();
+    failures += test_tool_changes();
     failures += test_tools();
     failures += test_unknown_fields_note();
     failures += test_prompt_object_order();

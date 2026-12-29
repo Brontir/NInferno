@@ -532,6 +532,112 @@ ChatTurn parse_function_call_output_item(
     return turn;
 }
 
+std::string item_call_id(const Json& item, const char* type) {
+    if (!item.contains("call_id") || !item.at("call_id").is_string() ||
+        item.at("call_id").get_ref<const std::string&>().empty()) {
+        bad_request(std::string(type) + " must contain a non-empty call_id", "input");
+    }
+    return item.at("call_id").get<std::string>();
+}
+
+Json canonical_item(const Json& item, const char* prefix) {
+    Json canonical  = item;
+    canonical["id"] = item_id(item, prefix);
+    return canonical;
+}
+
+// The text of what one agent sent another. An encrypted_content part is a hosted service's sealed
+// box; between agents that run on this server the client puts the plain text in it.
+std::string agent_text(const Json& item, const char* field, const std::string& type) {
+    if (item.contains(field) && item.at(field).is_string()) {
+        return item.at(field).get<std::string>();
+    }
+    if (!item.contains(field) || !item.at(field).is_array()) {
+        bad_request(type + " " + field + " must be a string or an array", "input");
+    }
+    std::string text;
+    for (const Json& part : item.at(field)) {
+        const char* key = part.is_object() && part.value("type", Json()) == "encrypted_content"
+                              ? "encrypted_content"
+                              : "text";
+        if (!part.is_object() || !part.contains(key) || !part.at(key).is_string()) {
+            bad_request(type + " only supports text and encrypted_content parts", "input",
+                        "modality_not_supported");
+        }
+        text += part.at(key).get<std::string>();
+    }
+    return text;
+}
+
+ChatTurn text_turn(ChatRole role, std::string text) {
+    ChatTurn turn;
+    turn.role = role;
+    ContentPart part;
+    part.kind     = ContentKind::Text;
+    part.type_raw = "input_text";
+    part.text     = std::move(text);
+    turn.content.push_back(std::move(part));
+    return turn;
+}
+
+// The name the client's own tool search is served under; its calls are tool_search_call Items.
+constexpr std::string_view kToolSearchName = "tool_search";
+
+OpenAIResponsesFunctionIdentity tool_search_identity() {
+    return OpenAIResponsesFunctionIdentity{.name        = std::string(kToolSearchName),
+                                           .tool_search = true};
+}
+
+// Call arguments a client may replay as the JSON text or as the object itself.
+std::string item_arguments(const Json& item, const std::string& type) {
+    if (!item.contains("arguments") || item.at("arguments").is_null()) { return "{}"; }
+    const Json& arguments = item.at("arguments");
+    if (arguments.is_string()) { return arguments.get<std::string>(); }
+    if (!arguments.is_object()) {
+        bad_request(type + " arguments must be an object or its JSON text", "input");
+    }
+    return arguments.dump();
+}
+
+ToolCall parse_tool_search_call_item(
+    const Json& item,
+    std::unordered_map<std::string, OpenAIResponsesFunctionIdentity>& identities) {
+    ToolCall call;
+    call.id             = item_call_id(item, "tool_search_call");
+    call.name           = lower_function_identity(tool_search_identity(), identities, "input");
+    call.arguments_json = item_arguments(item, "tool_search_call");
+    return call;
+}
+
+// The names the model calls the found tools by; their definitions join the request's tools.
+std::string found_tool_names(const Json& tools) {
+    const auto name_of = [](const Json& tool) {
+        const Json name = tool.is_object() ? tool.value("name", Json()) : Json();
+        return name.is_string() ? name.get<std::string>() : std::string();
+    };
+    std::string names;
+    const auto add = [&](const std::string& name) { names += (names.empty() ? "" : ", ") + name; };
+    for (const Json& tool : tools) {
+        if (tool.is_object() && tool.contains("tools") && tool.at("tools").is_array()) {
+            for (const Json& nested : tool.at("tools")) {
+                add(name_of(tool) + "__" + name_of(nested));
+            }
+        } else {
+            add(name_of(tool));
+        }
+    }
+    return names.empty() ? "No tools found." : "Tools available: " + names;
+}
+
+// The user's turn a compaction_trigger stands for: the answer replaces the conversation, as a
+// compaction Item (OpenAIResponsesPromptRequest::compaction).
+constexpr char kCompactionRequest[] =
+    "Summarize this conversation for the assistant that continues the work and will see only your "
+    "summary. Keep what it needs: the user's goal and instructions, decisions and why they were "
+    "made, what was done and what it showed, files, commands and names exactly as written, and "
+    "what is left to do. Do not call tools and do not continue the work. Answer with the summary "
+    "alone.";
+
 enum class AssistantInputPhase {
     Empty,
     Reasoning,
@@ -545,6 +651,42 @@ enum class AssistantInputPhase {
                     "function calls (a reasoning Item between calls joins the turn's reasoning)",
                 "input", "invalid_assistant_history");
 }
+
+// The input's turns in the order the template needs: the results of a turn's calls right behind it.
+// What the client put between a call and its result (a note, another agent's message) waits for the
+// last of them.
+class InputHistory {
+public:
+    explicit InputHistory(std::vector<ChatTurn>& turns) : turns_(turns) {}
+
+    void add_assistant(ChatTurn turn) {
+        release();
+        for (const ToolCall& call : turn.tool_calls) { unanswered_.insert(call.id); }
+        turns_.push_back(std::move(turn));
+    }
+
+    void add_message(ChatTurn turn) {
+        (unanswered_.empty() ? turns_ : waiting_).push_back(std::move(turn));
+    }
+
+    void add_result(ChatTurn turn) {
+        unanswered_.erase(turn.tool_call_id);
+        turns_.push_back(std::move(turn));
+        if (unanswered_.empty()) { release(); }
+    }
+
+    void release() {
+        unanswered_.clear();
+        turns_.insert(turns_.end(), std::make_move_iterator(waiting_.begin()),
+                      std::make_move_iterator(waiting_.end()));
+        waiting_.clear();
+    }
+
+private:
+    std::vector<ChatTurn>& turns_;
+    std::vector<ChatTurn> waiting_;
+    std::unordered_set<std::string> unanswered_;
+};
 
 struct AssistantInputRun {
     AssistantInputRun() { reset(); }
@@ -572,17 +714,15 @@ struct AssistantInputRun {
         throw std::logic_error("unreachable assistant input phase");
     }
 
-    void append_message(ChatTurn message, std::size_t index) {
+    void append_message(ChatTurn message) {
         if (message.role != ChatRole::Assistant) {
             throw std::logic_error("assistant input run received a non-assistant message");
         }
-        if (phase == AssistantInputPhase::Calls) {
-            invalid_assistant_history(
-                index, "assistant message content cannot follow function_call Items");
-        }
         turn.content.insert(turn.content.end(), std::make_move_iterator(message.content.begin()),
                             std::make_move_iterator(message.content.end()));
-        phase = AssistantInputPhase::Content;
+        // Text sent behind the turn's calls (LiteLLM's adapter does) is the turn's text all the
+        // same, which the template renders before them.
+        if (phase != AssistantInputPhase::Calls) { phase = AssistantInputPhase::Content; }
     }
 
     void append_call(ToolCall call) {
@@ -590,10 +730,10 @@ struct AssistantInputRun {
         phase = AssistantInputPhase::Calls;
     }
 
-    void flush(std::vector<ChatTurn>& turns) {
+    void flush(InputHistory& history) {
         if (phase == AssistantInputPhase::Empty) { return; }
         if (!turn.reasoning_content.empty() || !turn.content.empty() || !turn.tool_calls.empty()) {
-            turns.push_back(std::move(turn));
+            history.add_assistant(std::move(turn));
         }
         reset();
     }
@@ -609,9 +749,16 @@ private:
     AssistantInputPhase phase = AssistantInputPhase::Empty;
 };
 
+// The tools an input Item brings: declared by an additional_tools Item, or loaded by a
+// tool_search_output, which calls even those marked defer_loading.
+struct ItemTools {
+    Json tools;
+    bool loaded = false;
+};
+
 void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponsesPromptRequest& out,
                  std::unordered_map<std::string, OpenAIResponsesFunctionIdentity>& identities,
-                 std::vector<Json>& additional_tools) {
+                 std::vector<ItemTools>& item_tools) {
     Json values;
     if (input.is_string()) {
         values = Json::array({Json{{"type", "message"}, {"role", "user"}, {"content", input}}});
@@ -622,7 +769,16 @@ void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponses
         bad_request("input must be a string or an array of Items", "input");
     }
 
+    InputHistory history(out.input_turns);
     AssistantInputRun assistant;
+    const auto add_message = [&](ChatTurn turn) {
+        assistant.flush(history);
+        history.add_message(std::move(turn));
+    };
+    const auto add_result = [&](ChatTurn turn) {
+        assistant.flush(history);
+        history.add_result(std::move(turn));
+    };
     std::size_t breakpoint_count = 0;
     std::unordered_set<std::string> item_ids;
     for (std::size_t index = 0; index < values.size(); ++index) {
@@ -647,10 +803,9 @@ void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponses
             ParsedMessage message = parse_message_item(item, index, breakpoint_count);
             canonical             = std::move(message.canonical);
             if (message.turn.role == ChatRole::Assistant) {
-                assistant.append_message(std::move(message.turn), index);
+                assistant.append_message(std::move(message.turn));
             } else {
-                assistant.flush(out.input_turns);
-                out.input_turns.push_back(std::move(message.turn));
+                add_message(std::move(message.turn));
             }
         } else if (type == "reasoning") {
             assistant.append_reasoning(parse_reasoning_item(item, canonical, out.generation.notes),
@@ -658,10 +813,8 @@ void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponses
         } else if (type == "function_call") {
             assistant.append_call(parse_function_call_item(item, canonical, identities));
         } else if (type == "function_call_output") {
-            ChatTurn result =
-                parse_function_call_output_item(item, canonical, breakpoint_count, identities);
-            assistant.flush(out.input_turns);
-            out.input_turns.push_back(std::move(result));
+            add_result(
+                parse_function_call_output_item(item, canonical, breakpoint_count, identities));
         } else if (type == "custom_tool_call") {
             assistant.append_call(parse_custom_tool_call_item(item, canonical, identities));
         } else if (type == "custom_tool_call_output") {
@@ -679,8 +832,69 @@ void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponses
             if (canonical.at("id").get<std::string>().starts_with("fco")) {
                 canonical["id"] = item_id(item, "ctco");
             }
-            assistant.flush(out.input_turns);
-            out.input_turns.push_back(std::move(result));
+            add_result(std::move(result));
+        } else if (type == "agent_message") {
+            // A task or an answer between Codex's agents, for the agent this request runs: its
+            // text begins with a header that names the sender.
+            canonical = canonical_item(item, "amsg");
+            add_message(text_turn(ChatRole::User, agent_text(item, "content", type)));
+        } else if (type == "multi_agent_call") {
+            // A hosted agent action replayed as history: a call named by its action.
+            canonical = canonical_item(item, "mac");
+            if (!item.contains("action") || !item.at("action").is_string() ||
+                !valid_tool_name(item.at("action").get<std::string>(), kMaximumToolNameLength)) {
+                bad_request("multi_agent_call must contain an action name", "input");
+            }
+            ToolCall call;
+            call.id             = item_call_id(item, "multi_agent_call");
+            call.name           = item.at("action").get<std::string>();
+            call.arguments_json = item_arguments(item, type);
+            assistant.append_call(std::move(call));
+        } else if (type == "multi_agent_call_output") {
+            canonical           = canonical_item(item, "maco");
+            ChatTurn result     = text_turn(ChatRole::Tool, agent_text(item, "output", type));
+            result.tool_call_id = item_call_id(item, "multi_agent_call_output");
+            add_result(std::move(result));
+        } else if (type == "tool_search_call" || type == "tool_search_output") {
+            const bool output = type == "tool_search_output";
+            canonical         = canonical_item(item, output ? "tso" : "tsc");
+            if (output) {
+                if (!item.contains("tools") || !item.at("tools").is_array()) {
+                    bad_request("tool_search_output must contain a tools array", "input");
+                }
+                item_tools.push_back({.tools = item.at("tools"), .loaded = true});
+            }
+            // A search a hosted service ran itself has no call_id: only its tools are of use.
+            if (item.contains("call_id") && !item.at("call_id").is_null()) {
+                if (output) {
+                    ChatTurn result = text_turn(ChatRole::Tool, found_tool_names(item.at("tools")));
+                    result.tool_call_id = item_call_id(item, "tool_search_output");
+                    add_result(std::move(result));
+                } else {
+                    assistant.append_call(parse_tool_search_call_item(item, identities));
+                }
+            }
+        } else if (type == "compaction_trigger") {
+            if (index + 1U != values.size()) {
+                bad_request("compaction_trigger must be the last input Item", "input");
+            }
+            canonical      = canonical_item(item, "cmt");
+            out.compaction = true;
+            add_message(text_turn(ChatRole::User, kCompactionRequest));
+        } else if (type == "compaction" || type == "compaction_summary" ||
+                   type == "context_compaction") {
+            canonical          = canonical_item(item, "cmp");
+            const Json sealed  = item.value("encrypted_content", Json());
+            const auto summary = sealed.is_string()
+                                     ? openai_compaction_summary(sealed.get<std::string>())
+                                     : std::nullopt;
+            if (summary) {
+                add_message(text_turn(ChatRole::User,
+                                      "Summary of the conversation so far:\n\n" + *summary));
+            } else {
+                // Another server's summary cannot be read; refusing it would fail the session.
+                out.generation.notes.push_back(type + " Item of another server left out");
+            }
         } else if (type == "additional_tools") {
             // Codex can declare its tools in an input Item rather than the request's tools, and
             // appends another when they change: they join the request's tools (parse_tools).
@@ -689,7 +903,7 @@ void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponses
                                 " must contain a tools array",
                             "input");
             }
-            additional_tools.push_back(item.at("tools"));
+            item_tools.push_back({.tools = item.at("tools")});
             canonical       = item;
             canonical["id"] = item_id(item, "at");
         } else if (type == "input_file") {
@@ -704,7 +918,8 @@ void parse_input(const Json& input, const RequestLimits& limits, OpenAIResponses
         if (!item_ids.insert(id).second) { bad_request("duplicate input Item id: " + id, "input"); }
         out.input_items.push_back(std::move(canonical));
     }
-    assistant.flush(out.input_turns);
+    assistant.flush(history);
+    history.release();
     check_history_call_arguments(out.input_turns, limits, "input");
 }
 
@@ -715,14 +930,15 @@ struct ParsedPromptFields {
     Json text_format         = Json{{"type", "text"}};
     bool parallel_tool_calls = true;
     std::unordered_map<std::string, OpenAIResponsesFunctionIdentity> tool_identities;
-    // The tools arrays of the input's additional_tools Items, in input order.
-    std::vector<Json> additional_tools;
+    std::vector<ItemTools> item_tools; // in input order
 };
 
 struct ParsedFunctionTool {
     ToolDefinition definition;
+    bool deferred = false; // offered once a tool_search_output loads it
     Json canonical;
     std::string engine_name;
+    bool tool_search = false; // the client's tool search
 };
 
 ParsedFunctionTool
@@ -774,10 +990,7 @@ parse_function_tool(const Json& item, std::optional<std::string> wire_namespace,
         if (!item.at("defer_loading").is_boolean()) {
             bad_request("function defer_loading must be a boolean", "tools");
         }
-        if (item.at("defer_loading").get<bool>()) {
-            bad_request("deferred tool loading is not supported", "tools",
-                        "deferred_tools_not_supported");
-        }
+        parsed.deferred = item.at("defer_loading").get<bool>();
     }
     if (item.contains("allowed_callers") && !item.at("allowed_callers").is_null()) {
         const Json& callers = item.at("allowed_callers");
@@ -826,23 +1039,31 @@ parse_function_tool(const Json& item, std::optional<std::string> wire_namespace,
         parsed.canonical["allowed_callers"] = item.at("allowed_callers");
     }
     if (item.contains("defer_loading") && !item.at("defer_loading").is_null()) {
-        parsed.canonical["defer_loading"] = false;
+        parsed.canonical["defer_loading"] = parsed.deferred;
     }
     return parsed;
 }
 
 void parse_tools(const Json& body, ParsedPromptFields& out) {
-    // The request's tools, then those of its additional_tools Items. An Item may define a tool or
+    // The request's tools, then those its input Items bring. An Item may define a tool or
     // a namespace again (Codex appends one with the latest definitions when its tools change):
     // the latest definition replaces the earlier one where it stands, and a namespace keeps the
     // description it was first declared with (Codex's describes the update, not the tools).
     // Within the request's own tools a repeat stays an error.
-    std::vector<std::pair<const Json*, bool>> lists;
+    struct ToolList {
+        const Json* tools;
+        bool from_item;
+        bool loaded;
+    };
+
+    std::vector<ToolList> lists;
     if (body.contains("tools") && !body.at("tools").is_null()) {
         if (!body.at("tools").is_array()) { bad_request("tools must be an array", "tools"); }
-        lists.emplace_back(&body.at("tools"), false);
+        lists.push_back({&body.at("tools"), false, false});
     }
-    for (const Json& tools : out.additional_tools) { lists.emplace_back(&tools, true); }
+    for (const ItemTools& item : out.item_tools) {
+        lists.push_back({&item.tools, true, item.loaded});
+    }
 
     static const std::unordered_set<std::string> namespace_members = {"type", "name", "description",
                                                                       "tools"};
@@ -863,10 +1084,19 @@ void parse_tools(const Json& body, ParsedPromptFields& out) {
     std::unordered_map<std::string, Placement> placements;
     std::unordered_map<std::string, DeclaredNamespace> namespaces;
     bool replacing = false;
+    bool loading   = false;
+    std::unordered_set<std::string> deferred; // those no Item has loaded
     // A new tool goes at the end of the definitions and of its wire list (the namespace entry at
     // namespace_wire, or the top level); a redefined one replaces the earlier one where it stands.
     const auto place = [&](ParsedFunctionTool parsed, std::optional<std::size_t> namespace_wire) {
-        out.tool_identities.at(parsed.engine_name).custom = parsed.definition.custom;
+        if (parsed.deferred && !loading) {
+            deferred.insert(parsed.engine_name);
+            return;
+        }
+        deferred.erase(parsed.engine_name);
+        OpenAIResponsesFunctionIdentity& identity = out.tool_identities.at(parsed.engine_name);
+        identity.custom                           = parsed.definition.custom;
+        identity.tool_search                      = parsed.tool_search;
         if (const auto found = placements.find(parsed.engine_name); found != placements.end()) {
             if (!replacing) {
                 bad_request("duplicate function tool identity: " + parsed.engine_name, "tools",
@@ -893,8 +1123,9 @@ void parse_tools(const Json& body, ParsedPromptFields& out) {
         placements.emplace(parsed.engine_name, placement);
     };
 
-    for (const auto& [list, from_item] : lists) {
+    for (const auto& [list, from_item, loaded] : lists) {
         replacing = from_item;
+        loading   = loaded;
         for (const Json& item : *list) {
             if (!item.is_object() || !item.contains("type") || !item.at("type").is_string()) {
                 bad_request("tools entries must be objects with a string type", "tools");
@@ -924,12 +1155,7 @@ void parse_tools(const Json& body, ParsedPromptFields& out) {
                     }
                     parsed.definition.description = item.at("description").get<std::string>();
                 }
-                if (item.contains("defer_loading") && !item.at("defer_loading").is_null() &&
-                    (!item.at("defer_loading").is_boolean() ||
-                     item.at("defer_loading").get<bool>())) {
-                    bad_request("deferred tool loading is not supported", "tools",
-                                "deferred_tools_not_supported");
-                }
+                parsed.deferred = nullable_bool(item, "defer_loading").value_or(false);
                 parsed.definition.input_schema_json = custom_tool_input_schema(item);
                 parsed.canonical                    = {{"type", "custom"}, {"name", identity.name}};
                 if (!parsed.definition.description.empty()) {
@@ -947,6 +1173,20 @@ void parse_tools(const Json& body, ParsedPromptFields& out) {
             // request; a tool_choice that forces it still fails below.
             if (type == "web_search" || type == "web_search_preview" ||
                 type.starts_with("web_search_2") || type.starts_with("web_search_preview_2")) {
+                continue;
+            }
+            // A tool search the client runs (Codex keeps most of its tools behind one) is a
+            // function to the model; one the service would run needs its executor.
+            if (type == "tool_search" && item.value("execution", Json()) == "client") {
+                Json function    = item;
+                function["type"] = "function";
+                function["name"] = kToolSearchName;
+                function.erase("execution");
+                ParsedFunctionTool parsed =
+                    parse_function_tool(function, std::nullopt, {}, out.tool_identities);
+                parsed.tool_search = true;
+                parsed.canonical   = item;
+                place(std::move(parsed), std::nullopt);
                 continue;
             }
             if (type != "namespace") {
@@ -1005,6 +1245,10 @@ void parse_tools(const Json& body, ParsedPromptFields& out) {
                       declared->second.wire);
             }
         }
+    }
+    if (!deferred.empty()) {
+        out.prompt.generation.notes.push_back(std::to_string(deferred.size()) +
+                                              " deferred tools not offered to the model");
     }
 }
 
@@ -1211,8 +1455,7 @@ ParsedPromptFields parse_prompt_fields(const Json& body, const RequestLimits& li
     }
     out.prompt.model = body.at("model").get<std::string>();
     if (body.contains("input") && !body.at("input").is_null()) {
-        parse_input(body.at("input"), limits, out.prompt, out.tool_identities,
-                    out.additional_tools);
+        parse_input(body.at("input"), limits, out.prompt, out.tool_identities, out.item_tools);
     }
     if (body.contains("instructions") && !body.at("instructions").is_null()) {
         if (!body.at("instructions").is_string()) {
@@ -1235,6 +1478,13 @@ ParsedPromptFields parse_prompt_fields(const Json& body, const RequestLimits& li
     out.prompt.generation.parallel_tool_calls = out.parallel_tool_calls;
     parse_reasoning(body, out.prompt);
     parse_text(body, out);
+    if (out.prompt.compaction) {
+        // The summary is text, whatever the turn it replaces was held to; the tools stay declared,
+        // so the conversation's cached prefix serves it.
+        out.prompt.generation.tool_choice      = {};
+        out.prompt.generation.tool_choice.mode = ToolChoiceMode::None;
+        out.prompt.generation.output_constraint.reset();
+    }
     attach_tool_call_constraint(out.prompt.generation);
     parse_truncation(body);
     parse_preserve_thinking(body, out.prompt);

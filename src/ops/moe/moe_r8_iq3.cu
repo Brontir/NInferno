@@ -7,15 +7,15 @@ bool launch_r8_gemm_iq3(generic::WeightCodec codec, bool frag, Stage stage, int 
                         const GemmArgs& args, dim3 grid, cudaStream_t stream) {
     if (frag) {
         if (codec != generic::WeightCodec::GgmlIq3Xxs) { return false; }
-        launch_moe_r8<W4a8Iq3XxsFrag>(stage, schedule, slots, args, grid, stream);
+        launch_paired_moe_r8<W4a8Iq3XxsFrag>(stage, schedule, slots, args, grid, stream);
         return true;
     }
     switch (codec) {
     case generic::WeightCodec::GgmlIq3Xxs:
-        launch_moe_r8<generic::W4a8Iq3Xxs>(stage, schedule, slots, args, grid, stream);
+        launch_paired_moe_r8<generic::W4a8Iq3Xxs>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq3S:
-        launch_moe_r8<W4a8Iq3SHeld>(stage, schedule, slots, args, grid, stream);
+        launch_paired_moe_r8<W4a8Iq3SHeld>(stage, schedule, slots, args, grid, stream);
         return true;
     default:
         return false;

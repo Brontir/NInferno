@@ -1,0 +1,113 @@
+#pragma once
+
+// IQ2_XS and IQ2_S register MMA Down, one subtile per job.
+#include "ops/moe/moe_gemm.cuh"
+#include "ops/moe/moe_iq2_levels.cuh"
+
+#include <type_traits>
+
+namespace ninferno::ops::detail::moe {
+
+using Iq2DownTile = generic::RmmaSchedule<4, 1, 1, 1>;
+
+// A 128-thread CTA expands each level nibble into the two byte selectors of
+// the exact positive BF16 value. The high-byte selectors (4, 5) become
+// (6, 7) for a negative value. IQ2_XS has a second table of those sign
+// masks including parity. IQ2_S has four independent sign bits per lane.
+template <class Base>
+struct Iq2Down : Base {
+    using Run = typename Base::Run;
+    static_assert(Iq2DownTile::kThreads == 128);
+    static constexpr bool kParity = std::is_same_v<Base, generic::GgmlIq2XsDecoder>;
+    static_assert(kParity || std::is_same_v<Base, generic::GgmlIq2SDecoder> ||
+                  std::is_same_v<Base, generic::GgmlIq2SFragDecoder>);
+    static constexpr int kWords      = Base::kTableWords;
+    static constexpr int kTableWords = kWords + (kParity && !Base::kF16 ? 256 : 0);
+
+    __device__ static __forceinline__ unsigned* table() {
+        __shared__ __align__(8) unsigned words[kTableWords];
+        return words;
+    }
+
+    __device__ static __forceinline__ unsigned signs(unsigned nibble) {
+        return ((nibble * 0x00204081U) & 0x01010101U) << 5;
+    }
+
+    __device__ static __forceinline__ void stage() {
+        const unsigned tid = threadIdx.x;
+        if constexpr (Base::kF16) {
+            // FP16 requires more than eight distinct operand bytes. Keep its
+            // original decoder and use the known CTA size to unroll the copy.
+            const auto* src = kParity ? generic::ggml_iq::kIq2xsGrid : generic::ggml_iq::kIq2sGrid;
+            unsigned grid[kWords / 128];
+#pragma unroll
+            for (int i = 0; i < kWords / 128; ++i) grid[i] = src[tid + i * 128];
+#pragma unroll
+            for (int i = 0; i < kWords / 128; ++i) Base::table()[tid + i * 128] = grid[i];
+        } else {
+            const auto* src = kParity ? kIq2xsLevels : kIq2sLevels;
+            unsigned levels[kWords / 256];
+#pragma unroll
+            for (int i = 0; i < kWords / 256; ++i) levels[i] = src[tid + i * 128];
+            auto* pairs = reinterpret_cast<uint2*>(table());
+            if constexpr (kParity) {
+                const unsigned mask = tid | ((static_cast<unsigned>(__popc(tid)) & 1U) << 7);
+                pairs[512 + tid]    = make_uint2(signs(mask & 15U), signs(mask >> 4));
+            }
+#pragma unroll
+            for (int i = 0; i < kWords / 256; ++i) {
+                // 8 -> 0x4100, 25 -> 0x41c8, 43 -> 0x422c.
+                constexpr unsigned bytes = 0x00524140U;
+                pairs[tid + i * 128]     = make_uint2(__byte_perm(bytes, 0, levels[i]),
+                                                      __byte_perm(bytes, 0, levels[i] >> 16));
+            }
+        }
+    }
+
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        if constexpr (Base::kF16) {
+            Base::pair(r, j, lo, hi);
+        } else {
+            const unsigned side = threadIdx.x & 1U;
+            unsigned sel;
+            if constexpr (kParity) {
+                const unsigned e = (generic::uint4_word(r.q, j >> 1) >> (16 * (j & 1))) & 0xffffU;
+                sel = table()[2 * (e & 511U) + side] | table()[1024 + 2 * (e >> 9) + side];
+            } else {
+                const unsigned idx = (((j < 4 ? r.idx.x : r.idx.y) >> (8 * (j & 3))) & 0xffU) |
+                                     (((r.qh >> (4 * j)) & 3U) << 8);
+                const unsigned sg = ((j < 4 ? r.sg.x : r.sg.y) >> (8 * (j & 3))) & 0xffU;
+                sel               = table()[2 * idx + side] | signs((sg >> (4 * side)) & 15U);
+            }
+            lo = __byte_perm(0x002cc800U, 0xc2c14241U, sel);
+            hi = __byte_perm(0x002cc800U, 0xc2c14241U, sel >> 16);
+        }
+    }
+};
+
+template <class Decoder>
+__global__ __launch_bounds__(Iq2DownTile::kThreads,
+                             Iq2DownTile::kMinBlocks) void iq2_down_moe_gemm_kernel(GemmArgs a) {
+    using Schedule                = Iq2DownTile;
+    constexpr Stage S             = Stage::Down;
+    constexpr bool kRelocated     = false;
+    constexpr bool kSingleSubtile = true;
+#include "ops/moe/moe_gemm_body.inc"
+}
+
+template <class Base>
+void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
+                    cudaStream_t stream) {
+    if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
+        const auto tile = schedule_info(schedule);
+        if (tile.warps_m == Iq2DownTile::kWarpsM && tile.warps_k == Iq2DownTile::kWarpsK &&
+            tile.m_tiles == Iq2DownTile::kMTiles && tile.n_tiles == Iq2DownTile::kNTiles) {
+            CUDA_CHECK(pdl::launch({grid, dim3(Iq2DownTile::kThreads), 0, stream}, args.pdl != 0,
+                                   false, iq2_down_moe_gemm_kernel<Iq2Down<Base>>, args));
+            return;
+        }
+    }
+    launch_moe<Base>(stage, schedule, args, grid, stream);
+}
+
+} // namespace ninferno::ops::detail::moe

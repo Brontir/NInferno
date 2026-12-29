@@ -144,4 +144,57 @@ __device__ __forceinline__ int sparse_moe_select_top8_warp(const float* scores, 
     return id;
 }
 
+// The prefill score plane is read-only for the lifetime of the selection.
+// One reduction chooses the exact score, another chooses the lowest expert ID
+// with that score. No lane owns a contiguous range of IDs here.
+__device__ __forceinline__ int sparse_moe_select_prefill(const float* scores, int* ids,
+                                                         float* alpha, float* shared_scale,
+                                                         float* selected_logits) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    const int lane = static_cast<int>(threadIdx.x) & 31;
+    static_assert(kSparseMoeExperts == 32 * kSparseMoeTopK);
+    unsigned keys[kSparseMoeTopK];
+#    pragma unroll
+    for (int i = 0; i < kSparseMoeTopK; ++i) {
+        keys[i] = ordered_score_bits(scores[lane + 32 * i]);
+    }
+    int id = 0;
+#    pragma unroll
+    for (int rank = 0; rank < kSparseMoeTopK; ++rank) {
+        unsigned best = 0;
+#    pragma unroll
+        for (int i = 0; i < kSparseMoeTopK; ++i) { best = max(best, keys[i]); }
+        best               = __reduce_max_sync(kFullWarpMask, best);
+        unsigned candidate = kSparseMoeExperts;
+#    pragma unroll
+        for (int i = kSparseMoeTopK - 1; i >= 0; --i) {
+            if (keys[i] == best) { candidate = lane + 32 * i; }
+        }
+        const unsigned winner = __reduce_min_sync(kFullWarpMask, candidate);
+        if (lane == rank) { id = static_cast<int>(winner); }
+        // Zero is strictly below even the ordered key of negative infinity.
+#    pragma unroll
+        for (int i = 0; i < kSparseMoeTopK; ++i) {
+            if (static_cast<unsigned>(lane + 32 * i) == winner) { keys[i] = 0; }
+        }
+    }
+    // A ranking key folds signed zeros and NaNs. Reload just the original
+    // winners. The softmax keeps the original lane order and FP32 sum.
+    const float value = lane < kSparseMoeTopK ? scores[id] : 0.0F;
+    const float first = __shfl_sync(kFullWarpMask, value, 0);
+    float exponential = 0.0F;
+    if (lane < kSparseMoeTopK) {
+        ids[lane]   = id;
+        exponential = expf(value - first);
+    }
+    const float sum         = warp_reduce_sum(exponential);
+    const float denominator = __shfl_sync(kFullWarpMask, sum, 0);
+    if (lane < kSparseMoeTopK) { alpha[lane] = exponential / denominator; }
+    if (lane == 0) { *shared_scale = sigmoid(scores[kSparseMoeExperts]); }
+    return id;
+#else
+    return sparse_moe_select_top8_warp(scores, ids, alpha, shared_scale, selected_logits);
+#endif
+}
+
 } // namespace ninferno::ops::detail

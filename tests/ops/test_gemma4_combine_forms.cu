@@ -160,6 +160,42 @@ namespace {
 using namespace ninferno;
 using namespace ninferno::ops;
 
+// Check the shortcut against the producer's rounded key counts in 64 bits.
+template <int Bc>
+int check_live_counts() {
+    constexpr auto limit = std::numeric_limits<int>::max();
+    static_assert(!gemma4_bounded_window<Bc>(64, 1, 0));
+    static_assert(!gemma4_bounded_window<Bc>(64, 2, 1));
+    static_assert(!gemma4_bounded_window<Bc>(1, 1, limit));
+    static_assert(gemma4_bounded_window<Bc>(limit, 1, limit));
+    const auto check = [](int position, int window, int splits) {
+        const auto up     = [](std::int64_t n, int d) { return (n + d - 1) / d; };
+        const auto length = std::min<std::int64_t>(static_cast<std::int64_t>(position) + 1, window);
+        const auto chunk  = up(std::max<std::int64_t>(1, up(length, splits)), Bc) * Bc;
+        const auto want   = (length + chunk - 1) / chunk;
+        const int got     = gemma4_bounded_count<Bc>(position, window, splits);
+        if (got == want) { return 0; }
+        std::printf("FAIL Bc %d, position %d, window %d, splits %d: got %d, expected %d\n", Bc,
+                    position, window, splits, got, static_cast<int>(want));
+        return 1;
+    };
+    for (int splits = 1; splits <= 300; ++splits) {
+        const int bound = Bc * splits * 2;
+        if (!gemma4_bounded_window<Bc>(splits, 1, bound) ||
+            gemma4_bounded_window<Bc>(splits, 1, bound + 1)) {
+            std::printf("FAIL window bound Bc %d, splits %d\n", Bc, splits);
+            return 1;
+        }
+        for (int tiles = 0; tiles < 2 * splits; ++tiles) {
+            if (check(Bc * tiles, bound, splits) || check(Bc * (tiles + 1) - 1, bound, splits) ||
+                check(limit, Bc * tiles + 1, splits)) {
+                return 1;
+            }
+        }
+    }
+    return check(limit, limit, limit);
+}
+
 constexpr int kBc = 32; // the keys a split's range is a multiple of
 
 struct Case {
@@ -178,12 +214,13 @@ struct Form {
 };
 
 template <class Geo>
-std::vector<Form> forms() {
+std::vector<Form> forms(const Gemma4AttentionArgs& args) {
     return [&]<int... I>(std::integer_sequence<int, I...>) {
-        const auto form = []<int Index>() {
+        const auto form = [&]<int Index>() {
             constexpr Gemma4CombineForm f = kGemma4CombineForms[Index];
             return Form{std::to_string(f.warps) + " warps of " + std::to_string(f.batch),
-                        gemma4_attention_combine_kernel<Geo, kBc, f.warps, f.batch, f.registers>,
+                        gemma4_combine_for<Geo, kBc, f.warps, f.batch, f.registers>(
+                            args.splits, args.tokens, args.window),
                         f.warps * 32, f.splits()};
         };
         return std::vector<Form> { form.template operator()<I>()... };
@@ -262,7 +299,7 @@ int check(const Case& c, std::uint32_t seed) {
     for (const bool sinks_on : {false, true}) {
         args.sinks      = sinks_on ? static_cast<const float*>(d_sinks.p) : nullptr;
         const auto want = run(legacy_combine_kernel<Geo, kBc>, kLegacyWarps * 32);
-        for (const Form& form : forms<Geo>()) {
+        for (const Form& form : forms<Geo>(args)) {
             if (form.splits < c.splits && form.splits != kGemma4CombineMostSplits) { continue; }
             if (run(form.kernel, form.threads) == want) { continue; }
             std::printf("FAIL %s%s: %s\n", label.c_str(), sinks_on ? ", sinks" : "",
@@ -276,6 +313,7 @@ int check(const Case& c, std::uint32_t seed) {
 } // namespace
 
 int main() {
+    if (check_live_counts<8>() || check_live_counts<16>() || check_live_counts<32>()) { return 1; }
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::printf("SKIP: no CUDA device\n");
@@ -283,6 +321,14 @@ int main() {
     }
     int failures       = 0;
     std::uint32_t seed = 1;
+    // The first window no longer bounded by two tiles must select the general path.
+    for (int splits : {8, 9, 48, 49, 64, 65, 128, 129, 193, 257}) {
+        for (int delta : {0, 1}) {
+            const int window = 2 * kBc * splits + delta;
+            failures +=
+                check<Gemma4Geometry<256, 2>>({16, 8, 1, 3, splits, window + 100, window}, seed++);
+        }
+    }
     // Two-warps to four-warps transition with live and padded positions.
     for (int splits : {2, 4, 7, 8, 9}) {
         failures += check<Gemma4Geometry<64, 8>>({64, 8, 3, 2, splits, 2000, 128}, seed++);

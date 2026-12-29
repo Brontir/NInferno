@@ -275,6 +275,10 @@ ninferno_add_op_test(ninferno_moe_frag_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_frag.cpp"
   LIBRARIES ninferno_ops)
 
+ninferno_add_op_test(ninferno_sparse_prefill_select_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_sparse_prefill_select.cu"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_sparse_moe_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_sparse_moe.cpp"
   LIBRARIES ninferno_ops)

@@ -7,7 +7,8 @@ the MTP fc halves by columns, the table times its scale as q8_g32_fp16); and its
 (a qwen4exp GGUF written as conversion/qwen4exp.py writes one: norms folded, value heads tiled,
 merged and paired projections, -exp(A_log), the MTP block as block LAYERS) converted to the same
 parameters, names, config and values. And the checkpoint in compressed-tensors NVFP4, its MTP block's
-experts stacked in BF16 (kenwaylabs/Qwen4-35B-A3B-NVFP4's layout): run as published, word for word.
+experts stacked in BF16 (kenwaylabs/Qwen4-35B-A3B-NVFP4's layout): run as published, word for word,
+but for the MTP block, stored in Q8.
 
 usage: synthetic_qwen4.py NINFERNO_CONVERT [REPOSITORY]   (exit 77: numpy/torch/gguf missing)
 """
@@ -270,7 +271,11 @@ def packed_case(native: Path, repository: Path, tmp: Path) -> list[str]:
         for role, want in (("gate", stacked[e, :FFN]), ("up", stacked[e, FFN:]),
                            ("down", c.values["mtp.layers.0.mlp.experts.down_proj"][e])):
             got, formats = values_of(value, objects, data, offset, f"mtp/layers/0/moe/experts/{e}/{role}")
-            if formats != ["bf16"] or not np.array_equal(got, want.reshape(-1)):
+            # Q8 in groups of 32: within half a step of each group's largest value (its scale in FP16).
+            want = np.asarray(want, np.float32)
+            groups = np.abs(want.reshape(want.shape[0], -1, 32)).max(axis=2, keepdims=True)
+            step = np.broadcast_to(groups / 127, (want.shape[0], want.shape[1] // 32, 32)).reshape(-1)
+            if formats != ["q8_g32_fp16"] or not np.all(np.abs(got - want.reshape(-1)) <= 0.52 * step + 1e-7):
                 errors.append(f"NVFP4 checkpoint: MTP expert {e} {role} differs ({formats})")
     print(f"NVFP4 checkpoint: {len(pairs)} matrices, {'ok' if not errors else 'FAILED'}")
     return errors
@@ -512,9 +517,9 @@ def main() -> int:
         qk = v[t + "layers.3.self_attn.indexer.index_qk_proj.weight"]
         check("text/layers/3/indexer/query", qk[:IHEADS * IDIM], "indexer query rows")
         check("text/layers/3/indexer/key", qk[IHEADS * IDIM:], "indexer key rows")
-        check("mtp/input_projection",
-              np.concatenate([v["mtp.fc_embedding.weight"], v["mtp.fc_hidden.weight"]], axis=1),
-              "mtp fc halves by columns")
+        halves = np.concatenate([v["mtp.fc_embedding.weight"], v["mtp.fc_hidden.weight"]], axis=1)
+        check("mtp/input_projection", halves, "mtp fc halves by columns (in Q8)",
+              0.52 / 127 * float(np.abs(halves).max()))
         check("text/layers/0/gdn/convolution",
               np.transpose(v[t + "layers.0.linear_attn.conv1d.weight"], (2, 0, 1)), "gdn conv taps-major")
         check("text/layers/1/ple/convolution",
@@ -573,6 +578,9 @@ def main() -> int:
                     limit = 1e-4 * float(np.abs(ours).max())  # F16 in the twin
                 elif name.endswith("/a_log"):
                     limit = 1e-5 * float(np.abs(ours).max() + 1)
+                elif name.startswith("mtp/") and oformats == ["q8_g32_fp16"]:
+                    # The checkpoint path stores the MTP block in Q8, the GGUF path keeps its BF16.
+                    limit = 0.52 / 127 * float(np.abs(theirs).max())
                 else:
                     limit = 0.0
                 compared += 1
