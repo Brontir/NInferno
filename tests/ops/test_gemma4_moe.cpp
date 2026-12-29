@@ -1263,7 +1263,7 @@ int main() {
     // capacity (where experts collect more tokens than one staging round holds); and the control
     // that shows the comparison can fail.
     static_assert(g4::kSmallTMax >= 16, "the verify pass of speculative decoding runs at T=16");
-    for (const int tokens : {2, 11, g4::kSmallTMax, g4::kSmallTCapacity}) {
+    for (const int tokens : {2, 7, 8, 9, 11, g4::kSmallTMax, g4::kSmallTCapacity}) {
         failures += check_decode_parity(fixture, tokens, g4::Route::SmallT);
     }
     failures += check_decode_parity(fixture, 16, g4::Route::PrefillA16);
