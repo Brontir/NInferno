@@ -919,6 +919,38 @@ int test_kept_runs() {
     return failures;
 }
 
+// A prompt carries its numbered listings once more without the numbers, for the copies of its
+// answer, and so does one that goes on from it.
+int test_copy_hints() {
+    const auto prompt = [](std::string text) {
+        ninferno::PromptInput input;
+        ninferno::ChatMessage message;
+        message.role = ninferno::ChatRole::User;
+        message.parts.push_back(ninferno::MessagePart{
+            .kind = ninferno::MessagePartKind::Text, .text = std::move(text), .media = {}});
+        input.messages.push_back(std::move(message));
+        return input;
+    };
+    const Frontend frontend = make_frontend(resources(), false);
+    const auto listing =
+        frontend.prepare(prompt("Read:\n     1\tint a;\n     2\t\n     3\t  b();\nDone."));
+    const auto plain                    = frontend.prepare(prompt("Read:\nint a;\n\n  b();\n"));
+    std::vector<ninferno::TokenId> bare = frontend.tokenize_text("int a;\n\n  b();\n");
+    bare.push_back(-1);
+    const auto& hints = FrontendFactory::inspect(listing).copy_hints;
+    int failures      = check(hints.listings == bare, "a listing is not kept without its numbers");
+    failures += check(FrontendFactory::inspect(Frontend::continued(listing, std::vector{11}))
+                              .copy_hints.listings == bare,
+                      "a prompt that goes on loses its listings");
+    failures += check(FrontendFactory::inspect(plain).copy_hints.listings.empty(),
+                      "a text without numbers is a listing");
+    const auto digits = frontend.tokenize_text("0123456789");
+    failures += check(hints.digits.has_value() == (digits.size() == 10) &&
+                          (!hints.digits || std::ranges::equal(*hints.digits, digits)),
+                      "the digits' tokens");
+    return failures;
+}
+
 int test_prompt_continuation() {
     ninferno::PromptInput input;
     ninferno::ChatMessage message;
@@ -4515,6 +4547,7 @@ int main() {
     failures += test_overflow_check_only();
     failures += test_kept_runs();
     failures += test_context_capacity_guard();
+    failures += test_copy_hints();
     failures += test_prompt_continuation();
     failures += test_developer_renders_as_system();
     failures += test_selected_template_instruction_prefix();
