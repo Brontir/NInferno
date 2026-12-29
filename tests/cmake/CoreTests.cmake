@@ -79,6 +79,11 @@ ninferno_add_test(ninferno_decode_graph_parts_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_decode_graph_parts.cu"
   LIBRARIES ninferno_core ninferno::cudart)
 
+# A short kernel ahead of the pending CTAs of a grid beside it (DecodeGraphDefinition::urgent).
+ninferno_add_test(ninferno_decode_graph_urgent_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_decode_graph_urgent.cu"
+  LIBRARIES ninferno_core ninferno::cudart)
+
 ninferno_add_test(ninferno_tensor_test LABELS host       SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_tensor.cpp"
   LIBRARIES ninferno_core)
 
@@ -131,6 +136,7 @@ set_tests_properties(
   ninferno_device_test
   ninferno_decode_graph_test
   ninferno_decode_graph_parts_test
+  ninferno_decode_graph_urgent_test
   ninferno_arena_test
   ninferno_kv_cache_test
   ninferno_state_store_test

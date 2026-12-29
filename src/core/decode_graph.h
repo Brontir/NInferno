@@ -44,6 +44,12 @@ public:
     // drafts on an RTX 5090, 12.26 ms a round with one trial for both, 12.19 with one for each.
     // Nothing outside a capture or without a `walk`.
     static void seam(cudaStream_t stream);
+    // Within a body: gives the kernel launched last on `stream` the device's greatest priority, so
+    // its CTAs go ahead of the pending ones of a grid that runs beside it. For a short kernel that
+    // may become ready just after a long one of another branch: behind it, it waits until every CTA
+    // of the long one has been placed. No branch waits for the other, as with an event. Nothing
+    // outside a capture, or where the last launch was no kernel.
+    static void urgent(cudaStream_t stream);
     // Within a body: captures work that each replay runs or skips, as the device decides there.
     // `condition` launches on `stream` the kernel that decides, whose cudaGraphSetConditional sets
     // the handle it is given; a replay starts with the handle at 0, which skips. `body` launches
