@@ -1580,15 +1580,22 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
     return std::make_pair(w, rows);
 }
 
-// The kernel a register-MMA route launches for the call: its instance with the adds or the latency
-// one where the launch takes that.
+// Resolve the same instance for both price and residency. The packet finish is a
+// post-selection optimization. Its plain instance remains the relative fit's
+// schedule reference until that fit is trained with the new implementation.
 std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, const RmmaName& m,
                                              bool adds) {
     const std::string dec = rmma_decoder(c, call.qtype, call.k);
     if (dec.empty()) return std::nullopt;
     const Epilogue ep = call.epilogue;
-    auto r            = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
-                                 adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
+    if (call.kernels == KernelView::Execution && call.qtype == QType::FP8_E4M3FN_ROW_F32 &&
+        ep == Epilogue::AddResidual && detail::generic::rmma_fp8_packet_arch(c.cc) &&
+        detail::generic::rmma_fp8_packet_shape(m.A, m.B, m.M, m.N, m.C) &&
+        detail::generic::rmma_fp8_packet_width(call.tokens)) {
+        return rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
+    }
+    auto r = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
+                      adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
     if (r && m.N == 1) {
         const auto lr = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
         if (latency_launched(c, ep, m.A, m.B, m.M, call.n, *r, lr, m.C)) r = lr;

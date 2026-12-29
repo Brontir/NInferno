@@ -172,12 +172,17 @@ void set_board_limits(Card& card, int cc, int sms, double clock_mhz, double dram
 [[nodiscard]] std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz,
                                           double dram_gb_s);
 
+// The fit ranks schedules with the feature definitions used to collect its races.
+// Execution prices the actual instance the launcher selects inside that schedule.
+enum class KernelView : std::uint8_t { Execution, RelativeFeatures };
+
 // One call: the weight's format, the epilogue, the output rows (SwiGLU: the gate rows), K and
 // the tokens.
 struct Call {
     QType qtype                        = QType::BF16;
     detail::generic::Epilogue epilogue = detail::generic::Epilogue::Store;
     std::int32_t n = 0, k = 0, tokens = 1;
+    KernelView kernels = KernelView::Execution;
 };
 
 // A route as the analyzer names it: "rmma.m1.n2.w1x4", "rmma.m1.n1.w1x8.c8", "r8.w4r1",

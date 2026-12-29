@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/selector_facts.h"
@@ -50,9 +51,10 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 // The host device's own kernels (no substitute): the register-MMA kernels described for a few
 // formats, shapes and widths, under the live check.
 generic::LiveCheckResult host_device_check() {
-    constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
-                                  QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0};
+    constexpr QType kFormats[] = {
+        QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
+        QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
+        QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::FP8_E4M3FN_ROW_F32};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -77,8 +79,23 @@ generic::LiveCheckResult host_device_check() {
     }
     generic::LiveCheckResult r;
     r.checked = reads.size();
+    bool plain = false, packet = false;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
+        const auto& k = read.key;
+        if (k.decoder == "Fp8RowF32Decoder" &&
+            k.epilogue == static_cast<int>(generic::Epilogue::AddResidual) &&
+            generic::rmma_fp8_packet_shape(k.warps_m, k.warps_k, k.m_tiles, k.n_tiles, k.cluster)) {
+            if (k.latency)
+                packet = true;
+            else
+                plain = true;
+        }
+    }
+    // The latency instance is distinct in the facts. Even with the other formats
+    // present, a live check missing either Add finish on its target must fail.
+    if (generic::rmma_fp8_packet_arch(NINFERNO_BUILD_ARCH) && !(plain && packet)) {
+        throw std::runtime_error("kernel facts live: missing FP8 row-F32 Add finish");
     }
     return r;
 }

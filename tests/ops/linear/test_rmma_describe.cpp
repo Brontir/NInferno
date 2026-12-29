@@ -75,7 +75,7 @@ struct Shape {
 // 4096 and 5120 are multiples of 128 (the quad U4Zp decoders), 2112 and 2880 are not (Gemma 4's and
 // gpt-oss's hidden sizes).
 constexpr Shape kShapes[]        = {{1024, 4096}, {6144, 5120}, {2048, 2112}, {2880, 2880}};
-constexpr std::int32_t kTokens[] = {1, 4, 8, 16, 64, 512};
+constexpr std::int32_t kTokens[] = {1, 4, 8, 16, 17, 32, 33, 64, 512};
 
 bool same(const generic::KernelResources& a, const generic::KernelResources& b) {
     return a.registers == b.registers && a.local_bytes == b.local_bytes &&
@@ -128,6 +128,10 @@ int main() {
                         for (int schedule = 0; schedule < generic::rmma_schedule_count();
                              ++schedule) {
                             for (const std::int32_t tokens : kTokens) {
+                                // Only the FP8 packet latency variant switches at these widths.
+                                if ((tokens == 17 || tokens == 32 || tokens == 33) &&
+                                    qtype != QType::FP8_E4M3FN_ROW_F32)
+                                    continue;
                                 std::optional<generic::KernelResources> host_side, launched;
                                 std::string host_error, launch_error;
                                 try {

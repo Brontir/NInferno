@@ -3259,7 +3259,9 @@ __device__ __forceinline__ typename Decoder::Run load_run(const GemmArgs& a, int
 // it, generic_gemm_launch.cuh): load_raw() and unpack() when the step computes (UnpackOf), under
 // SwiGLU the activations staged ahead with cp.async, and where kRmmaAhead holds the activations
 // loaded a step ahead into registers (act_ring; for one row set of Q3_K / Q6_K, which have no
-// load_raw, that ring is the whole variant). Sums (RmmaSums, a min-term decoder's group sums):
+// load_raw, that ring is the whole variant). For FP8 row-F32 Add the latency variant loads the
+// output multiplier early and distributes the reduction over the four warps (fp8_row_finish).
+// Sums (RmmaSums, a min-term decoder's group sums):
 // Adds (kRmmaAddVariant: four or more token tiles; the launch takes it where GemmArgs::add_sums
 // asks) sums them by FP32 adds (mma_step); Plane (kRmmaPlaneVariant; where GemmArgs::group_sums
 // is given) reads them from the call's pre-summed plane. Kernel instances, not a branch on the
@@ -3371,6 +3373,51 @@ __device__ __forceinline__ void load_group_sums(float* dst, const GemmArgs& a, i
         }
 }
 
+// A 1x4-warp, m1 n4 tile produces four 2-by-2 C fragments per lane. Warp k
+// finishes row half k%2, token tiles k/2 and k/2+2. Its four values share a
+// row scale and a destination segment. The producer's own packet remains in
+// registers; warp zero uses each other owner's vacated slot. Reading that
+// slot first preserves the original 0,1,2,3 addition order, even for row tails.
+template <Epilogue E>
+__device__ __forceinline__ void fp8_row_finish(const GemmArgs& a, const float (&acc)[4][4],
+                                               int warp, int lane, int row, int token0,
+                                               float scale) {
+    struct alignas(16) Packet {
+        float v[4];
+    };
+
+    __shared__ Packet partial[3][4][32];
+    static_assert(sizeof(partial) == geometry::rmma_partial_bytes(1, 4, 1, 1, 4));
+    Packet own{};
+#pragma unroll
+    for (int owner = 0; owner < 4; ++owner) {
+        Packet packet;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            packet.v[j] = acc[owner / 2 + 2 * (j / 2)][2 * (owner & 1) + (j & 1)];
+        }
+        if (warp == owner)
+            own = packet;
+        else
+            partial[(warp == 0 ? owner : warp) - 1][owner][lane] = packet;
+    }
+    __syncthreads();
+    if (row >= a.rows) return;
+    Packet sum = warp == 0 ? own : partial[warp - 1][warp][lane];
+#pragma unroll
+    for (int w = 1; w < 4; ++w) {
+        const auto packet = w == warp ? own : partial[w - 1][warp][lane];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) sum.v[j] += packet.v[j];
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const int n     = warp / 2 + 2 * (j / 2);
+        const int token = token0 + 8 * n + 2 * (lane & 3) + (j & 1);
+        if (token < a.tokens) store_output<E>(a, row, token, sum.v[j] * scale);
+    }
+}
+
 template <class Decoder, class Schedule, Epilogue E, bool Latency = false,
           RmmaSums Sums = RmmaSums::OnesMma>
 __global__
@@ -3406,8 +3453,13 @@ __launch_bounds__(Schedule::kThreads,
     const int local0 = static_cast<int>(blockIdx.x) * Schedule::kRowsPerCta + warp_m * MT * 16;
     const int token0 = static_cast<int>(blockIdx.y) * (NT * 8);
     constexpr int C  = Schedule::kCluster;
+    constexpr bool kFinishRow = Latency && std::is_same_v<Decoder, Fp8RowF32Decoder>;
+    static_assert(!kFinishRow || (E == Epilogue::AddResidual && Schedule::kWarpsM == 1 && WK == 4 &&
+                                  MT == 1 && NT == 4 && C == 1));
     // This CTA's K steps: all of them, or its cluster rank's share (blockIdx.z is the rank).
-    const int all_steps = (a.k + KStep - 1) / KStep;
+    // The packet path peels the last incomplete K step so the main loop
+    // can load all four runs unconditionally.
+    const int all_steps = kFinishRow ? a.k / KStep : (a.k + KStep - 1) / KStep;
     const int s_begin   = C == 1 ? 0 : (all_steps * static_cast<int>(blockIdx.z)) / C;
     const int steps     = C == 1 ? all_steps : (all_steps * (static_cast<int>(blockIdx.z) + 1)) / C;
     const auto* x    = static_cast<const __nv_bfloat16*>(a.x);
@@ -3554,7 +3606,7 @@ __launch_bounds__(Schedule::kThreads,
     };
 
     // `stage`: the step's activations copied too (the first step's wait for x under pdl_prefetch).
-    const auto fetch = [&](auto slot_tag, int step, bool stage = true) {
+    const auto fetch = [&](auto slot_tag, int step, bool stage = true, bool tail = false) {
         constexpr int slot = decltype(slot_tag)::value;
         const int k0       = step * KStep + quad * R;
         const bool k_ok    = (GroupTailOf<Decoder>::value ? step * KStep : k0) < a.k;
@@ -3575,6 +3627,11 @@ __launch_bounds__(Schedule::kThreads,
                         r.codes = row_ok && k_ok ? Decoder::codes_at(a, row, k0) : make_uint2(0, 0);
                         r.scale =
                             Decoder::scale_at(a, row_ok ? row : row - l, k_ok ? k0 : step * KStep);
+                    } else if constexpr (kFinishRow) {
+                        // An invalid row is never stored. Read a valid parent row instead.
+                        const int live = l < a.rows ? row : a.row_begin;
+                        ring[slot][s][m][h] =
+                            tail && !k_ok ? Decoder::zero() : load_run<Decoder, kRaw>(a, live, k0);
                     } else {
                         ring[slot][s][m][h] = l >= a.rows ? Decoder::zero()
                                               : k_ok      ? load_run<Decoder, kRaw>(a, row, k0)
@@ -3584,7 +3641,7 @@ __launch_bounds__(Schedule::kThreads,
     };
 
     // `ahead`: the next step's copy was issued after this one's (one younger group to leave).
-    const auto compute = [&](auto slot_tag, int step, bool ahead) {
+    const auto compute = [&](auto slot_tag, int step, bool ahead, bool tail = false) {
         constexpr int slot = decltype(slot_tag)::value;
         const int k0       = (GroupTailOf<Decoder>::value ? 0 : quad * R) + step * KStep;
         // The step's runs unpacked. SwiGLU unpacks the ring in place: an unpacked copy kept both
@@ -3619,16 +3676,16 @@ __launch_bounds__(Schedule::kThreads,
 #if NINFERNO_FMA_MMA
         if constexpr (kLocal) {
             if (local) {
-            const __nv_bfloat16* tcol[8];
+                const __nv_bfloat16* tcol[8];
 #    pragma unroll
-            for (int n = 0; n < 8; ++n) {
-                tcol[n] = n < local_tokens && k0 < a.k
-                              ? x + static_cast<std::int64_t>(token0 + n) * a.ldx
-                              : nullptr;
-            }
-            mma_step_local<Decoder, J, kSets, MT>(local_acc, runs, tcol, local_tokens,
-                                                  step * KStep, quad, a.k);
-            return;
+                for (int n = 0; n < 8; ++n) {
+                    tcol[n] = n < local_tokens && k0 < a.k
+                                  ? x + static_cast<std::int64_t>(token0 + n) * a.ldx
+                                  : nullptr;
+                }
+                mma_step_local<Decoder, J, kSets, MT>(local_acc, runs, tcol, local_tokens,
+                                                      step * KStep, quad, a.k);
+                return;
             }
         }
 #endif
@@ -3661,8 +3718,9 @@ __launch_bounds__(Schedule::kThreads,
 #pragma unroll
         for (int n = 0; n < NT; ++n) {
             const int token = token0 + n * 8 + group;
-            col[n] = token < a.tokens && k0 < a.k ? x + static_cast<std::int64_t>(token) * a.ldx
-                                                  : nullptr;
+            col[n]          = token < a.tokens && ((kFinishRow && !tail) || k0 < a.k)
+                                  ? x + static_cast<std::int64_t>(token) * a.ldx
+                                  : nullptr;
         }
         if constexpr (kStaged) {
             if (ahead) {
@@ -3696,6 +3754,11 @@ __launch_bounds__(Schedule::kThreads,
         pdl::wait_for_dependencies();
         if (threadIdx.x == 0) pdl::trigger_dependents();
     }
+    const int finish_row = local0 + group + 8 * (warp_k & 1);
+    float finish_scale   = 0.0F;
+    if constexpr (kFinishRow) {
+        if (finish_row < a.rows) finish_scale = Decoder::row_scale(a, a.row_begin + finish_row);
+    }
     // The first step's staged activations: x copied only after that wait.
     if (s_begin + warp_k < steps) stage_act(Slot0{}, s_begin + warp_k);
 #pragma unroll 1
@@ -3727,6 +3790,17 @@ __launch_bounds__(Schedule::kThreads,
         }
     }
 #endif
+
+    if constexpr (kFinishRow) {
+        // The last warp step, if short, belongs to exactly one warp. Keep
+        // both operands masked and preserve the increasing K order in that warp.
+        if (a.k % KStep != 0 && warp_k == steps % WK) {
+            fetch(Slot0{}, steps, true, true);
+            compute(Slot0{}, steps, false, true);
+        }
+        fp8_row_finish<E>(a, acc[0][0], warp_k, lane, finish_row, token0, finish_scale);
+        return;
+    }
 
     // Warps with warp_k > 0 hand their partials to warp_k 0; under a cluster they stay (every thread
     // takes part in the cluster barriers) but do no further work.
