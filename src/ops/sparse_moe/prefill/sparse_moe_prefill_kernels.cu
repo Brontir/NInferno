@@ -602,13 +602,16 @@ __global__ __launch_bounds__(kExpertThreads) void sparse_moe_scan_index_kernel(
 // A token selects each expert at most once. A bit per token represents all
 // of one expert's assignments, including their order across both route tiles.
 // A job holds at least 32 columns so a touched expert always needs one job.
+// compact: the work list as sparse_moe_scan_index_kernel leaves it for the NVFP4 tiles,
+// records in tile_bases and zeros behind them, in place of the bases and the job planes.
 template <int Warps>
 __global__ __launch_bounds__(Warps * 32, 1) void sparse_moe_prefill_small_route_kernel(
     const float* __restrict__ scores, int* __restrict__ ids, float* __restrict__ alpha,
     float* __restrict__ shared_scale, int* __restrict__ local_rank, int* tile_counts,
     int* __restrict__ tile_bases, int* __restrict__ expert_offsets,
     int* __restrict__ route_job_experts, int* __restrict__ route_job_columns,
-    int* __restrict__ route_job_count, int* packed_index, int* packed_token, int tokens) {
+    int* __restrict__ route_job_count, int* packed_index, int* packed_token, int tokens,
+    bool compact) {
     static_assert(Warps == 8 || Warps == 16);
     static_assert(kExperts == 256 && kTopK == 8 && kSparseMoeRouteTileTokens == 8);
     __shared__ unsigned presence[kExperts];
@@ -619,6 +622,8 @@ __global__ __launch_bounds__(Warps * 32, 1) void sparse_moe_prefill_small_route_
     const int lane = tid & 31;
     const int warp = tid >> 5;
     if (tid < kExperts) { presence[tid] = 0; }
+    // The sentinels go first, the records follow the barriers below.
+    if (compact && tid < tokens * kTopK) { tile_bases[tid] = 0; }
     __syncthreads();
 
     int id = 0;
@@ -664,9 +669,11 @@ __global__ __launch_bounds__(Warps * 32, 1) void sparse_moe_prefill_small_route_
             const int shift = j * kSparseMoeRouteTileTokens;
             const int at    = j * kExperts + tid;
             tile_counts[at] = __popc((mask >> shift) & 0xffU);
-            tile_bases[at]  = base + __popc(mask & ((1U << shift) - 1));
+            if (!compact) { tile_bases[at] = base + __popc(mask & ((1U << shift) - 1)); }
         }
-        if (count > 0) {
+        if (count > 0 && compact) {
+            tile_bases[jobs - 1] = tid | (base << 8) | (count << 16);
+        } else if (count > 0) {
             route_job_experts[jobs - 1] = tid;
             route_job_columns[jobs - 1] = 0;
         }
@@ -2303,12 +2310,20 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                       mask_tiles * kSparseMoeRouteTileTokens <= kNvfp4JobColumns);
         const bool fused_route =
             NINFERNO_BUILD_ARCH >= 80 && !adaptive && route_tiles <= mask_tiles;
+        // The compact epilogues expect one source divisor per branch. Other
+        // strides, a single route tile and long routes keep their original
+        // work lists and generic divisor addressing.
+        const bool compact = nvfp4 && route_tiles > 1 && tokens <= kCompactRouteTokens &&
+                             weights.routed_gate_up.weight_divisors != nullptr &&
+                             weights.routed_gate_up.weight_divisor_rows == kIntermediate &&
+                             weights.routed_down.weight_divisors != nullptr &&
+                             weights.routed_down.weight_divisor_rows == kHidden;
         if (fused_route) {
             const auto launch = [&]<int Warps>() {
                 sparse_moe_prefill_small_route_kernel<Warps><<<1, Warps * 32, 0, stream>>>(
                     scores, ids, alpha, shared_scale, local_rank, tile_counts, tile_bases, offsets,
                     route_job_experts, route_job_columns, route_job_count, packed_index,
-                    packed_token, tokens);
+                    packed_token, tokens, compact);
             };
             if (route_tiles == 1) {
                 launch.template operator()<kSparseMoeRouteTileTokens>();
@@ -2342,14 +2357,6 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
         const int routed_down_blocks = std::min(routed_down_work, kPrefillMaxBlocks);
         const bool index_in_scan =
             needs_packed_token && !adaptive && !fused_route && route_tiles <= kIndexedRouteTiles;
-        // The compact epilogues expect one source divisor per branch. Other
-        // strides, sliced tails using fused selection, and long routes keep
-        // their original work lists and generic divisor addressing.
-        const bool compact = nvfp4 && index_in_scan && tokens <= kCompactRouteTokens &&
-                             weights.routed_gate_up.weight_divisors != nullptr &&
-                             weights.routed_gate_up.weight_divisor_rows == kIntermediate &&
-                             weights.routed_down.weight_divisors != nullptr &&
-                             weights.routed_down.weight_divisor_rows == kHidden;
         if (index_in_scan) {
             sparse_moe_scan_index_kernel<<<1, kExpertThreads, 0, stream>>>(
                 tile_counts, tile_bases, offsets, route_job_experts, route_job_columns,

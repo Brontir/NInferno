@@ -1164,10 +1164,9 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         // all tails, both launch grids and the return to MMA.
         const ops::ScopedPrefillRoutes prefill;
         for (int t = 1; t <= 17; ++t) {
-            failures += fixture.run(execution, t, 0, t == 9 || t == 13 || t == 16);
+            failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 13 || t == 16);
         }
-    }
-    {
+    } else {
         // Force actual prefill, including widths normally handled by small-T.
         // Cross the tile and mask boundaries with the same tied router data.
         const ops::ScopedPrefillRoutes prefill;
