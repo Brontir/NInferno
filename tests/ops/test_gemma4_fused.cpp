@@ -6,7 +6,9 @@
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/embedding.h"
+#include "ops/gemma4_fused/vec_input.h"
 #include "ops/op_tester.h"
+#include "ops/quantized_weight.h"
 #include "ops/oracle.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
@@ -931,6 +933,32 @@ std::vector<double> normed(const float* x, const float* w, int width, double eps
     return rms_normalize(x, width, eps, w);
 }
 
+// Independent planar q8_1 reference from the stored, rounded BF16 input.
+std::vector<std::uint8_t> vec_input_reference(const std::vector<std::uint16_t>& input) {
+    std::vector<std::uint8_t> bytes(input.size() + input.size() / 8);
+    auto cursor = input.size();
+    auto half   = [&](float f) {
+        const auto h    = quantized_weight::detail::f32_to_f16(f);
+        bytes[cursor++] = static_cast<std::uint8_t>(h);
+        bytes[cursor++] = static_cast<std::uint8_t>(h >> 8);
+    };
+    for (std::size_t i = 0; i < input.size(); i += 32) {
+        float peak = 0.f;
+        for (int j = 0; j < 32; ++j) peak = std::max(peak, std::abs(bf16_to_f32(input[i + j])));
+        const float inv = peak > 0.f ? 127.f / peak : 0.f;
+        int sum         = 0;
+        for (int j = 0; j < 32; ++j) {
+            const int q  = static_cast<int>(std::round(bf16_to_f32(input[i + j]) * inv));
+            bytes[i + j] = static_cast<std::uint8_t>(q);
+            sum += q;
+        }
+        const float scale = peak / 127.f;
+        half(std::min(scale, 65504.f));
+        half(std::clamp(scale * static_cast<float>(sum), -65504.f, 65504.f));
+    }
+    return bytes;
+}
+
 int run_residual_norm(const std::string& label, int width, int tokens, bool two_branches,
                       float scale, bool two_outputs, bool update_only = false,
                       bool three_outputs = false) {
@@ -985,6 +1013,47 @@ int run_residual_norm(const std::string& label, int width, int tokens, bool two_
     ops::gemma4_residual_norm(tjx, branch, twp, float(eps), scale, std::span(joined_outputs, used),
                               nullptr, true, used == 1 ? &tap : nullptr);
     cuda_synchronize();
+
+    if (used == 1 && !two_branches && scale == 1.f && width % 32 == 0) {
+        const std::size_t count = std::size_t(width) * tokens;
+        const auto bytes        = count + count / 8;
+        const bool eligible     = width % 256 == 0 && width <= 3072 && tokens <= 8;
+        for (bool join : {false, true}) {
+            auto ax = upload(bits(x));
+            GuardedDeviceBuffer norm(2 * count), packed(bytes);
+            Tensor residual(ax.data(), DType::BF16, {width, tokens});
+            Tensor input(norm.data(), DType::BF16, {width, tokens});
+            const auto issue = [&](void* data, std::size_t size) {
+                return ops::detail::try_gemma4_vec_input(residual, ta, twp, float(eps),
+                                                         {tw1, input}, {data, size}, nullptr, join);
+            };
+            if (issue(packed.data(), bytes - 1) || issue(input.data, bytes) ||
+                issue(static_cast<std::uint8_t*>(packed.data()) + 1, bytes)) {
+                std::cerr << label << " accepted invalid q8_1 span\n";
+                ++failures;
+                continue;
+            }
+            const auto ok = issue(packed.data(), bytes);
+            cuda_synchronize();
+            if (ok != eligible) {
+                std::cerr << label << " wrong q8_1 guard\n";
+                ++failures;
+            }
+            failures += verify_exact((label + " q8_1 residual").c_str(),
+                                     from_device<std::uint16_t>(ax.data(), count),
+                                     ok ? from_device<std::uint16_t>(d_x.data(), count) : bits(x));
+            if (ok) {
+                const auto ref = from_device<std::uint16_t>(d_o1.data(), count);
+                failures += verify_exact((label + " q8_1 input").c_str(),
+                                         from_device<std::uint16_t>(norm.data(), count), ref);
+                failures += verify_exact((label + " q8_1 bytes").c_str(),
+                                         from_device<std::uint8_t>(packed.data(), bytes),
+                                         vec_input_reference(ref));
+            }
+            failures += packed.verify_guards(label + " q8_1 guards");
+            failures += norm.verify_guards(label + " q8_1 input guards");
+        }
+    }
 
     if (used == 1) {
         std::vector<std::uint16_t> expected(features, 0x5555);
@@ -1206,7 +1275,9 @@ int main() {
     int failures = 0;
     for (int d : {514, 768, 1024, 1152, 1536, 2048, 2816, 5120, 5376})
         for (bool last : {false, true}) failures += check_vision_norm(d, 9, last);
-    for (int d : {514, 1536, 2048, 2560, 2816, 4096, 5120, 5376, 8192})
+    // Every whole-stripe width plus partial rows in the adjacent dispatch classes.
+    for (int d : {512,  514,  1024, 1026, 1536, 1538, 2048, 2050, 2558, 2560, 2562, 2816,
+                  3072, 3074, 4096, 4098, 5120, 5376, 6144, 6146, 7168, 7170, 8192})
         failures += check_scale_norm(d, 5);
     for (int d : {1536, 1664, 2048, 2560, 2816, 4096, 4608, 5120, 5376}) {
         failures += check_token_norm(d, false, false);
@@ -1220,6 +1291,11 @@ int main() {
         failures += run_qkv(
             {"D512 RoPE bank boundaries", 512, 16, 2, 7, 229351, 1.0e6, pairs, false}, false);
     }
+    for (int pairs : {31, 32, 127, 128}) {
+        failures +=
+            run_qkv({"D256 complete head groups", 256, 8, 8, 1, 200719, 1.0e4, pairs, true}, true);
+    }
+    failures += run_qkv({"D256 mixed rows", 256, 16, 4, 1, 203859, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B sliding D256 16/8", 256, 16, 8, 5, 0, 1.0e4, 128, false}, true);
     failures += run_qkv({"26B full D512 16/2 k=v", 512, 16, 2, 5, 3000, 1.0e6, 64, true}, true);
     failures +=
@@ -1240,6 +1316,23 @@ int main() {
     failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
     failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
     failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
+    for (const int width : {2048, 2056, 3072, 3080}) {
+        failures +=
+            run_residual_norm("residual_norm short update", width, 3, false, .5f, false, true);
+        failures += run_residual_norm("residual_norm short output", width, 1, false, .5f, false);
+        failures += run_residual_norm("residual_norm short pair", width, 8, false, 1.f, true);
+        failures += run_residual_norm("residual_norm short triple", width, 5, false, 1.f, true,
+                                      false, true);
+    }
+    for (int width : {256, 1536, 2048, 2304, 2560, 3072, 3104}) {
+        for (int tokens : {1, 4, 8}) {
+            failures += run_residual_norm("residual_norm q8_1 " + std::to_string(width) + " x " +
+                                              std::to_string(tokens),
+                                          width, tokens, false, 1.f, false);
+        }
+    }
+    failures += run_residual_norm("residual_norm q8_1 outside width", 3328, 4, false, 1.f, false);
+    failures += run_residual_norm("residual_norm q8_1 outside tokens", 2560, 9, false, 1.f, false);
     failures += run_residual_norm("residual_norm full single-vector boundary", 4096, 8, false, 1.f,
                                   true, false, true);
     failures +=

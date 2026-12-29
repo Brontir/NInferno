@@ -172,9 +172,10 @@ void set_board_limits(Card& card, int cc, int sms, double clock_mhz, double dram
 [[nodiscard]] std::optional<Card> card_of(int compute_capability, int sms, double clock_mhz,
                                           double dram_gb_s);
 
-// The fit ranks schedules with the feature definitions used to collect its races.
-// Execution prices the actual instance the launcher selects inside that schedule.
-enum class KernelView : std::uint8_t { Execution, RelativeFeatures };
+// ScheduleEvidence uses the implementations behind the measured
+// schedule order and fitted features. Execution prices the instance
+// launched after a schedule is chosen, including new compact variants.
+enum class KernelView : std::uint8_t { Execution, ScheduleEvidence };
 
 // One call: the weight's format, the epilogue, the output rows (SwiGLU: the gate rows), K and
 // the tokens.

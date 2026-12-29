@@ -13,6 +13,7 @@
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_shared_gate.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
@@ -885,8 +886,14 @@ void launch_rmma_codec(WeightCodec codec, int schedule, Epilogue epilogue, const
     }
 }
 
+struct SingleRow {
+    SingleRowLaunch launch;
+    bool used = false;
+};
+
 static void run_resolved(Route route, const Call& ordered, WorkspaceArena* workspace,
-                         cudaStream_t stream, bool* released, Route* executed) {
+                         cudaStream_t stream, bool* released, Route* executed,
+                         SingleRow* compact = nullptr) {
     if (released != nullptr) *released = false;
     validate_call(ordered);
     const Weight& w = *ordered.weight;
@@ -1098,6 +1105,13 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
                                      rmma_group_sums_bytes(codec, w.k, args.tokens),
                                      workspace_free(workspace));
         }
+        // The shared gate may discard the other 15 rows of each accumulator.
+        // Leave route selection, demotions and overlap decisions above intact.
+        if (compact && codec == WeightCodec::Bf16 && call.epilogue == Epilogue::Store &&
+            compact->launch(route.schedule, args, stream)) {
+            compact->used = true;
+            return;
+        }
         launch_rmma_codec(codec, route.schedule, call.epilogue, args, stream);
         return;
     case Family::TiledMma:
@@ -1259,8 +1273,8 @@ void note_launch(const Problem& problem, std::int32_t tokens, const RouteAnswer&
 
 } // namespace
 
-void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
-         bool* released) {
+static void run_selected(const Call& call, LinearPolicy policy, WorkspaceArena* workspace,
+                         cudaStream_t stream, bool* released, SingleRow* compact) {
     const ScopedFollowed followed(WeightWalk::reads_ahead(stream));
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
@@ -1274,9 +1288,22 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     // Inspect the final route after workspace, layout and alignment demotions. CUDA graph
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;
-    run_resolved(route, call, workspace, stream, released, &executed);
+    run_resolved(route, call, workspace, stream, released, &executed, compact);
     if (executed.family != Family::RingMma) passes_companion(problem, stream);
-    note_launch(problem, layout.tokens, answer, executed, {});
+    note_launch(problem, layout.tokens, answer, executed,
+                compact && compact->used ? ".single-row" : "");
+}
+
+void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
+         bool* released) {
+    run_selected(call, policy, workspace, stream, released, nullptr);
+}
+
+void store_one_row(const Tensor& x, const Weight& w, Tensor& out, WorkspaceArena* workspace,
+                   cudaStream_t stream, SingleRowLaunch launch) {
+    SingleRow compact{launch};
+    run_selected(store_call(x, w, out), LinearPolicy::A16Only, workspace, stream, nullptr,
+                 launch && w.n == 1 ? &compact : nullptr);
 }
 
 void stands_for(const Call& call, LinearPolicy policy, const Launch& launch, std::string_view form,

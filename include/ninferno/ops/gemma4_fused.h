@@ -2,6 +2,7 @@
 
 #include "core/tensor.h"
 #include "ninferno/ops/gemma4_attention.h"
+#include "ninferno/ops/linear.h"
 
 #include <cuda_runtime.h>
 
@@ -55,8 +56,9 @@ void gemma4_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const Tensor& 
  *
  * join_previous: the kernel before on the stream is the last projection of q/k/v and its launch
  * released this one (ops::linear_release_next returned true). On a device with programmatic
- * dependent launch the angle table is then built under the projection's tail and the sources are
- * read after the wait. The bytes are the same either way.
+ * dependent launch the angle table is then built under the projection's tail. On short D256
+ * grids, the immutable Q and K gains can load alongside it if neither overlaps any projection
+ * output. All three projected sources are read after the wait. The bytes are the same either way.
  *
  * places (optional, I32 [T]): token t is rotated at places[t] and its rows land at positions[t]
  * (gemma4_attention's columns beside the chain).
@@ -207,6 +209,17 @@ inline void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const 
                          std::span<const ResidualNormOutput>(outputs.begin(), outputs.size()),
                          stream, join_previous, feature);
 }
+
+/// If the selected dense GeGLU reads a GGML vector activation, produce it
+/// alongside the post-attention residual and normalized input and run GeGLU.
+/// Uses the ordinary projection workspace and at most one extra BF16 input
+/// plane from workspace, separate from all tensors. No launch on refusal.
+[[nodiscard]] bool try_gemma4_residual_geglu(Tensor& x, const Tensor& branch,
+                                             const Tensor& post_weight, float eps,
+                                             const ResidualNormOutput& input, const Weight& gate_up,
+                                             Tensor& product, LinearPolicy policy,
+                                             WorkspaceArena& workspace, cudaStream_t stream,
+                                             bool join_previous);
 
 /// Scale a BF16 [D,T] residual in place, round, and apply the first RMSNorm
 /// to the represented values. The BF16 [D] gain, residual and output must

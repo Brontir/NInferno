@@ -51,10 +51,10 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 // The host device's own kernels (no substitute): the register-MMA kernels described for a few
 // formats, shapes and widths, under the live check.
 generic::LiveCheckResult host_device_check() {
-    constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
-                                  QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_Q3_K,
-                                  QType::GGML_IQ1_S};
+    constexpr QType kFormats[] = {
+        QType::GGML_Q4_K,  QType::GGML_Q6_K,   QType::GGML_Q2_K,          QType::GGML_IQ2_S,
+        QType::BF16,       QType::Q4_G64_FP16, QType::U4_G32_ZP_FP16,     QType::GGML_Q4_0,
+        QType::GGML_IQ1_S, QType::GGML_Q5_K,   QType::FP8_E4M3FN_ROW_F32, QType::GGML_Q3_K};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -66,10 +66,19 @@ generic::LiveCheckResult host_device_check() {
             } catch (const std::invalid_argument&) { continue; }
             const Weight w = host->device_weight(payload);
             if (!generic::supports(w)) continue;
+            if (qtype == QType::GGML_Q4_K || qtype == QType::GGML_Q5_K) {
+                const int sms = device_class().sms;
+                (void)generic::rmma_resources(1, w, generic::Epilogue::Store, 4, 16 * (sms + 1));
+                (void)generic::rmma_resources(19, w, generic::Epilogue::Store, 4, 16 * sms);
+            }
             for (int i = 0; i < generic::rmma_schedule_count(); ++i) {
                 for (const generic::Epilogue e :
                      {generic::Epilogue::Store, generic::Epilogue::AddResidual,
                       generic::Epilogue::SwiGlu}) {
+                    if (qtype == QType::FP8_E4M3FN_ROW_F32 && e == generic::Epilogue::Store) {
+                        // One CTA always fits, including on parts with fewer SMs.
+                        (void)generic::rmma_resources(i, w, e, 24, 16);
+                    }
                     for (const std::int32_t t : {1, 8, 32}) {
                         (void)generic::rmma_resources(i, w, e, t);
                     }
@@ -81,6 +90,8 @@ generic::LiveCheckResult host_device_check() {
     r.checked     = reads.size();
     unsigned seen = 0;
     int full      = 0;
+    unsigned compact = 0;
+    bool plain = false, packet = false, store = false;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
         const auto& k = read.key;
@@ -99,6 +110,26 @@ generic::LiveCheckResult host_device_check() {
             }
             ++full;
         }
+        if (k.decoder == "Fp8RowF32Decoder" &&
+            k.epilogue == static_cast<int>(generic::Epilogue::Store) && k.warps_m == 1 &&
+            k.warps_k == 4 && k.m_tiles == 1 && k.n_tiles == 3 && k.cluster == 1 && k.latency) {
+            store = true;
+        }
+        if (k.decoder == "Fp8RowF32Decoder" &&
+            k.epilogue == static_cast<int>(generic::Epilogue::AddResidual) &&
+            generic::rmma_fp8_packet_shape(k.warps_m, k.warps_k, k.m_tiles, k.n_tiles, k.cluster)) {
+            if (k.latency)
+                packet = true;
+            else
+                plain = true;
+        }
+        if (k.decoder != generic::kQ4StoreName && k.decoder != generic::kQ5StoreName) continue;
+        if (k.warps_m != 1 || (k.warps_k != 8 && k.warps_k != 16) || k.m_tiles != 1 ||
+            k.n_tiles != 1 || k.cluster != 1 ||
+            k.epilogue != static_cast<int>(generic::Epilogue::Store) || k.latency || k.sums != 0) {
+            throw std::runtime_error("kernel facts live: unexpected compact Q45 Store key");
+        }
+        compact |= 1U << ((k.decoder == generic::kQ5StoreName ? 2 : 0) + (k.warps_k == 16 ? 1 : 0));
     }
     // Both old and half packets must be reached for both K partitions and epilogues.
     if (generic::rmma_iq1_half_arch(NINFERNO_BUILD_ARCH) && seen != 0xffu) {
@@ -108,6 +139,14 @@ generic::LiveCheckResult host_device_check() {
     if (full != (NINFERNO_BUILD_ARCH == 75 ? 2 : 0)) {
         throw std::runtime_error("kernel facts live: missing or extra Q3_K full Store");
     }
+    // The two latency instances have separate facts from the plain kernels.
+    if (generic::rmma_fp8_packet_arch(NINFERNO_BUILD_ARCH) && !(plain && packet && store)) {
+        throw std::runtime_error("kernel facts live: missing FP8 row-F32 packet finish");
+    }
+    const auto& d     = device_class();
+    const bool target = d.major * 10 + d.minor == 86 || d.major * 10 + d.minor == 120;
+    if (compact != (target ? 15U : 0U))
+        throw std::runtime_error("kernel facts live: missing or unexpected Q45 Store");
     return r;
 }
 

@@ -7,6 +7,15 @@
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
+#include "core/weight_walk.h"
+#include "ninferno/ops/linear_swiglu.h"
+#include "ninferno/ops/prefill_routes.h"
+#include "ops/gemma4_fused/vec_input.h"
+#include "ops/generic/generic_gemm.h"
+#include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/generic/route_authorities.h"
+#include <algorithm>
+#include <array>
 #include "ops/common/bf16_vector.cuh"
 #include "ops/common/dflash_rope.cuh"
 #include "ops/common/qkv_blocks.h"
@@ -25,6 +34,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -127,9 +137,12 @@ __device__ __forceinline__ void store_features(__nv_bfloat16* out, const float (
     }
 }
 
-template <int D, bool Packed = false>
-__global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvParams p) {
-    constexpr int E = D / 32;
+template <int D, bool Packed = false, bool Short = false>
+__global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
+    gemma4_qkv_prepare_kernel(QkvParams p) {
+    static_assert(!Short || (D == 256 && !Packed));
+    constexpr int E        = D / 32;
+    constexpr int kThreads = Short ? D / 2 : kQkvThreads;
     __shared__ float cosines[D / 2];
     __shared__ float sines[D / 2];
 
@@ -141,7 +154,17 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
     __shared__ float2 angles[D / 2];
     const int t      = blockIdx.x;
     const double pos = static_cast<double>(p.places[t]);
-    for (int i = threadIdx.x; i < D / 2; i += kQkvThreads) {
+    // On a short grid each warp owns exactly one row. Fetch its immutable
+    // gain while building the angles. Projection outputs still wait for PDL.
+    float early[E];
+    if constexpr (Short) {
+        const int row      = blockIdx.y * (kThreads / 32) + threadIdx.x / 32;
+        const auto* weight = row < p.q_heads                ? p.q_weight
+                             : row < p.q_heads + p.kv_heads ? p.k_weight
+                                                            : nullptr;
+        if (weight) load_features<E>(weight + (threadIdx.x & 31) * E, early);
+    }
+    for (int i = threadIdx.x; i < D / 2; i += kThreads) {
         if constexpr (D == 512) {
             float2 a = make_float2(1.0f, 0.0f);
             if (i < p.rotary_pairs) { rope_angle_sincos(pos * p.inverse_frequency[i], &a.y, &a.x); }
@@ -163,7 +186,7 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
     const int rows  = p.q_heads + 2 * p.kv_heads;
     const bool high = lane >= 16;
     // gridDim.y blocks share one token's rows; each rebuilds the small angle table.
-    constexpr int kWarps = kQkvThreads / 32;
+    constexpr int kWarps = kThreads / 32;
     for (int r = blockIdx.y * kWarps + warp; r < rows; r += gridDim.y * kWarps) {
         const __nv_bfloat16* src;
         const __nv_bfloat16* weight;
@@ -219,7 +242,10 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
             for (int j = 0; j < E; ++j) {
                 x[j] *= inv;
                 if (weight != nullptr) {
-                    x[j] *= Packed ? gain[j] : __bfloat162float(weight[lane * E + j]);
+                    if constexpr (Short)
+                        x[j] *= early[j];
+                    else
+                        x[j] *= Packed ? gain[j] : __bfloat162float(weight[lane * E + j]);
                 }
             }
         }
@@ -246,6 +272,7 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
         } else if (store) {
             store_features<E>(out + lane * E, x);
         }
+        if constexpr (Short) break;
     }
 }
 
@@ -598,6 +625,48 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
     }
 }
 
+struct VecInputParams : ResidualNormParams {
+    std::int8_t* codes;
+    half2* scales;
+};
+
+// Same q8_1 bytes as ggml_mmq::vec_quantize_activation. A lane has
+// eight *rounded* input values, so four adjacent lanes own one group.
+// Complete 256-value spans ensure all lanes of each active warp participate.
+__device__ __forceinline__ void emit_vec_group(const uint4& stored, std::int8_t* codes,
+                                               half2* scales, int vector) {
+    float x[8];
+    unpack8(stored, x);
+    unsigned key = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const unsigned bits = __float_as_uint(fabsf(x[i]));
+        // Match the warp quantizer's fmaxf semantics, including an all-NaN group.
+        key = max(key, bits > 0x7f800000U ? 0U : bits + 1U);
+    }
+    key               = max(key, __shfl_xor_sync(kFullWarpMask, key, 1, 4));
+    key               = max(key, __shfl_xor_sync(kFullWarpMask, key, 2, 4));
+    const float amax  = __uint_as_float(key - 1U);
+    const float inv   = amax > 0.0F ? 127.0F / amax : 0.0F;
+    unsigned words[2] = {};
+    int sum           = 0;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const auto q = static_cast<std::int8_t>(roundf(x[i] * inv));
+        words[i / 4] |= static_cast<unsigned>(static_cast<std::uint8_t>(q)) << (8 * (i & 3));
+        sum += static_cast<int>(q);
+    }
+    *reinterpret_cast<uint2*>(codes + 8 * vector) = make_uint2(words[0], words[1]);
+    sum += __shfl_xor_sync(kFullWarpMask, sum, 1, 4);
+    sum += __shfl_xor_sync(kFullWarpMask, sum, 2, 4);
+    if ((vector & 3) == 0) {
+        constexpr float max_half = 65504.0F;
+        const float d            = amax / 127.0F;
+        scales[vector / 4]       = make_half2(
+            fminf(d, max_half), fminf(fmaxf(d * static_cast<float>(sum), -max_half), max_half));
+    }
+}
+
 // Widths that are whole 16-byte vectors (every Gemma 4 width). The one-block-per-column schedule
 // above spends most of a decode column on dependent round trips to memory: here every input and
 // weight vector a thread will need is requested in one burst into registers, the two branch
@@ -605,14 +674,33 @@ __device__ __forceinline__ void unpack8(const uint4& raw, float* out) {
 // single rounding of x; only the reduction order differs.
 constexpr int kResidualVectors = kResidualMaxWidth / 8 / kResidualThreads; // per thread, max
 
+// Short, single-branch rows have one scratch array per reduction. No warp
+// can overwrite a sum another warp is still reading. Keep the order of the
+// nonzero terms and omit only trailing warps with no vectors.
+template <int Threads>
+__device__ __forceinline__ float residual_vector_sum(float value, float* scratch) {
+    if constexpr (Threads == kResidualThreads) return block_sum<Threads>(value, scratch);
+    value = warp_sum(value);
+    if ((threadIdx.x & 31) == 0) scratch[threadIdx.x / 32] = value;
+    __syncthreads();
+    float total = 0.0F;
+#pragma unroll
+    for (int w = 0; w < Threads / 32; ++w) total += scratch[w];
+    return total;
+}
+
 template <bool kTwoBranches, int Vectors = kResidualVectors, int Outputs = -1,
-          class Params = ResidualNormParams>
-__global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_kernel(Params p) {
+          class Params = ResidualNormParams, int Threads = kResidualThreads>
+__global__ void __launch_bounds__(Threads) gemma4_residual_norm_vector_kernel(Params p) {
+    static_assert(Threads == kResidualThreads || (!kTwoBranches && Vectors == 1));
     // A programmatic dependent (a decode projection of the output) may launch now: it waits for
     // this kernel before it reads, and streams its weights meanwhile.
-    if (threadIdx.x == 0) pdl::trigger_dependents();
+    if constexpr (!std::is_same_v<Params, VecInputParams>) {
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
     __shared__ float2 scratch2[kResidualThreads / 32];
-    __shared__ float scratch[kResidualThreads / 32];
+    __shared__ float scratch[Threads / 32];
+    __shared__ float final_sums[Threads / 32];
     const int vectors       = p.width / 8;
     const std::int64_t base = static_cast<std::int64_t>(blockIdx.x) * p.width;
     const bool second       = Outputs < 0 ? p.out_weight2 != nullptr : Outputs >= 2;
@@ -693,7 +781,8 @@ __global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_
             }
         }
     }
-    const float branch_inverse = rsqrtf(block_sum<kResidualThreads>(st, scratch) / p.width + p.eps);
+    const float branch_inverse =
+        rsqrtf(residual_vector_sum<Threads>(st, scratch) / p.width + p.eps);
 
     float sx = 0.0f;
 #pragma unroll
@@ -725,7 +814,13 @@ __global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_
     if (Outputs < 0 ? p.out1 == nullptr : Outputs == 0) {
         return;
     } // update only: nothing reads a normalized x
-    const float x_inverse = rsqrtf(block_sum<kResidualThreads>(sx, scratch) / p.width + p.eps);
+    float* sums           = Threads == kResidualThreads ? scratch : final_sums;
+    const float x_inverse = rsqrtf(residual_vector_sum<Threads>(sx, sums) / p.width + p.eps);
+    // Vec waits before its first weight load. Release it while packing q8_1,
+    // keeping its CTAs out of both reductions.
+    if constexpr (std::is_same_v<Params, VecInputParams>) {
+        if (threadIdx.x == 0) pdl::trigger_dependents();
+    }
 #pragma unroll
     for (int c = 0; c < Vectors; ++c) {
         const int v = threadIdx.x + c * kResidualThreads;
@@ -740,6 +835,9 @@ __global__ void __launch_bounds__(kResidualThreads) gemma4_residual_norm_vector_
                                               t[c][2 * j + 1] * x_inverse * f1[2 * j + 1]);
             }
             *reinterpret_cast<uint4*>(p.out1 + base + static_cast<std::int64_t>(v) * 8) = o1;
+            if constexpr (std::is_same_v<Params, VecInputParams>) {
+                emit_vec_group(o1, p.codes + base, p.scales + base / 32, v);
+            }
             if (second) {
                 float f2[8];
                 unpack8(w2[c], f2);
@@ -811,22 +909,43 @@ bool extents_overlap(const Tensor& a, const Tensor& b) {
     return a0 < b1 && b0 < a1;
 }
 
+// Whole stripes need only the eight warp partials. Publish once, then let
+// each lane finish the same descending addition tree.
+__device__ __forceinline__ float rounded_full_sum(float value) {
+    constexpr int warps = 8;
+    __shared__ __align__(16) float sums[warps];
+    const int lane = threadIdx.x & (kWarpSize - 1);
+    value          = warp_reduce_sum(value);
+    if (lane == 0) sums[threadIdx.x / kWarpSize] = value;
+    __syncthreads();
+    float4 low, high;
+    memcpy(&low, sums, sizeof(float4));
+    memcpy(&high, sums + warps / 2, sizeof(float4));
+    const float terms[4] = {low.x + high.x, low.y + high.y, low.z + high.z, low.w + high.w};
+    return (terms[0] + terms[2]) + (terms[1] + terms[3]);
+}
+
 // Preserve the pair reduction order of plain RMSNorm, including D=2048
 // where each lane accumulates four terms in sequence.
-template <int Block, int Passes, bool FourTerms>
+template <int Block, int Passes, bool FourTerms, bool Whole = false>
 __device__ __forceinline__ float rounded_inverse(const __nv_bfloat162 (&values)[Passes], int d,
                                                  float eps) {
     float sum = 0;
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
-        if (i < d / 2) {
+        if (Whole || i < d / 2) {
             const auto v = __bfloat1622float2(values[j]);
             if constexpr (FourTerms)
                 sum = sum + v.x * v.x + v.y * v.y;
             else
                 sum += v.x * v.x + v.y * v.y;
         }
+    }
+    if constexpr (Whole) {
+        static_assert(Block == 8 * kWarpSize);
+        const float total = rounded_full_sum(sum);
+        return rsqrtf(total / static_cast<float>(d) + eps);
     }
     __shared__ float sums[Block / kWarpSize];
     __shared__ float inv;
@@ -860,16 +979,16 @@ bool rounded_operand(const Tensor& a, int d, int t = 1) {
            a.is_contiguous() && (reinterpret_cast<std::uintptr_t>(a.data) & 3U) == 0;
 }
 
-template <int Block, int Passes, bool FourTerms>
+template <int Block, int Passes, bool FourTerms, bool Whole = false>
 __device__ __forceinline__ void rounded_output(const __nv_bfloat162 (&values)[Passes],
                                                const __nv_bfloat162 (&w)[Passes],
                                                __nv_bfloat162* out, int d, float eps) {
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
-    const float inv = rounded_inverse<Block, Passes, FourTerms>(values, d, eps);
+    const float inv = rounded_inverse<Block, Passes, FourTerms, Whole>(values, d, eps);
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
-        if (i < d / 2) {
+        if (Whole || i < d / 2) {
             const auto v    = __bfloat1622float2(values[j]);
             const auto gain = __bfloat1622float2(w[j]);
             out[base + i]   = __floats2bfloat162_rn(v.x * inv * gain.x, v.y * inv * gain.y);
@@ -930,23 +1049,24 @@ __global__ void token_norm_kernel(const std::int32_t* __restrict__ ids,
     rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
 }
 
-template <int Block, int Passes, bool FourTerms>
+template <int Block, int Passes, bool FourTerms, bool Whole>
 __global__ void scale_norm_kernel(__nv_bfloat162* x, float scale, const __nv_bfloat162* weight,
-                                  float eps, __nv_bfloat162* out, int d) {
+                                  float eps, __nv_bfloat162* out, int input_d) {
+    const int d = Whole ? 2 * Block * Passes : input_d;
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const auto base = std::int64_t(blockIdx.x) * (d / 2);
     __nv_bfloat162 values[Passes], w[Passes];
 #pragma unroll
     for (int j = 0; j < Passes; ++j) {
         const int i = threadIdx.x + Block * j;
-        if (i < d / 2) {
+        if (Whole || i < d / 2) {
             const auto v = __bfloat1622float2(x[base + i]);
             values[j]    = __floats2bfloat162_rn(v.x * scale, v.y * scale);
             w[j]         = weight[i];
             x[base + i]  = values[j];
         }
     }
-    rounded_output<Block, Passes, FourTerms>(values, w, out, d, eps);
+    rounded_output<Block, Passes, FourTerms, Whole>(values, w, out, d, eps);
 }
 
 template <int Block, int Passes, bool FourTerms, bool Normalize>
@@ -1134,15 +1254,33 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         }
     }
     p.v_norm       = c.v_norm;
-    const int groups = detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, kQkvThreads / 32,
-                                                  device_class().sms);
+    const auto& device   = device_class();
+    const bool dependent = c.join_previous && device.features.pdl;
+    const auto address =
+        reinterpret_cast<std::uintptr_t>(p.q_weight) | reinterpret_cast<std::uintptr_t>(p.k_weight);
+    // Split whole blocks of Q, K and V into two four-warp CTAs. Each thread
+    // builds one angle. The extra tables pay only when each CTA can start
+    // on a separate SM. Avoid a preload if a gain aliases a projection.
+    const auto short_grid = [&] {
+        constexpr int kRows = kQkvThreads / 32;
+        if (d != 256 || !q_heads || !kv_heads || q_heads % kRows || kv_heads % kRows ||
+            (address & 15U) || (q_heads + 2 * kv_heads) / (kRows / 2) > device.sms / tokens)
+            return false;
+        if (!dependent) return true;
+        for (const auto* weight : {c.q_weight, c.k_weight})
+            for (const auto* input : {c.q_src, c.k_src, c.v_src})
+                if (extents_overlap(*weight, *input)) return false;
+        return true;
+    }();
+    const int threads = short_grid ? kQkvThreads / 2 : kQkvThreads;
+    const int groups =
+        detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, threads / 32, device.sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
-    const bool dependent = c.join_previous && device_class().features.pdl;
-    const auto launch    = [&](void (*kernel)(QkvParams)) {
+    const auto launch = [&](void (*kernel)(QkvParams)) {
         if (dependent) {
-            CUDA_CHECK(pdl::launch_dependent({grid, dim3(kQkvThreads), 0, stream}, kernel, p));
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(threads), 0, stream}, kernel, p));
         } else {
-            kernel<<<grid, kQkvThreads, 0, stream>>>(p);
+            kernel<<<grid, threads, 0, stream>>>(p);
         }
     };
     switch (d) {
@@ -1150,13 +1288,14 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         launch(gemma4_qkv_prepare_kernel<128>);
         break;
     case 256:
-        launch(gemma4_qkv_prepare_kernel<256>);
+        if (short_grid)
+            launch(gemma4_qkv_prepare_kernel<256, false, true>);
+        else
+            launch(gemma4_qkv_prepare_kernel<256>);
         break;
     case 512: {
         // Each lane consumes two aligned 16-byte vectors of learned gain.
         // A sliced weight can start at any BF16 address.
-        const auto address = reinterpret_cast<std::uintptr_t>(p.q_weight) |
-                             reinterpret_cast<std::uintptr_t>(p.k_weight);
         if ((address & 15U) == 0)
             launch(gemma4_qkv_prepare_kernel<512, true>);
         else
@@ -1447,9 +1586,10 @@ void gemma4_ple_inputs(const Tensor& projection, const Tensor& table_rows, const
     CUDA_CHECK(cudaGetLastError());
 }
 
-void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
+static void residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
                           float eps, float scale, std::span<const ResidualNormOutput> outputs,
-                          cudaStream_t stream, bool join_previous, const Tensor* feature) {
+                          cudaStream_t stream, bool join_previous, const Tensor* feature,
+                          void* activation) {
     constexpr const char* op  = "gemma4_residual_norm";
     const std::int32_t width  = x.ne[0];
     const std::int32_t tokens = x.ne[1];
@@ -1549,16 +1689,27 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         // smaller register set saves. Keep their previous residency.
         const bool compact = width <= 8 * kResidualThreads &&
                              (!dependent || tokens <= 8 || tokens > device_class().sms);
-        const auto launch = [&](auto kernel, auto params) {
+        const auto launch = [&](auto kernel, auto params, int threads = kResidualThreads) {
             if (dependent) {
                 CUDA_CHECK(pdl::launch_dependent(
-                    {dim3(static_cast<unsigned>(tokens)), dim3(kResidualThreads), 0, stream},
-                    kernel, params));
+                    {dim3(static_cast<unsigned>(tokens)), dim3(threads), 0, stream}, kernel,
+                    params));
             } else {
-                kernel<<<tokens, kResidualThreads, 0, stream>>>(params);
+                kernel<<<tokens, threads, 0, stream>>>(params);
                 CUDA_CHECK(cudaGetLastError());
             }
         };
+        if (activation) {
+            auto* codes = static_cast<std::int8_t*>(activation);
+            auto* scales =
+                reinterpret_cast<half2*>(codes + ggml_mmq::vec_scales_offset(width, tokens));
+            const auto joined = [&]<int Threads>() {
+                launch(gemma4_residual_norm_vector_kernel<false, 1, 1, VecInputParams, Threads>,
+                       VecInputParams{p, codes, scales}, Threads);
+            };
+            if (width <= 8 * 256) return joined.template operator()<256>();
+            return joined.template operator()<384>();
+        }
         // A short DFlash verification call saves the copy launch. Keep long
         // prefill writes contiguous instead of interleaving three destinations.
         if (feature && tokens <= 32 && aligned(feature->data) && feature->nb[1] % 16 == 0) {
@@ -1573,6 +1724,30 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
             launch(kernel,
                    FeatureNormParams{p, static_cast<uint4*>(feature->data), feature->nb[1] / 16});
             return;
+        }
+        // A 256-thread block covers the shortest rows. At 384 threads an
+        // update-only call has no second sum to save, and a third gain increases
+        // register pressure. Keep those, two branches and taps on the old path.
+        if (compact && !two && !feature && width <= 8 * 384) {
+            const auto short_row = [&]<int Threads, int Count>() {
+                launch(gemma4_residual_norm_vector_kernel<false, 1, Count, ResidualNormParams,
+                                                          Threads>,
+                       p, Threads);
+            };
+            if (width <= 8 * 256) {
+                switch (outputs.size()) {
+                case 0:
+                    return short_row.template operator()<256, 0>();
+                case 1:
+                    return short_row.template operator()<256, 1>();
+                case 2:
+                    return short_row.template operator()<256, 2>();
+                case 3:
+                    return short_row.template operator()<256, 3>();
+                }
+            }
+            if (outputs.size() == 1) return short_row.template operator()<384, 1>();
+            if (outputs.size() == 2) return short_row.template operator()<384, 2>();
         }
         const auto variant = [&]<bool Two>() {
             if (compact) {
@@ -1606,6 +1781,89 @@ void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor&
         CUDA_CHECK(cudaGetLastError());
     }
     if (feature) copy_bf16_rows(x, *feature, stream);
+}
+
+void gemma4_residual_norm(Tensor& x, const ResidualBranch& branch, const Tensor& post_weight,
+                          float eps, float scale, std::span<const ResidualNormOutput> outputs,
+                          cudaStream_t stream, bool join_previous, const Tensor* feature) {
+    residual_norm(x, branch, post_weight, eps, scale, outputs, stream, join_previous, feature,
+                  nullptr);
+}
+
+static bool vec_input_shape(int k, int tokens) {
+    return k > 0 && k <= 8 * 384 && k % 256 == 0 && tokens > 0 &&
+           tokens <= ggml_mmq::kVecMaxColumns;
+}
+
+bool detail::try_gemma4_vec_input(Tensor& x, const Tensor& branch, const Tensor& post_weight,
+                                  float eps, const ResidualNormOutput& input, DeviceSpan activation,
+                                  cudaStream_t stream, bool join_previous) {
+    const int k = x.ne[0], t = x.ne[1];
+    if (!vec_input_shape(k, t) || activation.bytes < ggml_mmq::vec_activation_bytes(k, t) ||
+        !activation.data || !aligned_to(activation.data, 16))
+        return false;
+    for (const Tensor* tensor :
+         std::array<const Tensor*, 5>{&x, &branch, &post_weight, &input.weight, &input.out}) {
+        if (!aligned_to(tensor->data, 16) ||
+            overlaps(activation.data, activation.bytes, tensor->data, tensor->bytes()))
+            return false;
+    }
+    residual_norm(x, {branch}, post_weight, eps, 1.0F, std::span(&input, 1), stream, join_previous,
+                  nullptr, activation.data);
+    return true;
+}
+
+bool try_gemma4_residual_geglu(Tensor& x, const Tensor& branch, const Tensor& post_weight,
+                               float eps, const ResidualNormOutput& input, const Weight& gate_up,
+                               Tensor& product, LinearPolicy policy, WorkspaceArena& workspace,
+                               cudaStream_t stream, bool join_previous) {
+    namespace g = detail::generic;
+    const int k = x.ne[0], t = x.ne[1];
+    if (!vec_input_shape(k, t) || !allows_a8(policy) || !g::ggml_vec_format(gate_up.qtype) ||
+        gate_up.k_order || gate_up.k != k || gate_up.n <= 0 || gate_up.n % 2 != 0 ||
+        !linear_geglu_supports(gate_up) || !aligned_to(input.out.data, 16) || !product.data ||
+        product.dtype != DType::BF16 || !product.is_contiguous() ||
+        product.ne[0] != gate_up.n / 2 || product.ne[1] != t || product.ne[2] != 1 ||
+        product.ne[3] != 1)
+        return false;
+
+    for (const Tensor* tensor :
+         std::array<const Tensor*, 5>{&x, &branch, &post_weight, &input.weight, &input.out}) {
+        if (overlaps(product.data, product.bytes(), tensor->data, tensor->bytes())) return false;
+    }
+    const auto capacity = std::max<std::size_t>(
+        256, linear_geglu_workspace_capacity_bytes(gate_up.qtype, gate_up.n, k, policy, t, t));
+    const g::Problem problem{gate_up.qtype, policy, gate_up.n / 2, k, g::Epilogue::SwiGlu};
+    // Match the contiguous, aligned single-segment Call below. Do not tune a
+    // projection using an activation the residual update has yet to produce.
+    const g::CallLayout layout{.ldx            = k,
+                               .tokens         = t,
+                               .rows           = gate_up.n / 2,
+                               .epilogue       = g::Epilogue::SwiGlu,
+                               .workspace_free = capacity,
+                               .up_offset      = gate_up.n / 2};
+    const g::ScopedFollowed followed(WeightWalk::reads_ahead(stream));
+    if (g::launch_answer(problem, gate_up, prefill_routes_active(), layout).executed.family !=
+        g::Family::GgmlVec)
+        return false;
+
+    auto scope = workspace.scope();
+    // Never consume the space passed to the selector. The dense layer has
+    // no expert branch, whose input plane also bounds this short-lived buffer.
+    WorkspaceArena scratch(workspace.alloc_bytes(capacity));
+    const auto packed = workspace.alloc_bytes(ggml_mmq::vec_activation_bytes(k, t));
+    if (!detail::try_gemma4_vec_input(x, branch, post_weight, eps, input, packed, stream,
+                                      join_previous))
+        return false;
+    const g::PreparedActivation prepared{
+        g::PreparedRepresentation::GgmlQ8_1, packed.data, input.out.data, k, k, t};
+    auto call      = g::swiglu_call(input.out, gate_up, product);
+    call.gelu_gate = true;
+    call.prepared  = &prepared;
+    // Keep the normal final selection and launch. An override which takes a
+    // different route ignores the prepared plane and sees the original BF16.
+    g::run(call, policy, &scratch, stream);
+    return true;
 }
 
 bool detail::embedding_norm_launch(const Tensor& ids, const Weight& table, float scale,
@@ -1659,11 +1917,23 @@ bool try_gemma4_scale_norm(Tensor& x, float scale, const Tensor& weight, float e
     // both simultaneous writes and one more plane of intervening traffic.
     const auto cache = device_class().l2_bytes;
     if (cache && x.bytes() > cache / 3) return false;
-    rounded_dispatch(d, [&]<int Block, int Passes, bool FourTerms>() {
-        scale_norm_kernel<Block, Passes, FourTerms>
-            <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
-                                      static_cast<const __nv_bfloat162*>(weight.data), eps,
-                                      static_cast<__nv_bfloat162*>(out.data), d);
+    rounded_dispatch(d, [&]<int Block, int MaxPasses, bool FourTerms>() {
+        const auto run = [&]<int Passes, bool Whole>() {
+            scale_norm_kernel<Block, Passes, FourTerms, Whole>
+                <<<t, Block, 0, stream>>>(static_cast<__nv_bfloat162*>(x.data), scale,
+                                          static_cast<const __nv_bfloat162*>(weight.data), eps,
+                                          static_cast<__nv_bfloat162*>(out.data), d);
+        };
+        // The extra specialization pays on at least three full stripes of a
+        // 256-thread block. The 512-thread rows keep the general form: the model
+        // widths there (3840 and 5376) end in a partial stripe.
+        if constexpr (Block == 256 && MaxPasses >= 3) {
+            if constexpr (MaxPasses == 6) {
+                if (d == 10 * Block) return run.template operator()<5, true>();
+            }
+            if (d == 2 * Block * MaxPasses) return run.template operator()<MaxPasses, true>();
+        }
+        run.template operator()<MaxPasses, false>();
     });
     CUDA_CHECK(cudaGetLastError());
     return true;

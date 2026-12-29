@@ -747,22 +747,29 @@ int check_decode_parity(const Fixture& fixture, int tokens, g4::Route route, boo
 int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivations activations,
                                    bool invariant = false) {
     const ops::ScopedInvariantRoutes routes(invariant);
-    const char* tier = invariant ? "invariant profile"
-                       : activations == ops::Gemma4MoeActivations::A16Only ? "A16"
-                                                                           : "A4";
-    constexpr int kWidest = 1024;
-    std::vector<std::uint16_t> router_bits(static_cast<std::size_t>(kWidest) * kHidden);
+    const ops::ScopedPrefillRoutes prefill;
+    const bool recorded = !invariant && activations == ops::Gemma4MoeActivations::Recorded;
+    const char* tier    = invariant                                           ? "invariant profile"
+                          : activations == ops::Gemma4MoeActivations::A16Only ? "A16"
+                                                                              : "A4";
+    // Give the recorded route a second slice with a partial router tile. The last 33
+    // columns all select the same eight experts, but carry distinct data. A permutation
+    // within an expert or a stale byte from the first slice is then observable.
+    constexpr int kHotStart = g4::kSliceMax - 16;
+    const int wide_tokens   = recorded ? g4::kSliceMax + 17 : 1024;
+    std::vector<std::uint16_t> router_bits(static_cast<std::size_t>(wide_tokens) * kHidden);
     std::vector<std::uint16_t> expert_bits(router_bits.size());
-    for (int t = 0; t < kWidest; ++t) {
-        const PoolToken& token = fixture.token((t * 29 + 3) % kPool);
+    for (int t = 0; t < wide_tokens; ++t) {
+        const PoolToken& token  = fixture.token((t * 29 + 3) % kPool);
+        const PoolToken& router = recorded && t >= kHotStart ? fixture.token(0) : token;
         for (int h = 0; h < kHidden; ++h) {
             const std::size_t at = static_cast<std::size_t>(t) * kHidden + h;
-            router_bits[at]      = f32_to_bf16(token.router_input[h]);
-            expert_bits[at]      = f32_to_bf16(token.expert_input[h]);
+            router_bits[at]      = f32_to_bf16(router.router_input[h]);
+            expert_bits[at]      = t == g4::kSliceMax ? 0 : f32_to_bf16(token.expert_input[h]);
         }
     }
-    DeviceBuffer router_input = to_device(router_bits);
-    DeviceBuffer expert_input = to_device(expert_bits);
+    DeviceBuffer router_input           = to_device(router_bits);
+    DeviceBuffer expert_input           = to_device(expert_bits);
     const ops::Gemma4MoeWeights weights = fixture.weights();
     const auto run = [&](int tokens, ops::Gemma4MoeActivations choice, int offset = 0) {
         DeviceBuffer out(static_cast<std::size_t>(tokens) * kHidden * 2);
@@ -778,22 +785,40 @@ int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivat
         cuda_synchronize();
         return from_device<std::uint16_t>(out, static_cast<std::size_t>(tokens) * kHidden);
     };
-    const auto widest = run(kWidest, activations);
+    const auto widest = run(wide_tokens, activations);
     int failures      = 0;
-    std::vector<int> widths{g4::kPrefillMin, 31, 33, 64, 100, 160, 256, 300, 513, 1000, 1016, 1017};
-    if (invariant) { widths.insert(widths.begin(), {1, 2, 3, 4, 8, 15, 16}); }
+    // Compare the fused map's two capacity changes and the first split scan to
+    // the same columns of the original striped scan. A real prompt tail asks for the
+    // prefill routes even at one column. The dispatch rounds up the route width only,
+    // never the number of columns to encode.
+    const std::vector<int> widths{1,   2,   3,   4,    7,    8,   9,   15,  16,  g4::kPrefillMin,
+                                  31,  32,  33,  64,   65,   100, 128, 129, 160, 256,
+                                  257, 300, 513, 1000, 1016, 1017};
     for (const int tokens : widths) {
         const auto got      = run(tokens, activations);
         std::int64_t differ = 0;
         for (std::size_t i = 0; i < got.size(); ++i) { differ += got[i] != widest[i] ? 1 : 0; }
         std::printf("TOKEN INVARIANCE %s T=%d against the leading columns of T=%d: %lld of %zu "
                     "values differ (must be 0)\n",
-                    tier, tokens, kWidest, static_cast<long long>(differ), got.size());
+                    tier, tokens, wide_tokens, static_cast<long long>(differ), got.size());
         failures += differ != 0 ? 1 : 0;
     }
     // A later chunk's tokens lead their own call but sit anywhere inside a wider one.
     std::vector<std::pair<int, int>> windows{{300, 300}, {600, 424}, {33, 100}, {60, 17}};
     if (invariant) { windows.insert(windows.end(), {{7, 1}, {1023, 1}, {60, 4}, {33, 16}}); }
+    if (recorded) {
+        for (const int tokens : {1, 8, 9, 16, 17, 24, 31, 32, 33}) {
+            windows.emplace_back(kHotStart, tokens);
+        }
+        windows.emplace_back(g4::kSliceMax, 1);
+        for (int h = 0; h < kHidden; ++h) {
+            if (bf16_to_f32(widest[static_cast<std::size_t>(g4::kSliceMax) * kHidden + h]) != 0) {
+                std::cerr << "nonzero output for the zero expert input at the slice boundary\n";
+                ++failures;
+                break;
+            }
+        }
+    }
     for (const auto [offset, tokens] : windows) {
         const auto got      = run(tokens, activations, offset);
         std::int64_t differ = 0;
@@ -802,19 +827,19 @@ int check_prefill_token_invariance(const Fixture& fixture, ops::Gemma4MoeActivat
         }
         std::printf("TOKEN INVARIANCE %s columns [%d, %d) as their own call against the same "
                     "columns of T=%d: %lld of %zu values differ (must be 0)\n",
-                    tier, offset, offset + tokens, kWidest, static_cast<long long>(differ),
+                    tier, offset, offset + tokens, wide_tokens, static_cast<long long>(differ),
                     got.size());
         failures += differ != 0 ? 1 : 0;
     }
     if (activations == ops::Gemma4MoeActivations::A16Only && !invariant) {
-        const auto four_bit = run(kWidest, ops::Gemma4MoeActivations::Recorded);
+        const auto four_bit = run(wide_tokens, ops::Gemma4MoeActivations::Recorded);
         std::int64_t differ = 0;
         for (std::size_t i = 0; i < four_bit.size(); ++i) {
             differ += four_bit[i] != widest[i] ? 1 : 0;
         }
         std::printf("TIERS T=%d A16 against A4 through the public entry: %lld of %zu values differ "
                     "(control, must be > 0)\n",
-                    kWidest, static_cast<long long>(differ), four_bit.size());
+                    wide_tokens, static_cast<long long>(differ), four_bit.size());
         failures += differ == 0 ? 1 : 0;
     }
     return failures;
@@ -914,6 +939,10 @@ int expect_rejected(const Fixture& fixture, const char* what, Mutate&& mutate) {
 
 int run_rejections(const Fixture& fixture) {
     int failures = 0;
+    failures +=
+        expect_rejected(fixture, "zero columns", [](auto& router, auto& expert, auto&, auto& out) {
+            router.ne[1] = expert.ne[1] = out.ne[1] = 0;
+        });
     failures += expect_rejected(fixture, "a Q4 gate_up", [](auto&, auto&, auto& w, auto&) {
         w.gate_up.qtype = QType::Q4_G64_FP16;
     });
@@ -1251,10 +1280,10 @@ int main() {
     }
     // The public entry over the required token counts; decode and small-T also
     // through a graph.
-    for (const int tokens : {1, 2, 3, 4, 5, 7, 16, g4::kPrefillMin, 33, 128, 512, 2048}) {
-        failures +=
-            run_case(fixture, tokens, false, g4::Route::Decode, g4::A4Input::PerExpert,
-                     tokens == 1 || tokens == 7 || tokens == g4::kPrefillMin || tokens == 33);
+    for (const int tokens : {1, 2, 3, 4, 5, 7, 16, g4::kPrefillMin, 24, 32, 33, 128, 512, 2048}) {
+        failures += run_case(fixture, tokens, false, g4::Route::Decode, g4::A4Input::PerExpert,
+                             tokens == 1 || tokens == 7 || tokens == g4::kPrefillMin ||
+                                 tokens == 32 || tokens == 33);
     }
     // Every decode variant, alone and together; together also through a graph.
     for (const g4::DecodeOptions decode :
@@ -1283,6 +1312,9 @@ int main() {
     failures += run_case(fixture, 64, true, g4::Route::SmallT, g4::A4Input::PerExpert, false);
     failures += run_case(fixture, g4::kSmallTCapacity, true, g4::Route::SmallT,
                          g4::A4Input::PerExpert, true);
+    // Both A4 row tiles consume the same per-expert plane.
+    failures +=
+        run_case(fixture, 17, true, g4::Route::PrefillA4, g4::A4Input::PerExpert, false, true);
     for (const int tokens : {33, 512}) {
         failures +=
             run_case(fixture, tokens, true, g4::Route::PrefillA16, g4::A4Input::PerExpert, false);

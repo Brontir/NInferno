@@ -25,3 +25,7 @@
 86 130f3ef1bad7b37dff289692ae883633c7c4c010e12bf413bb8521ae93884eac  Q3_K Store (#2129): features retain the original one-tile schedule. The SM75 paired Store needs new release races before refitting.
 89 c378508354c19c5d9d32b0f883e8ce2d41116faf5a12151d3cc2eb01bd4eac8c  Q3_K Store (#2129): features retain the original one-tile schedule. The SM75 paired Store needs new release races before refitting.
 120 28e867c85547722b2ffac6bcaf641c5da7ebae881895cb6257c0c2935724d085  Q3_K Store (#2129): features retain the original one-tile schedule. The SM75 paired Store needs new release races before refitting.
+75 14cb10d473603d78d1164efa390173bcf55b9eae2b76727dc90d5149d1614408  Q4_K / Q5_K compact Store and the FP8 row-F32 packet Add and three-tile Store (#2190, #2149, #2151): none of them is in this build, the sources alone changed
+86 31316ee47c3d528150e6b06d5825908201fe0e210bfe6f163e3729206db06f05  Q4_K / Q5_K compact Store at T 1-4 (#2190), FP8 row-F32 packet Add at T 17-32 (#2149) and three-tile Store at T 17-24 (#2151): the ranking keeps the schedules it was fitted on; race the new kernels before a refit
+89 abd84be89e9eef6236086d5f27780319771d44a5b9f2288e80db4fbbe8aebe53  Q4_K / Q5_K compact Store and the FP8 row-F32 packet Add and three-tile Store (#2190, #2149, #2151): none of them is in this build, the sources alone changed
+120 4c547fa19e0fb3aeb935af4bd97cd5e336949427a8e91e8e4db7ede05d9b643c  Q4_K / Q5_K compact Store at T 1-4 (#2190): the ranking keeps the schedules it was fitted on; race the new kernels before a refit

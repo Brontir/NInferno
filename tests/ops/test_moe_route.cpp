@@ -17,6 +17,67 @@ namespace moe = ninferno::ops::detail::moe;
 
 namespace {
 
+// Permute every slot and leave four active pairs in the final block. A
+// cancellation in the first column distinguishes rank from physical order.
+void check_single_combine(DeviceContext& device, int tokens, int k) {
+    constexpr int hidden = 520;
+    const int n          = tokens * k;
+    std::vector<std::uint16_t> y(n * hidden), shared(tokens * hidden),
+        seed(shared.size() + 16, 0x4141);
+    std::vector<int> slots(n);
+    std::vector<float> weights(n);
+    for (int rank = 0; rank < n; ++rank) {
+        const int slot    = n - rank - 1;
+        slots[rank]       = slot;
+        weights[rank]     = rank % k < 3 ? 1.0F : (rank + 1) / 37.0F;
+        const float first = rank % k == 0   ? 1.0e9F
+                            : rank % k == 1 ? -1.0e9F
+                            : rank % k == 2 ? 1.0F
+                                            : 0.0F;
+        y[slot * hidden]  = f32_to_bf16(first);
+        for (int h = 1; h < hidden; ++h) {
+            y[slot * hidden + h] = f32_to_bf16(((13 * slot + h) % 29 - 14) * 0.25F);
+        }
+    }
+    for (int i = 0; i < tokens * hidden; ++i) {
+        seed[8 + i] = f32_to_bf16((i % 7 - 3) * 0.25F);
+        shared[i]   = f32_to_bf16((i % 11 - 5) * 0.125F);
+    }
+    auto dy = to_device(y), ds = to_device(slots), dw = to_device(weights);
+    auto dx = to_device(shared), dg = to_device_bf16(std::vector<float>(tokens, 0.0F));
+    for (int mode : {0, 1, 3, 4, 5, 7}) {
+        auto expected = seed;
+        for (int i = 0; i < tokens * hidden; ++i) {
+            float sum = 0.0F;
+            for (int r = 0; r < k; ++r) {
+                const int rank = (i / hidden) * k + r;
+                const auto v   = y[slots[rank] * hidden + i % hidden];
+                sum            = std::fma(weights[rank], bf16_to_f32(v), sum);
+            }
+            if (mode & 1) sum = std::fma(mode & 2 ? 0.5F : 1.0F, bf16_to_f32(shared[i]), sum);
+            if (mode & 4) sum += bf16_to_f32(seed[i + 8]);
+            expected[i + 8] = f32_to_bf16(sum);
+        }
+        auto out = to_device(seed);
+        moe::CombineArgs args;
+        args.y            = dy.p;
+        args.slot_of      = static_cast<int*>(ds.p);
+        args.weights      = static_cast<float*>(dw.p);
+        args.shared       = mode & 1 ? dx.p : nullptr;
+        args.shared_gate  = mode & 2 ? dg.p : nullptr;
+        args.add_residual = (mode >> 2) & 1;
+        args.out          = static_cast<std::uint16_t*>(out.p) + 8;
+        args.hidden       = hidden;
+        args.top_k        = k;
+        args.tokens       = tokens;
+        moe::launch_combine(args, device.stream);
+        CUDA_CHECK(cudaStreamSynchronize(device.stream));
+        if (from_device<std::uint16_t>(out, seed.size()) != expected) {
+            throw std::runtime_error("incorrect ordered MoE combine");
+        }
+    }
+}
+
 void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
     constexpr int tokens = 17;
     std::vector<float> logits(tokens * experts), bias(experts), scale(experts);
@@ -198,6 +259,10 @@ int main() {
     try {
         if (cuda_unavailable()) return 77;
         DeviceContext device;
+        for (int k = 8; k <= 17; ++k) {
+            check_single_combine(device, 1, k);
+            check_single_combine(device, 2, k);
+        }
         for (int e : {255, 256, 257, 512, 513, 640}) {
             check_plan(device, e, 19);
             check_plan(device, e, 8193);

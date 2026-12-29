@@ -21,6 +21,7 @@ HANDED_ON = {
              "               workspace, stream);",
 }
 DROPPED = {
+    "other_gate": "shared_gate(x, weight, out, arena, stream);",
     "left_out": "gdn_input_proj(x_flat, weight, projected, z_flat, stream);",
     "constant": "ops::linear(x, w, out, LinearPolicy::A16Only, workspace, stream);",
     "constant_in_a_choice":

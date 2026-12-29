@@ -1,4 +1,5 @@
 #include "core/weight.h"
+#include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sparse_moe.h"
 
 #include "ops/nvfp4_activation.h"
@@ -820,7 +821,9 @@ public:
         std::vector<double> reference(static_cast<std::size_t>(kHidden) * tokens);
         std::vector<double> swapped(reference.size());
         const Oracles& oracles =
-            profile_.quantized_activation_from != 0 && tokens >= profile_.quantized_activation_from
+            profile_.quantized_activation_from != 0 &&
+                    (ops::prefill_routes_active() || ops::invariant_routes_active() ||
+                     tokens >= profile_.quantized_activation_from)
                 ? four_bits_
                 : exact_;
         for (std::int32_t token = 0; token < tokens; ++token) {
@@ -1156,6 +1159,29 @@ int run_profile(DeviceExecutionView execution, const CodecProfile& profile, bool
         // last route tile just before the 32/33 boundary.
         for (int t : {15, 16, 17, 31}) failures += fixture.run(execution, t, 0, true);
     }
+    if (profile.routed_gate_up == QType::NVFP4) {
+        // Force the SIMT path at widths normally sent to small-T. Test
+        // all tails, both launch grids and the return to MMA.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t = 1; t <= 17; ++t) {
+            failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 13 || t == 16);
+        }
+    } else {
+        // Force actual prefill, including widths normally handled by small-T.
+        // Cross the tile and mask boundaries with the same tied router data.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {1, 7, 8, 9, 15, 16, 17}) {
+            failures += fixture.run(execution, t, 0, t == 8 || t == 9 || t == 16);
+        }
+    }
+    if (profile.routed_gate_up != QType::Q8_G32_FP16) {
+        // Decode and the adaptive path would hide some of these shapes.
+        // Seven experts occur in every row, forcing a second job above 32 columns.
+        const ops::ScopedPrefillRoutes prefill;
+        for (int t : {13, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, 64, 65}) {
+            failures += fixture.run(execution, t, 0, t == 32 || t == 33 || t == 64);
+        }
+    }
     const std::size_t interval = ops::sparse_moe_workspace_capacity_bytes(
         profile.routed_gate_up, profile.routed_down, 1, profile.token_cases.back());
     if (interval != witness) {
@@ -1195,8 +1221,8 @@ int main() {
         {1, 2, 5, 6, 19, 20, 63, 65, 257, 768, 4097}};
     // NVFP4 walks both frontiers: its Small-T edge and first prefill T, where the activation stops
     // being represented, and then the prefill tile boundary and the internal slice.
-    constexpr std::array<std::int32_t, 11> kNvfp4Tokens{
-        {1, 2, 3, 12, 13, 32, 33, 64, 65, 768, 4097}};
+    constexpr std::array<std::int32_t, 15> kNvfp4Tokens{
+        {1, 2, 3, 12, 13, 16, 17, 31, 32, 33, 63, 64, 65, 768, 4097}};
     const std::array<CodecProfile, 4> profiles{{
         {"sparse_moe q4+q5 a16", QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q8_G32_FP16,
          &kSparseMoeA16Tolerance, 0, kQ4Q5Tokens, true},

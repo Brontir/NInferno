@@ -120,6 +120,9 @@ void kv_cache_append_prefix(const Tensor& k, const Tensor& v, const Tensor& posi
  * k_norm and rotary_scale = 1. Round K immediately after RMSNorm. DraftRope then applies
  * full-head theta=1e7 RoPE and rounds K to BF16 again. DraftFold leaves K unrotated.
  * Encode both streams with the represented FP16 scales and signed codes defined above.
+ * The single cyclic BF16 overload also accepts DraftRope for D128. It uses the same
+ * two K roundings and the normal saturating V conversion to FP16. DraftFold remains
+ * exclusive to Int8Group64. A group of BF16 layer destinations accepts Dense only.
  * Layout, count, aliasing and frontier contracts are as above.
  */
 struct KVCachePrefixProjection {

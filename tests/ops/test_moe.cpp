@@ -26,9 +26,11 @@
 #include "ninferno/ops/weight_input.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
+#include "ops/moe/moe_shared_gate.h"
 #include "ops/quantized_weight.h"
 #include "support/temp_dir.h"
 
@@ -580,6 +582,112 @@ bool filter_matched(const std::string& part) {
                                      "case fails)")
               << '\n';
     return false;
+}
+
+// The gate mask leaves a single output row. Compare a partial last round
+// and every token tile against both the original schedule and an independent
+// FP64 dot. The dyadic products also sum exactly in FP32.
+int check_shared_gate() {
+    namespace g = ops::detail::generic;
+    if (filtered_out("BF16 shared expert single-row gate")) return 0;
+    DeviceContext context;
+    std::vector<int> schedules;
+    for (int i = 0; i < g::rmma_schedule_count(); ++i) {
+        const auto s = g::rmma_schedule_info(i);
+        if (s.warps_m != 1 || s.m_tiles != 1 || s.n_tiles != 1) continue;
+        if ((s.warps_k == 16 && s.cluster == 1) ||
+            (build_features().clusters && s.warps_k == 8 && s.cluster == 8))
+            schedules.push_back(i);
+    }
+    if (schedules.size() != (build_features().clusters ? 2U : 1U))
+        throw std::runtime_error("missing shared gate reference schedule");
+
+    int cases = 0, compact = 0;
+    std::mt19937 rng(79211u);
+    for (const int k : {992, 1024, 1536, 1984, 2048, 2080, 3072, 4096, 4128}) {
+        for (const bool exact : {true, false}) {
+            auto w      = make_matrix(QType::BF16, 1, k, rng());
+            auto dyadic = [&] { return to_bf16((static_cast<int>(rng() % 33) - 16) / 32.0); };
+            if (exact) {
+                for (auto& v : w.bf16) v = dyadic();
+            }
+            std::vector<std::uint16_t> x(33 * k);
+            for (auto& v : x)
+                v = exact ? dyadic() : to_bf16((static_cast<int>(rng() % 2001) - 1000) / 1000.0);
+            std::array<std::uint16_t, 33> oracle{};
+            if (exact) {
+                for (int j = 0; j < 33; ++j) {
+                    double dot = 0;
+                    for (int i = 0; i < k; ++i) dot += w.at(0, i) * from_bf16(x[j * k + i]);
+                    oracle[j] = to_bf16(dot);
+                }
+            }
+            DeviceBuffer dx(x.size() * 2), dy(128 * 2);
+            // The matrix fixture uses the default stream for its initial copy.
+            check(cudaDeviceSynchronize(), "gate fixture ready");
+            if (exact) {
+                check(cudaMemcpyAsync(w.device.p, w.bf16.data(), w.device.bytes,
+                                      cudaMemcpyHostToDevice, context.stream),
+                      "gate weights");
+            }
+            check(cudaMemcpyAsync(dx.p, x.data(), dx.bytes, cudaMemcpyHostToDevice, context.stream),
+                  "gate input");
+            for (int t = 1; t <= 33; ++t) {
+                Tensor input(dx.p, DType::BF16, {k, t});
+                Tensor output(static_cast<std::uint16_t*>(dy.p) + 32, DType::BF16, {1, t});
+                auto result = [&](auto launch) {
+                    check(cudaMemsetAsync(dy.p, 0xa5, dy.bytes, context.stream), "gate poison");
+                    launch();
+                    std::array<std::uint16_t, 128> y{};
+                    check(cudaMemcpyAsync(y.data(), dy.p, dy.bytes, cudaMemcpyDeviceToHost,
+                                          context.stream),
+                          "gate");
+                    context.synchronize();
+                    for (int j = 0; j < 128; ++j) {
+                        if (j < 32 || j >= 32 + t) {
+                            if (y[j] != 0xa5a5) throw std::runtime_error("gate output guard");
+                        } else if (exact && y[j] != oracle[j - 32]) {
+                            throw std::runtime_error("gate FP64 mismatch");
+                        }
+                    }
+                    return y;
+                };
+                const auto before = result([&] {
+                    g::linear(input, w.weight, output, ops::LinearPolicy::A16Only, nullptr,
+                              context.stream);
+                });
+                if (before != result([&] {
+                        ops::detail::moe::shared_gate(input, w.weight, output, nullptr,
+                                                      context.stream);
+                    }))
+                    throw std::runtime_error("shared gate changed selected route's output");
+
+                ++cases;
+                if (!build_features().mma_tensor || k < 1024 || k > 4096 || t > 32) continue;
+                auto a   = g::weight_args(w.weight);
+                a.x      = input.data;
+                a.ldx    = k;
+                a.tokens = t;
+                a.rows   = 1;
+                a.out[0] = output.data;
+                a.ld[0] = a.segment_end[0] = 1;
+                for (int schedule : schedules) {
+                    const auto stock = result([&] {
+                        g::launch_rmma_bf16(schedule, g::Epilogue::Store, a, context.stream);
+                    });
+                    const auto small = result([&] {
+                        if (!ops::detail::moe::try_single_row_bf16(schedule, a, context.stream))
+                            throw std::runtime_error("shared gate not exercised");
+                    });
+                    if (small != stock) throw std::runtime_error("shared gate order mismatch");
+                    ++compact;
+                }
+            }
+        }
+    }
+    std::cout << "BF16 shared expert single-row gate " << cases << " selected, " << compact
+              << " compact OK\n";
+    return 0;
 }
 
 struct Run {
@@ -1748,17 +1856,19 @@ const char* qname(QType q) {
     }
 }
 
-// Cover both static fan-ins and adjacent dynamic values. The last CTA has
-// just one live vector. Expert slots are deliberately out of order.
-int check_combine_order() {
+// Static fan-ins and adjacent dynamic values. Expert slots are deliberately
+// out of order. Exercise store, shared and gated shared with and without a residual.
+int check_combine_order(int tokens, int hidden) {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
     DeviceContext context;
-    constexpr int tokens = 3, hidden = 520;
-    for (const int k : {1, 2, 3, 4, 6, 8, 12}) {
+    for (const int k : {1, 2, 3, 4, 6, 7, 8, 9, 12}) {
         const int slots = tokens * k;
         std::vector<std::uint16_t> y(slots * hidden), out(tokens * hidden), expected(out.size());
-        std::vector<std::uint16_t> shared(out.size()), gate(tokens, to_bf16(0.0));
+        std::vector<std::uint16_t> shared(out.size()), gate(tokens);
+        // Sigmoid(0) is 1/2, and sigmoid(32) rounds to 1 in FP32.
+        // Vary the logit by token without depending on CPU vs GPU exp rounding.
+        for (int t = 0; t < tokens; ++t) gate[t] = to_bf16(t % 2 == 0 ? 0.0 : 32.0);
         std::vector<int> index(slots);
         std::vector<float> weights(slots);
         for (int i = 0; i < slots; ++i) {
@@ -1776,7 +1886,9 @@ int check_combine_order() {
             return b;
         };
         auto dy = upload(y), di = upload(index), dw = upload(weights), dg = upload(gate);
-        for (int flags = 0; flags < 4; ++flags) {
+        for (int flags = 0; flags < 6; ++flags) {
+            const bool with_shared = flags >= 2;
+            const bool gated       = (flags & 2) != 0;
             for (int i = 0; i < tokens * hidden; ++i) {
                 shared[i] = to_bf16((i % 5 - 2) * 0.25);
                 out[i]    = to_bf16((i % 11 - 5) * 0.03125);
@@ -1787,7 +1899,10 @@ int check_combine_order() {
                         static_cast<float>(from_bf16(y[index[at] * hidden + i % hidden]));
                     sum = std::fma(weights[at], x, sum);
                 }
-                if (flags & 2) sum = std::fma(0.5f, static_cast<float>(from_bf16(shared[i])), sum);
+                if (with_shared) {
+                    const float scale = gated && gate[i / hidden] == 0 ? 0.5f : 1.0f;
+                    sum = std::fma(scale, static_cast<float>(from_bf16(shared[i])), sum);
+                }
                 if (flags & 1) sum += static_cast<float>(from_bf16(out[i]));
                 expected[i] = to_bf16(sum);
             }
@@ -1795,8 +1910,8 @@ int check_combine_order() {
             const moe::CombineArgs args{dy.p,
                                         static_cast<const int*>(di.p),
                                         static_cast<const float*>(dw.p),
-                                        flags & 2 ? ds.p : nullptr,
-                                        flags & 2 ? dg.p : nullptr,
+                                        with_shared ? ds.p : nullptr,
+                                        gated ? dg.p : nullptr,
                                         result.p,
                                         hidden,
                                         k,
@@ -1809,7 +1924,8 @@ int check_combine_order() {
                   "combine");
             context.synchronize();
             if (out != expected) {
-                std::cerr << "slot combine mismatch at k=" << k << " flags=" << flags << '\n';
+                std::cerr << "slot combine mismatch at T=" << tokens << " H=" << hidden
+                          << " k=" << k << " flags=" << flags << '\n';
                 return 1;
             }
         }
@@ -3230,9 +3346,17 @@ int main(int argc, char** argv) {
     try {
         if (runs("layers")) failures += check_expected_bytes();
         if (runs("layers")) failures += check_told_bytes();
-        if (runs("layers")) failures += check_combine_order();
+        if (runs("layers")) {
+            // Partial CTA, decode, and both sides of the 96-CTA boundary.
+            // Cross it once by adding a token and once by adding eight columns.
+            for (const auto& [tokens, hidden] :
+                 {std::pair{3, 520}, {1, 2048}, {16, 2816}, {17, 2816}, {24, 2048}, {24, 2056}}) {
+                failures += check_combine_order(tokens, hidden);
+            }
+        }
         if (runs("layers")) failures += check_short_plan();
         if (runs("layers")) failures += check_router_route();
+        if (runs("layers")) failures += check_shared_gate();
         // 1. Random geometries in every expert format.
         const QType formats[] = {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
                                  QType::Q4_G64_FP16, QType::Q5_G64_FP16, QType::Q6_G64_FP16,

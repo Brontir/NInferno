@@ -1080,7 +1080,10 @@ int run_segmented_control_case(const Geometry& geometry, QType format, bool one_
             ++failures;
         }
         const FusedForm form{true, 0};
-        for (const std::int32_t tokens : {kMaxT, ops::kSegmentedFusedControlMaxTokens, 8, 1}) {
+        // Reuse the same ticket across full and partial narrow fold CTAs. An odd
+        // token count can leave the last CTA with just one line to consume.
+        for (const std::int32_t tokens :
+             {kMaxT, ops::kSegmentedFusedControlMaxTokens, 31, 8, 1, 31}) {
             if (!same(run(tokens, &form, true), split->second, tokens)) {
                 std::cerr << base_label << " split T=" << tokens
                           << ": a token's bytes follow the room on the board\n";
@@ -1262,13 +1265,15 @@ int main() {
     // Direct complete norm/control oracles across variable widths and the existing 35B profile.
     failures += run_norm_projection_case(kQwen27, 1, 0x3001u, norm_execution);
     failures += run_norm_projection_case(kQwen27, 9, 0x3009u, norm_execution);
-    for (int n : {2, 3, 14, 15, 28, 29, 42, 43})
+    for (int n : {2, 3, 4, 5, 14, 15, 16, 17, 28, 29, 42, 43})
         failures += run_norm_projection_case(kQwen27, n, 0x6200u + n, norm_execution);
     failures += run_norm_projection_case(kQwen27, 64, 0x3040u, norm_execution);
     for (int tokens = 1; tokens <= 128; ++tokens)
         failures +=
             run_norm_projection_case(kQwen38Parent, tokens, 0x3800u + tokens, norm_execution);
-    for (int tokens : {1, 2, 3, 8, 9, 14, 15, 16, 28, 29, 32, 42, 43, 64, 96, 128, 129, 256})
+    // Replay both sides of the paired-head boundary, including the last partial tile.
+    for (int tokens :
+         {1, 2, 3, 4, 5, 8, 9, 14, 15, 16, 17, 28, 29, 32, 42, 43, 64, 96, 128, 129, 256})
         failures +=
             run_norm_projection_case(kQwen38Parent, tokens, 0x4800u + tokens, norm_execution, true);
     for (int mode : {1, 2, 3, 4})

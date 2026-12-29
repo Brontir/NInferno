@@ -11,6 +11,7 @@
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/selector_facts.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -68,6 +69,14 @@ constexpr QType kFormats[] = {
     QType::GGML_Q2_0,
 };
 
+// Two SMs, four vs five resident CTAs. A single row can add a wave.
+static_assert(generic::rmma_fp8_three_grid(128, 2, 4, 5));
+static_assert(generic::rmma_fp8_three_grid(160, 2, 4, 5));
+static_assert(!generic::rmma_fp8_three_grid(161, 2, 4, 5));
+static_assert(generic::rmma_fp8_three_grid(257, 2, 4, 5));
+static_assert(!generic::rmma_fp8_three_grid(128, 0, 4, 5));
+static_assert(!generic::rmma_fp8_three_grid(128, 2, 4, 0));
+
 struct Shape {
     std::int32_t n, k;
 };
@@ -75,7 +84,7 @@ struct Shape {
 // 4096 and 5120 are multiples of 128 (the quad U4Zp decoders), 2112 and 2880 are not (Gemma 4's and
 // gpt-oss's hidden sizes).
 constexpr Shape kShapes[]        = {{1024, 4096}, {6144, 5120}, {2048, 2112}, {2880, 2880}};
-constexpr std::int32_t kTokens[] = {1, 4, 8, 16, 64, 512};
+constexpr std::int32_t kTokens[] = {1, 4, 8, 16, 17, 24, 25, 32, 33, 64, 512};
 
 bool same(const generic::KernelResources& a, const generic::KernelResources& b) {
     return a.registers == b.registers && a.local_bytes == b.local_bytes &&
@@ -128,6 +137,11 @@ int main() {
                         for (int schedule = 0; schedule < generic::rmma_schedule_count();
                              ++schedule) {
                             for (const std::int32_t tokens : kTokens) {
+                                // Only the FP8 packet latency variant switches at these widths.
+                                if ((tokens == 17 || tokens == 24 || tokens == 25 || tokens == 32 ||
+                                     tokens == 33) &&
+                                    qtype != QType::FP8_E4M3FN_ROW_F32)
+                                    continue;
                                 std::optional<generic::KernelResources> host_side, launched;
                                 std::string host_error, launch_error;
                                 try {
