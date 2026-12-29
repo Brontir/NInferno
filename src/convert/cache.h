@@ -55,7 +55,9 @@ namespace ninferno::convert {
 //    it left a Qwen artifact its full head, and every later start served that as current: only Qwen
 //    artifacts that draft without a proposal head are converted again, where the ranking is found,
 //    once.
-inline constexpr int kCacheRevision = 12;
+// 13: qwen4_published stores the MTP block a checkpoint left in BF16 in Q8: only Qwen4 artifacts
+//    with such a block are converted again.
+inline constexpr int kCacheRevision = 13;
 
 // The epoch of the cached conversions: the newest revision whose artifacts an older release would
 // misread. An older release serves an artifact stamped at or above its own revision as it is, so
