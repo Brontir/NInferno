@@ -1913,6 +1913,54 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept: it lets a model start that did not. Open: the readers' wake latency and
   prefetch of the next layer's likely misses, and the copy engine for the bounce (#1585).
 
+### Coalesce per-lane frequencies in fused text D256 QK normalization and rotation
+
+In the merged #1796 path every warp uses all 32 text frequencies.
+Unlike a broadcast, these 32 constant-space addresses can serialize.
+One aligned 128-byte read-only global table could service the same
+addresses in four sectors. Test that change with and without moving
+the position and frequency loads ahead of the inverse RMS reduction.
+Keep the existing BF16 rounding, sincosf, ownership of angles by paired
+lanes and three warps per CTA. Separately test doing the independent
+sincosf work between input loads and reduction, an all-lane RMS tree,
+and retaining converted pairs until normalization. Inspect SASS for
+table placement, register use, spills and the load schedule.
+
+Expect 5–15% on small grids with 16Q/2K and 24Q/4K, potentially less
+on larger grids if cached loads lose to the constant path or if longer
+register lifetimes cost occupancy. Exercise all five geometries, full
+and partial CTAs, short and long positions including large-angle
+reduction, and verify all Q and K output words plus guards against
+master before timing. Leave standalone RoPE, MRoPE, vision and DFlash
+unchanged. This is separate from sharing angle work in #1796, packing
+standalone heads in #1800, and DFlash phase sharing in #1930.
+
+Initial ten-way screen on 9 GPUs. The table change alone measured 1.161×, 418/468 ≥1.05×.
+Moving only the position and frequency loads earlier gave 0.995×. Earlier sincosf with the new
+table gave 1.188×, 404/468 ≥1.05×. Also using an all-lane sum and retaining converted pairs
+reached 1.205×, 413/468 ≥1.05×. Keep the table change alone for the widest coverage and
+unchanged arithmetic.
+
+Direct comparison against 2206ee76a, 8 GPUs, 18 mirrored rounds of 24 calls. For T≤32 with
+16Q/2K and 24Q/4K, 1.706 → 1.471 µs, 1.151× paired, 210/224 ≥1.05×, minimum 0.9237×. Across
+all five geometries at T1–1024, 2.052 → 1.795 µs, 1.135× paired, 579/696 ≥1.05×, minimum
+0.9237×. Every BF16 word and guard matched. Some Volta and streaming cases missed the 5%
+threshold. RTX 3060, 24Q/4K at T24, reached only 0.9237×. Repeating with two and twelve
+rotating buffers gave 1.2694× and 0.9255×. The working set matters. The kernel cannot infer
+reuse from T alone.
+
+Qwen3.8 27B matched model groups, 32.812 → 26.456 µs, 1.235× paired, 20/20 ≥1.05×, minimum
+1.1230×. 721/736 candidate replays matched across four runs and 721/721 belonged to groups
+reaching 1.05×. 6 graph signatures failed the full match. All 8 unprofiled Qwen3.8 27B checks
+matched hashes and counters. These measurements do not establish an end-to-end speedup.
+
+Bypass control on a 4070 Ti Super. Qwen3.8 Flash-Next GSQ-RCO Q2_0 exceeded available VRAM in
+the first attempt. With expert offload, four file layers, a host table and speculation off,
+C1/4/8 and 128 requested tokens at context 4096, all 12 traces used generic RoPE and QSA
+prepare with zero D256 calls. Together the untouched operators took 60.559 → 61.232 µs, 0.997×
+paired over 5 matched signatures (578/581 candidate replays). The minimum was 0.9304×. This
+control is excluded from all D256 speedup counts.
+
 ### AI. The Qwen4 kernels at Qwen3.8-Flash-Next's geometry (#1590, PR #1592): built before its entry
 - **Regime.** Qwen3.8-Flash-Next (`qwen4exp`) on every card. It has hidden 2560, 24 query heads
   over 2 KV heads (group 12), HC low rank 320 with the inject rows apart (F32 [streams, hc]),

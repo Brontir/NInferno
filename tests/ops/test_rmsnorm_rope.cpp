@@ -465,14 +465,15 @@ int run_text_case(int query_heads, int key_heads, int tokens, int first_position
 // A prefill chunk may be any positive multiple of 128, so the Op has to take widths far past the
 // ones the oracle can afford to check. Here the reference is the split route only: the FP64 oracle
 // already covers the arithmetic at the widths above, and what is at stake here is dispatch.
-int run_text_wide_case(int query_heads, int key_heads, int tokens, std::uint32_t seed) {
+int run_text_wide_case(int query_heads, int key_heads, int tokens, std::uint32_t seed,
+                       int first_position = 0) {
     const std::size_t q_count = static_cast<std::size_t>(kTextHeadDim) * query_heads * tokens;
     const std::size_t k_count = static_cast<std::size_t>(kTextHeadDim) * key_heads * tokens;
     const auto q_bits         = bf16_bits(make_bf16_values(q_count, seed, -4.0F, 4.0F));
     const auto k_bits         = bf16_bits(make_bf16_values(k_count, seed + 1U, -4.0F, 4.0F));
     const auto q_weight_bits  = bf16_bits(make_bf16_values(kTextHeadDim, seed + 2U, 0.25F, 1.75F));
     const auto k_weight_bits  = bf16_bits(make_bf16_values(kTextHeadDim, seed + 3U, 0.25F, 1.75F));
-    const auto positions      = make_positions(tokens, 0);
+    const auto positions      = make_positions(tokens, first_position);
 
     DeviceBuffer q_in_device     = to_device(q_bits);
     DeviceBuffer k_in_device     = to_device(k_bits);
@@ -568,6 +569,10 @@ int main() {
     // calls and the oracle, including the final CTA with only one live head at 24+4.
     failures += run_text_case(16, 2, 256, 131'072, 0x3102U, true);
     failures += run_text_case(24, 4, 256, 262'000, 0x4102U, true);
+    // Check both frequency tables through the large-angle reduction against the split route.
+    constexpr auto last = std::numeric_limits<std::int32_t>::max();
+    failures += run_text_wide_case(16, 2, 32, 0x5003U, last - 31);
+    failures += run_text_wide_case(24, 4, 17, 0x5004U, 1 << 24);
     // Past the widths the FP64 oracle can afford, and past any ceiling of our own: a prefill
     // chunk is only required to be a positive multiple of 128.
     failures += run_text_wide_case(16, 2, 8320, 0x5001U);
