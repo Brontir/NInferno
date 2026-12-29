@@ -8,6 +8,7 @@
 
 #include "ninferno/ops/draft_choices.h"
 #include "ops/common/math.h"
+#include "ops/kernel/sampling_device.cuh"
 #include "core/device.h" // CUDA_CHECK
 
 #include <cuda_bf16.h>
@@ -117,10 +118,31 @@ __device__ __forceinline__ float sum_block(float value, float* warp_sums) {
     return sum;
 }
 
+// The choices of a sampled column, weighed with the noise of the target's draw. Warp 0 calls, lane
+// r with the choice of rank r and the logarithm of its share.
+__device__ __forceinline__ void write_noised(int token, float score, std::int32_t* next,
+                                             std::int32_t* tokens, float* probabilities) {
+    const int lane    = threadIdx.x;
+    const float best  = warp_max<kBest>(lane < kBest ? score : -CUDART_INF_F);
+    const float share = lane < kBest ? expf(score - best) : 0.0F;
+    const float sum   = warp_sum<kBest>(share);
+    int rank          = 0;
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) {
+        const float other = __shfl_sync(kFullWarpMask, score, i);
+        rank += other > score || (other == score && i < lane) ? 1 : 0;
+    }
+    if (lane >= kBest) { return; }
+    tokens[rank]        = token;
+    probabilities[rank] = share / sum;
+    if (rank == 0) { *next = token; }
+}
+
 __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
     const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
-    std::int32_t* arrived, TileRecord* records) {
+    std::int32_t* arrived, TileRecord* records, const SamplingConfig* configs,
+    const std::int32_t* positions, std::int32_t offset) {
     __shared__ Keys lists[kWarps];
     __shared__ float sums[kWarps];
     __shared__ Keys winners;
@@ -201,16 +223,35 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
     if (tid == 0) { shared_value = sum; }
     __syncthreads();
+    const float temperature = configs != nullptr ? configs[column].temperature : 0.0F;
+    const bool noised       = temperature > 0.0F && fabsf(peak) < CUDART_INF_F;
 #pragma unroll
     for (int rank = 0; rank < kBest; ++rank) {
         const int place = place_of(winners[rank]);
         if (place / kBest != tid) { continue; }
         const int row                 = tid * kDraftChoiceTile + place_of(tile_keys[place % kBest]);
         const int token               = id_map != nullptr ? id_map[row] : row;
+        if (noised) {
+            lists[0][rank] = static_cast<std::uint32_t>(token);
+            continue;
+        }
         tokens[column * kBest + rank] = token;
         probabilities[column * kBest + rank] = expf(value_of(winners[rank]) - peak) / shared_value;
         if (rank == 0) { next[column] = token; }
     }
+    if (!noised) { return; }
+    __syncthreads();
+    if (tid >= kWarpSize) { return; }
+    int token   = 0;
+    float score = -CUDART_INF_F;
+    if (tid < kBest) {
+        token = static_cast<int>(lists[0][tid]);
+        score = (value_of(winners[tid]) - peak) / temperature -
+                logf(sampling_noise(configs[column].seed, positions[column] + offset,
+                                    kSamplePurposeDecode, token));
+    }
+    write_noised(token, score, next + column, tokens + column * kBest,
+                 probabilities + column * kBest);
 }
 
 } // namespace
@@ -223,7 +264,9 @@ void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::in
         static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], rows, tiles, id_map,
         static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(choices.tokens.data),
         static_cast<float*>(choices.probabilities.data),
-        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records));
+        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records),
+        choices.noise.configs, static_cast<const std::int32_t*>(choices.noise.positions.data),
+        choices.noise.offset);
     CUDA_CHECK(cudaGetLastError());
 }
 

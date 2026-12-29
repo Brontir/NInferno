@@ -169,7 +169,8 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                 ops::DraftChoices choices{
                     fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, batch_size}),
                     fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, batch_size}),
-                    fb.choices_arrived};
+                    fb.choices_arrived,
+                    {frame.sampling, fb.base_frontiers, i}};
                 card.mtp_propose_batch(hidden, logits, drafts, &choices);
             };
             propose(fb.ar_hidden, 0);

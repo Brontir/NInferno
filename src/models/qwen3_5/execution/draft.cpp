@@ -543,7 +543,7 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
             candidates, scores.view({dimension(config.dflash2->selector_top_k), k, batch}),
             projected.view({dimension(config.dflash2->selector_rank), k, batch}), anchors,
             weights.selector->predecessor_codebook, weights.selector->successor_codebook, frontiers,
-            state.side_drafts ? nullptr : frame.sampling, drafts, proposal_q, work, stream);
+            frame.sampling, drafts, proposal_q, work, stream, ops::SelectorDraw::TargetNoise);
         work.reset();
     }
 }
@@ -805,11 +805,6 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         append_context_impl(state, compact_features, append_positions, append_counts,
                             state_destinations, dflash_rows, envelopes.append);
 
-        // A round that chooses its columns drafts every row's likeliest tokens, sampled rows too: a
-        // draw must not decide which draft is verified, and its columns bring a sampled row more
-        // than drawn drafts do (Qwen3.8 27B, 7 drafts at temperature 0.7: 3.23 tokens a round
-        // against 3.02). Its accept needs no proposal distribution then. A copy alone needs none
-        // either: its drafts are the host's.
         const Tensor pending_map =
             state.alone ? Tensor{} : propose_batch_impl(state, frame, batch_size, k, envelopes);
         const ops::SpeculativeSideDrafts sides{
@@ -877,42 +872,38 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                          state.execution.prefill_chunk, 0, {}, &state.text_cache);
         card.bind_qwen4_state(state.execution.qwen4_state);
         const Tensor& verified = side_drafts ? sides.valid_columns : valid_columns;
-        const bool drawn       = !side_drafts && !state.alone && frame.proposal_q.data != nullptr;
         DFlashFeatureSink sink =
             batch_feature_sink_impl(state, active_lanes, verified, verify, batch_size);
         {
             nvtx::ScopedRange target_range(nvtx::Name::DecodeDFlashTarget, nvtx::Category::DFlash,
                                            static_cast<std::uint64_t>(verify) * batch_size);
-            target_verify_accept(
-                state.execution, state.continuation_hidden_store, card,
-                TargetVerifyFrameView{
-                    .ids                     = verify_ids,
-                    .cache_positions         = target_positions,
-                    .rope_positions          = target_rope,
-                    .valid_columns           = verified,
-                    .kv_table_rows           = text_rows,
-                    .state_source_slots      = state_sources,
-                    .state_destination_slots = state_destinations,
-                    .target_hidden           = target_hidden,
-                    .target_logits           = target_logits,
-                    .target_tokens           = target_tokens,
-                    .drafts                  = side_drafts ? verify_drafts : drafts,
-                    .current_extents         = side_drafts ? chain_extents : extents,
-                    .candidate_ids = drawn ? frame.candidate_ids.slice(2, 0, batch_size) : Tensor{},
-                    .proposal_q    = drawn ? frame.proposal_q.slice(2, 0, batch_size) : Tensor{},
-                    .frontiers     = frontiers,
-                    .anchors       = anchors,
-                    .licensed_tokens = licensed_tokens,
-                    .licensed_counts = licensed_counts,
-                    .accepted_drafts = accepted,
-                    .selected_hidden = selected_hidden,
-                    .replay_records  = state.execution.replay_records,
-                    .sampling        = frame.sampling,
-                    .feature_sink    = &sink,
-                    .side_drafts     = side_drafts ? &sides : nullptr,
-                    .chain_columns   = chain_columns,
-                },
-                target_envelope);
+            target_verify_accept(state.execution, state.continuation_hidden_store, card,
+                                 TargetVerifyFrameView{
+                                     .ids                     = verify_ids,
+                                     .cache_positions         = target_positions,
+                                     .rope_positions          = target_rope,
+                                     .valid_columns           = verified,
+                                     .kv_table_rows           = text_rows,
+                                     .state_source_slots      = state_sources,
+                                     .state_destination_slots = state_destinations,
+                                     .target_hidden           = target_hidden,
+                                     .target_logits           = target_logits,
+                                     .target_tokens           = target_tokens,
+                                     .drafts          = side_drafts ? verify_drafts : drafts,
+                                     .current_extents = side_drafts ? chain_extents : extents,
+                                     .frontiers       = frontiers,
+                                     .anchors         = anchors,
+                                     .licensed_tokens = licensed_tokens,
+                                     .licensed_counts = licensed_counts,
+                                     .accepted_drafts = accepted,
+                                     .selected_hidden = selected_hidden,
+                                     .replay_records  = state.execution.replay_records,
+                                     .sampling        = frame.sampling,
+                                     .feature_sink    = &sink,
+                                     .side_drafts     = side_drafts ? &sides : nullptr,
+                                     .chain_columns   = chain_columns,
+                                 },
+                                 target_envelope);
         }
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
                                  qwen3_5::kDFlashDecodeRoundEgressBytes,

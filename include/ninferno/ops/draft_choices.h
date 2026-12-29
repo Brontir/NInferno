@@ -2,6 +2,7 @@
 
 #include "core/arena.h"
 #include "core/tensor.h"
+#include "ninferno/ops/sampling.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,12 +14,21 @@ namespace ninferno::ops {
 // The tokens a draft step reports for each row: its draft and the seven next best.
 inline constexpr std::int32_t kDraftChoices = 8;
 
+// The noise the target draws with where a step's drafts will stand (sampling.h): column b's draft
+// follows the token at place positions[b] + offset.
+struct DraftNoise {
+    const SamplingConfig* configs = nullptr; // [B], as sample()'s; null: none
+    Tensor positions;                        // I32 [B]
+    std::int32_t offset = 0;
+};
+
 // What a draft step reports besides its draft: I32 and FP32 [kDraftChoices, B], and the Op's I32
 // [>= B] counters, zero between calls.
 struct DraftChoices {
     Tensor tokens;
     Tensor probabilities;
     Tensor arrived;
+    DraftNoise noise;
 };
 
 // Transient capacity of draft_choices for `rows` logits a column and up to `batch` columns.
@@ -33,6 +43,15 @@ struct DraftChoices {
  *   tokens[r,b]        = id_map[v_r], or v_r where id_map is null;
  *   probabilities[r,b] = exp(logits[v_r,b]) / sum_{v < rows} exp(logits[v,b]);
  *   next[b]            = tokens[0,b], what argmax() and proposal_remap_token_ids() give.
+ *
+ * With choices.noise, a column whose configs[b].temperature is positive reports the same eight
+ * tokens weighed as the target will draw: with their probabilities p, the temperature T and E the
+ * noise of a token at that place,
+ *
+ *   w_r = p_r^(1/T) / E_r,
+ *
+ * the tokens go by descending w, equal ones by the rank above, probabilities[r,b] is w over the
+ * sum of the eight, and next[b] is the first. A column whose best logit is infinite has no noise.
  *
  * logits is contiguous BF16 [R,B] with 8 <= rows <= R and rows <= 2^20, tokens past `rows` being
  * none a draft may have; id_map is null or a device I32 [rows] array; next is contiguous I32 [B],

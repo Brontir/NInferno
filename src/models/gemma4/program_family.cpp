@@ -702,7 +702,8 @@ private:
                 if (state.side_drafts) {
                     choices = {fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, b}),
                                fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.choices_arrived};
+                               fb.choices_arrived,
+                               {frame.sampling, fb.base_frontiers, i}};
                 }
                 drafter_pass_->step(
                     core.work, input, i == 0 ? fb.target_continuation_hidden : fb.ar_hidden,
