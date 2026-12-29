@@ -21,6 +21,8 @@ namespace {
 
 // One BF16 rounding of the result, FP32 arithmetic before it.
 constexpr PointwiseCriterion kBf16Out{/*absolute*/ 2.0e-4, /*relative*/ 8.0e-3};
+// The same over shares rounded to BF16: each adds at most 2^-9 of itself times a value under 2.
+constexpr PointwiseCriterion kBf16Shares{/*absolute*/ 4.0e-3, /*relative*/ 8.0e-3};
 
 std::vector<float> bf16_values(std::size_t n, std::uint32_t seed, float lo, float hi) {
     std::vector<float> v(n);
@@ -583,7 +585,7 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
     std::vector<int> last(static_cast<std::size_t>(batch));
     for (int b = 0; b < batch; ++b) { last[std::size_t(b)] = base - 7 * b; }
     const int keys     = base + 1;
-    const int capacity = window ? window + chunk - 1 : keys;
+    const int capacity = window ? window + std::max(chunk, tokens) - 1 : keys;
     const int pages = 6, per_row = 3;
     const std::vector<int> table = {3, 0, 5, 1, 4, 2}; // I32 [per_row, 2]: row 0 then row 1
     std::vector<std::vector<float>> k(static_cast<std::size_t>(batch)),
@@ -710,8 +712,8 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
                        : layout == KvLayout::Images ? "inkling2_attention images"
                        : window                     ? "inkling2_attention sliding"
                                                     : "inkling2_attention full";
-    int failures =
-        verify_pointwise(name, from_device_bf16(dout, expected.size()), expected, kBf16Out);
+    int failures     = verify_pointwise(name, from_device_bf16(dout, expected.size()), expected,
+                                    tokens >= 32 && d == 128 ? kBf16Shares : kBf16Out);
     // The invariant profile gives a token the same bytes in the whole call and in one of its own.
     const ops::ScopedInvariantRoutes routes;
     const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);
@@ -816,6 +818,14 @@ int main() {
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
+    // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
+    // tile's, one to four query heads a key head.
+    failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
+    failures += attention_case(70, 33, 158u, KvLayout::Ring, 61);
+    failures += attention_case(0, 200, 159u, KvLayout::Paged, 140);
+    failures += attention_case(0, 90, 160u, KvLayout::Paged, 75, 8);
+    failures += attention_case(0, 21, 161u, KvLayout::Images, 33, 16);
+    failures += attention_case(40, 40, 162u, KvLayout::Images, 47, 32);
     std::cout << (failures ? "FAIL" : "OK") << " inkling2\n";
     return failures ? 1 : 0;
 }

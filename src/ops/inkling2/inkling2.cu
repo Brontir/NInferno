@@ -8,6 +8,7 @@
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
 #include "ops/common/warp.cuh"
+#include "ops/inkling2/prompt_attention.h"
 #include "ops/softmax_attention/gemma4/kv_address.h"
 
 #include <cuda_bf16.h>
@@ -129,7 +130,6 @@ __global__ void depth_mix_token_kernel(MixParams p, int chunks) {
     }
 }
 
-
 // Two kernels, a block a chunk of kMixThreads channels a token (9 blocks a token at H 2304, where
 // one block a token took 9.8 us a call on the RTX 4090: its loop over H waited on the loads one
 // after another). The first gathers every sum the weights need over its chunk (each state's sum of
@@ -174,7 +174,7 @@ __global__ void depth_mix_sums_kernel(MixParams p, float* part) {
     if (threadIdx.x < kMixSums) {
         const int group = threadIdx.x / kInkling2MaxMixStates,
                   st    = threadIdx.x % kInkling2MaxMixStates;
-        float sum = 0.0F;
+        float sum       = 0.0F;
 #pragma unroll
         for (int w = 0; w < kWarps; ++w) {
             if (group <= Q && st < S) { sum += warp_part[w][group * S + st]; }
@@ -531,7 +531,6 @@ __global__ void controller_pairs_kernel(ControllerPairs p, int hidden) {
         }
     }
 }
-
 
 // One block a half (cur, message) of a token: the two norms in parallel.
 __global__ void norm_pair_kernel(const __nv_bfloat16* a, const __nv_bfloat16* b, __nv_bfloat16* out,
@@ -1008,7 +1007,7 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
              scratch.bytes() >= inkling2_depth_mix_scratch_bytes(hidden, tokens),
          op, "scratch of inkling2_depth_mix_scratch_bytes");
     const dim3 grid((hidden + kMixThreads - 1) / kMixThreads, tokens);
-    float* part = static_cast<float*>(scratch.data);
+    float* part     = static_cast<float*>(scratch.data);
     constexpr int S = kInkling2MaxMixStates, Q = kInkling2MaxMixQueries;
     // A wide grid can replace cross-block partials with a shared score
     // table. Narrow batches still use the parallelism of multiple chunks.
@@ -1079,7 +1078,7 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     check_conv(x, weight, taps, heads, state, out, residual);
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
     const bool dynamic = taps.data != nullptr;
-    const float scale = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
+    const float scale  = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
     const auto launch  = [&](auto kernel, int tiles = 1) {
         kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch, tiles), kConvThreads, 0,
                   stream>>>(
@@ -1341,6 +1340,24 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
          "D <= 128 (a multiple of 4), Dr <= 32, Hq / Hkv <= 4, q/out [D, Hq, T, B], "
          "r [Dr, Hq, T, B], sink [Hq, T, B], "
          "bias [extent, Dr], positions [T, B]");
+    if (detail::inkling2_prompt_takes(d, dr, tokens)) {
+        return detail::inkling2_prompt_attention(
+            {.q         = static_cast<const __nv_bfloat16*>(q.data),
+             .r         = static_cast<const __nv_bfloat16*>(r.data),
+             .sink      = static_cast<const __nv_bfloat16*>(sink.data),
+             .k         = static_cast<const __nv_bfloat16*>(cache.k.data),
+             .v         = static_cast<const __nv_bfloat16*>(cache.v.data),
+             .bias      = static_cast<const float*>(bias.data),
+             .positions = static_cast<const std::int32_t*>(positions.data),
+             .out       = static_cast<__nv_bfloat16*>(out.data),
+             .kv        = kv.address,
+             .q_heads   = hq,
+             .kv_heads  = hkv,
+             .extent    = extent,
+             .window    = cache.window,
+             .tokens    = tokens},
+            batch, stream);
+    }
     AttnParams p{};
     p.q         = static_cast<const __nv_bfloat16*>(q.data),
     p.r         = static_cast<const __nv_bfloat16*>(r.data);

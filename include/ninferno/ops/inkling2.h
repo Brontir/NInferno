@@ -196,7 +196,9 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
  * blocks when its columns alone would not fill the GPU; `scratch` (FP32) holds the splits'
  * partials, inkling2_attention_scratch_bytes of them (0: one split, no scratch read). Inside the
  * invariant route profile (ops/prefill_routes.h) every call takes the most splits, 64 columns a
- * launch, so that a token's bytes do not follow the width of its call.
+ * launch, so that a token's bytes do not follow the width of its call. Outside it a call of 32
+ * tokens a batch row or more, D = 128 and Dr = 16, runs on the tensor cores (from sm_75 on) with
+ * the probabilities rounded to BF16; the positions of such a call go up by one.
  */
 [[nodiscard]] std::size_t
 inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t columns);
