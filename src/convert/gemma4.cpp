@@ -641,6 +641,13 @@ OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> toke
             0) {
             throw std::runtime_error(label + ": hidden width must divide by conv_group_size");
         }
+        // The soft cap of the scores the selector draws from. One before its correction (the
+        // default) is left out, as in llama.cpp's graph.
+        const auto* mode = member(draft, "selector_softcap_mode");
+        if (present(mode) && *mode == "after_correction") {
+            dflash["selector_softcap"] = f32(member(draft, "final_logit_softcapping"),
+                                             label + ".dflash_config.final_logit_softcapping");
+        }
     }
     result["dflash_config"] = std::move(dflash);
     return result;

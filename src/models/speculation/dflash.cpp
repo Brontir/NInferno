@@ -139,6 +139,9 @@ DFlashConfig parse_dflash_config(const artifact::Json& c) {
         extra.conv_group_size  = positive(draft, "conv_group_size");
         extra.selector_rank    = positive(draft, "selector_rank");
         extra.selector_top_k   = positive(draft, "selector_top_k");
+        if (draft.contains("selector_softcap")) {
+            extra.selector_softcap = json_positive_float(draft, "selector_softcap");
+        }
         if (out.hidden_size % extra.conv_group_size != 0) {
             throw artifact::ArtifactError("dflash config: hidden width must divide by "
                                           "conv_group_size");

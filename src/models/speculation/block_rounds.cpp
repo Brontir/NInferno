@@ -880,10 +880,11 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     project(work, normed, dw.selector->hidden_projection, projected, s);
     Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
     Tensor chosen     = drafts.view({depth, batch_size});
-    ops::candidate_selector_path(
-        candidates, scores, projected.view({rank, depth, batch_size}), anchors,
-        dw.selector->predecessor_codebook, dw.selector->successor_codebook, frontiers,
-        state.side_drafts ? nullptr : frame.sampling, chosen, proposal_q, work, s);
+    ops::candidate_selector_path(candidates, scores, projected.view({rank, depth, batch_size}),
+                                 anchors, dw.selector->predecessor_codebook,
+                                 dw.selector->successor_codebook, frontiers,
+                                 state.side_drafts ? nullptr : frame.sampling, chosen, proposal_q,
+                                 work, s, dc.dflash2->selector_softcap);
 }
 
 std::function<void()>

@@ -23,6 +23,7 @@ namespace {
 
 constexpr std::int32_t kCandidates   = 16;
 int kSteps                           = 7;
+float g_softcap                      = 0.0F; // the Op's soft cap of every edge; 0: none
 constexpr std::int32_t kRank         = 256;
 constexpr std::int32_t kCodebookRows = 248320;
 constexpr std::int32_t kTokenDomain  = 248077;
@@ -264,6 +265,7 @@ std::vector<double> build_lattice(const std::vector<std::int32_t>& candidate_ids
                             static_cast<double>(bf16_to_f32(projected_hidden[hidden_base + rank])) *
                             static_cast<double>(successor_value(successor, rank));
                     }
+                    if (g_softcap > 0.0F) { edge = g_softcap * std::tanh(edge / g_softcap); }
                     lattice[lattice_offset(batch, step, predecessor_rank, candidate)] = edge;
                 }
             }
@@ -556,10 +558,11 @@ int run(bool ties = false, bool dependent = false) {
                                    const Tensor& pos, const ops::SamplingConfig* c, Tensor& d,
                                    Tensor& q, WorkspaceArena& w, cudaStream_t stream) {
         if (g_form == CodebookForm::Bf16Tensor) {
-            ops::candidate_selector_path(i, u, h, a, pred, succ, pos, c, d, q, w, stream);
+            ops::candidate_selector_path(i, u, h, a, pred, succ, pos, c, d, q, w, stream,
+                                         g_softcap);
         } else {
             ops::candidate_selector_path(i, u, h, a, predecessor_weight, successor_weight, pos, c,
-                                         d, q, w, stream);
+                                         d, q, w, stream, g_softcap);
         }
     };
 
@@ -809,6 +812,16 @@ int main() {
             failures += run(false, true);
             kSteps = 15;
             failures += run(false, true);
+        }
+        // A soft cap over the corrected scores, in every kernel: the prepared walks, the direct
+        // one, both lattices, and a generic codebook's.
+        g_softcap = 4.0F;
+        for (const auto form : {CodebookForm::Bf16Tensor, CodebookForm::Q4_0Weight}) {
+            g_form = form;
+            for (int steps : {1, 3, 4, 7, 15}) {
+                kSteps = steps;
+                failures += run();
+            }
         }
         std::cout << (failures == 0 ? "OK" : "FAIL") << " candidate_selector_path\n";
         return failures == 0 ? 0 : 1;
