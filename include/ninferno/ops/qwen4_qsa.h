@@ -144,8 +144,9 @@ inline constexpr std::size_t kQwen4QsaScoreBudgetBytes = std::size_t{128} << 20;
  *   attended blocks = Sel(r), plus block nv when (r + 1) % 4 != 0 (the tail; the attention
  *   masks its keys after r)
  *
- * written to selection.row_blocks (every word of every row). The pooled keys are read once per
- * sequence for all its rows. Two launches; CUDA Graph capturable.
+ * the products over the query in BF16, as the keys are, from sm_80 on; a score's bytes follow its
+ * row and pool alone. Written to selection.row_blocks (every word of every row). The pooled keys
+ * are read once per sequence for all its rows. Two launches; CUDA Graph capturable.
  */
 void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
                             const Qwen4QsaIndexCache& cache, const Qwen4QsaSelection& selection,

@@ -95,7 +95,7 @@ struct Case {
     bool ties              = false;
     bool gate              = false;
     std::uint32_t seed     = 1;
-    int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
+    int heads              = kHq;   // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
     bool exact             = false; // under the invariant route profile (--activations exact)
     bool poison_pages      = false;
 };
@@ -446,7 +446,7 @@ struct Fixture {
                                Tensor(d_table_rows.p, DType::I32, {batch})};
         DeviceBuffer d_query(std::size_t(batch) * width * 512 * 4);
         Tensor query(d_query.p, DType::FP32, {128, 4, width, batch});
-        const auto cache = index_cache();
+        const auto cache              = index_cache();
         const std::size_t pool_values = std::size_t(128) * 16 * physical_pages;
         const auto pools_before       = from_device<std::uint16_t>(d_pooled.p, pool_values);
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
@@ -487,7 +487,7 @@ struct Fixture {
             return std::array<int, 3>{pools, blocks, (blocks + 31) / 32};
         }();
         const int pools = e[0], words = e[2];
-        auto h_query = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
+        auto h_query  = from_device<float>(d_query.p, std::size_t(batch) * width * 512);
         auto h_pooled = from_device<std::uint16_t>(d_pooled.p, pool_values);
         // Keys without queries (a prompt's columns no attention asks for) leave the same pools.
         CUDA_CHECK(cudaMemcpyAsync(d_pooled.p, pools_before.data(), 2 * pool_values,
@@ -502,10 +502,10 @@ struct Fixture {
             check(false, label + ": FP64 comparison needs the scores of every row in one tile");
             return;
         }
-        auto h_scores                = from_device<float>(selection.scores.data,
-                                                          std::size_t(std::max(pools, 1)) * width * batch);
-        auto h_bits                  = from_device<std::uint32_t>(selection.row_blocks.data,
-                                                                  std::size_t(words) * width * batch);
+        auto h_scores = from_device<float>(selection.scores.data,
+                                           std::size_t(std::max(pools, 1)) * width * batch);
+        auto h_bits   = from_device<std::uint32_t>(selection.row_blocks.data,
+                                                   std::size_t(words) * width * batch);
         // The same rows scored and selected in tiles of 3 (#1577: a tile's scores at a time) take
         // the same blocks, bit for bit.
         if (width > 1) {
@@ -583,7 +583,13 @@ struct Fixture {
                     query_ref.push_back(qref[e2]);
                 }
                 const int nv = oq::visible_pools(rank);
-                // Scores against the kernel's own pooled keys (FP32 arithmetic only).
+                // Scores against the kernel's own pooled keys and, from sm_80 on, its query in BF16
+                // (the sums alone).
+                auto kernel_query = qref;
+#if NINFERNO_BUILD_ARCH >= 80
+                for (int e2 = 0; e2 < 512; ++e2)
+                    kernel_query[e2] = bf16_to_f32(f32_to_bf16(h_query[col * 512 + e2]));
+#endif
                 std::vector<float> kscores(nv);
                 std::vector<double> oscores(nv);
                 for (int j = 0; j < nv; ++j) {
@@ -591,7 +597,7 @@ struct Fixture {
                     if (nv > oq::kTopPools) {
                         kscores[j] = h_scores[col * std::max(pools, 1) + j];
                         score_got.push_back(kscores[j]);
-                        score_ref.push_back(oq::score(qref, kernel_pool[j].data()));
+                        score_ref.push_back(oq::score(kernel_query, kernel_pool[j].data()));
                     }
                 }
                 // Exact selection by the tie rule on the kernel's scores.
@@ -1343,12 +1349,12 @@ int main(int argc, char** argv) {
             probe.seed     = 4448;
             cases.push_back(probe);
         }
-        c.name     = "ties_ctx6000_T4_B2";
+        c.name         = "ties_ctx6000_T4_B2";
         c.poison_pages = true;
-        c.width    = 4;
-        c.contexts = {6000, 4003};
-        c.ties     = true;
-        c.seed     = seed++;
+        c.width        = 4;
+        c.contexts     = {6000, 4003};
+        c.ties         = true;
+        c.seed         = seed++;
         cases.push_back(c);
         {
             // Reserve the invariant split grid with a single live tile.
@@ -1364,14 +1370,14 @@ int main(int argc, char** argv) {
             probe.seed     = 9179;
             cases.push_back(probe);
         }
-        c.name     = "mrope_gate_ctx3000_T16_B2";
+        c.name         = "mrope_gate_ctx3000_T16_B2";
         c.poison_pages = false;
-        c.width    = 16;
-        c.contexts = {3000, 2700};
-        c.ties     = false;
-        c.axes     = 3;
-        c.gate     = true;
-        c.seed     = seed++;
+        c.width        = 16;
+        c.contexts     = {3000, 2700};
+        c.ties         = false;
+        c.axes         = 3;
+        c.gate         = true;
+        c.seed         = seed++;
         cases.push_back(c);
         // Eight sequences of 16 random rows: splits of more than 32 tiles (the metadata ring).
         c.name     = "ring_ctx20000_T16_B8";
