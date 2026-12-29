@@ -1184,6 +1184,14 @@ int main() {
     failures += run_geglu_planes("geglu narrow slice", 384, 3, 1, 257);
     failures += run_geglu_planes("geglu pair-aligned slice", 514, 3, 1, 23);
     failures += run_geglu_planes("geglu packed slice", 1024, 3, 1, 23);
+    for (const int width : {2048, 2056, 3072, 3080}) {
+        failures +=
+            run_residual_norm("residual_norm short update", width, 3, false, .5f, false, true);
+        failures += run_residual_norm("residual_norm short output", width, 1, false, .5f, false);
+        failures += run_residual_norm("residual_norm short pair", width, 8, false, 1.f, true);
+        failures += run_residual_norm("residual_norm short triple", width, 5, false, 1.f, true,
+                                      false, true);
+    }
     failures += run_residual_norm("residual_norm full single-vector boundary", 4096, 8, false, 1.f,
                                   true, false, true);
     failures +=
