@@ -123,8 +123,8 @@ inline constexpr std::uint32_t kMaximumAnswerShare = 90;
     return interleave_detail::mul(chunk_ns / (100U - share), share);
 }
 
-// A prompt's head start: the time it takes beside them, one round a chunk, before they are owed
-// their share. Four clients that send 10K-token prompts one after another (RTX 4090, Qwen4 35B)
+// A prompt's head start: the time it takes beside them, one round a chunk of the full width, before
+// they are owed their share. Four clients that send 10K-token prompts one after another (RTX 4090, Qwen4 35B)
 // took 9 % longer with the share kept from the first chunk on, and answered no faster.
 inline constexpr std::uint64_t kPromptHeadStartNs = 500'000'000;
 

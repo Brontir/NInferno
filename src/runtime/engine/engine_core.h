@@ -1638,11 +1638,13 @@ private:
             throw std::logic_error("prefill request has no sequence handle");
         }
         setup.finish();
-        // Beside running answers a chunk is as short as keeps them going.
+        // Past its head start beside running answers, a prompt's chunk is as short as keeps them
+        // going.
         const bool beside = answer_share_ != 0 && !scheduler_.concurrent_prefill() &&
                             !scheduler_.build_round_membership(slots_, max_concurrency_).empty();
+        const bool shares = beside && request->beside_answers_ns > kPromptHeadStartNs;
         const std::uint32_t widest =
-            beside ? beside_chunk_tokens(instance_.program->prefill_chunk(), prompt_token_ns_) : 0;
+            shares ? beside_chunk_tokens(instance_.program->prefill_chunk(), prompt_token_ns_) : 0;
         const auto unit_started = std::chrono::steady_clock::now();
         ProgramCallScope program_call(*this);
         const std::array<std::uint32_t, 1> prefill_lanes{lane};
@@ -1658,11 +1660,9 @@ private:
         }
         // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
         answers_owed_ns_ = 0;
-        if (beside) {
-            request->beside_answers_ns += unit_ns;
-            if (!progress.complete && request->beside_answers_ns > kPromptHeadStartNs) {
-                answers_owed_ns_ = answer_share_credit(unit_ns, answer_share_);
-            }
+        if (beside) { request->beside_answers_ns += unit_ns; }
+        if (shares && !progress.complete) {
+            answers_owed_ns_ = answer_share_credit(unit_ns, answer_share_);
         }
         program_call.finish(progress.timing);
         vision_handoff_lane_ =
