@@ -139,6 +139,10 @@ gated_norm_warp_kernel<.*GroupedInput> 40,52
 # round's places (MtpDecodeIngress::target_rope_positions) - call inputs uploaded before the step,
 # and the host-formed inverse frequencies ('?'); the q/k/v sources are read after the wait.
 gemma4_qkv_prepare_kernel< 72,?
+# Only the D256 one-row-per-warp specialization also fetches the immutable Q and K gains
+# (48,56). The preceding projection writes the source rows only. launch_prepare excludes
+# overlap between either gain and any of those rows before enabling the preload under PDL.
+gemma4_qkv_prepare_kernel<256,\s*false,\s*true> 48,56
 
 # Gemma 4 decode combine: a programmatic dependent of the attention grid. It works out the live
 # splits before the wait from positions (40) at the batch row's offset (tokens, 80): the call's

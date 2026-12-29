@@ -120,9 +120,12 @@ __device__ __forceinline__ void store_features(__nv_bfloat16* out, const float (
     }
 }
 
-template <int D, bool Packed = false>
-__global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvParams p) {
-    constexpr int E = D / 32;
+template <int D, bool Packed = false, bool Short = false>
+__global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
+    gemma4_qkv_prepare_kernel(QkvParams p) {
+    static_assert(!Short || (D == 256 && !Packed));
+    constexpr int E        = D / 32;
+    constexpr int kThreads = Short ? D / 2 : kQkvThreads;
     __shared__ float cosines[D / 2];
     __shared__ float sines[D / 2];
 
@@ -134,7 +137,17 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
     __shared__ float2 angles[D / 2];
     const int t      = blockIdx.x;
     const double pos = static_cast<double>(p.places[t]);
-    for (int i = threadIdx.x; i < D / 2; i += kQkvThreads) {
+    // On a short grid each warp owns exactly one row. Fetch its immutable
+    // gain while building the angles. Projection outputs still wait for PDL.
+    float early[E];
+    if constexpr (Short) {
+        const int row      = blockIdx.y * (kThreads / 32) + threadIdx.x / 32;
+        const auto* weight = row < p.q_heads                ? p.q_weight
+                             : row < p.q_heads + p.kv_heads ? p.k_weight
+                                                            : nullptr;
+        if (weight) load_features<E>(weight + (threadIdx.x & 31) * E, early);
+    }
+    for (int i = threadIdx.x; i < D / 2; i += kThreads) {
         if constexpr (D == 512) {
             float2 a = make_float2(1.0f, 0.0f);
             if (i < p.rotary_pairs) { rope_angle_sincos(pos * p.inverse_frequency[i], &a.y, &a.x); }
@@ -156,7 +169,7 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
     const int rows  = p.q_heads + 2 * p.kv_heads;
     const bool high = lane >= 16;
     // gridDim.y blocks share one token's rows; each rebuilds the small angle table.
-    constexpr int kWarps = kQkvThreads / 32;
+    constexpr int kWarps = kThreads / 32;
     for (int r = blockIdx.y * kWarps + warp; r < rows; r += gridDim.y * kWarps) {
         const __nv_bfloat16* src;
         const __nv_bfloat16* weight;
@@ -212,7 +225,10 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
             for (int j = 0; j < E; ++j) {
                 x[j] *= inv;
                 if (weight != nullptr) {
-                    x[j] *= Packed ? gain[j] : __bfloat162float(weight[lane * E + j]);
+                    if constexpr (Short)
+                        x[j] *= early[j];
+                    else
+                        x[j] *= Packed ? gain[j] : __bfloat162float(weight[lane * E + j]);
                 }
             }
         }
@@ -239,6 +255,7 @@ __global__ void __launch_bounds__(kQkvThreads) gemma4_qkv_prepare_kernel(QkvPara
         } else if (store) {
             store_features<E>(out + lane * E, x);
         }
+        if constexpr (Short) break;
     }
 }
 
@@ -1127,15 +1144,33 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         }
     }
     p.v_norm       = c.v_norm;
-    const int groups = detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, kQkvThreads / 32,
-                                                  device_class().sms);
+    const auto& device   = device_class();
+    const bool dependent = c.join_previous && device.features.pdl;
+    const auto address =
+        reinterpret_cast<std::uintptr_t>(p.q_weight) | reinterpret_cast<std::uintptr_t>(p.k_weight);
+    // Split whole blocks of Q, K and V into two four-warp CTAs. Each thread
+    // builds one angle. The extra tables pay only when each CTA can start
+    // on a separate SM. Avoid a preload if a gain aliases a projection.
+    const auto short_grid = [&] {
+        constexpr int kRows = kQkvThreads / 32;
+        if (d != 256 || !q_heads || !kv_heads || q_heads % kRows || kv_heads % kRows ||
+            (address & 15U) || (q_heads + 2 * kv_heads) / (kRows / 2) > device.sms / tokens)
+            return false;
+        if (!dependent) return true;
+        for (const auto* weight : {c.q_weight, c.k_weight})
+            for (const auto* input : {c.q_src, c.k_src, c.v_src})
+                if (extents_overlap(*weight, *input)) return false;
+        return true;
+    }();
+    const int threads = short_grid ? kQkvThreads / 2 : kQkvThreads;
+    const int groups =
+        detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, threads / 32, device.sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
-    const bool dependent = c.join_previous && device_class().features.pdl;
-    const auto launch    = [&](void (*kernel)(QkvParams)) {
+    const auto launch = [&](void (*kernel)(QkvParams)) {
         if (dependent) {
-            CUDA_CHECK(pdl::launch_dependent({grid, dim3(kQkvThreads), 0, stream}, kernel, p));
+            CUDA_CHECK(pdl::launch_dependent({grid, dim3(threads), 0, stream}, kernel, p));
         } else {
-            kernel<<<grid, kQkvThreads, 0, stream>>>(p);
+            kernel<<<grid, threads, 0, stream>>>(p);
         }
     };
     switch (d) {
@@ -1143,13 +1178,14 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
         launch(gemma4_qkv_prepare_kernel<128>);
         break;
     case 256:
-        launch(gemma4_qkv_prepare_kernel<256>);
+        if (short_grid)
+            launch(gemma4_qkv_prepare_kernel<256, false, true>);
+        else
+            launch(gemma4_qkv_prepare_kernel<256>);
         break;
     case 512: {
         // Each lane consumes two aligned 16-byte vectors of learned gain.
         // A sliced weight can start at any BF16 address.
-        const auto address = reinterpret_cast<std::uintptr_t>(p.q_weight) |
-                             reinterpret_cast<std::uintptr_t>(p.k_weight);
         if ((address & 15U) == 0)
             launch(gemma4_qkv_prepare_kernel<512, true>);
         else
