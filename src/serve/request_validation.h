@@ -56,6 +56,12 @@ bool optional_bool(const RequestJson& object, const char* key, bool fallback);
 // A boolean that may be absent or null (nullopt), as `name` (default: the key) in a refusal.
 std::optional<bool> nullable_bool(const RequestJson& object, const char* key,
                                   std::string_view name = {});
+// The request's own cap on thinking tokens on the OpenAI routes, which have no field for it, under
+// the names the clients of other servers send: vLLM's thinking_token_budget, thinking_budget
+// (Qwen's API; SGLang inside custom_params), llama.cpp's thinking_budget_tokens and
+// reasoning_budget_tokens, and budget_tokens of an Anthropic-style thinking object. -1 is vLLM's
+// and llama.cpp's "no cap of its own"; different values are refused.
+[[nodiscard]] std::optional<std::uint32_t> parse_thinking_budget(const RequestJson& body);
 
 [[nodiscard]] bool valid_tool_name(std::string_view name, std::size_t maximum_length) noexcept;
 // The rule valid_tool_name checks, as error messages state it.

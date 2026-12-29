@@ -1881,6 +1881,12 @@ void GrammarMatcher::Impl::FillBitmaskForStates(
 
   std::vector<std::pair<ParserState, decltype(adaptive_token_mask_cache.cbegin())>>
       latest_states_with_masks;
+  // NInferno local change (see README.ninferno.md): of the masks stored as rejected tokens, the one
+  // that leaves the fewest tokens open.
+  const AdaptiveTokenMask* widest_mask = nullptr;
+  const auto open_tokens = [](const AdaptiveTokenMask& mask) {
+    return mask.rejected_indices.size() + mask.uncertain_indices.size();
+  };
 
   for (const auto& state : latest_states) {
     auto adaptive_token_mask_it = adaptive_token_mask_cache.find(state);
@@ -1900,7 +1906,27 @@ void GrammarMatcher::Impl::FillBitmaskForStates(
       for (auto idx : adaptive_token_mask.accepted_indices) {
         tmp_accepted_bitset_.Set(sorted_decoded_vocab[idx].first, true);
       }
+    } else if (widest_mask == nullptr ||
+               open_tokens(adaptive_token_mask) < open_tokens(*widest_mask)) {
+      widest_mask = &adaptive_token_mask;
     }
+  }
+  // What that mask accepts needs no check in any other state.
+  if (widest_mask != nullptr && latest_states_with_masks.size() > 1) {
+    DynamicBitset accepted(tokenizer_info_.GetVocabSize());
+    accepted.Set();
+    for (const auto* open : {&widest_mask->rejected_indices, &widest_mask->uncertain_indices}) {
+      for (int32_t idx : *open) {
+        accepted.Reset(sorted_decoded_vocab[idx].first);
+      }
+    }
+    for (int32_t id : tokenizer_info_.GetSpecialTokenIds()) {
+      accepted.Reset(id);
+    }
+    for (int32_t id : stop_token_ids_) {
+      accepted.Reset(id);
+    }
+    tmp_accepted_bitset_ |= accepted;
   }
 
   for (const auto& [state, adaptive_token_mask_it] : latest_states_with_masks) {

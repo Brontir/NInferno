@@ -1,6 +1,7 @@
 #include "structured/constraint.h"
 
 #include "structured/schema_support.h"
+#include "text/ordered_json.h"
 
 #include <compile_cancel.h>
 #include <log_hook.h>
@@ -236,7 +237,7 @@ std::optional<std::string> argument_style_grammar(const nlohmann::ordered_json& 
 // arguments until max_tokens. A json_schema node in an argument style (argument_style_grammar)
 // becomes the grammar of that style. A definition that is not JSON is left for xgrammar to reject.
 std::string bound_structural_tag_whitespace(const std::string& definition, int run) {
-    nlohmann::ordered_json tag = nlohmann::ordered_json::parse(definition, nullptr, false);
+    nlohmann::ordered_json tag = text::parse_ordered_json(definition);
     if (tag.is_discarded()) { return definition; }
     const auto bound = [run](const auto& self, nlohmann::ordered_json& node) -> void {
         if (node.is_array()) {
@@ -269,7 +270,7 @@ std::string bound_structural_tag_whitespace(const std::string& definition, int r
 // format, the "schema" of a legacy structure) are not format nodes. A definition that is not JSON
 // holds none; xgrammar rejects it.
 bool structural_tag_holds_grammar(const std::string& definition) {
-    const nlohmann::ordered_json tag = nlohmann::ordered_json::parse(definition, nullptr, false);
+    const nlohmann::ordered_json tag = text::parse_ordered_json(definition);
     if (tag.is_discarded()) { return false; }
     const auto holds = [](const auto& self, const nlohmann::ordered_json& node) -> bool {
         if (node.is_array()) {
@@ -506,8 +507,7 @@ struct ConstraintCompiler::Impl : std::enable_shared_from_this<ConstraintCompile
                                                         whitespace_run);
             break;
         case OutputConstraintKind::JsonSchema: {
-            const nlohmann::ordered_json parsed =
-                nlohmann::ordered_json::parse(spec.definition, nullptr, false);
+            const nlohmann::ordered_json parsed = text::parse_ordered_json(spec.definition);
             if (parsed.is_discarded()) {
                 throw OutputConstraintError("invalid_schema", "JSON Schema is not valid JSON");
             }
@@ -544,8 +544,7 @@ struct ConstraintCompiler::Impl : std::enable_shared_from_this<ConstraintCompile
             grammar = std::get<xgrammar::Grammar>(std::move(result));
             if (!spec.answer_schema.empty()) {
                 // response_format beside tools: the calls, or an answer in the format.
-                const nlohmann::ordered_json answer =
-                    nlohmann::ordered_json::parse(spec.answer_schema, nullptr, false);
+                const nlohmann::ordered_json answer = text::parse_ordered_json(spec.answer_schema);
                 if (answer.is_discarded()) {
                     throw OutputConstraintError("invalid_schema", "JSON Schema is not valid JSON");
                 }
