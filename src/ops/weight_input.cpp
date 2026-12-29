@@ -354,6 +354,10 @@ bool sparse_moe_admits(const MoeWeights& w) noexcept {
     return geometry && routers && (groupwise || nvfp4);
 }
 
+bool sparse_moe_wide_only(const MoeWeights& w) noexcept {
+    return w.gate_up.qtype == QType::NVFP4 && sparse_moe_admits(w);
+}
+
 SparseMoeWeights
 prepare_sparse_moe_weights(const WeightInput& router, const WeightInput& shared_score,
                            std::span<const WeightInput> expert_gate_up,

@@ -46,6 +46,12 @@ struct SparseMoeHints {
                                                               std::int32_t min_tokens,
                                                               std::int32_t max_tokens);
 
+/// The first width SparseMoe runs on the kernels of its prompt (NVFP4: four-bit activations on the
+/// tensor cores), under this thread's route profile (prefill_routes.h): 1 in a prompt, in a round
+/// the width from which they beat its few-token kernels.
+[[nodiscard]] std::int32_t sparse_moe_prompt_kernels_from(QType routed_gate_up,
+                                                          QType routed_down) noexcept;
+
 /**
  * Closed sparse-MoE Op for the exact future 35B-A3B geometry.
  *
