@@ -50,14 +50,14 @@ struct Nvfp4A4GridRaster {
     __device__ __forceinline__ bool live() const { return true; }
 };
 
-// The eight rows of an ldmatrix fragment lie on the eight 16-byte columns of the shared-memory banks:
-// rows that begin at one bank take different segments.
+// The eight rows of an ldmatrix fragment lie on the eight 16-byte columns of the shared-memory
+// banks: rows that begin at one bank take different segments.
 template <class Schedule>
 __device__ __forceinline__ int nvfp4_a4_swizzled_byte(int row, int logical_byte) {
     static_assert((Schedule::kSegmentsPerRow & (Schedule::kSegmentsPerRow - 1)) == 0);
-    constexpr int kRowsInLine  = Schedule::kCodeRowBytes < 128 ? 128 / Schedule::kCodeRowBytes : 1;
-    const int logical_segment  = logical_byte >> 4;
-    const int byte_in_segment  = logical_byte & 15;
+    constexpr int kRowsInLine = Schedule::kCodeRowBytes < 128 ? 128 / Schedule::kCodeRowBytes : 1;
+    const int logical_segment = logical_byte >> 4;
+    const int byte_in_segment = logical_byte & 15;
     const int physical_segment =
         logical_segment ^ ((row / kRowsInLine) & (Schedule::kSegmentsPerRow - 1));
     return physical_segment * 16 + byte_in_segment;
