@@ -4313,3 +4313,41 @@ The comparison including A8 preparation cost yielded 96/192 at least 1.05×, min
   cases in 160, worst 0.955× at T=12 on a 3090. It measures the
   device pointer table and excludes transfers. This change does
   not repair a schedule that was already slower than another.
+### CO. Reuse E4M3 as a low-exponent FP32, before multiplying NVFP4 levels
+- **Regime.** A16 NVFP4 on native BF16 tensor instructions without an E4M3 converter.
+  At production-linked H=2816 and 2048, the complete-tile CTA table is 1.059x over
+  the full menu with one 0.94x loss. Revisit the original expense, the scale conversion.
+- **Law.** Shift the seven magnitude bits up to bit 20. The result is a binary32 number
+  with four exponent bits and three fraction bits, whose bias is now 127. Multiply by
+  2^119 to obtain half the block scale, including the seven nonzero subnormals and both
+  zero signs. For magnitude 127, select canonical NaN first. The first seven subnormals of
+  the positive FP8 are FP32 subnormals while shifted, so the multiply must not flush inputs.
+  An explicit mul.rn.f32 has gradual underflow. The result is exact and normal or zero.
+- **Variants.** Test this conversion inside the loop and in a table. Compare the table,
+  the full-tile route, and the simpler no-bias epilogue for a scalar or per-expert divisor.
+  Keep raw digests for every ordered code pair and every scale, including both NaNs.
+- **Prediction before implementation.** On real 2x2 Down, expect 1.04-1.10x from removing
+  table construction and repeated shared reads, less if memory-bound or already distributed.
+- **Acceptance.** Compare against original dispatch, the previous complete-tile table and
+  the strongest legal plan, with exact raw equality by split and FP64 dot checks.
+- **Measured.** RTX 3060 and RTX 3090, T = 1, 2, 4, 8, 12, 16, 24 and 32. The linked MoE
+  benchmark replays the Down launch from a captured graph. Per device and case, take the
+  mean of two process medians and compare with the fastest of 17 old rows including R8,
+  widths, tiles and automatic selection. Rows can repeat schedules. Geometric means in us.
+  - Gemma 4 NVFP4 layers 0 and 15, H=2816, F=704, 128 experts, top 8, real router, scales
+    and banks with synthetic normalized activations. ABBA, 117.93 on the same plan, 111.23
+    best old, 102.01 new (1.090x over best, 30/32 at least 1.05x, 0 slower).
+  - Synthetic banks at H/F=2816/704 and 2048/512, BAAB. Same plan 90.92, best 85.53,
+    new 80.17 (1.067x over best, 27/32 at least 1.05x, 1 slower).
+    A 3090 T=1, F=704 synthetic run tied the old 2x2 at 17.41 us and lost to the old
+    4x1 at 16.38 us. Both real layers at T=1 on that device tied the fastest old time.
+  - Standalone paired A16 screen, repeated and spread routes, scalar and per-expert
+    divisors, 1.100x over the best normalized split, 11/128 slower. The paired table
+    alternative G reached 1.066x. The increment over the table was smaller than predicted.
+    The unchanged split in the linked measurement is 1.156x on the replay.
+- **Checks.** All 1088 linked output digests match by row in all four processes. The regression
+  suite checks 90 cases against the CPU reference and compares output bytes to a two-subtile
+  control. The standalone screen checks every scale and every ordered code pair.
+- **Decision.** Keep the register conversion and shared expert divisor on full, direct,
+  single-subtile 2x2 Down calls with native BF16 and software E4M3. Other launches retain
+  their decoder. The speedup is for this stage. No throughput claim for a whole model.
