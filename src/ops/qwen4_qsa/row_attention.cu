@@ -92,6 +92,9 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                     qsa_live_row_merge_kernel<Group, true>
                         <<<(count * heads + 3) / 4, 128, 0, stream>>>(partials, rows, count,
                                                                       scale_l2, gate, out, words);
+                else if (gate && words >= kRowSplits - 1)
+                    qsa_gated_row_merge_kernel<Group><<<count * heads, 64, 0, stream>>>(
+                        partials, rows, scale_l2, gate, out);
                 else if (gate || words <= 8)
                     qsa_live_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
                         partials, rows, count, scale_l2, gate, out);

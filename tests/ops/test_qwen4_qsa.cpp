@@ -1602,6 +1602,17 @@ int main(int argc, char** argv) {
                     run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
                         ? 1
                         : 0;
+    // A call crosses from 15 to 16 bitmap words, then from a complete
+    // 16-split prefix to the last partial split. Compare with the whole CTA.
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || only == "row_merge"))
+        for (const int heads : {16, 24})
+            for (const int L : {1919, 2047})
+                failures +=
+                    run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                        ? 1
+                        : 0;
+
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;

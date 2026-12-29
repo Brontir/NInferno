@@ -698,4 +698,108 @@ __global__ void __launch_bounds__(128)
     }
 }
 
+// A full query head's 256 dimensions occupy one two-warp CTA. Its two
+// halves read disjoint vectors and reconstruct the same ordered fold.
+template <int Group>
+__global__ void __launch_bounds__(64)
+    qsa_gated_row_merge_kernel(RowPartials partials, RowsView rows, float scale_l2,
+                               const __nv_bfloat16* __restrict__ gate,
+                               __nv_bfloat16* __restrict__ out) {
+    constexpr int kHeads = Group * kRowKvHeads, kAhead = 4;
+    static_assert(kRowDim == 256 && kRowSplits == 17);
+    const int lane = threadIdx.x & 31, index = blockIdx.x;
+    const int row = index / kHeads, head = index % kHeads;
+    const auto at = [&](int split) {
+        return (static_cast<std::int64_t>(row) * kRowSplits + split) * kHeads + head;
+    };
+    const float maximum = lane < kRowSplits ? partials.maximum[at(lane)] : -CUDART_INF_F;
+    const unsigned live = __ballot_sync(0xffffffffU, maximum != -CUDART_INF_F);
+    const float sum     = maximum != -CUDART_INF_F ? partials.sum[at(lane)] : 0.0F;
+    const auto base =
+        (static_cast<std::int64_t>(rows.first_group + row) * kHeads + head) * kRowDim +
+        4 * threadIdx.x;
+    __align__(8) __nv_bfloat16 gates[4];
+    if ((reinterpret_cast<std::uintptr_t>(gate) & 7u) == 0) {
+        store_vec(gates, load_vec<uint2>(gate + base));
+    } else {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) gates[i] = gate[base + i];
+    }
+    float values[4]{};
+    float total        = 0.0F;
+    // A dense prefix of sixteen splits leaves only its tail to test.
+    // Short or sparse rows use the normal scalar fold. A mask per
+    // four-vector group avoids reading sums and vectors of missing splits.
+    const auto consume = [&]<bool Full>() {
+        RowFold fold;
+        RowFold::Weights weight{};
+        float contribution = 0.0F;
+        if constexpr (Full) {
+            // Only maxima determine weights. Reconstruct the prior maximum of
+            // each lane's split. Sums and vectors still fold in split order.
+            float prefix = fmaxf(-CUDART_INF_F, maximum);
+#pragma unroll
+            for (int step = 1; step <= 16; step *= 2) {
+                const float left = __shfl_up_sync(0xffffffffU, prefix, step);
+                prefix           = fmaxf(prefix, left);
+            }
+            const float prior = __shfl_up_sync(0xffffffffU, prefix, 1);
+            RowFold part;
+            part.maximum = lane ? prior : -CUDART_INF_F;
+            weight       = maximum != -CUDART_INF_F ? part.take(maximum, sum, scale_l2)
+                                                    : RowFold::Weights{0.0F, 0.0F};
+            contribution = __fmul_rn(sum, weight.split);
+        }
+#pragma unroll
+        for (int from = 0; from < kRowSplits; from += kAhead) {
+            const auto group = [&]<bool Complete>() {
+                float4 parts[kAhead];
+#pragma unroll
+                for (int j = 0; j < kAhead; ++j) {
+                    if (from + j >= kRowSplits) continue;
+                    if (!Complete && !(live & (1u << (from + j)))) continue;
+                    const auto* src = partials.acc + at(from + j) * kRowDim + 4 * threadIdx.x;
+                    parts[j]        = load_vec<float4>(src);
+                }
+#pragma unroll
+                for (int j = 0; j < kAhead; ++j) {
+                    if (from + j >= kRowSplits) continue;
+                    if (!Complete && !(live & (1u << (from + j)))) continue;
+                    RowFold::Weights w;
+                    if constexpr (Full) {
+                        w                  = {__shfl_sync(0xffffffffU, weight.state, from + j),
+                                              __shfl_sync(0xffffffffU, weight.split, from + j)};
+                        const float scaled = __shfl_sync(0xffffffffU, contribution, from + j);
+                        total              = __fmaf_rn(total, w.state, scaled);
+                    } else {
+                        const float m = __shfl_sync(0xffffffffU, maximum, from + j);
+                        const float l = __shfl_sync(0xffffffffU, sum, from + j);
+                        w             = fold.take(m, l, scale_l2);
+                        total         = fold.sum;
+                    }
+                    values[0] = w(values[0], parts[j].x);
+                    values[1] = w(values[1], parts[j].y);
+                    values[2] = w(values[2], parts[j].z);
+                    values[3] = w(values[3], parts[j].w);
+                }
+            };
+            const unsigned mask = 15u << from;
+            if ((Full && from < 16) || (live & mask) == mask)
+                group.template operator()<true>();
+            else if (live & mask)
+                group.template operator()<false>();
+        }
+    };
+    if ((live & 0xFFFFU) == 0xFFFFU)
+        consume.template operator()<true>();
+    else
+        consume.template operator()<false>();
+    const float inverse = total > 0.0F ? 1.0F / total : 0.0F;
+#pragma unroll
+    for (int i = 0; i < 4; i += 2) {
+        const auto y = row_output(values[i], values[i + 1], inverse, gates + i);
+        store_vec(out + base + i, load_vec<unsigned>(&y));
+    }
+}
+
 } // namespace ninferno::ops::detail::qsa
