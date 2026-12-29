@@ -61,6 +61,10 @@ q5_a16_direct_simt_kernel<.*Q5GdnProjectionEpilogue.*, true>$ 0,8,16,24,40,48,56
 # the step's activations, or with the activation ring after the first wait); run_route never
 # joins or prefetches such a call (its pre-pass sits between it and the kernel before), and the
 # audit cannot tell those paths apart, so the plane is listed as x is.
+# The compact Q4_K / Q5_K Store (q45_store.cuh, up to four tokens, no spare columns) also takes the
+# token count (16) into the address of x: a lane of a token past the last reads the last one's. It
+# loads x where the kernels above do, after the wait on the pdl_prefetch path.
+generic::rmma_kernel<.*GgmlQ45KStoreDecoder<[45]>.*Epilogue\)0, false, \(.*RmmaSums\)0> 0,8,12,16,24,32,48,76,168,172,?
 generic::rmma_kernel<.*Epilogue\)0, (false|true), \(.*RmmaSums\)[0-2]> 0,8,12,24,32,40,48,52,64,72,76,168,172,192,200,?
 generic::rmma_kernel<.*Epilogue\)[12], (false|true), \(.*RmmaSums\)[0-2]> 0,8,12,24,32,40,48,52,64,72,76,80,84,168,172,192,200,?
 
