@@ -2672,6 +2672,19 @@ int run_graph_envelope_cases(DeviceExecutionView execution, KvCacheStorage stora
         failures += run_batch_case(execution, geometry, storage, replay, 65536);
         constexpr std::array<std::uint32_t, 3> batch_limits{64, 65536, 256};
         failures += run_batch_case(execution, geometry, storage, replay, 65536, batch_limits);
+        // Exercise the packed gated merge with a live split count that
+        // changes under capture, a masked tail and a disabled request.
+        BatchAttentionCase panels{6,
+                                  {0, 60, 127, 17, 0, 61, 128, 253},
+                                  {6, 3, 5, 6, 0, 1, 4, 6},
+                                  {7, 6, 5, 4, 3, 2, 1, 0},
+                                  MappingPattern::Fragmented,
+                                  8967u,
+                                  true,
+                                  {{0, 60, 127, 17, 0, 61, 128, 253},
+                                   {510, 255, 0, 513, 62, 1, 61, 129},
+                                   {7, 3, 125, 64, 0, 5, 15, 2}}};
+        failures += run_batch_case(execution, geometry, storage, panels, 2048);
     }
     return failures;
 }
@@ -2694,6 +2707,17 @@ int run_quantized_causal_cases(DeviceExecutionView execution, KvCacheStorage sto
                                     MappingPattern::Fragmented);
             failures += run_a3_case(execution, geometry, storage, {5, 62, 128, 2518u},
                                     MappingPattern::Fragmented);
+        }
+        if (storage == KvCacheStorage::Int8Group64) {
+            // INT8 grouped decode loads a zero-filled V tail as a complete tile.
+            // Cover the last key on a page, a partial tile and a masked replay.
+            failures += run_a1_case(execution, geometry, storage, {1, 62, 128, 2851u},
+                                    MappingPattern::Fragmented);
+            failures += run_a3_case(execution, geometry, storage, {2, 63, 128, 2852u},
+                                    MappingPattern::Fragmented);
+            failures += run_batch_case(
+                execution, geometry, storage,
+                {6, {65, 123, 61}, {0, 3, 6}, {2, 0, 1}, MappingPattern::Fragmented, 2853u, true});
         }
         // Grouped/parallel and decode/prefill width boundaries remain independent
         // of context length, for both public entries.

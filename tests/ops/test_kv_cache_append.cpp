@@ -1,4 +1,6 @@
 #include "ninferno/ops/kv_cache_append.h"
+#include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/rope.h"
 #include "ops/op_tester.h"
 #include "core/decode_graph.h"
 #include "core/device.h"
@@ -990,6 +992,96 @@ int run_projected_prefix(int d, bool cyclic) {
     return failures;
 }
 
+// Compare every byte, including disabled lanes, wrapped slots and padded rows, against
+// the three public calls. Both BF16 boundaries matter at non-unit gains.
+int run_projected_draft_ring(int capacity) {
+    constexpr int d = 128, h = d * kKVHeads, width = 7, batch = 2, columns = width * batch;
+    const int pitch = capacity + 8;
+    const int cells = h * pitch * batch;
+    std::vector<std::uint16_t> x(h * columns), v(h * columns), w(d);
+    std::vector<std::int32_t> pos(columns);
+    for (int i = 0; i < columns; ++i) pos[i] = 64 * capacity - 2 + i;
+    for (int i = 0; i < h * columns; ++i) {
+        x[i] = f32_to_bf16(float((i * 37) % 509 - 254) / 64.f);
+        v[i] = f32_to_bf16(float((i * 17) % 193 - 96) / 16.f);
+    }
+    for (int i = 0; i < d; ++i) w[i] = f32_to_bf16(float(i % 31 - 8) / 8.f);
+    v[0]     = f32_to_bf16(1.e6f);
+    v[1]     = f32_to_bf16(-1.e6f);
+    auto raw = to_device(x), values = to_device(v), gain = to_device(w);
+    auto positions = to_device(pos), counts = to_device<std::int32_t>({5, 0});
+    auto lanes = to_device<std::int32_t>({1, 0});
+    const Tensor p(positions.p, DType::I32, {width, batch});
+    const Tensor n(counts.p, DType::I32, {batch}), slots(lanes.p, DType::I32, {batch});
+    using Transform = ops::KVCachePrefixProjection::Transform;
+    const ops::KVCachePrefixProjection src{Tensor(raw.p, DType::BF16, {h, columns}),
+                                           Tensor(values.p, DType::BF16, {h, columns}),
+                                           {},
+                                           {},
+                                           Tensor(gain.p, DType::BF16, {d}),
+                                           {},
+                                           1.e-6f,
+                                           1.f,
+                                           Transform::DraftRope};
+    GuardedDeviceBuffer cache(4 * cells), key(2 * h * columns);
+    auto* out = static_cast<std::uint16_t*>(cache.data());
+    const CyclicKVCacheLayerView ring{
+        .k               = Tensor(out, DType::BF16, {d, pitch, kKVHeads, batch}),
+        .v               = Tensor(out + cells, DType::FP16, {d, pitch, kKVHeads, batch}),
+        .capacity        = static_cast<std::uint32_t>(capacity),
+        .padded_capacity = static_cast<std::uint32_t>(pitch),
+        .num_kv_heads    = kKVHeads,
+        .head_dim        = d,
+        .lane_capacity   = batch};
+    DeviceContext device;
+    auto reference = Tensor(key.data(), DType::BF16, {d, kKVHeads, columns});
+    ops::rmsnorm(src.k.view({d, kKVHeads, columns}), src.k_norm, src.eps, false, reference,
+                 device.stream);
+    ops::rope(p.view({columns}), d, 1.e7f, reference, device.execution_view());
+    cuda_synchronize(device.stream);
+    auto append = [&](const ops::KVCachePrefixProjection& source) {
+        ops::kv_cache_append_prefix(source, p, n, slots, {0, width}, ring, device.stream);
+    };
+    DecodeGraphDefinition definition;
+    DecodeGraphExecutable graph;
+    definition.capture(device.stream, [&] { append(src); });
+    graph.instantiate(definition);
+    const auto read = [&] { return from_device<std::uint16_t>(out, 2 * cells); };
+    int failures    = 0;
+    for (int phase = 0; phase < 2; ++phase) {
+        if (phase) {
+            const std::int32_t update[]{1, width};
+            CUDA_CHECK(cudaMemcpyAsync(counts.p, update, sizeof(update), cudaMemcpyHostToDevice,
+                                       device.stream));
+            cuda_synchronize(device.stream);
+        }
+        cache.fill(0xa5);
+        cuda_synchronize();
+        ops::kv_cache_append_prefix(reference.view({d, kKVHeads, width, batch}),
+                                    src.v.view({d, kKVHeads, width, batch}), p, n, slots,
+                                    {0, width}, ring, device.stream);
+        cuda_synchronize(device.stream);
+        const auto expected = read();
+        cache.fill(0xa5);
+        cuda_synchronize();
+        graph.launch(device.stream);
+        cuda_synchronize(device.stream);
+        failures += verify_exact("projected DFlash2 ring", read(), expected);
+        failures += cache.verify_guards("projected DFlash2 ring");
+    }
+    for (int i = 0; i < 3; ++i) {
+        auto bad = src;
+        if (i == 0) bad.transform = Transform::DraftFold;
+        if (i == 1) bad.k_bias = src.k;
+        if (i == 2) bad.rotary_scale = 2.f;
+        try {
+            append(bad);
+            ++failures;
+        } catch (const std::invalid_argument&) {}
+    }
+    return failures;
+}
+
 // Unit-magnitude keys and exact gain leave the normalized BF16 bits unchanged.
 // Check FOLD and rotating keys plus zero and underflow scales in both layouts.
 int run_projected_int8(bool cyclic, bool rotate) {
@@ -1934,6 +2026,12 @@ int main(int argc, char** argv) {
     }
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 127);
     failures += full_append_case(2, KvCacheStorage::Int8Group64, 128);
+    // The INT8 writer gives short grids two warps a CTA: from eight rows (tokens times four heads)
+    // to two rows an SM. A token before, at and past either end.
+    const int last_short = device_class().sms / 2;
+    for (const int tokens : {1, 2, last_short, last_short + 1}) {
+        failures += full_append_case(4, KvCacheStorage::Int8Group64, tokens);
+    }
     for (const int tokens : {1, 16, 33, 65}) {
         failures += full_append_case(4, KvCacheStorage::Nvfp4Group16, tokens);
         failures += full_append_case(4, KvCacheStorage::Fp8KeyNvfp4Value, tokens);
@@ -1958,6 +2056,8 @@ int main(int argc, char** argv) {
         failures += run_projected_prefix(d, true);
         failures += run_projected_prefix(d, false);
     }
+    failures += run_projected_draft_ring(kDFlash2Window);
+    failures += run_projected_draft_ring(kDFlashWindow);
     failures += run_projected_int8(false, false);
     failures += run_projected_int8(false, true);
     failures += run_projected_int8(true, true);

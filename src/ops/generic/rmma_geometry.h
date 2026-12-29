@@ -71,6 +71,12 @@ rmma_act_stage_bytes(int warps_m, int warps_k, int j) noexcept {
     return static_cast<std::size_t>(2) * warps_m * warps_k * j * kLanes * 8;
 }
 
+// Compact Store publishes only four columns for every warp, including warp zero.
+[[nodiscard]] NINFERNO_GEOMETRY_HD constexpr std::size_t
+rmma_q45_store_bytes(int warps_k) noexcept {
+    return static_cast<std::size_t>(warps_k) * 16 * 4 * sizeof(float);
+}
+
 // The whole of it: `stage_j` is 0 where the kernel does not stage its activations.
 [[nodiscard]] NINFERNO_GEOMETRY_HD constexpr std::size_t
 rmma_static_shared_bytes(int warps_m, int warps_k, int sets, int m_tiles, int n_tiles, int cluster,
@@ -148,6 +154,8 @@ rmma_stages_activations(bool latency, bool decoder_stages, bool swiglu, int n_ti
 rmma_decoder_static_shared_bytes(std::string_view decoder, int warps_m, int warps_k, int m_tiles,
                                  int n_tiles, int cluster, bool swiglu, bool latency,
                                  int compute_capability, bool with_nvfp4) noexcept {
+    if (decoder == "GgmlQ45KStoreDecoder<4>" || decoder == "GgmlQ45KStoreDecoder<5>")
+        return rmma_q45_store_bytes(warps_k);
     const DecoderGeometry g = decoder_geometry(decoder);
     const bool staged       = build_has_cp_async(compute_capability) &&
                         rmma_stages_activations(latency, g.stage_acts, swiglu, n_tiles,

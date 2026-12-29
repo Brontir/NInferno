@@ -78,7 +78,7 @@ using SmallTLauncher = void (*)(const Tensor&, const Weight&, Tensor&, cudaStrea
 // 94.2 / 98.3 / 127.0 / 172.0 against 86.0 / 88.1 / 108.5 / 129.0; at T <= 8 R16 is ahead
 // (0.91..1.00). R32 with four K-warps is better still on the 5090 from T = 20 (1.23..1.47) but
 // loses to R16 on the 4090 at 20 and 24. Turing, whose MMA takes BF16 operands through FP16 (two k8
-// MMAs a k16), wants R32 rows on four K-warps at every width: RTX 2080 Ti T = 4 / 16 / 32 at 933.7
+// MMAs a k16), preferred R32 W4 with staging: RTX 2080 Ti T = 4 / 16 / 32 at 933.7
 // / 1043.1 / 2513.9 us on R16 W8, 669.7 / 769.1 / 1164.9 on R32 W4 (u89), where R32 W8 lost 10 % at
 // T = 28. From 24 columns the k-split tile (variant 5) is ahead where BF16 MMA is native: serve
 // Qwen3.8-27B DFlash2 C4 (24-column verify) RTX 3090 59.1 -> 62.2 t/s, RTX 5090 130.4 -> 137.5,
@@ -99,10 +99,13 @@ int small_t_variant(int active_cols) {
 }
 
 template <int ActiveCols, int BlockRows, int KWarps, int Stages, int MinBlocks>
+using SmallTSchedule =
+    Q4A16SlicedKMmaSchedule<BlockRows, (ActiveCols + 7) / 8 * 8, KWarps, Stages, Cache::cg,
+                            Cache::ca, MinBlocks, kK, ActiveCols, Q4SlicedKReduction::Pairwise>;
+
+template <int ActiveCols, int BlockRows, int KWarps, int Stages, int MinBlocks>
 void launch_small_t_tile(const Tensor& x, const Weight& w, Tensor& out, cudaStream_t stream) {
-    using Schedule =
-        Q4A16SlicedKMmaSchedule<BlockRows, (ActiveCols + 7) / 8 * 8, KWarps, Stages, Cache::cg,
-                                Cache::ca, MinBlocks, kK, ActiveCols, Q4SlicedKReduction::Pairwise>;
+    using Schedule = SmallTSchedule<ActiveCols, BlockRows, KWarps, Stages, MinBlocks>;
     launch_q4_a16_sliced_k_mma<Schedule>(
         q4_linear_operands(x, w),
         LinearBf16Output{static_cast<__nv_bfloat16*>(out.data), kIntermediate},
@@ -188,8 +191,23 @@ void launch_small_t_active(const Tensor& x, const Weight& w, Tensor& out, cudaSt
         return launch_small_t_tile<ActiveCols, 32, 4, 2, 4>(x, w, out, stream);
     case 3:
         return launch_small_t_tile<ActiveCols, 16, 4, 2, 4>(x, w, out, stream);
-    case 4:
+    case 4: {
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 75
+        // NINFERNO-SPECIAL(arch:sm75): each warp keeps its operands in registers.
+        // One row fragment per CTA covers the shortest tile. Reuse activation
+        // loads across two fragments above eight columns. Relax the register
+        // budget for 24 and 32 columns to avoid spilling live accumulators.
+        constexpr int kRows     = ActiveCols == 8 ? 16 : 32;
+        constexpr int kResident = ActiveCols <= 16 ? 4 : 3;
+        // Preserve the staged fallback for a partial row tile or a scale
+        // plane aligned to four bytes only. K and padded K are fixed here.
+        using Staged = SmallTSchedule<ActiveCols, 32, 4, 1, 4>;
+        if (q4_sliced_k_full_layout<Staged>(q4_linear_operands(x, w), Q4SwiGluSmallTRows<2>{})) {
+            return launch_small_t_tile<ActiveCols, kRows, 4, 1, kResident>(x, w, out, stream);
+        }
+#endif
         return launch_small_t_tile<ActiveCols, 32, 4, 1, 4>(x, w, out, stream);
+    }
     case 5:
         return launch_small_t_ksplit<ActiveCols>(x, w, out, stream);
     default:

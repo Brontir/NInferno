@@ -13,7 +13,7 @@
 // (GemmArgs::x_codes); a down CTA quantizes its slots' rows of the intermediate, while its first
 // weight blocks are in flight. A warp owns kRows output rows (GateUp: each with its gate and up
 // row), its lanes take whole 32-value blocks through the format's W4A8 codec (a codebook's grid
-// read through L1 from sm_80 on, from a copy in shared memory before), eight dp4a per block and
+// staged below sm_80 or for paired gate rows, otherwise in L1), eight dp4a per block and
 // slot, and one butterfly ends each row. A slot's result depends on its own activation only: its
 // bytes do not change with T or the job.
 //
@@ -24,6 +24,8 @@
 // lanes and the butterfly adds the same values (the lanes past the loads hold +0): the bytes do
 // not depend on the split.
 
+#include "ops/common/arch_limits.h"
+#include "ops/common/companion_room.h"
 #include "ops/generic/generic_r8.cuh"
 #include "ops/moe/moe_gemm.cuh"
 #include "ops/moe/moe_iq2_levels.cuh"
@@ -719,6 +721,34 @@ __device__ __forceinline__ void stage_short_down(const GemmArgs& a, int col0, in
 #    define NINFERNO_MOE_R8_BOUNDS(S) __launch_bounds__(S::kThreads)
 #endif
 
+// Two sets of rows and staged activations, as in the one-tile
+// SwiGLU latency rule. More resident warps help only where there
+// is bandwidth left. Missing board facts keep the ordinary kernel.
+inline bool iq2_gate_tail_pays() {
+    try {
+        return generic::dram_bytes_per_sm_cycle() >= generic::kRmmaLatencySwiGluBytes;
+    } catch (const std::exception&) { return false; }
+}
+
+// A full warp per row and a whole number of row tiles. Keep the two
+// most common activation slots near on wide jobs and the tail sums in
+// contiguous shared words, one per thread.
+template <class Base, int NT>
+struct Iq2GateSlots : Base {
+    static_assert(NT == 8);
+    static constexpr int kIq2XsSharedNear = 2;
+    static constexpr std::size_t kExtraBytes =
+        2 * (NT - kIq2XsSharedNear) * Base::kRows * Base::kThreads * sizeof(float);
+};
+
+// Two activation rows for the common short jobs. A staged fragment
+// grid shares the CTA's space with those rows, never with partial sums.
+template <class Base, int NT>
+struct Iq2GateRows : Base {
+    static_assert(NT == 8);
+    static constexpr int kIq2GateNear = 2;
+};
+
 template <class C, class S, int NT, Stage St>
 __global__ NINFERNO_MOE_R8_BOUNDS(S) void moe_r8_kernel(GemmArgs a) {
     constexpr bool kRelocated = false;
@@ -749,13 +779,54 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
                  args.x_group != generic::w4a8_span<C>() * generic::w4a8_stride<C>())) {
         throw std::logic_error("moe R8: a gate/up stage without the router's rows in its order");
     }
-    const std::size_t staged =
-        generic::r8_stage_grid() ? sizeof(std::uint32_t) * generic::r8_grid_words<C>() : 0;
+    const std::size_t staged = (requires { C::kR8GatePair; } || generic::r8_stage_grid())
+                                   ? sizeof(std::uint32_t) * generic::r8_grid_words<C>()
+                                   : 0;
     const int slots = moe_r8_near_slots(NT, St), k = kPre ? args.x_ld : args.w.k;
     const std::size_t smem =
         staged + static_cast<std::size_t>(staged > 0 ? moe_r8_grid_offset<C>(slots, k)
                                                      : generic::r8_smem_bytes(slots, k, C::kMin));
     const pdl::LaunchConfig launch{grid, dim3(S::kThreads), smem, stream};
+    if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
+                  std::is_same_v<C, W4a8Iq2SFrag>) {
+        // With a staged 4 KiB grid, reducing the near activation rows from four
+        // to two buys space for more CTAs. A full warp owns each complete row.
+        if (staged != 0 && args.r8_lanes == 32 && args.rows % S::kRowsPerCta == 0) {
+            using Tile = Iq2GateRows<S, NT>;
+            const auto bytes =
+                staged + static_cast<std::size_t>(moe_r8_grid_offset<C>(Tile::kIq2GateNear, k));
+            const pdl::LaunchConfig compact{grid, dim3(S::kThreads), bytes, stream};
+            if (args.expert_codes != nullptr) {
+                CUDA_CHECK(pdl::launch(compact, args.pdl != 0, false,
+                                       relocated_moe_r8<C, Tile, NT, St>, args));
+            } else {
+                CUDA_CHECK(pdl::launch(compact, args.pdl != 0, false,
+                                       moe_r8_kernel<C, Tile, NT, St>, args));
+            }
+            return;
+        }
+    }
+    if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
+                  std::is_same_v<C, W4a8Iq2XsLevels>) {
+        if (staged == 0 && args.r8_lanes == 32 && args.rows % S::kRowsPerCta == 0 &&
+            args.expert_codes == nullptr) {
+            using Tile = Iq2GateSlots<S, NT>;
+            const auto bytes =
+                Tile::kExtraBytes +
+                static_cast<std::size_t>(moe_r8_grid_offset<C>(Tile::kIq2XsSharedNear, k));
+            // Do not limit a 64-register schedule by the shared sums.
+            // Eight CTAs must fit in shared memory even when register
+            // pressure or the weight walk ends up allowing fewer.
+            constexpr int kBlocks  = kRegistersPerSm / (S::kThreads * 64);
+            constexpr auto kBudget = kSharedBytesPerSm / kBlocks / 512 * 512;
+            if (bytes <= kStaticSharedBytesPerBlock &&
+                bytes + kSharedBytesReservedPerBlock <= kBudget && iq2_gate_tail_pays()) {
+                CUDA_CHECK(pdl::launch({grid, dim3(S::kThreads), bytes, stream}, args.pdl != 0,
+                                       false, moe_r8_kernel<C, Tile, NT, St>, args));
+                return;
+            }
+        }
+    }
     if constexpr (St == Stage::Down && NT <= 2 && S::kThreads >= 128) {
         // Keep the larger calls on their existing register allocation.
         if (k <= 16 * 32 && args.ldx == k) {
@@ -818,6 +889,79 @@ void launch_moe_r8(Stage stage, int schedule, int slots, const GemmArgs& args, d
         break;
     }
     throw std::invalid_argument("moe R8: the router runs on the register MMA");
+}
+
+// A 32-lane gate/up warp handles one output row. At each XOR step
+// keep one operand of the pair and send the other to the partner lane.
+// The first split separates gate and up, later splits distribute slots.
+// This keeps the original addition tree for each value. The final XOR
+// joins one gate sum with its up sum for the activation.
+template <class C>
+struct R8GatePair : C {
+    static constexpr bool kR8GatePair = true;
+
+    template <int First, int M, int Near, int Far>
+    __device__ static __forceinline__ void
+    fold(const GemmArgs& a, int lane, int row, int gate_row, int up_row, int col, int count,
+         const float (&acc)[2][1][Near], const float (&far_acc)[Far][2][1]) {
+        static_assert(M == 1 || M == 2 || M == 4);
+        static_assert((First == 0 && M <= Near) || (First == Near && M <= Far));
+        constexpr unsigned mask = 0xffffffffU;
+        float v[M];
+        const bool high = (lane & 16) != 0;
+#pragma unroll
+        for (int j = 0; j < M; ++j) {
+            float gate = 0.0F, up = 0.0F;
+            if constexpr (First == 0) {
+                gate = acc[0][0][j];
+                up   = acc[1][0][j];
+            } else if (First + j < count) {
+                gate = far_acc[j][0][0];
+                up   = far_acc[j][1][0];
+            }
+            const float mine = high ? up : gate, send = high ? gate : up;
+            v[j] = mine + __shfl_xor_sync(mask, send, 16);
+        }
+#pragma unroll
+        for (int size = M; size > 1; size >>= 1) {
+            const int d      = 8 * size / M;
+            const bool right = (lane & d) != 0;
+#pragma unroll
+            for (int j = 0; j < size / 2; ++j) {
+                const float mine = right ? v[j + size / 2] : v[j];
+                const float send = right ? v[j] : v[j + size / 2];
+                v[j]             = mine + __shfl_xor_sync(mask, send, d);
+            }
+        }
+#pragma unroll
+        for (int d = 8 / M; d > 0; d >>= 1) v[0] += __shfl_xor_sync(mask, v[0], d);
+        const float up      = __shfl_xor_sync(mask, v[0], 16);
+        constexpr int width = 16 / M;
+        const int n         = First + lane / width;
+        if (lane < 16 && lane % width == 0 && n < count) {
+            const float value =
+                moe_activation(a, v[0] + moe_bias(a, gate_row), up + moe_bias(a, up_row));
+            static_cast<__nv_bfloat16*>(
+                a.out_bf16)[static_cast<std::int64_t>(col + n) * a.ldo + row] =
+                __float2bfloat16_rn(value);
+        }
+    }
+};
+
+template <class C>
+void launch_paired_moe_r8(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
+                          cudaStream_t stream) {
+    // A one-slot call has no slots to distribute across lanes.
+    // All four row warps can reuse a small codebook. Keep the existing
+    // route when it would no longer fit next to the staged activations.
+    constexpr auto table = sizeof(std::uint32_t) * generic::r8_grid_words<C>();
+    if (stage == Stage::GateUp && slots > 1 && args.r8_lanes == 32 &&
+        (table == 0 ||
+         moe_r8_grid_offset<C>(kR8NearSlots, args.x_ld) + table <= kStaticSharedBytesPerBlock)) {
+        return launch_moe_r8_stage<R8GatePair<C>, Stage::GateUp>(schedule, slots, args, grid,
+                                                                 stream);
+    }
+    launch_moe_r8<C>(stage, schedule, slots, args, grid, stream);
 }
 
 } // namespace ninferno::ops::detail::moe

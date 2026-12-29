@@ -111,7 +111,7 @@ void expect_pixel(const ninferno::media::decode::Image& image, int x, int y,
         const int actual = image.rgb[offset + static_cast<std::size_t>(channel)];
         if (actual < expected[static_cast<std::size_t>(channel)] - tolerance ||
             actual > expected[static_cast<std::size_t>(channel)] + tolerance) {
-            throw std::runtime_error("decoded JPEG pixel mismatch");
+            throw std::runtime_error("decoded pixel mismatch");
         }
     }
 }
@@ -167,6 +167,40 @@ std::size_t peak_resident_bytes() {
     return 0;
 }
 
+// An 8-bit PNG around a zlib stream of its filtered rows.
+std::vector<std::uint8_t> png_file(std::uint32_t width, std::uint32_t height,
+                                   std::uint8_t color_type, const std::vector<std::uint8_t>& zlib) {
+    std::vector<std::uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    const auto chunk              = [&](const char* type, const std::vector<std::uint8_t>& data) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            png.push_back(static_cast<std::uint8_t>(data.size() >> shift));
+        }
+        const std::size_t begin = png.size();
+        png.insert(png.end(), type, type + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        std::uint32_t crc = 0xffffffffU;
+        for (std::size_t i = begin; i < png.size(); ++i) {
+            crc ^= png[i];
+            for (int k = 0; k < 8; ++k) { crc = (crc >> 1U) ^ (0xedb88320U & (0U - (crc & 1U))); }
+        }
+        crc ^= 0xffffffffU;
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            png.push_back(static_cast<std::uint8_t>(crc >> shift));
+        }
+    };
+    std::vector<std::uint8_t> header;
+    for (const std::uint32_t extent : {width, height}) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            header.push_back(static_cast<std::uint8_t>(extent >> shift));
+        }
+    }
+    header.insert(header.end(), {8, color_type, 0, 0, 0}); // 8 bits, deflate, no interlace
+    chunk("IHDR", header);
+    chunk("IDAT", zlib);
+    chunk("IEND", {});
+    return png;
+}
+
 // A grayscale PNG of side x side zero pixels whose IDAT is one fixed-Huffman deflate block of
 // back-references (258 bytes per 13 bits): 16384 x 16384 is 268 MB decoded and 2.5 MB encoded.
 std::vector<std::uint8_t> zero_png(std::uint32_t side) {
@@ -204,35 +238,7 @@ std::vector<std::uint8_t> zero_png(std::uint32_t side) {
         zlib.push_back(static_cast<std::uint8_t>(adler >> shift));
     }
 
-    std::vector<std::uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
-    const auto chunk              = [&](const char* type, const std::vector<std::uint8_t>& data) {
-        for (int shift = 24; shift >= 0; shift -= 8) {
-            png.push_back(static_cast<std::uint8_t>(data.size() >> shift));
-        }
-        const std::size_t begin = png.size();
-        png.insert(png.end(), type, type + 4);
-        png.insert(png.end(), data.begin(), data.end());
-        std::uint32_t crc = 0xffffffffU;
-        for (std::size_t i = begin; i < png.size(); ++i) {
-            crc ^= png[i];
-            for (int k = 0; k < 8; ++k) { crc = (crc >> 1U) ^ (0xedb88320U & (0U - (crc & 1U))); }
-        }
-        crc ^= 0xffffffffU;
-        for (int shift = 24; shift >= 0; shift -= 8) {
-            png.push_back(static_cast<std::uint8_t>(crc >> shift));
-        }
-    };
-    std::vector<std::uint8_t> header;
-    for (int repeat = 0; repeat < 2; ++repeat) {
-        for (int shift = 24; shift >= 0; shift -= 8) {
-            header.push_back(static_cast<std::uint8_t>(side >> shift));
-        }
-    }
-    header.insert(header.end(), {8, 0, 0, 0, 0}); // 8-bit grayscale, deflate, no interlace
-    chunk("IHDR", header);
-    chunk("IDAT", zlib);
-    chunk("IEND", {});
-    return png;
+    return png_file(side, side, 0, zlib); // grayscale
 }
 
 // A decompression bomb is refused before FFmpeg allocates its frame: 268 MB of declared pixels
@@ -263,6 +269,38 @@ void test_pixel_bomb_refused_before_allocation() {
                                      std::to_string(grown >> 20U) + " MiB");
         }
     }
+}
+
+// Transparent pixels of a still image show white, as the reference processors composite them and
+// as a video's frames do; the colour stored under them (black here) stays hidden.
+void test_transparent_png_on_white() {
+    const std::vector<std::uint8_t> rows = {0,                // no filter
+                                            0,   0,   0, 0,   // black, transparent
+                                            0,   0,   0, 255, // black, opaque
+                                            200, 100, 0, 51}; // a fifth of a colour
+    std::vector<std::uint8_t> zlib       = {0x78, 0x01,
+                                            1,    static_cast<std::uint8_t>(rows.size()),
+                                            0,    static_cast<std::uint8_t>(~rows.size()),
+                                            0xff}; // stored
+    zlib.insert(zlib.end(), rows.begin(), rows.end());
+    std::uint32_t low  = 1;
+    std::uint32_t high = 0;
+    for (const std::uint8_t byte : rows) {
+        low  = (low + byte) % 65521U;
+        high = (high + low) % 65521U;
+    }
+    for (const std::uint32_t half : {high, low}) {
+        zlib.push_back(static_cast<std::uint8_t>(half >> 8U));
+        zlib.push_back(static_cast<std::uint8_t>(half));
+    }
+    const ninferno::media::decode::Image image =
+        ninferno::media::decode::decode_image(png_file(3, 1, 6, zlib), {}); // RGBA
+    if (image.width != 3 || image.height != 1) {
+        throw std::runtime_error("decoded RGBA PNG dimensions mismatch");
+    }
+    expect_pixel(image, 0, 0, {255, 255, 255}, 0);
+    expect_pixel(image, 1, 0, {0, 0, 0}, 0);
+    expect_pixel(image, 2, 0, {244, 224, 204}, 1);
 }
 
 void test_decoder_releases_probe_buffers() {
@@ -332,6 +370,7 @@ int main() {
     try {
         test_issue_20_unaligned_jpeg();
         test_pixel_bomb_refused_before_allocation();
+        test_transparent_png_on_white();
         test_decoder_releases_probe_buffers();
         test_unknown_container_named();
         std::cout << "ok\n";

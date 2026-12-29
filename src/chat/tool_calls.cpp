@@ -37,6 +37,7 @@ struct RawToolCall {
     std::string_view name;
     std::vector<RawParameter> parameters;
     std::uint32_t repeated_parameters = 0; // repeats set_parameter folded into an earlier one
+    bool closed = false; // the model left out a closer that what follows makes certain
     // The arguments when the function element holds one JSON object instead of parameters.
     std::optional<std::string> json_arguments;
 };
@@ -45,6 +46,8 @@ struct RawToolCall {
 // text starts in the region.
 struct RawCalls : std::vector<RawToolCall> {
     std::size_t trailing = 0;
+    // A failed parse: from where on the text may be a value of a declared tool's broken call.
+    std::size_t unclosed_value = std::string_view::npos;
 };
 
 // A repeated parameter keeps its last value, as a repeated key does in a JSON object, rather than
@@ -171,14 +174,70 @@ bool compile_direct_types(const Json& type_definition, TypeSet& types) {
 // parameters schema) resolves within that schema; remote, dangling and cyclic references do not.
 constexpr int kMaximumReferenceDepth = 16;
 
+// A reference is a URI, whose fragment percent-encodes what a URI cannot hold: Pydantic names a
+// generic's definition "Id<string>" and refers to it as "#/$defs/Id%3Cstring%3E".
+std::optional<std::string> decode_uri_fragment(std::string_view text) {
+    const auto digit = [](char byte) {
+        if (is_ascii_digit(byte)) { return byte - '0'; }
+        if (byte >= 'A' && byte <= 'F') { return byte - 'A' + 10; }
+        if (byte >= 'a' && byte <= 'f') { return byte - 'a' + 10; }
+        return -1;
+    };
+    std::string decoded;
+    for (std::size_t at = 0; at < text.size(); ++at) {
+        if (text[at] != '%') {
+            decoded.push_back(text[at]);
+            continue;
+        }
+        if (text.size() - at < 3) { return std::nullopt; }
+        const int high = digit(text[at + 1]);
+        const int low  = digit(text[at + 2]);
+        if (high < 0 || low < 0) { return std::nullopt; }
+        decoded.push_back(static_cast<char>(high * 16 + low));
+        at += 2;
+    }
+    return decoded;
+}
+
 const Json* resolve_local_reference(const Json& root, const Json& reference) {
     if (!reference.is_string()) { return nullptr; }
     const std::string& text = reference.get_ref<const std::string&>();
     if (text.empty() || text.front() != '#') { return nullptr; }
+    const std::optional<std::string> fragment =
+        decode_uri_fragment(std::string_view(text).substr(1));
+    if (!fragment) { return nullptr; }
     try {
-        const Json::json_pointer pointer(text.substr(1));
+        const Json::json_pointer pointer(*fragment);
         return root.contains(pointer) ? &root.at(pointer) : nullptr;
     } catch (const Json::exception&) { return nullptr; }
+}
+
+// The types of the values a schema lists (enum, const) where it names none: a Literal of strings
+// is a string, and "123" one of its values. A list that mixes strings with numbers or booleans is
+// left to inference, which reads each value as the kind it looks like.
+bool compile_listed_types(const Json& schema, TypeSet& types) {
+    Json values         = Json::array();
+    const auto constant = schema.find("const");
+    const auto listed   = schema.find("enum");
+    if (constant != schema.end()) {
+        values.push_back(*constant);
+    } else if (listed != schema.end() && listed->is_array()) {
+        values = *listed;
+    }
+    types = {};
+    for (const Json& value : values) {
+        types.bits |= type_bit(value.is_null()             ? SchemaType::Null
+                               : value.is_boolean()        ? SchemaType::Boolean
+                               : value.is_number_integer() ? SchemaType::Integer
+                               : value.is_number()         ? SchemaType::Number
+                               : value.is_string()         ? SchemaType::String
+                               : value.is_object()         ? SchemaType::Object
+                                                           : SchemaType::Array);
+    }
+    constexpr std::uint8_t kNullableString =
+        type_bit(SchemaType::String) | type_bit(SchemaType::Null);
+    return types.bits != 0 && (!admits_type(types, SchemaType::String) ||
+                               (types.bits & static_cast<std::uint8_t>(~kNullableString)) == 0);
 }
 
 bool compile_schema_types(const Json& schema, TypeSet& types, const Json& root, int depth) {
@@ -188,6 +247,25 @@ bool compile_schema_types(const Json& schema, TypeSet& types, const Json& root, 
     if (const auto reference = schema.find("$ref"); reference != schema.end()) {
         const Json* target = resolve_local_reference(root, *reference);
         return target != nullptr && compile_schema_types(*target, types, root, depth + 1);
+    }
+    if (schema.contains("const") || schema.contains("enum")) {
+        return compile_listed_types(schema, types);
+    }
+    // Every member of allOf holds, so the types they share do. Pydantic wraps one $ref this way to
+    // put a description or default beside it; a member without a type of its own takes none away.
+    if (const auto all_of = schema.find("allOf"); all_of != schema.end() && all_of->is_array()) {
+        std::optional<TypeSet> shared;
+        for (const Json& member : *all_of) {
+            TypeSet branch;
+            if (!compile_schema_types(member, branch, root, depth + 1)) { continue; }
+            if (admits_type(branch, SchemaType::Number)) {
+                branch.bits |= type_bit(SchemaType::Integer);
+            }
+            shared =
+                shared ? TypeSet{static_cast<std::uint8_t>(shared->bits & branch.bits)} : branch;
+        }
+        types = shared.value_or(TypeSet{});
+        return types.bits != 0;
     }
 
     const auto any_of     = schema.find("anyOf");
@@ -221,6 +299,8 @@ Contract::Tool compile_tool_contract(const Json& definition) {
 
     const auto schema = function->find("parameters");
     if (schema == function->end() || !schema->is_object()) { return contract; }
+    const auto required         = schema->find("required");
+    contract.requires_arguments = required != schema->end() && !required->empty();
     const auto properties = schema->find("properties");
     if (properties == schema->end() || !properties->is_object()) { return contract; }
 
@@ -263,6 +343,7 @@ void append_tool_contract(Contract& contracts, const Json& definition) {
         existing->parameters.clear();
         existing->unambiguous = false;
     }
+    existing->requires_arguments = existing->requires_arguments || compiled.requires_arguments;
 }
 
 const Contract::Tool* find_tool_contract(const Contract& contract, std::string_view tool_name) {
@@ -418,8 +499,15 @@ bool admits_value(TypeSet types, JsonValueKind kind) {
 
 std::string encode_json_string(std::string_view value) { return Json(std::string(value)).dump(); }
 
+// null for a parameter that may be null or a string: the syntax has no quotes to tell them apart,
+// and an optional string left out is far more common than the word.
+bool is_declared_null(std::string_view value, TypeSet types) {
+    return admits_type(types, SchemaType::Null) && trim_format_whitespace(value) == "null";
+}
+
 NormalizedParameter normalize_declared_parameter(std::string_view encoded_value, TypeSet types) {
     const std::string_view framed = remove_parameter_framing_newlines(encoded_value);
+    if (is_declared_null(framed, types)) { return {.json_value = "null"}; }
     if (admits_type(types, SchemaType::String)) {
         return {.json_value = encode_json_string(framed)};
     }
@@ -450,7 +538,8 @@ NormalizedParameter normalize_parameter(std::string_view encoded_value,
                                         const Contract::Parameter* parameter,
                                         ValueFraming framing = ValueFraming::NewlineFramed) {
     if (parameter != nullptr && parameter->policy == NormalizationPolicy::DeclaredTypes) {
-        if (framing == ValueFraming::AsIs && admits_type(parameter->types, SchemaType::String)) {
+        if (framing == ValueFraming::AsIs && admits_type(parameter->types, SchemaType::String) &&
+            !is_declared_null(encoded_value, parameter->types)) {
             return {.json_value = encode_json_string(encoded_value)};
         }
         return normalize_declared_parameter(encoded_value, parameter->types);
@@ -466,12 +555,181 @@ NormalizedParameter normalize_parameter(std::string_view encoded_value,
     return {.json_value = encode_json_string(framed)};
 }
 
+// The tags of an XML call syntax. None of them is escaped inside a value.
+struct CallTags {
+    std::string_view call_open;  // up to the function's name
+    std::string_view param_open; // up to the parameter's name
+    std::string_view name_end;
+    std::string_view param_close;
+    std::string_view call_close;
+    std::string_view block_close = {}; // ends the calls; set where call_close may be left out
+};
+
+constexpr CallTags kQwenTags = {.call_open   = kFunctionOpen,
+                                .param_open  = kParamOpen,
+                                .name_end    = ">",
+                                .param_close = kParamClose,
+                                .call_close  = kFunctionClose};
+
+// Where parameter values end. A value may hold the syntax's own tags (a file about tool calls, a
+// test of this parser), so a closing tag ends it only when what follows can follow a value, and a
+// call only when the rest of the region has no closing tag left over: that one would be the
+// value's true end, and the call taken without it a cut file written as if it were whole.
+class CallValues {
+public:
+    enum class End : std::uint8_t {
+        Closed,
+        Unclosed,  // no closing tag is this value's
+        Ambiguous, // more than one reading of the rest is a call
+    };
+
+    struct ValueEnd {
+        End end        = End::Unclosed;
+        std::size_t at = 0;     // the closing tag of a Closed value
+        bool extended  = false; // past a closing tag that looked like the call's end
+    };
+
+    // `ended`: the model ended its message at the end of the text, which then closes a call too.
+    CallValues(std::string_view text, const CallTags& tags, const Contract& contract,
+               bool ended = false)
+        : text_(text), tags_(tags), contract_(contract), ended_(ended) {}
+
+    [[nodiscard]] ValueEnd find_end(std::size_t begin, const Contract::Tool* tool) const {
+        const ValueEnd paired = find_end(begin, tool, false);
+        // An opening tag without a closing one of its own inside the value (echo '<parameter=x>')
+        // took the value's: it is text unless it could begin a parameter.
+        return paired.end == End::Unclosed ? find_end(begin, tool, true) : paired;
+    }
+
+    // The name in the parameter tag at `open`, or nothing when no name follows it.
+    [[nodiscard]] std::optional<std::string_view> parameter_name(std::size_t open) const {
+        const std::size_t begin = open + tags_.param_open.size();
+        const std::size_t end   = text_.find(tags_.name_end, begin);
+        if (end == std::string_view::npos || end == begin) { return std::nullopt; }
+        return trim_format_whitespace(text_.substr(begin, end - begin));
+    }
+
+    [[nodiscard]] bool begins_line(std::size_t pos) const {
+        while (pos != 0 && (text_[pos - 1] == ' ' || text_[pos - 1] == '\t')) { --pos; }
+        return pos == 0 || text_[pos - 1] == '\n';
+    }
+
+private:
+    [[nodiscard]] ValueEnd find_end(std::size_t begin, const Contract::Tool* tool,
+                                    bool parameters_only) const {
+        std::size_t depth = 1;
+        std::size_t scan  = begin;
+        bool extended     = false;
+        for (;;) {
+            const std::size_t close = text_.find(tags_.param_close, scan);
+            if (close == std::string_view::npos) { return {}; }
+            if (const auto open_end = nested_open_end(scan, close, tool, parameters_only)) {
+                ++depth;
+                scan = *open_end;
+                continue;
+            }
+            scan = close + tags_.param_close.size();
+            if (depth != 1) {
+                --depth;
+                continue;
+            }
+            std::size_t next = scan;
+            skip_format_whitespace(text_, next);
+            if (starts_with_at(text_, next, tags_.param_open)) {
+                return {End::Closed, close, extended};
+            }
+            if (!closes_call(next)) { continue; }
+            const std::optional<std::size_t> left_over = unmatched_close(next);
+            if (!left_over) { return {End::Closed, close, extended}; }
+            // Another call before the closing tag left over may hold that tag in a value of its
+            // own: whose it is cannot be told.
+            if (opens_declared_call(next, *left_over)) { return {.end = End::Ambiguous}; }
+            extended = true;
+        }
+    }
+
+    // The end of the first opening parameter tag in [scan, limit). With `parameters_only`, only a
+    // tag that could begin a parameter: one on a line of its own, or one that names a parameter
+    // of the tool.
+    [[nodiscard]] std::optional<std::size_t> nested_open_end(std::size_t scan, std::size_t limit,
+                                                             const Contract::Tool* tool,
+                                                             bool parameters_only) const {
+        for (std::size_t open = text_.find(tags_.param_open, scan); open < limit;
+             open             = text_.find(tags_.param_open, open + 1)) {
+            const std::size_t name_begin = open + tags_.param_open.size();
+            const std::size_t name_end   = text_.find(tags_.name_end, name_begin);
+            if (name_end >= limit || name_end == name_begin) { continue; }
+            if (parameters_only && tool != nullptr && !tool->parameters.empty() &&
+                !begins_line(open) &&
+                find_parameter_contract(*tool, *parameter_name(open)) == nullptr) {
+                continue;
+            }
+            return name_end + tags_.name_end.size();
+        }
+        return std::nullopt;
+    }
+
+    // The call's closer at pos, whole or cut short by the end of the output.
+    [[nodiscard]] bool closes_call(std::size_t pos) const {
+        const std::string_view rest = text_.substr(pos);
+        return rest.starts_with(tags_.call_close) ||
+               (!tags_.block_close.empty() && rest.starts_with(tags_.block_close)) ||
+               (rest.size() >= 2 && tags_.call_close.starts_with(rest)) || (ended_ && rest.empty());
+    }
+
+    // The first closing parameter tag from `pos` on that stands where a parameter ends and closes
+    // none opened after `pos`.
+    [[nodiscard]] std::optional<std::size_t> unmatched_close(std::size_t pos) const {
+        std::size_t opened = 0;
+        for (;;) {
+            const std::size_t close = text_.find(tags_.param_close, pos);
+            if (close == std::string_view::npos) { return std::nullopt; }
+            for (std::size_t open = text_.find(tags_.param_open, pos); open < close;
+                 open             = text_.find(tags_.param_open, open + 1)) {
+                // A parameter follows the call's opening tag or another parameter's closing one.
+                std::size_t before = open;
+                while (before != 0 && is_format_whitespace(text_[before - 1])) { --before; }
+                if (before != 0 && text_[before - 1] == '>') { ++opened; }
+            }
+            pos              = close + tags_.param_close.size();
+            std::size_t next = pos;
+            skip_format_whitespace(text_, next);
+            if (!starts_with_at(text_, next, tags_.param_open) && !closes_call(next)) { continue; }
+            if (opened == 0) { return close; }
+            --opened;
+        }
+    }
+
+    [[nodiscard]] bool opens_declared_call(std::size_t pos, std::size_t limit) const {
+        for (std::size_t open = text_.find(tags_.call_open, pos); open < limit;
+             open             = text_.find(tags_.call_open, open + 1)) {
+            const std::size_t begin = open + tags_.call_open.size();
+            const std::size_t end   = text_.find(tags_.name_end, begin);
+            if (end < limit &&
+                contract_.declares(trim_format_whitespace(text_.substr(begin, end - begin)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::string_view text_;
+    const CallTags& tags_;
+    const Contract& contract_;
+    bool ended_;
+};
+
+// Whether a <function=NAME> block stands in a <tool_call> element or on its own.
+enum class QwenCallForm : std::uint8_t { Wrapped, Bare };
+
 class QwenToolRegionParser {
 public:
     QwenToolRegionParser(std::string_view text, std::size_t max_name_length,
-                         const Contract& contract, bool enforce_names)
+                         const Contract& contract, bool enforce_names, QwenCallForm form)
         : text_(text), max_name_length_(max_name_length), contract_(contract),
-          enforce_names_(enforce_names && contract.enforce_declared_names) {}
+          values_(text, kQwenTags, contract),
+          enforce_names_(enforce_names && contract.enforce_declared_names),
+          bare_(form == QwenCallForm::Bare) {}
 
     FallbackReason parse(RawCalls& calls) const {
         std::size_t pos = 0;
@@ -480,33 +738,42 @@ public:
             if (pos == text_.size()) {
                 return calls.empty() ? FallbackReason::MalformedStructure : FallbackReason::None;
             }
-            if (!starts_with_at(text_, pos, kToolOpen)) {
+            // Among bare blocks a wrapped one now and then.
+            if (std::size_t inner = pos; bare_ && consume(inner, kToolOpen)) {
+                skip_format_whitespace(text_, inner);
+                if (starts_with_at(text_, inner, kFunctionOpen)) { pos = inner; }
+            }
+            if (!starts_with_at(text_, pos, call_open())) {
                 calls.trailing = pos;
                 return calls.empty() ? FallbackReason::MalformedStructure
                                      : FallbackReason::TrailingContent;
             }
 
             RawToolCall call;
-            const FallbackReason failure = parse_tool_call(pos, call);
+            const FallbackReason failure = parse_tool_call(pos, call, calls.unclosed_value);
             if (failure != FallbackReason::None) { return failure; }
             calls.push_back(std::move(call));
         }
     }
 
 private:
+    [[nodiscard]] std::string_view call_open() const { return bare_ ? kFunctionOpen : kToolOpen; }
+
     bool consume(std::size_t& pos, std::string_view token) const {
         if (!starts_with_at(text_, pos, token)) { return false; }
         pos += token.size();
         return true;
     }
 
-    FallbackReason parse_tool_call(std::size_t& pos, RawToolCall& call) const {
-        if (!consume(pos, kToolOpen)) { return FallbackReason::MalformedStructure; }
+    FallbackReason parse_tool_call(std::size_t& pos, RawToolCall& call,
+                                   std::size_t& unclosed_value) const {
+        if (!bare_ && !consume(pos, kToolOpen)) { return FallbackReason::MalformedStructure; }
         skip_format_whitespace(text_, pos);
-        const FallbackReason failure = parse_function(pos, call);
+        const FallbackReason failure = parse_function(pos, call, unclosed_value);
         if (failure != FallbackReason::None) { return failure; }
         skip_format_whitespace(text_, pos);
-        if (consume(pos, kToolClose) || ends_in_closer(pos, kToolClose, 0)) {
+        // A bare block may still be followed by the closer of the wrapper the model did not open.
+        if (consume(pos, kToolClose) || bare_ || ends_in_closer(pos, kToolClose, 0)) {
             return FallbackReason::None;
         }
         return FallbackReason::MalformedStructure;
@@ -527,7 +794,8 @@ private:
         return true;
     }
 
-    FallbackReason parse_function(std::size_t& pos, RawToolCall& call) const {
+    FallbackReason parse_function(std::size_t& pos, RawToolCall& call,
+                                  std::size_t& unclosed_value) const {
         if (!consume(pos, kFunctionOpen)) { return FallbackReason::MalformedStructure; }
         const std::size_t name_begin = pos;
         const std::size_t name_end   = text_.find('>', name_begin);
@@ -539,21 +807,28 @@ private:
         if (!valid_function_name(call.name, max_name_length_)) {
             return FallbackReason::InvalidToolName;
         }
-        if (enforce_names_ && find_tool_contract(contract_, call.name) == nullptr) {
-            return FallbackReason::UndeclaredTool;
-        }
+        const Contract::Tool* tool = find_tool_contract(contract_, call.name);
+        if (enforce_names_ && tool == nullptr) { return FallbackReason::UndeclaredTool; }
         pos = name_end + 1;
 
         std::size_t body = pos;
         skip_format_whitespace(text_, body);
         if (body < text_.size() && text_[body] == '{') { return parse_json_body(body, pos, call); }
+        bool extended = false;
         for (;;) {
             skip_format_whitespace(text_, pos);
             if (consume(pos, kFunctionClose) || ends_in_closer(pos, kFunctionClose, 2)) {
+                // A value that holds closing tags, or one the model did not close, beside a
+                // parameter written twice: the second may be the value's text.
+                if ((extended || call.closed) && call.repeated_parameters != 0) {
+                    if (tool != nullptr) { unclosed_value = name_end; }
+                    return FallbackReason::MalformedStructure;
+                }
                 return FallbackReason::None;
             }
-            const FallbackReason failure = parse_parameter(pos, call);
-            if (failure != FallbackReason::None) { return failure; }
+            if (!parse_parameter(pos, call, tool, extended, unclosed_value)) {
+                return FallbackReason::MalformedStructure;
+            }
         }
     }
 
@@ -584,77 +859,76 @@ private:
         return FallbackReason::None;
     }
 
-    FallbackReason parse_parameter(std::size_t& pos, RawToolCall& call) const {
-        if (!consume(pos, kParamOpen)) { return FallbackReason::MalformedStructure; }
-        const std::size_t name_begin = pos;
-        const std::size_t name_end   = text_.find('>', name_begin);
-        if (name_end == std::string_view::npos || name_end == name_begin) {
-            return FallbackReason::MalformedStructure;
-        }
-        const std::string_view name =
-            trim_format_whitespace(text_.substr(name_begin, name_end - name_begin));
-        if (name.empty()) { return FallbackReason::MalformedStructure; }
+    bool parse_parameter(std::size_t& pos, RawToolCall& call, const Contract::Tool* tool,
+                         bool& extended, std::size_t& unclosed_value) const {
+        if (!starts_with_at(text_, pos, kParamOpen)) { return false; }
+        const std::optional<std::string_view> name = values_.parameter_name(pos);
+        if (!name || name->empty()) { return false; }
 
-        const std::size_t value_begin = name_end + 1;
-        std::size_t value_end         = 0;
-        if (!find_parameter_close(value_begin, value_end)) {
-            return FallbackReason::MalformedStructure;
+        const std::size_t value_begin  = text_.find('>', pos) + 1;
+        const CallValues::ValueEnd end = values_.find_end(value_begin, tool);
+        if (end.end == CallValues::End::Closed) {
+            set_parameter(call, *name, text_.substr(value_begin, end.at - value_begin));
+            pos      = end.at + kParamClose.size();
+            extended = extended || end.extended;
+            return true;
         }
-        set_parameter(call, name, text_.substr(value_begin, value_end - value_begin));
-        pos = value_end + kParamClose.size();
-        return FallbackReason::None;
-    }
-
-    bool find_parameter_open_before(std::size_t scan, std::size_t limit,
-                                    std::size_t& open_end) const {
-        std::size_t candidate = text_.find(kParamOpen, scan);
-        while (candidate != std::string_view::npos && candidate < limit) {
-            const std::size_t name_begin = candidate + kParamOpen.size();
-            const std::size_t name_end   = text_.find('>', name_begin);
-            if (name_end != std::string_view::npos && name_end < limit && name_end != name_begin) {
-                open_end = name_end + 1;
+        if (end.end == CallValues::End::Unclosed) {
+            if (const auto next = unclosed_end(value_begin, tool, *name, call)) {
+                set_parameter(call, *name, text_.substr(value_begin, *next - value_begin));
+                call.closed = true;
+                pos         = *next;
                 return true;
             }
-            candidate = text_.find(kParamOpen, candidate + 1);
         }
+        if (tool != nullptr) { unclosed_value = value_begin; }
         return false;
     }
 
-    bool closes_parameter(std::size_t pos) const {
-        skip_format_whitespace(text_, pos);
-        return starts_with_at(text_, pos, kParamOpen) ||
-               starts_with_at(text_, pos, kFunctionClose) || ends_in_closer(pos, kFunctionClose, 2);
-    }
-
-    bool find_parameter_close(std::size_t value_begin, std::size_t& value_end) const {
-        std::size_t depth = 1;
-        std::size_t scan  = value_begin;
-        for (;;) {
-            const std::size_t close = text_.find(kParamClose, scan);
-            if (close == std::string_view::npos) { return false; }
-
-            std::size_t nested_open_end = 0;
-            if (find_parameter_open_before(scan, close, nested_open_end)) {
-                ++depth;
-                scan = nested_open_end;
-                continue;
+    // Where a value without its </parameter> ends: at the next line that opens another parameter
+    // the tool declares and the call does not have yet, or at a closing </function> that ends the
+    // region or is followed by the next call. The first of the call's tags at the start of a line
+    // decides; with any other tag there (an example call) the value stays malformed.
+    std::optional<std::size_t> unclosed_end(std::size_t begin, const Contract::Tool* tool,
+                                            std::string_view name, const RawToolCall& call) const {
+        static constexpr std::array<std::string_view, 5> kTags = {
+            kParamOpen, kFunctionClose, kFunctionOpen, kToolOpen, kToolClose};
+        std::size_t at = begin;
+        do {
+            at = text_.find('<', at == begin ? at : at + 1);
+            if (at == std::string_view::npos || starts_with_at(text_, at, kParamClose)) {
+                return std::nullopt;
             }
-
-            // An outer closer the grammar cannot continue from (whitespace, then the next
-            // parameter or the function's closer) is value text quoting the markup.
-            if (depth != 1 || closes_parameter(close + kParamClose.size())) { --depth; }
-            if (depth == 0) {
-                value_end = close;
-                return true;
-            }
-            scan = close + kParamClose.size();
+        } while (!values_.begins_line(at) ||
+                 std::none_of(kTags.begin(), kTags.end(), [&](std::string_view tag) {
+                     return starts_with_at(text_, at, tag);
+                 }));
+        if (starts_with_at(text_, at, kParamOpen)) {
+            const std::optional<std::string_view> next = values_.parameter_name(at);
+            const bool repeated =
+                next && (*next == name ||
+                         std::any_of(call.parameters.begin(), call.parameters.end(),
+                                     [&](const RawParameter& p) { return p.name == *next; }));
+            const bool declared =
+                next && tool != nullptr && find_parameter_contract(*tool, *next) != nullptr;
+            return declared && !repeated ? std::optional(at) : std::nullopt;
         }
+        std::size_t after = at;
+        if (!consume(after, kFunctionClose)) { return std::nullopt; }
+        skip_format_whitespace(text_, after);
+        if (!consume(after, kToolClose) && !bare_) { return std::nullopt; }
+        skip_format_whitespace(text_, after);
+        return after == text_.size() || starts_with_at(text_, after, call_open())
+                   ? std::optional(at)
+                   : std::nullopt;
     }
 
     std::string_view text_;
     std::size_t max_name_length_;
     const Contract& contract_;
+    CallValues values_;
     bool enforce_names_;
+    bool bare_;
 };
 
 GeneratedToolCall normalize_raw_tool_call(const RawToolCall& raw, const Contract& contract,
@@ -664,6 +938,7 @@ GeneratedToolCall normalize_raw_tool_call(const RawToolCall& raw, const Contract
     if (tool != nullptr && !tool->unambiguous) { tool = nullptr; }
 
     diagnostics.repeated_parameters += raw.repeated_parameters;
+    diagnostics.closed_calls += raw.closed ? 1U : 0U;
     if (raw.json_arguments) {
         return GeneratedToolCall{.name           = std::string(raw.name),
                                  .arguments_json = *raw.json_arguments};
@@ -755,23 +1030,45 @@ std::uint32_t count_undeclared(const Contract& contract, const Calls& calls) {
                       [&](const auto& call) { return !contract.declares(call.name); }));
 }
 
-// The content of a parsed region: the text before it and, when complete calls are followed by
-// text (TrailingContent at `trailing` within the region), that text after it. The calls stay calls
-// (vLLM keeps them too): a model that adds a remark after its call would otherwise lose the call
-// and end the agent's turn. Text that opens another call (one the output limit cut off, or a
-// call after prose) is not a remark: then nothing is returned and the whole output stays text.
-std::optional<std::string> content_around_calls(const std::string& text, const CallRegion& region,
-                                                std::size_t trailing, std::string_view open,
-                                                ToolCallParseDiagnostics& diagnostics) {
-    std::string content(rtrim_format_whitespace(std::string_view(text).substr(0, region.start)));
-    if (region.failure != FallbackReason::TrailingContent) { return content; }
-    const std::string_view tail =
-        trim_format_whitespace(std::string_view(text).substr(region.start + trailing));
-    if (tail.find(open) != std::string_view::npos) { return std::nullopt; }
-    diagnostics.trailing_content_bytes = static_cast<std::uint32_t>(tail.size());
-    if (!content.empty() && !tail.empty()) { content += '\n'; }
-    content += tail;
-    return content;
+// The content of a parsed region: the text before it and, when complete calls are followed by text
+// (TrailingContent at calls.trailing within the region), that text. The calls stay calls (vLLM
+// keeps them too): a model that adds a remark after its call would otherwise lose the call and end
+// the agent's turn. A remark that leads to another call ("Now the tests:") keeps that call as
+// well: `parse_next(text, start, calls)` reads the calls from `start` on, `next_call(from)` finds
+// where they begin. False, and the whole output stays text, when the region holds no calls, or
+// what follows a remark is no whole call of a declared tool or stands in the remark's code (after
+// an odd number of backticks), which quotes one.
+template <class Calls, class NextCall, class ParseNext>
+bool take_content_around_calls(const std::string& text, const CallRegion& region, Calls& calls,
+                               ParsedToolCallOutput& out, NextCall&& next_call,
+                               ParseNext&& parse_next) {
+    if (region.failure != FallbackReason::None &&
+        region.failure != FallbackReason::TrailingContent) {
+        return false;
+    }
+    out.content = rtrim_format_whitespace(std::string_view(text).substr(0, region.start));
+    out.content_follows_calls = out.content.empty();
+    FallbackReason failure    = region.failure;
+    std::size_t at            = region.start + calls.trailing;
+    while (failure == FallbackReason::TrailingContent) {
+        const std::size_t next = next_call(at);
+        const std::string_view remark =
+            trim_format_whitespace(std::string_view(text).substr(at, next - at));
+        out.diagnostics.trailing_content_bytes += static_cast<std::uint32_t>(remark.size());
+        if (!out.content.empty() && !remark.empty()) { out.content += '\n'; }
+        out.content += remark;
+        if (next == std::string::npos) { break; }
+        if (std::count(remark.begin(), remark.end(), '`') % 2 != 0) { return false; }
+        Calls more;
+        failure = parse_next(next, more);
+        if (failure != FallbackReason::None && failure != FallbackReason::TrailingContent) {
+            return false;
+        }
+        calls.insert(calls.end(), std::make_move_iterator(more.begin()),
+                     std::make_move_iterator(more.end()));
+        at = next + more.trailing;
+    }
+    return true;
 }
 
 ParsedToolCallOutput fallback(const std::string& text, ToolCallParseDiagnostics diagnostics = {}) {
@@ -781,45 +1078,54 @@ ParsedToolCallOutput fallback(const std::string& text, ToolCallParseDiagnostics 
     return out;
 }
 
-// A Qwen 3.x model now and then writes its calls as bare <function=NAME>...</function> blocks
-// without the <tool_call> wrapper; vLLM's Qwen parser takes them as calls. Here each block is
-// wrapped and the whole is parsed as usual, and the result counts only when every call names a
-// declared tool, so prose quoting the markup stays text.
-ParsedToolCallOutput parse_bare_function_calls(const std::string& text,
-                                               std::size_t max_tool_name_length,
-                                               const Contract& contract) {
-    const std::size_t first = text.find(kFunctionOpen);
-    if (first == std::string::npos || !contract.enforce_declared_names) { return fallback(text); }
-    std::string wrapped = text.substr(0, first);
-    std::size_t pos     = first;
-    for (;;) {
-        wrapped.append(kToolOpen);
-        wrapped.push_back('\n');
-        const std::size_t close = text.find(kFunctionClose, pos);
-        if (close == std::string::npos) {
-            wrapped.append(text, pos);
-            break;
+// The calls of `text` from its first `form` opener on, and the text around them.
+ParsedToolCallOutput parse_qwen_calls(const std::string& text, std::size_t max_tool_name_length,
+                                      const Contract& contract, QwenCallForm form) {
+    const std::string_view open = form == QwenCallForm::Bare ? kFunctionOpen : kToolOpen;
+    const std::size_t first     = text.find(open);
+    if (first == std::string::npos) { return fallback(text); }
+
+    ParsedToolCallOutput out;
+    out.diagnostics.marker_seen = true;
+
+    // An opener after a value that never ends may be that value's text (an example call in a file
+    // the model was writing): it is no call to make.
+    std::size_t value_begin = std::string::npos;
+    const auto parse        = [&](std::size_t start, bool enforce_names, RawCalls& calls) {
+        if (start > value_begin) { return FallbackReason::MalformedStructure; }
+        calls = {};
+        const FallbackReason failure =
+            QwenToolRegionParser(std::string_view(text).substr(start), max_tool_name_length,
+                                        contract, enforce_names, form)
+                .parse(calls);
+        if (start == first && calls.unclosed_value != std::string_view::npos) {
+            value_begin = first + calls.unclosed_value;
         }
-        const std::size_t end = close + kFunctionClose.size();
-        wrapped.append(text, pos, end - pos);
-        wrapped.push_back('\n');
-        wrapped.append(kToolClose);
-        std::size_t next = end;
-        skip_format_whitespace(text, next);
-        wrapped.append(text, end, next - end);
-        if (!starts_with_at(text, next, kFunctionOpen)) {
-            wrapped.append(text, next);
-            break;
-        }
-        pos = next;
+        return failure;
+    };
+    RawCalls raw_calls;
+    const CallRegion region =
+        find_call_region(text, first, open, [&](std::size_t start, bool enforce_names) {
+            return parse(start, enforce_names, raw_calls);
+        });
+    const bool complete = take_content_around_calls(
+        text, region, raw_calls, out, [&](std::size_t from) { return text.find(open, from); },
+        [&](std::size_t start, RawCalls& more) { return parse(start, true, more); });
+    if (!complete) {
+        out.diagnostics                 = {};
+        out.diagnostics.marker_seen     = true;
+        out.diagnostics.fallback_reason = region.failure;
+        return fallback(text, out.diagnostics);
     }
-    ParsedToolCallOutput out = parse_qwen_tool_call_output(wrapped, max_tool_name_length, contract);
-    if (!out.is_tool_call_response ||
-        std::any_of(out.tool_calls.begin(), out.tool_calls.end(),
-                    [&](const GeneratedToolCall& call) { return !contract.declares(call.name); })) {
-        return fallback(text);
+
+    out.tool_calls.reserve(raw_calls.size());
+    for (const RawToolCall& raw : raw_calls) {
+        out.tool_calls.push_back(normalize_raw_tool_call(raw, contract, out.diagnostics));
     }
-    out.diagnostics.unwrapped_calls = static_cast<std::uint32_t>(out.tool_calls.size());
+
+    out.diagnostics.undeclared_calls      = count_undeclared(contract, out.tool_calls);
+    out.diagnostics.structured_call_count = static_cast<std::uint32_t>(out.tool_calls.size());
+    out.is_tool_call_response             = true;
     return out;
 }
 
@@ -855,42 +1161,22 @@ build_tool_call_output_contract(std::span<const std::string> tool_jsons, bool en
 ParsedToolCallOutput parse_qwen_tool_call_output(const std::string& text,
                                                  std::size_t max_tool_name_length,
                                                  const ToolCallOutputContract& contract) {
-    const std::size_t first = text.find(kToolOpen);
-    if (first == std::string::npos) {
-        return parse_bare_function_calls(text, max_tool_name_length, contract);
+    // A Qwen 3.x model now and then writes its calls as bare <function=NAME>...</function> blocks
+    // without the <tool_call> wrapper; vLLM's Qwen parser takes them as calls. Here they count only
+    // when every one names a declared tool, so prose quoting the markup stays text. A wrapper that
+    // comes after the first block may stand inside one of its values.
+    const std::size_t wrapped = text.find(kToolOpen);
+    if (contract.enforce_declared_names && text.find(kFunctionOpen) < wrapped) {
+        ParsedToolCallOutput out =
+            parse_qwen_calls(text, max_tool_name_length, contract, QwenCallForm::Bare);
+        if (out.is_tool_call_response && out.diagnostics.undeclared_calls == 0) {
+            out.diagnostics.unwrapped_calls = static_cast<std::uint32_t>(out.tool_calls.size());
+            return out;
+        }
     }
-
-    ParsedToolCallOutput out;
-    out.diagnostics.marker_seen = true;
-
-    RawCalls raw_calls;
-    const CallRegion region =
-        find_call_region(text, first, kToolOpen, [&](std::size_t start, bool enforce_names) {
-            raw_calls.clear();
-            raw_calls.trailing = 0;
-            return QwenToolRegionParser(std::string_view(text).substr(start), max_tool_name_length,
-                                        contract, enforce_names)
-                .parse(raw_calls);
-        });
-    std::optional<std::string> content =
-        region.failure == FallbackReason::None || region.failure == FallbackReason::TrailingContent
-            ? content_around_calls(text, region, raw_calls.trailing, kToolOpen, out.diagnostics)
-            : std::nullopt;
-    if (!content) {
-        out.diagnostics.fallback_reason = region.failure;
-        return fallback(text, out.diagnostics);
-    }
-    out.content = std::move(*content);
-
-    out.tool_calls.reserve(raw_calls.size());
-    for (const RawToolCall& raw : raw_calls) {
-        out.tool_calls.push_back(normalize_raw_tool_call(raw, contract, out.diagnostics));
-    }
-
-    out.diagnostics.undeclared_calls      = count_undeclared(contract, out.tool_calls);
-    out.diagnostics.structured_call_count = static_cast<std::uint32_t>(out.tool_calls.size());
-    out.is_tool_call_response             = true;
-    return out;
+    return wrapped == std::string::npos
+               ? fallback(text)
+               : parse_qwen_calls(text, max_tool_name_length, contract, QwenCallForm::Wrapped);
 }
 
 namespace {
@@ -1070,7 +1356,7 @@ cut_name_after_header(std::string_view body, std::initializer_list<std::string_v
 
 } // namespace
 
-ToolCallStart ToolCallSyntax::match_start(std::string_view held) const {
+ToolCallStart ToolCallSyntax::match_start(std::string_view held, const Contract&) const {
     return match_call_start(held, lead(), open());
 }
 
@@ -1316,7 +1602,7 @@ std::string ToolCallOutputDecoder::feed(std::string_view text) {
     bool bare        = false;
     const auto match = [&](std::string_view held) {
         bare              = false;
-        CallStart matched = syntax_->match_start(held);
+        CallStart matched = syntax_->match_start(held, *contract_);
         if (matched == CallStart::No && contract_->discarded && !emitted_text_ &&
             !syntax_->bare_call_header().empty()) {
             matched = bare_call_start(held, syntax_->bare_call_header(), *contract_);
@@ -1410,9 +1696,9 @@ namespace {
 // Whether `text` (a stop's bytes past the markup it swallowed) begins a call: it starts with the
 // syntax's call start, or is all a prefix of one. The held-bytes matcher answers for exactly the
 // bytes it is given, so it is asked for each prefix.
-bool begins_call(const ToolCallSyntax& syntax, std::string_view text) {
+bool begins_call(const ToolCallSyntax& syntax, const Contract& contract, std::string_view text) {
     for (std::size_t n = 1; n <= text.size(); ++n) {
-        const CallStart start = syntax.match_start(text.substr(0, n));
+        const CallStart start = syntax.match_start(text.substr(0, n), contract);
         if (start == CallStart::Complete) { return true; }
         if (start == CallStart::No) { return false; }
     }
@@ -1487,7 +1773,7 @@ ToolCallOutputDecoder::finish_region(bool cut_off, std::optional<std::string_vie
         .cut_off   = cut_off,
     };
     if (auto terminal = finish_parsed_calls(region)) { return std::move(*terminal); }
-    if (auto terminal = finish_qwen_after_parameter(region)) { return std::move(*terminal); }
+    if (auto terminal = finish_ended_call(region)) { return std::move(*terminal); }
     if (auto terminal = finish_stop_swallowed_close(region)) { return std::move(*terminal); }
     if (auto terminal = finish_cut_last_call(region)) { return std::move(*terminal); }
     if (auto terminal = finish_forced_stop(region)) { return std::move(*terminal); }
@@ -1503,6 +1789,10 @@ ToolCallOutputDecoder::finish_region(bool cut_off, std::optional<std::string_vie
 ToolCallOutputDecoder::Terminal ToolCallOutputDecoder::take_calls(ParsedToolCallOutput parsed) {
     held_.clear();
     tool_region_.clear();
+    // Text after the calls is a paragraph of its own behind the text published before them.
+    if (emitted_text_ && parsed.content_follows_calls && !parsed.content.empty()) {
+        parsed.content.insert(0, 1, '\n');
+    }
     return Terminal{.content     = std::move(parsed.content),
                     .tool_calls  = std::move(parsed.tool_calls),
                     .diagnostics = parsed.diagnostics};
@@ -1542,7 +1832,7 @@ ToolCallOutputDecoder::next_call_cut(std::optional<std::string_view> stop_text,
     // What is left may still be the start of that closer ("<" of </tool_call> after </function>):
     // no call begun.
     if (!rest.empty() && !unreached.empty() && unreached.starts_with(rest)) { return 0; }
-    return begins_call(*syntax_, rest) ? 1 : 0;
+    return begins_call(*syntax_, *contract_, rest) ? 1 : 0;
 }
 
 // A bare call's region (tool_choice none) whose object never closed: the output ended or the
@@ -1607,24 +1897,21 @@ ToolCallOutputDecoder::finish_parsed_calls(RegionParse& region) {
     return take_calls(std::move(region.parsed));
 }
 
-// Qwen XML: the stop token ended the turn after the last call's closed parameter, before its
-// </function> (vLLM closes such a call at the end of the stream too). The call is closed; one the
-// output limit cut off is not, since more of its parameters may have followed. A stop string can
-// end the call the same way when it matches in the closing markup alone.
+// The stop token ended the turn before the last call's closing tags, where the call is complete all
+// the same (ToolCallSyntax::ended_region; vLLM closes such a call at the end of the stream too).
+// One the output limit cut off is not closed, since more of its parameters may have followed. A
+// stop string can end the call the same way when it matches in the closing markup alone.
 std::optional<ToolCallOutputDecoder::Terminal>
-ToolCallOutputDecoder::finish_qwen_after_parameter(RegionParse& region) {
+ToolCallOutputDecoder::finish_ended_call(RegionParse& region) {
     const bool stop_closes = region.stop_text && stop_swallows(*region.stop_text, kFunctionClose);
-    if ((region.cut_off && !stop_closes) || !saw_tool_marker_ ||
-        contract_->format != ToolCallFormat::QwenXml) {
-        return std::nullopt;
-    }
-    std::string closed = rtrim_format_whitespace(tool_region_);
-    if (!closed.ends_with(kParamClose)) { return std::nullopt; }
-    closed.append("\n").append(kFunctionClose);
-    if (closed.find(kToolOpen) != std::string::npos) { closed.append("\n").append(kToolClose); }
-    ParsedToolCallOutput completed = syntax_->parse(closed, max_tool_name_length_, *contract_);
+    if (region.cut_off && !stop_closes) { return std::nullopt; }
+    // A call without arguments may be all header, still held as the start of a region.
+    const std::optional<std::string> ended =
+        syntax_->ended_region(saw_tool_marker_ ? tool_region_ : held_);
+    if (!ended) { return std::nullopt; }
+    ParsedToolCallOutput completed = syntax_->parse(*ended, max_tool_name_length_, *contract_);
     if (!completed.is_tool_call_response || completed.tool_calls.empty()) { return std::nullopt; }
-    completed.diagnostics.closed_calls = 1;
+    completed.diagnostics.closed_calls = std::max(completed.diagnostics.closed_calls, 1U);
     completed.diagnostics.cut_calls_dropped +=
         next_call_cut(region.stop_text, {kFunctionClose, kToolClose});
     return take_calls(std::move(completed));
@@ -1727,7 +2014,7 @@ ToolCallOutputDecoder::finish_forced_stop(RegionParse& region) {
     if (saw_tool_marker_) { return drop_cut_call(region.parsed.diagnostics); }
     std::string_view stop = *region.stop_text;
     while (!stop.empty() && is_format_whitespace(stop.front())) { stop.remove_prefix(1); }
-    if (held_.empty() && !begins_call(*syntax_, stop)) { return std::nullopt; }
+    if (held_.empty() && !begins_call(*syntax_, *contract_, stop)) { return std::nullopt; }
     return drop_cut_call(region.parsed.diagnostics);
 }
 
@@ -1741,6 +2028,7 @@ using OrderedJson = nlohmann::ordered_json;
 struct ParsedCall {
     std::string name;
     std::string arguments_json;
+    bool closed = false; // a closing bracket the model left out was put back
 };
 
 // A region's calls and, when complete calls are followed by text (TrailingContent), where that
@@ -1760,37 +2048,40 @@ ParsedToolCallOutput parse_calls(const std::string& text, std::string_view open,
     if (first == std::string::npos) { return fallback(text); }
     ParsedToolCallOutput out;
     out.diagnostics.marker_seen = true;
+    const auto parse            = [&](std::size_t start, bool enforce_names, ParsedCalls& calls) {
+        calls                  = {};
+        FallbackReason failure = region_parser(std::string_view(text).substr(start), calls);
+        for (const ParsedCall& call : calls) {
+            if (failure != FallbackReason::None && failure != FallbackReason::TrailingContent) {
+                break;
+            }
+            if (!valid_function_name(call.name, max_tool_name_length)) {
+                failure = FallbackReason::InvalidToolName;
+            } else if (enforce_names && contract.enforce_declared_names &&
+                       !contract.declares(call.name)) {
+                failure = FallbackReason::UndeclaredTool;
+            }
+        }
+        return failure;
+    };
     ParsedCalls calls;
     const CallRegion region =
         find_call_region(text, first, open, [&](std::size_t start, bool enforce_names) {
-            calls.clear();
-            calls.trailing         = 0;
-            FallbackReason failure = region_parser(std::string_view(text).substr(start), calls);
-            for (const ParsedCall& call : calls) {
-                if (failure != FallbackReason::None && failure != FallbackReason::TrailingContent) {
-                    break;
-                }
-                if (!valid_function_name(call.name, max_tool_name_length)) {
-                    failure = FallbackReason::InvalidToolName;
-                } else if (enforce_names && contract.enforce_declared_names &&
-                           !contract.declares(call.name)) {
-                    failure = FallbackReason::UndeclaredTool;
-                }
-            }
-            return failure;
+            return parse(start, enforce_names, calls);
         });
-    std::optional<std::string> content =
-        region.failure == FallbackReason::None || region.failure == FallbackReason::TrailingContent
-            ? content_around_calls(text, region, calls.trailing, open, out.diagnostics)
-            : std::nullopt;
-    if (!content) {
+    const bool complete = take_content_around_calls(
+        text, region, calls, out, [&](std::size_t from) { return text.find(open, from); },
+        [&](std::size_t start, ParsedCalls& more) { return parse(start, true, more); });
+    if (!complete) {
+        out.diagnostics                 = {};
+        out.diagnostics.marker_seen     = true;
         out.diagnostics.fallback_reason = region.failure;
         return fallback(text, out.diagnostics);
     }
-    out.content                      = std::move(*content);
     out.diagnostics.undeclared_calls = count_undeclared(contract, calls);
     out.tool_calls.reserve(calls.size());
     for (ParsedCall& call : calls) {
+        out.diagnostics.closed_calls += call.closed ? 1U : 0U;
         out.tool_calls.push_back(GeneratedToolCall{.name           = std::move(call.name),
                                                    .arguments_json = std::move(call.arguments_json)});
     }
@@ -1918,7 +2209,7 @@ public:
     [[nodiscard]] std::string_view close() const noexcept override { return kToolClose; }
 
     // A bare <function=NAME> block opens the region too (parse_bare_function_calls).
-    [[nodiscard]] ToolCallStart match_start(std::string_view held) const override {
+    [[nodiscard]] ToolCallStart match_start(std::string_view held, const Contract&) const override {
         const ToolCallStart wrapped = match_call_start(held, {}, kToolOpen);
         return wrapped != ToolCallStart::No ? wrapped : match_call_start(held, {}, kFunctionOpen);
     }
@@ -1939,6 +2230,15 @@ public:
             }
         }
         return LastCall{bare, bare, kFunctionClose};
+    }
+
+    // After the last call's closed parameter, before its </function>.
+    [[nodiscard]] std::optional<std::string> ended_region(std::string_view region) const override {
+        std::string closed = rtrim_format_whitespace(region);
+        if (!closed.ends_with(kParamClose)) { return std::nullopt; }
+        closed.append("\n").append(kFunctionClose);
+        if (closed.find(kToolOpen) != std::string::npos) { closed.append("\n").append(kToolClose); }
+        return closed;
     }
     [[nodiscard]] std::optional<CutCallName> cut_call_name(std::string_view body) const override {
         if (auto xml = cut_name_after_header(body, {kFunctionOpen})) { return xml; }
@@ -2285,6 +2585,52 @@ private:
     };
 };
 
+// The JSON object at `pos` with one ']' put back where the model left it out ({"items": ["a"}), and
+// its end in `text`. A '}' that comes while a list is open tells where that list's ']' is missing.
+// Nothing is repaired when a second bracket is missing, after a comma, after another list's ']'
+// ([[1, 2]} may lack either), or in an object the output does not finish.
+struct RepairedObject {
+    std::string json;
+    std::size_t end = 0;
+};
+
+std::optional<RepairedObject> close_open_list(std::string_view text, std::size_t pos) {
+    RepairedObject repaired;
+    std::string open;
+    char last     = '\0'; // the last byte outside strings and whitespace
+    bool inserted = false;
+    for (std::size_t at = pos; at < text.size(); ++at) {
+        const char byte = text[at];
+        if (byte == '"') {
+            const std::optional<std::size_t> end = any_json_value_end(text, at);
+            if (!end) { return std::nullopt; }
+            repaired.json.append(text, at, *end - at);
+            at   = *end - 1;
+            last = byte;
+            continue;
+        }
+        if (byte == '{' || byte == '[') {
+            open.push_back(byte);
+        } else if (byte == '}' || byte == ']') {
+            if (byte == '}' && open.ends_with("{[")) {
+                if (inserted || last == ',' || last == ']') { return std::nullopt; }
+                repaired.json.push_back(']');
+                open.pop_back();
+                inserted = true;
+            }
+            if (open.empty() || open.back() != (byte == '}' ? '{' : '[')) { return std::nullopt; }
+            open.pop_back();
+        }
+        repaired.json.push_back(byte);
+        if (open.empty()) {
+            repaired.end = at + 1;
+            return repaired;
+        }
+        if (!is_format_whitespace(byte)) { last = byte; }
+    }
+    return std::nullopt;
+}
+
 // [TOOL_CALLS]NAME[ARGS]{...} per call, or the older [TOOL_CALLS][{"name":...,"arguments":...}].
 class MistralJsonSyntax final : public ToolCallSyntax {
 public:
@@ -2333,12 +2679,27 @@ public:
                 ParsedCall call{std::string(region.substr(pos, args - pos)), {}};
                 pos = args + kArgs.size();
                 skip_format_whitespace(region, pos);
-                const std::optional<std::size_t> end = json_value_end(region, pos);
-                if (!end || region[pos] != '{') { return FallbackReason::MalformedStructure; }
-                const OrderedJson arguments =
-                    OrderedJson::parse(region.substr(pos, *end - pos), nullptr, false);
-                if (arguments.is_discarded() || !arguments.is_object()) {
+                if (!starts_with_at(region, pos, "{")) {
                     return FallbackReason::MalformedStructure;
+                }
+                std::optional<std::size_t> end = json_value_end(region, pos);
+                OrderedJson arguments =
+                    end ? OrderedJson::parse(region.substr(pos, *end - pos), nullptr, false)
+                        : OrderedJson(OrderedJson::value_t::discarded);
+                if (arguments.is_discarded()) {
+                    // Mistral 5 Nano leaves out a list's ']' now and then. The object must then end
+                    // the call: whatever else follows it says the bracket was missing elsewhere.
+                    const std::optional<RepairedObject> repaired = close_open_list(region, pos);
+                    if (!repaired) { return FallbackReason::MalformedStructure; }
+                    end              = repaired->end;
+                    std::size_t next = *end;
+                    skip_format_whitespace(region, next);
+                    arguments = OrderedJson::parse(repaired->json, nullptr, false);
+                    if (arguments.is_discarded() ||
+                        (next != region.size() && !starts_with_at(region, next, kOpen))) {
+                        return FallbackReason::MalformedStructure;
+                    }
+                    call.closed = true;
                 }
                 call.arguments_json = arguments.dump();
                 calls.push_back(std::move(call));
@@ -2863,6 +3224,11 @@ public:
 // generation prompt ends at "<|start|>assistant", so a reply that calls at once begins with
 // " to=NAME<|message|>". V is a string or scalar as is, or a list or object as JSON. The header's
 // recipient must be the invoked function: the template writes a call only that way.
+//
+// The model leaves tags out. What the message says without them is enough to read the call: its
+// header names the function, so the opening tags may be missing; <|eom|> (or the stop token) ends
+// it, so the closing ones may be missing behind a closed parameter or a whole list or object. A
+// string without its closing tag may be unfinished: that output stays text.
 class AtemSyntax final : public ToolCallSyntax {
 public:
     static constexpr std::string_view kStart       = "<|start|>assistant";
@@ -2879,7 +3245,8 @@ public:
 
     [[nodiscard]] std::string_view open() const noexcept override { return kOpen; }
 
-    [[nodiscard]] ToolCallStart match_start(std::string_view held) const override {
+    [[nodiscard]] ToolCallStart match_start(std::string_view held,
+                                            const Contract& contract) const override {
         std::size_t pos = 0;
         skip_format_whitespace(held, pos);
         const Header header = match_header(held, pos);
@@ -2887,45 +3254,58 @@ public:
         pos = header.end;
         skip_format_whitespace(held, pos);
         const std::string_view rest = held.substr(pos);
-        if (rest.size() < kOpen.size()) {
-            return kOpen.starts_with(rest) ? ToolCallStart::Partial : ToolCallStart::No;
+        ToolCallStart start         = ToolCallStart::No;
+        for (const std::string_view opener : {kOpen, kInvoke, kParam, kEom}) {
+            if (opener == kEom && !takes_no_arguments(contract, header.recipient)) { continue; }
+            if (rest.starts_with(opener)) { return ToolCallStart::Complete; }
+            if (opener.starts_with(rest)) { start = ToolCallStart::Partial; }
         }
-        return rest.starts_with(kOpen) ? ToolCallStart::Complete : ToolCallStart::No;
+        return start;
+    }
+
+    [[nodiscard]] std::optional<std::string> ended_region(std::string_view region) const override {
+        return region.empty() ? std::nullopt
+                              : std::optional(std::string(region) + std::string(kEom));
     }
 
     [[nodiscard]] ParsedToolCallOutput parse(const std::string& text, std::size_t max_length,
                                              const Contract& contract) const override {
-        const std::size_t block = text.find(kOpen);
-        if (block == std::string::npos) { return fallback(text); }
         ParsedToolCallOutput out;
-        out.diagnostics.marker_seen = true;
-        const std::optional<std::size_t> start = header_before(text, block);
-        if (!start) {
-            out.diagnostics.fallback_reason = FallbackReason::MalformedStructure;
+        const std::size_t start = find_call_message(text, 0, contract);
+        if (start == std::string::npos) {
+            // A block without its message header is no call.
+            if (text.find(kOpen) != std::string::npos) {
+                out.diagnostics.marker_seen     = true;
+                out.diagnostics.fallback_reason = FallbackReason::MalformedStructure;
+            }
             return fallback(text, out.diagnostics);
         }
+        out.diagnostics.marker_seen = true;
+        const auto parse_from       = [&](std::size_t from, RawCalls& calls) {
+            FallbackReason failure =
+                parse_region(std::string_view(text).substr(from), contract, calls);
+            for (const RawToolCall& call : calls) {
+                if (failure != FallbackReason::None && failure != FallbackReason::TrailingContent) {
+                    break;
+                }
+                if (!valid_function_name(call.name, max_length)) {
+                    failure = FallbackReason::InvalidToolName;
+                }
+            }
+            return failure;
+        };
+        // No quoted-marker retry: an undeclared name is a call (find_call_region).
         RawCalls raw_calls;
-        FallbackReason failure =
-            parse_region(std::string_view(text).substr(*start), raw_calls);
-        // One block, no quoted-marker retry: an undeclared name is a call (find_call_region).
-        for (const RawToolCall& call : raw_calls) {
-            if (failure != FallbackReason::None && failure != FallbackReason::TrailingContent) {
-                break;
-            }
-            if (!valid_function_name(call.name, max_length)) {
-                failure = FallbackReason::InvalidToolName;
-            }
-        }
-        std::optional<std::string> content =
-            failure == FallbackReason::None || failure == FallbackReason::TrailingContent
-                ? content_around_calls(text, CallRegion{*start, failure}, raw_calls.trailing, kOpen,
-                                       out.diagnostics)
-                : std::nullopt;
-        if (!content) {
+        const FallbackReason failure = parse_from(start, raw_calls);
+        const bool complete          = take_content_around_calls(
+            text, CallRegion{start, failure}, raw_calls, out,
+            [&](std::size_t from) { return find_call_message(text, from, contract); }, parse_from);
+        if (!complete) {
+            out.diagnostics                 = {};
+            out.diagnostics.marker_seen     = true;
             out.diagnostics.fallback_reason = failure;
             return fallback(text, out.diagnostics);
         }
-        out.content = std::move(*content);
         out.diagnostics.undeclared_calls = count_undeclared(contract, raw_calls);
         out.tool_calls.reserve(raw_calls.size());
         for (const RawToolCall& raw : raw_calls) {
@@ -2966,11 +3346,40 @@ private:
         std::string_view recipient;
     };
 
+    static constexpr CallTags kTags = {.call_open   = kInvoke,
+                                       .param_open  = kParam,
+                                       .name_end    = kNameEnd,
+                                       .param_close = kParamClose,
+                                       .call_close  = kInvokeClose,
+                                       .block_close = kClose};
+
     static constexpr bool name_byte(char byte) { return tool_name_byte(byte); }
 
-    // A call header at pos: an optional "<|start|>assistant", whitespace, then
-    // "to=NAME<|message|>". Partial when the text ends inside one.
+    // The tool a written name means: the model doubles one now and then ("run.run" for run).
+    static std::string_view tool_name(std::string_view written, const Contract& contract) {
+        const std::size_t half      = written.size() / 2;
+        const std::string_view name = written.substr(0, half);
+        const bool doubled          = written.size() % 2 == 1 && written[half] == '.' &&
+                             written.substr(half + 1) == name && contract.declares(name);
+        return doubled && !contract.declares(written) ? name : written;
+    }
+
+    // Whether a message to `recipient` without a body is a call: of a declared tool that needs no
+    // argument.
+    static bool takes_no_arguments(const Contract& contract, std::string_view recipient) {
+        const Contract::Tool* tool = find_tool_contract(contract, tool_name(recipient, contract));
+        return tool != nullptr && !tool->requires_arguments;
+    }
+
+    // A call header at pos: the <|eom|> of the message before it, "<|start|>assistant" (both
+    // optional), whitespace, then "to=NAME<|message|>". Partial when the text ends inside one.
     static Header match_header(std::string_view text, std::size_t pos) {
+        if (starts_with_at(text, pos, kEom)) {
+            pos += kEom.size();
+            skip_format_whitespace(text, pos);
+        } else if (pos < text.size() && kEom.starts_with(text.substr(pos))) {
+            return {.state = ToolCallStart::Partial};
+        }
         std::string_view rest = text.substr(pos);
         if (rest.starts_with(kStart)) {
             pos += kStart.size();
@@ -2997,8 +3406,8 @@ private:
         return {.state = ToolCallStart::Complete, .end = pos + kMessage.size(), .recipient = recipient};
     }
 
-    // Where the header of the call block at `block` begins: "to=NAME<|message|>" and whitespace
-    // right before the block, with the whitespace and "<|start|>assistant" before it.
+    // Where the header that ends at `block` begins: "to=NAME<|message|>" and whitespace right
+    // before it, with the whitespace, "<|start|>assistant" and <|eom|> before that.
     static std::optional<std::size_t> header_before(std::string_view text, std::size_t block) {
         std::size_t at = block;
         while (at > 0 && is_format_whitespace(text[at - 1])) { --at; }
@@ -3016,15 +3425,57 @@ private:
         if (at >= kStart.size() && text.substr(at - kStart.size(), kStart.size()) == kStart) {
             at -= kStart.size();
         }
-        return at;
+        std::size_t before = at;
+        while (before > 0 && is_format_whitespace(text[before - 1])) { --before; }
+        return text.substr(0, before).ends_with(kEom) ? before - kEom.size() : at;
     }
 
-    // Calls from the region start: header, block of invokes, optional <|eom|>, repeated.
-    static FallbackReason parse_region(std::string_view region, RawCalls& calls) {
+    // Where the first call message from `from` on begins; npos for none.
+    static std::size_t find_call_message(std::string_view text, std::size_t from,
+                                         const Contract& contract) {
+        for (std::size_t mark = text.find(kMessage, from); mark != std::string_view::npos;
+             mark             = text.find(kMessage, mark + 1)) {
+            const auto start = header_before(text, mark + kMessage.size());
+            if (!start || *start < from) { continue; }
+            std::size_t body = mark + kMessage.size();
+            skip_format_whitespace(text, body);
+            if (starts_with_at(text, body, kOpen) || starts_with_at(text, body, kInvoke) ||
+                starts_with_at(text, body, kParam) ||
+                (starts_with_at(text, body, kEom) &&
+                 takes_no_arguments(contract, match_header(text, *start).recipient))) {
+                return *start;
+            }
+        }
+        return std::string_view::npos;
+    }
+
+    // Where the message whose body begins at pos ends: at an <|eom|> that ends the region or leads
+    // to the next message, or at that message's header; npos while neither has come.
+    static std::size_t message_end(std::string_view region, std::size_t pos) {
+        for (;; ++pos) {
+            pos = std::min(region.find(kEom, pos), region.find(kStart, pos));
+            if (pos == std::string_view::npos) { return pos; }
+            std::size_t next = pos;
+            if (starts_with_at(region, pos, kEom)) {
+                next += kEom.size();
+                skip_format_whitespace(region, next);
+                if (next == region.size() || starts_with_at(region, next, kStart)) { return pos; }
+            } else if (match_header(region, pos).state == ToolCallStart::Complete) {
+                return pos;
+            }
+        }
+    }
+
+    // Calls from the region start, message by message.
+    static FallbackReason parse_region(std::string_view region, const Contract& contract,
+                                       RawCalls& calls) {
         std::size_t pos = 0;
         for (;;) {
             skip_format_whitespace(region, pos);
-            if (pos == region.size()) {
+            std::size_t next = pos;
+            if (starts_with_at(region, pos, kEom)) { next += kEom.size(); }
+            skip_format_whitespace(region, next);
+            if (next == region.size()) {
                 return calls.empty() ? FallbackReason::MalformedStructure : FallbackReason::None;
             }
             const Header header = match_header(region, pos);
@@ -3033,54 +3484,142 @@ private:
                 return calls.empty() ? FallbackReason::MalformedStructure
                                      : FallbackReason::TrailingContent;
             }
-            pos = header.end;
-            skip_format_whitespace(region, pos);
-            if (!starts_with_at(region, pos, kOpen)) { return FallbackReason::MalformedStructure; }
-            pos += kOpen.size();
-            bool any = false;
-            for (;;) {
-                skip_format_whitespace(region, pos);
-                if (!starts_with_at(region, pos, kInvoke)) { break; }
-                pos += kInvoke.size();
-                const std::size_t name_end = region.find(kNameEnd, pos);
-                if (name_end == std::string_view::npos || name_end == pos) {
-                    return FallbackReason::MalformedStructure;
-                }
-                RawToolCall call{.name = region.substr(pos, name_end - pos)};
-                if (call.name != header.recipient) { return FallbackReason::MalformedStructure; }
-                pos = name_end + kNameEnd.size();
-                for (;;) {
-                    skip_format_whitespace(region, pos);
-                    if (!starts_with_at(region, pos, kParam)) { break; }
-                    pos += kParam.size();
-                    // An empty name (name="") is well formed: a schema may declare the key "".
-                    const std::size_t key_end = region.find(kNameEnd, pos);
-                    if (key_end == std::string_view::npos) {
-                        return FallbackReason::MalformedStructure;
-                    }
-                    const std::string_view key    = region.substr(pos, key_end - pos);
-                    const std::size_t value_begin = key_end + kNameEnd.size();
-                    const std::size_t value_end   = region.find(kParamClose, value_begin);
-                    if (value_end == std::string_view::npos) {
-                        return FallbackReason::MalformedStructure;
-                    }
-                    set_parameter(call, key, region.substr(value_begin, value_end - value_begin));
-                    pos = value_end + kParamClose.size();
-                }
-                if (!starts_with_at(region, pos, kInvokeClose)) {
-                    return FallbackReason::MalformedStructure;
-                }
-                pos += kInvokeClose.size();
-                calls.push_back(std::move(call));
-                any = true;
-            }
-            if (!any || !starts_with_at(region, pos, kClose)) {
+            const std::size_t end = message_end(region, header.end);
+            Message message{.body  = region.substr(0, end),
+                            .pos   = header.end,
+                            .name  = tool_name(header.recipient, contract),
+                            .ended = end != std::string_view::npos};
+            if (!parse_message(message, contract, calls)) {
                 return FallbackReason::MalformedStructure;
             }
-            pos += kClose.size();
-            skip_format_whitespace(region, pos);
-            if (starts_with_at(region, pos, kEom)) { pos += kEom.size(); }
+            pos = message.pos;
+            skip_format_whitespace(message.body, pos);
+            if (pos != message.body.size()) {
+                calls.trailing = pos;
+                return FallbackReason::TrailingContent;
+            }
         }
+    }
+
+    struct Message {
+        std::string_view body; // the region up to the message's end
+        std::size_t pos = 0;
+        std::string_view name; // the tool its header addresses
+        bool ended = false;    // the model ended it, so nothing of it is still to come
+    };
+
+    // The calls of one message, message.pos left behind them. False when it holds none, or one
+    // that is not whole.
+    static bool parse_message(Message& message, const Contract& contract, RawCalls& calls) {
+        const std::string_view body = message.body;
+        std::size_t& pos            = message.pos;
+        const std::size_t before    = calls.size();
+        const auto consume          = [&](std::string_view tag) {
+            skip_format_whitespace(body, pos);
+            if (!starts_with_at(body, pos, tag)) { return false; }
+            pos += tag.size();
+            return true;
+        };
+        const auto at_end = [&] {
+            skip_format_whitespace(body, pos);
+            return message.ended && pos == body.size();
+        };
+        if (at_end()) {
+            calls.push_back(RawToolCall{.name = message.name, .closed = true});
+            return takes_no_arguments(contract, message.name);
+        }
+        const bool opened = consume(kOpen);
+        for (;;) {
+            RawToolCall call{.name = message.name};
+            if (consume(kInvoke)) {
+                const std::size_t name_end = body.find(kNameEnd, pos);
+                if (name_end == std::string_view::npos ||
+                    tool_name(body.substr(pos, name_end - pos), contract) != message.name) {
+                    return false;
+                }
+                pos = name_end + kNameEnd.size();
+            } else if (calls.size() == before && starts_with_at(body, pos, kParam)) {
+                call.closed = true;
+            } else {
+                break;
+            }
+            if (!parse_parameters(message, contract, call)) { return false; }
+            if (!consume(kInvokeClose)) {
+                if (!at_end() && !starts_with_at(body, pos, kClose)) { return false; }
+                call.closed = true;
+            }
+            calls.push_back(std::move(call));
+        }
+        if (calls.size() == before) { return false; }
+        if (!consume(kClose)) {
+            if (opened && !at_end()) { return false; }
+            calls.back().closed = true;
+        }
+        return true;
+    }
+
+    static bool parse_parameters(Message& message, const Contract& contract, RawToolCall& call) {
+        const std::string_view body = message.body;
+        std::size_t& pos            = message.pos;
+        const Contract::Tool* tool  = find_tool_contract(contract, message.name);
+        const CallValues values(body, kTags, contract, message.ended);
+        bool extended = false;
+        for (;;) {
+            skip_format_whitespace(body, pos);
+            if (!starts_with_at(body, pos, kParam)) {
+                // As in Qwen's calls: a parameter written twice beside a value of uncertain end.
+                return (!extended && !call.closed) || call.repeated_parameters == 0;
+            }
+            pos += kParam.size();
+            // An empty name (name="") is well formed: a schema may declare the key "".
+            const std::size_t key_end = body.find(kNameEnd, pos);
+            if (key_end == std::string_view::npos) { return false; }
+            const std::string_view key     = body.substr(pos, key_end - pos);
+            const std::size_t value_begin  = key_end + kNameEnd.size();
+            const CallValues::ValueEnd end = values.find_end(value_begin, tool);
+            if (end.end == CallValues::End::Closed) {
+                set_parameter(call, key, body.substr(value_begin, end.at - value_begin));
+                pos      = end.at + kParamClose.size();
+                extended = extended || end.extended;
+                continue;
+            }
+            const auto value_end = end.end == CallValues::End::Unclosed
+                                       ? unclosed_json_end(message, value_begin, tool, key)
+                                       : std::nullopt;
+            if (!value_end) { return false; }
+            set_parameter(call, key, body.substr(value_begin, *value_end - value_begin));
+            call.closed = true;
+            pos         = *value_end;
+        }
+    }
+
+    // The end of a list or object without its </atem:parameter>, which its last bracket ends. The
+    // next tag or the message's end must follow it, and a parameter that may be a string is not
+    // one: its text only looks like JSON.
+    static std::optional<std::size_t> unclosed_json_end(const Message& message, std::size_t begin,
+                                                        const Contract::Tool* tool,
+                                                        std::string_view key) {
+        const Contract::Parameter* parameter =
+            tool == nullptr ? nullptr : find_parameter_contract(*tool, key);
+        if (parameter != nullptr && admits_type(parameter->types, SchemaType::String)) {
+            return std::nullopt;
+        }
+        skip_format_whitespace(message.body, begin);
+        if (!starts_with_at(message.body, begin, "{") &&
+            !starts_with_at(message.body, begin, "[")) {
+            return std::nullopt;
+        }
+        const std::optional<std::size_t> end = any_json_value_end(message.body, begin);
+        if (!end || !Json::accept(message.body.begin() + static_cast<std::ptrdiff_t>(begin),
+                                  message.body.begin() + static_cast<std::ptrdiff_t>(*end))) {
+            return std::nullopt;
+        }
+        std::size_t next = *end;
+        skip_format_whitespace(message.body, next);
+        const bool tag = starts_with_at(message.body, next, kParam) ||
+                         starts_with_at(message.body, next, kInvokeClose) ||
+                         starts_with_at(message.body, next, kClose);
+        return tag || (message.ended && next == message.body.size()) ? end : std::nullopt;
     }
 };
 

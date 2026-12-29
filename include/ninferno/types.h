@@ -1007,12 +1007,13 @@ struct ToolCallParseDiagnostics {
     std::uint32_t cut_calls_dropped = 0;
     // Calls published with a name the request did not declare; the client answers them.
     std::uint32_t undeclared_calls = 0;
-    // Bytes of text the model wrote after its complete calls, returned as content after them.
+    // Bytes of text the model wrote after or between its complete calls, returned as content.
     std::uint32_t trailing_content_bytes = 0;
     // Qwen XML calls written as bare <function=NAME> blocks without <tool_call>, taken because
     // every name is declared.
     std::uint32_t unwrapped_calls = 0;
-    // A last call whose </function> the stop token cut off after a closed parameter, closed.
+    // Calls that lacked closing tags where what follows (the next tag, the end of the turn) makes
+    // their place certain, closed there.
     std::uint32_t closed_calls = 0;
 
     [[nodiscard]] friend constexpr bool

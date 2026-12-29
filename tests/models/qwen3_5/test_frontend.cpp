@@ -5,6 +5,7 @@
 #include "models/qwen3_5/frontend/resources.h"
 
 #include "models/qwen3_5/frontend/chat_template.h"
+#include "models/qwen3_5/frontend/conversation_dates.h"
 #include "models/qwen3_5/frontend/digest.h"
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/processor.h"
@@ -2870,6 +2871,110 @@ int test_harmony_analysis_ending_in_a_quotation() {
                  "an analysis ending in a quotation kept the answer");
 }
 
+// A template's date is the day the conversation began: past midnight the prompt keeps its prefix.
+int test_conversation_dates() {
+    constexpr std::time_t kDay = 24 * 60 * 60;
+    const auto clock           = fi::CompiledChatTemplate::resolve(
+        "Today is {{ strftime_now('%Y-%m-%d') }}."
+                  "{%- for m in messages -%}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
+                  "{%- endfor -%}{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}");
+    fi::ConversationDates dates;
+    const auto rendered = [&](const std::vector<fi::ChatMessage>& messages, std::time_t now) {
+        return clock.render(messages, {.timestamp = dates.began(messages, now)}).text;
+    };
+    std::vector<fi::ChatMessage> talk{chat_message(ninferno::ChatRole::System, "be brief"),
+                                      chat_message(ninferno::ChatRole::User, "hi")};
+    const std::vector<fi::ChatMessage> opening = talk;
+    const std::string first                    = rendered(talk, 10 * kDay);
+    talk.push_back(chat_message(ninferno::ChatRole::Assistant, "hello"));
+    talk.push_back(chat_message(ninferno::ChatRole::User, "more"));
+    int failures = check(rendered(talk, 11 * kDay).starts_with(first),
+                         "the date changed inside a conversation");
+    failures += check(!rendered(opening, 12 * kDay).starts_with(first),
+                      "a new conversation got the date of an older one");
+    talk[1] = chat_message(ninferno::ChatRole::User, "another");
+    failures += check(dates.began(talk, 13 * kDay) == 13 * kDay &&
+                          dates.began(talk, 14 * kDay) == 13 * kDay,
+                      "a conversation first seen in its middle has no date of its own");
+    return failures;
+}
+
+// Muse Glimmer 1.5 addresses what it tells the user between its calls "to=commentary" and its
+// answer "to=user", a message each: the text reaches the client without their headers, and the
+// calls between them stay calls.
+int test_commentary_messages() {
+    FrontendResources source = resources(
+        "{%- for m in messages -%}<|start|>{{ m.role }}<|message|>{{ m.content }}<|eot|>"
+        "{%- endfor -%}{%- if false -%}<|start|>assistant to=self<|message|>r<|eom|>"
+        "<atem:function_calls><atem:invoke name=\"f\"></atem:invoke></atem:function_calls>"
+        "{%- endif -%}{%- if add_generation_prompt -%}<|start|>assistant{%- endif -%}");
+    nlohmann::json tokenizer_json = nlohmann::json::parse(source.tokenizer_json);
+    nlohmann::json config         = nlohmann::json::parse(source.tokenizer_config_json);
+    const std::array<std::pair<int, const char*>, 4> specials{
+        {{100, "<|start|>"}, {101, "<|message|>"}, {102, "<|eom|>"}, {103, "<|eot|>"}}};
+    for (const auto& [id, content] : specials) {
+        tokenizer_json["added_tokens"].push_back(added(id, content, true));
+        config["added_tokens_decoder"][std::to_string(id)] = decoder_added(content, true);
+    }
+    source.tokenizer_json         = tokenizer_json.dump();
+    source.tokenizer_config_json  = config.dump();
+    source.generation_config_json = R"({"eos_token_id":[103]})";
+    const Frontend frontend       = make_frontend(source, false);
+
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "hi"});
+    ninferno::PromptInput input;
+    input.messages.push_back(std::move(message));
+    input.options.continuation = ninferno::PromptContinuationMode::NewAssistantTurn;
+    input.options.tool_jsons.push_back(
+        R"({"type":"function","function":{"name":"run","parameters":{"type":"object",)"
+        R"("properties":{"command":{"type":"string"}},"required":["command"]}}})");
+    const auto prompt = frontend.prepare(std::move(input));
+
+    const auto call = [](const std::string& command) {
+        return "<|start|>assistant to=run<|message|><atem:function_calls>\n<atem:invoke "
+               "name=\"run\">\n<atem:parameter name=\"command\">" +
+               command + "</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+    };
+
+    struct Case {
+        std::string output;
+        std::string reasoning;
+        std::string content;
+        std::size_t calls;
+    };
+
+    int failures = 0;
+    for (const Case& item : std::vector<Case>{
+             {" to=commentary<|message|>I look.<|eom|>" + call("ls"), "", "I look.", 1},
+             {" to=self<|message|>Plan.<|eom|><|start|>assistant to=commentary<|message|>I look."
+              "<|eom|>" +
+                  call("ls") +
+                  "<|eom|><|start|>assistant to=commentary<|message|>And build.<|eom|>" +
+                  call("make"),
+              "Plan.", "I look.\nAnd build.", 2},
+             {" to=commentary<|message|>One.<|eom|><|start|>assistant to=user<|message|>Two.", "",
+              "One.\n\nTwo.", 0},
+             {" to=commentary<|message|>One.<|eom|>", "", "One.", 0},
+             {" to=commentary<|message|>One.<|eom|><|start|>assistant to=us", "", "One.", 0}}) {
+        auto session =
+            frontend.make_output_session(prompt, frontend.default_stop_policy(), {}, {}, true);
+        std::string reasoning, content;
+        for (const int id : frontend.tokenize_text(item.output + "<|eot|>")) {
+            (void)session.preview_model(std::array<ninferno::TokenId, 1>{id}, 4096U,
+                                        ninferno::FinishReason::OutputLimit);
+            const auto part = session.commit_preview();
+            reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+            content += channel_text(part, ninferno::OutputChannel::Content);
+        }
+        failures += check(reasoning == item.reasoning && content == item.content &&
+                              session.take_tool_calls().size() == item.calls,
+                          ("commentary: " + item.output + " gave: " + content).c_str());
+    }
+    return failures;
+}
+
 // tool_choice none on harmony (#578): the prompt carries the header steer (the harmony refusal
 // tag) where the model may open its analysis at the first token, never for a continuation nor on
 // another template; the request's constraint, built from this frontend's own grammar vocabulary,
@@ -3390,8 +3495,8 @@ int test_tool_call_in_unclosed_reasoning() {
 
 // A reasoning close the model quotes while thinking (code or prose about the format) stays
 // reasoning when the session reads quoted closes as text (requests without an output constraint):
-// a close right after a quote mark or backtick ends the reasoning only when a line break follows it
-// or the output ends there. Tokens arrive one at a time, so a quoted close is held
+// a close right after an opening quote mark or backtick ends the reasoning only when a line break
+// follows it or the output ends there. Tokens arrive one at a time, so a quoted close is held
 // across rounds until its next byte.
 int test_quoted_reasoning_close(const Frontend& frontend) {
     ninferno::ChatMessage message;
@@ -3439,6 +3544,29 @@ int test_quoted_reasoning_close(const Frontend& frontend) {
     failures +=
         check(line_break.second == "the answer",
               "a close after a quote mark and before a line break did not end the reasoning");
+    // A quote that ends a quotation, or a code fence, ends the thinking with it: the answer that
+    // follows on the same line was all lost to the reasoning. What follows tells for a quote that
+    // may do either.
+    for (const auto& [reasoning, answer] :
+         std::vector<std::pair<std::string, std::string>>{{"The answer is \"only.\"", "2"},
+                                                          {"So call `foo();`", "Call it."},
+                                                          {"```\nx\n```", "`x` it is."},
+                                                          {"It is \"four\"", "4"},
+                                                          {"the dogs'", "Dogs."},
+                                                          {"\u7b54\u6848\u662f'\u56db'", "4"}}) {
+        const auto split = run(reasoning + "</think>" + answer, true, false);
+        failures +=
+            check(split.first == reasoning && split.second == answer,
+                  ("a closing quote kept the answer in the reasoning: " + reasoning).c_str());
+    }
+    for (const std::string& quoting :
+         {std::string("split(r\"</think>\")"), std::string("[\"a\",\"</think>\"]"),
+          std::string("``</think>`` too"), std::string("('</think>')"),
+          std::string("say \\\"</think>\\\" there")}) {
+        const auto split = run(quoting + " more\n</think>\n\nDone.", true, false);
+        failures += check(split.first.starts_with(quoting + " more") && split.second == "Done.",
+                          ("a quoted close ended the reasoning: " + quoting).c_str());
+    }
     const auto at_end = run("It ends with \"</think>", true, true);
     failures += check(at_end.first == "It ends with \"" && at_end.second.empty(),
                       "a quoted close that ended the output did not end the reasoning");
@@ -4544,6 +4672,8 @@ int main() {
     failures += test_none_drop_tools_keeps_the_contract();
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
+    failures += test_commentary_messages();
+    failures += test_conversation_dates();
     failures += test_harmony_analysis_ending_in_a_quotation();
     failures += test_none_harmony_header_steer();
     failures += test_explicit_leading_instruction_cache_boundary();

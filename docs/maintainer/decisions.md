@@ -11858,3 +11858,49 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 **Left.** An automatic start still takes MTP: neither drafter leads on every kind of text, and the profiles of DFlash2 for this model were measured on the wrong feature (#1367). They have to be measured again before the choice may name it.
 
 **What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.
+
+## 275. Qwen4's MTP block, which the NVFP4 checkpoint leaves in BF16, drafts in Q8 (29.12, one board)
+
+**Question.** Of a round of `kenwaylabs/Qwen4-35B-A3B-NVFP4` on an RTX 5090 a draft step takes 215 us. The ranked head in Q4 is 68 of them. Most of the rest are the matrices of the MTP block, which the checkpoint keeps in BF16: the experts 36, the attention's output 25, the input projection 12. Of the target's own matrices none is that wide.
+
+**Decision.** `qwen4_published` stores that block's matrices in Q8 (`Q8_G32_FP16`), but for its mixers, its router and the shared expert's score. A drafter proposes and the target decides, so no answer rests on it (as the companions of 158). A GGUF's block stays as the file has it. A cached conversion with the block in BF16 is made again once, at the first start (cache revision 13), and serves as it is without the download.
+
+**Measured.** RTX 5090, forty ordinary questions of 256 tokens, one request at a time, greedy, tokens a second; the same build, the conversion made anew for each:
+
+| the MTP block | three drafts | a chain to eight that stops itself (274) |
+|---|---:|---:|
+| BF16, as published | 507.3 | 525.1 |
+| Q8 | 520.6 (+2.6 %) | 546.6 (+4.1 %) |
+| Q8, the routed experts in Q4 | 517.9 | 544.8 |
+| Q4 | 520.4 | 539.3 |
+
+Q4 reads fewer bytes still and its drafts are taken less often, most of all deep in a chain. Q8 is as fast as any and the nearest to the published weights.
+
+**What would reverse it.** A served cell of this model that loses 1 % against the block in BF16, twice, in the paired protocol.
+
+## 276. The second batch of drafts: 65 proposals read, 61 merged as one (29.12, ten boards)
+
+**Question.** The same author left 65 more drafts of faster kernels (#2138 to #2202), most of them for the newest models. The four questions of entry 270 again: a wrong result outside the tested shapes, the order in a graph, honest route choices, a served call that launches the kernel.
+
+| | drafts |
+|---|---:|
+| merged | 61 |
+| not merged, its tests taken: another draft covers the same widths with one launch (#2138) | 1 |
+| held, answered with the measurement that is missing (#2161, #2164, #2202) | 3 |
+
+**Changed while merging.** Four 512-thread kernels for widths no Gemma 4 has are gone (#2170), and a bounded combine for its 512-wide heads (#2155). A branch the dispatch could not reach is gone (#2152). Two drafts for the same Qwen4 kernel merged without a conflict and switched off the short work list of NVFP4 weights between them: the fused kernel now writes that list (#2171 with #2141).
+
+**Measured.** Automatic starts of master and of the same with the drafts, in turn, two servers each, forty ordinary questions, tokens a second a request:
+
+| board | model | 1 request | 4 requests | 8 requests |
+|---|---|---:|---:|---:|
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 432.9 -> 440.2 (+1.7 %) | 232.0 -> 234.7 (+1.2 %) | 153.8 -> 156.7 (+1.9 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 464.1 -> 466.2 (+0.5 %) | 255.5 -> 255.6 (0) | 185.1 -> 187.0 (+1.0 %) |
+| RTX 4090 | Qwen3.8-27B NVFP4 | 183.0 -> 183.7 (+0.4 %) | 133.7 -> 134.0 (+0.2 %) | 87.2 -> 87.4 (+0.2 %) |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 231.2 -> 231.6 (+0.2 %) | | 136.0 -> 136.7 (+0.5 %) |
+
+An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 requests in an earlier trial of the larger ones alone, an RTX 5090 with Qwen4 NVFP4 5.2 and 3.3 % at 4 and 8, with gemma-4-26B 3.9 and 4.5 %.
+
+**What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
+
+**What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.

@@ -23,6 +23,7 @@
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_cost.h"
 #include "ops/moe/moe_internal.h"
+#include "ops/moe/moe_shared_gate.h"
 #include "ops/common/arch_limits.h"
 
 #include <algorithm>
@@ -1518,7 +1519,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                         s);
         if (g.shared_gate) {
             Tensor gate = ws.shared_gate;
-            generic::linear(x, w.shared_gate, gate, LinearPolicy::A16Only, arena, s);
+            shared_gate(x, w.shared_gate, gate, arena, s);
         }
     };
     // The shared expert runs on the branch (on the stream: RTX 4090, Qwen3.6-35B-A3B -6..-10 %,

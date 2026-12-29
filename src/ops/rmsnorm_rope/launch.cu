@@ -12,7 +12,7 @@ template <int QHeads, int KHeads>
 void launch_fixed(const Tensor& positions, const Tensor* q_norm_weight, const Tensor& k_norm_weight,
                   Tensor* q, Tensor& k, std::int32_t tokens, cudaStream_t stream) {
     const dim3 grid(tokens, QHeads / 8 + (KHeads + 7) / 8);
-    rmsnorm_rope_d128_kernel<QHeads, KHeads><<<grid, 256, 0, stream>>>(
+    rmsnorm_rope_d128_kernel<QHeads, KHeads><<<grid, kD128BlockThreads, 0, stream>>>(
         static_cast<const std::int32_t*>(positions.data),
         q_norm_weight == nullptr ? nullptr : static_cast<const __nv_bfloat16*>(q_norm_weight->data),
         static_cast<const __nv_bfloat16*>(k_norm_weight.data),

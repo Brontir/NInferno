@@ -122,6 +122,17 @@ __device__ __forceinline__ void load_token_logits(const RouterPartials& router, 
     for (int item = 0; item < 4; ++item) { logit[item] = dot[item] * factor; }
 }
 
+__device__ __forceinline__ unsigned group_rank_max(unsigned local) {
+    unsigned best = local;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    best = __reduce_max_sync(kFullWarpMask, best);
+#else
+#    pragma unroll
+    for (int d = 16; d; d >>= 1) best = max(best, __shfl_xor_sync(kFullWarpMask, best, d));
+#endif
+    return best;
+}
+
 // Contiguous groups put lower expert IDs in earlier lanes. Resolve a tied
 // maximum with a ballot, then the first matching slot in the elected lane.
 // Only the ranking keys are canonicalized. Keep raw logits for the softmax.
@@ -141,16 +152,10 @@ __device__ __forceinline__ int publish_group_rank(RouterPartials router, int tok
 #pragma unroll
     for (int rank = 0; rank < kTopK; ++rank) {
         const unsigned local = max(max(keys[0], keys[1]), max(keys[2], keys[3]));
-        unsigned best        = local;
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-        best = __reduce_max_sync(kFullWarpMask, best);
-#else
-#    pragma unroll
-        for (int d = 16; d; d >>= 1) best = max(best, __shfl_xor_sync(kFullWarpMask, best, d));
-#endif
-        const int owner = __ffs(__ballot_sync(kFullWarpMask, local == best)) - 1;
-        const int slot  = keys[0] == local ? 0 : keys[1] == local ? 1 : keys[2] == local ? 2 : 3;
-        float value     = 0.0F;
+        const unsigned best  = group_rank_max(local);
+        const int owner      = __ffs(__ballot_sync(kFullWarpMask, local == best)) - 1;
+        const int slot = keys[0] == local ? 0 : keys[1] == local ? 1 : keys[2] == local ? 2 : 3;
+        float value    = 0.0F;
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             if (i == slot) {
