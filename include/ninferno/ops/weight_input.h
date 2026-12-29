@@ -115,11 +115,13 @@ prepare_sparse_moe_weights(const WeightInput& router, const WeightInput& shared_
 // and i-quant banks included). The expert and shared policies are moe_policy's: A16Only unless
 // every input of the pair allows A8, then AllowA4 where one allows A4 (NVFP4 projections recorded
 // for A4 stay A16 on builds with W4A4 kernels), else AllowA8.
-[[nodiscard]] MoeWeights
-prepare_moe_weights(const WeightInput& router, const WeightInput& shared_score,
-                    std::span<const WeightInput> expert_gate_up,
-                    std::span<const WeightInput> expert_down, const WeightInput& shared_gate,
-                    const WeightInput& shared_up, const WeightInput& shared_down);
+[[nodiscard]] MoeWeights prepare_moe_weights(const WeightInput& router,
+                                             const WeightInput& shared_score,
+                                             std::span<const WeightInput> expert_gate_up,
+                                             std::span<const WeightInput> expert_down,
+                                             const WeightInput& shared_gate,
+                                             const WeightInput& shared_up,
+                                             const WeightInput& shared_down);
 // Whether prepare_sparse_moe_weights admits the same layer: SparseMoe's registered geometry
 // (256 experts of 512, hidden 2048, shared 512) and one of its codec profiles with BF16 routers.
 [[nodiscard]] bool sparse_moe_admits(const MoeWeights& weights) noexcept;

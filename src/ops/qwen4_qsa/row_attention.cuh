@@ -1,14 +1,17 @@
 #pragma once
 
-// Qwen4 QSA attention over INT8-G64 keys, every row by itself: a CTA reads the blocks one row
-// selected, for the query heads of one KV head. Its sums follow the row alone, whatever call
-// carries it.
+// Qwen4 QSA attention over INT8-G64 keys, every row by itself: a row's sums run over the blocks it
+// selected, for the query heads of one KV head, and follow the row alone, whatever call carries it.
 //
 //   * The row's blocks run in tiles of 32 keys, four tiles a split; each split starts from an empty
-//     state and the splits fold in order (RowFold). A call of a few rows gives every split a CTA of
-//     its own and a merge folds what they leave; a call of many rows folds a row's splits in one
-//     CTA. The bytes are the same.
-//   * A CTA holds one tile, its codes raw: four CTAs share an SM and wait for the memory by turns.
+//     state and the splits fold in order (RowFold). Three kernels deal them out, and the bytes are
+//     the same (RowSums is the arithmetic of all): a call of a few rows gives every split a CTA of
+//     its own and a merge folds what they leave (qsa_row_kernel); more rows take a CTA each; a wide
+//     call puts four neighbours in a CTA, which share one copy of the blocks they have in common
+//     (qsa_row_group_kernel).
+//   * A CTA of one row holds one tile, its codes raw: four CTAs share an SM and wait for the memory
+//     by turns. Together they read all that the L2 gives; neighbours choose half their blocks
+//     alike, so four of them read half of that.
 //   * The keys are the MMA's 16 rows and the query heads its 8 columns, so eight heads fill it. QK
 //     is integer MMA on the query's own INT8-G64 codes, as the dense INT8 kernels take it. PV is
 //     FP16 MMA with FP32 sums: V enters as its codes' exact values, its group scale with the

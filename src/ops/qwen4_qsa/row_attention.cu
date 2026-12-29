@@ -43,7 +43,7 @@ std::int32_t row_groups(std::int32_t width, std::int32_t batch) {
 // bus; one of four rows for its steps, which grow with the union of their choices and are the
 // longest, against that, on Blackwell.
 int group_keys_limit(DeviceExecutionView execution) {
-    const bool narrow = 3.3 * execution.multiprocessor_count > device_class().facts.bus_bits;
+    const bool narrow = 3.3 * execution.multiprocessor_count > device_class().facts.memory_bus_bits;
     return NINFERNO_BUILD_ARCH < 120 || narrow ? 48 * 1024 : 20 * 1024;
 }
 

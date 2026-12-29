@@ -340,7 +340,7 @@ public:
                                               [&] { return qwen4_block(w.layers[i]); }));
         }
         if (w.ple_table && text.qwen4 && text.qwen4->ple) {
-            const auto& p            = *text.qwen4->ple;
+            const auto& p        = *text.qwen4->ple;
             const BoundWeight& table = model_.weight(*w.ple_table);
             if (table.file_rows) {
                 out.ple_file          = table.file_rows;

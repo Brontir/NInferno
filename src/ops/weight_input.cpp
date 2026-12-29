@@ -168,7 +168,7 @@ ProjectionWeights input_projection(std::span<const WeightInput, 4> inputs, bool 
     if (!(dense || moe)) return prepare_segmented_projection_weights(inputs);
     const auto joined = concatenate_rows(inputs);
     if (contiguous(joined)) {
-        const auto format    = contiguous_weight_region(joined).parent->geometry.format;
+        const auto format = contiguous_weight_region(joined).parent->geometry.format;
         const bool supported = (moe && format == QType::Q8_G32_FP16) ||
                                (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
                                           format == QType::FP8_E4M3FN_ROW_BF16 ||
@@ -275,8 +275,7 @@ bool consecutive_rows_of_one_parent(std::span<const WeightInput> inputs) {
     return contiguous(concatenate_rows(inputs));
 }
 
-SegmentedProjectionWeights
-prepare_segmented_projection_weights(std::span<const WeightInput> inputs) {
+SegmentedProjectionWeights prepare_segmented_projection_weights(std::span<const WeightInput> inputs) {
     require(!inputs.empty(), "projection bank is empty");
     SegmentedProjectionWeights out;
     out.slices.reserve(inputs.size());
@@ -319,7 +318,7 @@ MoeWeights prepare_moe_weights(const WeightInput& router, const WeightInput& sha
     // The routed experts take A8 only where every expert projection allows it, and keep A4 where
     // one allows that (moe_policy: the grouped W4A8 leaves A4 NVFP4 banks on A16 where W4A4
     // kernels exist, moe.cpp w4a8_bank_refusal).
-    out.expert_policy = moe_policy(gate_up.policy, down.policy);
+    out.expert_policy         = moe_policy(gate_up.policy, down.policy);
     // The shared gate and up rows: one parent, or a weight each where the file stores them in two
     // formats (a GGUF mixed tensor by tensor, ISTA-DASLab's Qwen3.8-Flash-Next).
     const std::array shared_rows{shared_gate, shared_up};
@@ -342,13 +341,14 @@ bool sparse_moe_admits(const MoeWeights& w) noexcept {
                           w.gate_up.k == 2048 && w.down.n == 256 * 2048 && w.down.k == 512 &&
                           w.shared_gate_up.n == 1024 && w.shared_gate_up.k == 2048 &&
                           w.shared_down.n == 2048 && w.shared_down.k == 512;
-    const bool routers = w.router.qtype == QType::BF16 && w.shared_gate.qtype == QType::BF16;
+    const bool routers  = w.router.qtype == QType::BF16 && w.shared_gate.qtype == QType::BF16;
     const auto gate = w.gate_up.qtype, down = w.down.qtype;
     const auto shared = w.shared_gate_up.qtype, shared_down = w.shared_down.qtype;
-    const bool groupwise = shared == QType::Q8_G32_FP16 && shared_down == QType::Q8_G32_FP16 &&
-                           ((gate == QType::Q4_G64_FP16 &&
-                             (down == QType::Q5_G64_FP16 || down == QType::Q6_G64_FP16)) ||
-                            (gate == QType::Q8_G32_FP16 && down == QType::Q8_G32_FP16));
+    const bool groupwise =
+        shared == QType::Q8_G32_FP16 && shared_down == QType::Q8_G32_FP16 &&
+        ((gate == QType::Q4_G64_FP16 &&
+          (down == QType::Q5_G64_FP16 || down == QType::Q6_G64_FP16)) ||
+         (gate == QType::Q8_G32_FP16 && down == QType::Q8_G32_FP16));
     const bool nvfp4 = detail::kNativeNvfp4 && gate == QType::NVFP4 && down == QType::NVFP4 &&
                        shared == QType::NVFP4 && shared_down == QType::NVFP4;
     return geometry && routers && (groupwise || nvfp4);

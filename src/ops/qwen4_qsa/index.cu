@@ -54,7 +54,6 @@ __device__ __forceinline__ void qsa_phase(int position, const RopeFrequencies& f
     const double reduced    = fma(-rint(angle * (1.0 / kTwoPi)), kTwoPi, angle);
     sincosf(static_cast<float>(reduced), &s, &c);
 }
-
 // Sum of one value per thread over a 128-thread block; every thread gets the total.
 __device__ __forceinline__ float block128_sum(float x, float* scratch) {
     x              = warp_sum(x);
@@ -914,9 +913,9 @@ Qwen4QsaSelection qwen4_qsa_allocate_selection(WorkspaceArena& arena, std::int32
     const auto held =
         score_rows > 0 ? std::min(score_rows, width) : qwen4_qsa_score_rows(max_keys, width, batch);
     Qwen4QsaSelection s;
-    s.max_keys   = max_keys;
-    s.scores     = arena.alloc(DType::FP32, {std::max(e.pools, 1), held, batch});
-    s.row_blocks = arena.alloc(DType::I32, {e.words, width, batch});
+    s.max_keys    = max_keys;
+    s.scores      = arena.alloc(DType::FP32, {std::max(e.pools, 1), held, batch});
+    s.row_blocks  = arena.alloc(DType::I32, {e.words, width, batch});
     return s;
 }
 
@@ -978,8 +977,8 @@ void qwen4_qsa_index_select(const Tensor& query, const Qwen4QsaRows& rows,
     require_contiguous_nonnull(query, op, "query");
     const auto r  = rows_view(rows, width, batch, op);
     const auto c  = cache_view(cache, r.axes, op);
-    auto s        = selection_view(selection, width, batch, op);
-    const auto* q = static_cast<const float*>(query.data);
+    auto s                   = selection_view(selection, width, batch, op);
+    const auto* q            = static_cast<const float*>(query.data);
     if (s.pools <= kTopPools) {
         qsa_all_pools_kernel<<<dim3((width - 1) / 4 + 1, batch), 128, 0, stream>>>(r, s);
         CUDA_CHECK(cudaGetLastError());
