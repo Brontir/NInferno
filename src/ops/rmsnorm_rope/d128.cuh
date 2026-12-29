@@ -11,36 +11,36 @@ struct RmsnormRopeD128Pair {
     __nv_bfloat162 second;
 };
 
-// One warp owns one represented BF16 D128 head. Each lane carries adjacent pairs from the first
-// and second split halves and returns the corresponding full-head RoPE pairs.
-__device__ __forceinline__ RmsnormRopeD128Pair rmsnorm_rope_d128_head(
-    __nv_bfloat162 input0, __nv_bfloat162 input1, __nv_bfloat162 weight0, __nv_bfloat162 weight1,
-    const float* cos_cache, const float* sin_cache, int lane) {
-    constexpr float kEpsilon = 1.0e-6F;
-    const float2 input0_f32  = __bfloat1622float2(input0);
-    const float2 input1_f32  = __bfloat1622float2(input1);
-    float sum                = input0_f32.x * input0_f32.x + input0_f32.y * input0_f32.y +
-                input1_f32.x * input1_f32.x + input1_f32.y * input1_f32.y;
-    sum           = warp_reduce_sum(sum);
-    float inverse = lane == 0 ? rsqrtf(sum * (1.0F / 128.0F) + kEpsilon) : 0.0F;
-    inverse       = __shfl_sync(kFullWarpMask, inverse, 0);
+struct D128Scaled {
+    float2 first;
+    float2 second;
+};
 
-    const float2 weight0_f32  = __bfloat1622float2(weight0);
-    const float2 weight1_f32  = __bfloat1622float2(weight1);
-    const float normalized0_x = input0_f32.x * inverse * weight0_f32.x;
-    const float normalized0_y = input0_f32.y * inverse * weight0_f32.y;
-    const float normalized1_x = input1_f32.x * inverse * weight1_f32.x;
-    const float normalized1_y = input1_f32.y * inverse * weight1_f32.y;
-    const int rotary_pair     = lane * 2;
-    const float cosine0       = cos_cache[rotary_pair];
-    const float cosine1       = cos_cache[rotary_pair + 1];
-    const float sine0         = sin_cache[rotary_pair];
-    const float sine1         = sin_cache[rotary_pair + 1];
+// The descending XOR tree gives every lane the sum that lane zero obtained with
+// descending shfl_down. No intermediate BF16 rounding on this in-place path.
+__device__ __forceinline__ D128Scaled d128_scale(__nv_bfloat162 input0, __nv_bfloat162 input1) {
+    constexpr float kEpsilon = 1.0e-6F;
+    const float2 a           = __bfloat1622float2(input0);
+    const float2 b           = __bfloat1622float2(input1);
+    const float sum          = a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y;
+    const float inverse      = rsqrtf(warp_sum(sum) * (1.0F / 128.0F) + kEpsilon);
+    return {make_float2(a.x * inverse, a.y * inverse), make_float2(b.x * inverse, b.y * inverse)};
+}
+
+__device__ __forceinline__ RmsnormRopeD128Pair
+rmsnorm_rope_d128_head(D128Scaled scaled, __nv_bfloat162 weight0, __nv_bfloat162 weight1,
+                       const float* cos_cache, const float* sin_cache, int lane) {
+    const auto a    = __bfloat1622float2(weight0);
+    const auto b    = __bfloat1622float2(weight1);
+    const float2 lo = make_float2(scaled.first.x * a.x, scaled.first.y * a.y);
+    const float2 hi = make_float2(scaled.second.x * b.x, scaled.second.y * b.y);
+    const int i     = lane * 2;
+    const float2 c  = make_float2(cos_cache[i], cos_cache[i + 1]);
+    const float2 s  = make_float2(sin_cache[i], sin_cache[i + 1]);
+    // Match the original in-place kernel. Both sine products round before the FMAs.
     return {
-        __floats2bfloat162_rn(normalized0_x * cosine0 - normalized1_x * sine0,
-                              normalized0_y * cosine1 - normalized1_y * sine1),
-        __floats2bfloat162_rn(normalized1_x * cosine0 + normalized0_x * sine0,
-                              normalized1_y * cosine1 + normalized0_y * sine1),
+        __floats2bfloat162_rn(fmaf(lo.x, c.x, -(hi.x * s.x)), fmaf(lo.y, c.y, -(hi.y * s.y))),
+        __floats2bfloat162_rn(fmaf(hi.x, c.x, lo.x * s.x), fmaf(hi.y, c.y, lo.y * s.y)),
     };
 }
 

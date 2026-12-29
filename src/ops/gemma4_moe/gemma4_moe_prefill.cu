@@ -180,9 +180,20 @@ __global__ __launch_bounds__(kRouterThreads) void router_mma_kernel(
     }
 }
 
+__device__ __forceinline__ int warp_inclusive_scan(int value) {
+    const int lane = threadIdx.x & 31;
+    int inclusive  = value;
+#pragma unroll
+    for (int offset = 1; offset < 32; offset <<= 1) {
+        const int carried = __shfl_up_sync(kFullWarpMask, inclusive, offset);
+        if (lane >= offset) { inclusive += carried; }
+    }
+    return inclusive;
+}
+
 // ---- grouping -----------------------------------------------------------------------------------
 // Selection writes a rank local to its eight-token tile; the scan turns the
-// tile counts into bases, and the index kernel publishes where every assignment
+// tile counts into bases, then the scatter publishes where every assignment
 // landed. The order inside an expert's run carries no numerics: every packed
 // column is computed on its own and read back through packed_index in rank
 // order.
@@ -209,15 +220,10 @@ __global__ __launch_bounds__(kRouteTile * 32) void select_count_kernel(
 }
 
 __device__ __forceinline__ int block128_exclusive_scan(int value, int* totals) {
-    const int tid  = static_cast<int>(threadIdx.x);
-    const int lane = tid & 31;
-    const int warp = (tid % kExperts) >> 5;
-    int inclusive  = value;
-#pragma unroll
-    for (int offset = 1; offset < 32; offset <<= 1) {
-        const int carried = __shfl_up_sync(kFullWarpMask, inclusive, offset);
-        if (lane >= offset) { inclusive += carried; }
-    }
+    const int tid       = static_cast<int>(threadIdx.x);
+    const int lane      = tid & 31;
+    const int warp      = (tid % kExperts) >> 5;
+    const int inclusive = warp_inclusive_scan(value);
     if (lane == 31) { totals[warp] = inclusive; }
     __syncthreads();
     int base = 0;
@@ -307,6 +313,143 @@ __global__ void index_kernel(const int* __restrict__ ids, const int* __restrict_
     packed_index[assignment] = packed;
     packed_token[packed]     = token;
     packed_expert[packed]    = expert;
+}
+
+// Up to four jobs per expert, a single CTA can keep the complete tile map in shared
+// memory. Let the scatter threads fetch ids and ranks while the first four warps scan.
+// Larger maps use the separate scan and index kernels above.
+template <int Tiles, int Threads>
+__global__ __launch_bounds__(Threads) void scan_scatter_kernel(
+    const int* __restrict__ tile_counts, int route_tiles, int* __restrict__ offsets,
+    int* __restrict__ job_experts, int* __restrict__ job_columns, int* __restrict__ job_count,
+    const int* __restrict__ ids, const int* __restrict__ local_rank, int assignments,
+    int* __restrict__ packed_index, int* __restrict__ packed_token,
+    int* __restrict__ packed_expert) {
+    static_assert(kExperts == 128 && kRouteTile == 8 && kTopK == 8 && kJobColumns == 64);
+    static_assert(Tiles == 8 || Tiles == 16 || Tiles == 32);
+    static_assert(Threads % kExperts == 0);
+    // Each token selects distinct experts, so an expert can receive at most one
+    // assignment per token. For a single job, scatter directly to the short outputs.
+    constexpr int kMaxJobs = Tiles * kRouteTile / kJobColumns;
+    constexpr int kColumns = Tiles * kRouteTile * kTopK;
+    constexpr int kWidth   = kMaxJobs == 4 ? 2 : 1;
+    constexpr int kItems   = kColumns / (Threads * kWidth);
+    static_assert(kItems * Threads * kWidth == kColumns);
+    __shared__ int warp_totals[kExperts / 32];
+    __shared__ int bases[Tiles][kExperts];
+    __shared__ int ordered[kMaxJobs > 1 ? kColumns : 1];
+
+    const int tid = static_cast<int>(threadIdx.x);
+    // Both streams are independent of tile_counts. Keep them separate until
+    // scatter so packing a rank cannot stall the count loads.
+    int2 pair[kItems][kWidth];
+#pragma unroll
+    for (int i = 0; i < kItems; ++i) {
+        const int a = (tid + i * Threads) * kWidth;
+        if (a < assignments) {
+            if constexpr (kWidth == 2) {
+                // Both arrays start at a 256-byte boundary. The last token, too,
+                // contributes eight assignments, so no pair straddles the end.
+                const int2 id   = load_vec<int2>(ids + a);
+                const int2 rank = load_vec<int2>(local_rank + a);
+                pair[i][0]      = make_int2(id.x, rank.x);
+                pair[i][1]      = make_int2(id.y, rank.y);
+            } else {
+                pair[i][0] = make_int2(ids[a], local_rank[a]);
+            }
+        }
+    }
+
+    int counts[Tiles];
+    int count = 0;
+    if (tid < kExperts) {
+#pragma unroll
+        for (int t = 0; t < Tiles; ++t) {
+            counts[t] = t < route_tiles ? tile_counts[t * kExperts + tid] : 0;
+        }
+#pragma unroll
+        for (int t = 0; t < Tiles; ++t) count += counts[t];
+    }
+    const int jobs =
+        kMaxJobs == 1 ? static_cast<int>(count != 0) : (count + kJobColumns - 1) / kJobColumns;
+    // Only the first four warps scan. Keep the barrier outside the branch so
+    // the scatter-only warps also arrive before any tile base can be consumed.
+    const int warp  = tid >> 5;
+    const int local = (jobs << 16) | count;
+    int prefix      = 0;
+    if (tid < kExperts) {
+        prefix = warp_inclusive_scan(local);
+        if ((tid & 31) == 31) warp_totals[warp] = prefix;
+    }
+    __syncthreads();
+    int job_end = 0;
+    if (tid < kExperts) {
+        prefix -= local;
+#pragma unroll
+        for (int w = 0; w < kExperts / 32 - 1; ++w) {
+            if (w < warp) prefix += warp_totals[w];
+        }
+        const int job_begin = prefix >> 16;
+        int cursor          = prefix & 0xFFFF;
+        offsets[tid]        = cursor;
+        if (tid == kExperts - 1) offsets[kExperts] = cursor + count;
+#pragma unroll
+        for (int t = 0; t < Tiles; ++t) {
+            if (t < route_tiles) {
+                bases[t][tid] = cursor;
+                cursor += counts[t];
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < kMaxJobs; ++j) {
+            if (j < jobs) {
+                job_experts[job_begin + j] = tid;
+                job_columns[job_begin + j] = j * kJobColumns;
+            }
+        }
+        job_end = job_begin + jobs;
+    }
+    // Publishes all tile bases. The other CTA threads contribute zero to touched.
+    const int touched = __syncthreads_count(count > 0);
+    if (tid == kExperts - 1) {
+        job_count[0] = job_end;
+        job_count[1] = touched;
+    }
+
+#pragma unroll
+    for (int i = 0; i < kItems; ++i) {
+        const int a = (tid + i * Threads) * kWidth;
+        if (a < assignments) {
+#pragma unroll
+            for (int j = 0; j < kWidth; ++j) {
+                const int expert    = pair[i][j].x;
+                const int rank      = pair[i][j].y;
+                const int token     = (a + j) / kTopK;
+                const int packed    = bases[token / kRouteTile][expert] + rank;
+                packed_index[a + j] = packed;
+                if constexpr (kMaxJobs > 1) {
+                    ordered[packed] = (token << 8) | expert;
+                } else {
+                    packed_token[packed]  = token;
+                    packed_expert[packed] = expert;
+                }
+            }
+        }
+    }
+    if constexpr (kMaxJobs > 1) {
+        // The atomic local ranks enumerate each tile's expert run exactly once.
+        // Consume that permutation in packed order for two coalesced outputs.
+        __syncthreads();
+#pragma unroll
+        for (int i = 0; i < kColumns / Threads; ++i) {
+            const int a = tid + i * Threads;
+            if (a < assignments) {
+                const int value  = ordered[a];
+                packed_token[a]  = value >> 8;
+                packed_expert[a] = value & 255;
+            }
+        }
+    }
 }
 
 // ---- jobs ---------------------------------------------------------------------------------------
@@ -898,21 +1041,40 @@ void launch_slice(const __nv_bfloat16* router_input, const __nv_bfloat16* expert
         RouterPartials{router_dot, router_square, splits, tokens}, eps, expert_scale, tokens, ids,
         route_weights, local_rank, tile_counts);
     CUDA_CHECK(cudaGetLastError());
-    // With at least 16 tiles per stripe a full CTA amortizes the shared prefix.
-    const auto scan = [&](auto size) {
-        constexpr int stripes = decltype(size)::value;
-        scan_kernel<stripes><<<1, kExperts * stripes, 0, stream>>>(
-            tile_counts, route_tiles, tile_bases, offsets, job_experts, job_columns, job_count);
-    };
-    if (route_tiles >= 8 * 16) {
-        scan(std::integral_constant<int, 8>{});
+    if (route_tiles <= 32) {
+        // Two assignments per thread through 16 tiles. For 32, use four pairs per
+        // thread to leave headroom for the larger scan.
+        const auto pack = [&]<int Tiles>() {
+            constexpr int threads = Tiles == 16 ? 512 : 256;
+            scan_scatter_kernel<Tiles, threads><<<1, threads, 0, stream>>>(
+                tile_counts, route_tiles, offsets, job_experts, job_columns, job_count, ids,
+                local_rank, assignments, packed_index, packed_token, packed_expert);
+        };
+        if (route_tiles <= 8) {
+            pack.template operator()<8>();
+        } else if (route_tiles <= 16) {
+            pack.template operator()<16>();
+        } else {
+            pack.template operator()<32>();
+        }
+        CUDA_CHECK(cudaGetLastError());
     } else {
-        scan(std::integral_constant<int, 1>{});
+        // With at least 16 tiles per stripe a full CTA amortizes the shared prefix.
+        const auto scan = [&](auto size) {
+            constexpr int stripes = decltype(size)::value;
+            scan_kernel<stripes><<<1, kExperts * stripes, 0, stream>>>(
+                tile_counts, route_tiles, tile_bases, offsets, job_experts, job_columns, job_count);
+        };
+        if (route_tiles >= 8 * 16) {
+            scan(std::integral_constant<int, 8>{});
+        } else {
+            scan(std::integral_constant<int, 1>{});
+        }
+        CUDA_CHECK(cudaGetLastError());
+        index_kernel<<<(assignments + 255) / 256, 256, 0, stream>>>(
+            ids, local_rank, tile_bases, assignments, packed_index, packed_token, packed_expert);
+        CUDA_CHECK(cudaGetLastError());
     }
-    CUDA_CHECK(cudaGetLastError());
-    index_kernel<<<(assignments + 255) / 256, 256, 0, stream>>>(
-        ids, local_rank, tile_bases, assignments, packed_index, packed_token, packed_expert);
-    CUDA_CHECK(cudaGetLastError());
 
     const Jobs jobs{job_experts, job_columns, job_count};
     if (options.route == Route::PrefillA16) {

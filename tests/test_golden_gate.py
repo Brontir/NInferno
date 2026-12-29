@@ -257,9 +257,19 @@ NOT_DECIDING = {
     "src/ops/wrapper/candidate_selector.cpp", "src/ops/wrapper/embedding.cpp",
     "src/ops/wrapper/gdn_input_proj.cpp", "src/ops/wrapper/linear_add.cpp",
     "src/ops/wrapper/linear_swiglu.cpp",
+    # The PLE return projection consumes the chosen BF16 Store schedule. It does not feed
+    # a new schedule or cost to the selector.
+    "src/ops/gemma4_fused/ple_projection.cu",
     # Inkling 2 asks for each original projection's route and combines launches only when both
     # answers use the same RegisterMma schedule. The selector never calls this consumer.
     "src/ops/inkling2/control_pair.cpp",
+    # The GDN emitter also consumes both selected Store routes. No selector calls it.
+    "src/ops/gdn_gating_proj/gdn_control_pair.cu",
+    # Gemma 4 PLE only consumes the gate projection's existing launch_answer. It fuses the
+    # epilogue for the returned RegisterMma schedule and cannot change the selector's answer.
+    # Gemma 4 emits a prepared q8_1 only for a GGML Vec answer. The ordinary GeGLU run
+    # still resolves its route. No selector calls this producer or reads its launch decision.
+    "src/ops/gemma4_fused/gemma4_fused.cu",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
     # the round's price: it asks the dispatch's rules which route a call takes, it gives none

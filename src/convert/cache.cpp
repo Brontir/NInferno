@@ -325,6 +325,33 @@ bool qwen4_gguf_normalizer_outdated(const std::filesystem::path& artifact, int r
     } catch (const std::exception&) { return false; }
 }
 
+// Revision 13's: a Qwen4 artifact from before it whose MTP block is in BF16. One of the options
+// that keep BF16 everywhere holds its text layers so too, and is as it was asked for. An unreadable
+// report: not.
+bool qwen4_mtp_block_outdated(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 13) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        if (report.at("components").at("text").at("config").value("model_type", std::string()) !=
+                "qwen4_moe_text" ||
+            report.contains("gguf")) {
+            return false;
+        }
+        bool block = false, text = false;
+        for (const auto& method : report.at("methods")) {
+            if (method.value("format", std::string()) != "bf16") { continue; }
+            for (const auto& name : method.at("parameters")) {
+                const auto& n = name.get_ref<const std::string&>();
+                block         = block || n == "mtp/layers/0/moe/experts/0/down";
+                text          = text || n == "text/layers/0/moe/experts/0/down";
+            }
+        }
+        return block && !text;
+    } catch (const std::exception&) { return false; }
+}
+
 // How a cached artifact stands to this converter's rules.
 struct Standing {
     int revision   = 1;
@@ -339,7 +366,8 @@ Standing standing_of(const std::filesystem::path& artifact) {
         if (stamp.ranking_missing) { out.head = DraftHead::Full; }
     } else if (stamp.revision < 3 || unquantized_drafter_attention(artifact) ||
                gguf_tokenizer_outdated(artifact, stamp.revision) ||
-               qwen4_gguf_normalizer_outdated(artifact, stamp.revision)) {
+               qwen4_gguf_normalizer_outdated(artifact, stamp.revision) ||
+               qwen4_mtp_block_outdated(artifact, stamp.revision)) {
         return out;
     } else {
         out.head = draft_head_at(artifact, stamp.revision);

@@ -201,6 +201,86 @@ __global__ void causal_short_merge_kernel(CausalPartialView partial, const std::
     }
 }
 
+// Two adjacent heads per CTA. Two warps cover one head, with one
+// aligned float4 per lane and live split. No cross-warp communication.
+template <class G, int Slots>
+__global__ void causal_gated_panel_merge_kernel(CausalPartialView partial,
+                                                const std::int32_t* positions,
+                                                const std::int32_t* valid_columns, int width,
+                                                CausalKvPartition partition, __nv_bfloat16* out,
+                                                const __nv_bfloat16* gate) {
+    static_assert(G::kHeadDim == 256 && (Slots == 4 || Slots == 8));
+    constexpr int Items = 4;
+    const int lane      = threadIdx.x & 31;
+    const int head      = blockIdx.x * 2 + threadIdx.x / 64;
+    if constexpr (G::QHeads % 2 != 0)
+        if (head >= G::QHeads) return;
+    const int d     = (threadIdx.x % 64) * Items;
+    const int batch = blockIdx.z, token = blockIdx.y;
+    const int column  = batch * width + token;
+    const auto output = causal_q_index<G>(head, d, column);
+    if (valid_columns && token >= valid_columns[batch]) {
+#pragma unroll
+        for (int i = 0; i < Items; ++i) {
+            const auto idx = output + i;
+            out[idx]       = causal_gated_output(0.f, gate ? gate + idx : nullptr);
+        }
+        return;
+    }
+    const auto stride = static_cast<std::int64_t>(width) * G::QHeads;
+    const auto base   = stride * partition.capacity * batch;
+    const auto stat   = base + causal_stat_index<G>(head, token, lane, width);
+    const float raw_m = lane < partition.capacity ? partial.maximum[stat] : -CUDART_INF_F;
+    const float raw_l = lane < partition.capacity ? partial.sum[stat] : 0.f;
+    const int window  = positions[batch * width + (partition.aligned ? token : width - 1)] + 1;
+    const int active =
+        partition.aligned ? CausalKvPartition::aligned_active(window) : partition.active(window);
+    const int n      = min(active, partition.capacity);
+    const auto start = partial.acc + base * 256 + causal_partial_index<G>(head, d, token, 0, width);
+    float4 values[Slots]{};
+#pragma unroll
+    for (int s = 0; s < Slots; ++s)
+        if (s < n) values[s] = load_vec<float4>(start + s * stride * 256);
+
+    __nv_bfloat16 gates[Items]{};
+    if (gate) {
+#pragma unroll
+        for (int i = 0; i < Items; ++i) gates[i] = gate[output + i];
+    }
+    // The full-warp XOR tree first pairs each live lane with empty
+    // lanes. Retain the first fmaxf against -inf even for a NaN.
+    const float m      = lane < n ? raw_m : -CUDART_INF_F;
+    const float l      = lane < n ? raw_l : 0.f;
+    const float max_m  = warp_max<Slots>(fmaxf(m, -CUDART_INF_F));
+    const float weight = l > 0.f && max_m > -CUDART_INF_F ? expf(m - max_m) : 0.f;
+    const float total  = __shfl_sync(kFullWarpMask, warp_sum<Slots>(l * weight), 0);
+    float sums[Items]{};
+#pragma unroll
+    for (int s = 0; s < Slots; ++s) {
+        const float w = __shfl_sync(kFullWarpMask, weight, s);
+        if (w != 0.f) {
+            sums[0] += values[s].x * w;
+            sums[1] += values[s].y * w;
+            sums[2] += values[s].z * w;
+            sums[3] += values[s].w * w;
+        }
+    }
+#pragma unroll
+    for (float& x : sums) x = total > 0.f ? x / total : 0.f;
+#pragma unroll
+    for (int i = 0; i < Items; i += 2) {
+        const auto a = causal_gated_output(sums[i], gate != nullptr, gates[i]);
+        const auto b = causal_gated_output(sums[i + 1], gate != nullptr, gates[i + 1]);
+        auto* dst    = out + output + i;
+        if ((reinterpret_cast<std::uintptr_t>(out) & 3u) == 0) {
+            store_vec(dst, __halves2bfloat162(a, b));
+        } else {
+            dst[0] = a;
+            dst[1] = b;
+        }
+    }
+}
+
 // AlignedCapable: the call site may pass an aligned partition (the parallel tiles of the invariant
 // route profile); only those sites build the aligned merge.
 template <class G, class S, bool MultiBatch, bool Masked, bool InverseRotation,
@@ -219,6 +299,16 @@ void launch_causal_natural_merge(const CausalAttentionOperands& p,
         if (partition.capacity <= 8 && (AlignedCapable || !partition.aligned)) {
             const dim3 grid(G::QHeads * 4, p.width, p.batch);
             const auto fold = [&]<int Slots>() {
+                // A panel CTA handles two heads. Keep the latency-oriented
+                // path for decode and for grids smaller than one wave.
+                if (p.gate && p.width > 1 &&
+                    static_cast<std::int64_t>(G::QHeads) * columns >= 2LL * device_class().sms) {
+                    const dim3 panels((G::QHeads + 1) / 2, p.width, p.batch);
+                    causal_gated_panel_merge_kernel<G, Slots><<<panels, 128, 0, stream>>>(
+                        partial, p.positions, Masked ? valid_columns : nullptr, p.width, partition,
+                        p.out, p.gate);
+                    return;
+                }
                 causal_short_merge_kernel<G, Slots><<<grid, 32, 0, stream>>>(
                     partial, p.positions, Masked ? valid_columns : nullptr, p.width, partition,
                     p.out, p.gate);

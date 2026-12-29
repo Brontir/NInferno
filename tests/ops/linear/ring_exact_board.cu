@@ -2,6 +2,7 @@
 
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/device_class.h"
 #include "ops/generic/generic_gemm.cuh"
 #include "ops/generic/generic_ring_quantize.cuh"
 
@@ -62,11 +63,11 @@ Planes quantized(int planes, const std::vector<std::uint16_t>& x, int ldx, int k
                                         .sums   = mins > 0 ? static_cast<std::uint16_t*>(sums.p)
                                                            : nullptr,
                                         .parts  = static_cast<uint4*>(left.p)};
-    const auto kernel = planes == 1 ? generic::ring::ring_quantize_kernel<>
-                                    : generic::ring::ring_quantize_exact_kernel<>;
-    kernel<<<generic::ring_quantizer_ctas(k, tokens, parts), generic::kRingQuantizeThreads>>>(
-        static_cast<const __nv_bfloat16*>(in.p), ldx, k, tokens, columns, {pair, order, mins}, out,
-        parts);
+    const auto q      = generic::ring::quantizer(planes, ldx, k, tokens, parts, {pair, order, mins},
+                                                 device_class().sms);
+    const auto kernel = q.kernel;
+    kernel<<<q.ctas, q.threads>>>(static_cast<const __nv_bfloat16*>(in.p), ldx, k, tokens, columns,
+                                  {pair, order, mins}, out, parts);
     CUDA_CHECK(cudaGetLastError());
     return {download<std::uint8_t>(codes), download<float>(scales), download<std::uint16_t>(sums),
             download<std::uint32_t>(left)};

@@ -22,6 +22,18 @@ __device__ __forceinline__ void warp_max_each(float (&x)[Values]) {
     }
 }
 
+// Four signed V codes. The biased bytes become the low bits of exact
+// FP16 values 1024..1279. Subtract the bias before the one rounding multiply.
+__device__ __forceinline__ uint2 grouped_values4(unsigned raw, __half2 scale) {
+    const unsigned biased = raw ^ 0x80808080U;
+    const unsigned lo     = __byte_perm(biased, 0x64646464U, 0x4140);
+    const unsigned hi     = __byte_perm(biased, 0x64646464U, 0x4342);
+    const __half2 offset  = __float2half2_rn(1152.0F);
+    const __half2 a       = __hmul2(__hsub2(load_vec<__half2>(&lo), offset), scale);
+    const __half2 b       = __hmul2(__hsub2(load_vec<__half2>(&hi), offset), scale);
+    return make_uint2(load_vec<unsigned>(&a), load_vec<unsigned>(&b));
+}
+
 // Native INT8 QK accumulates each G64 group in INT32, then applies Q/K scales in FP32.
 // PV dequantizes represented V to FP16 and accumulates in FP32.
 //
@@ -69,6 +81,9 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
     constexpr int QkNtPerWarp          = QKNt / QkSplit;
     constexpr int ProducerThreads      = QkWarps * 32;
     constexpr int VLoaderThreads       = Threads - ProducerThreads;
+    // Over four eight-code packets per V loader. Lighter tiles keep their register budget.
+    constexpr bool PackedV =
+        Decode && !ParallelQueries && QkSplit == 2 && Bc == 32 && 4 * VLoaderThreads < Bc * (D / 8);
     constexpr float Log2E              = kLog2E;
     constexpr unsigned FullMask        = 0xffffffffu;
 
@@ -660,7 +675,6 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
 #pragma unroll
             for (int jt = 0; jt < QkNtPerWarp; ++jt) {
                 const int col0  = (nt_begin + jt) * 8 + 2 * lid;
-                const int col1  = col0 + 1;
                 const float p00 = (nm0 > -CUDART_INF_F && score[jt][0] > -CUDART_INF_F)
                                       ? causal_exp_difference(score[jt][0], nm0, Log2E)
                                       : 0.0f;
@@ -675,12 +689,23 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
                                       : 0.0f;
                 bl0 += p00 + p01;
                 bl1 += p10 + p11;
-                p_sw[gid * Bc + causal_probability_swizzle<Bc>(gid, col0)] = __float2half_rn(p00);
-                p_sw[gid * Bc + causal_probability_swizzle<Bc>(gid, col1)] = __float2half_rn(p01);
-                p_sw[(gid + 8) * Bc + causal_probability_swizzle<Bc>(gid + 8, col0)] =
-                    __float2half_rn(p10);
-                p_sw[(gid + 8) * Bc + causal_probability_swizzle<Bc>(gid + 8, col1)] =
-                    __float2half_rn(p11);
+                if constexpr (PackedV) {
+                    // The swizzle preserves the low bit of each adjacent column pair.
+                    store_vec(&p_sw[gid * Bc + causal_probability_swizzle<Bc>(gid, col0)],
+                              __floats2half2_rn(p00, p01));
+                    store_vec(&p_sw[(gid + 8) * Bc + causal_probability_swizzle<Bc>(gid + 8, col0)],
+                              __floats2half2_rn(p10, p11));
+                } else {
+                    const int col1 = col0 + 1;
+                    p_sw[gid * Bc + causal_probability_swizzle<Bc>(gid, col0)] =
+                        __float2half_rn(p00);
+                    p_sw[gid * Bc + causal_probability_swizzle<Bc>(gid, col1)] =
+                        __float2half_rn(p01);
+                    p_sw[(gid + 8) * Bc + causal_probability_swizzle<Bc>(gid + 8, col0)] =
+                        __float2half_rn(p10);
+                    p_sw[(gid + 8) * Bc + causal_probability_swizzle<Bc>(gid + 8, col1)] =
+                        __float2half_rn(p11);
+                }
             }
             bl0 = warp_sum<4>(bl0, FullMask);
             bl1 = warp_sum<4>(bl1, FullMask);
@@ -689,13 +714,16 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
                     qk_red_s[(QkSplit + qk_half) * Br + row0] = bl0;
                     qk_red_s[(QkSplit + qk_half) * Br + row1] = bl1;
                 }
-                asm volatile("bar.sync 1, %0;" ::"r"(ProducerThreads) : "memory");
-                bl0 = qk_red_s[2 * Br + row0] + qk_red_s[3 * Br + row0];
-                bl1 = qk_red_s[2 * Br + row1] + qk_red_s[3 * Br + row1];
+                if constexpr (!PackedV) {
+                    asm volatile("bar.sync 1, %0;" ::"r"(ProducerThreads) : "memory");
+                    bl0 = qk_red_s[2 * Br + row0] + qk_red_s[3 * Br + row0];
+                    bl1 = qk_red_s[2 * Br + row1] + qk_red_s[3 * Br + row1];
+                }
             }
-
-            l0 = l0 * alpha0 + bl0;
-            l1 = l1 * alpha1 + bl1;
+            if constexpr (!PackedV) {
+                l0 = l0 * alpha0 + bl0;
+                l1 = l1 * alpha1 + bl1;
+            }
             m0 = nm0;
             m1 = nm1;
             if (lid == 0 && qk_half == 0) {
@@ -711,8 +739,16 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
                 const int d     = dc * 8;
                 const int key   = k0 + key_l;
                 __half* dst     = &v_f16[key_l * D + causal_swizzle(key_l, d)];
-                if (key >= split_start && key < key_end) {
-                    const int grp = d >> 6;
+                if constexpr (PackedV) {
+                    // issue_kv_tile fills both the codes and scales of absent keys with zeros.
+                    const int grp       = d >> 6;
+                    const __half2 scale = __half2half2(v_scale_s[key_l * Groups + grp]);
+                    const uint2 raw     = load_vec<uint2>(&v_i8[key_l * D + d]);
+                    const uint2 lo      = grouped_values4(raw.x, scale);
+                    const uint2 hi      = grouped_values4(raw.y, scale);
+                    store_vec(dst, make_uint4(lo.x, lo.y, hi.x, hi.y));
+                } else if (key >= split_start && key < key_end) {
+                    const int grp     = d >> 6;
                     const float vs    = __half2float(v_scale_s[key_l * Groups + grp]);
                     const int2 raw    = load_vec<int2>(&v_i8[key_l * D + d]);
                     const auto* codes = reinterpret_cast<const std::int8_t*>(&raw);
@@ -749,6 +785,17 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
         __half* p_consumer          = &p_s[consumer_row_base * Bc];
         const float alpha0          = alpha_s[consumer_row_base + gid];
         const float alpha1          = alpha_s[consumer_row_base + gid + 8];
+        if constexpr (PackedV) {
+            // The CTA barrier has published both sum halves and alpha.
+            // Only the first warp of each row tile writes denominator statistics.
+            if (warp < RowTiles) {
+                const int r0 = consumer_row_base + gid, r1 = r0 + 8;
+                const float bl0 = qk_red_s[2 * Br + r0] + qk_red_s[3 * Br + r0];
+                const float bl1 = qk_red_s[2 * Br + r1] + qk_red_s[3 * Br + r1];
+                l0              = l0 * alpha0 + bl0;
+                l1              = l1 * alpha1 + bl1;
+            }
+        }
 #pragma unroll
         for (int n = 0; n < PVNtPerWarp; ++n) {
             acc[n][0] *= alpha0;
@@ -757,9 +804,11 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
             acc[n][3] *= alpha1;
         }
 
+        // Each n consumes K in order. With enough V to convert per thread, reuse
+        // a single probability fragment across the warp's output columns.
+        constexpr int Cols = PackedV ? PVNtPerWarp : 1;
 #pragma unroll
-        for (int n = 0; n < PVNtPerWarp; ++n) {
-            const int global_n = consumer_slice * PVNtPerWarp + n;
+        for (int first = 0; first < PVNtPerWarp; first += Cols) {
 #pragma unroll
             for (int k = 0; k < PVKs; ++k) {
                 unsigned pf[4];
@@ -767,13 +816,18 @@ __launch_bounds__(Schedule::kBoundThreads, Schedule::kMinBlocks) __global__
                 ldmatrix_x4(pf[0], pf[1], pf[2], pf[3],
                             smem_addr(&p_consumer[a_rowoff * Bc +
                                                   causal_probability_swizzle<Bc>(a_rowoff, pcol)]));
-                unsigned vf[2];
-                const int vrow = k * 16 + b_koff + b_rin;
-                const int vcol = global_n * 8;
-                ldmatrix_x2_t(vf[0], vf[1],
-                              smem_addr(&v_f16[vrow * D + causal_swizzle(vrow, vcol)]));
-                mma_f16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], pf[0], pf[1], pf[2], pf[3],
-                        vf[0], vf[1]);
+#pragma unroll
+                for (int j = 0; j < Cols; ++j) {
+                    unsigned vf[2];
+                    const int n        = first + j;
+                    const int global_n = consumer_slice * PVNtPerWarp + n;
+                    const int vrow     = k * 16 + b_koff + b_rin;
+                    const int vcol     = global_n * 8;
+                    ldmatrix_x2_t(vf[0], vf[1],
+                                  smem_addr(&v_f16[vrow * D + causal_swizzle(vrow, vcol)]));
+                    mma_f16(acc[n][0], acc[n][1], acc[n][2], acc[n][3], pf[0], pf[1], pf[2], pf[3],
+                            vf[0], vf[1]);
+                }
             }
         }
         if (has_next) { ninferno::ops::cp_wait<0>(); }

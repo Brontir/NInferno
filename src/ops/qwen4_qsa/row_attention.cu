@@ -79,8 +79,12 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                     q, view, rows, row_blocks, words, partials, scale_l2, gate, out);
             };
             if constexpr (!Whole) {
-                if (words > 1 && words <= 32)
-                    issue(qsa_row_kernel<Group, false, kWarps, true>);
+                if (words > 1 && words <= 32) issue(qsa_row_kernel<Group, false, kWarps, 1>);
+                // Up to half a wave (four resident CTAs per SM), the bitmap
+                // barriers are exposed. A larger grid hides them between CTAs.
+                else if (words > 32 && words <= 64 &&
+                         count * kRowKvHeads * kRowSplits <= 2 * execution.multiprocessor_count)
+                    issue(qsa_row_kernel<Group, false, kWarps, 2>);
                 else
                     issue(kernel);
             } else
@@ -92,6 +96,9 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                     qsa_live_row_merge_kernel<Group, true>
                         <<<(count * heads + 3) / 4, 128, 0, stream>>>(partials, rows, count,
                                                                       scale_l2, gate, out, words);
+                else if (gate && words >= kRowSplits - 1)
+                    qsa_gated_row_merge_kernel<Group>
+                        <<<count * heads, 64, 0, stream>>>(partials, rows, scale_l2, gate, out);
                 else if (gate || words <= 8)
                     qsa_live_row_merge_kernel<Group><<<(count * heads + 3) / 4, 128, 0, stream>>>(
                         partials, rows, count, scale_l2, gate, out);
