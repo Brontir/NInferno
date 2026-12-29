@@ -26,15 +26,17 @@ std::vector<Invocation> a16_capacity_calls() {
     return calls;
 }
 
-int run_fp8_a16() {
+int run_fp8_a16(QType qtype) {
+    const WeightGenerator make_weight =
+        qtype == QType::FP8_E4M3FN_ROW_F32 ? make_fp8_f32_weight : make_fp8_weight;
     const auto attn_invocations = a16_capacity_calls();
-    int failures                = run_shape("FP8_A16", ActivationCompute::A16, make_fp8_weight,
+    int failures                = run_shape("FP8_A16", ActivationCompute::A16, make_weight,
                                             {14336, 5120, 811U, Comparison::Sampled, true, attn_invocations});
     const auto gdn_invocations  = a16_capacity_calls();
-    failures += run_shape("FP8_A16", ActivationCompute::A16, make_fp8_weight,
+    failures += run_shape("FP8_A16", ActivationCompute::A16, make_weight,
                           {16384, 5120, 817U, Comparison::Sampled, true, gdn_invocations});
     const auto mlp_invocations = a16_capacity_calls();
-    failures += run_shape("FP8_A16", ActivationCompute::A16, make_fp8_weight,
+    failures += run_shape("FP8_A16", ActivationCompute::A16, make_weight,
                           {34816, 5120, 821U, Comparison::Sampled, true, mlp_invocations});
     std::vector<Invocation> vocabulary_invocations{
         Invocation{1, CallForm::A16Convenience, ops::LinearPolicy::A16Only},
@@ -66,7 +68,7 @@ int run_fp8_a16() {
         vocabulary_invocations.push_back({t, CallForm::Policy, ops::LinearPolicy::A16Only});
     for (int t : {7, 25, 41, 65, 128})
         vocabulary_invocations.push_back({t, CallForm::Policy, ops::LinearPolicy::A16Only, true});
-    failures += run_shape("FP8_A16", ActivationCompute::A16, make_fp8_weight,
+    failures += run_shape("FP8_A16", ActivationCompute::A16, make_weight,
                           {248320, 5120, 823U, Comparison::Sampled, true, vocabulary_invocations});
     constexpr std::array vocabulary_policies{
         ops::LinearPolicy::A16Only,
@@ -75,11 +77,11 @@ int run_fp8_a16() {
     };
     for (const ops::LinearPolicy policy : vocabulary_policies) {
         try {
-            const std::size_t capacity = ops::linear_workspace_capacity_bytes(
-                QType::FP8_E4M3FN_ROW_BF16, 248320, 5120, policy, 1, 2048);
+            const std::size_t capacity =
+                ops::linear_workspace_capacity_bytes(qtype, 248320, 5120, policy, 1, 2048);
             // Only Volta's prefill weight decode for CUTLASS (zero elsewhere).
             const std::size_t volta = ops::detail::generic::volta_prefill_workspace_bytes(
-                QType::FP8_E4M3FN_ROW_BF16, 248320, 5120, 2048, false);
+                qtype, 248320, 5120, 2048, false);
             if (capacity != volta) {
                 std::cerr << "FP8 vocabulary A16 route reported workspace " << capacity
                           << " beyond the Volta weight decode " << volta << '\n';
@@ -91,14 +93,14 @@ int run_fp8_a16() {
         }
     }
     const auto residual6144_invocations = a16_capacity_calls();
-    failures += run_shape("FP8_A16", ActivationCompute::A16, make_fp8_weight,
+    failures += run_shape("FP8_A16", ActivationCompute::A16, make_weight,
                           {5120, 6144, 827U, Comparison::Sampled, true, residual6144_invocations});
     const auto residual17408_invocations = a16_capacity_calls();
     failures +=
-        run_shape("FP8_A16", ActivationCompute::A16, make_fp8_weight,
+        run_shape("FP8_A16", ActivationCompute::A16, make_weight,
                   {5120, 17408, 829U, Comparison::Sampled, true, residual17408_invocations});
 
-    auto packed = make_fp8_weight(14336, 5120, 831U);
+    auto packed = make_weight(14336, 5120, 831U);
     try {
         (void)ops::detail::validate_fp8_weight(packed.weight, "FP8 validator test");
     } catch (const std::exception& error) {
@@ -123,7 +125,7 @@ int run_fp8_a16() {
     expect_invalid("payload bound", invalid);
     for (auto [n, k] : {std::pair{14336, 5120}, std::pair{16384, 5120}, std::pair{34816, 5120},
                         std::pair{248320, 5120}, std::pair{5120, 6144}, std::pair{5120, 17408}}) {
-        failures += verify_workspace_envelopes(QType::FP8_E4M3FN_ROW_BF16, n, k);
+        failures += verify_workspace_envelopes(qtype, n, k);
     }
     return failures;
 }
@@ -136,7 +138,8 @@ int main() {
         return 77;
     }
     try {
-        const int failures = run_fp8_a16();
+        const int failures =
+            run_fp8_a16(QType::FP8_E4M3FN_ROW_BF16) + run_fp8_a16(QType::FP8_E4M3FN_ROW_F32);
         std::cout << (failures == 0 ? "OK" : "FAIL") << " FP8 A16 Linear\n";
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {

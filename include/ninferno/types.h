@@ -557,6 +557,9 @@ struct EngineOptions {
     std::uint32_t pending_timeout_ms   = 600000;
     // Admit waiting requests while others prefill; the prefilling requests take chunks in turn.
     bool concurrent_prefill = false;
+    // The share of the GPU, in percent (0 to 90), that decoding requests keep while a longer prompt
+    // is read. 0: one round a chunk, and the chunk at its full width.
+    std::uint32_t answer_share         = 20;
     std::uint32_t prefill_chunk        = 1024;
     // true: prefill_chunk is the widest chunk, and an automatic max_context that stays below its
     // floor (runtime/engine/kv_capacity.h: 8192 tokens, or the model's own when smaller) with it

@@ -533,7 +533,7 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
     options.max_context             = random.of({2048U, 4096U, 8192U});
     options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(
         options.max_context + 64U * random.from(0, options.max_context / 64U * (lanes - 1U)));
-    options.prefill_chunk                  = random.of({128U, 256U, 1024U});
+    options.prefill_chunk                  = random.of({128U, 256U, 1024U, 4096U});
     options.concurrent_prefill             = random.chance(30);
     options.kv_lease_window                = random.of({0U, 64U, 256U});
     options.max_pending_requests           = 16;

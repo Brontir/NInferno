@@ -161,6 +161,26 @@ int main() {
               "16-step rounds were owed as many rounds as one-step rounds");
     }
 
+    // Beside running answers (--answer-share): a chunk owes them their share of the time both take,
+    // and is halved until it is short enough, down to kBesideChunkTokens.
+    check(answer_share_credit(80'000'000, 20) == 20'000'000 &&
+              answer_share_credit(80'000'000, 0) == 0 &&
+              answer_share_credit(1'000, 100) == answer_share_credit(1'000, kMaximumAnswerShare),
+          "the answers' share of a chunk changed");
+    for (const std::uint32_t chunk : {128U, 1024U, 1408U, 2048U, 4096U, 8192U}) {
+        for (const std::uint64_t token_ns : {0ULL, 31'000ULL, 64'000ULL, 1'000'000ULL}) {
+            const std::uint32_t beside = beside_chunk_tokens(chunk, token_ns);
+            check(beside % 128 == 0 && beside <= chunk &&
+                      beside >= std::min(chunk, kBesideChunkTokens) &&
+                      (beside * token_ns <= kBesideChunkNs || beside / 2 < kBesideChunkTokens),
+                  "a chunk beside answers has the wrong width");
+            check(beside == chunk || 2 * beside * token_ns > kBesideChunkNs,
+                  "a chunk beside answers is narrower than it has to be");
+        }
+    }
+    check(beside_chunk_tokens(4096, 31'000) == 4096 && beside_chunk_tokens(4096, 64'000) == 2048,
+          "the chunk of an RTX 5090 or 4090 beside answers changed");
+
     std::cout << (failures ? "FAIL" : "OK") << " interleave_cost\n";
     return failures ? 1 : 0;
 }

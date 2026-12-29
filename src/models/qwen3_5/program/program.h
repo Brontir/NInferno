@@ -726,6 +726,9 @@ struct PrefillProgress {
     // The unit's prefill work from its own shape (calls, tokens, attention pairs from its start
     // position, the images it encoded): the Engine prices it to share the GPU with decode.
     runtime::PrefillWork work;
+    // What the unit takes of the admission plan's service units, one a full chunk: none where a
+    // narrower chunk leaves as many of them to go.
+    std::uint64_t service_units           = 1;
     bool complete                         = false;
     // The unit ended inside an image whose encoded output stays in the Program's one Vision
     // handoff region: no other request's prefill may run before this one's next unit (it would
@@ -940,10 +943,13 @@ public:
     // Resource planning (admission, captures) must not seal against that window.
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] DecodePacingFacts decode_pacing() const noexcept;
-    // masks: constrained-decoding source for this unit's single row, or null.
-    [[nodiscard]] PrefillProgress
-    advance_prefill(SequenceHandle sequence, runtime::ExecutionTiming* failed_timing = nullptr,
-                    runtime::TokenMaskSource* masks = nullptr);
+    // masks: constrained-decoding source for this unit's single row, or null. widest: the most
+    // tokens the unit's calls take, where that is less than the Program's own chunk (0: it is not).
+    [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
+                                                  runtime::ExecutionTiming* failed_timing = nullptr,
+                                                  runtime::TokenMaskSource* masks         = nullptr,
+                                                  std::uint32_t widest                    = 0);
+    [[nodiscard]] std::uint32_t prefill_chunk() const noexcept;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                     const SharedPrefixHandle* replacement,
