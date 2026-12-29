@@ -123,7 +123,8 @@ void DenseExecution::validate_options(DeviceContext& device, const EngineOptions
     }
     qwen3_5::detail::validate_state_storage(
         dense::state_shape(c_, nullptr, 0, 0, traits_.public_tokens), options);
-    qwen3_5::detail::validate_program_options(options, traits_.max_positions, 0);
+    qwen3_5::detail::validate_program_options(options, traits_.max_positions, 0,
+                                              traits_.copy_rounds);
     try {
         require_device_support(device.device_class(), {.mma_bf16 = true},
                                "dense decoder family runtime");

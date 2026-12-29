@@ -236,7 +236,8 @@ struct SpeculativeOptions {
     // greedy output is unchanged under --activations exact, and in the default mode but where a
     // round of another width settles a near tie otherwise. A round whose chain holds copied drafts
     // feeds no watchdog. MTP rounds of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4 verify them, and DFlash2
-    // rounds of those with side drafts; an explicit nonzero value is refused elsewhere. They pay
+    // rounds of those with side drafts; the dense decoders' DFlash2 rounds a copy alone. An
+    // explicit nonzero value is refused elsewhere. They pay
     // most where the output repeats its context (edits of a given text, summaries).
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;

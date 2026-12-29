@@ -676,7 +676,8 @@ DType recurrent_state_dtype(RecurrentStateStorage storage) noexcept {
     return DType::FP32;
 }
 
-SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy_rounds) {
+SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative,
+                                       models::CopyRounds copy_rounds) {
     if (speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto) {
         return speculative;
     }
@@ -685,7 +686,7 @@ SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy
     return speculative;
 }
 
-SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
+SpeculativeOptions resolve_windows(const EngineOptions& options, models::CopyRounds copy_rounds,
                                    bool side_drafts) {
     SpeculativeOptions speculative = options.speculative;
     if (!side_drafts || options.activations == ActivationMode::Exact) {
@@ -694,7 +695,8 @@ SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_round
     return resolve_copy_window(std::move(speculative), copy_rounds);
 }
 
-SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bool copy_rounds,
+SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
+                                                models::CopyRounds copy_rounds,
                                                 std::int32_t multiprocessor_count,
                                                 bool graph_memory_held, bool side_drafts) {
     const SpeculativeOptions speculative = resolve_windows(options, copy_rounds, side_drafts);

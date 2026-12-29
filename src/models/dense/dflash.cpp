@@ -214,25 +214,33 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
         const auto window =
             static_cast<std::int32_t>(qwen3_5::detail::speculative_round_window(plan, rows));
         if (window == 0) { continue; }
+        // The drafter's chain; a copy alone is a wider window without one.
+        const auto chain           = static_cast<std::int32_t>(std::min(
+            static_cast<std::uint32_t>(window), qwen3_5::detail::masked_draft_chain(plan)));
         const std::int32_t columns = (window + 1) * batch;
         const std::size_t verify =
             (place_taps(c_, columns) ? 0
                                      : carved(std::int64_t(traits_.draft_feature_rows) * columns)) +
             DensePass::workspace_bytes(model_, context, columns, columns);
-        // DFlash2 accepts against the selector's proposal distribution (the sparse form).
-        const std::size_t accept =
-            drafter_->config().dflash2
-                ? ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-                      traits_.public_tokens, {false}, 1, window, batch, batch)
-                : ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                      traits_.public_tokens, 1, window, batch, batch);
+        // DFlash2 accepts against the selector's proposal distribution (the sparse form), but for a
+        // copy.
+        std::size_t accept = 0;
+        if (drafter_->config().dflash2) {
+            accept = ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
+                traits_.public_tokens, {false}, 1, chain, batch, batch);
+        }
+        if (!drafter_->config().dflash2 || window > chain) {
+            accept =
+                std::max(accept, ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                                     traits_.public_tokens, 1, window, batch, batch));
+        }
         // A row that ends appends every column its round may have brought.
         std::size_t append = 0;
         for (const std::uint32_t width : qwen3_5::detail::launched_widths(plan, rows)) {
             append = std::max(append,
                               dflash_context_bytes(static_cast<std::int32_t>(width), batch, true));
         }
-        const std::size_t proposal = dflash_proposal_bytes(plan.capacity, window, batch);
+        const std::size_t proposal = dflash_proposal_bytes(plan.capacity, chain, batch);
         out.dflash_round_append    = std::max(out.dflash_round_append, append);
         out.dflash_round           = std::max({out.dflash_round, append, proposal, verify, accept});
     }
@@ -814,7 +822,8 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
     return [this, &state, batch_size, k, envelopes, target_envelope] {
         if (drafter_ == nullptr || batch_size <= 0 ||
             batch_size > static_cast<std::int32_t>(kMaximumConcurrency) || k == 0 ||
-            k + 1U > static_cast<std::uint32_t>(drafter_->config().block_size)) {
+            (state.alone ? !qwen3_5::holds_rows(static_cast<std::uint64_t>(batch_size), k)
+                         : k + 1U > static_cast<std::uint32_t>(drafter_->config().block_size))) {
             throw std::logic_error("dense DFlash decode batch is out of range");
         }
         program::ExecutionCore& core      = state.execution;
@@ -839,7 +848,8 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         Tensor destinations     = frame.state_destination_slots.slice(0, 0, b);
         Tensor append_positions = frame.append_positions.slice(1, 0, b);
         Tensor append_counts    = frame.append_counts.slice(0, 0, b);
-        Tensor drafts           = frame.draft_tokens.slice(1, 0, b);
+        // A copy alone brings its drafts with it.
+        Tensor drafts           = (state.alone ? frame.copies : frame.draft_tokens).slice(1, 0, b);
         Tensor verify_ids       = frame.verify_ids.slice(1, 0, b);
         Tensor verify_positions = frame.verify_positions.slice(1, 0, b);
         Tensor target_tokens    = frame.target_argmax.slice(1, 0, b);
@@ -861,26 +871,31 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
             // in that order while resolving lane ownership and padding the prefix.
             const auto& dc  = drafter_->config();
             const auto taps = static_cast<std::int32_t>(dc.taps.size());
-            Tensor compact  = split_features_ && width <= dc.sliding_window
-                                  ? work.alloc(DType::BF16, {c_.hidden_size, width, b, taps})
-                                  : work.alloc(DType::BF16, {features, width, b});
-            ops::prepare_ragged_prefix(pending, active_lanes, context_starts, frontiers, compact,
-                                       append_positions, append_counts, s);
+            // The columns this launch appends (LaunchWindow::append).
+            const std::int32_t append = append_positions.ne[0];
+            Tensor compact            = split_features_ && append <= dc.sliding_window
+                                            ? work.alloc(DType::BF16, {c_.hidden_size, append, b, taps})
+                                            : work.alloc(DType::BF16, {features, append, b});
+            ops::prepare_ragged_prefix(pending.slice(1, 0, append), active_lanes, context_starts,
+                                       frontiers, compact, append_positions, append_counts, s);
             append_context(core, state.dflash, compact, append_positions, append_counts,
                            destinations, dflash_rows, envelopes.append);
         }
 
-        propose(state, b, k, envelopes);
+        if (!state.alone) { propose(state, b, k, envelopes); }
         ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                verify_positions, s);
         // The drafts reach the host now, stamped with the round's epoch, so the host computes a
         // constrained row's verify masks along them while the target verifies
-        // (fill_dflash_draft_masks waits for the stamp).
-        ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(), s);
-        ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
-                                 static_cast<const unsigned char*>(frame.ingress.data) +
-                                     offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
-                                 sizeof(std::uint32_t), s);
+        // (fill_dflash_draft_masks waits for the stamp). No such row goes with a copy alone.
+        if (!state.alone) {
+            ops::copy_to_pinned_host(state.host_egress.drafts.data(), drafts.data, drafts.bytes(),
+                                     s);
+            ops::copy_to_pinned_host(&state.host_egress.drafts_epoch,
+                                     static_cast<const unsigned char*>(frame.ingress.data) +
+                                         offsetof(qwen3_5::DFlashDecodeIngress, round_epoch),
+                                     sizeof(std::uint32_t), s);
+        }
         DecodeGraphDefinition::seam(s);
 
         // The target's verify under the policy plain decode runs: each row's anchor and first
@@ -923,7 +938,7 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         }
         {
             auto scope = work.scope();
-            if (frame.proposal_q.data != nullptr) {
+            if (frame.proposal_q.data != nullptr && !state.alone) {
                 ops::speculative_accept_sparse_drafts(
                     target_tokens, target_logits, drafts, frame.candidate_ids.slice(2, 0, b),
                     frame.proposal_q.slice(2, 0, b), extents, frontiers, anchors, licensed_tokens,

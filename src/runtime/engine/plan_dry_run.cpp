@@ -583,7 +583,7 @@ PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
     // The options a start plans this rung with (construct_or_plan, planned_at), its launch windows
     // resolved by the family's rule as the start's planner resolves them
     // (sequence_planning_inputs).
-    const bool copy_rounds                   = detail::family_copy_rounds(model.state.family);
+    const models::CopyRounds copy_rounds     = detail::family_copy_rounds(model.state.family);
     const bool side_drafts                   = detail::family_side_drafts(model.state.family);
     EngineOptions planned                    = options;
     planned.max_context                      = rung.max_context;

@@ -73,11 +73,11 @@ void validate_target_options(const execution::Parameters& parameters, DeviceCont
         qwen3_5_state_shape(parameters.model.config(),
                             dimension(parameters.model.resources().public_token_count)),
         options);
-    validate_program_options(options, parameters.model.config().text.max_position_embeddings,
-                             kMaximumMtpDraftTokens, true,
-                             family_side_drafts(parameters.model.config().text.qwen4
-                                                    ? models::StateFamily::Qwen4
-                                                    : models::StateFamily::Qwen35));
+    validate_program_options(
+        options, parameters.model.config().text.max_position_embeddings, kMaximumMtpDraftTokens,
+        family_copy_rounds(models::StateFamily::Qwen35),
+        family_side_drafts(parameters.model.config().text.qwen4 ? models::StateFamily::Qwen4
+                                                                : models::StateFamily::Qwen35));
     if (!options.speculative.drafter.empty()) {
         throw std::invalid_argument("Qwen3.5 artifacts carry their own drafter");
     }
@@ -126,8 +126,8 @@ std::unique_ptr<SequencePlanImpl> build_sequence_candidate(const SequencePlannin
 } // namespace
 
 void validate_program_options(const EngineOptions& options, std::uint64_t max_positions,
-                              std::uint32_t maximum_mtp_draft_tokens, bool copy_rounds,
-                              bool side_drafts) {
+                              std::uint32_t maximum_mtp_draft_tokens,
+                              models::CopyRounds copy_rounds, bool side_drafts) {
     if (maximum_mtp_draft_tokens > kMtpDecodeMaximumDrafts) {
         throw std::logic_error("a family's MTP depth exceeds the Program's MTP round domain");
     }
@@ -189,7 +189,8 @@ void validate_program_options(const EngineOptions& options, std::uint64_t max_po
         if (!copies_run(resolve_windows(options, copy_rounds, side_drafts), copy_rounds)) {
             throw std::invalid_argument(
                 "copies (--ngram-draft-tokens) need MTP speculation, or DFlash2 with side drafts, "
-                "on a model whose round runs them (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4)");
+                "on a model whose round runs them (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4), or DFlash2 "
+                "on a dense decoder (Muse Glimmer 1.5)");
         }
         if (options.speculative.ngram_draft_tokens <= deepest ||
             options.speculative.ngram_draft_tokens > kMaximumCopyDrafts ||
