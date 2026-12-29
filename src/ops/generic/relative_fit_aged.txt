@@ -20,4 +20,4 @@
 75 5739493a1c44e4013449a111758d78c55ac173519c00c783d5fea682f97f1f06  IQ1_S half trits (#2181). Only the four latency instances change. Schedule replay matches. Re-race them before a release refit.
 86 d2191984660175816dba0b939089a71ed5f1ad4e945270e54ad52c42d54a7a51  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
 89 e80a0482a7590f3c14326b2df987d05468dfd6b925ec6398ead3f147493e2ab8  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
-120 b3691e249dc670cd3f898ef8c8b892cae5ca0c025a7aa53ae224e88cbdbe8a1f  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
+120 bfe46889ae0bcb22eafe68d2e052c473f4bcd11a397d2e2d2e5dda70b440c00c  IQ1_S half trits (#2181). The SM75-only specialization is inactive here. Only the common source identity changes.
