@@ -594,7 +594,7 @@ std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& art
     // .journal.inputs: a --consume-source run writes it before its journal, and a fresh run
     // writes it anew.
     static constexpr const char* kSidecars[] = {
-        ".conversion.json", ".options", ".options-id",       ".snapshot-resources",
+        ".conversion.json", ".options", ".options-id",       ".snapshot-resources", ".by-name",
         ".revision",        ".source",  ".speculation.json", ".spec_profile.json"};
     const auto part_of = [&](const std::string& file) { // <name>.part-<digits>, the split files
         const std::string prefix = name + ".part-";
