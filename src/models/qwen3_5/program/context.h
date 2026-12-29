@@ -127,10 +127,15 @@ struct MtpBatchContext {
     // window and one with side drafts verify more drafts than the drafter proposes).
     std::uint32_t draft_depth = 0;
     // The engine's rounds verify side drafts (SpeculativeOptions::side_draft_tokens): the round
-    // accepts them, and its drafter reports each step's best tokens.
+    // accepts them.
     bool side_drafts = false;
     // One row's copy alone (detail::LaunchWindowShape::alone): a chain without side drafts.
     bool alone = false;
+    // The drafter reports each step's best tokens and their chances.
+    bool draft_choices = false;
+    // The least chance a chain goes on at, to draft_depth (SpeculativeOptions::sure_chains); 0:
+    // every chain is as deep as that.
+    float chain_floor = 0.0F;
 
     [[nodiscard]] bool verifies_sides() const noexcept { return side_drafts && !alone; }
 };

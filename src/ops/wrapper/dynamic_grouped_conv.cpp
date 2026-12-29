@@ -38,10 +38,10 @@ void require_tensor(const Tensor& tensor, DType dtype, std::int32_t d0, std::int
     }
 }
 
-// The registered target widths: 5120 (Qwen3.8 27B), 2048 (Qwen4-35B-A3B, Qwen3.6-35B-A3B) and
-// 6656 (Muse Glimmer 1.5's DFlash2 drafter, #1617; decomposed routes only).
+// The registered target widths: 5120 (Qwen3.8 27B), 2048 (Qwen4-35B-A3B, Qwen3.6-35B-A3B), 2304
+// (Inkling 2 Mini) and 6656 (Muse Glimmer 1.5, #1617), the last three by the decomposed routes.
 bool registered_hidden(std::int32_t hidden) {
-    return hidden == kHidden || hidden == 2048 || hidden == 6656;
+    return hidden == kHidden || hidden == 2048 || hidden == 2304 || hidden == 6656;
 }
 
 // The fused kernels' formats at their width; any other projection or width takes the decomposed
@@ -198,7 +198,8 @@ void rmsnorm_dynamic_grouped_conv_prepare(const Tensor& residual, const Tensor& 
     }
     const std::int32_t hidden = residual.ne[0];
     if (!registered_hidden(hidden)) {
-        throw std::invalid_argument("dynamic grouped conv prepare: H must be 5120, 2048 or 6656");
+        throw std::invalid_argument(
+            "dynamic grouped conv prepare: H must be 5120, 2048, 2304 or 6656");
     }
     const std::int32_t groups = hidden / kGroupWidth;
     require_tensor(residual, DType::BF16, hidden, width, batch_size, 1, kPrepareOp, "residual");
@@ -274,7 +275,7 @@ void linear_dynamic_grouped_conv_add(const Tensor& x, const Weight& projection_w
     const std::int32_t hidden = residual.ne[0];
     if (!registered_hidden(hidden)) {
         throw std::invalid_argument(
-            "linear dynamic grouped conv add: H must be 5120, 2048 or 6656");
+            "linear dynamic grouped conv add: H must be 5120, 2048, 2304 or 6656");
     }
     // The fused kernels take C 4096 or 17408 (Qwen3.8 27B); the decomposed route any C.
     if (fused_add(projection_weight.qtype, hidden) && input_rows != 4096 && input_rows != 17408) {

@@ -174,6 +174,7 @@ struct SequencePlanningInputs {
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
+    std::vector<SureChains> sure_chains;       // SpeculativeOptions::sure_chains
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
@@ -203,6 +204,7 @@ struct SequencePlanImpl {
     std::vector<LaunchWindowShape> launch_window_shapes; // SequencePlanningInputs
     std::vector<std::uint32_t> launch_window_batches;    // SequencePlanningInputs
     bool side_drafts                       = false;      // as SequencePlanningInputs'
+    std::vector<SureChains> sure_chains;                 // SequencePlanningInputs
     std::uint32_t speculative_batch_limit  = 0;         // SequencePlanningInputs
     std::uint32_t default_draft_depth      = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;
@@ -239,6 +241,12 @@ struct SequencePlanImpl {
     std::size_t device_reservation_bytes = 0;
 };
 
+// Whether an MTP round's drafter reports each step's best tokens and their chances
+// (ops::draft_choices): for side drafts, and for chains that stop themselves.
+[[nodiscard]] inline bool reports_choices(const SequencePlanImpl& plan) noexcept {
+    return plan.side_drafts || !plan.sure_chains.empty();
+}
+
 // The most drafts a row verifies in any launch window.
 [[nodiscard]] inline std::uint32_t widest_window(const SequencePlanImpl& plan) noexcept {
     return std::max(plan.draft_window, plan.copy_window);
@@ -252,6 +260,17 @@ struct SequencePlanImpl {
         if (!window.copies) { widest = std::max(widest, window.drafts); }
     }
     return widest;
+}
+
+// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts
+// (nothing is proposed in one row's copy alone).
+[[nodiscard]] inline std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) noexcept {
+    if (!plan.features.masked_draft()) { return 0; }
+    std::uint32_t out = 0;
+    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
+        if (!window.alone) { out = std::max(out, window_chain(window)); }
+    }
+    return out == 0 ? plan.draft_window : out;
 }
 
 // How many rows a speculative round's workspace is planned for: the widest speculative launch.

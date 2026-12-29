@@ -11859,6 +11859,34 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 **What would reverse it.** A drafter for Qwen4 trained on another feature: its config would have to say so.
 
+## 274. One request drafts on while its chain probably holds: +2 to +6 % (29.12, five boards; reverses 44)
+
+**Question.** The best MTP depth is one number a start: three drafts for Qwen4 on most boards. By the text it is anything from one, in prose, to eight, where a file is written out. Entry 44 left the depth to the start, because a choice by the text needs a sign that comes before the drafts do. The drafter has one: the probability it gives each of its own drafts.
+
+**What the sign is worth.** Replayed over the rounds of forty questions, the product of the probabilities so far says how often a chain of that length held, within a few points at every depth, for Qwen4 and for Gemma 4. No table is needed.
+
+**Decision.** In a launch of one row the chain goes on while the product is at least a floor, to nine drafts or the model's deepest, and the next verify runs in the narrowest window that holds it.
+
+- **The floor** is `(c E / 0.7)^0.4`: `c` the price of one more draft over the round's, `E` the tokens a round yields, both from the profile priced for the card. It came out at 0.63 for Qwen4 on an RTX 3090, 0.61 on an RTX 5090, 0.39 for Gemma 4 12B on an RTX 4070 Ti Super. The gain is flat around it.
+- **One row only.** The verify is as wide as its longest chain, so more rows pay for each other's columns: 0 % at two requests, -4 to -5 % at four, in a lab build that let them.
+- **An explicit `--draft-tokens`** and a request that names its depth keep theirs.
+
+**Measured.** Automatic starts of one build with `--stop-chains auto` and `off` in turn, two servers each, forty ordinary questions, tokens a second:
+
+| board | model | off | auto |
+|---|---|---:|---:|
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 507.9 | 527.7 (+3.9 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 464.2 | 491.8 (+5.9 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 433.2 | 441.1 (+1.8 %) |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 231.0 | 240.3 (+4.0 %) |
+| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 325.8 | 345.9 (+6.2 %) |
+
+Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
+
+**The trap.** At four requests, where no chain stops itself, Qwen4 lost 2 % on the RTX 3090, 4090 and 5090. The graphs of one-row launches hold conditional parts. When a launch skips a part that has not run since its graph was instantiated or updated, the driver stays in the slow state of an upload that is not launched: a small kernel, anywhere in the process, takes 1.13 us instead of 0.86 until the part runs once. The round of 995 kernels took 11.97 ms instead of 11.77. So the first launch after either runs every part, and the chains end where they would have (`DecodeGraphExecutable::parts_unrun`). The RTX 3090 then ran four requests at 168.7 with `auto` and 169.0 with `off`.
+
+**What would reverse it.** A drafter whose probabilities do not say how often it is right: its chains would stop in the wrong places, and a fixed depth would win on the forty questions.
+
 ## 275. Qwen4's MTP block, which the NVFP4 checkpoint leaves in BF16, drafts in Q8 (29.12, one board)
 
 **Question.** Of a round of `kenwaylabs/Qwen4-35B-A3B-NVFP4` on an RTX 5090 a draft step takes 215 us. The ranked head in Q4 is 68 of them. Most of the rest are the matrices of the MTP block, which the checkpoint keeps in BF16: the experts 36, the attention's output 25, the input projection 12. Of the target's own matrices none is that wide.
@@ -11904,3 +11932,254 @@ An RTX 3090 with Qwen4 UD-IQ3_XXS gained 5.3, 6.6 and 6.7 % at 1, 4 and 8 reques
 **What the audit of early launches found.** The compact Q4_K and Q5_K Store (#2190) reads the token count for the address of x before it waits: a host argument, listed in `tools/pdl_prewait_loads.txt` now.
 
 **What would reverse it.** A served model that loses more than 1 % with one of them: each has its own dispatch condition, which can go alone.
+
+## 277. A Gemma 4 prompt computes no output nobody reads: E2B and E4B read prompts 1.4 to 2.2x as fast (29.12, three boards)
+
+**Question.** After a prompt's call the Program reads the output of its last token, to draw the first one, and of the tokens before the captures the call runs over. The other outputs were computed and dropped. How much of the call is that?
+
+**What it is.** The keys and values are all a later token needs of an earlier one. In layers without keys of their own (E2B: the last 20 of 35, E4B: the last 18 of 42) nothing of a token is needed but its output. In the last layer that has them, or the last of all where every layer does, the same is true of the feed-forward.
+
+**Decision.** Behind that layer's attention the call keeps the tokens whose outputs are read (`KvBindings::outputs`) and drops the rest. Several of them go on as a batch of one-token rows over the same sequence. Scoring reads every output and drops none.
+
+**Measured.** Time to the first token, one request, fresh prompts, master -> this:
+
+| board, model | about 140 tokens | 470 | 900 | 3,560 | 14,100 | 42,300 |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 5090, E2B Q4_K_M | 6.2 -> 4.6 ms | 11.0 -> 6.9 ms | | 71 -> 36 ms | 299 -> 141 ms | 1.09 -> 0.50 s |
+| RTX 3060, E4B Q4_K_M | 46.8 -> 32.8 ms | 110 -> 69 ms | 213 -> 126 ms | 814 -> 483 ms | 3.38 -> 1.99 s | |
+| RTX 4090, E4B Q4_K_M | | | | 155 -> 108 ms | 638 -> 418 ms | 2.20 -> 1.37 s |
+| RTX 4090, 26B-A4B NVFP4 | | | 64.7 -> 64.9 ms | 210 -> 210 ms | 876 -> 859 ms | 3.01 -> 2.95 s |
+| RTX 4090, 12B NVFP4 | | | 161 -> 161 ms | 605 -> 596 ms | 2.47 -> 2.44 s | 8.03 -> 7.93 s |
+
+Under `--activations exact` the 24 answers of six conversations (first turn, the same again, second turn, the same again) are master's byte for byte, in calls of 1024 and of 256 tokens.
+
+**Not for Qwen.** Its MTP block and DFlash drafters read the hidden state of every prompt token.
+
+**What would reverse it.** A drafter for Gemma 4 that reads the outputs of earlier prompt tokens: its call would name them all.
+
+## 278. An async copy asks the L2 for the whole line: Qwen4 NVFP4 +4 to +6 % on an RTX 5090 at several requests (29.12, five boards)
+
+**Question.** The tensor-core kernels copy weights into shared memory by `cp.async.cg`, 16 bytes a thread. The L2 keeps lines of 128 bytes and fetches 64 on a miss. `.L2::128B` on the copy asks for all of it. Basalt reports 8 % for Inkling 2 on an RTX 5060 Ti; no kernel here carried it.
+
+**Decision.** Every `cp.async.cg` of the kernels carries `.L2::128B` (five places).
+
+**Measured.** Two servers each in turn, forty ordinary questions, tokens a second a request, on top of the kernels of entry 276 but for the RTX 3090 and Inkling:
+
+| board | model | requests | before | after |
+|---|---|---:|---:|---:|
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 4 | 271.7 | 283.1 (+4.2 %) |
+| RTX 5090 | Qwen4-35B-A3B NVFP4 | 8 | 183.5 | 194.9 (+6.2 %) |
+| RTX 5090 | Inkling-2-Mini UD-Q4_K_M | 1 | 187.0 | 187.1 |
+| RTX 4090 | Qwen3.8-27B NVFP4 | 4 | 133.8 | 135.3 (+1.1 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 8 | 151.1 | 151.8 (+0.5 %) |
+| RTX 4090 | Qwen4-35B-A3B UD-IQ3_XXS | 4 | 228.6 | 227.7 (-0.4 %) |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 4 | 253.4 | 253.9 |
+| RTX 4090 | gemma-4-26B-A4B NVFP4 | 1 | 464.0 | 463.8 |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 1 | 231.0 | 230.9 |
+| RTX 4070 Ti Super | gemma-4-12B NVFP4 | 8 | 136.2 | 135.9 (-0.2 %) |
+| RTX 3090 | Qwen4-35B-A3B UD-IQ3_XXS | 4 | 147.6 | 147.1 (-0.3 %) |
+
+Qwen4 NVFP4 gained nothing at one request on the RTX 5090; why was not looked into.
+
+**Not taken.** `.L2::256B` in the same places (284.0 against 283.4 with 128, RTX 5090, four requests), and the hint on the plain loads of the one-row kernels (280.5).
+
+**What would reverse it.** A kernel whose neighbours do not read the rest of a line: it would fetch 64 bytes for nothing. None of these showed one.
+
+## 279. A copy keeps its place: it goes on behind an edit after two equal tokens, makes the edits it has seen, and leaves out or moves a listing's line numbers (29.12, answers of two models replayed, live pairs on an RTX 4070 Ti SUPER)
+
+**Question.** A copy (173, 175) was looked up anew each round: the last place where the text's last three to 32 tokens stood before. It broke at every occurrence of a renamed variable, needed several equal tokens again behind it, and often took them up at another place. A file read out of a listing with line numbers, as coding agents show files to a model, broke at every line.
+
+**Measured first.** The answers of Qwen3.5 9B to thirty requests that repeat a file of some 280 lines, with the choices its MTP drafter had at every token, and forty chats, put through the proposer, the laws of a round (`choose_draft_columns`, `copy_window_pays`, `copy_alone_pays`) and the verify. Tokens a round, the parts added one after another:
+
+| Request | before | goes on near its place | + edits | + listings without numbers | + numbers that move |
+|---|---:|---:|---:|---:|---:|
+| a variable renamed | 30.6 | 32.9 | 49.4 | 49.4 | 49.4 |
+| three scattered edits | 41.1 | 42.4 | 42.6 | 42.6 | 42.6 |
+| a function put in | 5.9 | 6.0 | 5.9 | 5.9 | 5.9 |
+| renamed, out of a listing | 4.6 | 5.1 | 5.1 | 46.9 | 46.9 |
+| three edits, out of a listing | 5.0 | 5.8 | 5.8 | 41.7 | 41.7 |
+| a listing with its numbers moved | 6.1 | 6.2 | 10.7 | 10.7 | 35.9 |
+| JSON, a value changed everywhere | 14.5 | 25.1 | 30.9 | 30.9 | 29.0 |
+| search-and-replace blocks out of a listing | 5.1 | 5.2 | 5.1 | 8.2 | 8.2 |
+| an explanation | 2.65 | 2.64 | 2.64 | 2.64 | 2.64 |
+| chats | 2.98 | 2.98 | 2.98 | 2.98 | 2.98 |
+
+The same of Gemma 4 12B (NVFP4, its assistant), before and with all of it: 31.1 -> 43.7, 41.5 -> 42.7, 33.3 -> 33.3, 5.6 -> 37.7, 5.7 -> 43.7, 6.9 -> 29.7, 13.9 -> 29.7, 14.6 -> 19.8, 3.25 -> 3.25, and 3.65 -> 3.65 in chats.
+
+**Decision.** `CopyFinder` (`program/planning/copy_finder.h`) keeps a request's place in its source over the rounds.
+
+- *Unbroken, it goes on*, without a search once it has held for 32 tokens, and counts up to 64 of them as equal tokens behind it.
+- *Broken, it looks near its place first*: from 8 tokens before it to 64 past it and past what the text has written since. Two equal tokens are enough there, and each counts for three of the search's. A copy that another one displaced keeps its place too and may come back.
+- *What the text wrote for the source's tokens*, eight at most on either side, is made at the next places as well, from the first time on, and no more once it has missed as often as it held. The newest sixteen are kept.
+- *A number that counts lines* (the one before it behind the same token is one less) moves with the answer's, once two have moved alike, also where the answer leaves out the spaces before it.
+- *A prompt's listings are encoded once more without their numbers* (`frontend/copy_hints.h`): the tokens at the start of a line are others behind a tab. A listing is three lines or more whose numbers go up by one, before a tab, an arrow, a bar or a colon.
+- The laws that say how far a copy is believed and which window it takes are 173's and 175's, unchanged. So is the verify: copies only propose.
+
+**What it costs.** A round at 200,000 tokens of context, on the host of an RTX 4060 Ti: 1 to 2 us where a copy goes on, 15 to 20 us where one is looked for, 35 to 45 us where the prompt is all listings, which are a second text to look through; the search before took 45 to 80 us, and now goes by blocks of 32 tokens. A prompt of 226,000 tokens, all of it listings, is prepared 4 ms longer the first time (32 ms for the prompt itself) and 0.7 ms at every later turn, one without a listing 0.2 ms.
+
+**Measured, served.** RTX 4070 Ti SUPER, greedy, tokens a second a request, before -> now, each a pair in the order A B B A whose runs differ by 1.5 % at most:
+
+| Request | Gemma 4 12B NVFP4, assistant, five drafts | Qwen3.5 9B Q4_K_M, MTP, three |
+|---|---:|---:|
+| a variable renamed | 1,116 -> 1,446 | 1,595 -> 2,882 |
+| three scattered edits | 1,542 -> 1,565 | 2,763 -> 2,916 |
+| a function put in | 1,345 -> 1,349 | 1,202 -> 1,317 |
+| JSON, a value changed everywhere | 747 -> 1,438 | 1,087 -> 2,235 |
+| renamed, out of a listing | 360 -> 1,467 | 417 -> 2,847 |
+| three edits, out of a listing | 335 -> 1,604 | 403 -> 2,566 |
+| a listing with its numbers moved | 414 -> 1,391 | 367 -> 1,984 |
+| search-and-replace blocks out of a listing | 433 -> 411 | 454 -> 727 |
+| an explanation | 204 -> 206 | 243 -> 242 |
+
+The blocks are two answers a model, and one of each parted from the other arm's at a near tie; the ones that are the same went from 305 to 344 and from 477 to 969. Five of Qwen's requests, four at once: 11.2 -> 5.9 s for all of them. Under `--activations exact` the same five gave the same texts in both arms, 1.1 to 6.9 times as fast.
+
+Forty ordinary questions, 256 tokens each, the same order of runs:
+
+| Requests at once | Gemma 4 12B | Qwen3.5 9B |
+|---:|---:|---:|
+| 1 | 230.9 -> 230.8 | 278.0 -> 278.4 |
+| 4 | 176.7 -> 177.0 | 230.2 -> 232.2 |
+| 8 | 136.0 -> 136.0 | 192.2 -> 192.9 |
+
+**Tried and left out.**
+
+- *Four equal tokens near the place, or one:* 1.6 % fewer tokens a unit of time over all the requests that repeat a file, either way.
+- *An edit made only once it was seen twice:* 1.5 % fewer.
+- *A displaced copy forgotten:* 8 % fewer.
+- *Every changed number moves the next ones:* JSON fell to 22.5 tokens a round.
+
+**What would reverse it.** A served cell of chats that loses 1 % or more against the lookup alone, twice, in the paired protocol.
+
+## 280. Inkling 2 drafts with a DFlash2 drafter: 1.9x at one request, 1.4 to 1.5x at eight (29.12, two boards)
+
+**Question.** Inkling-2-Mini ran without drafts: its layers keep convolution histories, and a round whose drafts are refused has to have the history as it was behind the last accepted token. Basalt drafts for it with `incoai/Inkling-2-Mini-DFlash2`.
+
+**Decision.**
+
+- *The history is a ring by absolute position*, as wide as the widest verify and three more (16 rows at seven drafts), in BF16 for FP32. A call at position p reads p - 3 .. p - 1 and leaves its own inputs behind, so nothing is undone after a round: the next one begins behind the accepted tokens and writes over the refused ones.
+- *The rounds are Muse Glimmer 1.5's.* What was the dense family's (`dense/dflash.cpp`) is `speculation::BlockRounds`, and a family gives its side of a round as a `speculation::BlockTarget`.
+- *The drafter's features* are the inputs of visits 5, 23 and 41 and the final-normed hidden, as SGLang's Inkling 2 captures them. The converter, the plan and the loader count a looped model's visits, not its layers.
+- *The selector's soft cap* of 30 lies over a candidate's corrected score (`selector_softcap_mode: after_correction`), a field of the drafter's config here.
+- The sparse acceptance step takes any vocabulary; it had a list of two.
+
+**Measured.** Forty ordinary questions, tokens a second a request, UD-Q4_K_M, seven drafts, the plain servers before and after:
+
+| board | requests | plain | drafted | |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 1 | 186.3 | 352.6 | 1.89x |
+| RTX 5090 | 4 | 116.8 | 179.4 | 1.54x |
+| RTX 5090 | 8 | 86.1 | 120.8 | 1.40x |
+| RTX 4090 | 1 | 131.9 | 250.2 | 1.90x |
+| RTX 4090 | 4 | 78.6 | 118.6 | 1.51x |
+| RTX 4090 | 8 | 56.5 | 84.1 | 1.49x |
+
+A round gives 3.56 tokens: mathematics 2.8 times the plain speed, code 1.9, prose 1.6. The author reports 3.9 to 5.0 tokens a round on benchmark prompts. The drafter costs 17,000 to 30,000 tokens of the automatic context.
+
+**What would reverse it.** A quantization of Inkling whose drafts are refused more often: the watchdog's floor (1.83 tokens a round on an RTX 5090) then ends the drafting by itself.
+
+## 281. Qwen4's hyper-connection mixes over BF16 weights run on tiles too: an NVFP4 prompt reads 15 % faster on an RTX 5090 (29.12, a mix's time on four boards, a real Qwen4 on one)
+
+**Question.** Strata reads prompts of Qwen4-35B-A3B NVFP4 at 33,000 to 35,500 tokens a second on an RTX 5090, this engine at 28,600. A profile of a prompt of 40,780 tokens put 38 % of the time in the mixes. The NVFP4 checkpoint leaves their matrices in BF16, and the tiles of [decision 162](#162-a-qwen4-prompts-hyper-connection-mix-runs-on-int8-tiles-in-two-passes-one-arithmetic-at-every-width-2412-a-mixs-time-on-nine-boards-whole-prompts-of-a-real-qwen4-on-four) took Q8_0 alone: "neither file fits 24 GB", which NVFP4 does. BF16 ran the kernels of the exact mode, which split each activation into two BF16 halves.
+
+**Decision.** The two tiles have a BF16 form: gamma R' and lo are rounded to BF16 once each, and the products add in FP32 on the tensor cores. A row's 32 bytes hold 16 values for 32, so the loads, the turns and the cut stay as they are. Down and up choose their form each for itself (UD-Q8_K_XL has a Q8_0 down and a BF16 up). Rounds take the tiles as prompts do. The exact mode keeps its kernels, and so does a board without BF16 tensor cores.
+
+**A mix, us, before -> now** (`ninferno_qwen4_hc_bench --prefill --down bf16 --up bf16`, 83 in a graph):
+
+| columns | 1 | 4 | 8 | 16 | 64 | 1024 | 4096 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090 | 7.8 -> 7.2 | 8.0 -> 7.3 | 8.9 -> 6.8 | 16.3 -> 8.8 | 24.4 -> 16.3 | 183 -> 126 | 626 -> 430 |
+| RTX 4090 | 17.0 -> 14.0 | 17.8 -> 14.7 | 19.6 -> 15.3 | 24.8 -> 18.2 | 36.2 -> 25.7 | 238 -> 176 | 929 -> 620 |
+| RTX 3090 | 22.0 -> 16.3 | 22.6 -> 17.3 | 26.4 -> 18.1 | 31.5 -> 22.5 | 63.7 -> 33.7 | 475 -> 312 | 1752 -> 1171 |
+| RTX 3060 | 49.0 -> 39.7 | 52.5 -> 41.1 | 58.1 -> 39.9 | 62.8 -> 47.1 | 139 -> 101 | 1361 -> 808 | 5299 -> 2950 |
+
+On a board with early starts a narrow call's CTA asks for its whole slice of weights before it waits for its input; without that the RTX 5090 took 8.1 to 8.3 us at one to four columns.
+
+**Qwen4-35B-A3B NVFP4 on an RTX 5090**, automatic starts, servers in turn, before -> now:
+
+| | |
+|---|---:|
+| prompt of 1,345 tokens | 21,700 -> 23,600 tok/s (+8 %) |
+| prompt of 10,425 tokens | 28,600 -> 32,900 tok/s (+15 %) |
+| prompt of 40,780 tokens | 28,050 -> 32,200 tok/s (+15 %) |
+| one request | 532.0 -> 546.2 tok/s (+2.7 %) |
+| four requests | 279.1 -> 295.6 tok/s each (+5.9 %) |
+| eight requests | 188.5 -> 197.6 tok/s each (+4.8 %) |
+
+**Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0834 before, 0.0827 now; at sixteen tokens a call 0.0534 and 0.0536. Nearly all of it is the experts' 4-bit activations: `--activations int8` gives 0.0137 and reads the longest prompt at 18,050 tok/s (`exact` over INT8 keys: 0.0114).
+
+**What would reverse it.** A checkpoint whose residual does not survive one rounding to BF16; the test holds the tiles to an oracle that rounds as they do.
+
+## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
+
+**Question.** The rounds of Qwen 3.5 to 3.8 and Gemma 4 give their columns to the likeliest places of the draft tree
+([156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards))
+and to what the text already holds. The dense decoders verified the drafter's fifteen drafts as they came. What do both bring there?
+
+**Decision.**
+
+- *The dense round behind DFlash2 is the Qwen family's*: the same choice on the device, prices and laws. Behind DFlash (gpt-oss) nothing changes.
+- *Copies stand without side drafts too.* Under `--side-drafts off` and `--activations exact` one request's copy goes alone, up to 63 drafts, where the
+  other families have none behind DFlash2 (`models::CopyRounds::Alone`). It is a plain chain, so the exact text is the same: 21 of 21 answers.
+- *The attention of 128-wide heads has a second kernel for such rounds* (`side_decode.cu`): with the compare for the columns beside the chain in it, the
+  ordinary one would pay for it in every other call.
+
+**Measured.** RTX 4090, UD-Q4_K_XL, fifteen drafts, forty ordinary questions of 256 tokens, greedy, tokens a second by request, master -> now, two runs a side
+(master, now, now, master):
+
+| Requests | thinking | code | mathematics | prose | all |
+|---|---:|---:|---:|---:|---:|
+| 1 | 191 -> 195 | 173 -> 205 | 312 -> 331 | 147 -> 175 | 177 -> 206 (+16 %) |
+| 4 | 138 -> 151 | 132 -> 147 | 211 -> 224 | 114 -> 123 | 134 -> 146 (+9 %) |
+| 8 | 112 -> 115 | 104 -> 110 | 151 -> 152 | 91 -> 96 | 105 -> 110 (+4 %) |
+| 8, answers of 768 tokens | 121 -> 129 | 121 -> 125 | 163 -> 165 | 92 -> 101 | 113 -> 120 (+6 %) |
+
+A round holds 4.32 tokens in place of 3.71 for one request and takes as long (20.98 ms and 20.93).
+
+One request that prints its input again, tokens a second: master, copies alone, both:
+
+| Request | master | copies alone | both |
+|---|---:|---:|---:|
+| 300 lines with a variable renamed, three files | 285 | 655 (2.3x) | 882 (3.1x) |
+| a file with its main name changed, four | 263 | 298 | 444 |
+| a file with comments added, four | 506 | 785 | 903 |
+| one function of a file, four | 332 | 361 | 346 |
+| a diff, four | 267 | 268 | 292 |
+| eight points about a file, four | 156 | 156 | 185 |
+
+Four such requests at once, all of the kinds above but the first: 185 -> 212 (+15 %), no kind slower.
+
+**Left.** One board and one quantization. In the default activations a round of another width settles a near tie otherwise, so most answers are other texts of the
+same model; the exact ones are unchanged.
+
+**What would reverse it.** A dense decoder with a DFlash2 drafter whose rounds with side drafts lose to its whole chains.
+
+## 283. Inkling 2's prompts attend on the tensor cores, and its exact mode has one split of the keys (29.12, a call's time on two boards, a real model on two)
+
+**Question.** Inkling 2 Mini read a prompt of 25,000 tokens at 2,900 tokens a second on an RTX 4090, and slower the longer it was. Basalt publishes 15,800 for 16,000 tokens on an RTX 5090, where this engine had 5,100. A profile gave 73 % of the time to one kernel: `inkling2_attention` had a block for each (key head, column), which walked the keys two at a time in FP32, and every column read the keys and values anew.
+
+**Decision.** A call of 32 tokens a batch row or more takes tiles (`src/ops/inkling2/prompt_attention.cu`): 64 rows of (token, query head) pairs of one key head against 64 keys, loaded once for all of them. q . k has both operands as they are stored and FP32 sums. The bias by distance is a product too: a row's distances to 32 neighbouring keys are neighbours, so a warp multiplies its rows by a strip of the table, in two BF16 halves, and each score takes its own. The softmax runs along the tiles and starts from the sink. The shares are rounded to BF16 for the values' product, and what they add up to is the rounded ones' sum, so a lone key's share stays one.
+
+Decode and verify calls, the exact mode and Volta keep the vector kernel.
+
+**A call** (`ninferno_inkling2_attention_bench`, 2,048 tokens), us:
+
+| | keys | RTX 4090 | RTX 4060 Ti |
+|---|---:|---:|---:|
+| sliding layer | 1,024 | 261 | 969 |
+| full layer | 16,384 | 2,937 | 11,157 |
+
+99 to 132 TFLOP/s on the RTX 4090, whose tensor cores do about 165 with BF16 operands and FP32 sums. The rows of a tile's 8 x 8 fragments must fall in different banks of the shared memory: without that permutation the same kernel had 37.
+
+**Inkling 2 Mini UD-Q4_K_M**, automatic starts, tokens a second, before -> now:
+
+| prompt | RTX 4090 | RTX 5090 |
+|---|---:|---:|
+| 1,366 tokens | 5,387 -> 7,531 | 7,928 -> 10,264 |
+| 10,820 | 4,188 -> 9,834 | 6,038 -> 12,951 |
+| 25,087 | 2,924 -> 9,468 | 4,279 -> 12,437 |
+
+**Quality.** Mean KL divergence from the exact mode over 54,950 tokens: 0.00274 by the tiles, 0.00275 by the vector kernel (sixteen tokens a call); top-1 97.7 and 97.8 %.
+
+**The exact mode.** `--activations exact` promises a token the same bytes in a call of any width, and Inkling did not keep it: the vector kernel splits a column's keys over as many blocks as the GPU has room for, so the order of the sums followed the number of columns. One and four requests at once gave five of ten texts alike. Inside the invariant profile it takes sixteen splits at every width now, 64 columns a launch: ten of ten, with drafts and without. Its prompts read 6 % slower.
+
+**Left.** The experts are 43 % of a prompt now (NVFP4 without calibrated activations, on the register MMA, 45 % of what the RTX 4090 can do). Eight-bit activations did not help there: 2.56 ms a stage against 2.33.

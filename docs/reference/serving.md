@@ -925,6 +925,8 @@ llama.cpp-style base URLs.
 - The top-level `reasoning_effort` field, where the `default` and `auto` aliases mean the
   template's own default (as if omitted).
 - `enable_thinking` and `preserve_thinking`, either at top level or in `chat_template_kwargs`.
+- A cap on the thinking tokens under the names other servers' clients send
+  ([below](#thinking-controls)).
 
 ### Rejected options
 
@@ -1168,11 +1170,11 @@ and the grammar opens there ([reasoning output](#reasoning-output)). Whitespace 
 whitespace until `max_tokens`; a pretty-printed object with four-space indents fits it to depth 15,
 and deeper indents are written shorter. Nesting depth is not bounded.
 
-Twenty strict tools compile in about 1.2 s to 35-56 MB on the 248k (Qwen3.5) and 262k (Gemma 4)
-vocabularies, and a token mask along a call costs under 1 ms, in every syntax
-(`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a tokenizer.json). A
-free Gemma 4 argument key may be any name, so the mask at its start checks the key-like tokens at
-run time: up to 30 ms.
+Twenty strict tools, each with length bounds of its own, compile in 0.9 to 1.5 s to 34-54 MB on the
+248k (Qwen3.5) and 262k (Gemma 4) vocabularies, and a token mask along a call costs under 1 ms, in
+every syntax (`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a
+tokenizer.json). A free Gemma 4 argument key may be any name, so the mask at its start checks the
+key-like tokens at run time: up to 30 ms.
 
 `tools/smoke/serve_key_order.py` measures this against a running server: five optional fields
 asked for out of schema order, constrained and unconstrained, reporting the fields lost per run,
@@ -1184,8 +1186,14 @@ the share of responses in schema order and near-empty objects that stopped early
   on models whose chat template defines how to end thinking early (Qwen, Gemma 4;
   gpt-oss's template does not, and there the default is not applied, while a request's own budget
   is refused). Non-thinking requests receive no cap. It may coexist with `--no-thinking`, because
-  requests can explicitly enable thinking. Anthropic `thinking:{"type":"enabled","budget_tokens":N}`
-  overrides this default for that request. For example, add `--default-thinking-budget 512` to the
+  requests can explicitly enable thinking. A request's own budget overrides this default:
+  Anthropic `thinking:{"type":"enabled","budget_tokens":N}` (at least 1024, that API's minimum), and
+  on Chat Completions and Responses a positive `thinking_token_budget` (vLLM), `thinking_budget`
+  (Qwen's API), `thinking_budget_tokens` or `reasoning_budget_tokens` (llama.cpp); Chat Completions
+  also reads SGLang's `custom_params.thinking_budget` and `thinking.budget_tokens`. There `-1` means
+  none of the request's own, `0` is refused (turn thinking off instead), and different values
+  return `conflicting_template_option`. A `thinking_budget` in `chat_template_kwargs` is the
+  template's own parameter and caps nothing by itself. For example, add `--default-thinking-budget 512` to the
   startup command to cap model-origin thinking at 512 tokens for every thinking-enabled request.
   Where the prompt starts the thinking (Qwen), the cap counts from the first output token; where the
   model opens it itself (Gemma 4 writes `<|channel>thought`), it counts from the token after that
@@ -1484,6 +1492,7 @@ response contains typed `output` Items.
 | `reasoning.summary` | omitted, `null`, or any string; every string requests the same fixed protocol placeholder without changing model execution, and the original value is echoed in the response |
 | `chat_template_kwargs` | template parameters as a JSON object; standard options merge with typed fields |
 | `preserve_thinking` | alias for `chat_template_kwargs.preserve_thinking`; conflicting values are rejected |
+| `thinking_token_budget`, `thinking_budget`, `thinking_budget_tokens`, `reasoning_budget_tokens` | extension: a cap on the thinking tokens, a positive integer or `-1` for none ([thinking controls](#thinking-controls)) |
 | `text.format` | omitted, `{"type":"text"}`, `{"type":"json_object"}` or `{"type":"json_schema", "name", "schema", ...}` (`name` required; strict or not), enforced as Chat Completions' `response_format` is ([constrained output](#constrained-output)); `client.responses.parse(text_format=...)` returns a Response whose `output_parsed` is the parsed object |
 | `tools` | direct function definitions or namespace groups containing function definitions; see [Function tools](#function-tools) |
 | `tool_choice` | `auto`, `none`, `required`, a named `{"type":"function","name"}` or `{"type":"custom","name"}`, or function-only `allowed_tools` with mode `auto` or `required`; `required` and a named tool are enforced by a constraint (an empty `allowed_tools` set leaves nothing to force); a namespaced selection carries both `namespace` and `name` |
@@ -1815,8 +1824,9 @@ and Anthropic SSE.
 - Consecutive User or Assistant messages are joined without adding separators. Mid-conversation
   System messages retain their input position.
 - A final text-only Assistant message is an Assistant prefill: generation continues its existing
-  text instead of opening another turn. Assistant prefill cannot contain media, Thinking, or tool
-  calls and cannot start with Thinking enabled.
+  text instead of opening another turn, from exactly the text sent: white space at its ends counts,
+  also where the chat template trims a message. Assistant prefill cannot contain media, Thinking, or
+  tool calls and cannot start with Thinking enabled.
 - **Claude Code billing header.** Claude Code may place its attribution metadata in the first block
   of a top-level System array. If that block is a text block beginning exactly with
   `x-anthropic-billing-header:`, NInferno consumes the whole block before token counting, prompt
@@ -2130,6 +2140,7 @@ not take at startup.
 | `--lm-head-draft` | optimized proposal head | off |
 | `--ngram-draft-tokens N` | Copies from the context beside an MTP drafter (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4) or a DFlash2 one with side drafts: the tokens that followed an earlier occurrence of a request's last tokens are a second set of drafts, and a round verifies the likeliest of both. Where they promise more than the drafter's depth, a round of up to four requests verifies up to 15 of them, and where one request decodes and they promise much more, up to `N` (at most 63) of them alone, without the drafter: a file written again with a new name in it comes out two to five times as fast, a chat as fast as without. How far they are believed follows what the request's own copies did. The model decides every token as without them: under `--activations exact` the text is the same (behind DFlash2 there are none then), in the default mode a round of another width may settle a near tie otherwise. `0` turns them off; a nonzero value is refused where no round verifies them. | auto (`63` where rounds verify copies) |
 | `--ngram-min-match M` | Tokens that must recur before what followed them is a copy, at least 1. | `3` |
+| `--stop-chains auto\|off` | MTP chains that end where they stop being likely (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4). Where one request decodes, the drafter goes on past the profile's depth, to 9 drafts or the model's deepest, while the chance it gives its own chain is high enough to pay for another draft, and ends sooner where it is not: plain text gets short chains, code and repeated structure long ones. The floor comes from the round's price on this card. The model decides every token as without it; in the default mode a round of another width may settle a near tie otherwise. `off`, an explicit `--draft-tokens`, several requests at once, and a request that names its own depth: chains as deep as the launch. | `auto` |
 | `--side-drafts auto\|off\|N` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. The model decides every token as without them, and sampled output keeps its distribution; in the default mode a round of another width may settle a near tie otherwise. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own verifies its chain. | `auto` |
 
 ### Generation defaults
@@ -2886,6 +2897,7 @@ SPEC:
 | `load`, `load_label`, `load_basis` | the profile's load table (`[{lanes, depth}]`, after the stand-in cap); `load_basis` is `measured` (the profile's own measured table), `facts` (derived from the card's facts and the measured gain), `literal` (a built-in table, or a table cut for a shallower or fallback depth it was not checked at) or `none` |
 | `depth_at_concurrency` | the depth a step of `--max-concurrency` lanes runs at |
 | `side_drafts` | the side drafts a launch gives each of its rows (`--side-drafts`), as `depth x rows: columns` (`5x1:10,5x2:4`); `none` without any |
+| `sure_chains` | the launches whose chains stop themselves (`--stop-chains`), as `rows:most drafts@floor` (`1:5@0.63`); `none` without any |
 | `side_price` | under `--spec auto`, what side drafts do to a round's price on this card: per configuration label and stream count, the price with 1, 2, ... of them a row over the chains' alone (`{"mtp:5": {"1": [1.004, 1.008, ...], ...}, ...}`). `side_drafts` takes the count whose rounds take the least time over the measured sections for it |
 | `fallbacks` | the start's order as tried: `[{step, label, fits, served, note}]`, `step` one of `profile`, `explicit`, `fit_fallback`, `shallower`, `head`, `plain`, `pool_head`, `pool_plain`; `served` marks the one the start ends on |
 | `notes` | the resolution's notes |
@@ -3035,7 +3047,7 @@ Compatible prefixes are reused for both text and multimodal histories unless the
 | 400 | `media_budget_exceeded` | media preprocessing resource rejection |
 | 400 | `too_many_messages` | more than `--max-request-messages` |
 | 400 | `thinking_budget_capacity_insufficient` | no room for the early-close suffix |
-| 400 | `conflicting_template_option` | conflicting `enable_thinking` and effort |
+| 400 | `conflicting_template_option` | conflicting `enable_thinking` and effort, or thinking budgets |
 | 400 | `unknown_parameter` | unknown top-level Responses field |
 | 400 | `background_not_supported` | `POST /v1/responses/{id}/cancel` |
 | 400 | (no code; `param` names the field) | a sampling value out of range: `temperature` [0,2] (Chat, Responses) or [0,1] (Messages), `top_p` and `min_p` [0,1], `top_k` [0,64], penalties [-2,2] |

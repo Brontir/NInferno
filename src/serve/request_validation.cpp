@@ -67,6 +67,36 @@ std::optional<bool> nullable_bool(const RequestJson& object, const char* key,
     return object.at(key).get<bool>();
 }
 
+std::optional<std::uint32_t> parse_thinking_budget(const RequestJson& body) {
+    std::optional<int> budget;
+    const auto read = [&](const RequestJson& object, const char* key, const std::string& name) {
+        const std::optional<int> value = optional_int(object, key);
+        if (!value) { return; }
+        if (*value < 1 && *value != -1) {
+            bad_request(name + " must be a positive number of tokens, or -1 for no cap of the "
+                               "request's own; enable_thinking or the reasoning effort turns "
+                               "thinking off",
+                        name);
+        }
+        if (budget && *budget != *value) {
+            bad_request("conflicting thinking budgets", name, "conflicting_template_option");
+        }
+        budget = value;
+    };
+    for (const char* key : {"thinking_token_budget", "thinking_budget", "thinking_budget_tokens",
+                            "reasoning_budget_tokens"}) {
+        read(body, key, key);
+    }
+    for (const auto& [parent, key] :
+         {std::pair{"thinking", "budget_tokens"}, std::pair{"custom_params", "thinking_budget"}}) {
+        if (body.contains(parent) && body.at(parent).is_object()) {
+            read(body.at(parent), key, std::string(parent) + "." + key);
+        }
+    }
+    if (!budget || *budget == -1) { return std::nullopt; }
+    return static_cast<std::uint32_t>(*budget);
+}
+
 NinfernoExtension parse_ninferno_extension(const RequestJson& body) {
     NinfernoExtension out;
     if (!body.contains("ninferno") || body.at("ninferno").is_null()) { return out; }

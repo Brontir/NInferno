@@ -7,6 +7,7 @@
 #include "core/units.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
+#include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/sampling.h"
 
 #include <algorithm>
@@ -295,6 +296,17 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
     return out;
 }
 
+// The ring of a DFlash drafter's sliding layers in each state image; none without them.
+std::optional<qwen3_5::DFlashLocalStateSpec> drafter_ring(const StateShape& shape,
+                                                          const SequencePlanImpl& plan) {
+    if (!plan.features.masked_draft() || drafter_of(shape).local_layers == 0) { return {}; }
+    const DrafterStateShape& draft = drafter_of(shape);
+    return qwen3_5::DFlashLocalStateSpec{.layers   = draft.local_layers,
+                                         .capacity = draft.window,
+                                         .kv_heads = draft.kv_heads,
+                                         .head_dim = draft.head_dim};
+}
+
 // ---- The dense decoder family: a head-major pool, one ring group of its sliding layers, a DFlash
 // drafter's ring (its sliding layers) and BF16 pool (its full layers).
 PersistentLayout dense_layout(const StateShape& shape, const SequencePlanImpl& plan) {
@@ -332,16 +344,8 @@ PersistentLayout dense_layout(const StateShape& shape, const SequencePlanImpl& p
                                 .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
                                 .window   = shape.window});
     }
-    if (plan.features.masked_draft()) {
-        const DrafterStateShape& draft = drafter_of(shape);
-        if (draft.local_layers != 0) {
-            images.dflash_local = qwen3_5::DFlashLocalStateSpec{.layers   = draft.local_layers,
-                                                                .capacity = draft.window,
-                                                                .kv_heads = draft.kv_heads,
-                                                                .head_dim = draft.head_dim};
-        }
-    }
-    out.state_images = qwen3_5::plan_state_image_device_pool(builder, images);
+    images.dflash_local = drafter_ring(shape, plan);
+    out.state_images    = qwen3_5::plan_state_image_device_pool(builder, images);
     plan_prefill_ahead(builder, shape, plan, nullptr, out);
     if (plan.features.masked_draft()) {
         // The drafter's full layers keep their keys and values in a paged pool of their own, at
@@ -519,8 +523,8 @@ bool plan_kv_rows_int8(const SequencePlanImpl& plan) noexcept {
 
 // ---- Inkling 2 (a slot a visit of the looped schedule, docs/maintainer/inkling2-model.md): the
 // full visits' head-major pool, the sliding visits' rings, and each visit's convolution history
-// (FP32 [3, conv_channels] a slot, in the linear state's convolution plane; its recurrent plane
-// is one element, as the pool takes one).
+// (a ring of BF16 [conv_channels, rows] a slot, which holds the widest verify, in the linear
+// state's convolution plane; its recurrent plane is one element, as the pool takes one).
 PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl& plan) {
     const std::int32_t slots =
         state_image_slots(plan, "Inkling 2 context cache options are not normalized",
@@ -542,25 +546,31 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
                  });
     out.state_images = qwen3_5::plan_state_image_device_pool(
         builder, qwen3_5::StateImageSpec{
-                     .linear = {.layers          = shape.recurrent_layers,
-                                .conv_channels   = shape.conv_channels,
-                                .conv_width      = 3,
-                                .value_heads     = 1,
-                                .value_head_dim  = 1,
-                                .key_head_dim    = 1,
-                                .slot_count      = slots,
-                                .conv_dtype      = DType::FP32,
-                                .recurrent_dtype = DType::BF16},
-                     .hidden = shape.hidden,
-                     .rings  = {{.layers   = shape.sliding_layers,
-                                 .capacity = shape.window + ring_decoder_widest_call(plan) - 1U,
-                                 .kv_heads = shape.sliding_kv_heads,
-                                 .head_dim = shape.sliding_head_dim,
-                                 .fp8      = false,
-                                 .window   = shape.window}},
+                     .linear       = {.layers        = shape.recurrent_layers,
+                                      .conv_channels = shape.conv_channels,
+                                      .conv_width    = ops::inkling2_conv_rows(
+                                    static_cast<std::int32_t>(widest_window(plan)) + 1),
+                                      .value_heads     = 1,
+                                      .value_head_dim  = 1,
+                                      .key_head_dim    = 1,
+                                      .slot_count      = slots,
+                                      .conv_dtype      = DType::BF16,
+                                      .recurrent_dtype = DType::BF16},
+                     .hidden       = shape.hidden,
+                     .dflash_local = drafter_ring(shape, plan),
+                     .rings        = {{.layers   = shape.sliding_layers,
+                                       .capacity = shape.window + ring_decoder_widest_call(plan) - 1U,
+                                       .kv_heads = shape.sliding_kv_heads,
+                                       .head_dim = shape.sliding_head_dim,
+                                       .fp8      = false,
+                                       .window   = shape.window}},
                  });
+    if (plan.features.masked_draft()) {
+        out.dflash = plan_drafter_state(builder, drafter_of(shape), plan, KvCacheStorage::BFloat16);
+    }
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
-    out.kv_payload_bytes = out.decoder.kv_payload_bytes();
+    out.kv_payload_bytes =
+        out.decoder.kv_payload_bytes() + (out.dflash ? out.dflash->kv_payload_bytes() : 0);
     return out;
 }
 
@@ -676,7 +686,8 @@ DType recurrent_state_dtype(RecurrentStateStorage storage) noexcept {
     return DType::FP32;
 }
 
-SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy_rounds) {
+SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative,
+                                       models::CopyRounds copy_rounds) {
     if (speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto) {
         return speculative;
     }
@@ -685,16 +696,22 @@ SpeculativeOptions resolve_copy_window(SpeculativeOptions speculative, bool copy
     return speculative;
 }
 
-SpeculativeOptions resolve_windows(const EngineOptions& options, bool copy_rounds,
+SpeculativeOptions resolve_windows(const EngineOptions& options, models::CopyRounds copy_rounds,
                                    bool side_drafts) {
     SpeculativeOptions speculative = options.speculative;
     if (!side_drafts || options.activations == ActivationMode::Exact) {
         speculative.side_draft_tokens = 0;
     }
+    // The families of copy_rounds report their drafts' chances (family_draft_chances).
+    if (!speculative.stop_chains || copy_rounds != models::CopyRounds::Tree ||
+        speculative.backend != SpeculativeBackend::Mtp) {
+        speculative.sure_chains.clear();
+    }
     return resolve_copy_window(std::move(speculative), copy_rounds);
 }
 
-SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bool copy_rounds,
+SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
+                                                models::CopyRounds copy_rounds,
                                                 std::int32_t multiprocessor_count,
                                                 bool graph_memory_held, bool side_drafts) {
     const SpeculativeOptions speculative = resolve_windows(options, copy_rounds, side_drafts);
@@ -720,7 +737,8 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .launch_windows       = launch_windows,
         .launch_window_shapes = shapes,
         .launch_window_batches =
-            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit),
+            launch_window_batches(shapes, speculative.load, options.max_concurrency, batch_limit,
+                                  speculative.sure_chains),
         .speculative_batch_limit = batch_limit,
         .default_draft_depth     = speculative.draft_tokens,
         .speculative_backend     = speculative.backend,
@@ -740,6 +758,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options, bo
         .ngram_min_match         = speculative.ngram_min_match,
         .side_drafts             = !shapes.empty() && speculative.side_draft_tokens != 0 &&
                        drafts_beside_chains(speculative.backend),
+        .sure_chains          = speculative.sure_chains,
         .kv_lease_window      = options.kv_lease_window,
         .decode_pacing        = options.pacing,
         .features             = models::load_options(options),
@@ -798,6 +817,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->ngram_draft_tokens      = inputs.ngram_draft_tokens;
     impl->ngram_min_match         = inputs.ngram_min_match;
     impl->side_drafts             = inputs.side_drafts;
+    impl->sure_chains             = inputs.sure_chains;
     impl->kv_lease_window         = inputs.kv_lease_window;
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;
@@ -842,7 +862,8 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held) {
         for (std::uint32_t batch = 1; batch <= plan.speculative_batch_limit; ++batch) {
             if (!window_runs_batch(plan.launch_window_batches.at(w), batch)) { continue; }
             window_bytes = checked_add(
-                window_bytes, round_bytes(captured_round(plan.launch_window_shapes, w, batch)),
+                window_bytes,
+                round_bytes(captured_round(plan.launch_window_shapes, w, batch, plan.sure_chains)),
                 "speculative graphs");
         }
         plan.graph_allowance_bytes =

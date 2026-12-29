@@ -2074,6 +2074,18 @@ int main() {
                 dflash2_batches[0] == batches({2, 3, 4}) && dflash2_batches[1] == batches({1}) &&
                 dflash2_batches[2] == batches({1, 2, 3, 4}),
             "a DFlash2 engine's copy window runs up to four rows beside its depths");
+        // Without side drafts its rounds choose no columns: one row's copy alone, at any length.
+        dflash_copies.side_draft_tokens = 0;
+        for (const std::uint32_t copied : {8U, 63U}) {
+            dflash_copies.ngram_draft_tokens = copied;
+            const auto chains                = plan::launch_window_shapes(dflash_copies, 4);
+            failures += check(chains.size() == 3 && chains[1].drafts == 3 && !chains[1].copies &&
+                                  chains[2].drafts == copied && chains[2].alone &&
+                                  chains[2].copies && plan::window_chain(chains[2]) == copied &&
+                                  plan::launch_window_batches(chains, copies.load, 4, 4).back() ==
+                                      batches({1}),
+                              "a DFlash2 engine without side drafts verifies a copy alone");
+        }
 
         // Side drafts (SpeculativeOptions::side_drafts): MTP 5 at C=4 with ten of them for one
         // row, two for two and three, and copy rounds. Depth 5 has a window for each number of
@@ -2126,6 +2138,36 @@ int main() {
         failures += check(plan::launch_window_shapes(masked, 4).size() == 1 &&
                               plan::launch_window_shapes(masked, 4)[0].drafts == 5,
                           "side drafts are MTP's");
+
+        // Chains that stop themselves (SpeculativeOptions::sure_chains): one row's launches have a
+        // window for every depth to the entry's most, beside the load bound's for more rows; the
+        // rows of an entry past the engine's count for nothing.
+        ninferno::SpeculativeOptions stopping;
+        stopping.backend            = SpeculativeBackend::Mtp;
+        stopping.draft_tokens       = 3;
+        stopping.load               = {{.lanes = 2, .draft_tokens = 2}};
+        stopping.ngram_draft_tokens = 0;
+        stopping.sure_chains        = {{.rows = 1, .most = 5, .floor = 0.7F},
+                                       {.rows = 8, .most = 5, .floor = 0.7F}};
+        const auto stop_shapes      = plan::launch_window_shapes(stopping, 4);
+        const auto stop_batches =
+            plan::launch_window_batches(stop_shapes, stopping.load, 4, 4, stopping.sure_chains);
+        failures +=
+            check(stop_shapes.size() == 5 && plan::launch_window_of(stop_shapes, 1, 1) == 0U &&
+                      plan::launch_window_of(stop_shapes, 2, 1) == 1U &&
+                      plan::launch_window_of(stop_shapes, 5, 1) == 4U &&
+                      plan::launch_window_of(stop_shapes, 1, 2) == 1U &&
+                      stop_batches ==
+                          std::vector<std::uint32_t>{batches({1}), batches({1, 2, 3, 4}),
+                                                     batches({1}), batches({1}), batches({1})},
+                  "a chain that stops itself has a window for each of its depths");
+        failures += check(plan::sure_chains_of(stopping.sure_chains, 1)->most == 5 &&
+                              plan::sure_chains_of(stopping.sure_chains, 2) == nullptr,
+                          "only the rows an entry names stop their chains");
+        failures += check(ninferno::product::snap_load_to_captured(stopping, 4) &&
+                              stopping.sure_chains.empty() &&
+                              plan::launch_window_shapes(stopping, 4).size() == 1,
+                          "a start short of graph memory drafts at its one depth");
 
         // Which places a row's columns hold: the likeliest to bring a token, a place's chance being
         // that the target takes every draft before it and then it (choose_draft_columns).

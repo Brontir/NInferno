@@ -1014,6 +1014,7 @@ OpenAIChatRequest parse_chat_completion_request(const Json& body, const RequestL
     parse_reasoning_effort(body, output.generation);
     const TemplateOptions template_options      = parse_template_options(body);
     output.generation.enable_thinking           = template_options.enable_thinking;
+    output.generation.thinking_budget           = parse_thinking_budget(body);
     output.generation.preserve_thinking         = template_options.preserve_thinking;
     output.generation.chat_template_kwargs_json = template_options.kwargs_json;
     apply_openai_prompt_cache_policy(output.generation, cache_policy);
@@ -1024,9 +1025,13 @@ OpenAIChatRequest parse_chat_completion_request(const Json& body, const RequestL
     // service_tier, a text-only audio configuration).
     static constexpr std::string_view kKnown[] = {"audio",
                                                   "chat_template_kwargs",
+                                                  "custom_params",
                                                   "enable_thinking",
                                                   "think",
                                                   "thinking",
+                                                  "thinking_budget",
+                                                  "thinking_budget_tokens",
+                                                  "thinking_token_budget",
                                                   "frequency_penalty",
                                                   "function_call",
                                                   "functions",
@@ -1059,6 +1064,7 @@ OpenAIChatRequest parse_chat_completion_request(const Json& body, const RequestL
                                                   "prompt_cache_key",
                                                   "prompt_cache_options",
                                                   "prompt_cache_retention",
+                                                  "reasoning_budget_tokens",
                                                   "reasoning_effort",
                                                   "repetition_penalty",
                                                   "response_format",

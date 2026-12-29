@@ -342,7 +342,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     // family's rule, as a start resolves it: an MTP start captures depth 15 for copy rounds).
     detail::SequencePlanImpl own;
     if (plan == nullptr && options.speculative.backend == SpeculativeBackend::Mtp) {
-        const bool copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
+        const auto copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
         const bool side_drafts  = detail::family_side_drafts(models::StateFamily::Gemma4);
         EngineOptions planned   = options;
         planned.max_concurrency = concurrency;
@@ -357,6 +357,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         own.launch_windows          = in.launch_windows;
         own.launch_window_shapes    = in.launch_window_shapes;
         own.side_drafts             = in.side_drafts;
+        own.sure_chains             = in.sure_chains;
         own.launch_window_batches   = in.launch_window_batches;
         own.speculative_batch_limit = in.speculative_batch_limit;
         own.speculative_backend     = in.speculative_backend;
@@ -377,8 +378,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // mtp_round).
         std::string why;
         const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, coded, why);
-        const auto round =
-            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, coded, why);
+        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows,
+                                              detail::reports_choices(*plan), coded, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {
@@ -926,7 +927,7 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     }
     if (const char* pinned = route_override(options, true)) { return {std::nullopt, pinned}; }
     if (options.speculative.backend != SpeculativeBackend::None) {
-        return {std::nullopt, "the start refuses it: Inkling 2 runs no speculative backend"};
+        return {std::nullopt, "a speculative round is sized at the start, with its drafter"};
     }
     if (options.enable_vision) {
         return {std::nullopt, "the start refuses it: Inkling 2 artifacts carry no Vision encoder"};

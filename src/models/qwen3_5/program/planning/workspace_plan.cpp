@@ -474,35 +474,21 @@ ScopedCapacityMemo::ScopedCapacityMemo(CapacityMemo& memo) noexcept : previous_(
 
 ScopedCapacityMemo::~ScopedCapacityMemo() { t_capacity_memo = previous_; }
 
-namespace {
-
-// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts
-// (nothing is proposed in one row's copy alone).
-std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) {
-    if (!plan.features.masked_draft()) { return 0; }
-    std::uint32_t out = 0;
-    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
-        if (!window.alone) { out = std::max(out, window_chain(window)); }
-    }
-    return out == 0 ? plan.draft_window : out;
-}
-
-} // namespace
-
 WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
     // Every member by name: one added to SequencePlanImpl breaks this binding until it is placed
     // in the key (the planner reads it) or among the members the planner leaves (the rest).
     [[maybe_unused]] const auto& [model, capacity, kv_capacity, main_page_groups, max_concurrency,
                                   prefill_chunk, draft_window, copy_window, launch_windows,
                                   launch_window_shapes, launch_window_batches, side_drafts,
-                                  speculative_batch_limit, default_draft_depth, speculative_backend,
-                                  kv_storage, ring_storage, recurrent_state_dtype, proposal_head,
-                                  draft_width, acceptance_floor, step_down, load, context_limit,
-                                  watchdog_window, watchdog_min_rounds, shared_trip_floor,
-                                  ngram_draft_tokens, ngram_min_match, kv_lease_window,
-                                  decode_pacing, features, use_cuda_graph, weight_walk,
-                                  causal_scoring, device, compute_capability, multiprocessor_count,
-                                  context_cache, persistent, workspace, graph_allowance_bytes,
+                                  sure_chains, speculative_batch_limit, default_draft_depth,
+                                  speculative_backend, kv_storage, ring_storage,
+                                  recurrent_state_dtype, proposal_head, draft_width,
+                                  acceptance_floor, step_down, load, context_limit, watchdog_window,
+                                  watchdog_min_rounds, shared_trip_floor, ngram_draft_tokens,
+                                  ngram_min_match, kv_lease_window, decode_pacing, features,
+                                  use_cuda_graph, weight_walk, causal_scoring, device,
+                                  compute_capability, multiprocessor_count, context_cache,
+                                  persistent, workspace, graph_allowance_bytes,
                                   launch_window_graph_bytes, device_reservation_bytes] = plan;
     return {.capacity                = capacity,
             .max_concurrency         = max_concurrency,
@@ -513,6 +499,7 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
             .launch_windows          = launch_windows,
             .launch_window_batches   = launch_window_batches,
             .side_drafts             = side_drafts,
+            .draft_choices           = reports_choices(plan),
             .speculative_batch_limit = speculative_batch_limit,
             .speculative_backend     = speculative_backend,
             .kv_storage              = kv_storage,
@@ -722,8 +709,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         } else {
             linear_scratch(layout, inputs.mtp->output_head, columns, columns);
         }
-        // A round with side drafts reports each step's best tokens (TextContext::proposal_argmax).
-        if (plan.side_drafts) {
+        // A round may report each step's best tokens (TextContext::proposal_argmax).
+        if (reports_choices(plan)) {
             scratch(layout, ops::draft_choices_workspace_bytes(rows, columns));
         }
     };

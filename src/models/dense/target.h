@@ -34,6 +34,9 @@ using speculation::FeatureTap;
 struct KvBindings {
     std::span<const ops::Gemma4KvLayer> layers;
     std::int32_t batch = 1;
+    // I32 [T], or null: where each column stands in its text, for a verify whose side drafts stand
+    // beside the chain (ops::gemma4_attention's places); `pos` says where its keys and values go.
+    const Tensor* places = nullptr;
 };
 
 // The forward pass over caches it does not own: the Program's paged pool and state-image rings,

@@ -20,4 +20,9 @@ inline constexpr std::size_t kDraftChoiceRecordBytes = 48;
 void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
                           Tensor& next, DraftChoices& choices, void* records, cudaStream_t stream);
 
+void draft_chain_continue_launch(const Tensor& probabilities, std::int32_t done, float floor,
+                                 float row_floor, const Tensor& run_all, Tensor& held,
+                                 Tensor& extents, cudaGraphConditionalHandle next,
+                                 cudaStream_t stream);
+
 } // namespace ninferno::ops::detail

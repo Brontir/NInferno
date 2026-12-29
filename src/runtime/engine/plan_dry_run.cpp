@@ -583,7 +583,7 @@ PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
     // The options a start plans this rung with (construct_or_plan, planned_at), its launch windows
     // resolved by the family's rule as the start's planner resolves them
     // (sequence_planning_inputs).
-    const bool copy_rounds                   = detail::family_copy_rounds(model.state.family);
+    const models::CopyRounds copy_rounds     = detail::family_copy_rounds(model.state.family);
     const bool side_drafts                   = detail::family_side_drafts(model.state.family);
     EngineOptions planned                    = options;
     planned.max_context                      = rung.max_context;
@@ -724,8 +724,9 @@ std::vector<SideDrafts> planned_side_drafts(const PlanModelFacts& model,
         detail::resolve_windows(options, detail::family_copy_rounds(model.state.family),
                                 detail::family_side_drafts(model.state.family));
     const auto shapes  = detail::launch_window_shapes(speculative, options.max_concurrency);
-    const auto batches = detail::launch_window_batches(
-        shapes, speculative.load, options.max_concurrency, options.max_concurrency);
+    const auto batches =
+        detail::launch_window_batches(shapes, speculative.load, options.max_concurrency,
+                                      options.max_concurrency, speculative.sure_chains);
     std::vector<SideDrafts> out;
     for (std::size_t i = 0; i < shapes.size(); ++i) {
         for (std::uint32_t rows = 1; rows <= options.max_concurrency; ++rows) {
@@ -807,18 +808,18 @@ bool same_options(const std::vector<Bound>& a, const std::vector<Bound>& b) {
 
 bool same_options(const SpeculativeOptions& a, const SpeculativeOptions& b) {
     const auto& [backend, draft_tokens, request_draft_tokens, ngram_draft_tokens, ngram_min_match,
-                 side_draft_tokens, side_drafts, proposal_head, draft_width, drafter,
-                 acceptance_floor, step_down, load, context_limit, watchdog_window,
-                 watchdog_min_rounds, shared_trip_floor, decision_sources] = a;
+                 side_draft_tokens, side_drafts, stop_chains, sure_chains, proposal_head,
+                 draft_width, drafter, acceptance_floor, step_down, load, context_limit,
+                 watchdog_window, watchdog_min_rounds, shared_trip_floor, decision_sources] = a;
     return std::tie(backend, draft_tokens, request_draft_tokens, ngram_draft_tokens,
-                    ngram_min_match, side_draft_tokens, side_drafts, proposal_head, draft_width,
-                    drafter, acceptance_floor, context_limit, watchdog_window, watchdog_min_rounds,
-                    shared_trip_floor, decision_sources) ==
+                    ngram_min_match, side_draft_tokens, side_drafts, stop_chains, sure_chains,
+                    proposal_head, draft_width, drafter, acceptance_floor, context_limit,
+                    watchdog_window, watchdog_min_rounds, shared_trip_floor, decision_sources) ==
                std::tie(b.backend, b.draft_tokens, b.request_draft_tokens, b.ngram_draft_tokens,
-                        b.ngram_min_match, b.side_draft_tokens, b.side_drafts, b.proposal_head,
-                        b.draft_width, b.drafter, b.acceptance_floor, b.context_limit,
-                        b.watchdog_window, b.watchdog_min_rounds, b.shared_trip_floor,
-                        b.decision_sources) &&
+                        b.ngram_min_match, b.side_draft_tokens, b.side_drafts, b.stop_chains,
+                        b.sure_chains, b.proposal_head, b.draft_width, b.drafter,
+                        b.acceptance_floor, b.context_limit, b.watchdog_window,
+                        b.watchdog_min_rounds, b.shared_trip_floor, b.decision_sources) &&
            same_options(step_down, b.step_down) && same_options(load, b.load);
 }
 
@@ -1243,6 +1244,10 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     out.kv_cache  = options.kv_cache;
     out.recurrent = options.recurrent_state;
     out.side_drafts = planned_side_drafts(model, options);
+    out.sure_chains = models::qwen3_5::detail::resolve_windows(
+                          options, models::qwen3_5::detail::family_copy_rounds(model.state.family),
+                          models::qwen3_5::detail::family_side_drafts(model.state.family))
+                          .sure_chains;
 
     // The bytes' basis: the family planner's byte functions when the facts name the state whole
     // (and, for a DFlash plan, its drafter's).

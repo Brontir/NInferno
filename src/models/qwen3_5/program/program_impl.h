@@ -16,6 +16,7 @@
 #include "models/qwen3_5/program/model_family.h"
 #include "models/qwen3_5/program/numeric_status.h"
 #include "models/qwen3_5/program/round_pacing.h"
+#include "models/qwen3_5/program/planning/copy_finder.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/storage/draft_context.h"
 #include "models/qwen3_5/program/storage/host_kv_store.h"
@@ -445,7 +446,7 @@ struct LaunchWindow {
     std::uint32_t sides  = 0; // of them side drafts (LaunchWindowShape)
     // MTP: the depth its drafter proposes for the next round. The window's chain, except in the
     // copy window (copy = true), whose rounds verify copies deeper than it and draft the deepest
-    // other window's depth.
+    // other window's depth, and for rows whose chains stop themselves (ProgramImpl::sure_chains).
     std::uint32_t depth     = 0;
     bool copy               = false;
     // One row's copy alone (LaunchWindowShape::alone): no drafter runs before its verify, and an
@@ -579,6 +580,9 @@ struct RequestControl {
     std::uint32_t copy_match    = 0;
     std::uint32_t copied_drafts = 0;
     CopyRecord copies;
+    // Where its text copies from, and what its prompt says of that.
+    CopyFinder copy_finder;
+    CopyHints copy_hints;
 
     [[nodiscard]] CopyDrafts copy_drafts() const noexcept {
         return {.tokens = {copy.data(), copy_count}, .match = copy_match, .miss = copies.miss()};
@@ -831,6 +835,7 @@ public:
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
     const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
+    const std::vector<SureChains> sure_chains;            // SpeculativeOptions::sure_chains
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
@@ -1648,6 +1653,18 @@ private:
     // The depth a row asks of its speculative launch: its own under the step's load bound, 0 once
     // its drafting stopped.
     [[nodiscard]] std::uint32_t launch_depth(std::uint32_t lane, std::uint32_t bound) const;
+
+    // How an MTP launch of `rows` rows in `window` drafts: the most drafts, the least chance a
+    // chain goes on at (0: every chain is as deep as that), and whether its steps report their best
+    // tokens (for side drafts and such a floor; on an RTX 3090 four rows' rounds take 2 % longer
+    // with it).
+    struct Drafting {
+        std::uint32_t depth = 0;
+        float floor         = 0.0F;
+        bool choices        = false;
+    };
+
+    [[nodiscard]] Drafting drafting_of(const LaunchWindow& window, std::size_t rows) const;
     void collect_ordinary(const LaunchRows& part, double seconds, std::uint32_t steps);
     void collect_speculative(const LaunchRows& part, double seconds);
     [[nodiscard]] runtime::BatchedGeneratedRound

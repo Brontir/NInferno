@@ -799,7 +799,8 @@ void test_frame_columns() {
                 options.speculative.draft_tokens       = 5;
                 options.speculative.ngram_draft_tokens = copied;
                 options.speculative.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}};
-                const auto inputs = detail::sequence_planning_inputs(options, true, 0, false, true);
+                const auto inputs                      = detail::sequence_planning_inputs(
+                    options, ninferno::models::CopyRounds::Tree, 0, false, true);
                 const auto plan   = detail::sequence_plan_shell(inputs, 128);
                 const std::uint32_t columns = detail::frame_columns(*plan);
                 check(columns == (copied == 0 ? chains : copies),
@@ -823,7 +824,8 @@ void test_frame_columns() {
 
 // The copy window a server's default options leave automatic (ngram_draft_tokens
 // kCopyWindowAuto): a start plans MTP on a family whose rounds verify copies, and DFlash2 on one
-// whose rounds verify side drafts too, with the 15-draft window and one row's copy alone of 63 (a
+// whose rounds verify side drafts too, with the 15-draft window and one row's copy alone of 63,
+// DFlash2 on a dense decoder with the latter (a
 // round's logits, replay width, drafter pages and graphs), and the dry run plans the same (the
 // round-2 review's M1: it planned the depth's window alone). Under none and DFlash, and with the
 // window off, no copy window.
@@ -860,10 +862,15 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                 o.speculative.request_draft_tokens = shaped.speculative.request_draft_tokens;
                 EngineOptions off                  = o;
                 off.speculative.ngram_draft_tokens = 0;
-                const bool copies                  = detail::family_copy_rounds(s.family.family) &&
-                                    (spec == SpeculativeBackend::Mtp ||
-                                     (spec == SpeculativeBackend::DFlash2 &&
-                                      detail::family_side_drafts(s.family.family)));
+                // In the drafter's tree, or one row's copy alone at least.
+                const ninferno::models::CopyRounds rounds =
+                    detail::family_copy_rounds(s.family.family);
+                const bool tree = rounds != ninferno::models::CopyRounds::None &&
+                                  (spec == SpeculativeBackend::Mtp ||
+                                   (spec == SpeculativeBackend::DFlash2 &&
+                                    detail::family_side_drafts(s.family.family)));
+                const bool copies = tree || (rounds == ninferno::models::CopyRounds::Alone &&
+                                             spec == SpeculativeBackend::DFlash2);
                 for (const std::uint32_t cached : {0U, 2U}) {
                     const std::uint32_t logical = rt::plan_context_pages(32768);
                     const std::uint32_t low     = std::max(logical, concurrency);
@@ -904,7 +911,7 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                           where + ": the start resolves the copy window by the family's rule");
                     if (copies) {
                         ++windows;
-                        check(start.draft_window == 15 &&
+                        check(start.draft_window == (tree ? 15U : o.speculative.draft_tokens) &&
                                   start_off.draft_window == o.speculative.draft_tokens,
                               where + ": the widest window of any batch is the tree's");
                         check(start.bytes > start_off.bytes && dry.workspace >= dry_off.workspace,

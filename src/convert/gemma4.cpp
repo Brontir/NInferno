@@ -537,12 +537,15 @@ OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> toke
     const auto* depth     = member(source, "num_target_layers");
     const std::uint64_t target_layers =
         present(depth) ? positive(depth, label + ".num_target_layers") : UINT32_MAX;
+    // Inkling 2's DFlash2 drafter reads the final norm's output too, one place past the layers;
+    // the drafter plan and the loader say whether the target has it.
+    const std::uint64_t places = target_layers + (dflash2 ? 1 : 0);
     std::set<std::int64_t> seen;
     bool valid = taps && taps->is_array() && !taps->empty();
     if (valid) {
         for (const auto& tap : *taps) {
             if (!tap.is_number_integer() || tap.get<std::int64_t>() < 0 ||
-                tap.get<std::uint64_t>() >= target_layers ||
+                tap.get<std::uint64_t>() >= places ||
                 !seen.insert(tap.get<std::int64_t>()).second) {
                 valid = false;
             }
@@ -637,6 +640,13 @@ OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> toke
                 dflash["conv_group_size"].get<std::uint64_t>() !=
             0) {
             throw std::runtime_error(label + ": hidden width must divide by conv_group_size");
+        }
+        // The soft cap of the scores the selector draws from. One before its correction (the
+        // default) is left out, as in llama.cpp's graph.
+        const auto* mode = member(draft, "selector_softcap_mode");
+        if (present(mode) && *mode == "after_correction") {
+            dflash["selector_softcap"] = f32(member(draft, "final_logit_softcapping"),
+                                             label + ".dflash_config.final_logit_softcapping");
         }
     }
     result["dflash_config"] = std::move(dflash);

@@ -80,8 +80,9 @@ struct DsaQueryNorm {
  * top_k s < N of largest score, equal scores taken lowest s first. indices (I32 [top_k, T])
  * receives the set in increasing s, then -1; counts (I32 [T]) its size. max_keys bounds N over
  * every column of every call under the same workspace (it sizes the workspace, never a mask).
- * Scores by tiles of 32 keys x 8 columns over the whole grid, then a radix select a column;
- * launches per tile of columns; CUDA Graph capturable for fixed shapes.
+ * Scores by tiles of keys and columns over the whole grid, then a radix select: a block a column,
+ * or a long history's in chunks (ops/dsa/select_split.h, the same set). Launches per tile of
+ * columns; CUDA Graph capturable for fixed shapes, valid for every N the promise covers.
  */
 void dsa_select(const Tensor& q, const Tensor& head_weights, float weight_scale,
                 const Tensor& positions, std::int32_t batch, const DsaIndexCache& cache,

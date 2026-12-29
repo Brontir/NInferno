@@ -198,17 +198,18 @@ temperature <= 0:
     j_i = lowest-rank argmax_c E_i[j_(i-1),c]
     q_i = one_hot(j_i)
 
-temperature > 0:
-    q_i[c] = softmax_c(E_i[j_(i-1),c] / temperature)
-    j_i ~ q_i
+temperature T > 0, e_i[c] the noise of the target's draw (sampling.h):
+    N_i[c] = E_i[j_(i-1),c] - 0.5 T log(e_i[c])
+    j_i = lowest-rank argmax_c N_i[c]
+    q_i = softmax_c(N_i)
 
 d_(i+1) = C_i[j_i]
 ```
 
 For i=0 every predecessor row refers to the anchor. This is a conditional walk, not global path
-optimization. The Op retains the actual FP32 q_i and global candidate IDs for target correction.
-It ignores other target sampling controls. The RNG key uses request seed, `F+i` and the distinct
-DFlash2-proposal purpose; compact-batch row does not define random identity. Exact inputs,
+optimization. The Op keeps the FP32 q_i and the global candidate IDs, which rank a round's columns and
+correct nothing. It ignores other target sampling controls. The noise's key is the target's: the
+request's seed, `F+i` and the token; compact-batch row does not define random identity. Exact inputs,
 tie-breaking and storage are in
 [`candidate_selector.h`](../../include/ninferno/ops/candidate_selector.h).
 
@@ -233,29 +234,17 @@ A positive-temperature column draws the token a single decode step would draw th
 of p_i, the seed and the place (`ops::sample`), and a draft is accepted where it names that token.
 So the text is plain decoding's, and what the drafter proposed, and how, changes only the speed.
 
-The dense family's DFlash2 rounds draw their drafts from q instead and correct for it
-(`ops::speculative_accept_sparse_drafts`), the same distribution in another text:
-
-```text
-accept d_(i+1) with probability min(1, p_i[d_(i+1)] / q_i[d_(i+1)])
-on rejection: r_i(v) = max(p_i(v) - q_i(v), 0)
-              correction ~ r_i / sum_v r_i(v)
-on all accept: bonus ~ p_P
-```
-
 Different draft formats, shortlist heads or block widths can change acceptance and throughput; their
 logits need not match one another.
 
 ### The columns a DFlash2 round verifies
 
-In the Qwen 3.5, 3.6 and 3.8 families a round gives each row's verify columns to the likeliest places
-of its chain and beside it (DECISIONS 156): `[a, d_1..d_p, s_1..s_m]` with `p<=K`, where a side draft
+In the Qwen 3.5, 3.6 and 3.8 families and the dense decoders (Muse Glimmer 1.5) a round gives each
+row's verify columns to the likeliest places of its chain and beside it (DECISIONS 156): `[a, d_1..d_p, s_1..s_m]` with `p<=K`, where a side draft
 `s` is another candidate for a place of the chain. The drafter's pass is in the same graph as the target's, so the choice is a launch
 between them, `ops::speculative_prepare_draft_columns`:
 
-- A greedy row's walk takes the likeliest candidate, and `q_i` is the softmax of `E_i` at
-  temperature 1. A sampled row's adds the noise of the target's draw to `E_i` first, at half its
-  temperature: `-0.5 T log(e_i[c])` (DECISIONS 277). `q` ranks the places and corrects nothing.
+- `q_i` is the walk's, a sampled row's weighed with the noise of the target's draw (DECISIONS 288).
 - Candidate `c` holds at a place the round reaches with the chance
   `0.93 q_i[c]^0.7 / sum_j q_i[j]^0.7`, and a place is reached with the product of the chain's chances
   before it. The largest products get the row's columns.

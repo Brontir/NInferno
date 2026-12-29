@@ -44,9 +44,11 @@ struct CapturedRound {
     std::uint32_t steps  = 0;
 };
 
-// The round of `batch` rows in window `w` of `windows`.
+// The round of `batch` rows in window `w` of `windows`, whose chains may stop themselves (`chains`,
+// SpeculativeOptions::sure_chains).
 [[nodiscard]] CapturedRound captured_round(std::span<const LaunchWindowShape> windows,
-                                           std::size_t w, std::uint32_t batch);
+                                           std::size_t w, std::uint32_t batch,
+                                           const std::vector<SureChains>& chains = {});
 
 // The round's graphs, by the frontiers they cover, through the capacity. Those of one topology
 // class have the same nodes; `nodes` is the most they have.

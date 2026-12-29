@@ -430,6 +430,7 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
+    picked.stop_chains         = given.stop_chains;
     if (drafts_beside_chains(picked.backend)) {
         picked.side_draft_tokens = given.side_draft_tokens;
         // DFlash2 verifies copies only where it verifies side drafts.
@@ -538,6 +539,7 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
                             "; each choice at its own depth: " + spec::load_label(profile.load));
     }
     out.engine.side_drafts      = priced_side_drafts(out.engine, profile);
+    out.engine.sure_chains      = priced_sure_chains(out.engine, profile, can.mtp_depth);
     out.load_basis              = profile.load_basis;
     out.engine.context_limit = profile.context_limit;
     out.engine.decision_sources = decision_sources_of(resolved);
@@ -1522,6 +1524,10 @@ bool snap_load_to_captured(SpeculativeOptions& options, std::uint32_t max_concur
         bound.draft_tokens = above == captured.begin() ? captured.front() : *std::prev(above);
         moved              = true;
     }
+    if (!options.sure_chains.empty()) {
+        options.sure_chains.clear();
+        moved = true;
+    }
     return moved;
 }
 
@@ -1563,6 +1569,26 @@ std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
     if (!drafts_beside_chains(options.backend) || !subject.resolved) { return {}; }
     return priced_side_drafts(options,
                               drafter_priced_profile(subject, side_draft_mode(options.backend)));
+}
+
+std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                           const spec::Profile& priced, std::int32_t deepest) {
+    if (options.backend != SpeculativeBackend::Mtp || deepest <= 0) { return {}; }
+    const spec::SpecConfig config{.mode = spec::Mode::Mtp,
+                                  .k    = static_cast<std::int32_t>(options.draft_tokens),
+                                  .proposal_head =
+                                      options.proposal_head == ProposalHead::Optimized};
+    const auto floor         = spec::priced_chain_floor(priced, config, 1);
+    const std::uint32_t most = std::min(kDeepestSureChain, static_cast<std::uint32_t>(deepest));
+    if (!floor || most < options.draft_tokens) { return {}; }
+    return {{.rows = 1, .most = most, .floor = static_cast<float>(*floor)}};
+}
+
+std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                           const SpeculationSubject& subject) {
+    if (options.backend != SpeculativeBackend::Mtp || !subject.resolved) { return {}; }
+    return priced_sure_chains(options, drafter_priced_profile(subject, spec::Mode::Mtp),
+                              subject.support.mtp_depth);
 }
 
 std::vector<SpeculationLoad> engine_load(const std::vector<spec::LoadBound>& load,

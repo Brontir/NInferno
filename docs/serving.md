@@ -466,9 +466,7 @@ Notes that often matter:
   same whatever the speculation). With sampling, a token is a pure function of the model's
   distribution, the request's seed and the token's place, so a round draws the tokens that
   `--spec none` draws for the same seed, with the same condition on near-ties, and a draft holds
-  where it names the drawn token. (Models of the dense family with a DFlash2 drafter accept a
-  sampled draft with probability min(1, p/q) and correct from max(p − q, 0): the same distribution,
-  another text.) `--spec none` is no more accurate; it is only slower.
+  where it names the drawn token. `--spec none` is no more accurate; it is only slower.
 - Force a backend with `--spec mtp`, `--spec dflash` or `--spec dflash2`, and a depth with
   `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head. An explicit `--spec`
   drafts at that depth at every load unless `--spec-load` bounds it (below).

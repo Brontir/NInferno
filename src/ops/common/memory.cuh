@@ -115,6 +115,9 @@ __device__ __forceinline__ unsigned smem_addr(const void* ptr) {
     return static_cast<unsigned>(__cvta_generic_to_shared(ptr));
 }
 
+// A copy past the L1 asks the L2 for the whole 128-byte line (.L2::128B, here and wherever else a
+// kernel writes cp.async.cg itself): its neighbours want the rest of it, and the L2 otherwise
+// fetches 64 bytes at a time (DECISIONS 278).
 template <int Bytes, Cache Policy = Cache::ca>
 __device__ __forceinline__ void cp_async(void* smem_dst, const void* gmem_src) {
     static_assert(Bytes == 4 || Bytes == 8 || Bytes == 16, "cp_async supports 4, 8, or 16 bytes");
@@ -124,7 +127,7 @@ __device__ __forceinline__ void cp_async(void* smem_dst, const void* gmem_src) {
     copy_sync<Bytes>(smem_dst, gmem_src);
 #else
     if constexpr (Policy == Cache::cg) {
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+        asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src));
     } else {
@@ -146,7 +149,7 @@ __device__ __forceinline__ void cp_async_zfill(void* smem_dst, const void* gmem_
     copy_sync_zfill<Bytes>(smem_dst, gmem_src, src_bytes);
 #else
     if constexpr (Policy == Cache::cg) {
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+        asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16, %2;\n"
                      :
                      : "r"(smem_addr(smem_dst)), "l"(gmem_src), "r"(src_bytes));
     } else {

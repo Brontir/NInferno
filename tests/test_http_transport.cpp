@@ -1,11 +1,13 @@
 #include "serve/http_transport.h"
 #include "text/jinja.h"
+#include "text/ordered_json.h"
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -197,6 +199,39 @@ int test_json_value_limit() {
     failures += check(parse_with(big, ninferno::serve::kDefaultMaxRequestJsonValues) ==
                           "request_json_too_large",
                       "a body of five million values was accepted at the default limit");
+    return failures;
+}
+
+// The request builder gives what nlohmann's own does (member order, repeated keys, refusals), and
+// an object of many members takes time in proportion: at the default value limit a body may hold
+// 499,999 members, which looked up one by one among the earlier ones took minutes.
+int test_json_objects() {
+    int failures = 0;
+    for (const char* body :
+         {R"({"b":1,"a":{"y":[],"x":{}},"c":[{"k":1},[2,{"k":null}],"s",-3,4.5,true]})",
+          R"({"a":1,"b":2,"a":{"n":[1]},"c":3,"b":[],"a":"last"})", R"({"":1,"":2})", "{}", "[]",
+          "7", R"("text")", R"({"a":1)", R"({"a" 1})", R"({"a":1}x)", R"({"a":1e999})", ""}) {
+        const auto expected = nlohmann::ordered_json::parse(body, nullptr, false);
+        const auto built    = ninferno::text::parse_ordered_json(body);
+        failures += check(built.is_discarded() == expected.is_discarded() &&
+                              (built.is_discarded() || built.dump() == expected.dump()),
+                          body);
+    }
+
+    httplib::Request request;
+    request.body = "{";
+    for (int index = 0; index < 499'999; ++index) {
+        request.body += (index == 0 ? "\"k" : ",\"k") + std::to_string(index) + "\":1";
+    }
+    request.body += "}";
+    const auto start                         = std::chrono::steady_clock::now();
+    const auto parsed                        = ninferno::serve::parse_json_body(request, {});
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - start;
+    failures += check(parsed.size() == 499'999 && parsed.begin().key() == "k0" &&
+                          std::prev(parsed.end()).key() == "k499998",
+                      "a body of 499,999 members lost members or their order");
+    failures += check(took.count() < 10.0, "a body of 499,999 members took over ten seconds");
+    std::cout << "499,999 members parsed in " << took.count() << " s\n";
     return failures;
 }
 
@@ -852,7 +887,7 @@ int test_executor_stall_monitor() {
 int main() {
     int failures = test_sse_transport() + test_sse_response_headers() +
                    test_prompt_json_member_order() + test_executor_stall_monitor() +
-                   test_json_nesting_limit() + test_json_value_limit();
+                   test_json_nesting_limit() + test_json_value_limit() + test_json_objects();
 #if defined(__linux__)
     failures += test_inherited_socket_liveness();
     failures += test_worker_plan_answers_every_connection();

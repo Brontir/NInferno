@@ -29,7 +29,13 @@ struct DeviceArgs {
     int steps;
     bool noised; // sampled rows choose with the noise of the target's draw, weighed
     float noise_weight;
+    float softcap; // 0: none
 };
+
+// A candidate's score behind the soft cap; the padding lanes' stays -infinity.
+__device__ __forceinline__ float capped(const DeviceArgs& a, float edge) {
+    return a.softcap > 0.0F && edge != -CUDART_INF_F ? a.softcap * tanhf(edge / a.softcap) : edge;
+}
 
 // BF16 codebooks stage successor rows as stored; generic ones as their FP32 values.
 template <bool Generic> struct alignas(16) SelectorShared {
@@ -170,7 +176,7 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
         const int column = batch * a.steps + step;
         score_row<Generic, Fixed>(a, column, shared);
         if (warp == 0) {
-            float edge         = lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F;
+            float edge         = capped(a, lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F);
             const int position = shared.base_position + step;
             const bool noised  = a.noised && shared.temperature > 0.0F;
             if (noised && lane < kCandidates) {
@@ -238,7 +244,7 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
         __syncthreads();
         if (warp == 0) {
             const int column = col0 + step;
-            float edge        = lane < kCandidates ? edges[lane] : -CUDART_INF_F;
+            float edge        = capped(a, lane < kCandidates ? edges[lane] : -CUDART_INF_F);
             const bool noised = a.noised && config.temperature > 0.0F;
             if (noised && lane < kCandidates) {
                 edge = noised_score(a, edge, config.temperature, config.seed, position + step,
@@ -260,7 +266,7 @@ __device__ __forceinline__ void write_transition(const DeviceArgs& a, float* edg
                                                  const float* scores, int batch, int step, int p,
                                                  int column, int lane) {
     const auto config = row_config(a, batch);
-    float edge        = lane < kCandidates ? scores[lane] : -CUDART_INF_F;
+    float edge        = capped(a, lane < kCandidates ? scores[lane] : -CUDART_INF_F);
     const bool noised = a.noised && config.temperature > 0.0F;
     if (noised && lane < kCandidates) {
         edge = noised_score(a, edge, config.temperature, config.seed, a.positions[batch] + step,
@@ -379,12 +385,15 @@ __global__ __launch_bounds__(32) void selector_lattice_walk_kernel(DeviceArgs a,
 
 } // namespace
 
-void candidate_selector_path_launch(
-    SelectorRoute route, const Tensor& candidate_ids, const Tensor& unary_scores,
-    const Tensor& projected_hidden, const Tensor& anchors,
-    const SelectorCodebook& predecessor_codebook, const SelectorCodebook& successor_codebook,
-    const Tensor& base_positions, const SamplingConfig* configs, Tensor& drafts, Tensor& proposal_q,
-    const SelectorWorkspace& workspace, cudaStream_t stream, std::optional<float> noise_weight) {
+void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate_ids,
+                                    const Tensor& unary_scores, const Tensor& projected_hidden,
+                                    const Tensor& anchors,
+                                    const SelectorCodebook& predecessor_codebook,
+                                    const SelectorCodebook& successor_codebook,
+                                    const Tensor& base_positions, const SamplingConfig* configs,
+                                    Tensor& drafts, Tensor& proposal_q,
+                                    const SelectorWorkspace& workspace, float softcap,
+                                    cudaStream_t stream, std::optional<float> noise_weight) {
     if (predecessor_codebook.generic != successor_codebook.generic) {
         throw std::invalid_argument("candidate_selector_path: codebooks of one kind expected");
     }
@@ -406,6 +415,7 @@ void candidate_selector_path_launch(
     args.steps             = candidate_ids.ne[1];
     args.noised            = noise_weight.has_value();
     args.noise_weight      = noise_weight.value_or(0.0F);
+    args.softcap           = softcap;
     const int batch        = candidate_ids.ne[2];
     const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {
         if (route == SelectorRoute::Direct) {

@@ -120,6 +120,12 @@ kernels gives a token the same bits wherever the prompt is cut, for a call of on
 of thousands (DECISIONS 155). On RTX 30 a decode or verify call over int8 rows runs on the third
 too, its keys cut into splits and their sums joined as in the first.
 
+A prompt's call reads few of its outputs: the last token's, and those before the captures it runs
+over. Behind the attention of the last layer with keys and values of its own the call therefore goes
+on with those tokens alone (`KvBindings::outputs`, DECISIONS 277), one of them or a batch of
+one-token rows. On E2B and E4B that leaves out 20 of 35 and 18 of 42 layers, on the others the last
+feed-forward.
+
 Under `k_eq_v` the full layers still store both planes: V is the unweighted, unrotated norm of the
 same projection. The MTP drafter owns no keys or values; it attends over the target's last sliding
 and last full layer caches. The DFlash drafter owns one cache per drafter layer (rings for its
@@ -204,6 +210,10 @@ carried = post_projection(h)                    # H -> backbone
 The drafter's layers follow the target's sandwich schedule without an expert branch. The prefill
 writes the first carried state; every accepted round writes the state behind its new pending token.
 
+### Chains that stop themselves
+
+As [the Qwen family's](qwen3_5-model.md#chains-that-stop-themselves), to nine drafts.
+
 ### Side drafts
 
 A round ends where the target takes another token than the chain's. In 33 to 40 % of those breaks it
@@ -227,7 +237,7 @@ on from it and yields the token after it too: it is mended.
 - **Which places.** A drafter step returns its eight likeliest tokens with their probabilities `p` in
   the launch that takes its argmax (`ops::draft_choices`). A choice `c` holds at a place the round
   reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 156),
-  a sampled row's `p` weighed with the noise of the target's draw first (DECISIONS 277),
+  a sampled row's `p` weighed with the noise of the target's draw first (DECISIONS 288),
   and the round reaches a place with the product of the chain's chances before it. The columns go to
   the largest products, a draft of the chain and a side draft alike, so an unlikely tail of the
   chain gives its columns to the second choices of its first places

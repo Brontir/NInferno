@@ -214,6 +214,16 @@ struct SideDrafts {
     friend bool operator==(const SideDrafts&, const SideDrafts&) = default;
 };
 
+// How far the chains of a launch go (SpeculativeOptions::sure_chains): in a launch of `rows` rows a
+// chain drafts on, to `most` drafts, while the chance that it holds so far is at least `floor`.
+struct SureChains {
+    std::uint32_t rows = 0;
+    std::uint32_t most = 0;
+    float floor        = 0.0F;
+
+    friend bool operator==(const SureChains&, const SureChains&) = default;
+};
+
 struct SpeculativeOptions {
     SpeculativeBackend backend = SpeculativeBackend::None;
     // The default K of a request: MTP 1..5; DFlash and DFlash2 1..15 (query width K+1).
@@ -236,24 +246,38 @@ struct SpeculativeOptions {
     // greedy output is unchanged under --activations exact, and in the default mode but where a
     // round of another width settles a near tie otherwise. A round whose chain holds copied drafts
     // feeds no watchdog. MTP rounds of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4 verify them, and DFlash2
-    // rounds of those with side drafts; an explicit nonzero value is refused elsewhere. They pay
-    // most where the output repeats its context (edits of a given text, summaries).
+    // rounds of those and the dense decoders with side drafts (the dense decoders' without them, a
+    // copy alone). An explicit nonzero value is refused elsewhere. They pay most where the output
+    // repeats its context (edits of a given text, summaries).
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match                  = 3;
-    // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8 and Gemma
-    // 4): columns of a verify past a row's chain that hold the drafter's next best tokens for
-    // places of that chain. Where the chain breaks at such a place and the target's token is the
-    // side draft, the round goes on from it and yields one more token. Verified as every draft is:
-    // greedy output is unchanged but for near ties. side_draft_tokens columns a row, as many of
-    // them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what `side_drafts` says
-    // of the launch's depth and rows (the products fill it from the round's price; nothing said:
-    // none), and none where the family runs none or under --activations exact. In an engine with
-    // side drafts any column a row's chain leaves free in a launch holds one. A row with a token
-    // mask or a depth of its own (ExecutionOptions::speculation) has none.
+    // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8, Gemma 4
+    // and the dense decoders): columns of a verify past a row's chain that hold the drafter's next
+    // best tokens for places of that chain. Where the chain breaks at such a place and the target's
+    // token is the side draft, the round goes on from it and yields one more token. Verified as
+    // every draft is: greedy output is unchanged but for near ties. side_draft_tokens columns a
+    // row, as many of them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what
+    // `side_drafts` says of the launch's depth and rows (the products fill it from the round's
+    // price; nothing said: none), and none where the family runs none or under --activations exact.
+    // In an engine with side drafts any column a row's chain leaves free in a launch holds one. A
+    // row with a token mask or a depth of its own (ExecutionOptions::speculation) has none.
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;
     std::vector<SideDrafts> side_drafts;
+    // Chains that stop themselves (MTP of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4). Another draft takes
+    // a step of the drafter and a column of the next verify, and is worth them only where the chain
+    // before it probably holds. How probably, the drafter says itself: the product of the
+    // probabilities it gave its drafts. In a launch of as many rows as an entry of sure_chains
+    // names, the device drafts on while that product, on the mean over the rows, is at least the
+    // entry's floor, and the next round verifies what was drafted in the narrowest window that
+    // holds it: plain text gets short chains and a repeated or formal one long ones, past
+    // draft_tokens to the entry's most. The window of every depth to there is captured. Answers
+    // do not depend on it but for near ties, as on any depth. Without an entry, or with stop_chains
+    // off, every chain is as deep as its launch. A row whose request names its depth
+    // (ExecutionOptions::speculation) keeps to it.
+    bool stop_chains = true;
+    std::vector<SureChains> sure_chains;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the
@@ -1837,6 +1861,8 @@ struct MemorySummary {
     // (SpeculativeOptions::side_drafts), by draft depth and rows. None where the model's round
     // verifies no columns beside its chain.
     std::vector<SideDrafts> side_drafts;
+    // The launches whose chains stop themselves (SpeculativeOptions::sure_chains).
+    std::vector<SureChains> sure_chains;
     std::size_t kv_payload_bytes                  = 0;
     // Cached Device StateImages of the context cache beyond the active ones; automatic when the
     // count was not configured (then chosen from [1, default] by the free memory).

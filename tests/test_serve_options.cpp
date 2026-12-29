@@ -658,8 +658,15 @@ int main() {
                   side_drafts("auto") == SpeculativeOptions::kSideDraftsAuto &&
                   side_drafts("off") == 0 && side_drafts("0") == 0 && side_drafts("14") == 14,
               "--side-drafts was not parsed (default: by the round's price)");
+    failures += check(profiled.speculative.stop_chains &&
+                          parse({"ninferno-serve", "model.ninferno", "--stop-chains", "auto"})
+                              .speculative.stop_chains &&
+                          !parse({"ninferno-serve", "model.ninferno", "--stop-chains", "off"})
+                               .speculative.stop_chains,
+                      "--stop-chains was not parsed (default: auto)");
     for (const std::vector<std::string>& bad :
-         {std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "auto",
+         {std::vector<std::string>{"ninferno-serve", "model.ninferno", "--stop-chains", "on"},
+          std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "auto",
                                    "--draft-tokens", "3"},
           std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "dflash",
                                    "--draft-tokens", "3", "--draft-width", "half"},

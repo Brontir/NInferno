@@ -1933,6 +1933,9 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
         out << "         load " << spec::load_label(s.load) << ", at "
             << inputs.options.max_concurrency << " streams depth " << s.depth_at_concurrency;
         if (!s.side_drafts.empty()) { out << ", side drafts " << side_drafts_label(s.side_drafts); }
+        if (!s.sure_chains.empty()) {
+            out << ", chains stop themselves " << sure_chains_label(s.sure_chains);
+        }
         out << "\n";
     }
     if (s.with_thinking && s.without_thinking) {

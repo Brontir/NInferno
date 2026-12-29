@@ -206,6 +206,8 @@ struct SpeculationReport {
     std::int32_t depth_at_concurrency = 0;
     // The side drafts its launches give a row, by depth and rows (DryRunPlan::side_drafts).
     std::vector<SideDrafts> side_drafts;
+    // Its launches whose chains stop themselves (DryRunPlan::sure_chains).
+    std::vector<SureChains> sure_chains;
     std::vector<SpeculationFallbackStep> fallbacks;
     std::vector<std::string> notes;
     // The profile's choice for requests with thinking and for those without (its configuration
