@@ -203,8 +203,8 @@ int rejections() {
 }
 
 // Chains of `chances` ([step][row], a draft's probability) that stop themselves at `floor` and
-// `row_floor`: where each ends, eager (every step runs, the extents end where the chains do) and
-// from a graph (the steps past the last chain's end do not run).
+// `row_floor`: from a graph each ends where the host's does and the steps past the last one's end do
+// not run; eager, every step runs and no chain ends.
 int run_chain(const std::string& label, const std::vector<std::vector<float>>& chances, float floor,
               float row_floor) {
     const int steps = static_cast<int>(chances.size());
@@ -281,7 +281,7 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
         }
         context.synchronize();
         failures += verify_exact((label + " extents").c_str(),
-                                 from_device<std::int32_t>(d_extents.data(), batch), want);
+                                 from_device<std::int32_t>(d_extents.data(), batch), pass == 0 ? all : want);
         failures +=
             verify_exact((label + " steps").c_str(), from_device<std::int32_t>(d_ran.data(), 1),
                          std::vector<std::int32_t>{pass == 0 ? steps : ran});

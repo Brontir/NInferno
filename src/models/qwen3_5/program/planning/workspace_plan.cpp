@@ -725,7 +725,7 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
             linear_scratch(layout, inputs.mtp->output_head, columns, columns);
         }
         // A round may report each step's best tokens (TextContext::proposal_argmax).
-        if (plan.draft_choices) {
+        if (reports_choices(plan)) {
             scratch(layout, ops::draft_choices_workspace_bytes(rows, columns));
         }
     };
