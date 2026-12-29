@@ -13,11 +13,47 @@
 // description with the launch's own for every codec, schedule and epilogue, which also holds the
 // names (a name is a runtime string: decoder_name).
 
+#include "core/device_class.h"
 #include "ops/generic/generic_gemm.h"
 
 #include <cstdint>
 
 namespace ninferno::ops::detail::generic {
+
+// Both 256- and 512-thread packets reserve up to 128 registers per
+// thread. On a 64K-register SM one wave holds sixteen warps. At least
+// two complete K steps are needed to overlap the packet loads.
+// Cap this short loop at eight packets per warp. Four live BF16
+// columns span 1024 bytes per logical K step. With sixteen warps
+// the sum of those spans is at most 128 KiB per wave. At larger
+// depths the cluster controls beat this loop on some warm calls.
+// A single CTA per SM needs the sixteen-way split to fill it. Keep
+// forced eight-way calls below that point on the original body.
+inline constexpr const char* kQ4StoreName = "GgmlQ45KStoreDecoder<4>";
+inline constexpr const char* kQ5StoreName = "GgmlQ45KStoreDecoder<5>";
+
+constexpr bool rmma_q45_store(int cc, int sms, int rows, int k, int tokens, int wm, int wk, int mt,
+                              int nt, int cluster) {
+    return (cc == 86 || cc == 120) && wm == 1 && (wk == 8 || wk == 16) && mt == 1 && nt == 1 &&
+           cluster == 1 && rows > 0 && rows % 16 == 0 && tokens >= 1 && tokens <= 4 &&
+           k >= 256 * wk && k <= 1024 * wk && k % (128 * wk) == 0 &&
+           (wk == 16 || rows / 16 > sms) && std::int64_t(rows / 16) * wk <= std::int64_t(sms) * 16;
+}
+
+inline bool rmma_q45_store_call(const GemmArgs& a, const RmmaScheduleInfo& s) {
+    if (a.group_sums != nullptr || a.tokens > 4 || s.warps_k < 8) return false;
+#if NINFERNO_BUILD_ARCH != 86 && NINFERNO_BUILD_ARCH != 120
+    // A compatible device may be running a different image, for example
+    // SM80 SASS on an SM86 board. Only a substituted board description
+    // may use the foreign release's compact kernel in this build.
+    if (!substituted_device_class()) return false;
+#endif
+    const auto& d = device_class();
+    return rmma_q45_store(d.major * 10 + d.minor, d.sms, a.rows, a.k, a.tokens, s.warps_m,
+                          s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+           reinterpret_cast<std::uintptr_t>(a.codes) % 16 == 0 &&
+           reinterpret_cast<std::uintptr_t>(a.x) % 16 == 0 && a.ldx % 8 == 0;
+}
 
 struct RmmaDecoder {
     const char* name; // the decoder's key in the kernel-facts snapshots

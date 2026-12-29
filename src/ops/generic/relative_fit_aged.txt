@@ -17,3 +17,7 @@
 86 98157bfad6d296e83db201ff1e1f3e593ac48f039823f38aff20a6338a435c92  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
 89 a60d163f4e305ead559f344878c41f4b9de145bc45dd292c36013e118590b565  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
 120 91cb42c5021523dc43a5cdefbf237de5f6fb1e88e492e0122362651c889440fa  The December drafts: the vector family's reduction (#1808) gains 5 % and more at every shape measured, its races are scheduled; #1807, #1815 and #1817 reorder nothing
+75 daf0c579e72daee9af613155f1aaed8622909d25e2e6f711a942bd8c66eaeae9  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+86 c54a836351e61853808649e3dc12881e4275fa8f8747c005c06d7db04e8f0c92  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+89 805c1b51064de2789bb938be36519a107d6334e485b90b59d61990e5210a70c8  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.
+120 46ac851baed70122c15ddbae922f6f57beff52ea35ca414a6e7fc544226da1d4  Q4_K / Q5_K compact Store (#2129) retains the original feature definitions. The SM86 and SM120a kernels need new release races before refitting.

@@ -1587,8 +1587,18 @@ std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, co
     const std::string dec = rmma_decoder(c, call.qtype, call.k);
     if (dec.empty()) return std::nullopt;
     const Epilogue ep = call.epilogue;
-    auto r            = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
-                                 adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
+    // The fitted features retain the original decoder. Execution needs
+    // the compact kernel's own instruction and shared-memory costs.
+    if ((call.qtype == QType::GGML_Q4_K || call.qtype == QType::GGML_Q5_K) &&
+        ep == Epilogue::Store && call.kernels == KernelView::Execution &&
+        detail::generic::rmma_q45_store(c.cc, static_cast<int>(c.sms), call.n, call.k, call.tokens,
+                                        m.A, m.B, m.M, m.N, m.C)) {
+        const auto* name = call.qtype == QType::GGML_Q4_K ? detail::generic::kQ4StoreName
+                                                          : detail::generic::kQ5StoreName;
+        return rmma_row(c, name, m.A, m.B, m.M, m.N, m.C, ep, false);
+    }
+    auto r = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
+                      adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
     if (r && m.N == 1) {
         const auto lr = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
         if (latency_launched(c, ep, m.A, m.B, m.M, call.n, *r, lr, m.C)) r = lr;
@@ -1935,8 +1945,15 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     std::vector<detail::generic::Route> out;
     const auto card = card_of(d);
     if (card && kernels && *kernels == card->arch) {
-        for (const Priced& p :
-             rank(*card, Call{problem.qtype, problem.epilogue, problem.n, problem.k, tokens})) {
+        // The evidence walk consumes a schedule order, just as the relative
+        // trees consume schedule features. Keep its tested implementations
+        // until we can replace both together. Pricing the compact body in
+        // this walk also flips unrelated R8 calls to ggml_vec, including
+        // regressions on warm two-column calls. Standalone rank(), price_ns()
+        // and execution reports still use the launched kernel's actual facts.
+        const Call plan{problem.qtype, problem.epilogue, problem.n,
+                        problem.k,     tokens,           KernelView::ScheduleEvidence};
+        for (const Priced& p : rank(*card, plan)) {
             if (const auto r = detail::generic::parse_route(p.route)) out.push_back(*r);
             if (p.route.rfind("rmma.", 0) == 0) break;
         }

@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/weight.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_rmma_decoders.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/selector_facts.h"
@@ -52,7 +53,7 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 generic::LiveCheckResult host_device_check() {
     constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
                                   QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0};
+                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_Q5_K};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -64,6 +65,11 @@ generic::LiveCheckResult host_device_check() {
             } catch (const std::invalid_argument&) { continue; }
             const Weight w = host->device_weight(payload);
             if (!generic::supports(w)) continue;
+            if (qtype == QType::GGML_Q4_K || qtype == QType::GGML_Q5_K) {
+                const int sms = device_class().sms;
+                (void)generic::rmma_resources(1, w, generic::Epilogue::Store, 4, 16 * (sms + 1));
+                (void)generic::rmma_resources(19, w, generic::Epilogue::Store, 4, 16 * sms);
+            }
             for (int i = 0; i < generic::rmma_schedule_count(); ++i) {
                 for (const generic::Epilogue e :
                      {generic::Epilogue::Store, generic::Epilogue::AddResidual,
@@ -76,10 +82,23 @@ generic::LiveCheckResult host_device_check() {
         }
     }
     generic::LiveCheckResult r;
-    r.checked = reads.size();
+    r.checked     = reads.size();
+    unsigned seen = 0;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
+        const auto& k = read.key;
+        if (k.decoder != generic::kQ4StoreName && k.decoder != generic::kQ5StoreName) continue;
+        if (k.warps_m != 1 || (k.warps_k != 8 && k.warps_k != 16) || k.m_tiles != 1 ||
+            k.n_tiles != 1 || k.cluster != 1 ||
+            k.epilogue != static_cast<int>(generic::Epilogue::Store) || k.latency || k.sums != 0) {
+            throw std::runtime_error("kernel facts live: unexpected compact Q45 Store key");
+        }
+        seen |= 1U << ((k.decoder == generic::kQ5StoreName ? 2 : 0) + (k.warps_k == 16 ? 1 : 0));
     }
+    const auto& d     = device_class();
+    const bool target = d.major * 10 + d.minor == 86 || d.major * 10 + d.minor == 120;
+    if (seen != (target ? 15U : 0U))
+        throw std::runtime_error("kernel facts live: missing or unexpected Q45 Store");
     return r;
 }
 

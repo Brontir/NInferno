@@ -26,7 +26,7 @@ arch 86
 nvcc 13.4.92
 flags unknown
 source 4a84b650e3f41063d320520e3ea8c5d783e38520ef2df235d0f4e256b015a43f
-kernels 2696
+kernels 2700
 columns family decoder warps_m warps_k m_tiles n_tiles cluster epilogue latency sums registers stack local shared loops k_iter mma mma_ones mma_shape ldg ldg_bytes ld ld_bytes ldgsts ldgsts_bytes lds lds_bytes sts sts_bytes local local_bytes shfl int fp uniform other total stall_sum sb_waits sb_waits_local outside_total outside_stall outside_waits outside_bar wldg_peak wldg_peak_bytes wglb_waits wglb_gap
 rmma Bf16Decoder 1 4 1 1 1 0 0 0 48 0 0 1536 1 64 4 0 HMMA.16816.F32.BF16 6 3072 0 0 0 0 0 0 0 0 0 0 0 68 0 2 20 100 295 8 0 281 787 30 1 2 32 2 73
 rmma Bf16Decoder 1 4 1 1 1 1 0 0 48 0 0 1536 1 64 4 0 HMMA.16816.F32.BF16 6 3072 0 0 0 0 0 0 0 0 0 0 0 68 0 2 20 100 295 8 0 280 798 34 1 2 32 2 73
@@ -1774,6 +1774,10 @@ rmma GgmlQ45KQuadDecoder<5> 8 1 1 8 1 1 0 2 255 80 0 0 1 256 128 0 HMMA.16816.F3
 rmma GgmlQ45KQuadDecoder<5> 8 1 1 8 1 2 0 0 255 144 0 0 1 256 384 128 HMMA.16816.F32.BF16 96 43008 0 0 0 0 0 0 0 0 84 11520 0 1457 1315 50 197 3583 7763 166 7 2334 7568 267 0 0 0 15 2655
 rmma GgmlQ45KQuadDecoder<5> 8 1 1 8 1 2 0 1 255 128 0 0 1 256 256 0 HMMA.16816.F32.BF16 96 43008 0 0 0 0 0 0 0 0 84 10752 256 1677 1954 12 183 4518 7819 364 8 2330 7602 267 0 0 0 19 3510
 rmma GgmlQ45KQuadDecoder<5> 8 1 1 8 1 2 0 2 255 208 0 0 1 256 256 0 HMMA.16816.F32.BF16 224 59392 0 0 0 0 0 0 0 0 138 18176 0 2031 1301 73 274 4297 8817 177 15 2344 7653 273 0 0 0 16 3376
+rmma GgmlQ45KStoreDecoder<4> 1 8 1 1 1 0 0 0 110 0 0 2048 1 128 12 4 HMMA.16816.F32.BF16 8 3328 0 0 0 0 0 0 0 0 0 0 16 188 105 0 2 331 535 22 0 441 646 34 1 0 0 1 445
+rmma GgmlQ45KStoreDecoder<4> 1 16 1 1 1 0 0 0 112 0 0 4096 1 128 12 4 HMMA.16816.F32.BF16 8 3328 0 0 0 0 0 0 0 0 0 0 16 190 105 0 2 333 544 19 0 461 711 33 1 0 0 1 454
+rmma GgmlQ45KStoreDecoder<5> 1 8 1 1 1 0 0 0 122 0 0 2048 1 128 12 4 HMMA.16816.F32.BF16 10 3840 0 0 0 0 0 0 0 0 0 0 16 229 105 0 2 374 611 18 0 488 714 30 1 0 0 1 292
+rmma GgmlQ45KStoreDecoder<5> 1 16 1 1 1 0 0 0 122 0 0 4096 1 128 12 4 HMMA.16816.F32.BF16 10 3840 0 0 0 0 0 0 0 0 0 0 16 229 105 0 2 374 611 18 0 504 735 33 1 0 0 1 292
 rmma GgmlQ6KDecoder 1 4 1 1 1 0 0 0 122 0 0 1536 1 256 16 0 HMMA.16816.F32.BF16 48 8448 0 0 0 0 0 0 0 0 0 0 0 350 197 2 43 656 1190 30 0 346 890 30 1 0 0 2 339
 rmma GgmlQ6KDecoder 1 4 1 1 1 1 0 0 120 0 0 1536 1 256 16 0 HMMA.16816.F32.BF16 48 8448 0 0 0 0 0 0 0 0 0 0 0 350 197 0 43 654 1197 28 0 351 919 36 1 0 0 2 334
 rmma GgmlQ6KDecoder 1 4 1 1 1 2 0 0 232 0 0 3072 1 256 32 0 HMMA.16816.F32.BF16 80 12800 0 0 0 0 0 0 0 0 0 0 0 682 393 1 68 1256 2281 51 0 571 1535 51 1 0 0 3 925
