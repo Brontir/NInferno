@@ -194,7 +194,9 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
  * call's rows (gemma4_kv_append): batch row b reads its binding cache.rows[b]. D <= 128 (a
  * multiple of 4), Dr <= 32, Hq / Hkv <= 4. A call splits each (key head, column)'s keys over
  * blocks when its columns alone would not fill the GPU; `scratch` (FP32) holds the splits'
- * partials, inkling2_attention_scratch_bytes of them (0: one split, no scratch read).
+ * partials, inkling2_attention_scratch_bytes of them (0: one split, no scratch read). Inside the
+ * invariant route profile (ops/prefill_routes.h) every call takes the most splits, 64 columns a
+ * launch, so that a token's bytes do not follow the width of its call.
  */
 [[nodiscard]] std::size_t
 inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t kv_heads, std::int32_t columns);

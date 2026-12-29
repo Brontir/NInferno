@@ -3,6 +3,7 @@
 // fusion. The decode-speed forms (fused prepares, a tiled attention) replace launches here only
 // after the family's numerics are qualified against llama.cpp.
 #include "ninferno/ops/inkling2.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include "core/device.h" // CUDA_CHECK
 #include "core/device_class.h"
@@ -656,6 +657,8 @@ __global__ void prepare_kernel(PrepareParams p) {
 constexpr int kAttnWarps    = 4;
 constexpr int kAttnMaxGroup = 4;  // query heads a KV head
 constexpr int kAttnMaxSplit = 16; // key splits a (group, column)
+// Columns a launch of the invariant profile, whose every column takes all the splits.
+constexpr int kAttnInvariantColumns = 64;
 
 struct AttnParams {
     const __nv_bfloat16 *q, *r, *sink, *k, *v;
@@ -665,6 +668,7 @@ struct AttnParams {
     float* part; // splits > 1: [column, Hq, split] partials of (m, z, acc[D])
     detail::Gemma4KvAddress kv;
     int q_heads, kv_heads, d, dr, extent, window, tokens, splits;
+    int first; // the launch's first column
 };
 
 constexpr int kAttnPart = 2 + 128; // m, z, acc[128]
@@ -688,8 +692,8 @@ __device__ __forceinline__ void load4(const __nv_bfloat16* row, int i, int d, fl
 template <int G, bool Wide = false>
 __global__ void attention_kernel(AttnParams p) {
     const int D = Wide ? 128 : p.d;
-    const int g = blockIdx.x, col = blockIdx.y, split = blockIdx.z, lane = threadIdx.x & 31,
-              warp = threadIdx.x >> 5;
+    const int g = blockIdx.x, col = p.first + blockIdx.y, split = blockIdx.z,
+              lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int b = col / p.tokens, h0 = g * G, i = 4 * lane;
     const int pos  = p.positions[col];
     const int low  = p.window ? max(0, pos - p.window + 1) : 0;
@@ -802,7 +806,7 @@ __global__ void attention_kernel(AttnParams p) {
 
 // One warp a (head, column): the splits' partials and the sink.
 __global__ void attention_join_kernel(AttnParams p) {
-    const int h = blockIdx.x, col = blockIdx.y, lane = threadIdx.x, i = 4 * lane;
+    const int h = blockIdx.x, col = p.first + blockIdx.y, lane = threadIdx.x, i = 4 * lane;
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
     const float* part     = p.part + qh * p.splits * kAttnPart;
     const float sink      = __bfloat162float(p.sink[qh]);
@@ -829,7 +833,7 @@ __global__ void attention_join_kernel(AttnParams p) {
 // record stride alternates its 16-byte alignment. S is set by the host.
 template <int S>
 __global__ void attention_join_wide_kernel(AttnParams p) {
-    const int h = blockIdx.x, col = blockIdx.y, lane = threadIdx.x, i = lane;
+    const int h = blockIdx.x, col = p.first + blockIdx.y, lane = threadIdx.x, i = lane;
     const std::int64_t qh = static_cast<std::int64_t>(col) * p.q_heads + h;
     const float* part     = p.part + qh * p.splits * kAttnPart;
     const float sink      = __bfloat162float(p.sink[qh]);
@@ -873,10 +877,102 @@ int device_sms() {
     return count;
 }
 
+// The invariant profile takes the most at every width: a token's sum follows its splits.
 int attention_splits(int groups, int columns) {
+    if (invariant_routes_active()) { return kAttnMaxSplit; }
     const int sms    = device_sms();
     const int blocks = groups * columns;
     return std::clamp((2 * sms + blocks - 1) / blocks, 1, kAttnMaxSplit);
+}
+
+// The columns a launch of a call takes, whose partials the scratch holds at a time.
+int attention_launch_columns(int columns) {
+    return invariant_routes_active() ? std::min(columns, kAttnInvariantColumns) : columns;
+}
+
+// `columns` columns of a call from p.first on.
+void launch_attention(const AttnParams& p, int columns, cudaStream_t stream) {
+    const dim3 grid(p.kv_heads, columns, p.splits);
+    const auto launch = [&]<int G>() {
+        if (p.d == 128) {
+            attention_kernel<G, true><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        } else {
+            attention_kernel<G><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
+        }
+    };
+    switch (p.q_heads / p.kv_heads) {
+    case 1:
+        launch.template operator()<1>();
+        break;
+    case 2:
+        launch.template operator()<2>();
+        break;
+    case 3:
+        launch.template operator()<3>();
+        break;
+    default:
+        launch.template operator()<4>();
+        break;
+    }
+    CUDA_CHECK(cudaGetLastError());
+    if (p.splits > 1) {
+        if (p.d == 128) {
+            const auto launch = [&]<int S>() {
+                attention_join_wide_kernel<S><<<dim3(p.q_heads, columns), 32, 0, stream>>>(p);
+            };
+            static_assert(kAttnMaxSplit == 16);
+            switch (p.splits) {
+            case 2:
+                launch.template operator()<2>();
+                break;
+            case 3:
+                launch.template operator()<3>();
+                break;
+            case 4:
+                launch.template operator()<4>();
+                break;
+            case 5:
+                launch.template operator()<5>();
+                break;
+            case 6:
+                launch.template operator()<6>();
+                break;
+            case 7:
+                launch.template operator()<7>();
+                break;
+            case 8:
+                launch.template operator()<8>();
+                break;
+            case 9:
+                launch.template operator()<9>();
+                break;
+            case 10:
+                launch.template operator()<10>();
+                break;
+            case 11:
+                launch.template operator()<11>();
+                break;
+            case 12:
+                launch.template operator()<12>();
+                break;
+            case 13:
+                launch.template operator()<13>();
+                break;
+            case 14:
+                launch.template operator()<14>();
+                break;
+            case 15:
+                launch.template operator()<15>();
+                break;
+            case 16:
+                launch.template operator()<16>();
+                break;
+            }
+        } else {
+            attention_join_kernel<<<dim3(p.q_heads, columns), 32, 0, stream>>>(p);
+        }
+        CUDA_CHECK(cudaGetLastError());
+    }
 }
 
 } // namespace
@@ -1216,9 +1312,9 @@ void inkling2_attention_prepare(Tensor& q, Tensor& k, Tensor& v, Tensor& r, cons
 std::size_t inkling2_attention_scratch_bytes(std::int32_t q_heads, std::int32_t kv_heads,
                                              std::int32_t columns) {
     const int splits = attention_splits(kv_heads, columns);
-    return splits == 1
-               ? 0
-               : static_cast<std::size_t>(columns) * q_heads * splits * kAttnPart * sizeof(float);
+    if (splits == 1) { return 0; }
+    return static_cast<std::size_t>(attention_launch_columns(columns)) * q_heads * splits *
+           kAttnPart * sizeof(float);
 }
 
 void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, const Tensor& bias,
@@ -1265,86 +1361,11 @@ void inkling2_attention(const Tensor& q, const Tensor& r, const Tensor& sink, co
              op, "scratch of inkling2_attention_scratch_bytes");
         p.part = static_cast<float*>(scratch.data);
     }
-    const dim3 grid(hkv, columns, p.splits);
-    const auto launch = [&]<int G>() {
-        if (d == 128) {
-            attention_kernel<G, true><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
-        } else {
-            attention_kernel<G><<<grid, 32 * kAttnWarps, 0, stream>>>(p);
-        }
-    };
-    switch (hq / hkv) {
-    case 1:
-        launch.template operator()<1>();
-        break;
-    case 2:
-        launch.template operator()<2>();
-        break;
-    case 3:
-        launch.template operator()<3>();
-        break;
-    default:
-        launch.template operator()<4>();
-        break;
-    }
-    CUDA_CHECK(cudaGetLastError());
-    if (p.splits > 1) {
-        if (d == 128) {
-            const auto launch = [&]<int S>() {
-                attention_join_wide_kernel<S><<<dim3(hq, columns), 32, 0, stream>>>(p);
-            };
-            static_assert(kAttnMaxSplit == 16);
-            switch (p.splits) {
-            case 2:
-                launch.template operator()<2>();
-                break;
-            case 3:
-                launch.template operator()<3>();
-                break;
-            case 4:
-                launch.template operator()<4>();
-                break;
-            case 5:
-                launch.template operator()<5>();
-                break;
-            case 6:
-                launch.template operator()<6>();
-                break;
-            case 7:
-                launch.template operator()<7>();
-                break;
-            case 8:
-                launch.template operator()<8>();
-                break;
-            case 9:
-                launch.template operator()<9>();
-                break;
-            case 10:
-                launch.template operator()<10>();
-                break;
-            case 11:
-                launch.template operator()<11>();
-                break;
-            case 12:
-                launch.template operator()<12>();
-                break;
-            case 13:
-                launch.template operator()<13>();
-                break;
-            case 14:
-                launch.template operator()<14>();
-                break;
-            case 15:
-                launch.template operator()<15>();
-                break;
-            case 16:
-                launch.template operator()<16>();
-                break;
-            }
-        } else {
-            attention_join_kernel<<<dim3(hq, columns), 32, 0, stream>>>(p);
-        }
-        CUDA_CHECK(cudaGetLastError());
+    const int most = attention_launch_columns(columns);
+    for (; p.first < columns; p.first += most) {
+        launch_attention(p, std::min(most, columns - p.first), stream);
+        // The next launch's partials take this one's place.
+        if (p.splits > 1) { p.part -= std::ptrdiff_t(most) * hq * p.splits * kAttnPart; }
     }
 }
 
