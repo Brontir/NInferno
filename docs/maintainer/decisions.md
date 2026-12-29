@@ -12340,3 +12340,46 @@ Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An autom
 As the sum of the two speeds against each alone, half the multiprocessors make 0.95 on the RTX 4090, where taking turns makes 1.02, and 1.19 on the RTX 5090. That needs an order between the prompt's stream and every other step of the Program, and a second workspace.
 
 **What would reverse it.** A workload of long prompts whose whole time matters more than its answers' pace: `--answer-share 0`.
+
+## 291. A round leaves out the rows of the output head that cannot win (29.12, two boards)
+
+**Question.** The verify of a speculative round multiplies the whole output head, 200,000 to 260,000 rows, and reads each column's best token, or the best 64 of a sampled one. On an RTX 5090 a BF16 head is 6 to 18 % of a round (Qwen4 35B NVFP4 600 us of 5.3 to 9.5 ms, Gemma 4 26B 870 to 900 us of 4.8 to 7.8 ms). Which rows can be left out without a token ever differing?
+
+**Decision.** A start keeps a Q6 copy of a BF16 head and of every row w the length of what the copy lost, |e| (`ops::pruned_head`). For a column h, `<w, h> <= <copy, h> + |e| |h|`. One pass over the copy, two fifths of the head's bytes, gives every row that upper bound and names the rows that look best; the exact products of 1, `top_k` or 64 of these give a bar the last of the best cannot lie under. A row under the bar in every column of the round is out. The others are multiplied from the head itself in the order of sums of the route the head takes at that width, so their logits have the same bits. The roundings of all three sums and of BF16 are in the bound, a tie keeps the row, a value that is no number keeps all of them.
+
+- Penalties and negative biases only lower a logit: the bar then comes from rows they do not touch. A lane with a positive bias, a penalty that raises, a token mask or log probabilities keeps every row.
+- Gemma's soft cap makes one value of several: the bar steps down to the least logit of that value.
+- Past three eighths of the rows the whole head is quicker, and it is what runs. After two such rounds in a row the next 1, 3, 7, 15, then 31 rounds do not try.
+- Up to 32 columns, as far as it was timed; a wider round, a plain step, a prompt and the scoring read the whole head.
+- The bound takes 0.79 bytes a weight from the context. A plan gives it where the rung stays as it was, or for a sixteenth of the free memory at most (`plan_gives`). A head under 64 MB or in another format has none: a four-bit head's own error is already larger than any narrower copy could prove anything with.
+
+**The head alone.** Real hidden states (24 starts), RTX 5090, us, whole -> pruned, with the rows kept:
+
+| head | columns | greedy | best 20 | best 64 |
+|---|---:|---:|---:|---:|
+| Qwen4 35B, 248,320 x 2,048 | 4 | 604 -> 262 (13) | 266 (454) | 279 (2,186) |
+| | 16 | 602 -> 292 (42) | 297 (1,502) | 314 (6,440) |
+| | 32 | 637 -> 402 (72) | 409 (2,513) | 432 (10,423) |
+| Gemma 4 26B, 262,144 x 2,816 | 4 | 896 -> 376 (166) | 402 (5,760) | 448 (25,597) |
+| | 16 | 892 -> 415 (11,407) | 463 (56,444) | 548 (101,396) |
+| | 32 | 918 -> 616 (11,604) | 699 (82,322) | 828 (130,821) |
+
+(The times are medians and the rows means: in some of Gemma's columns nearly every row stays.) Gemma 4 31B (5,376 wide) goes from 1,670 to 720 us greedy and loses with the best 20 or 64, where most rows stay: there the rounds stop trying.
+
+**Served.** Forty ordinary questions, two servers each in turn (A B B A), tokens a second a request:
+
+| board, model | requests | before -> now | context |
+|---|---:|---:|---|
+| RTX 5090, Qwen4 35B NVFP4 | 1 | 606.3 -> 652.8 (+7.7 %) | 741,440 -> 710,016 |
+| | 4 | 314.8 -> 328.3 (+4.3 %) | 710,016 -> 679,872 |
+| | 8 | 214.1 -> 218.8 (+2.2 %) | |
+| RTX 5090, Gemma 4 26B NVFP4 | 1 | 667.7 -> 729.7 (+9.3 %) | 262,144, the model's own |
+| | 4 | 405.9 -> 428.0 (+5.5 %) | the same |
+| | 8 | 316.8 -> 317.0 (+0.1 %) | a pool of 1,246,912 -> 1,194,048 tokens |
+| RTX 4070 Ti SUPER, Gemma 4 12B NVFP4 | 1 | 238.9 -> 270.6 (+13.3 %) | 262,144, the model's own |
+
+The two runs of a side lie within 0.6 % but for Gemma's at four requests (1 to 1.6 %). At one request all forty answers are the same text on both sides; at more requests two starts of one binary already differ, for the answers share rounds as they arrive. With the models' own sampling and a seed, one request: Qwen4 (best 20) 597.6 -> 642.1 (+7.5 %), Gemma 4 26B (best 64) 661.3 -> 661.2, for too many rows stay and more than half of its rounds do not try; again all forty answers the same. Gemma's eight requests run 40 columns, past the limit: with the pruned head there they were 7.5 % slower, which is why there is a limit.
+
+**Left.** Qwen and Gemma 4 rounds only: the block rounds of the dense family read the whole head. A plan from a checkpoint that is not converted yet does not know the head's format and shows the context without the bound. The bound's route is the head's own by the ranking, not a duel's: no call of the head is there to be timed.
+
+**What would reverse it.** A served cell that loses 1 % twice in the paired protocol, or a token that differs from the whole head's.
