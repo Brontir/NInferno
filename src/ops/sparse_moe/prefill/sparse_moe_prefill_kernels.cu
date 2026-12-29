@@ -53,70 +53,100 @@ constexpr int kRouterThreads = 32 * kRouterWarps;
 constexpr int kRouterSimtThreads   = 256;
 constexpr int kRouterSimtMaxTokens = 16;
 
-// One CTA per router row. The tile of the MMA router is 16 rows, which is right for a chunk and
-// leaves 17 CTAs for a decode step; this leaves 257 and streams one weight row per CTA.
-__global__ __launch_bounds__(kRouterSimtThreads, 4) void sparse_moe_prefill_router_simt_kernel(
-    const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ weight,
-    float* __restrict__ scores, int tokens, std::uint8_t* __restrict__ quantized_codes,
-    std::uint8_t* __restrict__ quantized_scales, float input_scale_divisor) {
-    constexpr int kWarps = kRouterSimtThreads / 32;
-    const int row        = static_cast<int>(blockIdx.x);
-    const int tid        = static_cast<int>(threadIdx.x);
-    const int lane       = tid & 31;
-    const int warp       = tid >> 5;
-    const auto* w        = weight + static_cast<std::int64_t>(row) * kHidden;
-    // One vector per lane. Hold the decoded weights across columns, then
-    // publish all warp sums in one CTA handoff to independent token owners.
-    static_assert(kHidden == kRouterSimtThreads * 8);
-    __shared__ float partial[kWarps][kRouterSimtMaxTokens];
-    const uint4 wv = load_vec<uint4>(w + tid * 8);
-    const float2 a[4]{bf16x2_bits_to_float2(wv.x), bf16x2_bits_to_float2(wv.y),
-                      bf16x2_bits_to_float2(wv.z), bf16x2_bits_to_float2(wv.w)};
-#pragma unroll 2
-    for (int token = 0; token < tokens; ++token) {
-        const uint4 xv = load_vec<uint4>(x + static_cast<std::int64_t>(token) * kHidden + tid * 8);
-        const std::uint32_t xb[4]{xv.x, xv.y, xv.z, xv.w};
-        float acc = 0.0F;
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float2 b = bf16x2_bits_to_float2(xb[j]);
-            acc            = fmaf(a[j].x, b.x, acc);
-            acc            = fmaf(a[j].y, b.y, acc);
+// Two rows share the input conversion, four or six columns share each
+// weight load. Adjacent x blocks read the same two rows. The leading
+// blocks of y encode the activation independently in the same launch.
+template <int Tile>
+__global__ __launch_bounds__(
+    kRouterSimtThreads,
+    (Tile == 4
+         ? 6
+         : 4)) void sparse_moe_prefill_router_simt_kernel(const __nv_bfloat16* __restrict__ x,
+                                                          const __nv_bfloat16* __restrict__ weight,
+                                                          float* __restrict__ scores, int tokens,
+                                                          std::
+                                                              uint8_t* __restrict__ quantized_codes,
+                                                          std::
+                                                              uint8_t* __restrict__ quantized_scales,
+                                                          float input_scale_divisor) {
+    constexpr int Rows   = 2;
+    constexpr int groups = kHidden / 16;
+    constexpr int extra  = Tile * groups / kRouterSimtThreads;
+    static_assert((Tile == 4 || Tile == 6) && kHidden == 8 * kRouterSimtThreads);
+    const int block = static_cast<int>(blockIdx.y) - extra;
+    const int tid   = static_cast<int>(threadIdx.x);
+    const int first = static_cast<int>(blockIdx.x) * Tile;
+    if (block < 0) {
+        const int task = first * groups + (block + extra) * kRouterSimtThreads + tid;
+        if (quantized_codes && task < tokens * groups) {
+            const auto v = quantize_nvfp4_k16(x + task * 16, input_scale_divisor);
+            store_vec(quantized_codes + task * 8, make_uint2(v.codes_lo, v.codes_hi));
+            quantized_scales[task] = v.scale;
         }
+        return;
+    }
+    const auto get4 = [&](const __nv_bfloat16* src, int i) {
+        return load_vec<uint4>(src + i * kHidden + tid * 8);
+    };
+    const auto cv = [](uint4 v, int j) {
+        const std::uint32_t xb[4]{v.x, v.y, v.z, v.w};
+        return bf16x2_bits_to_float2(xb[j]);
+    };
+    // Pad the shared gate and any short final tile with valid rows.
+    // Only the original coordinates write scores.
+    uint4 w[Rows], input[Tile];
 #pragma unroll
-        for (int offset = 16; offset > 0; offset >>= 1) {
-            acc += __shfl_xor_sync(0xffffffffU, acc, offset);
+    for (int r = 0; r < Rows; r++) w[r] = get4(weight, min(block * Rows + r, kRouterRows - 1));
+#pragma unroll
+    for (int t = 0; t < Tile; t++) input[t] = get4(x, min(first + t, tokens - 1));
+    float acc[Rows][Tile]{};
+#pragma unroll
+    for (int j = 0; j < 4; j++) {
+        float2 a[Rows];
+#pragma unroll
+        for (int r = 0; r < Rows; r++) a[r] = cv(w[r], j);
+#pragma unroll
+        for (int t = 0; t < Tile; t++) {
+            const float2 b = cv(input[t], j);
+#pragma unroll
+            for (int r = 0; r < Rows; r++) {
+                acc[r][t] = fmaf(a[r].x, b.x, acc[r][t]);
+                acc[r][t] = fmaf(a[r].y, b.y, acc[r][t]);
+            }
         }
-        if (lane == 0) partial[warp][token] = acc;
+    }
+    // Only lane zero publishes. Its descending shuffle tree and the
+    // serial addition of eight warp totals keep the original FP32 order.
+    __shared__ float2 partial[kRouterSimtThreads / 32][Rows][Tile / 2];
+#pragma unroll
+    for (int r = 0; r < Rows; r++) {
+#pragma unroll
+        for (int t = 0; t < Tile; t++) {
+            float v = acc[r][t];
+#pragma unroll
+            for (int d = 16; d; d >>= 1) v += __shfl_down_sync(kFullWarpMask, v, d);
+            acc[r][t] = v;
+        }
+    }
+    if ((tid & 31) == 0) {
+#pragma unroll
+        for (int r = 0; r < Rows; r++) {
+#pragma unroll
+            for (int t = 0; t < Tile; t += 2)
+                partial[tid / 32][r][t / 2] = make_float2(acc[r][t], acc[r][t + 1]);
+        }
     }
     __syncthreads();
-    if (tid < tokens) {
-        float total = 0.0F;
+    const int r = tid % Rows, t = tid / Rows;
+    const int row = block * Rows + r, token = first + t;
+    if (t < Tile && row < kRouterRows && token < tokens) {
+        float total = 0;
 #pragma unroll
-        for (int i = 0; i < kWarps; ++i) total += partial[i][tid];
-        scores[static_cast<std::int64_t>(tid) * kSparseMoeRouterScoreRows + row] = total;
-    }
-
-    // The NVFP4 route needs this same input as an encoded plane. It is the tensor this kernel has
-    // just finished reading and nothing between the two depends on the other, so it is written here
-    // instead of by a launch of its own.
-    if (quantized_codes != nullptr) {
-        constexpr int kGroupsPerRow = kHidden / 16;
-        const int total             = tokens * kGroupsPerRow;
-        const int stride            = static_cast<int>(gridDim.x) * kRouterSimtThreads;
-        for (int task = static_cast<int>(blockIdx.x) * kRouterSimtThreads + tid; task < total;
-             task += stride) {
-            const int token_index             = task / kGroupsPerRow;
-            const int group                   = task - token_index * kGroupsPerRow;
-            const Nvfp4QuantizedK16 quantized = quantize_nvfp4_k16(
-                x + static_cast<std::int64_t>(token_index) * kHidden + group * 16,
-                input_scale_divisor);
-            store_vec(quantized_codes + static_cast<std::int64_t>(token_index) * (kHidden / 2) +
-                          group * 8,
-                      make_uint2(quantized.codes_lo, quantized.codes_hi));
-            quantized_scales[static_cast<std::int64_t>(token_index) * kGroupsPerRow + group] =
-                quantized.scale;
+        for (int i = 0; i < kRouterSimtThreads / 32; i++) {
+            const float2 pair = partial[i][r][t / 2];
+            total += (t & 1) ? pair.y : pair.x;
         }
+        scores[token * kSparseMoeRouterScoreRows + row] = total;
     }
 }
 
@@ -2201,15 +2231,27 @@ void sparse_moe_prefill_launch(const Tensor& x, const SparseMoeWeights& weights,
                               tokens >= 47 && tokens <= adaptive_last;
 
         // Only this profile: the small-token router folds the NVFP4 quantisation of the chunk
-        // into its epilogue, and its reduction order differs from the MMA router's, so a
+        // into the same launch, and its reduction order differs from the MMA router's, so a
         // groupwise call would change scores for nothing. Under --activations exact a token's
         // scores must not follow the call's width: the MMA router at every width.
         if (nvfp4 && tokens <= kRouterSimtMaxTokens && !invariant_routes_active()) {
-            sparse_moe_prefill_router_simt_kernel<<<kRouterRows, kRouterSimtThreads, 0, stream>>>(
-                input, router, scores, tokens,
-                static_cast<std::uint8_t*>(workspace.nvfp4_input_codes.data),
-                static_cast<std::uint8_t*>(workspace.nvfp4_input_scales.data),
-                weights.routed_gate_up.input_scale_divisor);
+            const auto launch = [&]<int Tile>() {
+                constexpr int encoder_blocks = Tile * (kHidden / 16) / kRouterSimtThreads;
+                const dim3 grid((tokens + Tile - 1) / Tile, (kRouterRows + 1) / 2 + encoder_blocks);
+                sparse_moe_prefill_router_simt_kernel<Tile>
+                    <<<grid, kRouterSimtThreads, 0, stream>>>(
+                        input, router, scores, tokens,
+                        static_cast<std::uint8_t*>(workspace.nvfp4_input_codes.data),
+                        static_cast<std::uint8_t*>(workspace.nvfp4_input_scales.data),
+                        weights.routed_gate_up.input_scale_divisor);
+            };
+            // Two six-column tiles avoid a third weight pass. Four columns
+            // otherwise expose more independent work at the same pass count
+            // or allow the higher residency of the smaller register tile.
+            if ((tokens + 3) / 4 == 3)
+                launch.template operator()<6>();
+            else
+                launch.template operator()<4>();
         } else {
             if (narrow_router(tokens, execution.multiprocessor_count)) {
                 const dim3 grid(kRouterBlocks, (tokens + kRouterNarrow - 1) / kRouterNarrow);

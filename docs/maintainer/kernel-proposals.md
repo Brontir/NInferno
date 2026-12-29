@@ -3043,6 +3043,47 @@ Their replay frequencies differ. Graph spans changed by less than 1%.
 The four-stream graph uses the existing SIMT kernel. The longer route
 and the rest of the model are outside the speed claim.
 
+### SparseMoE prefill, a two-row SIMT tile with separate encoder blocks
+
+Qwen4 35B NVFP4 uses a 257 by 2048 BF16 projection for the router
+and encodes the same hidden rows for expert MMA. #2080 has one CTA per
+row and a serial strip of token pairs. X conversion repeats for every
+router output. Splitting columns costs more weight traffic. Use two
+rows per CTA and put column tiles in grid x to reuse weight sectors in
+nearby blocks. The trailing 257th row is the shared gate. Keep all 256
+threads on their original K slices, the same FMAs, the same lane-zero
+shuffle tree and the same warp sum order. In the same grid, use one
+separate CTA per two encoded tokens.
+
+An exploratory scan over one through four rows, three through eight
+columns, launch bounds and grid order found four columns at six CTAs
+per SM strongest overall. At three four-column tiles the hot 5070 Ti
+case lost 1–2%. Two six-column tiles removed that extra pass. Expect
+1.05–1.45× on hot T13–16 across both native cards, stronger for a new
+weight plane. Check random values, zeros, nonfinite values, the two
+output planes and padding, exact router scores and graph replays.
+Keep invariant execution and the MMA crossover unchanged.
+
+### SparseMoE prefill, two-row SIMT tile results
+
+In the final A/B against 2206ee76a, 61/64 case medians passed 1.05×
+across T1–16 and both native cards, 4.100 → 3.105 µs, 1.320×.
+Each graph used 36 different router weights. Cold is one 160 MiB
+write before that sequence. Hot replays the same graph immediately
+before measuring. The misses were all hot on 5070 Ti at T5/13/14
+(1.020/1.014/1.027×). On the two six-column tiles T9–12 the paired
+geometric mean was 1.376×, 16/16 above 1.05×. The complete scores and
+both encoded planes matched bytewise across all widths, including
+guard regions, nonfinite data and repeated scores. Native NVFP4 is
+currently limited to the supported Blackwell builds.
+
+On Qwen4 35B NVFP4 on 5090 the two four-stream graph groups went from
+181.12 → 143.46 µs and 180.70 → 145.06 µs per forty router calls.
+The full steps were 1.001/1.006/1.000× for 1/4/8 streams. The
+eight-stream graph uses the other kernel. This is measured against
+the one-row SIMT kernel from #2080. It does not change the MMA stage
+or the later selection and indexing kernels.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.
