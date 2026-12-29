@@ -51,9 +51,10 @@ int report(const std::string& where, const generic::LiveCheckResult& r) {
 // The host device's own kernels (no substitute): the register-MMA kernels described for a few
 // formats, shapes and widths, under the live check.
 generic::LiveCheckResult host_device_check() {
-    constexpr QType kFormats[] = {QType::GGML_Q4_K,      QType::GGML_Q6_K, QType::GGML_Q2_K,
-                                  QType::GGML_IQ2_S,     QType::BF16,      QType::Q4_G64_FP16,
-                                  QType::U4_G32_ZP_FP16, QType::GGML_Q4_0, QType::GGML_IQ1_S};
+    constexpr QType kFormats[] = {QType::GGML_Q4_K,         QType::GGML_Q6_K, QType::GGML_Q2_K,
+                                  QType::GGML_IQ2_S,        QType::BF16,      QType::Q4_G64_FP16,
+                                  QType::U4_G32_ZP_FP16,    QType::GGML_Q4_0, QType::GGML_IQ1_S,
+                                  QType::FP8_E4M3FN_ROW_F32};
     void* const payload        = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
     kf::LiveCheckSink reads;
     {
@@ -69,6 +70,10 @@ generic::LiveCheckResult host_device_check() {
                 for (const generic::Epilogue e :
                      {generic::Epilogue::Store, generic::Epilogue::AddResidual,
                       generic::Epilogue::SwiGlu}) {
+                    if (qtype == QType::FP8_E4M3FN_ROW_F32 && e == generic::Epilogue::Store) {
+                        // One CTA always fits, including on parts with fewer SMs.
+                        (void)generic::rmma_resources(i, w, e, 24, 16);
+                    }
                     for (const std::int32_t t : {1, 8, 32}) {
                         (void)generic::rmma_resources(i, w, e, t);
                     }
@@ -79,6 +84,7 @@ generic::LiveCheckResult host_device_check() {
     generic::LiveCheckResult r;
     r.checked     = reads.size();
     unsigned seen = 0;
+    bool plain = false, packet = false, store = false;
     for (const auto& read : reads) {
         if (!read.agrees()) r.mismatches.push_back(read);
         const auto& k = read.key;
@@ -89,10 +95,27 @@ generic::LiveCheckResult host_device_check() {
             const unsigned wide = k.warps_k == 8;
             seen |= 1u << (4 * gate + 2 * wide + static_cast<unsigned>(k.latency));
         }
+        if (k.decoder == "Fp8RowF32Decoder" &&
+            k.epilogue == static_cast<int>(generic::Epilogue::Store) && k.warps_m == 1 &&
+            k.warps_k == 4 && k.m_tiles == 1 && k.n_tiles == 3 && k.cluster == 1 && k.latency) {
+            store = true;
+        }
+        if (k.decoder == "Fp8RowF32Decoder" &&
+            k.epilogue == static_cast<int>(generic::Epilogue::AddResidual) &&
+            generic::rmma_fp8_packet_shape(k.warps_m, k.warps_k, k.m_tiles, k.n_tiles, k.cluster)) {
+            if (k.latency)
+                packet = true;
+            else
+                plain = true;
+        }
     }
     // Both old and half packets must be reached for both K partitions and epilogues.
     if (generic::rmma_iq1_half_arch(NINFERNO_BUILD_ARCH) && seen != 0xffu) {
         throw std::runtime_error("kernel facts live: missing IQ1_S latency or plain schedule");
+    }
+    // The two latency instances have separate facts from the plain kernels.
+    if (generic::rmma_fp8_packet_arch(NINFERNO_BUILD_ARCH) && !(plain && packet && store)) {
+        throw std::runtime_error("kernel facts live: missing FP8 row-F32 packet finish");
     }
     return r;
 }

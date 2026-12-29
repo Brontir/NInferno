@@ -183,6 +183,39 @@ bool wide_pays(const Instance& in, const RmmaDecoder& dec, const GemmArgs& args)
 
 } // namespace
 
+// The launch and both descriptions use the same test. No dynamic shared
+// memory or clusters on this tile. Recompute residency on a substituted
+// device, even when its kernel differs from this build's.
+bool rmma_fp8_three_takes(const GemmArgs& args) {
+    if (!rmma_fp8_three_width(args.tokens) || !rmma_fp8_packet_described(args.tokens) ||
+        args.spread_smem != 0)
+        return false;
+
+    struct Capacity {
+        int sms = 0, plain = 0, three = 0;
+    };
+
+    static PerDevice<Capacity> kept;
+    try {
+        const auto limit = kept.get([](int) {
+            const auto arch = kernel_facts::sass_arch();
+            if (!arch) return Capacity{};
+            const auto& d     = device_class();
+            const auto blocks = [&](int tiles) {
+                constexpr auto decoder = rmma_decoder_of(WeightCodec::Fp8RowF32, 16, false);
+                const auto f = kernel_facts::rmma_facts(*arch, {decoder.name, 1, 4, 1, tiles, 1,
+                                                                static_cast<int>(Epilogue::Store),
+                                                                tiles == 3, 0});
+                if (!f || f->spill_bytes() != 0) return 0;
+                return resident_ctas_per_sm(
+                    d, KernelShape{f->registers, f->static_shared_bytes, 128, 0});
+            };
+            return Capacity{d.sms, blocks(4), blocks(3)};
+        });
+        return rmma_fp8_three_grid(args.rows, limit.sms, limit.plain, limit.three);
+    } catch (const std::exception&) { return false; }
+}
+
 std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epilogue epilogue,
                                               std::int32_t tokens, std::int32_t rows) {
     // The live check reads the running GPU's kernels, which only the launch reaches: under it the
@@ -195,7 +228,7 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
         return std::nullopt;
     }
     const WeightCodec codec = codec_of(w);
-    const auto s            = rmma_schedule_info(schedule);
+    auto s                  = rmma_schedule_info(schedule);
     if (!rmma_tile_compiled(codec, s.m_tiles, s.n_tiles, w.k) || (w.k % k_multiple(codec)) != 0) {
         return std::nullopt;
     }
@@ -215,15 +248,27 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
     }
     const RmmaDecoder dec = rmma_decoder_of(codec, args.k, kRmmaMxfp4Spread);
     if (dec.name == nullptr) return std::nullopt; // no register-MMA launch for the codec
+    const bool three =
+        codec == WeightCodec::Fp8RowF32 && epilogue == Epilogue::Store &&
+        rmma_fp8_packet_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+        rmma_fp8_three_takes(args);
+    // Keep the public schedule. The instance key separates latency and plain facts.
+    if (three) s.n_tiles = 3;
     const Instance instance{facts_memo(), codec, args.k % 128 == 0, schedule, s, epilogue};
 
     // launch_rmma_schedule's choice of the kernel instance: the call's add-sums form, else the
     // latency variant where it pays, else the wide-load one, else the plain kernel. A failed read
     // of the device's facts takes the plain kernel, as the launch does.
     Variant variant = Variant::Plain;
-    if (codec == WeightCodec::GgmlIq1S && epilogue != Epilogue::AddResidual &&
-        rmma_iq1_half_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
-        rmma_iq1_half_described(tokens)) {
+    if (three) {
+        variant = Variant::Latency;
+    } else if (codec == WeightCodec::Fp8RowF32 && epilogue == Epilogue::AddResidual &&
+               rmma_fp8_packet_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+               rmma_fp8_packet_described(tokens)) {
+        variant = Variant::Latency;
+    } else if (codec == WeightCodec::GgmlIq1S && epilogue != Epilogue::AddResidual &&
+               rmma_iq1_half_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+               rmma_iq1_half_described(tokens)) {
         variant = Variant::Latency;
     } else if (dec.min_term && s.n_tiles >= 4 && args.add_sums != 0) {
         variant = Variant::AddSums;

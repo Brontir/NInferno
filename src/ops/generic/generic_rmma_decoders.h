@@ -35,6 +35,41 @@ inline bool rmma_iq1_half_described(int tokens) {
            rmma_iq1_half_arch(d ? d->major * 10 + d->minor : NINFERNO_BUILD_ARCH);
 }
 
+// The FP8 row-F32 packet variants: native BF16 MMA with software E4M3 conversion,
+// and four K warps sharing one output row per lane in the finish.
+constexpr bool rmma_fp8_packet_arch(int cc) { return cc >= 80 && cc < 89; }
+
+constexpr bool rmma_fp8_packet_shape(int wm, int wk, int mt, int nt, int cluster) {
+    return wm == 1 && wk == 4 && mt == 1 && nt == 4 && cluster == 1;
+}
+
+// A single CTA column whose second token pair can be live. Half-full calls lose
+// that pair for every owner. Multiple columns repeat the weight walk.
+constexpr bool rmma_fp8_packet_width(int tokens) { return tokens > 2 * 8 && tokens <= 4 * 8; }
+
+// Exactly three n8 tiles, still a single CTA column in the parent and
+// the implementation. All four K warps keep their original assignments.
+constexpr bool rmma_fp8_three_width(int tokens) { return tokens > 2 * 8 && tokens <= 3 * 8; }
+
+// More resident CTAs can leave a thinner last wave. Keep the four-tile
+// instance if that wave remains. A grid that already fits needs no tail.
+constexpr bool rmma_fp8_three_grid(int rows, int sms, int plain, int three) {
+    if (rows <= 0 || sms <= 0 || plain <= 0 || three < plain) return false;
+    const auto waves = [&](int resident) {
+        return 1 + (rows - 1) / (std::int64_t{16} * sms * resident);
+    };
+    return waves(plain) == 1 || waves(three) < waves(plain);
+}
+
+[[nodiscard]] bool rmma_fp8_three_takes(const GemmArgs& args);
+
+// A substituted board reads the kernel of its release build, even on a host-only build.
+inline bool rmma_fp8_packet_described(int tokens) {
+    const auto* d = substituted_device_class();
+    return rmma_fp8_packet_width(tokens) &&
+           rmma_fp8_packet_arch(d ? d->major * 10 + d->minor : NINFERNO_BUILD_ARCH);
+}
+
 struct RmmaDecoder {
     const char* name; // the decoder's key in the kernel-facts snapshots
     const char* wide; // the wide-load decoder's key; "" where none (WideOf)

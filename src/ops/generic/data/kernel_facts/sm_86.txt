@@ -26,7 +26,7 @@ arch 86
 nvcc 13.4.92
 flags -O3 -DNDEBUG rdc=ON lineinfo=OFF ptx=OFF
 source 7295c20e0ac92a0a5820a01e18a35c86e892b4bce058a2e50c8130d704628805
-kernels 2696
+kernels 2698
 columns family decoder warps_m warps_k m_tiles n_tiles cluster epilogue latency sums registers stack local shared loops k_iter mma mma_ones mma_shape ldg ldg_bytes ld ld_bytes ldgsts ldgsts_bytes lds lds_bytes sts sts_bytes local local_bytes shfl int fp uniform other total stall_sum sb_waits sb_waits_local outside_total outside_stall outside_waits outside_bar wldg_peak wldg_peak_bytes wglb_waits wglb_gap
 rmma Bf16Decoder 1 4 1 1 1 0 0 0 48 0 0 1536 1 64 4 0 HMMA.16816.F32.BF16 6 3072 0 0 0 0 0 0 0 0 0 0 0 68 0 2 20 100 295 8 0 281 787 30 1 2 32 2 73
 rmma Bf16Decoder 1 4 1 1 1 1 0 0 48 0 0 1536 1 64 4 0 HMMA.16816.F32.BF16 6 3072 0 0 0 0 0 0 0 0 0 0 0 68 0 2 20 100 295 8 0 280 798 34 1 2 32 2 73
@@ -214,8 +214,10 @@ rmma Fp8RowF32Decoder 1 4 1 1 1 2 0 0 77 0 0 3072 1 128 16 0 HMMA.16816.F32.BF16
 rmma Fp8RowF32Decoder 1 4 1 2 1 0 0 0 67 0 0 3072 1 128 16 0 HMMA.16816.F32.BF16 12 6144 0 0 0 0 0 0 0 0 0 0 0 230 32 0 33 323 715 11 0 471 1384 62 1 2 32 2 178
 rmma Fp8RowF32Decoder 1 4 1 2 1 1 0 0 67 0 0 3072 1 128 16 0 HMMA.16816.F32.BF16 12 6144 0 0 0 0 0 0 0 0 0 0 0 230 32 0 33 323 715 11 0 471 1361 76 1 2 32 2 178
 rmma Fp8RowF32Decoder 1 4 1 2 1 2 0 0 95 0 0 6144 1 128 32 0 HMMA.16816.F32.BF16 16 8192 0 0 0 0 0 0 0 0 0 0 0 420 64 0 43 575 1023 15 0 800 2418 104 1 4 64 2 327
+rmma Fp8RowF32Decoder 1 4 1 3 1 0 1 0 83 0 0 4608 1 128 24 0 HMMA.16816.F32.BF16 16 8192 0 0 0 0 0 0 0 0 0 0 0 225 32 0 29 326 738 16 0 566 1347 51 1 2 32 2 250
 rmma Fp8RowF32Decoder 1 4 1 4 1 0 0 0 101 0 0 6144 1 128 32 0 HMMA.16816.F32.BF16 20 10240 0 0 0 0 0 0 0 0 0 0 0 247 32 0 51 382 931 15 0 847 2392 111 1 4 64 2 201
 rmma Fp8RowF32Decoder 1 4 1 4 1 1 0 0 101 0 0 6144 1 128 32 0 HMMA.16816.F32.BF16 20 10240 0 0 0 0 0 0 0 0 0 0 0 247 32 0 51 382 931 15 0 849 2422 136 1 4 64 2 201
+rmma Fp8RowF32Decoder 1 4 1 4 1 1 1 0 102 0 0 6144 1 128 32 0 HMMA.16816.F32.BF16 20 10240 0 0 0 0 0 0 0 0 0 0 0 259 32 0 37 380 905 16 0 634 1421 45 1 2 32 2 264
 rmma Fp8RowF32Decoder 1 4 1 4 1 2 0 0 138 0 0 12288 1 128 64 0 HMMA.16816.F32.BF16 24 12288 0 0 0 0 0 0 0 0 0 0 0 467 64 1 62 682 1510 22 0 1450 4469 174 1 8 128 2 334
 rmma Fp8RowF32Decoder 1 8 1 1 1 0 0 0 50 0 0 3584 1 128 8 0 HMMA.16816.F32.BF16 8 4096 0 0 0 0 0 0 0 0 0 0 0 227 32 0 27 302 671 10 0 314 846 41 1 2 32 2 171
 rmma Fp8RowF32Decoder 1 8 1 1 1 1 0 0 50 0 0 3584 1 128 8 0 HMMA.16816.F32.BF16 8 4096 0 0 0 0 0 0 0 0 0 0 0 227 32 0 27 302 671 10 0 316 892 42 1 2 32 2 171

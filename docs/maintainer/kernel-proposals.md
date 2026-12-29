@@ -4106,6 +4106,218 @@ control. Both of its output checks matched. All D128 model results exclude this 
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
 
+## FP8 row-F32 Add with four K warps and four token tiles
+
+### Prediction
+
+Qwen3.8 27B uses FP8 row-F32 AddResidual at 5120 x 6144. At 24 and 32
+tokens on Ampere the fastest existing tile was often m1.n4.w1x4 (slot 15).
+One warp reduces and stores all 16 values per lane. Four warps could each
+finish four values from the same output row, with one scale per lane.
+The initial prediction was a 3 to 10 percent gain for packet ownership,
+with 1 to 6 percent more from complete packets and earlier scale loads.
+Reinstating both masks in the hot loop reduced the full-tile prototype's
+gain. The prediction before peeling the K tail was 5 to 12 percent over
+slot 15, within 3 percent of the full-tile prototype. Require identical
+BF16 bytes, no spills, one counted K loop, and at least five percent
+against the full menu on at least two boards.
+
+### Implementation
+
+The early row-scale load and cooperative finish use the latency variant
+of slot 15. The scale load follows the dependency wait. Complete 64-value
+K steps run in the main loop. The warp owning a partial final step executes
+it last with the original masks on both operands. Read the first valid
+weight row for a missing row, then discard its output after the barrier.
+
+Each warp keeps its own packet in registers. Warp zero occupies the shared
+slot the owner would have used. Read partials in the original order
+0, 1, 2, 3. Shared storage remains 6144 bytes, with one CTA barrier.
+
+### Scope from negative controls
+
+The all-architectures prototype changed the production selector's
+split over K on an RTX 4090 Store. A generation output hash changed in
+both repetitions of that build. Keep all Store kernels and hardware
+E4M3 conversion paths untouched. Add is qualified on native BF16 tensor
+cores with software E4M3 conversion, sm_80 and sm_86 in release builds.
+
+Replacing the plain slot's facts moved two short calls to four tiles
+instead of two under the evidence policy. On a 3090 at 17408 x 5120
+and T = 9 cold, the original two-tile kernel wins, 122.880 versus
+131.072 microseconds. A two-tile packet variant also regressed. And on
+a 3060 at 13312 x 5120 and T = 40, a CTA grid two columns wide lost to
+the single-column eight-tile kernel. Use the latency variant for a single
+CTA column that needs its second pair of token tiles, 16 < T <= 32.
+The original instance and its facts remain available at all other widths.
+The launcher, host description and analyzer use the same width rule.
+
+### Measurements
+
+Compare against all eligible register-MMA schedules, synthetic operands
+on the measured model shape, seed 16101. Each pair of turns shuffles then
+reverses the launch order. Times in microseconds are medians of 24 CUDA
+events after evicting at least twice L2 or priming with the same operation.
+The fastest existing schedule in the cells below was slot 15. The table
+gives the separately compiled Add variant at 5120 x 6144, CUDA 13.4.92.
+
+| RTX | T | Cold before | Cold after | Warm before | Warm after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3060 | 24 | 130.112 | 119.264 | 123.232 | 111.104 |
+| 3060 | 32 | 138.736 | 124.928 | 131.072 | 120.368 |
+| 3090 | 24 | 55.776 | 49.152 | 49.312 | 41.984 |
+| 3090 | 32 | 58.368 | 51.200 | 53.248 | 48.128 |
+
+At 17, 20, 24, 28 and 32 tokens (both cache states), median and minimum
+speedups against the fastest prior kernel were 1.107x and 1.089x on
+the 3060 and 1.137x and 1.091x on the 3090. The best 3090 result at
+24 tokens warm exceeded the prediction. All 20 medians cleared 1.05x.
+Across five additional Add shapes, 38 of 40 medians on the 3060 and
+21 of 40 on the 3090 cleared that bar. At 6144 x 5120, 32 tokens cold,
+on the 3090, slot 5 still wins: 0.858x for the proposed slot against
+the fastest baseline. Against the slot it replaces, the minimum across
+all six shapes was 1.034x on the 3060 and 1.022x on the 3090.
+These kernel measurements do not measure end-to-end generation.
+
+The direct checks compare every BF16 output byte against the plain
+slot, guard regions, and sampled rows at every token with an independent
+FP64 oracle. The new instance has 102 registers, zero stack and local
+bytes. Linux CUDA 13.4.92 device links and independent Windows CUDA
+13.4.59 / MSVC 14.50 device links reproduced every prior row of this
+decoder and the same additional row per target. The release Windows
+compiler 13.4.92 was unavailable on the measurement host.
+
+### Preserve the fitted schedule's numerical choice
+
+Feeding the changed execution price into an existing fit can change the
+K split. On a simulated RTX 3080 at 17 tokens it moved from eight to
+four K warps, even though each finish agrees with its own parent. Keep
+the original schedule cost and residency as the relative features the
+trees learned. Price the selected implementation from its own facts
+for execution. The choice of an equivalent implementation follows the
+schedule choice. The fit remains aged until the next complete race and
+refit. To train on variant-specific features, update the feature export
+and training together and repeat the numerical comparison.
+
+A host replay over 36 SM86 PCI IDs, 5040 calls and 88128 route scores
+found 31 route changes with the execution price fed into the old fit.
+Using the fitted schedule reference preserved all 5040 choices and the
+scores. The execution price changed for 2218 calls using the new packet
+kernel. The replay included Add, Store and SwiGLU. It checks simulated
+route selection independently from the two physical timing boards.
+
+## A three-tile epilogue bound once per output row
+
+The four-K-warp split Store for the 14336 x 5120 FP8 projection
+has a 24-token gap. Measured on 3060, assigning three tile owners
+inside a four-warp CTA improved a cold 17-token call by 9.4 percent
+but a warm 24-token call lost 4.1 percent. A token tile owner handles
+two rows, two scales and repeated output segment lookups. Instead
+assign a (row half, token parity) pair to each of four warp owners.
+Each owner receives three values, one from each 8-token tile, with
+one scale and one bound segment. This preserves the lane, MMA and
+K order of the four-warp baseline. The same row binding on an
+eight-warp projection can exploit the existing two-value owners.
+Compare scalar planes and paired plus scalar transfers, each with
+one barrier and no additional shared bytes, and quantify segment
+lookup separately using an otherwise identical owner organization.
+At T17..24 predict 5..10 percent over the best current stock RMMA
+for split Store on at least two GPUs and no wrong output bits even
+for uneven segment lengths, nonzero row offsets and K tails. Reject
+architecture coverage where any median loses against stock on this
+workload. Also compare the earlier plain/three-owner instantiations,
+unsegmented Store, Add, neighboring widths and cold and warm caches.
+
+The offline sm86/89 three-owner implementation uses 80 registers, while
+the four-owner instance uses 83 before a cap. This crosses a register
+allocation boundary and can cost one of six resident 128-thread CTAs.
+Before on-device timing, compile a six-CTA version alongside it on
+these builds, keeping it only if the compiler produces no spills.
+
+## FP8 row-F32 Store in three token tiles
+
+A Qwen 27B Store on 16,384 by 5,120 weights runs n4 x WK4 on the
+two Ampere boards. For T=17..24 it requests one column using four
+token tiles while at most three contribute. Each unused token tile
+takes one fourth of the tile's unrolled MMAs and accumulator storage.
+Keep all four K warps, compute three live tiles, and assign each warp
+one row half and one token parity for the three output packets. Only
+the tile count changes, with exactly one CTA column at these widths.
+The two-way and eight-way K splits remain in their original kernels.
+The old four-tile slot continues to define the fitted schedule choice.
+
+Before measuring the complete build expect 5..14 percent over the
+fastest register-MMA control on the full Store at all measured in-band
+widths. Require byte equivalence to both WK4 controls, matching
+execution and fit descriptions, no change to unrelated launches and
+a secondary sweep on additional matrix sizes. Reject broad activation
+if a tested in-band workload loses materially under the selected
+schedule. The earlier three-owner experiment lost on full tiles.
+The split output lagged on one board in the first four-owner run.
+
+The first secondary sweep found six losses to the existing WK4 kernel
+in 72 cells on RTX 3090. The compiled instances have 101 and 83
+registers per thread, respectively. Their allocation rounds to 104
+and 88 in the SM's 65,536-register file, four and five resident CTAs.
+Where the higher occupancy leaves an extra, thinner final wave, the
+lower instruction count may not compensate. Use three tiles only
+when the entire projection fits in one original wave or the number
+of waves falls. Derive waves as ceil(ceil(rows / 16) / (SMs * CTAs)).
+Test this rule independently with seed 20801, T=17,21,24, both
+cache states and different shapes from 3,072 to 24,576 rows. Before
+that test, predict at least five percent median over the best stock
+control on both cards for activated cells. Keep equal multi-wave
+cases on the old kernel even where that discards some gains.
+
+**Measurements.** The pre-integration harness compared the median
+of 24 interleaved turns with the fastest stock register-MMA at each
+width, T=17 through 24, seed 18601. It checked the BF16 bits against
+the controls with four K warps, guarded the allocations and sampled
+a double-precision reference. The 16,384 by 5,120 Store figures below
+are medians over the eight widths in microseconds.
+
+| GPU | Cache | Fastest stock | Three tiles | Widths at least 1.05x |
+| --- | --- | ---: | ---: | ---: |
+| RTX 3060 | cold | 313.832 | 277.760 | 8/8 |
+| RTX 3060 | warm | 308.736 | 274.536 | 8/8 |
+| RTX 3090 | cold | 128.512 | 113.664 | 8/8 |
+| RTX 3090 | warm | 123.920 | 105.896 | 8/8 |
+
+The minimum ratio across both cache states was 1.093 on 3060 and
+1.126 on 3090. The best cold control on 3090 used eight K warps.
+It is a timing comparison only. Replacing the eight-warp execution
+would reorder sums. Only a selected four-warp tile can use this path.
+On the 14,336 by 5,120 segmented projection the unrestricted variant
+won 16 of 16 cells on 3060 but only two on 3090. The wave test keeps
+the original implementation on 3090. The full Store median ratio
+on 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090 was 1.022, 1.000,
+1.018, 1.039 and 1.000. Those builds do not compile the extra kernel.
+
+Seed 19681 covered twelve full or segmented cases on each Ampere
+board at T=17,20,24 with 12 turns in both cache states. Unrestricted,
+70 of 72 on 3060 and 54 of 72 on 3090 cleared five percent against
+the fastest control. The rule above retained 66 and 42 cells, all
+above five percent, with minimum ratios 1.063 and 1.068. This was
+the development set for the rule. It discarded some wins, including
+10,240 by 5,120 on 3090.
+
+For sm80 and sm86 the unrolled loop now issues 24 instead of
+32 BF16 MMA instructions and shared storage drops from 6144 to
+4608 bytes. The device-linked Linux facts used CUDA 13.4.92.
+Independent Windows device links with 13.4.59 matched all 61 prior
+FP8 rows on both architectures and produced the identical new row.
+The Windows snapshot retains the 13.4.92 full-build provenance.
+Verify against a full link using the release compiler before release.
+
+Replay the public path on each build with
+`ninferno_linear_bench --qtype fp8r32 --policy a16 --n 16384 --k 5120
+--sweep 16:25:1 --execution graph --graph-calls 1 --warmup 8
+--repeat 40 --flush-mib 256`. Record the projection route separately
+with `NINFERNO_PROJECTION_RECORD`. The fitted slot still reads
+`rmma.m1.n4.w1x4`. Its three-tile execution appears as a distinct
+latency variant in kernel facts. The fit keeps its original inputs
+until a new race. The numbers above concern one projection only.
+
 
 ### D256 G64 signed append on short and batched rows (29.12)
 
