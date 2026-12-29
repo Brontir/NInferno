@@ -2233,6 +2233,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         Int8Mix m;
         m.down         = weight_ref(weights.down, fd);
         m.up           = weight_ref(weights.up, fu);
+        m.down_format  = fd;
         m.up_format    = fu;
         m.rows         = weights.down.n;
         m.hidden       = hidden;
@@ -2368,7 +2369,11 @@ detail::Qwen4HcForm detail::qwen4_hc_form(const Qwen4HcMixWeights& weights, Line
             dc.features.mma_tensor && !dc.features.mma_slow && !dc.features.mma_bf16_native;
         return linear_alone ? Qwen4HcForm::Unfused : Qwen4HcForm::Fused;
     }
-    if (allows_a8(policy) && qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
+    const auto bf16 = [](const Weight& w) {
+        return weight_fmt(w, "qwen4_hc_mix", "weight") == Fmt::Bf16;
+    };
+    if ((allows_a8(policy) || (bf16(weights.down) && bf16(weights.up))) &&
+        qwen4_hc_takes(Qwen4HcForm::Int8, weights)) {
         return Qwen4HcForm::Int8;
     }
     if (prefill_routes_active() && dc.features.mma_bf16_native) { return Qwen4HcForm::Fused; }

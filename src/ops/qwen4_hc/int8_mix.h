@@ -12,6 +12,7 @@ namespace ninferno::ops::hc {
 
 struct Int8Mix {
     WRef down, up;
+    Fmt down_format       = Fmt::Q8;
     Fmt up_format         = Fmt::Q8;
     int rows              = 0; // of down: the rank, and the inject rows if they are merged into it
     int hidden            = 0;
@@ -27,8 +28,8 @@ struct Int8Mix {
     __nv_bfloat16* mixed       = nullptr;
 };
 
-// Q8_0 down (every published quantization's, but for BF16) and up of any integer format, where the
-// tensor cores take int8.
+// Q8_0 or BF16 down (every published quantization's) and up of any format, where the tensor cores
+// take the formats' products.
 [[nodiscard]] bool int8_mix_takes(Fmt down, Fmt up);
 
 // Of a call of at most max_tokens.
