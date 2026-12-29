@@ -14,7 +14,7 @@
 //                         [--frag 0|1] [--waits 0|1] [--ctas n]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
-// q2_k iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
+// q2_k q2_0 iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
 // --down-format gives the down bank its own format (a GGUF mixture keeps gate/up and down in
 // different blocks); default: --format. A ggml bank has random code bytes and FP16 scale words in
 // a small range.
@@ -139,6 +139,7 @@ QType parse_format(const std::string& s) {
     if (s == "q6_k") return QType::GGML_Q6_K;
     if (s == "q3_k") return QType::GGML_Q3_K;
     if (s == "q2_k") return QType::GGML_Q2_K;
+    if (s == "q2_0") return QType::GGML_Q2_0;
     if (s == "iq4_xs") return QType::GGML_IQ4_XS;
     if (s == "iq3_xxs") return QType::GGML_IQ3_XXS;
     if (s == "iq3_s") return QType::GGML_IQ3_S;
