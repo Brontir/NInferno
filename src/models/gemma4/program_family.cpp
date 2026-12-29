@@ -582,6 +582,22 @@ private:
             state, slot, rows, [&](const auto&... args) { return bindings(args...); });
     }
 
+    // The same sequence as `count` batch rows, for a call that goes on with some of its tokens
+    // (KvBindings::outputs); the rows live in the work arena.
+    [[nodiscard]] std::vector<ops::Gemma4KvLayer>
+    sequence_bindings(program::PrefillContext& state, std::int32_t slot, std::int32_t count) const {
+        program::ExecutionCore& core = state.execution;
+        Tensor rows                  = core.work.alloc(DType::I32, {count, 2});
+        std::vector<std::int32_t> host(2U * static_cast<std::size_t>(count), 0);
+        std::fill(host.begin() + count, host.end(), slot);
+        CUDA_CHECK(cudaMemcpyAsync(rows.data, host.data(), rows.bytes(), cudaMemcpyHostToDevice,
+                                   core.device.stream));
+        const Tensor row_table = state.text_kv.layer_view(0).block_table;
+        return bindings(state.text_cache, core.state_images,
+                        Tensor(row_table.data, DType::I32, {row_table.ne[0], 1}),
+                        rows.slice(1, 0, 1).view({count}), rows.slice(1, 1, 1).view({count}));
+    }
+
     // Drafts `extent` tokens for one sequence into the prefill proposal: the first step reads the
     // pending `token` at `position` and the target state that predicted it; every step sees the
     // target's keys through position - 1.
@@ -851,15 +867,41 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     ops::set_i32_scalar(core.io.rope_delta, 0, s);
 
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
+    // Scoring reads every output of a prompt's call, the Program those before the captures it
+    // passes and the last.
+    std::vector<std::int32_t> outputs;
+    std::vector<ops::Gemma4KvLayer> output_layers;
+    if (purpose_ != EnginePurpose::CausalScoring) {
+        for (const std::uint32_t frontier : state.passed_frontiers) {
+            outputs.push_back(static_cast<std::int32_t>(frontier - base) - 1);
+        }
+        if (outputs.empty() || outputs.back() != t - 1) { outputs.push_back(t - 1); }
+        if (outputs.size() > 1) {
+            output_layers = sequence_bindings(state, state.state_destination_slot,
+                                              static_cast<std::int32_t>(outputs.size()));
+        }
+    }
     {
         auto scope          = core.work.scope();
-        const Tensor normed = pass_.forward(
-            core.work, device_ids, positions,
-            {.layers = layers, .image_block = embeddings != nullptr},
-            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded, nullptr,
-            embeddings);
-        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+        const Tensor normed = pass_.forward(core.work, device_ids, positions,
+                                            {.layers        = layers,
+                                             .image_block   = embeddings != nullptr,
+                                             .outputs       = outputs,
+                                             .output_layers = output_layers},
+                                            {.max_visible_keys = base + len, .max_tokens = t},
+                                            Activations::Recorded, nullptr, embeddings);
+        const auto keep     = [&](const Tensor& to, const Tensor& from) {
+            CUDA_CHECK(
+                cudaMemcpyAsync(to.data, from.data, to.bytes(), cudaMemcpyDeviceToDevice, s));
+        };
+        if (normed.ne[1] == t) {
+            keep(hidden, normed);
+        } else {
+            for (std::int32_t j = 0; j < normed.ne[1]; ++j) {
+                keep(hidden.slice(1, outputs[static_cast<std::size_t>(j)], 1),
+                     normed.slice(1, j, 1));
+            }
+        }
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
     program::finish_prefill_text(
