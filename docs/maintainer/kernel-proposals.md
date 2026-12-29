@@ -410,6 +410,42 @@ sample averages mirrored graph launches over 24 calls. Each cell reports the med
 paired ratios. Per-arm time medians are separate. Device profiles match all remaining kernel
 names, grids, blocks and call counts and average two run medians per arm.
 
+### Single-token sliding attention joins without a row-index divider
+
+- **Regime.** The two-tile shortcut S gave 188/220 wins at 1.05x
+  for single-token, single-sequence shapes on the first five
+  devices. Wider grids included losses of up to 6%. The same
+  launch serves sliding decode with one token for each of several
+  sequences. Use that shape to remove a further division common
+  to every thread. For a single token the token number is zero
+  and blockIdx.z is the batch row. A single position determines
+  the window. Leave verify and prefill untouched.
+- **Law.** With position p the zero-based last live tile is
+  min(p, window - 1) / Bc. Under window <= 2 * Bc * splits the
+  stride is one for fewer than splits preceding tiles and two
+  otherwise. Preserve the full partial addresses and every merge
+  instruction. Keep all other plans in their original form.
+- **Forecast.** T should gain 5–15% on small grids, potentially
+  more by skipping the row-index division. Include single- and
+  multi-sequence batches, several group sizes and all four head
+  dimensions. Check bound-1, bound, bound+1, full attention and
+  wider calls as controls. Compare all output bytes, including
+  the original legacy kernels and recorded engine results.
+
+- **Observed on 9 boards against 2206ee76a.** Replaying three
+  Gemma 4 26B-A4B NVFP4 decode graphs at positions 104, 128 and
+  667 gave 1.472 → 1.239 µs. 25/27 at or above 1.05×, median 1.188×.
+  Four layers, four allocations each, four copies per timing
+  graph, 24 paired rounds. A, T and engine bytes matched. Two
+  12B verification graphs (16 tokens) stayed on the old path.
+  They gave a median 1.000×. No end-to-end claim.
+- **Synthetic.** The new branch gave 1662/1881 at or above 1.05×,
+  median 1.114×, minimum 0.989×. Controls gave a median
+  1.000×. The compiled SM89 controls had identical instruction
+  bytes in all 240 cases. The new 96 functions did not spill.
+  The broader four-tile and multi-token versions were rejected
+  after regressions up to 22% and 6% respectively.
+
 ### GV01. Direct axial position lookup for Gemma 4 vision
 
 - **Regime.** The tower adds row px and row S+py of its position table to
