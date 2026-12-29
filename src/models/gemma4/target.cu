@@ -7,6 +7,7 @@
 #include "models/common/layer_dump.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_output.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/rmsnorm.h"
@@ -557,7 +558,14 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 Tensor gated          = work_.alloc(DType::BF16, {pw, t});
                 project(x, layer.ple_gate, gate, work_, s, activations);
                 ops::gelu_tanh_mul(gate, ple->slice(0, i * pw, pw), gated, s);
-                project(gated, layer.ple_output, branch, work_, s, activations);
+                const auto& output       = layer.ple_output;
+                const auto output_policy = activations == Activations::Verify
+                                               ? ops::verify_linear_policy(output.policy)
+                                               : output.policy;
+                if (!ops::try_gemma4_ple_output(gated, output.weight, branch, output_policy, work_,
+                                                s)) {
+                    project(gated, output, branch, work_, s, activations);
+                }
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
                                           {{next_norm, h}}, s, false, destination);
             } else {

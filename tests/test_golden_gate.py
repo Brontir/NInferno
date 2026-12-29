@@ -257,6 +257,9 @@ NOT_DECIDING = {
     "src/ops/wrapper/candidate_selector.cpp", "src/ops/wrapper/embedding.cpp",
     "src/ops/wrapper/gdn_input_proj.cpp", "src/ops/wrapper/linear_add.cpp",
     "src/ops/wrapper/linear_swiglu.cpp",
+    # The PLE return projection consumes the chosen BF16 Store schedule. It does not feed
+    # a new schedule or cost to the selector.
+    "src/ops/gemma4_fused/ple_projection.cu",
     # Inkling 2 asks for each original projection's route and combines launches only when both
     # answers use the same RegisterMma schedule. The selector never calls this consumer.
     "src/ops/inkling2/control_pair.cpp",

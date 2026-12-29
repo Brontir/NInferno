@@ -1,6 +1,7 @@
 #include "core/device.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_output.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/embedding.h"
@@ -731,6 +732,54 @@ int run_scale(const std::string& label, int width, int tokens) {
     return failures ? 1 : 0;
 }
 
+int run_ple_output(int n, int tokens) {
+    constexpr int k    = 256;
+    const auto input   = random_bf16_values(k * tokens, 411, -0.25f, 0.25f);
+    const auto weights = random_bf16_values(k * n, 412, -0.25f, 0.25f);
+    auto dx = upload(bits(input)), dw = upload(bits(weights));
+    GuardedDeviceBuffer result(2 * n * tokens), reference(2 * n * tokens);
+    Tensor x(dx.data(), DType::BF16, {k, tokens});
+    Tensor out(result.data(), DType::BF16, {n, tokens});
+    Tensor ref(reference.data(), DType::BF16, {n, tokens});
+    Weight w{};
+    w.qtype  = QType::BF16;
+    w.layout = QuantLayout::Contiguous;
+    w.qdata = w.payload = dw.data();
+    w.payload_bytes     = dw.bytes();
+    w.n = w.shape[0] = w.padded_shape[0] = n;
+    w.k = w.shape[1] = w.padded_shape[1] = k;
+    w.ndim                               = 2;
+    DeviceArena work(4U << 20);
+    constexpr auto policy = ops::LinearPolicy::A16Only;
+    ops::linear(x, w, ref, policy, work, nullptr);
+    if (ops::try_gemma4_ple_output(x, w, x, policy, work, nullptr)) return 1;
+    Tensor weight_alias(dw.data(), DType::BF16, {k, tokens});
+    if (ops::try_gemma4_ple_output(weight_alias, w, out, policy, work, nullptr)) return 1;
+    const bool used = ops::try_gemma4_ple_output(x, w, out, policy, work, nullptr);
+    if ((n % 32 || tokens > 64) && used) return 1;
+    cuda_synchronize();
+    auto label = "ple_return N" + std::to_string(n) + " T" + std::to_string(tokens) +
+                 (used ? " split" : " fallback");
+    std::cout << label << "\n";
+    const auto got = download_bf16(used ? result : reference, n * tokens);
+    int failures   = 0;
+    if (used && from_device<std::uint16_t>(result.data(), n * tokens) !=
+                    from_device<std::uint16_t>(reference.data(), n * tokens)) {
+        std::cerr << label << " differs from the selected projection\n";
+        ++failures;
+    }
+    std::vector<double> oracle(n * tokens);
+    for (int t = 0; t < tokens; ++t)
+        for (int r = 0; r < n; ++r) {
+            double v = 0;
+            for (int j = 0; j < k; ++j) v += double(weights[r * k + j]) * input[t * k + j];
+            oracle[t * n + r] = v;
+        }
+    failures += verify_pointwise(label, got, oracle, kCriterion);
+    failures += result.verify_guards(label + " guards");
+    return failures;
+}
+
 int run_ple_inputs(const std::string& label, int width, int slices, int tokens, int hidden,
                    bool lookup = false, bool q8 = false) {
     const auto rows       = std::size_t(width) * slices;
@@ -1170,6 +1219,13 @@ int main() {
     failures += run_ple_inputs("ple_inputs 1 pair", 64, 31, 9, 1536);
     failures += run_ple_inputs("ple_inputs 8 pairs", 512, 35, 3, 2560);
     failures += run_ple_inputs("ple_inputs narrow", 18, 4, 7, 288);
+    for (int n : {256, 1536, 2560, 3072}) {
+        for (int t : {1, 3, 7, 8, 9, 15, 16, 17, 23, 32, 33, 63, 64}) {
+            failures += run_ple_output(n, t);
+        }
+    }
+    failures += run_ple_output(240, 1);
+    failures += run_ple_output(256, 65);
     failures += run_scale("scale E2B embedding rows", 1536, 5);
     failures += run_scale("scale E4B embedding decode", 2560, 1);
 
