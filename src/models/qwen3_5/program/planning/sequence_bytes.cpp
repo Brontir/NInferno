@@ -296,6 +296,17 @@ PersistentLayout qwen3_5_layout(const StateShape& shape, const SequencePlanImpl&
     return out;
 }
 
+// The ring of a DFlash drafter's sliding layers in each state image; none without them.
+std::optional<qwen3_5::DFlashLocalStateSpec> drafter_ring(const StateShape& shape,
+                                                          const SequencePlanImpl& plan) {
+    if (!plan.features.masked_draft() || drafter_of(shape).local_layers == 0) { return {}; }
+    const DrafterStateShape& draft = drafter_of(shape);
+    return qwen3_5::DFlashLocalStateSpec{.layers   = draft.local_layers,
+                                         .capacity = draft.window,
+                                         .kv_heads = draft.kv_heads,
+                                         .head_dim = draft.head_dim};
+}
+
 // ---- The dense decoder family: a head-major pool, one ring group of its sliding layers, a DFlash
 // drafter's ring (its sliding layers) and BF16 pool (its full layers).
 PersistentLayout dense_layout(const StateShape& shape, const SequencePlanImpl& plan) {
@@ -333,16 +344,8 @@ PersistentLayout dense_layout(const StateShape& shape, const SequencePlanImpl& p
                                 .fp8      = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
                                 .window   = shape.window});
     }
-    if (plan.features.masked_draft()) {
-        const DrafterStateShape& draft = drafter_of(shape);
-        if (draft.local_layers != 0) {
-            images.dflash_local = qwen3_5::DFlashLocalStateSpec{.layers   = draft.local_layers,
-                                                                .capacity = draft.window,
-                                                                .kv_heads = draft.kv_heads,
-                                                                .head_dim = draft.head_dim};
-        }
-    }
-    out.state_images = qwen3_5::plan_state_image_device_pool(builder, images);
+    images.dflash_local = drafter_ring(shape, plan);
+    out.state_images    = qwen3_5::plan_state_image_device_pool(builder, images);
     plan_prefill_ahead(builder, shape, plan, nullptr, out);
     if (plan.features.masked_draft()) {
         // The drafter's full layers keep their keys and values in a paged pool of their own, at
@@ -543,26 +546,31 @@ PersistentLayout inkling2_layout(const StateShape& shape, const SequencePlanImpl
                  });
     out.state_images = qwen3_5::plan_state_image_device_pool(
         builder, qwen3_5::StateImageSpec{
-                     .linear = {.layers        = shape.recurrent_layers,
-                                .conv_channels = shape.conv_channels,
-                                .conv_width    = ops::inkling2_conv_rows(
+                     .linear       = {.layers        = shape.recurrent_layers,
+                                      .conv_channels = shape.conv_channels,
+                                      .conv_width    = ops::inkling2_conv_rows(
                                     static_cast<std::int32_t>(widest_window(plan)) + 1),
-                                .value_heads     = 1,
-                                .value_head_dim  = 1,
-                                .key_head_dim    = 1,
-                                .slot_count      = slots,
-                                .conv_dtype      = DType::BF16,
-                                .recurrent_dtype = DType::BF16},
-                     .hidden = shape.hidden,
-                     .rings  = {{.layers   = shape.sliding_layers,
-                                 .capacity = shape.window + ring_decoder_widest_call(plan) - 1U,
-                                 .kv_heads = shape.sliding_kv_heads,
-                                 .head_dim = shape.sliding_head_dim,
-                                 .fp8      = false,
-                                 .window   = shape.window}},
+                                      .value_heads     = 1,
+                                      .value_head_dim  = 1,
+                                      .key_head_dim    = 1,
+                                      .slot_count      = slots,
+                                      .conv_dtype      = DType::BF16,
+                                      .recurrent_dtype = DType::BF16},
+                     .hidden       = shape.hidden,
+                     .rings        = {{.layers   = shape.sliding_layers,
+                                       .capacity = shape.window + ring_decoder_widest_call(plan) - 1U,
+                                       .kv_heads = shape.sliding_kv_heads,
+                                       .head_dim = shape.sliding_head_dim,
+                                       .fp8      = false,
+                                       .window   = shape.window}},
+                     .dflash_local = drafter_ring(shape, plan),
                  });
+    if (plan.features.masked_draft()) {
+        out.dflash = plan_drafter_state(builder, drafter_of(shape), plan, KvCacheStorage::BFloat16);
+    }
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
-    out.kv_payload_bytes = out.decoder.kv_payload_bytes();
+    out.kv_payload_bytes =
+        out.decoder.kv_payload_bytes() + (out.dflash ? out.dflash->kv_payload_bytes() : 0);
     return out;
 }
 

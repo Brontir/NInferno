@@ -1,11 +1,11 @@
-// The dense family's side of the Program's DFlash rounds (the drafter's state, its context append,
-// its block pass and the round around them). The math is DFlashRound's (models/speculation/
+// The rounds of a DFlash drafter under the Program: the drafter's state, its context append, its
+// block pass and the round around them. The math is DFlashRound's (models/speculation/
 // dflash_round.cu, one sequence under ninferno-dense) over the Program's batched state: the
 // drafter's sliding layers keep their keys and values in fixed rings of each sequence's state
 // image, its full layers in a paged pool of their own, and the committed target features of each
 // lane wait in the pending buffer until the next round appends them.
 
-#include "models/dense/program_execution.h"
+#include "models/speculation/block_rounds.h"
 
 #include "core/nvtx.h"
 #include "models/qwen3_5/program/graph_execution.h"
@@ -40,19 +40,10 @@
 #include <string>
 #include <string_view>
 
-namespace ninferno::models::dense::detail {
+namespace ninferno::models::speculation {
 namespace {
 
-using speculation::DFlashConfig;
-using speculation::DFlashWeights;
-using speculation::Projection;
-
 constexpr std::size_t kAlign = 256;
-
-// A sandwich layer closes with both norms. Its rounded residual is still in registers.
-bool place_taps(const Config& c, int columns) {
-    return c.pre_norms() && c.post_norms() && columns <= 128;
-}
 
 // An arena allocation of `elements` values of `bytes` each, with its alignment.
 std::size_t carved(std::int64_t elements, std::size_t bytes = 2) {
@@ -79,8 +70,8 @@ void project_add(WorkspaceArena& work, const Tensor& x, const Projection& p, Ten
 // the normed residual mixed with its previous block position; the returned finish coefficients
 // [G, 2, block, batch] carry the convolution of the sublayer's output into the residual.
 Tensor conv_prepare(WorkspaceArena& work, const Tensor& residual, const Tensor& norm, float eps,
-                    const speculation::DFlashLayer::DynamicConv& conv, std::int32_t block,
-                    std::int32_t batch, Tensor& prepared, cudaStream_t stream) {
+                    const DFlashLayer::DynamicConv& conv, std::int32_t block, std::int32_t batch,
+                    Tensor& prepared, cudaStream_t stream) {
     const std::int32_t h      = residual.ne[0];
     const std::int32_t groups = h / 16; // conv_group_size 16 (check_drafter)
     Tensor delta              = work.alloc(DType::BF16, {groups, 2, block, batch});
@@ -96,8 +87,8 @@ Tensor conv_prepare(WorkspaceArena& work, const Tensor& residual, const Tensor& 
 }
 
 void conv_finish(WorkspaceArena& work, const Tensor& input, const Projection& projection,
-                 const speculation::DFlashLayer::DynamicConv& conv, const Tensor& delta,
-                 Tensor& residual, std::int32_t block, std::int32_t batch, cudaStream_t stream) {
+                 const DFlashLayer::DynamicConv& conv, const Tensor& delta, Tensor& residual,
+                 std::int32_t block, std::int32_t batch, cudaStream_t stream) {
     const std::int32_t h = residual.ne[0];
     Tensor sum           = residual.view({h, block, batch});
     auto scope           = work.scope();
@@ -115,26 +106,110 @@ std::size_t slice_bytes(const Projection& p, std::int32_t tokens) {
 
 } // namespace
 
-ops::DenseQkvPrepare DenseExecution::qkv_prepare(const speculation::DFlashLayer& weights,
-                                                const Tensor& positions) const {
-    const DFlashConfig& dc = drafter_->config();
+BlockTarget::EmbeddingNorm BlockTarget::draft_embedding_norm() const { return {}; }
+
+bool BlockTarget::places_taps(std::int32_t) const { return false; }
+
+void BlockTarget::move_columns(program::DFlashBatchContext&, const Tensor&, const Tensor&,
+                               const Tensor&, const Tensor&) const {
+    throw std::logic_error("this target's rounds verify no side drafts");
+}
+
+DrafterStateShape drafter_state_shape(const DFlashConfig& config, std::int32_t feature_rows,
+                                      std::int32_t prefill_feature_rows) {
+    DrafterStateShape out{.window               = static_cast<std::uint32_t>(config.sliding_window),
+                          .kv_heads             = config.kv_heads,
+                          .head_dim             = config.head_dim,
+                          .feature_rows         = feature_rows,
+                          .prefill_feature_rows = prefill_feature_rows};
+    for (const std::int32_t window : config.windows) {
+        ++(window == 0 ? out.full_layers : out.local_layers);
+    }
+    return out;
+}
+
+BlockRounds::BlockRounds(const DFlashDrafter& drafter, const BlockTarget& target,
+                         const BlockShape& shape)
+    : drafter_(drafter), target_(target), shape_(shape),
+      feature_rows_(drafter.weights().feature_projection.weight.k) {
+    check();
+    const DFlashConfig& dc = drafter_.config();
+    tap_slots_.assign(static_cast<std::size_t>(shape_.places), -1);
+    for (std::size_t i = 0; i < dc.taps.size(); ++i) {
+        tap_slots_[static_cast<std::size_t>(dc.taps[i])] = static_cast<std::int32_t>(i);
+    }
+    for (const std::int32_t slot : tap_slots_) {
+        if (slot >= 0) { tap_order_.push_back(slot); }
+    }
+    split_features_ = !drafter_.weights().feature_slices.empty();
+    for (const std::int32_t window : dc.windows) {
+        std::uint32_t& count = window == 0 ? drafter_full_layers_ : drafter_local_layers_;
+        drafter_index_.push_back(count++);
+    }
+}
+
+SpeculativeBackend BlockRounds::backend() const noexcept {
+    return drafter_.config().dflash2 ? SpeculativeBackend::DFlash2 : SpeculativeBackend::DFlash;
+}
+
+void BlockRounds::validate(const SpeculativeOptions& options) const {
+    // A round verifies at most the drafts one block holds.
+    const auto deepest = static_cast<std::uint32_t>(drafter_.config().block_size - 1);
+    const auto within  = [&](std::uint32_t k) { return k <= deepest; };
+    if (!within(options.draft_tokens) || !std::all_of(options.request_draft_tokens.begin(),
+                                                      options.request_draft_tokens.end(), within)) {
+        throw std::invalid_argument("DFlash draft window exceeds the drafter's block (at most " +
+                                    std::to_string(deepest) + " drafts)");
+    }
+    if (options.proposal_head != ProposalHead::Full) {
+        throw std::invalid_argument("a DFlash drafter scores with the target's own head");
+    }
+}
+
+void BlockRounds::append_prefill(program::PrefillContext& state, const Tensor& features,
+                                 const Tensor& positions) const {
+    program::ExecutionCore& core = state.execution;
+    if (state.dflash == nullptr || !core.io.dflash_prefill) {
+        throw std::logic_error("DFlash prefill controls are unavailable");
+    }
+    // The chunk's own bindings, as the target's: its StateImage slot (a checkpoint may have forked
+    // it) and its drafter KV row (decode may have used another compact row). The Program sets them
+    // per chunk in the context; the decode frame is not prefill's. From pageable memory: staged
+    // before the copy returns, whatever the stream still runs.
+    const std::int32_t t = features.ne[1];
+    const qwen3_5::DFlashPrefillIngress ingress{
+        .append_count           = t,
+        .state_destination_slot = state.state_destination_slot,
+        .full_kv_table_row      = state.dflash_kv_table_row,
+    };
+    auto& frame = *core.io.dflash_prefill;
+    CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &ingress, sizeof(ingress),
+                               cudaMemcpyHostToDevice, core.device.stream));
+    const auto exact = static_cast<std::uint32_t>(t);
+    append_context(core, *state.dflash, features.view({prefill_feature_rows(), t, 1}),
+                   positions.view({t, 1}), frame.append_count, frame.state_destination_slot,
+                   frame.full_kv_table_row, {exact, exact}, split_features_);
+}
+
+ops::DenseQkvPrepare BlockRounds::qkv_prepare(const DFlashLayer& weights,
+                                              const Tensor& positions) const {
+    const DFlashConfig& dc = drafter_.config();
     ops::DenseQkvPrepare prep;
     prep.k_bias       = weights.key_bias;
     prep.v_bias       = weights.value_bias;
     prep.qk_norm      = ops::QkNorm::Head;
     prep.k_norm       = weights.key_norm;
     prep.eps          = dc.rms_norm_eps;
-    prep.inv_freq     = drafter_->weights().rope_inv_freq;
+    prep.inv_freq     = drafter_.weights().rope_inv_freq;
     prep.rotary_dim   = dc.head_dim;
     prep.rotary_scale = dc.rope_attention_scaling;
     prep.positions    = positions;
     return prep;
 }
 
-void DenseExecution::prepare_keys_values(const speculation::DFlashLayer& weights,
-                                         const Tensor& key_src, const Tensor& value_src,
-                                         const Tensor& positions, Tensor key, Tensor value,
-                                         cudaStream_t stream) const {
+void BlockRounds::prepare_keys_values(const DFlashLayer& weights, const Tensor& key_src,
+                                      const Tensor& value_src, const Tensor& positions, Tensor key,
+                                      Tensor value, cudaStream_t stream) const {
     ops::DenseQkvPrepare prep = qkv_prepare(weights, positions);
     prep.k_src                = key_src;
     prep.v_src                = value_src;
@@ -143,17 +218,17 @@ void DenseExecution::prepare_keys_values(const speculation::DFlashLayer& weights
     ops::dense_qkv_prepare(prep, stream);
 }
 
-void DenseExecution::check_drafter() const {
-    const DFlashConfig& dc = drafter_->config();
-    if (dc.hidden_size != c_.hidden_size || dc.vocab_size != c_.vocab_size ||
-        dc.target_layers != c_.layers ||
-        drafter_->weights().feature_projection.weight.k !=
-            static_cast<std::int64_t>(dc.taps.size()) * c_.hidden_size) {
+void BlockRounds::check() const {
+    const DFlashConfig& dc = drafter_.config();
+    if (dc.hidden_size != shape_.hidden || dc.vocab_size != shape_.logits ||
+        dc.target_layers != shape_.layers ||
+        drafter_.weights().feature_projection.weight.k !=
+            static_cast<std::int64_t>(dc.taps.size()) * shape_.hidden) {
         throw std::invalid_argument("dflash: the drafter does not pair with this target");
     }
-    std::vector<bool> tapped(static_cast<std::size_t>(c_.layers), false);
+    std::vector<bool> tapped(static_cast<std::size_t>(shape_.places), false);
     for (const std::int32_t tap : dc.taps) {
-        if (tap < 0 || tap >= c_.layers || tapped[static_cast<std::size_t>(tap)]) {
+        if (tap < 0 || tap >= shape_.places || tapped[static_cast<std::size_t>(tap)]) {
             throw std::invalid_argument("dflash: the drafter's tapped layers are not distinct "
                                         "layers of this target");
         }
@@ -163,8 +238,7 @@ void DenseExecution::check_drafter() const {
         dc.block_size > static_cast<std::int32_t>(qwen3_5::kDFlashDecodeMaximumWidth)) {
         throw std::invalid_argument("dflash: the Program's round holds a block of 2 to " +
                                     std::to_string(qwen3_5::kDFlashDecodeMaximumWidth) +
-                                    " columns; this drafter's is " +
-                                    std::to_string(dc.block_size));
+                                    " columns; this drafter's is " + std::to_string(dc.block_size));
     }
     // DFlash2 runs on the Ops' registered domain: kernel 2, groups of 16 channels, a rank-256
     // selector over the head's sixteen best tokens (ops/dynamic_grouped_conv.h,
@@ -198,12 +272,11 @@ void DenseExecution::check_drafter() const {
     }
 }
 
-void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePlan& out) const {
+void BlockRounds::workspace(const SequencePlanImpl& plan, WorkspacePlan& out) const {
     const auto chunk   = static_cast<std::int32_t>(std::min(plan.prefill_chunk, plan.capacity));
     const auto context = static_cast<std::int32_t>(plan.capacity);
     // A prefill chunk's append follows its forward, beside the chunk's ids, positions and rows.
-    out.dflash_context =
-        dflash_context_bytes(chunk, 1, false) + 2 * carved(chunk, 4) + carved(2, 4);
+    out.dflash_context = context_bytes(chunk, 1, false) + 2 * carved(chunk, 4) + carved(2, 4);
     out.dflash_round   = 0;
     for (std::int32_t batch = 1;
          batch <= static_cast<std::int32_t>(qwen3_5::detail::speculative_round_batches(plan));
@@ -220,42 +293,39 @@ void DenseExecution::dflash_workspace(const SequencePlanImpl& plan, WorkspacePla
             static_cast<std::uint32_t>(window), qwen3_5::detail::masked_draft_chain(plan)));
         const std::int32_t columns = (window + 1) * batch;
         const std::size_t verify =
-            (place_taps(c_, columns) ? 0
-                                     : carved(std::int64_t(traits_.draft_feature_rows) * columns)) +
-            DensePass::workspace_bytes(model_, context, columns, columns);
+            (target_.places_taps(columns) ? 0 : carved(std::int64_t(feature_rows_) * columns)) +
+            target_.verify_bytes(context, columns);
         // DFlash2 accepts drawn drafts against the selector's proposal distribution (the sparse
         // form), the likeliest ones of a round that chooses its columns and a copy's as they are.
         std::size_t accept = 0;
-        if (drafter_->config().dflash2 && !plan.side_drafts) {
+        if (drafter_.config().dflash2 && !plan.side_drafts) {
             accept = ops::speculative_accept_sparse_drafts_workspace_capacity_bytes(
-                traits_.public_tokens, {false}, 1, chain, batch, batch);
+                shape_.public_tokens, {false}, 1, chain, batch, batch);
         }
-        if (!drafter_->config().dflash2 || plan.side_drafts || window > chain) {
+        if (!drafter_.config().dflash2 || plan.side_drafts || window > chain) {
             accept =
                 std::max(accept, ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                                     traits_.public_tokens, 1, window, batch, batch));
+                                     shape_.public_tokens, 1, window, batch, batch));
         }
         // A row that ends appends every column its round may have brought.
         std::size_t append = 0;
         for (const std::uint32_t width : qwen3_5::detail::launched_widths(plan, rows)) {
-            append = std::max(append,
-                              dflash_context_bytes(static_cast<std::int32_t>(width), batch, true));
+            append = std::max(append, context_bytes(static_cast<std::int32_t>(width), batch, true));
         }
-        const std::size_t proposal = dflash_proposal_bytes(plan.capacity, chain, batch);
+        const std::size_t proposal = proposal_bytes(plan.capacity, chain, batch);
         out.dflash_round_append    = std::max(out.dflash_round_append, append);
         out.dflash_round           = std::max({out.dflash_round, append, proposal, verify, accept});
     }
 }
 
-std::size_t DenseExecution::dflash_context_bytes(std::int32_t width, std::int32_t batch,
-                                                 bool compact_input) const {
-    const DFlashConfig& dc     = drafter_->config();
-    const DFlashWeights& dw    = drafter_->weights();
+std::size_t BlockRounds::context_bytes(std::int32_t width, std::int32_t batch,
+                                       bool compact_input) const {
+    const DFlashConfig& dc     = drafter_.config();
+    const DFlashWeights& dw    = drafter_.weights();
     const std::int32_t columns = width * batch;
     const std::int64_t h       = dc.hidden_size;
     const std::int64_t kv_rows = std::int64_t(dc.kv_heads) * dc.head_dim;
-    std::size_t bytes =
-        compact_input ? carved(std::int64_t(traits_.draft_feature_rows) * columns) : 0;
+    std::size_t bytes          = compact_input ? carved(std::int64_t(feature_rows_) * columns) : 0;
     bytes += 2 * carved(h * columns);       // the projected and the normed context
     bytes += 4 * carved(kv_rows * columns); // one layer's projected key and value, key and value
     std::size_t op = 0;
@@ -279,10 +349,10 @@ std::size_t DenseExecution::dflash_context_bytes(std::int32_t width, std::int32_
     return bytes + op;
 }
 
-std::size_t DenseExecution::dflash_proposal_bytes(std::uint32_t capacity, std::int32_t drafts,
-                                                  std::int32_t batch) const {
-    const DFlashConfig& dc     = drafter_->config();
-    const DFlashWeights& dw    = drafter_->weights();
+std::size_t BlockRounds::proposal_bytes(std::uint32_t capacity, std::int32_t drafts,
+                                        std::int32_t batch) const {
+    const DFlashConfig& dc     = drafter_.config();
+    const DFlashWeights& dw    = drafter_.weights();
     const std::int32_t block   = dc.block_size;
     const std::int32_t columns = block * batch;
     const std::int32_t drafted = drafts * batch;
@@ -291,13 +361,12 @@ std::size_t DenseExecution::dflash_proposal_bytes(std::uint32_t capacity, std::i
     const std::int64_t kv_rows = std::int64_t(dc.kv_heads) * dc.head_dim;
     const std::int64_t inter   = dc.intermediate_size;
     // The block's valid columns, ids and positions, its residual stream and its normed input.
-    const std::size_t base =
-        carved(batch, 4) + 2 * carved(columns, 4) + 2 * carved(h * columns);
+    const std::size_t base = carved(batch, 4) + 2 * carved(columns, 4) + 2 * carved(h * columns);
     // Projected q/k/v, prepared q/k/v, the attention context and the branch.
-    std::size_t attention = 3 * carved(q_rows * columns) + 4 * carved(kv_rows * columns) +
-                            carved(h * columns);
-    std::size_t mlp = carved(h * columns) + 3 * carved(inter * columns);
-    std::size_t tail = 2 * carved(h * drafted) + carved(std::int64_t(c_.vocab_size) * drafted);
+    std::size_t attention =
+        3 * carved(q_rows * columns) + 4 * carved(kv_rows * columns) + carved(h * columns);
+    std::size_t mlp  = carved(h * columns) + 3 * carved(inter * columns);
+    std::size_t tail = 2 * carved(h * drafted) + carved(std::int64_t(shape_.logits) * drafted);
     std::size_t op   = 0;
     if (dc.dflash2) {
         // Each sublayer's convolution: the prepared input and its finish coefficients; the tail's
@@ -359,22 +428,22 @@ std::size_t DenseExecution::dflash_proposal_bytes(std::uint32_t capacity, std::i
         op = std::max({op, ops::linear_workspace_capacity_bytes(layer.output, 1, columns),
                        ops::linear_workspace_capacity_bytes(layer.down, 1, columns)});
     }
-    const Projection& head = model_.weights().output_head;
+    const Projection& head = target_.draft_head();
     op                     = std::max(op, ops::linear_workspace_capacity_bytes(head, 1, drafted));
     return base + std::max({attention, mlp, tail}) + op;
 }
 
-FeatureTap DenseExecution::feature_tap(const Tensor& sink) const {
+FeatureTap BlockRounds::feature_tap(const Tensor& sink) const {
     return FeatureTap{.slots = tap_slots_, .sink = sink};
 }
 
-FeatureTap DenseExecution::prefill_tap(const Tensor& sink, WorkspaceArena& work,
-                                       cudaStream_t stream) const {
+FeatureTap BlockRounds::prefill_tap(const Tensor& sink, WorkspaceArena& work,
+                                    cudaStream_t stream) const {
     FeatureTap tap = feature_tap(sink);
     if (!split_features_) { return tap; }
     const std::int32_t first = tap_order_.front();
     tap.project = [this, sink, &work, stream, first](std::int32_t slot, const Tensor& x) {
-        const auto& slices      = drafter_->weights().feature_slices;
+        const auto& slices      = drafter_.weights().feature_slices;
         const Projection& slice = slices[static_cast<std::size_t>(slot)];
         Tensor sum              = sink;
         if (slot == first) {
@@ -386,19 +455,19 @@ FeatureTap DenseExecution::prefill_tap(const Tensor& sink, WorkspaceArena& work,
     return tap;
 }
 
-std::int32_t DenseExecution::prefill_feature_rows() const {
-    return split_features_ ? c_.hidden_size : traits_.draft_feature_rows;
+std::int32_t BlockRounds::prefill_feature_rows() const {
+    return split_features_ ? shape_.hidden : feature_rows_;
 }
 
-std::size_t DenseExecution::prefill_tap_bytes(std::int32_t chunk) const {
+std::size_t BlockRounds::prefill_tap_bytes(std::int32_t chunk) const {
     if (!split_features_) { return 0; }
-    return slice_bytes(drafter_->weights().feature_slices.front(), chunk);
+    return slice_bytes(drafter_.weights().feature_slices.front(), chunk);
 }
 
-void DenseExecution::project_features(WorkspaceArena& work, const Tensor& features, Tensor& out,
-                                      cudaStream_t stream) const {
-    const auto& slices         = drafter_->weights().feature_slices;
-    const std::int32_t h       = c_.hidden_size;
+void BlockRounds::project_features(WorkspaceArena& work, const Tensor& features, Tensor& out,
+                                   cudaStream_t stream) const {
+    const auto& slices         = drafter_.weights().feature_slices;
+    const std::int32_t h       = shape_.hidden;
     const std::int32_t columns = out.ne[1];
     const bool planar          = features.ne[3] > 1;
     auto scope                 = work.scope();
@@ -419,14 +488,14 @@ void DenseExecution::project_features(WorkspaceArena& work, const Tensor& featur
     }
 }
 
-void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersistentState& dflash,
-                                    const Tensor& features, const Tensor& positions,
-                                    const Tensor& commit_counts, const Tensor& lanes,
-                                    const Tensor& table_rows,
-                                    ops::KVCacheAppendPrefixExecutionEnvelope envelope,
-                                    bool projected) const {
-    const DFlashConfig& dc     = drafter_->config();
-    const DFlashWeights& dw    = drafter_->weights();
+void BlockRounds::append_context(program::ExecutionCore& core, DFlashPersistentState& dflash,
+                                 const Tensor& features, const Tensor& positions,
+                                 const Tensor& commit_counts, const Tensor& lanes,
+                                 const Tensor& table_rows,
+                                 ops::KVCacheAppendPrefixExecutionEnvelope envelope,
+                                 bool projected) const {
+    const DFlashConfig& dc     = drafter_.config();
+    const DFlashWeights& dw    = drafter_.weights();
     WorkspaceArena& work       = core.work;
     const cudaStream_t s       = core.device.stream;
     const std::int32_t width   = features.ne[1];
@@ -436,7 +505,7 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
                             static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(batch));
     const bool planar = features.ne[3] > 1;
     if (width <= 0 || batch <= 0 || features.dtype != DType::BF16 ||
-        features.ne[0] != (projected || planar ? c_.hidden_size : traits_.draft_feature_rows) ||
+        features.ne[0] != (projected || planar ? shape_.hidden : feature_rows_) ||
         (projected && batch != 1) ||
         (planar && (projected || !split_features_ || width > dc.sliding_window ||
                     features.ne[3] != static_cast<std::int32_t>(dc.taps.size()))) ||
@@ -584,13 +653,13 @@ void DenseExecution::append_context(program::ExecutionCore& core, DFlashPersiste
     }
 }
 
-void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t batch_size,
-                             std::uint32_t k, program::DFlashEnvelopes envelopes) const {
-    const DFlashConfig& dc       = drafter_->config();
-    const DFlashWeights& dw      = drafter_->weights();
-    program::ExecutionCore& core = state.execution;
-    WorkspaceArena& work         = core.work;
-    const cudaStream_t s         = core.device.stream;
+void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch_size,
+                          std::uint32_t k, program::DFlashEnvelopes envelopes) const {
+    const DFlashConfig& dc            = drafter_.config();
+    const DFlashWeights& dw           = drafter_.weights();
+    program::ExecutionCore& core      = state.execution;
+    WorkspaceArena& work              = core.work;
+    const cudaStream_t s              = core.device.stream;
     qwen3_5::DFlashDecodeState& frame = state.frame;
     // The block the drafter was trained on, or only the anchor and the k drafts the round verifies
     // (program::dflash_draft_width: by default the block for one row, k + 1 columns from two).
@@ -598,13 +667,13 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
         program::dflash_draft_width(core, batch_size) == DFlashDraftWidth::Block
             ? dc.block_size
             : std::min(dc.block_size, static_cast<std::int32_t>(k) + 1);
-    const std::int32_t columns   = block * batch_size;
-    const std::int32_t drafted   = static_cast<std::int32_t>(k) * batch_size;
-    const std::int32_t h         = dc.hidden_size;
-    const std::int32_t d         = dc.head_dim;
-    const std::int32_t q_rows    = dc.query_heads * d;
-    const std::int32_t kv_rows   = dc.kv_heads * d;
-    const float eps              = dc.rms_norm_eps;
+    const std::int32_t columns = block * batch_size;
+    const std::int32_t drafted = static_cast<std::int32_t>(k) * batch_size;
+    const std::int32_t h       = dc.hidden_size;
+    const std::int32_t d       = dc.head_dim;
+    const std::int32_t q_rows  = dc.query_heads * d;
+    const std::int32_t kv_rows = dc.kv_heads * d;
+    const float eps            = dc.rms_norm_eps;
     nvtx::ScopedRange range(nvtx::Name::DFlashProposal, nvtx::Category::DFlash,
                             static_cast<std::uint64_t>(columns));
     const Tensor anchors   = frame.anchors.slice(0, 0, batch_size);
@@ -618,13 +687,14 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     Tensor valid     = work.alloc(DType::I32, {batch_size});
     Tensor ids       = work.alloc(DType::I32, {block, batch_size});
     Tensor positions = work.alloc(DType::I32, {block, batch_size});
-    Tensor residual = work.alloc(DType::BF16, {h, columns});
-    // The target's table as the drafter reads it: its own rows, before any embedding norm the
-    // target applies after it (Target::draft_embedding).
-    ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token,
-                               model_.weights().token_embedding, ids, positions, residual, s);
+    Tensor residual  = work.alloc(DType::BF16, {h, columns});
     // The normed input of the next sublayer: each residual update writes it (residual_norm).
-    Tensor hn = work.alloc(DType::BF16, {h, columns});
+    Tensor hn              = work.alloc(DType::BF16, {h, columns});
+    const auto normed_rows = target_.draft_embedding_norm();
+    const bool behind_norm = normed_rows.weight.data != nullptr;
+    ops::full_masked_embedding(anchors, frontiers, valid, dc.mask_token, target_.draft_table(), ids,
+                               positions, behind_norm ? hn : residual, s);
+    if (behind_norm) { ops::rmsnorm(hn, normed_rows.weight, normed_rows.eps, false, residual, s); }
     ops::rmsnorm(residual, dw.layers.front().input_norm, eps, false, hn, s);
 
     const auto depth    = static_cast<std::int32_t>(k);
@@ -695,10 +765,9 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
                     query, key, value, frontiers, valid, full_rows, geometry, scale, dc.full_window,
                     state.dflash.full_batch_layer(index), envelopes.full, work, attention, s);
             } else {
-                ops::context_softmax_attention(query, key, value, frontiers, valid, full_rows,
-                                               geometry, scale,
-                                               state.dflash.full_batch_layer(index),
-                                               envelopes.full, work, attention, s);
+                ops::context_softmax_attention(
+                    query, key, value, frontiers, valid, full_rows, geometry, scale,
+                    state.dflash.full_batch_layer(index), envelopes.full, work, attention, s);
             }
             if (dc.dflash2) {
                 // residual += the convolution of o_proj(attention); the MLP norms it itself.
@@ -782,11 +851,11 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
         ops::rmsnorm(tail, dw.final_norm, eps, false, normed, s);
     }
     normed        = normed.view({h, drafted});
-    Tensor logits = work.alloc(DType::BF16, {c_.vocab_size, drafted});
-    pass_.uncapped_head(work, normed, logits, Activations::Recorded);
+    Tensor logits = work.alloc(DType::BF16, {shape_.logits, drafted});
+    target_.draft_logits(work, normed, logits, s);
     Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
     if (!dc.dflash2) {
-        ops::argmax(logits, drafts, traits_.public_tokens, s);
+        ops::argmax(logits, drafts, shape_.public_tokens, s);
         return;
     }
     // DFlash2: each draft is one of the head's sixteen best tokens of its column, chosen along the
@@ -806,7 +875,7 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
     Tensor scores      = work.alloc(DType::FP32, {16, depth, batch_size});
     Tensor flat_ids    = candidates.view({16, drafted});
     Tensor flat_scores = scores.view({16, drafted});
-    ops::logits_top16(logits, traits_.public_tokens, flat_ids, flat_scores, s);
+    ops::logits_top16(logits, shape_.public_tokens, flat_ids, flat_scores, s);
     Tensor projected = work.alloc(DType::BF16, {rank, drafted});
     project(work, normed, dw.selector->hidden_projection, projected, s);
     Tensor proposal_q = frame.proposal_q.slice(2, 0, batch_size);
@@ -818,15 +887,15 @@ void DenseExecution::propose(program::DFlashBatchContext& state, std::int32_t ba
 }
 
 std::function<void()>
-DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t batch_size,
-                            std::uint32_t k, program::DFlashEnvelopes envelopes,
-                            ops::CausalAttentionExecutionEnvelope target_envelope) const {
+BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, std::uint32_t k,
+                   program::DFlashEnvelopes envelopes,
+                   ops::CausalAttentionExecutionEnvelope target_envelope) const {
     return [this, &state, batch_size, k, envelopes, target_envelope] {
-        if (drafter_ == nullptr || batch_size <= 0 ||
-            batch_size > static_cast<std::int32_t>(kMaximumConcurrency) || k == 0 ||
+        if (batch_size <= 0 || batch_size > static_cast<std::int32_t>(kMaximumConcurrency) ||
+            k == 0 ||
             (state.alone ? !qwen3_5::holds_rows(static_cast<std::uint64_t>(batch_size), k)
-                         : k + 1U > static_cast<std::uint32_t>(drafter_->config().block_size))) {
-            throw std::logic_error("dense DFlash decode batch is out of range");
+                         : k + 1U > static_cast<std::uint32_t>(drafter_.config().block_size))) {
+            throw std::logic_error("DFlash decode batch is out of range");
         }
         program::ExecutionCore& core      = state.execution;
         WorkspaceArena& work              = core.work;
@@ -840,9 +909,9 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         const bool beside          = state.verifies_sides();
         if (beside ? frame.candidate_ids.data == nullptr
                    : width != static_cast<std::int32_t>(k) + 1) {
-            throw std::logic_error("dense DFlash decode frame does not match its launch window");
+            throw std::logic_error("DFlash decode frame does not match its launch window");
         }
-        const std::int32_t features       = traits_.draft_feature_rows;
+        const std::int32_t features = feature_rows_;
         CUDA_CHECK(cudaMemcpyAsync(frame.ingress.data, &state.host_ingress,
                                    sizeof(qwen3_5::DFlashDecodeIngress), cudaMemcpyHostToDevice,
                                    s));
@@ -878,12 +947,12 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         {
             // The split projection consumes one [H, width * B] matrix per tap. Gather
             // in that order while resolving lane ownership and padding the prefix.
-            const auto& dc  = drafter_->config();
+            const auto& dc  = drafter_.config();
             const auto taps = static_cast<std::int32_t>(dc.taps.size());
             // The columns this launch appends (LaunchWindow::append).
             const std::int32_t append = append_positions.ne[0];
             Tensor compact            = split_features_ && append <= dc.sliding_window
-                                            ? work.alloc(DType::BF16, {c_.hidden_size, append, b, taps})
+                                            ? work.alloc(DType::BF16, {shape_.hidden, append, b, taps})
                                             : work.alloc(DType::BF16, {features, append, b});
             ops::prepare_ragged_prefix(pending.slice(1, 0, append), active_lanes, context_starts,
                                        frontiers, compact, append_positions, append_counts, s);
@@ -948,25 +1017,26 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         {
             nvtx::ScopedRange target_range(nvtx::Name::DecodeDFlashTarget, nvtx::Category::DFlash,
                                            static_cast<std::uint64_t>(columns));
-            const auto layers     = bindings(state.text_cache, core.state_images,
-                                             state.text_cache.batch_layer_view(0).block_tables,
-                                             text_rows, destinations, verified);
-            const Tensor places   = sides.places.view({columns});
-            auto scope            = work.scope();
-            const bool direct     = place_taps(c_, columns);
-            Tensor tapped         = direct ? pending : work.alloc(DType::BF16, {features, columns});
-            FeatureTap tap        = feature_tap(tapped);
+            const Tensor places = sides.places.view({columns});
+            auto scope          = work.scope();
+            const bool direct   = target_.places_taps(columns);
+            Tensor tapped       = direct ? pending : work.alloc(DType::BF16, {features, columns});
+            FeatureTap tap      = feature_tap(tapped);
             if (direct) {
                 tap.lanes         = &active_lanes;
                 tap.valid_columns = &verified;
             }
-            const Tensor output = target_hidden.view({c_.hidden_size, columns});
-            pass_.forward(
-                work, verify_ids.view({columns}), verify_positions.view({columns}),
-                {.layers = layers, .batch = b, .places = beside ? &places : nullptr},
-                session_context(core),
-                {.max_visible_keys = target_envelope.max_visible_keys, .max_tokens = width},
-                Activations::Recorded, &tap, &output);
+            const Tensor output = target_hidden.view({shape_.hidden, columns});
+            target_.verify(state,
+                           {.ids         = verify_ids.view({columns}),
+                            .positions   = verify_positions.view({columns}),
+                            .batch       = b,
+                            .table_rows  = text_rows,
+                            .state_slots = destinations,
+                            .stored      = verified,
+                            .places      = beside ? &places : nullptr,
+                            .envelope    = target_envelope},
+                           tap, output);
             if (!direct) {
                 ops::scatter_bf16_batch(tapped.view({features, width, b}), active_lanes, verified,
                                         pending, s);
@@ -975,9 +1045,9 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
         {
             auto scope    = work.scope();
             Tensor logits = target_logits.view({target_logits.ne[0], columns});
-            pass_.head(work, target_hidden.view({c_.hidden_size, columns}), logits);
+            target_.verify_logits(work, target_hidden.view({shape_.hidden, columns}), logits, s);
             Tensor argmax = target_tokens.view({columns});
-            ops::argmax(logits, argmax, traits_.public_tokens, s);
+            ops::argmax(logits, argmax, shape_.public_tokens, s);
         }
         {
             auto scope = work.scope();
@@ -985,13 +1055,13 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
                 ops::speculative_accept_sparse_drafts(
                     target_tokens, target_logits, drafts, frame.candidate_ids.slice(2, 0, b),
                     frame.proposal_q.slice(2, 0, b), extents, frontiers, anchors, licensed_tokens,
-                    licensed_counts, accepted, traits_.public_tokens, frame.sampling, {false}, work,
+                    licensed_counts, accepted, shape_.public_tokens, frame.sampling, {false}, work,
                     s);
             } else {
                 ops::speculative_accept_greedy_drafts(
                     target_tokens, target_logits, beside ? verify_drafts : drafts,
                     beside ? chain_extents : extents, frontiers, anchors, licensed_tokens,
-                    licensed_counts, accepted, traits_.public_tokens, frame.sampling, work, s,
+                    licensed_counts, accepted, shape_.public_tokens, frame.sampling, work, s,
                     beside ? &sides : nullptr);
             }
         }
@@ -1001,10 +1071,7 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
             ops::speculative_place_scatter_features(
                 verify_ids, target_hidden, accepted, sides.last_columns, destinations,
                 selected_hidden, state.continuation_hidden_store, pending, active_lanes, s);
-            ops::gemma4_kv_move(bindings(state.text_cache, core.state_images,
-                                         state.text_cache.batch_layer_view(0).block_tables,
-                                         text_rows, destinations),
-                                sides.moved_from, sides.moved_to, s);
+            target_.move_columns(state, text_rows, destinations, sides.moved_from, sides.moved_to);
         } else {
             ops::speculative_select_scatter_hidden(target_hidden, accepted, destinations,
                                                    selected_hidden, state.continuation_hidden_store,
@@ -1015,43 +1082,4 @@ DenseExecution::dflash_body(program::DFlashBatchContext& state, std::int32_t bat
     };
 }
 
-void DenseExecution::dflash_append_context(
-    program::DFlashAppendContext& state, const Tensor& features, const Tensor& positions,
-    const Tensor& commit_counts, const Tensor& lanes, const Tensor& table_rows,
-    ops::KVCacheAppendPrefixExecutionEnvelope envelope) const {
-    if (drafter_ == nullptr) { throw std::logic_error("dense DFlash append without a drafter"); }
-    const ops::ScopedInvariantRoutes routes(invariant_);
-    append_context(state.execution, state.dflash, features, positions, commit_counts, lanes,
-                   table_rows, envelope);
-}
-
-void DenseExecution::capture_dflash_decode_batch(
-    program::DFlashBatchContext& state, std::int32_t batch_size, std::uint32_t k,
-    program::DFlashEnvelopes envelopes, ops::CausalAttentionExecutionEnvelope target_envelope,
-    DecodeGraphDefinition& definition) const {
-    const ops::ScopedInvariantRoutes routes(invariant_);
-    const ops::ScopedRoundLanes lanes(batch_size);
-    program::capture_graph(state, definition,
-                           dflash_body(state, batch_size, k, envelopes, target_envelope));
-}
-
-void DenseExecution::dflash_decode_batch(program::DFlashBatchContext& state,
-                                         std::int32_t batch_size, std::uint32_t k,
-                                         program::DFlashEnvelopes envelopes,
-                                         ops::CausalAttentionExecutionEnvelope target_envelope,
-                                         DecodeGraphExecutable* executable) const {
-    const ops::ScopedInvariantRoutes routes(invariant_);
-    const ops::ScopedRoundLanes lanes(batch_size);
-    // A row that forks from a checkpoint writes its first token in this launch: its destination
-    // takes the source's target rings first (the Program forked the drafter's rings at admission),
-    // and the launch then runs in place.
-    for (std::int32_t row = 0; row < batch_size; ++row) {
-        state.execution.state_images.copy_rings(state.host_ingress.state_source_slots[row],
-                                                state.host_ingress.state_destination_slots[row],
-                                                state.execution.device.stream);
-    }
-    program::run_prepared(state, executable,
-                          dflash_body(state, batch_size, k, envelopes, target_envelope));
-}
-
-} // namespace ninferno::models::dense::detail
+} // namespace ninferno::models::speculation

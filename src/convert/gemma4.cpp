@@ -537,12 +537,15 @@ OJson block_dflash_config(const OJson& source, std::optional<std::uint64_t> toke
     const auto* depth     = member(source, "num_target_layers");
     const std::uint64_t target_layers =
         present(depth) ? positive(depth, label + ".num_target_layers") : UINT32_MAX;
+    // Inkling 2's DFlash2 drafter reads the final norm's output too, one place past the layers;
+    // the drafter plan and the loader say whether the target has it.
+    const std::uint64_t places = target_layers + (dflash2 ? 1 : 0);
     std::set<std::int64_t> seen;
     bool valid = taps && taps->is_array() && !taps->empty();
     if (valid) {
         for (const auto& tap : *taps) {
             if (!tap.is_number_integer() || tap.get<std::int64_t>() < 0 ||
-                tap.get<std::uint64_t>() >= target_layers ||
+                tap.get<std::uint64_t>() >= places ||
                 !seen.insert(tap.get<std::int64_t>()).second) {
                 valid = false;
             }

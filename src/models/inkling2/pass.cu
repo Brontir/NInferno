@@ -1,13 +1,13 @@
 // The Inkling 2 forward over bindings (pass.h).
 #include "models/inkling2/pass.h"
 
-#include "ninferno/ops/dense_fused.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/residual_add.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/scatter.h"
 #include "ninferno/ops/sigmoid_mul.h"
 
 #include <cuda_bf16.h>
