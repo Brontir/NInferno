@@ -1224,6 +1224,7 @@ void TextContext::attn_mix(const BlockParameters& w, Tensor& x, int fidx, Phase 
     }
 }
 
+// FUSION-SITE: qwen4_gdn_control_pair
 // FUSION-SITE: gdn_gated_norm_regroup
 void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase ph) {
     const auto& p  = std::get<GdnParameters>(w.mixer);
@@ -1240,17 +1241,21 @@ void TextContext::gdn_mix(const BlockParameters& w, Tensor& x, int gidx, Phase p
         const auto& block_q4 = parameters_.qwen4->layers[static_cast<std::size_t>(t_dump_layer)];
         const auto heads     = dimension(config_.gdn->linear_num_value_heads);
         Tensor ba            = work_.alloc(DType::BF16, {2 * heads, T});
+        bool done            = false;
         {
             auto call = work_.scope();
             if (const auto* single = std::get_if<LinearParameters>(&*block_q4.gdn_control)) {
                 ops::linear(h, single->weight, ba, single->policy, work_, s);
             } else {
                 const auto& seg = std::get<ops::SegmentedProjectionWeights>(*block_q4.gdn_control);
-                const ops::ProjectionOutput outputs[] = {{&ba, 0, 2 * heads}};
-                ops::segmented_projection(h, seg, outputs, work_, s);
+                done = ops::try_gdn_control_pair(h, seg, p.a_log, p.dt_bias, ba, g, beta, work_, s);
+                if (!done) {
+                    const ops::ProjectionOutput outputs[] = {{&ba, 0, 2 * heads}};
+                    ops::segmented_projection(h, seg, outputs, work_, s);
+                }
             }
         }
-        qwen4_gdn_gating(ba, p.a_log, p.dt_bias, g, beta, s);
+        if (!done) qwen4_gdn_gating(ba, p.a_log, p.dt_bias, g, beta, s);
     } else {
         gdn_norm_control(x, w.input_norm, config_.rms_norm_eps, p, h, g, beta, work_,
                          ctx_.execution_view());

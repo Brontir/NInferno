@@ -492,6 +492,95 @@ int run_norm_projection_case(const Geometry& geometry, std::int32_t tokens, std:
     return failures;
 }
 
+// The ordinary two projections are the BF16 boundary. Use them as the
+// oracle for row order, tails and rounding, then evaluate the gates in FP64.
+int verify_control_pair(QType type, int tokens, cudaStream_t stream) {
+    constexpr int heads = 32, k = 2048;
+    const auto count = std::size_t(heads) * tokens;
+    std::vector<float> x(k * tokens), rate(heads), bias(heads);
+    fill_uniform(x, 1779, -0.5F, 0.5F);
+    fill_uniform(rate, 2011, -2.F, 1.F);
+    fill_uniform(bias, 1033, -1.F, 1.F);
+    bias[0] = 20.F;
+    bias[1] = -32.F;
+    auto dx = to_device_bf16(x), dr = to_device(rate), db = to_device(bias);
+    DeviceBuffer weights[2];
+    ops::SegmentedProjectionWeights pair;
+    for (int i = 0; i < 2; ++i) {
+        Weight w;
+        if (type == QType::BF16) {
+            std::vector<float> v(heads * k);
+            fill_uniform(v, 3227 + i, -0.02F, 0.02F);
+            weights[i] = to_device_bf16(v);
+            w          = bf16_weight(weights[i].p, heads, k);
+        } else {
+            auto host  = quantized_weight::make_patterned_weight(type, heads, k, 2621 + i);
+            weights[i] = to_device(host.payload);
+            w          = host.device_weight(weights[i].p);
+        }
+        pair.slices.push_back({w, 0, heads, ops::LinearPolicy::A16Only});
+    }
+    GuardedDeviceBuffer ba(4 * count), g(4 * count), beta(4 * count);
+    g.fill(0xff);
+    beta.fill(0xff);
+    Tensor tx(dx.p, DType::BF16, {k, tokens}), tr(dr.p, DType::FP32, {heads}),
+        td(db.p, DType::FP32, {heads});
+    Tensor tba(ba.data(), DType::BF16, {2 * heads, tokens});
+    Tensor tg(g.data(), DType::FP32, {heads, tokens}),
+        tb(beta.data(), DType::FP32, {heads, tokens});
+    const auto bytes = std::max<std::size_t>(
+        256, ops::segmented_projection_workspace_capacity_bytes(pair, tokens, tokens));
+    GuardedDeviceBuffer scratch(bytes);
+    WorkspaceArena work(DeviceSpan{scratch.data(), bytes});
+    // Put the independently selected Store results in [alpha, beta] order
+    // for the unfused reference gate. The source pair remains [beta, alpha].
+    const ops::ProjectionOutput out[] = {{&tba, heads, heads}, {&tba, 0, heads}};
+    ops::segmented_projection(tx, pair, out, work, stream);
+    cuda_synchronize(stream);
+    const auto rounded = from_device_bf16(ba.data(), 2 * count);
+    ops::detail::generic::launch_gdn_gating_runtime(tba, tr, td, tg, tb, stream);
+    cuda_synchronize(stream);
+    const auto words = [&](const Tensor& plane) {
+        std::vector<std::uint32_t> v(count);
+        CUDA_CHECK(cudaMemcpy(v.data(), plane.data, plane.bytes(), cudaMemcpyDeviceToHost));
+        return v;
+    };
+    const auto ref_g = words(tg), ref_beta = words(tb);
+    g.fill(0xff);
+    beta.fill(0xff);
+    ba.fill(0xff);
+    int failures = 0;
+    auto attempt = [&](Tensor& second) {
+        return ops::try_gdn_control_pair(tx, pair, tr, td, tba, tg, second, work, stream);
+    };
+    if (attempt(tg)) ++failures;
+    pair.slices[1].row_begin = 1;
+    if (attempt(tb)) ++failures;
+    pair.slices[1].row_begin = 0;
+    const bool joined        = attempt(tb);
+    cuda_synchronize(stream);
+    if (joined) {
+        if (words(tg) != ref_g || words(tb) != ref_beta) ++failures;
+        const auto gg = read_fp32(g.data(), count), bb = read_fp32(beta.data(), count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto row = i % heads, base = 2 * (i - row) + row;
+            const double b = sigmoid(rounded[base + heads]);
+            const double a =
+                -std::exp(double(rate[row])) * softplus(double(rounded[base]) + bias[row]);
+            if (!std::isfinite(gg[i]) || !std::isfinite(bb[i]) ||
+                std::abs(gg[i] - a) > 2.e-6 * (1. + std::abs(a)) || std::abs(bb[i] - b) > 2.e-6)
+                ++failures;
+        }
+    }
+    failures += ba.verify_guards("control BA") + g.verify_guards("control g") +
+                beta.verify_guards("control beta");
+    failures += scratch.verify_guards("control scratch");
+    std::cout << "GDN pair " << (type == QType::BF16 ? "BF16" : "Q8") << " T" << tokens
+              << (joined ? " joined" : " retained original schedule") << ", failures " << failures
+              << "\n";
+    return failures;
+}
+
 enum class PublishedFormat { Nvfp4A4, Fp8Row };
 
 // One published a or b matrix: the fixture's packed words on the device, the parent the artifact
@@ -1149,6 +1238,8 @@ int main() {
     const DeviceExecutionView execution{nullptr, device.multiprocessor_count()};
     const DeviceExecutionView norm_execution{device.stream, device.multiprocessor_count()};
     int failures = verify_simt_threads();
+    for (auto type : {QType::Q8_G32_FP16, QType::BF16})
+        for (int t : {1, 4, 7, 8, 9, 16}) failures += verify_control_pair(type, t, device.stream);
     failures += verify_workspace_capacity_contract(kQwen27, {1, 8, 1024, 2048, 4096, 4097});
     failures += verify_workspace_capacity_contract(kQwen35, {1, 127, 1024, 2048, 4096, 4097});
 

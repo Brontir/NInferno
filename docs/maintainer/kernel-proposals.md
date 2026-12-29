@@ -2408,3 +2408,90 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
 - **Decision.** Kept for every verify call; up to four columns the int8 kernels stay where the policy
   allows them.
 - **Open.** The head of 248320 rows in Q3_K takes 1.5 ms at 5120 columns of K, where the DRAM needs 0.6.
+
+## Compute Qwen4 GDN rate and beta directly from two independent control banks
+
+The RTX 3090 Qwen4 35B-A3B IQ1_S four-stream trace has 60 calls
+of Q8Decoder Store with 32 rows, 2,048 inputs, a 16-warp K
+reduction and one token tile. The Qwen4 published NVFP4 graph
+on RTX 5090 has 60 BF16 controls using two token tiles and
+eight cluster ranks. In each GDN layer these produce a pair of
+columns for a third kernel to read. They have no input RMS
+normalization. In this execution path beta and alpha can have
+different allocations. No contiguous pair of weights is assumed.
+
+Distribute the two banks across the row blocks of one launch.
+Read each bank with its own code and scale pointers. Keep the
+selected RegisterMma step, the K order inside each warp, the
+ascending warp partials and any cluster-rank sums. Round the
+projection to BF16 exactly where the original stored. The final
+owner computes sigmoid for beta, or adds the time bias and
+applies softplus and the log rate for alpha. Write the two FP32
+planes directly. No intermediate BF16 global write or read.
+Compare an alternative assigning both 16-row banks to the same
+warp to share X, and a short fixed-length packet loop.
+
+Compare every candidate to separate stock calls followed by
+the current Qwen4 gating kernel including the PDL overlap of
+the two stock projections. Retain the strongest same-precision
+stock geometry and check the others separately. Verify each
+candidate against its precise source schedule on random and
+edge inputs, including a large time bias. Also compare both
+FP32 planes against an independent CPU calculation. Expect
+five percent over the fastest separate calls at the measured
+short widths without selector, row-layout or arithmetic changes.
+
+## Fused GDN controls after the register MMA screen
+
+For 32-head, width-2048 controls on a Qwen4 graph the 16-warp CTA
+and eight-rank, eight-warp CTA gave fast projections while keeping
+each measured reduction tree. Use one 16-row bank per CTA and one
+owner warp per output lane group. Loop one step at a time so there is
+no hardcoded hidden size. No early loads or changes to the selector.
+Use explicit bank selection instead of a dynamically indexed by-value
+array, which generated a local stack in the first screen.
+
+Expect at least a five percent gain over the best register MMA plus
+postprocessing path for the two observed reductions. Include the
+stronger controls of adjacent merged weights, W4A8 and R8 paths
+including a paid shared quantization, and the standalone 35B direct
+BF16 GDN kernels where available. Those direct kernels omit the
+mandatory intermediate BF16 rounding of the measured Qwen4 path.
+Report them separately. Verify all fused answers against their own
+selected schedule bit for bit and compare to FP64.
+
+### Result on the independent GDN control banks
+
+The linked operation reduced two projections and their gate to a
+single launch. The output follows the selected K reduction and
+rounds each projection to BF16 at the original boundary. The
+selector has no new route or fit. The original workspace is still
+reserved. This saves the write and subsequent read of two BF16
+planes, or 8 bytes per head per token.
+
+Against the fastest available linked control for independent banks,
+352 of 352 cases cleared five percent. Median speedup was 2.156x,
+minimum 1.339x. These were 22 shapes in both a rotating and repeated
+input graph on RTX 3060, 3090, 4060 Ti, 4070 Ti, 4070 Ti Super, 4090,
+5070 Ti and 5090. The comparison includes admitted A8 routes and
+their quantization cost. The separate AllowA8 policy check joined
+144 cases and declined 32, keeping the original path. No AllowA8
+case contributes a second time to the 352. A prototype comparison
+that also allowed a physically merged bank and a different rounding
+boundary cleared five percent on only 222 of 256 cases. Those paths
+remain outside this fusion.
+
+On Qwen4 35B-A3B the elapsed spans of the thirty control operations
+in matched joined graphs fell by factors of 1.177 to 1.562 on RTX
+5090 with NVFP4 and 2.464 to 2.530 on RTX 3090 with IQ1_S. Each of
+the thirty spans cleared five percent in every such graph. One
+signature on each device had no counterpart and was excluded.
+Strict response hashes and speculative counts matched. Single
+stream on 3090 and eight streams on 5090 retained the prior path.
+The ratios refer to the control operations only.
+
+The new self-contained CUDA unit uses the existing non-RDC archive.
+Adding it to the relocatable group changed the device-link partitions
+and exposed an existing shared-memory link overflow in unrelated
+Gemma and FP8 objects on SM86 and SM89. The original partitions
+remain intact. This does not resolve that independent build issue.
