@@ -393,7 +393,7 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
                                     const Tensor& base_positions, const SamplingConfig* configs,
                                     Tensor& drafts, Tensor& proposal_q,
                                     const SelectorWorkspace& workspace, float softcap,
-                                    cudaStream_t stream, std::optional<float> noise_weight) {
+                                    cudaStream_t stream, std::optional<SelectorNoise> noise) {
     if (predecessor_codebook.generic != successor_codebook.generic) {
         throw std::invalid_argument("candidate_selector_path: codebooks of one kind expected");
     }
@@ -413,8 +413,8 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
     args.drafts            = static_cast<std::int32_t*>(drafts.data);
     args.q                 = static_cast<float*>(proposal_q.data);
     args.steps             = candidate_ids.ne[1];
-    args.noised            = noise_weight.has_value();
-    args.noise_weight      = noise_weight.value_or(0.0F);
+    args.noised            = noise.has_value();
+    args.noise_weight      = noise.value_or(SelectorNoise{}).weight;
     args.softcap           = softcap;
     const int batch        = candidate_ids.ne[2];
     const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {

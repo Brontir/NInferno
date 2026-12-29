@@ -44,5 +44,5 @@ void candidate_selector_path_dispatch(const Tensor& candidate_ids, const Tensor&
                                       const Tensor& base_positions, const SamplingConfig* configs,
                                       Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
                                       float softcap, cudaStream_t stream,
-                                      std::optional<float> noise_weight);
+                                      std::optional<SelectorNoise> noise);
 } // namespace ninferno::ops::detail

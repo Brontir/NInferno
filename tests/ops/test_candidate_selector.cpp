@@ -300,8 +300,8 @@ double noise_of(std::uint64_t seed, std::int32_t place, std::int32_t token) {
     return -std::log1p(-(static_cast<double>(key >> 32) + 0.5) / 4294967296.0);
 }
 
-// The Op's noise_weight in the runs that have one.
-std::optional<float> g_noise;
+// The Op's noise in the runs that have one.
+std::optional<ops::SelectorNoise> g_noise;
 
 struct WalkResult {
     std::vector<std::int32_t> drafts;
@@ -327,7 +327,7 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
                 edges[candidate] = lattice[edge_base + candidate];
                 if (g_noise.has_value() && configs[batch].temperature > 0.0F) {
                     edges[candidate] -=
-                        double(*g_noise) * configs[batch].temperature *
+                        double(g_noise->weight) * configs[batch].temperature *
                         std::log(noise_of(configs[batch].seed, base_positions[batch] + step,
                                           candidate_ids[candidate_offset(batch, step, candidate)]));
                 }
@@ -844,7 +844,7 @@ int main() {
             }
         }
         // And weighed with the noise of the target's draw.
-        g_noise = 0.5F;
+        g_noise = ops::SelectorNoise{0.5F};
         for (const float cap : {4.0F, 0.0F}) {
             g_softcap = cap;
             for (const auto form : {CodebookForm::Q4_0Weight, CodebookForm::Bf16Tensor}) {

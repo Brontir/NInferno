@@ -77,7 +77,7 @@ void run(const Tensor& candidate_ids, const Tensor& unary_scores, const Tensor& 
          const detail::SelectorCodebook& successor_codebook, const Tensor& base_positions,
          const SamplingConfig* configs, Tensor& drafts, Tensor& proposal_q,
          WorkspaceArena& workspace, float softcap, cudaStream_t stream,
-         std::optional<float> noise_weight) {
+         std::optional<SelectorNoise> noise) {
     if (!(softcap >= 0.0F) || !std::isfinite(softcap)) {
         throw std::invalid_argument("candidate_selector_path: invalid softcap");
     }
@@ -104,7 +104,7 @@ void run(const Tensor& candidate_ids, const Tensor& unary_scores, const Tensor& 
     detail::candidate_selector_path_dispatch(candidate_ids, unary_scores, projected_hidden, anchors,
                                              predecessor_codebook, successor_codebook,
                                              base_positions, configs, drafts, proposal_q, workspace,
-                                             softcap, stream, noise_weight);
+                                             softcap, stream, noise);
 }
 
 detail::SelectorCodebook bf16_codebook(const Tensor& tensor, const char* label) {
@@ -153,11 +153,11 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
                              cudaStream_t stream, float softcap,
-                             std::optional<float> noise_weight) {
+                             std::optional<SelectorNoise> noise) {
     run(candidate_ids, unary_scores, projected_hidden, anchors,
         bf16_codebook(predecessor_codebook, "predecessor_codebook"),
         bf16_codebook(successor_codebook, "successor_codebook"), base_positions, configs, drafts,
-        proposal_q, workspace, softcap, stream, noise_weight);
+        proposal_q, workspace, softcap, stream, noise);
 }
 
 void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_scores,
@@ -166,14 +166,14 @@ void candidate_selector_path(const Tensor& candidate_ids, const Tensor& unary_sc
                              const Tensor& base_positions, const SamplingConfig* configs,
                              Tensor& drafts, Tensor& proposal_q, WorkspaceArena& workspace,
                              cudaStream_t stream, float softcap,
-                             std::optional<float> noise_weight) {
+                             std::optional<SelectorNoise> noise) {
     const auto predecessor = weight_codebook(predecessor_codebook, "predecessor_codebook");
     const auto successor   = weight_codebook(successor_codebook, "successor_codebook");
     if (predecessor.generic != successor.generic) {
         throw std::invalid_argument("candidate_selector_path: one codebook BF16, the other not");
     }
     run(candidate_ids, unary_scores, projected_hidden, anchors, predecessor, successor,
-        base_positions, configs, drafts, proposal_q, workspace, softcap, stream, noise_weight);
+        base_positions, configs, drafts, proposal_q, workspace, softcap, stream, noise);
 }
 
 } // namespace ninferno::ops

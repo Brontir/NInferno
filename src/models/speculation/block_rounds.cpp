@@ -872,7 +872,7 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
                                  anchors, dw.selector->predecessor_codebook,
                                  dw.selector->successor_codebook, frontiers, frame.sampling, chosen,
                                  proposal_q, work, s, dc.dflash2->selector_softcap,
-                                 qwen3_5::detail::kDraftNoise);
+                                 ops::SelectorNoise{qwen3_5::detail::kDraftNoise});
 }
 
 std::function<void()>
