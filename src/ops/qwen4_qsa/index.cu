@@ -62,19 +62,17 @@ __device__ __forceinline__ float block128_sum(float x, float* scratch) {
     return scratch[0] + scratch[1] + scratch[2] + scratch[3];
 }
 
-// Grid (W + W / 4 + 1, B), 128 threads. Items below W are rows (the four query heads), the
-// others the pools this call completes, in order.
+// Grid (W + ceil(W / 4), B), 128 threads. Items below W are rows (the four query heads), the
+// others the pools this call completes, in order. Serves the joint calls of a large grid.
 __global__ void __launch_bounds__(128)
     qsa_prepare_kernel(const __nv_bfloat16* __restrict__ index_q,
                        const __nv_bfloat16* __restrict__ index_k, const float* __restrict__ q_norm,
                        const float* __restrict__ k_norm, float eps, RopeFrequencies freq,
                        RowsView rows, CacheView cache, float* __restrict__ query) {
-    // Without queries the grid is the pools'.
-    const int skipped = query == nullptr ? rows.width : 0;
     __shared__ float sums[kHeads][4], high[kHeads][32];
     __shared__ float upper[32];
     __shared__ float scratch[4];
-    const int tid = threadIdx.x, item = blockIdx.x + skipped, b = blockIdx.y;
+    const int tid = threadIdx.x, item = blockIdx.x, b = blockIdx.y;
     const int width = rows.width, live = live_rows(rows, b);
     const int first = rows.positions[b * width]; // L_b
     if (item < width) {
@@ -860,7 +858,7 @@ void qwen4_qsa_index_prepare(const Tensor& index_q, const Tensor& index_k,
         return blocks <= device.wave(device.max_threads_per_sm / kPrepareThreads) / 2;
     };
     const bool warp = !queries || fits();
-    const dim3 grid((queries ? width : 0) + (warp ? pools : 1 + width / kPool), batch);
+    const dim3 grid((queries ? width : 0) + pools, batch);
     const auto kernel = warp ? qsa_prepare_warp_kernel : qsa_prepare_kernel;
     kernel<<<grid, queries ? kPrepareThreads : 32, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(index_q.data),
