@@ -6,6 +6,7 @@
 
 #include "core/device.h"
 #include "models/common/expert_cache.h"
+#include "models/common/verify_head.h"
 #include "models/gemma4/config.h"
 #include "models/gemma4/weights.h"
 #include "ninferno/types.h"
@@ -67,6 +68,9 @@ public:
     // The expert offload's cache (null without offload): between_rounds lands its counters.
     [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
 
+    // The output head as a round's verify reads it.
+    [[nodiscard]] VerifyHead* verify_head() const noexcept { return verify_head_.get(); }
+
     // The expert offload the model was loaded with (its load options name it, as the plan's do).
     [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
     [[nodiscard]] const std::optional<VisionConfig>& vision_config() const noexcept {
@@ -93,6 +97,7 @@ private:
     std::optional<VisionWeights> vision_weights_;
     ExpertOffloadLoad offload_;
     std::unique_ptr<ExpertCache> expert_cache_;
+    std::unique_ptr<VerifyHead> verify_head_;
 };
 
 class Drafter {

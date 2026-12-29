@@ -465,6 +465,25 @@ int check_moves_down_from_its_rung() {
     return failures;
 }
 
+// What a round's speed may cost of the memory: nothing of the rung, or a sixteenth.
+int gives_a_little() {
+    const PlanRung top{.max_context = 262144, .kv_pages = 4096};
+    const PlanRung less{.max_context = 250048, .kv_pages = 3907};
+    PlanRung last = less;
+    last.survival = true;
+    int failures  = 0;
+    failures +=
+        check(rt::plan_gives(3 * kGiB, 8 * kGiB, &top, &top), "a rung that stays gives any");
+    failures += check(rt::plan_gives(kGiB / 2, 8 * kGiB, &top, &less) &&
+                          !rt::plan_gives(kGiB / 2 + 1, 8 * kGiB, &top, &less),
+                      "a rung steps down for a sixteenth and no more");
+    failures += check(!rt::plan_gives(kMiB, 8 * kGiB, &top, &last), "no step into survival");
+    failures += check(!rt::plan_gives(kMiB, 8 * kGiB, &top, nullptr) &&
+                          !rt::plan_gives(kMiB, 8 * kGiB, nullptr, nullptr),
+                      "nothing given where nothing fits");
+    return failures;
+}
+
 // The Engine's sequence (model_instance.cpp): select on the free memory after the weights, hold
 // the graphs from the start on a WarmUp admission (plan_graphs_held), then the warm-up loop's
 // first check (plan_warm_up_check) after the prefill-width probe took its 6-40 MiB, and again
@@ -1206,9 +1225,9 @@ int scenarios() {
 
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
-                   check_moves_down_from_its_rung() + select_then_check_pass_zero() + pins() +
-                   widest_chunk() + narrowed_chunk() + content_monotone_in_free_memory() +
-                   scenarios();
+                   check_moves_down_from_its_rung() + gives_a_little() +
+                   select_then_check_pass_zero() + pins() + widest_chunk() + narrowed_chunk() +
+                   content_monotone_in_free_memory() + scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;
 }

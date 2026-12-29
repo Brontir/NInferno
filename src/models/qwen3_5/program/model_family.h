@@ -1,4 +1,5 @@
 #pragma once
+#include "models/common/verify_head.h"
 #include "models/qwen3_5/program/internal.h"
 
 #include "models/qwen3_5/program/context.h"
@@ -88,6 +89,9 @@ public:
         (void)stream;
         return {};
     }
+
+    // The output head of the rounds' verify, for the bound it may be given; null: always whole.
+    [[nodiscard]] virtual models::VerifyHead* verify_head() const { return nullptr; }
 
     // Between two decode rounds, on the stream the rounds run on (the expert offload's cache lands
     // and chooses its swaps there). Never waits for the device. The default has nothing to do.

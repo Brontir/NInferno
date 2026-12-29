@@ -37,6 +37,10 @@ public:
         });
     }
 
+    [[nodiscard]] models::VerifyHead* verify_head() const override {
+        return parameters_.verify_head.get();
+    }
+
     [[nodiscard]] models::LoadOptions load_options() const override;
     void validate_options(DeviceContext& device, const EngineOptions& options) const override;
     [[nodiscard]] PersistentLayout persistent_layout(const SequencePlanImpl& plan) const override;

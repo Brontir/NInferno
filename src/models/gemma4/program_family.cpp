@@ -256,6 +256,8 @@ public:
         if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
     }
 
+    [[nodiscard]] models::VerifyHead* verify_head() const override { return model_.verify_head(); }
+
     void report_expert_cache(RuntimeStats& out) const noexcept override {
         if (ExpertCache* cache = model_.expert_cache()) { cache->report(out); }
     }
@@ -685,12 +687,18 @@ private:
                                                    .last_columns  = fb.last_columns,
                                                    .moved_from    = fb.moved_from,
                                                    .moved_to      = fb.moved_to};
+            // The argmax and the acceptance are all that reads these logits.
+            const ops::HeadReading reading{
+                .token_domain = traits_.public_tokens,
+                .configs      = frame.sampling,
+                .lane_columns = width,
+                .ids          = static_cast<const std::int32_t*>(fb.verify_ids.data)};
             program::mtp_verify_accept(
                 fb, frame.sampling, c_.hidden_size, columns, traits_.public_tokens,
                 static_cast<std::int32_t>(state.text_cache.max_context()),
                 state.continuation_hidden_store, core.work, s,
-                [this](auto& work, const Tensor& hidden, Tensor& logits) {
-                    pass_.head(work, hidden, logits);
+                [&](auto& work, const Tensor& hidden, Tensor& logits) {
+                    pass_.head(work, hidden, logits, &reading);
                 },
                 static_cast<std::int32_t>(depth), state.verifies_sides() ? &sides : nullptr);
             // An accepted side draft's keys and values go to its place, where the drafter below
