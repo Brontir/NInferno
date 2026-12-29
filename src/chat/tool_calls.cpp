@@ -2020,6 +2020,7 @@ using OrderedJson = nlohmann::ordered_json;
 struct ParsedCall {
     std::string name;
     std::string arguments_json;
+    bool closed = false; // a closing bracket the model left out was put back
 };
 
 // A region's calls and, when complete calls are followed by text (TrailingContent), where that
@@ -2077,6 +2078,7 @@ ParsedToolCallOutput parse_calls(const std::string& text, std::string_view open,
     out.diagnostics.undeclared_calls = count_undeclared(contract, calls);
     out.tool_calls.reserve(calls.size());
     for (ParsedCall& call : calls) {
+        out.diagnostics.closed_calls += call.closed ? 1U : 0U;
         out.tool_calls.push_back(GeneratedToolCall{.name           = std::move(call.name),
                                                    .arguments_json = std::move(call.arguments_json)});
     }
@@ -2571,6 +2573,52 @@ private:
     };
 };
 
+// The JSON object at `pos` with one ']' put back where the model left it out ({"items": ["a"}), and
+// its end in `text`. A '}' that comes while a list is open tells where that list's ']' is missing.
+// Nothing is repaired when a second bracket is missing, after a comma, after another list's ']'
+// ([[1, 2]} may lack either), or in an object the output does not finish.
+struct RepairedObject {
+    std::string json;
+    std::size_t end = 0;
+};
+
+std::optional<RepairedObject> close_open_list(std::string_view text, std::size_t pos) {
+    RepairedObject repaired;
+    std::string open;
+    char last     = '\0'; // the last byte outside strings and whitespace
+    bool inserted = false;
+    for (std::size_t at = pos; at < text.size(); ++at) {
+        const char byte = text[at];
+        if (byte == '"') {
+            const std::optional<std::size_t> end = any_json_value_end(text, at);
+            if (!end) { return std::nullopt; }
+            repaired.json.append(text, at, *end - at);
+            at   = *end - 1;
+            last = byte;
+            continue;
+        }
+        if (byte == '{' || byte == '[') {
+            open.push_back(byte);
+        } else if (byte == '}' || byte == ']') {
+            if (byte == '}' && open.ends_with("{[")) {
+                if (inserted || last == ',' || last == ']') { return std::nullopt; }
+                repaired.json.push_back(']');
+                open.pop_back();
+                inserted = true;
+            }
+            if (open.empty() || open.back() != (byte == '}' ? '{' : '[')) { return std::nullopt; }
+            open.pop_back();
+        }
+        repaired.json.push_back(byte);
+        if (open.empty()) {
+            repaired.end = at + 1;
+            return repaired;
+        }
+        if (!is_format_whitespace(byte)) { last = byte; }
+    }
+    return std::nullopt;
+}
+
 // [TOOL_CALLS]NAME[ARGS]{...} per call, or the older [TOOL_CALLS][{"name":...,"arguments":...}].
 class MistralJsonSyntax final : public ToolCallSyntax {
 public:
@@ -2619,12 +2667,27 @@ public:
                 ParsedCall call{std::string(region.substr(pos, args - pos)), {}};
                 pos = args + kArgs.size();
                 skip_format_whitespace(region, pos);
-                const std::optional<std::size_t> end = json_value_end(region, pos);
-                if (!end || region[pos] != '{') { return FallbackReason::MalformedStructure; }
-                const OrderedJson arguments =
-                    OrderedJson::parse(region.substr(pos, *end - pos), nullptr, false);
-                if (arguments.is_discarded() || !arguments.is_object()) {
+                if (!starts_with_at(region, pos, "{")) {
                     return FallbackReason::MalformedStructure;
+                }
+                std::optional<std::size_t> end = json_value_end(region, pos);
+                OrderedJson arguments =
+                    end ? OrderedJson::parse(region.substr(pos, *end - pos), nullptr, false)
+                        : OrderedJson(OrderedJson::value_t::discarded);
+                if (arguments.is_discarded()) {
+                    // Mistral 5 Nano leaves out a list's ']' now and then. The object must then end
+                    // the call: whatever else follows it says the bracket was missing elsewhere.
+                    const std::optional<RepairedObject> repaired = close_open_list(region, pos);
+                    if (!repaired) { return FallbackReason::MalformedStructure; }
+                    end              = repaired->end;
+                    std::size_t next = *end;
+                    skip_format_whitespace(region, next);
+                    arguments = OrderedJson::parse(repaired->json, nullptr, false);
+                    if (arguments.is_discarded() ||
+                        (next != region.size() && !starts_with_at(region, next, kOpen))) {
+                        return FallbackReason::MalformedStructure;
+                    }
+                    call.closed = true;
                 }
                 call.arguments_json = arguments.dump();
                 calls.push_back(std::move(call));
