@@ -356,11 +356,6 @@ protected:
 
     void add(QType qtype, const std::vector<std::uint64_t>& shape,
              const std::vector<Member>& members, std::uint64_t row_elements) {
-        // NVFP4 inputs record their activation divisor beside the Use (one value for all here).
-        if (qtype == QType::NVFP4 && !divisor_) {
-            add(QType::FP32, {1}, {{"input_divisor", 1, {}}}, 1);
-            divisor_ = d_.bindings.at("input_divisor");
-        }
         const QuantLayout layout = default_weight_layout(qtype);
         const WeightGeometry g   = weight_geometry(qtype, layout, shape);
         offset_                  = (offset_ + g.alignment - 1) / g.alignment * g.alignment;
@@ -392,9 +387,6 @@ protected:
                     p == ops::LinearPolicy::A16Only   ? art::ActivationPolicy::A16Only
                     : p == ops::LinearPolicy::AllowA4 ? art::ActivationPolicy::AllowA4
                                                       : art::ActivationPolicy::AllowA8;
-                if (qtype == QType::NVFP4) {
-                    use.auxiliaries["activation_input_divisor"] = *divisor_;
-                }
                 d_.uses[{m.name, input}] = use;
             }
         }
@@ -403,7 +395,6 @@ protected:
     Layout f_;
     art::Directory d_;
     std::uint64_t offset_ = 0;
-    std::optional<art::Binding> divisor_;
 };
 
 class DirectoryOf : Objects {
@@ -493,9 +484,8 @@ private:
         }
         object(f_.expert_up, h, gate_up);
         object(f_.expert_down, ff, down);
-        const QType shared = f_.shared.value_or(f_.linear);
-        object(shared, h, {{p + "moe/shared/gate", s, in}, {p + "moe/shared/up", s, in}});
-        object(shared, s, {{p + "moe/shared/down", h, {p + "moe/shared/product"}}});
+        object(f_.linear, h, {{p + "moe/shared/gate", s, in}, {p + "moe/shared/up", s, in}});
+        object(f_.linear, s, {{p + "moe/shared/down", h, {p + "moe/shared/product"}}});
     }
 
     art::Json text_config(bool moe) const {
@@ -1152,37 +1142,6 @@ void run(const Case& k) {
                                  std::nullopt),
         plan);
 
-    if (const auto* moe = std::get_if<ex::GenericMoeParameters>(&text.layers.front().ffn);
-        moe != nullptr && moe->prompt) {
-        // A MoE by phase: a prompt's arena is SparseMoe's alone, the rounds' the generic Op's, and
-        // the start takes no more than the wider of the two.
-        const auto on_one_path = [&](bool fused) {
-            const auto one = [&](const ex::FfnParameters& ffn) -> ex::FfnParameters {
-                auto form = std::get<ex::GenericMoeParameters>(ffn);
-                if (fused) { return *form.prompt; }
-                form.prompt.reset();
-                return form;
-            };
-            ex::TextParameters t = text;
-            for (auto& block : t.layers) { block.ffn = one(block.ffn); }
-            std::optional<ex::MtpParameters> m = start_mtp;
-            if (m) { m->ffn = one(m->ffn); }
-            return detail::build_workspace_plan(
-                detail::workspace_inputs(config, public_tokens, t, m, start_proposal, std::nullopt),
-                plan);
-        };
-        const auto sparse = on_one_path(true), generic = on_one_path(false);
-        std::cout << "  SparseMoe alone: " << bytes(sparse)
-                  << "\n  the generic Op alone: " << bytes(generic) << '\n';
-        check(start.text_prefill == sparse.text_prefill,
-              k.name + ": a prompt's arena is not SparseMoe's");
-        check(start.ordinary_round == generic.ordinary_round &&
-                  start.mtp_round == generic.mtp_round,
-              k.name + ": the rounds' arenas are not the generic Op's");
-        check(start.capacity <= std::max(sparse.capacity, generic.capacity),
-              k.name + ": two paths take more than the wider one");
-    }
-
     // The same forms described again at other addresses, the view built field by field.
     Forms described_forms(config, k.layout, std::uintptr_t{1} << 44);
     const ex::TextParameters described_text = described_forms.text();
@@ -1752,6 +1711,57 @@ void qwen4(const DeviceClass& device, const Layout& layout, const std::string& n
     }
 }
 
+// Qwen's NVFP4 experts by phase (GenericMoeParameters::prompt): a prompt's arena is SparseMoe's
+// alone, a round's the generic Op's, and the start takes no more than the wider of the two paths.
+void moe_by_phase(const DeviceClass& device, const Layout& layout) {
+    const ScopedDeviceClass substitute(device);
+    const qwen::Config config      = qwen36_35b_a3b();
+    constexpr std::int32_t kTokens = 240000;
+    Forms forms_of(config, layout, std::uintptr_t{1} << 40);
+    const ex::TextParameters text = forms_of.text();
+    const ex::MtpParameters mtp   = forms_of.mtp();
+    const std::string want        = ops::detail::kNativeNvfp4 ? "moe by phase" : "generic moe";
+    check(forms(text) == "single/single/single/" + want, "NVFP4 experts: " + forms(text));
+    if (!ops::detail::kNativeNvfp4) { return; }
+    const auto on_one_path = [](const ex::FfnParameters& ffn, bool fused) -> ex::FfnParameters {
+        auto form = std::get<ex::GenericMoeParameters>(ffn);
+        if (fused) { return *form.prompt; }
+        form.prompt.reset();
+        return form;
+    };
+    for (const std::uint32_t streams : {1U, 4U, 8U}) {
+        const auto plan = plan_of(
+            config, options_of(65536, 4096, streams, SpeculativeBackend::Mtp, ProposalHead::Full),
+            device.sms);
+        const auto arenas = [&](std::optional<bool> fused) {
+            ex::TextParameters t = text;
+            ex::MtpParameters m  = mtp;
+            if (fused) {
+                for (auto& block : t.layers) { block.ffn = on_one_path(block.ffn, *fused); }
+                m.ffn = on_one_path(m.ffn, *fused);
+            }
+            return detail::build_workspace_plan({.config        = config.text,
+                                                 .public_tokens = kTokens,
+                                                 .text          = t,
+                                                 .mtp           = &m,
+                                                 .proposal      = nullptr},
+                                                plan);
+        };
+        const auto by_phase = arenas(std::nullopt), sparse = arenas(true), generic = arenas(false);
+        const std::string name = "NVFP4 experts, " + std::to_string(streams) + " streams";
+        std::cout << name << "\n  by phase: " << bytes(by_phase)
+                  << "\n  SparseMoe: " << bytes(sparse) << "\n  generic: " << bytes(generic)
+                  << '\n';
+        check(by_phase.text_prefill == sparse.text_prefill,
+              name + ": a prompt's arena is not SparseMoe's");
+        check(by_phase.ordinary_round == generic.ordinary_round &&
+                  by_phase.mtp_round == generic.mtp_round,
+              name + ": the rounds' arenas are not the generic Op's");
+        check(by_phase.capacity <= std::max(sparse.capacity, generic.capacity),
+              name + ": two paths take more than the wider one");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1801,12 +1811,6 @@ int main() {
             {"Qwen3.6-35B-A3B GGUF, RTX 4060 Ti, no speculation, 1 stream", qwen36_35b_a3b, gguf,
              rtx4060ti, options_of(32768, 2048, 1, SpeculativeBackend::None, ProposalHead::Full),
              "segmented/segmented/segmented/generic moe"},
-            // An NVFP4 build's experts: SparseMoe's prompt beside the generic Op's rounds.
-            {"Qwen3.6-35B-A3B NVFP4 experts, RTX 5090, MTP 3, 4 streams", qwen36_35b_a3b,
-             nvfp4_experts, rtx5090,
-             options_of(65536, 4096, 4, SpeculativeBackend::Mtp, ProposalHead::Full),
-             ops::detail::kNativeNvfp4 ? "single/single/single/moe by phase"
-                                       : "single/single/single/generic moe"},
             // The boards of the lab's --plan against the start's log (#615 W2).
             {"Qwen3.5-9B Q8_0, RTX 4070 Ti, MTP 3 optimized head, 2 streams", qwen35_9b,
              converter_q8, rtx4070ti,
@@ -1820,6 +1824,7 @@ int main() {
         };
         for (const Case& k : cases) { run(k); }
         every_board(cases);
+        moe_by_phase(rtx5090, nvfp4_experts);
         // Qwen4-35B-A3B on the RTX 4090 of #1386's measurement (128 SMs, 72 MiB L2): a
         // converter's Q8 packing (SparseMoe) and a GGUF's (one tensor a parent, K-quant experts).
         const DeviceClass rtx4090 = board(0x2684, 8, 9, 128, 72);

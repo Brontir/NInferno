@@ -30,7 +30,6 @@
 namespace {
 
 using namespace ninferno;
-using namespace ninferno::test;
 namespace ex = ninferno::models::qwen3_5::execution;
 
 constexpr std::int32_t kHidden = 2048, kExperts = 256, kInter = 512;
@@ -233,7 +232,8 @@ void run(DeviceContext& context) {
 } // namespace
 
 int main() {
-    if (cuda_unavailable()) {
+    int count = 0;
+    if (cuda_unavailable(cudaGetDeviceCount(&count))) {
         std::cout << "SKIP: no usable CUDA device\n";
         return 77;
     }
