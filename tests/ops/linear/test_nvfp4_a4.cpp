@@ -5,7 +5,9 @@
 
 #include <vector>
 #include <exception>
+#include <initializer_list>
 #include <iostream>
+#include <utility>
 
 namespace {
 
@@ -96,6 +98,15 @@ int run_nvfp4_a4() {
                           {5120, 6144, 723U, Comparison::Sampled, true, invocations});
     failures += run_shape("NVFP4_A4", ActivationCompute::A4, make_nvfp4_weight,
                           {5120, 17408, 725U, Comparison::Sampled, true, invocations});
+    // Shapes no table lists: the generic call on the same tile (Qwen4-35B-A3B's, Muse Glimmer
+    // 1.5's), and a K that ends inside a tile of activation scales.
+    std::vector<Invocation> unlisted;
+    for (int t : {17, 64, 127, 128, 129, 255, 256, 257, 1000, 1024, 4096})
+        unlisted.push_back({t, CallForm::Policy, ops::LinearPolicy::AllowA4, t % 2 == 1});
+    for (const auto& [n, k] : std::initializer_list<std::pair<int, int>>{
+             {12288, 2048}, {2048, 4096}, {2048, 512}, {39936, 6656}, {6656, 19968}, {3072, 2112}})
+        failures += run_shape("NVFP4_A4", ActivationCompute::A4, make_nvfp4_weight,
+                              {n, k, 727U, Comparison::Sampled, true, unlisted});
     return failures;
 }
 

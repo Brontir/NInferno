@@ -16,16 +16,6 @@ struct Nvfp4Geometry {
     static constexpr std::int32_t kCodeBytesPerRow  = InputRows / 2;
 };
 
-template <std::int32_t InputRows>
-struct Nvfp4ActivationGeometry {
-    static_assert(InputRows > 0);
-    static_assert((InputRows % 64) == 0);
-
-    static constexpr std::int32_t kInputRows       = InputRows;
-    static constexpr std::int32_t kGroupsPerRow    = InputRows / 16;
-    static constexpr std::int32_t kCodeBytesPerRow = InputRows / 2;
-};
-
 using Nvfp4N14336K5120 = Nvfp4Geometry<14336, 5120>;
 using Nvfp4N16384K5120 = Nvfp4Geometry<16384, 5120>;
 using Nvfp4N34816K5120 = Nvfp4Geometry<34816, 5120>;
@@ -46,20 +36,6 @@ using Nvfp4N5376K8192  = Nvfp4Geometry<5376, 8192>;
 using Nvfp4N5376K16384 = Nvfp4Geometry<5376, 16384>;
 using Nvfp4N5376K21504 = Nvfp4Geometry<5376, 21504>;
 
-using Nvfp4Activation5120Geometry  = Nvfp4ActivationGeometry<5120>;
-using Nvfp4Activation6144Geometry  = Nvfp4ActivationGeometry<6144>;
-using Nvfp4Activation17408Geometry = Nvfp4ActivationGeometry<17408>;
-using Nvfp4Activation2112Geometry  = Nvfp4ActivationGeometry<2112>;
-using Nvfp4Activation2816Geometry  = Nvfp4ActivationGeometry<2816>;
-using Nvfp4Activation4096Geometry  = Nvfp4ActivationGeometry<4096>;
-using Nvfp4Activation5376Geometry  = Nvfp4ActivationGeometry<5376>;
-using Nvfp4Activation8192Geometry  = Nvfp4ActivationGeometry<8192>;
-using Nvfp4Activation16384Geometry = Nvfp4ActivationGeometry<16384>;
-using Nvfp4Activation21504Geometry = Nvfp4ActivationGeometry<21504>;
-
-// Problems the W4A4 TMA route is built for. The route reads activation scales in tiles of sixteen
-// groups, so a K that is not a multiple of 256 has no entry: [2816,2112] runs its W4A4 GEMM on
-// the cp.async MMA route at every T.
 enum class Nvfp4GeometryId : std::uint8_t {
     N14336K5120,
     N16384K5120,

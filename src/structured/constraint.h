@@ -58,9 +58,12 @@ public:
     ConstraintCompiler(const ConstraintCompiler&)            = delete;
     ConstraintCompiler& operator=(const ConstraintCompiler&) = delete;
 
-    // Throws OutputConstraintError; never returns null.
+    // Throws OutputConstraintError; never returns null. A caller that is `given_up` while it
+    // waits gets RequestError (Cancelled) within kCancellationPoll; the compile goes on as one
+    // that timed out does.
+    static constexpr std::chrono::milliseconds kCancellationPoll{50};
     [[nodiscard]] std::shared_ptr<const CompiledConstraint>
-    compile(const OutputConstraintSpec& spec) const;
+    compile(const OutputConstraintSpec& spec, const std::function<bool()>& given_up = {}) const;
 
     [[nodiscard]] const GrammarVocabulary& vocabulary() const noexcept;
 

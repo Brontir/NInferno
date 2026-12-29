@@ -41,11 +41,7 @@ Nvfp4A4Workspace allocate_nvfp4_a4_workspace(Arena& arena, std::int32_t tokens,
     }
     const std::size_t code_bytes =
         nvfp4_a4_checked_bytes(tokens, static_cast<std::size_t>(input_rows) / 2);
-    // The tiled layout addresses whole tiles, so the scale plane is allocated for the padded token
-    // count: at most 255 tokens of scales, under 0.3 MiB on the widest registered K, and paid
-    // whichever layout the quantizer then writes.
-    const std::size_t scale_bytes = nvfp4_a4_checked_bytes(
-        nvfp4_a4_padded_tokens(tokens), static_cast<std::size_t>(input_rows) / 16);
+    const std::size_t scale_bytes = nvfp4_a4_scale_bytes(tokens, input_rows);
     const DeviceSpan codes  = arena.alloc_bytes(code_bytes, 256);
     const DeviceSpan scales = arena.alloc_bytes(scale_bytes, 256);
     return {static_cast<std::uint8_t*>(codes.data), static_cast<std::uint8_t*>(scales.data),
@@ -58,8 +54,16 @@ inline std::size_t nvfp4_a4_workspace_capacity_bytes(std::int32_t tokens, std::i
     return layout.peak_bytes(1);
 }
 
-void launch_nvfp4_a4_quantize(const Tensor& x, const Weight& weight, Nvfp4A4Workspace workspace,
-                              Nvfp4ScaleLayout layout, cudaStream_t stream);
+// x [ldx, tokens] BF16, its first k values a token, to the planes of `workspace`.
+void launch_nvfp4_a4_quantize(const void* x, int ldx, int k, int tokens, float input_scale_divisor,
+                              Nvfp4A4Workspace workspace, Nvfp4ScaleLayout layout,
+                              cudaStream_t stream);
 
+inline void launch_nvfp4_a4_quantize(const Tensor& x, const Weight& weight,
+                                     Nvfp4A4Workspace workspace, Nvfp4ScaleLayout layout,
+                                     cudaStream_t stream) {
+    launch_nvfp4_a4_quantize(x.data, weight.k, weight.k, x.ne[1], weight.input_scale_divisor,
+                             workspace, layout, stream);
+}
 
 } // namespace ninferno::ops::detail

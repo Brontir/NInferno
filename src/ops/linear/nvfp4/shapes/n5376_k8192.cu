@@ -30,7 +30,7 @@ Nvfp4A4Route select_a4(std::int32_t tokens) {
     if (tokens <= 128) return nvfp4_a4_mma_route<Geometry, T32R128>();
     if (tokens <= 256) return nvfp4_a4_mma_route<Geometry, T64R128>();
     if (tokens <= 512) return nvfp4_a4_mma_route<Geometry, T128R128Pipelined>();
-    return nvfp4_a4_tma_route<Nvfp4GeometryId::N5376K8192>();
+    return nvfp4_a4_tma_route<>();
 }
 
 bool uses_a4(std::int32_t, std::int32_t max_tokens) { return max_tokens >= 7; }

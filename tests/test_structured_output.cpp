@@ -397,6 +397,32 @@ void cancel_contract() {
     check(freed, "the cancelled orphan released its slot to the waiting request");
 }
 
+// A request given up while its grammar compiles, or while it waits for a slot, stops waiting at
+// once and not at the time limit (#1769).
+void given_up_contract() {
+    Gate gate;
+    CompilerOptions options = gated_options(gate);
+    options.compile_timeout = std::chrono::seconds(20);
+    const ConstraintCompiler compiler(large_vocabulary(), options);
+    const auto given_up = [&](const OutputConstraintSpec& spec) {
+        const auto started = std::chrono::steady_clock::now();
+        const auto waited  = [&] { return std::chrono::steady_clock::now() - started; };
+        try {
+            (void)compiler.compile(spec, [&] { return waited() > std::chrono::milliseconds(100); });
+        } catch (const ninferno::RequestError& error) {
+            return error.kind() == ninferno::RequestErrorKind::Cancelled &&
+                   waited() < std::chrono::seconds(5);
+        }
+        return false;
+    };
+    check(given_up(pattern_spec(kSlowPattern)), "a request given up waits for its grammar");
+    OutputConstraintSpec simple;
+    simple.kind = OutputConstraintKind::JsonObject;
+    check(given_up(simple), "a request given up waits for a compiler slot");
+    gate.release();
+    check(expect_error(compiler, simple) == "accepted", "the next request finds a slot");
+}
+
 // A compile that overruns the timeout is not thrown away: it finishes in the background and the
 // client's retry finds it.
 void orphan_result_contract() {
@@ -1645,6 +1671,7 @@ int main() {
     compile_error_contract(compiler);
     busy_contract();
     cancel_contract();
+    given_up_contract();
     orphan_result_contract();
     runtime_cap_contract();
     json_walk_contract(compiler);

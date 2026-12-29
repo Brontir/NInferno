@@ -583,7 +583,13 @@ struct Fixture {
                     query_ref.push_back(qref[e2]);
                 }
                 const int nv = oq::visible_pools(rank);
-                // Scores against the kernel's own pooled keys (FP32 arithmetic only).
+                // Scores against the kernel's own pooled keys and, from sm_80 on, its query in BF16
+                // (the sums alone).
+                auto kernel_query = qref;
+#if NINFERNO_BUILD_ARCH >= 80
+                for (int e2 = 0; e2 < 512; ++e2)
+                    kernel_query[e2] = bf16_to_f32(f32_to_bf16(h_query[col * 512 + e2]));
+#endif
                 std::vector<float> kscores(nv);
                 std::vector<double> oscores(nv);
                 for (int j = 0; j < nv; ++j) {
@@ -591,7 +597,7 @@ struct Fixture {
                     if (nv > oq::kTopPools) {
                         kscores[j] = h_scores[col * std::max(pools, 1) + j];
                         score_got.push_back(kscores[j]);
-                        score_ref.push_back(oq::score(qref, kernel_pool[j].data()));
+                        score_ref.push_back(oq::score(kernel_query, kernel_pool[j].data()));
                     }
                 }
                 // Exact selection by the tie rule on the kernel's scores.

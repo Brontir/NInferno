@@ -18,6 +18,7 @@
 #include "core/weight_walk_shape.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/arch_limits.h"
+#include "ops/common/math.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/format_rules.h"
@@ -700,19 +701,16 @@ int invariant_rmma(std::int32_t k, std::int32_t tokens) {
     return tokens <= 8 ? rmma_index(4, 1, 1, 1) : rmma_index(4, 1, 1, 8);
 }
 
-// W4A4 tiles. Under the prefill profile the widest tile (the tuner's prefill winner on every
-// recorded NVFP4 problem but one, where it was within noise); otherwise the widest that still
-// gives every SM a CTA, else the narrow ones.
-int heuristic_w4a4(std::int32_t rows, std::int32_t tokens, bool prefill_band) {
-    if (prefill_band) return w4a4_schedule_count() - 1;
-    const int sms   = sm_count();
-    const auto grid = [&](int block_m, int block_n) {
-        return ((rows + block_n - 1) / block_n) * ((tokens + block_m - 1) / block_m);
+// The depth of the W4A4 tile. One CTA fills an SM, so a call takes as many turns as its grid has
+// times the SMs, and a turn of 256 tokens is priced at 5/3 turns of 128 (it reads the same weights
+// for twice the activations; 1.25 to 1.79 on the RTX 5090 and 5070 Ti).
+int heuristic_w4a4(const Problem& p, std::int32_t tokens) {
+    const int rows   = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
+    const auto turns = [&](int schedule) {
+        const auto s = w4a4_schedule_info(schedule);
+        return div_up(div_up(rows, s.block_n) * div_up(tokens, s.block_m), sm_count());
     };
-    if (grid(128, 128) >= sms) return 3;
-    if (grid(64, 128) >= sms) return 2;
-    if (grid(32, 128) >= sms) return 1;
-    return 0;
+    return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;
 }
 
 // W4A8 tiles (indices into kW4a8Schedules), chosen by format and T in the product (RTX 5080,
@@ -2459,9 +2457,7 @@ std::optional<Route> prefill_family_route(PrefillRoute f, const Problem& p, cons
         return std::nullopt;
     case PrefillRoute::W4a4: {
         if (!allows_w4a4(w, p.policy)) return std::nullopt;
-        const Route r{Family::W4a4Mma,
-                      static_cast<std::uint8_t>(
-                          heuristic_w4a4(p.n, tokens, prefill && tokens >= kPrefillBandMinTokens))};
+        const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(heuristic_w4a4(p, tokens))};
         if (route_admits(r, w, p.policy)) return r;
         return std::nullopt;
     }

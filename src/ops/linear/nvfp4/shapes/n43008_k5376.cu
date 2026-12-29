@@ -28,7 +28,7 @@ Nvfp4A4Route select_a4(std::int32_t tokens) {
     if (tokens <= 32) return nvfp4_a4_mma_route<Geometry, T32R128>();
     if (tokens <= 64) return nvfp4_a4_mma_route<Geometry, T64R128>();
     if (tokens <= 128) return nvfp4_a4_mma_route<Geometry, T128R128Resident>();
-    return nvfp4_a4_tma_route<Nvfp4GeometryId::N43008K5376>();
+    return nvfp4_a4_tma_route<>();
 }
 
 // T=3 is a tie inside the noise floor; ties stay on A16, which carries no activation rounding.
