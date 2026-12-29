@@ -15,7 +15,9 @@
 #include <math_constants.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -166,8 +168,89 @@ __global__ __launch_bounds__(kCombineThreads) void combine_kernel(CombineArgs a)
     *reinterpret_cast<uint4*>(out + h) = packed;
 }
 
+// For a single token, the expert-major Y row indices permute exactly [0,K).
+// Issue all K reads independently of slot_of, then visit the pairs in rank
+// order to preserve each FP32 sum. Each lane owns its column for the entire
+// kernel. No other lane reads it, including in the partial final CTA.
+template <int K>
+__global__ __launch_bounds__(kCombineThreads) void combine_single_kernel(CombineArgs a) {
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    constexpr int stride = kCombineThreads;
+    const int tid        = static_cast<int>(threadIdx.x);
+    const int h          = (static_cast<int>(blockIdx.x) * stride + tid) * 2;
+    if (h >= a.hidden) return;
+    const auto* y = static_cast<const __nv_bfloat16*>(a.y);
+    auto* out     = static_cast<__nv_bfloat16*>(a.out) + h;
+    __nv_bfloat162 shared{}, residual{};
+    if (a.shared != nullptr) {
+        const auto* x = static_cast<const __nv_bfloat16*>(a.shared) + h;
+        shared        = *reinterpret_cast<const __nv_bfloat162*>(x);
+    }
+    if (a.add_residual) residual = *reinterpret_cast<const __nv_bfloat162*>(out);
+    const float logit = a.shared_gate != nullptr
+                            ? __bfloat162float(*static_cast<const __nv_bfloat16*>(a.shared_gate))
+                            : 0.0F;
+    int slot[K];
+    float weight[K];
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        slot[i]   = a.slot_of[i];
+        weight[i] = a.weights[i];
+    }
+    extern __shared__ __nv_bfloat162 pairs[];
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        pairs[stride * i + tid] = *reinterpret_cast<const __nv_bfloat162*>(y + i * a.hidden + h);
+    }
+    const float gate = a.shared_gate != nullptr ? 1.0F / (1.0F + expf(-logit)) : 1.0F;
+    float lo = 0.0F, hi = 0.0F;
+#pragma unroll
+    for (int i = 0; i < K; ++i) {
+        const auto v = __bfloat1622float2(pairs[stride * slot[i] + tid]);
+        lo           = fmaf(weight[i], v.x, lo);
+        hi           = fmaf(weight[i], v.y, hi);
+    }
+    if (a.shared != nullptr) {
+        const auto v = __bfloat1622float2(shared);
+        lo           = fmaf(gate, v.x, lo);
+        hi           = fmaf(gate, v.y, hi);
+    }
+    if (a.add_residual) {
+        const auto v = __bfloat1622float2(residual);
+        lo += v.x;
+        hi += v.y;
+    }
+    *reinterpret_cast<__nv_bfloat162*>(out) = __floats2bfloat162_rn(lo, hi);
+}
+
+void launch_combine_single(const CombineArgs& args, cudaStream_t stream) {
+    static const auto kernels =
+        std::array{combine_single_kernel<9>,  combine_single_kernel<10>, combine_single_kernel<11>,
+                   combine_single_kernel<12>, combine_single_kernel<13>, combine_single_kernel<14>,
+                   combine_single_kernel<15>, combine_single_kernel<16>};
+    const auto kernel      = kernels[args.top_k - 9];
+    const unsigned blocks  = (args.hidden / 2 + kCombineThreads - 1) / kCombineThreads;
+    const std::size_t smem = sizeof(__nv_bfloat162) * kCombineThreads * args.top_k;
+    if (args.pdl != 0) {
+        CUDA_CHECK(pdl::launch_dependent({dim3(blocks), dim3(kCombineThreads), smem, stream},
+                                         kernel, args));
+        return;
+    }
+    kernel<<<blocks, kCombineThreads, smem, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
 template <int K>
 void launch_combine_k(const CombineArgs& args, cudaStream_t stream) {
+    if constexpr (K == 0) {
+        // Beyond one token, the staging footprint grows with all assignments.
+        // Bound offsets for the single token's 32-bit physical row addresses.
+        if (args.tokens == 1 && args.top_k > 8 && args.top_k <= 16 &&
+            args.hidden <= std::numeric_limits<int>::max() / 16) {
+            return launch_combine_single(args, stream);
+        }
+    }
     const dim3 grid(
         static_cast<unsigned>(args.tokens),
         static_cast<unsigned>((args.hidden / 8 + kCombineThreads - 1) / kCombineThreads));

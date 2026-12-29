@@ -2383,6 +2383,132 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   (7.7), 10.8 (11.4), 15.5 (16.7), 17.1 (30.7).
 - **Decision.** Kept for every call under `fast`. Volta keeps the choice by width: without tensor
   cores the tiles take twice the chain's time.
+
+### Read a wide separate MoE combine's metadata once per warp
+
+Qwen3.8 Flash-Next Q2_0 has 48 separate combine calls per graph,
+95.6 µs on a 4070 Ti Super at T1, H2560, K10. Each thread gets
+its rank weights and slot indices from two rows, then reads Y for
+up to eight ranks. Above eight ranks that dependent sequence runs
+again. Test a warp-coalesced metadata pass: lanes 0–15 load one slot
+and weight each, then broadcast them with shuffles while all Y
+loads are in flight. Compare against issuing one 16-rank gather
+without shuffles and an ordinary two-batch pair gather. Try 2, 4
+and 8 features per thread. Keep arithmetic in rank order, including
+the optional shared expert, gate and residual. No PDL change.
+
+Predict 12–32% over 2206ee76a for fan-in 9–16 on T1–8, and a
+further 5–10% for broadcasting the metadata if a single rank
+window would hit register pressure. The risks are shuffle latency,
+predicate-heavy tails, long grids, and register spills. A simple
+extension of the eight-expert pair kernel does not count as a new
+finding. Compare against that extension and a dedicated fixed-K
+gather as experimental controls. Test byte parity, guards on all
+sides of the output, odd fan-ins, partial packets, shared experts,
+gates and residuals. Bypass fan-ins up to eight and over sixteen.
+
+### Pipeline coalesced slot offsets before the weighted combine
+
+A fixed-K narrow control beat the first metadata broadcast across
+both initial Ada boards, exposing dynamic rank tails as another
+bottleneck. Compare the same fixed-K control with reading the slot
+offsets before the residual, shared and gate inputs and gathering Y
+while reading weights. Test pairs of aligned slots, scalar slots
+and a warp path in which rank lanes compute the row offset once and
+broadcast it. Keep every index valid at odd K and never let a tail
+lane leave a live shuffle mask. The 32-bit offset case requires a
+checked element bound. Use 64-bit addressing otherwise.
+
+Test K9–16, especially H2560 K10 T1/4/8 with residual. Compare the
+independent rank streams against 2206ee76a, the two-rank-batch
+extension and the strongest fixed-K control. Predict 5–12% on top
+of fixed-K if earlier index loads can overlap the optional gate.
+Large grids and plain stores may prefer the simpler control. Reject
+when the new idea loses to the fixed-K option in the actual regime.
+
+### Eliminate the slot-to-Y load chain at one or two tokens
+
+The strongest repeated control so far preloads scalar metadata,
+reads a BF16 pair for each known rank, then accumulates with ordered
+FP32 FMAs. Paired slot and weight loads alone hardly improved it.
+For one token, the expert-major Y buffer is a permutation of exactly
+K rows. Issue those K rows in physical order before the slot values
+arrive and permute the registers after both reads complete. Try a
+warp-private scratch table with exactly one feature owner throughout,
+without changing owners or waiting at a CTA barrier. Compare to a
+fully register-resident permutation. At T2, test two passes over the
+same table with each lane retaining the two tokens' features.
+
+The first pair gather draft tested a CTA-wide transfer of a tile
+between different feature owners. Here the owner never changes,
+which may save both reformat and synchronization. Predict a further
+5–14% at T1, but a loss at T2 if gathering the table costs more
+than a second Y load. Include the strongest two independent controls,
+odd and even K, nonzero gates, residuals, partial warps and exact
+ordered sums. Reject a result that only beats the generic loop.
+
+### Shrink the one-token physical gather and test an earlier epilogue load
+
+At T1 the 64-thread shared gather won against preloaded slot-pair
+controls on 145 of 200 shapes. At T2 it lost. K16 with gating showed
+losses on the newer architecture. The one-token path can preload the
+optional gate, shared and residual at the same time as the slot and
+Y arrays, ahead of any consumption. Test both independent Y staging
+and early epilogue reads with physically addressed BF16 pairs. Also
+try alternating a metadata load and a Y write. Keep ownership local,
+retain rank order, and avoid changing the input or output layouts.
+
+Compare one exact-width kernel per K with a single 16-entry upper
+bound or two four-entry buckets ending at 12 and 16. Never dereference
+a missing input or use a padding value in the sum. A smaller compiled
+menu would reduce build and code cost. Predict a further 3–8% on
+gated K16 if issuing early hides the gate latency, and less than 4%
+loss from the four-entry buckets. Compare all K9 through K16 against
+the best of the reference pair controls at T1, including odd K,
+inactive final lanes and a nonzero gate. Reject a change that wins
+only against the stock generic loop.
+
+#### Measurement and limits
+
+The K8 pair gather evaluated separately still depended on slot_of to compute each Y address.
+Its shared-tile experiment transferred ownership between lanes. Here ownership stays local
+from the first physical read to the final write. No lane waits for another to finish a
+shared-memory copy. The extra cost is 2,304–4,096 bytes of dynamic shared memory and eight
+kernel instantiations.
+
+At T1, fully unrolling the direct pair control reached 1.525× over master. Broadcasting two
+metadata words from each lane reached 1.094×. Loading slot and weight scalars before the
+epilogue inputs gave 1.077× on top of the better of master and the unrolled control.
+
+Against all four previous controls, staging one physical column per lane reached 1.056× at T1,
+but only 0.900× at T2. A register permutation without shared memory gave 0.837× at T1. Keep
+only the one-token path.
+
+Moving the optional gate, residual and shared loads to the front improved the physical gather
+from 1.051× to 1.075× against the four controls. Bucket bounds at 12 and 16 gave 1.001× and
+1.009×. A single bound of 16 gave 0.998×. The exact-K implementations won this comparison.
+
+Direct comparison with 2206ee76a on 9 boards. 2.268 → 1.249 µs, 1.807× paired, 2448/2448
+≥1.05×, minimum 1.2759× over 272 active cases per board. The slowest was 3060 H16384 K12 T1
+mode 0, 3.584 → 2.752 µs. H2560 K10 alone measured 2.226 → 1.152 µs, 1.840× paired, 54/54
+≥1.05×, minimum 1.6290×. The 22 bypass cases per board measured 2.284 → 2.276 µs, 1.000×
+paired, 0/198 ≥1.05×, minimum 0.9763×.
+
+Against the fastest of master and two fixed-K pair controls on the same inputs, 1.280 → 1.249
+µs, 1.069× paired, 1754/2448 ≥1.05×, minimum 0.9000×. H2560 K10 alone reached 1.280 → 1.152
+µs, 1.080× paired, 44/54 ≥1.05×, minimum 1.0000×. 89 cases fell below parity against this
+stronger control. Worst case 5070 Ti H2560 K11 T1 mode 0, 1.152 → 1.280 µs. The advantage over
+a preloaded pair gather is small on the two Blackwell cards.
+
+Qwen3.8 Flash-Next Q2_0 on 4070 Ti Super. Sum the 48 combine calls per replay. The one-stream
+graph averaged 95.4895 → 46.8005 µs (2.0404×) across 190 candidate replays with the same graph
+signature. Even the faster A run divided by the slower B run reached 2.0396×. All four
+multi-stream signatures bypassed this path. Their median ratio was 1.000×, minimum 0.9966×.
+All 388 other candidate replays matched controls. Unprofiled requests (BAAB) matched 2/2
+output hashes and counters. Steady generation per step measured C1 17.1955 → 17.1750 ms
+(1.0012×), C4 47.4630 → 47.4995 ms (0.9993×), C8 106.6825 → 106.1555 ms (1.0050×). Prompt
+ratios were 0.9999×, 1.0008×.
+
 ### AQ. Volta's HMMA tile for every block format, up to 128 columns (DECISIONS 217)
 - **Regime.** Dense calls of 1 to 128 columns on Volta, whose tensor cores multiply f16 by f16 alone
   (`mma.m8n8k4`): the rounds of one to eight requests with drafts.
