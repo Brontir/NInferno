@@ -1267,10 +1267,10 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         message_boundaries = std::move(encoded.message_boundaries);
         cache_boundaries   = std::move(encoded.cache_boundaries);
         assign_text_positions(result);
-        result.copy_hints = {.listings = fi::listing_tokens(*impl_->tokenizer, rendered.text,
-                                                            impl_->encoded_runs.get()),
-                             .digits   = impl_->digit_tokens};
+        result.copy_hints.listings =
+            fi::listing_tokens(*impl_->tokenizer, rendered.text, impl_->encoded_runs.get());
     }
+    result.copy_hints.digits = impl_->digit_tokens;
     (void)checked_token_count(result.token_ids.size());
     // Under an output constraint (cut_bare_calls off) the constraint owns the output, a marker it
     // writes included: a ban could leave it no token, the structural end would cut its text.
