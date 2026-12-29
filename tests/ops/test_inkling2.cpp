@@ -21,6 +21,8 @@ namespace {
 
 // One BF16 rounding of the result, FP32 arithmetic before it.
 constexpr PointwiseCriterion kBf16Out{/*absolute*/ 2.0e-4, /*relative*/ 8.0e-3};
+// The same over shares rounded to BF16: each adds at most 2^-9 of itself times a value under 2.
+constexpr PointwiseCriterion kBf16Shares{/*absolute*/ 4.0e-3, /*relative*/ 8.0e-3};
 
 std::vector<float> bf16_values(std::size_t n, std::uint32_t seed, float lo, float hi) {
     std::vector<float> v(n);
@@ -710,8 +712,8 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
                        : layout == KvLayout::Images ? "inkling2_attention images"
                        : window                     ? "inkling2_attention sliding"
                                                     : "inkling2_attention full";
-    int failures =
-        verify_pointwise(name, from_device_bf16(dout, expected.size()), expected, kBf16Out);
+    int failures     = verify_pointwise(name, from_device_bf16(dout, expected.size()), expected,
+                                    tokens >= 32 && d == 128 ? kBf16Shares : kBf16Out);
     // The invariant profile gives a token the same bytes in the whole call and in one of its own.
     const ops::ScopedInvariantRoutes routes;
     const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);

@@ -49,7 +49,15 @@ __device__ __forceinline__ void load_rows(__nv_bfloat16 (&to)[kKeys][kDim],
     const int bytes             = source != nullptr ? 16 : 0;
     const __nv_bfloat16* from   = source != nullptr ? source : any;
 #pragma unroll
-    for (int i = half * 8; i < kDim; i += 16) { cp_async_zfill<16>(&to[j][i], from + i, bytes); }
+    for (int i = half * 8; i < kDim; i += 16) {
+        cp_async_zfill<16>(&to[j][swizzle_128(j, i)], from + i, bytes);
+    }
+}
+
+// The address an ldmatrix lane names: `row`'s eight values from `column`.
+__device__ __forceinline__ unsigned fragment(const __nv_bfloat16 (&tile)[kKeys][kDim], int row,
+                                             int column) {
+    return smem_addr(&tile[row][swizzle_128(row, column)]);
 }
 
 template <int G>
@@ -74,7 +82,7 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
 #pragma unroll
     for (int s = 0; s < kDim / 16; ++s) {
         ldmatrix_x4(q[s][0], q[s][1], q[s][2], q[s][3],
-                    smem_addr(&tile.k[warp * 16 + (lane & 15)][s * 16 + (lane >> 4) * 8]));
+                    fragment(tile.k, warp * 16 + (lane & 15), s * 16 + (lane >> 4) * 8));
     }
 
     // This lane's rows, `quad` and `quad` + 8 of the warp's.
@@ -137,8 +145,8 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
             for (int d = 0; d < kDim / 16; ++d) {
                 unsigned k0, k1, k2, k3;
                 ldmatrix_x4(k0, k1, k2, k3,
-                            smem_addr(&tile.k[j * 8 + (lane & 7) + (lane >> 4) * 8]
-                                             [d * 16 + ((lane >> 3) & 1) * 8]));
+                            fragment(tile.k, j * 8 + (lane & 7) + (lane >> 4) * 8,
+                                     d * 16 + ((lane >> 3) & 1) * 8));
                 mma_bf16(s[j][0], s[j][1], s[j][2], s[j][3], q[d][0], q[d][1], q[d][2], q[d][3], k0,
                          k1);
                 mma_bf16(s[j + 1][0], s[j + 1][1], s[j + 1][2], s[j + 1][3], q[d][0], q[d][1],
@@ -198,6 +206,7 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
             __syncwarp();
         }
 
+        unsigned share[kKeys / 8][2];
 #pragma unroll
         for (int e = 0; e < 2; ++e) {
             float most = m[e];
@@ -211,12 +220,10 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
             float sum        = 0.0F;
 #pragma unroll
             for (int j = 0; j < kKeys / 8; ++j) {
-#pragma unroll
-                for (int i = 0; i < 2; ++i) {
-                    float& x = s[j][2 * e + i];
-                    x        = expf(x - most);
-                    sum += x;
-                }
+                share[j][e] = pack_bf16x2(expf(s[j][2 * e] - most), expf(s[j][2 * e + 1] - most));
+                // The sum of what multiplies the values, so that a lone key's share stays one.
+                const float2 rounded = bf16x2_bits_to_float2(share[j][e]);
+                sum += rounded.x + rounded.y;
             }
             sum += __shfl_xor_sync(0xffffffffU, sum, 1);
             sum += __shfl_xor_sync(0xffffffffU, sum, 2);
@@ -229,18 +236,15 @@ __global__ void inkling2_prompt_kernel(Inkling2PromptArgs p) {
         __syncthreads();
 #pragma unroll
         for (int d = 0; d < kKeys / 16; ++d) {
-            const unsigned p0 = pack_bf16x2(s[2 * d][0], s[2 * d][1]),
-                           p1 = pack_bf16x2(s[2 * d][2], s[2 * d][3]),
-                           p2 = pack_bf16x2(s[2 * d + 1][0], s[2 * d + 1][1]),
-                           p3 = pack_bf16x2(s[2 * d + 1][2], s[2 * d + 1][3]);
 #pragma unroll
             for (int n = 0; n < kDim / 8; n += 2) {
                 unsigned v0, v1, v2, v3;
                 ldmatrix_x4_t(v0, v1, v2, v3,
-                              smem_addr(&tile.v[d * 16 + (lane & 15)][n * 8 + (lane >> 4) * 8]));
-                mma_bf16(o[n][0], o[n][1], o[n][2], o[n][3], p0, p1, p2, p3, v0, v1);
-                mma_bf16(o[n + 1][0], o[n + 1][1], o[n + 1][2], o[n + 1][3], p0, p1, p2, p3, v2,
-                         v3);
+                              fragment(tile.v, d * 16 + (lane & 15), n * 8 + (lane >> 4) * 8));
+                mma_bf16(o[n][0], o[n][1], o[n][2], o[n][3], share[2 * d][0], share[2 * d][1],
+                         share[2 * d + 1][0], share[2 * d + 1][1], v0, v1);
+                mma_bf16(o[n + 1][0], o[n + 1][1], o[n + 1][2], o[n + 1][3], share[2 * d][0],
+                         share[2 * d][1], share[2 * d + 1][0], share[2 * d + 1][1], v2, v3);
             }
         }
         __syncthreads();
