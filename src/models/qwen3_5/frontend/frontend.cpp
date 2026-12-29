@@ -902,6 +902,7 @@ public:
         }
         sampling = options.sampling ? *options.sampling : default_sampling(options.architecture);
         document_start = adds_document_start(resources.tokenizer_config_json, *tokenizer);
+        digit_tokens   = fi::digit_tokens(*tokenizer);
         for (const int token : tokenizer->default_stop_token_ids()) {
             if (!tokenizer->is_valid_token(token)) {
                 throw std::invalid_argument(
@@ -992,6 +993,7 @@ public:
     fi::CompiledChatTemplate chat_template;
     std::shared_ptr<const text::TokenCodec> tokenizer;
     std::optional<TokenId> document_start; // document_start_token()
+    std::optional<std::array<TokenId, 10>> digit_tokens; // CopyHints::digits
     std::shared_ptr<const OutputConventions> output;
     fi::ProcessorOptions processor;
     std::shared_ptr<fi::MediaPreprocessCache> media_cache;
@@ -1270,7 +1272,10 @@ PreparedPrompt Frontend::prepare(PromptInput input, const PreparationControl& co
         message_boundaries = std::move(encoded.message_boundaries);
         cache_boundaries   = std::move(encoded.cache_boundaries);
         assign_text_positions(result);
+        result.copy_hints.listings =
+            fi::listing_tokens(*impl_->tokenizer, rendered.text, impl_->encoded_runs.get());
     }
+    result.copy_hints.digits = impl_->digit_tokens;
     (void)checked_token_count(result.token_ids.size());
     // Under an output constraint (cut_bare_calls off) the constraint owns the output, a marker it
     // writes included: a ban could leave it no token, the structural end would cut its text.
@@ -1414,6 +1419,7 @@ PreparedPrompt Frontend::prepare_tokens(std::vector<TokenId> token_ids,
     auto prepared              = std::make_unique<PreparedPromptData>();
     PreparedPromptData& result = *prepared;
     result.token_ids           = std::move(token_ids);
+    result.copy_hints.digits   = impl_->digit_tokens;
     assign_text_positions(result);
     result.identity.reusable                  = allow_prefix_identity;
     result.context_cache.retention            = runtime::RetentionClass::RecentPrivate;
