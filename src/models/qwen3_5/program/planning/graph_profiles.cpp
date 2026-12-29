@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/graph_memory.h"
 #include "models/qwen3_5/program/planning/sequence_plan.h"
+#include "ops/dsa/select_split.h"
 #include "ops/softmax_attention/captured_launches.h"
 #include "ops/softmax_attention/sliding_window/route.h"
 
@@ -147,6 +148,7 @@ constexpr std::uint32_t kExactPartColumns = 48;
 struct FrontierLaunches {
     int target  = 0; // a full layer's attention in the verify, or that a QSA or DSA selects
     int drafter = 0; // a sliding layer's in the drafter's block, or its steps that select
+    int splits  = 0; // all layers' further kernels of DSA selections that go in chunks
 
     friend bool operator==(const FrontierLaunches&, const FrontierLaunches&) = default;
 };
@@ -178,6 +180,21 @@ FrontierLaunches frontier_launches(const GraphRules& rules, const CapturedRound&
         out.target = selects(keys(round.drafts)) ? 1 : 0;
         for (std::uint32_t step = 0; step + 1U < round.steps; ++step) { // context_work.cpp
             out.drafter += selects(keys(round.drafts + step + 1ULL)) ? 1 : 0;
+        }
+        if (model.family == StateFamily::NemotronH) {
+            const auto further = [&](std::uint32_t visible, std::uint32_t columns) {
+                return selects(visible) ? ops::dsa_select_launches(static_cast<int>(visible),
+                                                                   static_cast<int>(columns),
+                                                                   rules.multiprocessors) -
+                                              ops::dsa_select_launches(1, 1, 1)
+                                        : 0;
+            };
+            // The verify's layers, the drafter's one over the same columns, and its steps.
+            const int layers = static_cast<int>(model.full_layers) + (round.steps != 0 ? 1 : 0);
+            out.splits = layers * further(keys(round.drafts), round.batch * (round.drafts + 1U));
+            for (std::uint32_t step = 0; step + 1U < round.steps; ++step) {
+                out.splits += further(keys(round.drafts + step + 1ULL), round.batch);
+            }
         }
     } else if (model.family == StateFamily::Qwen35 || model.family == StateFamily::Qwen4) {
         out.target = ops::causal_captured_launches(call, rules.kv_storage);
@@ -218,7 +235,7 @@ std::uint32_t round_nodes(const GraphRules& rules, const CapturedRound& round,
     // the table's. Volta's own decodes the weights of a wide call in halves, for two more.
     const bool turing = card != 0 && card < 80;
     if (turing && !rules.exact && tokens > 8) { layer += (card < 75 ? 4 : 2) * k.linears; }
-    double nodes = kOnceKernels + layer * rules.model.layers;
+    double nodes = kOnceKernels + layer * rules.model.layers + launches.splits;
     if (rules.model.indexer_dense_keys == 0) {
         // The table has an attention of two kernels. Every layer has the launches of a full one
         // where its kernel serves the sliding ones too: in a dense model, and in Gemma 4 under
