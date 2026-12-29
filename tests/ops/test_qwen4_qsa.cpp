@@ -750,6 +750,18 @@ int check_prepare_tails(cudaStream_t stream) {
     cuda_synchronize(stream);
     const auto q     = from_device<float>(output.p, iq.size());
     const auto pools = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    // Pool-only preparation uses a single warp. Clear the output so
+    // a skipped tail or a write to the padded batch row is observable.
+    CUDA_CHECK(cudaMemsetAsync(f.d_pooled.p, 0x7f, f.d_pooled.bytes, stream));
+    Tensor no_query;
+    ops::qwen4_qsa_index_prepare(Tensor{}, Tensor(dk.p, DType::BF16, {128, width, batch}),
+                                 f.norms(), rows, f.index_cache(), no_query, stream);
+    cuda_synchronize(stream);
+    const auto only = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    if (pools != only) {
+        std::fprintf(stderr, "prepare tail: pool-only output differs\n");
+        return 1;
+    }
     std::vector<double> expected(q.size(), 0.0);
     int errors = 0;
     for (int b = 0; b < batch; ++b) {
