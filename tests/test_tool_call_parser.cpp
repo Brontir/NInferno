@@ -623,6 +623,61 @@ int test_local_reference_schema_types() {
     return failures;
 }
 
+// A string stays a string where the schema says so without a "type" of its own: enum and const
+// values, a lone $ref under allOf (Pydantic with a description or default beside it), and a
+// reference whose name is percent-encoded. The word null for a nullable string is null.
+int test_strings_declared_without_a_type() {
+    const Json parameters                      = Json::parse(R"JSON({
+        "type": "object",
+        "properties": {
+            "code": {"enum": ["123", "456"]},
+            "fixed": {"const": "true"},
+            "level": {"enum": [1, 2]},
+            "mixed": {"enum": ["auto", 1]},
+            "wrapped": {"allOf": [{"$ref": "#/$defs/Zip"}], "description": "a zip code"},
+            "narrowed": {"allOf": [{"type": ["string", "null"]}, {"type": "string"}, {"minLength": 1}]},
+            "encoded": {"$ref": "#/definitions/Id%3Cstring%3E"},
+            "broken": {"$ref": "#/definitions/Id%3"},
+            "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "label": {"type": ["string", "null"]},
+            "choice": {"enum": ["a", null]},
+            "word": {"type": "string"}
+        },
+        "$defs": {"Zip": {"type": "string"}},
+        "definitions": {"Id<string>": {"type": "string"}}
+    })JSON");
+    const std::vector<std::string> definitions = {
+        Json{{"type", "function"}, {"function", Json{{"name", "ship"}, {"parameters", parameters}}}}
+            .dump()};
+    const auto contract = contract_from_definitions(definitions);
+    const auto parsed   = fi::parse_qwen_tool_call_output(tool_call("ship", {{"code", "123"},
+                                                                             {"fixed", "true"},
+                                                                             {"level", "2"},
+                                                                             {"mixed", "1"},
+                                                                             {"wrapped", "90210"},
+                                                                             {"narrowed", "null"},
+                                                                             {"encoded", "123"},
+                                                                             {"broken", "123"},
+                                                                             {"note", "null"},
+                                                                             {"label", "null"},
+                                                                             {"choice", "null"},
+                                                                             {"word", "null"}}),
+                                                          64, *contract);
+    const Json expected = Json::parse(R"({"code": "123", "fixed": "true", "level": 2, "mixed": 1,
+        "wrapped": "90210", "narrowed": "null", "encoded": "123", "broken": 123, "note": null,
+        "label": null, "choice": null, "word": "null"})");
+    if (parsed.tool_calls.size() != 1) { return fail("typeless string schemas were rejected"); }
+    const Json args = Json::parse(parsed.tool_calls.front().arguments_json);
+    int failures    = check(args == expected, "typeless string schemas gave " + args.dump());
+    const auto text = fi::parse_qwen_tool_call_output(
+        tool_call("ship", {{"note", "null and void"}}), 64, *contract);
+    failures +=
+        check(text.tool_calls.size() == 1 &&
+                  Json::parse(text.tool_calls.front().arguments_json).at("note") == "null and void",
+              "text that begins with null became null");
+    return failures;
+}
+
 int test_empty_declared_non_string_is_omitted() {
     const Json properties = {
         {"file_path", Json{{"type", "string"}}},
@@ -738,8 +793,8 @@ int test_unsupported_schema_uses_legacy_policy() {
         Json{{"missing_type", Json::object()},
              {"alias", Json{{"type", "int"}}},
              {"invalid_type_array", Json{{"type", Json::array({"integer", "int"})}}},
-             {"partial_anyof", Json{{"anyOf", Json::array({Json{{"type", "integer"}},
-                                                           Json{{"enum", Json::array({1, 2})}}})}}},
+             {"partial_anyof",
+              Json{{"anyOf", Json::array({Json{{"type", "integer"}}, Json{{"minimum", 1}}})}}},
              {"mixed_composition", Json{{"anyOf", Json::array({Json{{"type", "boolean"}}})},
                                         {"oneOf", Json::array({Json{{"type", "null"}}})}}}});
     const std::string text = tool_call("configure", {{"missing_type", "7"},
@@ -1335,6 +1390,7 @@ int main() {
     failures += test_exact_integer_boundary();
     failures += test_composed_schema_types();
     failures += test_local_reference_schema_types();
+    failures += test_strings_declared_without_a_type();
     failures += test_empty_declared_non_string_is_omitted();
     failures += test_schema_mismatches_remain_structured();
     failures += test_unsupported_schema_uses_legacy_policy();

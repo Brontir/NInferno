@@ -171,14 +171,70 @@ bool compile_direct_types(const Json& type_definition, TypeSet& types) {
 // parameters schema) resolves within that schema; remote, dangling and cyclic references do not.
 constexpr int kMaximumReferenceDepth = 16;
 
+// A reference is a URI, whose fragment percent-encodes what a URI cannot hold: Pydantic names a
+// generic's definition "Id<string>" and refers to it as "#/$defs/Id%3Cstring%3E".
+std::optional<std::string> decode_uri_fragment(std::string_view text) {
+    const auto digit = [](char byte) {
+        if (is_ascii_digit(byte)) { return byte - '0'; }
+        if (byte >= 'A' && byte <= 'F') { return byte - 'A' + 10; }
+        if (byte >= 'a' && byte <= 'f') { return byte - 'a' + 10; }
+        return -1;
+    };
+    std::string decoded;
+    for (std::size_t at = 0; at < text.size(); ++at) {
+        if (text[at] != '%') {
+            decoded.push_back(text[at]);
+            continue;
+        }
+        if (text.size() - at < 3) { return std::nullopt; }
+        const int high = digit(text[at + 1]);
+        const int low  = digit(text[at + 2]);
+        if (high < 0 || low < 0) { return std::nullopt; }
+        decoded.push_back(static_cast<char>(high * 16 + low));
+        at += 2;
+    }
+    return decoded;
+}
+
 const Json* resolve_local_reference(const Json& root, const Json& reference) {
     if (!reference.is_string()) { return nullptr; }
     const std::string& text = reference.get_ref<const std::string&>();
     if (text.empty() || text.front() != '#') { return nullptr; }
+    const std::optional<std::string> fragment =
+        decode_uri_fragment(std::string_view(text).substr(1));
+    if (!fragment) { return nullptr; }
     try {
-        const Json::json_pointer pointer(text.substr(1));
+        const Json::json_pointer pointer(*fragment);
         return root.contains(pointer) ? &root.at(pointer) : nullptr;
     } catch (const Json::exception&) { return nullptr; }
+}
+
+// The types of the values a schema lists (enum, const) where it names none: a Literal of strings
+// is a string, and "123" one of its values. A list that mixes strings with numbers or booleans is
+// left to inference, which reads each value as the kind it looks like.
+bool compile_listed_types(const Json& schema, TypeSet& types) {
+    Json values         = Json::array();
+    const auto constant = schema.find("const");
+    const auto listed   = schema.find("enum");
+    if (constant != schema.end()) {
+        values.push_back(*constant);
+    } else if (listed != schema.end() && listed->is_array()) {
+        values = *listed;
+    }
+    types = {};
+    for (const Json& value : values) {
+        types.bits |= type_bit(value.is_null()             ? SchemaType::Null
+                               : value.is_boolean()        ? SchemaType::Boolean
+                               : value.is_number_integer() ? SchemaType::Integer
+                               : value.is_number()         ? SchemaType::Number
+                               : value.is_string()         ? SchemaType::String
+                               : value.is_object()         ? SchemaType::Object
+                                                           : SchemaType::Array);
+    }
+    constexpr std::uint8_t kNullableString =
+        type_bit(SchemaType::String) | type_bit(SchemaType::Null);
+    return types.bits != 0 && (!admits_type(types, SchemaType::String) ||
+                               (types.bits & static_cast<std::uint8_t>(~kNullableString)) == 0);
 }
 
 bool compile_schema_types(const Json& schema, TypeSet& types, const Json& root, int depth) {
@@ -188,6 +244,25 @@ bool compile_schema_types(const Json& schema, TypeSet& types, const Json& root, 
     if (const auto reference = schema.find("$ref"); reference != schema.end()) {
         const Json* target = resolve_local_reference(root, *reference);
         return target != nullptr && compile_schema_types(*target, types, root, depth + 1);
+    }
+    if (schema.contains("const") || schema.contains("enum")) {
+        return compile_listed_types(schema, types);
+    }
+    // Every member of allOf holds, so the types they share do. Pydantic wraps one $ref this way to
+    // put a description or default beside it; a member without a type of its own takes none away.
+    if (const auto all_of = schema.find("allOf"); all_of != schema.end() && all_of->is_array()) {
+        std::optional<TypeSet> shared;
+        for (const Json& member : *all_of) {
+            TypeSet branch;
+            if (!compile_schema_types(member, branch, root, depth + 1)) { continue; }
+            if (admits_type(branch, SchemaType::Number)) {
+                branch.bits |= type_bit(SchemaType::Integer);
+            }
+            shared =
+                shared ? TypeSet{static_cast<std::uint8_t>(shared->bits & branch.bits)} : branch;
+        }
+        types = shared.value_or(TypeSet{});
+        return types.bits != 0;
     }
 
     const auto any_of     = schema.find("anyOf");
@@ -418,8 +493,15 @@ bool admits_value(TypeSet types, JsonValueKind kind) {
 
 std::string encode_json_string(std::string_view value) { return Json(std::string(value)).dump(); }
 
+// null for a parameter that may be null or a string: the syntax has no quotes to tell them apart,
+// and an optional string left out is far more common than the word.
+bool is_declared_null(std::string_view value, TypeSet types) {
+    return admits_type(types, SchemaType::Null) && trim_format_whitespace(value) == "null";
+}
+
 NormalizedParameter normalize_declared_parameter(std::string_view encoded_value, TypeSet types) {
     const std::string_view framed = remove_parameter_framing_newlines(encoded_value);
+    if (is_declared_null(framed, types)) { return {.json_value = "null"}; }
     if (admits_type(types, SchemaType::String)) {
         return {.json_value = encode_json_string(framed)};
     }
@@ -450,7 +532,8 @@ NormalizedParameter normalize_parameter(std::string_view encoded_value,
                                         const Contract::Parameter* parameter,
                                         ValueFraming framing = ValueFraming::NewlineFramed) {
     if (parameter != nullptr && parameter->policy == NormalizationPolicy::DeclaredTypes) {
-        if (framing == ValueFraming::AsIs && admits_type(parameter->types, SchemaType::String)) {
+        if (framing == ValueFraming::AsIs && admits_type(parameter->types, SchemaType::String) &&
+            !is_declared_null(encoded_value, parameter->types)) {
             return {.json_value = encode_json_string(encoded_value)};
         }
         return normalize_declared_parameter(encoded_value, parameter->types);
