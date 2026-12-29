@@ -1173,13 +1173,15 @@ int main() {
     // Direct complete norm/control oracles across variable widths and the existing 35B profile.
     failures += run_norm_projection_case(kQwen27, 1, 0x3001u, norm_execution);
     failures += run_norm_projection_case(kQwen27, 9, 0x3009u, norm_execution);
-    for (int n : {2, 3, 14, 15, 28, 29, 42, 43})
+    for (int n : {2, 3, 4, 5, 14, 15, 16, 17, 28, 29, 42, 43})
         failures += run_norm_projection_case(kQwen27, n, 0x6200u + n, norm_execution);
     failures += run_norm_projection_case(kQwen27, 64, 0x3040u, norm_execution);
     for (int tokens = 1; tokens <= 128; ++tokens)
         failures +=
             run_norm_projection_case(kQwen38Parent, tokens, 0x3800u + tokens, norm_execution);
-    for (int tokens : {1, 2, 3, 8, 9, 14, 15, 16, 28, 29, 32, 42, 43, 64, 96, 128, 129, 256})
+    // Replay both sides of the paired-head boundary, including the last partial tile.
+    for (int tokens :
+         {1, 2, 3, 4, 5, 8, 9, 14, 15, 16, 17, 28, 29, 32, 42, 43, 64, 96, 128, 129, 256})
         failures +=
             run_norm_projection_case(kQwen38Parent, tokens, 0x4800u + tokens, norm_execution, true);
     for (int mode : {1, 2, 3, 4})
