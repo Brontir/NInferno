@@ -641,8 +641,8 @@ __launch_bounds__(kSamplerBlock) __global__ void speculative_sampling_partial_to
         }
         return;
     }
-    // A short FP32 list costs fewer exchanges by the speculative warp ballot path.
-    if (cap <= 32) {
+    // Only the shortest adjusted lists amortize one ballot per output.
+    if (cap <= kSamplingTileWarps) {
         sampling_store_tile_topk(keys, cap, workspace, col, partial, topk_storage.small);
     } else {
         sampling_store_tile(keys, cap, tile_start, workspace, col, partial, topk_storage.fp32);

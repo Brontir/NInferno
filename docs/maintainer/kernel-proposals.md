@@ -1968,6 +1968,39 @@ P from #850's plan. A, G, N and P have frozen predictions so far.
   group 12, a 24/2 instance whose token tile fits 64 rows, and a card with enough host RAM to pin
   the banks.
 
+### Cut a partial shortlist before sorting its lower half
+
+Prediction before integration. The two 32-key sequences within a warp
+are already oppositely ordered. For any requested support no wider
+than 32, drop the lower half of that bitonic sequence in the first
+comparison. All three exchanges between warps can then move one
+word or pair of words per lane. This applies before the partial
+lists reach the existing group merge. For adjusted speculative
+scores, keep the warp-ballot selection through eight candidates.
+Compare the same code at nine, twenty and thirty-two candidates.
+
+Expect a larger gain on adjusted lists where this also replaces
+the serial ballot walk. Check the original wider and smaller cases
+in the same build. No changes to final sampling or random draws.
+
+Results against 2206ee76a. The eight-device comparison on ordinary
+and speculative kernels reached 1.05x in 965 of 1032 changed cases,
+geometric mean 1.185x, worst 0.987x. At support sizes 9, 12, 20, 24
+and 32 this was 676/720, geometric mean 1.201x. The unchanged
+adjusted speculative path at 1, 2 and 8 averaged 1.001x. Wider
+controls averaged 0.996x, worst 0.935x. All partial entries,
+including ranks outside the support and guards, agreed bytewise.
+
+With temperature 0.7 and top-k 20, every one of 21 matched graph
+groups on Qwen3.8 27B and Qwen4 35B reached 1.05x in both pairs.
+The geometric mean was 1.214x, with the slowest pair at 1.114x.
+Four-stream partial times in microseconds on the main graphs were
+337.24 to 301.20, 244.88 to 218.16, 119.09 to 104.29 and 43.39
+to 30.67 on 4060 Ti, 4070 Ti, 4090 and 5090. The independent
+round ratios ranged from 0.9971x to 1.0016x. A separate singleton
+experiment is deliberately excluded. Combining it without further
+work harmed small adjusted supports on the oldest device.
+
 ### AJ. NemoChonk's wide-residual step: write and reads in one launch (#1608, PR #1609): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B (Mistral 5 Nano) decode and verify: T 1-8 tokens on every
   card, hidden 3072, 3 FP32 residual streams. The model is new, so the gap map has no row for it.

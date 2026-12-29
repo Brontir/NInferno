@@ -995,7 +995,7 @@ int deterministic_sampling_case(int k = 5, int accepted = 2) {
 // top_k past the single-block cap of 20 (0 = the full 64) on a 248K vocabulary: the multi-block
 // route keeps 64 candidates per partial, group and final merge. One logit dominates, so the
 // sample is the oracle's.
-int deterministic_wide_topk_case(int top_k) {
+int deterministic_wide_topk_case(int top_k, bool adjusted = false) {
     constexpr int physical_rows = 248320;
     constexpr int token_domain  = 248077;
     constexpr int k             = 5;
@@ -1031,6 +1031,10 @@ int deterministic_wide_topk_case(int top_k) {
     config.top_p       = 1.0f;
     config.min_p       = 0.0f;
     config.seed        = 0x123456789abcdef0ull;
+    if (adjusted) {
+        config.presence_penalty  = 0.125f;
+        config.frequency_penalty = 0.0625f;
+    }
     return execute_accept_case("speculative sampling wide top_k", targets, logits_bits,
                                physical_rows, drafts, initial_length, token_domain, config,
                                token_counts, expected);
@@ -1487,6 +1491,10 @@ int main(int argc, char** argv) {
     failures += deterministic_sampling_case();
     failures += deterministic_sampling_case(31, 31);
     failures += deterministic_sampling_case(63, 50);
+    for (const int cap : {8, 9, 20, 32, 33}) {
+        failures += deterministic_wide_topk_case(cap);
+        failures += deterministic_wide_topk_case(cap, true);
+    }
     failures += deterministic_wide_topk_case(0);
     failures += deterministic_wide_topk_case(40);
     failures += batched_sampling_workspace_stride_case();
