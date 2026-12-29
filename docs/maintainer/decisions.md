@@ -12310,6 +12310,49 @@ Without speculation: +1.5 % at one row, -0.2 % at two, -1.1 % at three. An autom
 
 **What would reverse it.** A served cell of an NVFP4 Qwen MoE that loses 1 % against `--moe-path fused`, twice, in the paired protocol.
 
+## 287. Qwen4's sparse attention scores its blocks on the tensor cores: a long NVFP4 prompt reads 5 % faster on an RTX 5090 (29.12, one board live, four in the op bench)
+
+**Question.** After [decision 281](#281-qwen4s-hyper-connection-mixes-over-bf16-weights-run-on-tiles-too-an-nvfp4-prompt-reads-15--faster-on-an-rtx-5090-2912-a-mixs-time-on-four-boards-a-real-qwen4-on-one) a chunk of 4096 tokens of Qwen4-35B-A3B NVFP4 takes 131 ms on an RTX 5090, 21 of them in the sparse attention and 22 in the routed experts. What holds each of their kernels?
+
+**Decision.** Three kernels change, the bytes of one of them:
+
+- The scores (`qsa_score_kernel`): the sums of 128 products ran as FP32 multiply-adds. The pooled keys are stored in BF16; from sm_80 on the query is rounded to it too and the tensor cores add in FP32. Turing keeps its kernel.
+- The experts' router, in a call with work for half the board: a tile takes 96 rows of the matrix for 16. The L2 was at 95 % of its peak, because each of 17 tiles read its tokens' whole activation; three do now.
+- The experts' four-bit tile: the eight rows an `ldmatrix` fetches lay on two or four of the shared memory's banks where a row is shorter than 128 bytes. They lie on all eight.
+
+**Scores and selection, us, before -> now** (`ninferno_qwen4_qsa_test --bench-mask`, 4096 rows; up to 512 pools, 2051 keys, nothing is scored):
+
+| keys | RTX 5090 | RTX 5070 Ti | RTX 3060 |
+|---:|---:|---:|---:|
+| 8K | 260 -> 115 | 562 -> 243 | 1746 -> 748 |
+| 16K | 522 -> 193 | 1152 -> 435 | 3851 -> 1449 |
+| 41K | 1188 -> 393 | 3137 -> 855 | not timed |
+
+RTX 4060 Ti: 1039 -> 446 at 8K, 4453 -> 1433 at 32K. In a round (1 to 16 rows, 4K to 131K keys) the four launches of a layer take 0 to 22 % less time on an RTX 5070 Ti and 0 to 7 % less on an RTX 4060 Ti. A routed MoE layer of 4096 tokens: 1413 -> 1366 us on an RTX 5070 Ti, of 512 tokens the same.
+
+**Qwen4-35B-A3B NVFP4 on an RTX 5090**, each start with an empty cache, before -> now (prompts: the mean of three starts and of two; requests: of two and two, in turn):
+
+| | |
+|---|---:|
+| prompt of 1,092 tokens | 21,330 -> 21,410 tok/s (+0.4 %) |
+| prompt of 10,202 tokens | 32,335 -> 32,915 tok/s (+1.8 %) |
+| prompt of 41,050 tokens | 31,924 -> 33,428 tok/s (+4.7 %) |
+| prose, 40,195 tokens, first token | 1.297 -> 1.241 s |
+| code, 34,356 tokens, first token | 1.104 -> 1.060 s |
+| one request | 600.0 -> 601.6 tok/s (+0.3 %) |
+| four requests | 311.3 -> 314.9 tok/s each (+1.1 %) |
+| eight requests | 210.4 -> 210.9 tok/s each (+0.3 %) |
+
+A start's duel of routes changes the texts of a build from start to start. With `--start-timing off` one request runs at 607.3 and 607.0 tok/s, and no kind of question moves by 0.2 %. At four and eight requests none is more than 0.4 % slower.
+
+**Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0827 before, 0.0826 now; at sixteen tokens a call 0.0536 and 0.0540; the exact mode over INT8 keys 0.01144 and 0.01147. The other two kernels keep every byte: with `--start-timing off` fifteen prompts of 1,053 to 1,848 tokens, which have no scores, are answered with the same texts.
+
+**What was left out.** The attention itself (15 of the 21 ms) reads the L2 at 86 % of its peak, so only fewer bytes help. Four neighbouring rows in one CTA that shares the copies of their common blocks read half of them, with every byte of a sum in place. It took 12 to 19 % off a call in the op bench, whose rows choose more alike than text does: 8 % on prose, 5 % on code and nothing on random words, 0.9 % of a prompt at best, for 650 lines and two limits fitted on boards.
+
+**What holds the rest.** A chunk reads the whole bank of experts from the DRAM, 453 MB a layer, and writes and reads back 134 MB that do not fit the L2: about 70 % of the experts' time on an RTX 5090. A chunk of 8192 tokens would halve the first; it costs context memory and is the start planner's to choose.
+
+**What would reverse it.** A Qwen4 checkpoint whose selection moves with the query's rounding: a mean KL divergence above the FP32 scores' by more than the 0.0003 here.
+
 ## 289. Running answers keep a fifth of the GPU beside a long prompt (29.12, two boards)
 
 **Question.** A chunk of a prompt and a round of the decoding requests took turns. The chunk is 4,096 tokens wide (260 ms on an RTX 4090), a round takes 6 ms, so an answer beside a 55K-token prompt fell from 179 events a second to 5 for three and a half seconds.

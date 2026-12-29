@@ -114,8 +114,8 @@ A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
    rows complete, written to their pooled slots. A pool's members come from the tail (committed
    ranks) and from this call's raw keys.
 2. `qwen4_qsa_index_select`: the scores of every visible pool for every row (the pooled keys are
-   read once for all rows of a sequence), the per-row top 512 and the selection as a per-row
-   bitmap over 4-key blocks.
+   read once for all rows of a sequence; from sm_80 on BF16 products on the tensor cores), the
+   per-row top 512 and the selection as a per-row bitmap over 4-key blocks.
 3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16) or
    `qwen4_qsa_masked_attention` (any W, prefill). Over INT8 KV both run the row kernel, in which
    every row reads its own blocks; over BF16 and FP8 the first runs the union-sparse kernel, which
