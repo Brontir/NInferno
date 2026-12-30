@@ -551,6 +551,11 @@ enum class MoeRouterKernel { Simt, VoltaHmma, RegisterMma };
 // Whether two plain MXFP4 banks take the block-scaled MMA with MXFP8 activations (route name
 // "w4a8.mx8") where the plan runs the W4A8 tier.
 [[nodiscard]] bool moe_mx8_banks(const MoeWeights& weights);
+
+// Whether the shared expert of a call runs as passes of the exact ring (Family::RingMma), of a
+// prompt under the invariant profile: its gate and up as one SwiGLU, or of two formats as a product
+// each (segmented_swiglu). It then follows the experts on the call's own stream (moe.cpp run).
+[[nodiscard]] bool shared_in_ring_passes(const MoeWeights& weights, std::int32_t tokens);
 [[nodiscard]] bool table_covers(const MoeWeights& weights, const MoeConfig& config,
                                 std::int32_t tokens);
 // Forgets every tuned plan (tests).
