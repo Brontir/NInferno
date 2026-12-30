@@ -13475,8 +13475,9 @@ own floor.
 
 On the RTX 5090 no kind of question is slower than without a drafter now; talk had been at 136 for 189. The RTX 3090 and 5070 Ti start this file without a drafter, which stays right for the 3090.
 
-A request that runs below its own depth under a load bound is not judged by the watchdog. So Qwen3.8 27B, Qwen4 35B, Gemma 4 12B and 26B never stopped a row in these chats, and with them nothing moved: 14 pairs on the
-RTX 5090, 5070 Ti, 4090, 4070 Ti SUPER and 3090 within 1.6 %, the median level.
+A request that runs below its own depth under a load bound is not judged by the watchdog. So Qwen3.8 27B, Qwen4 35B, Gemma 4 12B and 26B, Inkling 2 Mini and Nemotron 3.5 never stopped a row in these chats, and
+nothing can move with them. 26 pairs at four and eight requests on the RTX 5090, 5070 Ti, 4090, 4070 Ti SUPER and 3090: -1.7 to +0.7 %, median -0.2 %, the server with the old floor started first in each. The three
+worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requests.
 
 **Refuted on the way.** A choice that is plain at one request, asked again at the mean of its price over the counts the start serves. It made gpt-oss draft at eight on the RTX 3090 and 5070 Ti too: 582 for 697 and
 789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
