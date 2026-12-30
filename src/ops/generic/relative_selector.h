@@ -48,6 +48,10 @@ enum class RelativeAbstain : std::uint8_t {
     Tuned,        // the dense tuner timed the call on this board (--dense-tune)
 };
 
+// Whether the ranking answers a call that the ring tile's rule would give `ring`: it has the tile
+// among its candidates and a route it trusts (relative_route), the tile itself or another.
+[[nodiscard]] bool ranking_answers_ring(const Ask& ask, const Problem& problem,
+                                        const Weight& weight, Route ring);
 [[nodiscard]] std::string_view relative_abstain_name(RelativeAbstain reason) noexcept;
 
 // The reason the engine would not take the ranked answer for this call; None where it does.

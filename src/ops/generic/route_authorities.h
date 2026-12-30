@@ -110,6 +110,9 @@ struct Ask {
 [[nodiscard]] bool wide_outside_round(const Ask& ask, QType qtype);
 
 // The ring tile where its verify rule has the call (ring_verify_route), a round's or a narrow one.
+[[nodiscard]] std::optional<Route> ring_verify_ruled(const Ask& ask, const Problem& problem,
+                                                     const Weight& weight);
+// The same where the ranking leaves the call to the rule (ranking_answers_ring).
 [[nodiscard]] std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
                                                       const Weight& weight);
 

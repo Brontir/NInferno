@@ -12719,6 +12719,68 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 
 **What would reverse it.** A longer or stricter test (tool calls, long contexts) that int8 prompts fail and 16-bit ones pass, or a board where they are slower.
 
+## 298. The ranking is fitted again, to races of today's kernels, and orders the ring tile with the others (30.12, nine boards)
+
+**Question.** The stored ranking was fitted to races of older kernels. The ring tile (decisions 126, 153, 272) came after them, so a rule of its own put it before the ranked routes at up to eight tokens, by a gain that was a constant (#2122, #2129). Which kernel is the fastest was then decided by two things that did not know of each other.
+
+**Decision.**
+
+- Nine boards raced today's kernels, 19,000 calls each: the heads, the census, and 425 matrices that 38 served starts read and no race had, which were 350 of the 552 matrices those starts read (drafters, assistants, other formats of the same models). The RTX 4060 Ti is in no fit: it is the examination.
+- The ranking has five inputs more (the ring's planes, held SMs, share and code) and orders the ring tile itself. The ring's rule stands only where the ranking leaves the call: a format, width or board out of its scope, or a lead too small. A start's timed race takes its candidates from the ranking alone.
+- Beside the companion that reads weights ahead, the int8 ring stays out of the ranking: which calls are followed is decided for the round as a whole.
+- NVFP4 under four-bit activations is ranked below a prefill's widths too. No kernel of four-bit activations takes a call there, and the old order was used.
+- The races of older kernels fill in what the new ones do not hold (`--earlier`): an old time stays true of a kernel that did not change, and only routes of one race are compared.
+
+**Examination.** Time lost to the best route of the race, by summed time, the engine's own pick:
+
+| Board | the calls raced before, stored -> new | matrices of served models | 33 tokens and wider of these |
+|---|---:|---:|---:|
+| RTX 4060 Ti (in no fit) | 2.07 -> 0.40 % | 1.65 -> 0.78 % | 6.46 -> 2.76 % |
+| RTX 4070 Ti | 0.54 -> 0.23 | 2.13 -> 0.16 | 7.90 -> 0.25 |
+| RTX 4070 Ti SUPER | 0.58 -> 0.33 | 2.31 -> 0.67 | 7.05 -> 2.49 |
+| RTX 4090 | 0.95 -> 0.48 | 2.16 -> 0.33 | 6.49 -> 0.37 |
+| RTX 3060 | 1.78 -> 0.35 | 2.16 -> 0.36 | 2.65 -> 0.18 |
+| RTX 3090 | 1.84 -> 0.44 | 1.62 -> 0.44 | 3.12 -> 0.56 |
+| RTX 2080 Ti | 1.21 -> 0.54 | not raced -> 1.47 | not raced -> 0.44 |
+| RTX 5090 | 1.26 -> 0.72 | 2.00 -> 0.67 | 3.16 -> 1.24 |
+| RTX 5070 Ti | 1.03 -> 0.42 | 2.21 -> 0.55 | 3.77 -> 0.26 |
+
+The boards of the fit are examined on calls it has seen. Two rows are not: the RTX 4060 Ti, and the second column under a fit without those matrices, which lost 0.88 to 1.88 % there, and up to 7.0 % on the wide calls. That is why they were raced.
+
+A fit that saw no race of a shape at any width loses on it 0.93 % (evidence walk 11.4 %).
+
+**Served.** Servers of master and of this change in turns, A B B A, each from a cache of its own, with the start's timing as a user has it: 37 pairs on nine boards, +0.2 % on average, none below -0.7 %.
+
+| Board | Model | requests: tok/s a request, stored -> new (%) |
+|---|---|---|
+| RTX 5090 | Gemma 4 26B-A4B Q4_K_XL | 1: 729.6 -> 729.3 (-0.0); 4: 403.8 -> 404.6 (+0.2) |
+| RTX 5090 | Qwen4 35B-A3B NVFP4 | 1: 649.0 -> 647.2 (-0.3); 4: 326.4 -> 325.6 (-0.2); 8: 219.6 -> 221.6 (+0.9) |
+| RTX 5070 Ti | Gemma 4 12B NVFP4 | 1: 340.0 -> 340.0 (+0.0); 4: 241.8 -> 241.3 (-0.2); 8: 180.8 -> 179.6 (-0.7) |
+| RTX 5070 Ti | Qwen3.8 27B IQ3_XXS | 4: 143.7 -> 143.1 (-0.4) |
+| RTX 5070 Ti | Gemma 4 12B Q4_K_M | 1: 342.8 -> 343.6 (+0.2) |
+| RTX 4090 | Gemma 4 26B-A4B NVFP4 | 1: 541.2 -> 547.5 (+1.2); 4: 255.2 -> 254.3 (-0.4); 8: 186.2 -> 186.3 (+0.0) |
+| RTX 4090 | Qwen3.8 27B NVFP4 | 1: 183.1 -> 183.8 (+0.4); 4: 135.8 -> 136.6 (+0.6) |
+| RTX 4070 Ti SUPER | Gemma 4 12B NVFP4 | 1: 270.2 -> 270.9 (+0.2); 4: 177.2 -> 181.9 (+2.7); 8: 135.8 -> 139.7 (+2.9) |
+| RTX 4070 Ti SUPER | Qwen3.8 27B IQ3_XXS | 1: 162.6 -> 162.6 (+0.0); 4: 119.0 -> 119.0 (-0.0) |
+| RTX 4070 Ti | Gemma 4 26B-A4B IQ2_XXS | 1: 361.8 -> 364.0 (+0.6); 4: 195.9 -> 196.6 (+0.3) |
+| RTX 4070 Ti | Gemma 4 12B Q4_K_M | 1: 207.4 -> 206.2 (-0.6); 4: 172.3 -> 171.2 (-0.6) |
+| RTX 4060 Ti | Gemma 4 12B NVFP4 | 1: 124.1 -> 123.4 (-0.6); 4: 90.1 -> 90.5 (+0.4) |
+| RTX 4060 Ti | Qwen3.8 27B IQ3_XXS | 4: 61.7 -> 62.1 (+0.8) |
+| RTX 3090 | Gemma 4 26B-A4B Q4_K_XL | 1: 367.3 -> 367.9 (+0.2); 4: 199.4 -> 199.1 (-0.2) |
+| RTX 3090 | Gemma 4 12B NVFP4 | 1: 250.8 -> 250.3 (-0.2); 8: 111.8 -> 111.2 (-0.4) |
+| RTX 3090 | Qwen3.8 27B Q4_K_S | 4: 109.5 -> 110.5 (+0.9) |
+| RTX 3060 | Gemma 4 12B Q4_K_M | 1: 132.5 -> 131.6 (-0.7); 4: 102.6 -> 102.5 (-0.0) |
+| RTX 3060 | Gemma 4 12B NVFP4 | 1: 100.8 -> 100.8 (-0.0) |
+| RTX 2080 Ti | Gemma 4 12B Q4_K_M | 1: 150.3 -> 149.7 (-0.4); 4: 82.2 -> 82.2 (-0.1) |
+
+A start's timed race had mended most of the old ranking's errors, so the served gain is small where it runs. Without it (`--start-timing off`) the ranking alone answers: RTX 4090, Gemma 4 26B-A4B NVFP4, one request +1.9 %, four +0.5 %; RTX 5090, Gemma 4 26B-A4B Q4_K_XL, one request +1.0 %; Qwen4 NVFP4 there, one request -1.4 %, four +0.4 %.
+
+Two of the small losses at one request were looked at again. On the RTX 3060 servers whose starts chose alike run level (131.3 and 131.5 tok/s); on the RTX 4060 Ti 0.6 % stay (124.1 and 123.4).
+
+**Found on the way: the companion did not know where a round's layers end.** With the new ranking two or more of a drafter's small matrices went to the ring tile, the companion follows ring calls, and it stayed to the end of the round, where it holds SMs from the head and the drafter: 15.3 ms a round for 14.4 (RTX 4070 Ti SUPER, Gemma 4 12B NVFP4, one request, nine drafts). It now stops before the first gap of more than two windows of calls it does not follow, from which on those read more than is left to follow (`walk_reach`). The head that leaves out rows (decision 291) told it nothing of what it reads, so the gap could not be seen on the boards that run it; it does now.
+
+**What would reverse it.** A change of the ranked kernels: the start says that a refit is due, and the host test fails until the changed kernels are raced (`relative_fit_aged.txt`).
+
 ## 299. A Qwen4 turn that ends inside its accepted drafts commits its round again (30.12, RTX 3090)
 
 **Question.** Under `--activations exact` a follow-up on Qwen4 had other log-probabilities, and once another text, when the answer before it had been drafted two or three deep (#2238). Is a wide verify rounded otherwise, or does something of a rejected draft stay?
@@ -12732,6 +12794,7 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 `ninferno_qwen4_exact_calls_test` holds it on a small model: 24 of 64 turns end inside what their last round accepted, 23 follow-ups were wrong, none is now.
 
 **Not needed elsewhere.** Mamba2 and the GatedDeltaNet fold after the host's count, and rows of keys past an answer's end are never read.
+
 ## 300. A waiting request counts as a claim to the beginning it shares, and Claude Code's checks get a cache mark (30.12, RTX 3090)
 
 **Question.** Two ideas of other engines. Requests that begin alike wait for the first one's snapshot instead of reading the prompt each (Infernix, 33 to 64 % sooner). A cache mark before the line `</transcript>` for the request by which Claude Code's auto mode has each action checked (a report to Strata, 5.85 to 1.37 s a check).
@@ -12751,6 +12814,7 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 Checks of 12,000 tokens beside the turns of a conversation on the 9B: 4,665 tokens read and 784 ms a check before (ten checks), 363 tokens and 109 ms after (sixteen). The conversation's own turns reuse as much as before. The checks were written after the installed client's code, not recorded from it.
 
 **Left.** Requests alike inside one User message have no common boundary to capture and read it each, as before.
+
 ## 301. A stream sends the arguments of a long tool call while the model writes them (30.12, RTX 3090)
 
 **Question.** A call was sent once it was complete, so a file of 5,000 bytes was silence and then all of it. Can its arguments be sent as they are written, though the parser reads the output whole on purpose? A value may hold the syntax's own tags, and a file cut at the wrong one must never be written as if it were whole.

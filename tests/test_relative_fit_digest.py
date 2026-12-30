@@ -270,6 +270,20 @@ class RelativeFitRoundsTest(unittest.TestCase):
                     rows(bad)
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 rows(timed, timed)
+            # Races of earlier kernels fill in the calls the fit's own do not hold, with their
+            # own round times, and never bring an architecture of their own.
+            old = [archive("earlier.gz", dict(self.race, fit_kernel_sha256="e" * 64),
+                           dict(self.race, fit_kernel_sha256="e" * 64,
+                                query=dict(format="q4k", tokens=6)))]
+            times = fitter.round_rows([archive("earlier-rounds.gz", dict(
+                timed, fit_kernel_sha256="e" * 64, query=dict(format="q4k", tokens=6)))])
+            held = {json.dumps(self.race["query"], sort_keys=True)}
+            filled = [row for batch in fitter.earlier_batches(old, times, held, {self.race["arch"]})
+                      for row in batch]
+            self.assertEqual([(row["query"]["tokens"], row["times_us"]["rmma.c"]) for row in filled],
+                             [(6, 31.0)])
+            with self.assertRaisesRegex(ValueError, "--races none of it"):
+                list(fitter.earlier_batches(old, times, held, {120}))
             # An explicit predecessor is diagnostic even at zero. Refuse it on either input
             # before merging or deduplicating the same query.
             for count in (0, 4096):
@@ -724,15 +738,16 @@ class RelativeFitDigestTest(unittest.TestCase):
         # archives its header names, through the functions the fitter writes it with.
         fit = (ROOT / GENERIC / "relative_model.inc").read_text(encoding="utf-8")
         header = fit.split("constexpr", 1)[0]
-        named = re.findall(r"^// Races SHA-256 ([0-9a-f]{64})$", header, re.M)
+        named = re.findall(r"^// Races (?:of earlier kernels )?SHA-256 ([0-9a-f]{64})$", header,
+                           re.M)
         limits = {form or None: int(tokens) for form, tokens in
                   re.findall(r"^// (?:(\w+) r|R)aces wider than (\d+) tokens left out\.$",
                              header, re.M)}
         self.assertIn("\n".join(["", *limit_lines(limits), ""]), header)
         data = ROOT / "tools/bench/data/relative"
         stored = {hashlib.sha256(path.read_bytes()).hexdigest(): path
-                  for path in [data / "train.jsonl.gz", *sorted((data / "races").glob("*.gz")),
-                               *sorted((data / "rounds").glob("*.gz"))]}
+                  for path in [data / "train.jsonl.gz", *sorted(data.glob("**/races/*.gz")),
+                               *sorted(data.glob("**/rounds/*.gz"))]}
         self.assertTrue(named)
         self.assertLessEqual(set(named), set(stored))
         races = []

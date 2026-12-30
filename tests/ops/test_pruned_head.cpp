@@ -1,5 +1,6 @@
 // ops::pruned_head against the whole head: every logit it computes has the bits of ops::linear's,
 // and the rows it leaves out are none that greedy or sampled tokens are taken from.
+#include "core/weight_walk.h"
 #include "ninferno/ops/argmax.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/logit_softcap.h"
@@ -614,6 +615,19 @@ int rests(const Head& head) {
     return failures;
 }
 
+// The companion of a round's graph (core/weight_walk.h) hears what the head reads.
+int heard(const Head& head) {
+    WeightWalk walk(WeightWalkShape{.blocks = 1, .warps = 1, .ahead_bytes = 1});
+    walk.begin(nullptr);
+    (void)pruned_logits(head, normal_values(std::size_t{kWidth} * 2, 71, 1.0F), {.lane_columns = 2},
+                        ops::detail::SumOrder{});
+    const auto bytes = WeightWalk::passed(nullptr);
+    walk.abandon();
+    if (bytes >= ops::head_bound_bytes(kRows, kWidth).copy / 2) { return 0; }
+    std::cout << "pruned_head: the companion heard of " << bytes << " bytes only\n";
+    return 1;
+}
+
 } // namespace
 
 int main() {
@@ -635,6 +649,7 @@ int main() {
     failures += adjusted(head);
     failures += sampled(head);
     failures += rests(head);
+    failures += heard(head);
     if (failures == 0) { std::cout << "pruned_head: PASS\n"; }
     return failures == 0 ? 0 : 1;
 }
