@@ -635,7 +635,9 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 // streaming tile takes no less than reading kMoeStreamReadBytes. So a layer in Q4 changes over
 // at 8.5 slots and one in Q6_K at 6.7. Weights heavier than kMoeWideReadBytes (Q8) keep both tiles
 // waiting for the memory, and the wide one asks less of it: such a layer never streams from 64
-// tokens on. One layer, us, the wide tiles > the streaming ones:
+// tokens on. The exact profile asks the same law in rounds and prompts (moe.cpp invariant_plan); its
+// wide tiles have 32 columns and overtake no sooner (DECISIONS 311). One layer, us, the wide tiles
+// > the streaming ones:
 //                             tokens  slots    RTX 5090        4090         3090      4060 Ti
 //   IQ2_XXS Qwen 35B-A3B        64      2     477 > 193   632 > 262  1266 >  494  2092 >  871
 //   IQ3_XXS Qwen 35B-A3B       256      8     770 > 391   961 > 519  2215 >  978  3318 > 1872
