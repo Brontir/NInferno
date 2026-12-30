@@ -467,6 +467,10 @@ Notes that often matter:
   distribution, the request's seed and the token's place, so a round draws the tokens that
   `--spec none` draws for the same seed, with the same condition on near-ties, and a draft holds
   where it names the drawn token. `--spec none` is no more accurate; it is only slower.
+- Where a model has two drafters and no `--max-context` is given, the start compares what each gains
+  with the context it leaves your requests. The `choice | ...` line in the log names the one it did
+  not take: `weighed against mtp:3+head over KV k8v4, 149248 tokens in all, x0.89 as fast`. An
+  explicit `--spec` or `--max-context` is held as asked.
 - Force a backend with `--spec mtp`, `--spec dflash` or `--spec dflash2`, and a depth with
   `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head. An explicit `--spec`
   drafts at that depth at every load unless `--spec-load` bounds it (below).

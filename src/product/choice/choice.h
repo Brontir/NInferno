@@ -942,6 +942,9 @@ struct Choice {
     // Under ModelFacts::drafter_load_price, the drafters that beat plain decode by worth and that
     // the load price ranked below the chosen one, by option index (DECISIONS 117).
     std::vector<std::size_t> drafter_by_load_out;
+    // The drafters that gain more than the chosen one and lose it to the context their start leaves
+    // the requests, or to the error of the KV codec it needs, by option index (DECISIONS 295).
+    std::vector<std::size_t> drafter_by_context_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;
     // with typed_resolution closed, the reference card's generation's measured decode error,

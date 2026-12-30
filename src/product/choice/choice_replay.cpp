@@ -713,6 +713,7 @@ json choice_summary(const Choice& c) {
                 {"kv_not_decided", kv_not_decided},
                 {"drafter_not_measured", c.drafter_not_measured},
                 {"drafter_by_load_out", c.drafter_by_load_out},
+                {"drafter_by_context_out", c.drafter_by_context_out},
                 {"chunk_by_speed", c.chunk_by_speed},
                 {"chunk_basis", std::string(chunk_basis_name(c.chunk_basis))},
                 {"drafter_by_worth", c.drafter_by_worth},
