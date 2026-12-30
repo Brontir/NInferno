@@ -486,11 +486,11 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
         if (invocation.call_form != CallForm::A16Convenience) {
             layout.workspace_free = workspace.capacity();
         }
-        const auto taken = ops::detail::generic::launch_answer(
-                               {weight.qtype, invocation.policy, shape.n, shape.k,
-                                ops::detail::generic::Epilogue::Store},
-                               weight, false, layout)
-                               .executed;
+        const auto taken =
+            ops::detail::generic::launch_answer({weight.qtype, invocation.policy, shape.n, shape.k,
+                                                 ops::detail::generic::Epilogue::Store},
+                                                weight, false, layout)
+                .executed;
         const bool int8_ring = weight.qtype == QType::NVFP4 &&
                                taken.family == ops::detail::generic::Family::RingMma &&
                                taken.schedule != ops::detail::generic::kRingExact;
