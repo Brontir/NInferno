@@ -837,6 +837,43 @@ int main() {
             } else {
                 failures += check(false, "no head to price the running MTP's pool as");
             }
+            // Head and drafter both priced: the one that gains more over plain decode at the mix
+            // stays. A DFlash2 of a greater gain keeps its place while its pool holds the chats
+            // (RTX 5070 Ti, Qwen3.8 27B at 16K x 8: 714 tok/s in 4 contexts, the head's 695 in 6)
+            // and gives it to the head where it holds one of them.
+            {
+                sp::Profile both = p;
+                both.overall = both.thinking = both.non_thinking =
+                    chosen("dflash2:7", "dflash2", 2.6);
+                both.measurements = measured({{"mtp:3", 0.5}, {"dflash2:7", 1.0 / 2.6}});
+                both.load.clear();
+                for (std::int32_t c = 2; c <= 8; ++c) {
+                    both.joint_scale["mtp:3"][c]     = 0.9;
+                    both.joint_scale["dflash2:7"][c] = 0.9;
+                }
+                const auto subject =
+                    pr::subject_of_mode(subject_of(both), sp::Mode::DFlash2);
+                const auto drafter = pr::served_speculation(subject, false, false);
+                const auto keep    = [&](std::uint32_t contexts) {
+                    return pr::pool_rule(
+                        subject, false, contexts, 4, [&] { return pool(4, chat); },
+                        [&](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return pool(4, chat);
+                        },
+                        sp::Mode::DFlash2, &*drafter, pool(contexts, chat));
+                };
+                if (check(drafter && drafter->load_basis == "facts", "no priced DFlash2") == 0) {
+                    const auto roomy = keep(3), starved = keep(1);
+                    failures += check(roomy.keep == pr::PoolKeep::Drafter && !roomy.head,
+                                      "the better drafter gave way to the head: " + roomy.weighed);
+                    failures += check(starved.keep == pr::PoolKeep::Head && starved.head &&
+                                          starved.priced == "the MTP head",
+                                      "a drafter with one chat's pool kept over the head: " +
+                                          starved.weighed);
+                } else {
+                    ++failures;
+                }
+            }
             failures += check(pr::pool_slots(pool(4, 32768)) == 51 &&
                                   pr::pool_slots(pool(3, 1024)) == 3 && pr::pool_slots({}) == 0,
                               "a pool holds its tokens' chats, at least its contexts");
