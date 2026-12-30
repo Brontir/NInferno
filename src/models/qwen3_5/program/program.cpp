@@ -490,6 +490,32 @@ DeviceKVPages Program::retained_device_kv_pages(const SharedPrefixHandle& shared
     return impl_->retained_device_kv_pages(shared);
 }
 
+bool Program::gives_way(const ContinuationHandle& continuation,
+                        const DeviceKVPages& lacking) const noexcept {
+    return impl_->gives_way(continuation, lacking);
+}
+
+bool Program::gives_way(const SharedPrefixHandle& shared,
+                        const DeviceKVPages& lacking) const noexcept {
+    return impl_->gives_way(shared, lacking);
+}
+
+void Program::forget_source(const ContinuationHandle& continuation) noexcept {
+    impl_->forget_source(continuation);
+}
+
+void Program::forget_source(const SharedPrefixHandle& shared) noexcept {
+    impl_->forget_source(shared);
+}
+
+bool Program::drop_running_checkpoint(SequenceHandle needing) {
+    return impl_->drop_running_checkpoint(needing);
+}
+
+DeviceKVPages Program::idle_device_kv_pages() const noexcept {
+    return impl_->idle_device_kv_pages();
+}
+
 ReleaseResult Program::release_continuation(ContinuationHandle&& continuation) noexcept {
     return impl_->release_continuation(std::move(continuation));
 }

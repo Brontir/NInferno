@@ -134,10 +134,11 @@ struct GenerationOutcome {
 };
 
 // The output was cut short rather than finished by the model or a stop declaration: an output
-// limit, the context capacity, or a repetition loop.
+// limit, the context capacity, the device's memory, or a repetition loop.
 [[nodiscard]] inline bool output_was_cut(const GenerationOutcome& outcome) noexcept {
     return outcome.finish_reason == ninferno::FinishReason::OutputLimit ||
            outcome.finish_reason == ninferno::FinishReason::ContextCapacity ||
+           outcome.finish_reason == ninferno::FinishReason::DeviceMemory ||
            outcome.finish_reason == ninferno::FinishReason::Repetition;
 }
 

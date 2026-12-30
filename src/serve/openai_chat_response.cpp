@@ -172,6 +172,7 @@ const char* finish_reason(ninferno::FinishReason reason) {
     switch (reason) {
     case ninferno::FinishReason::OutputLimit:
     case ninferno::FinishReason::ContextCapacity:
+    case ninferno::FinishReason::DeviceMemory:
     case ninferno::FinishReason::Repetition:
         return "length";
     case ninferno::FinishReason::None:
@@ -185,6 +186,14 @@ const char* finish_reason(ninferno::FinishReason reason) {
 
 const char* chat_finish_reason(const GenerationOutcome& outcome) {
     return calls_end_turn(outcome) ? "tool_calls" : finish_reason(outcome.finish_reason);
+}
+
+// `length` is the only name the schema has for an answer the device's memory cut, and it reads as
+// the client's own limit. vLLM's `stop_reason` beside it says what ended the answer.
+void name_memory_cut(Json& choice, const GenerationOutcome& outcome) {
+    if (outcome.finish_reason == ninferno::FinishReason::DeviceMemory) {
+        choice["stop_reason"] = ninferno::finish_reason_name(outcome.finish_reason);
+    }
 }
 
 std::vector<ToolCall>
@@ -250,10 +259,12 @@ Json stream_choice(Json delta, Json finish_reason = nullptr, Json logprobs = nul
 std::string event(Json payload) { return "data: " + payload.dump() + "\n\n"; }
 
 std::string chunk(const OpenAIChatResponseIdentity& identity, Json delta, Json finish_reason,
-                  bool include_usage, Json timings = nullptr, Json logprobs = nullptr) {
+                  bool include_usage, Json timings = nullptr, Json logprobs = nullptr,
+                  const GenerationOutcome* outcome = nullptr) {
     Json payload       = base_payload(identity, "chat.completion.chunk");
     payload["choices"] = Json::array(
         {stream_choice(std::move(delta), std::move(finish_reason), std::move(logprobs))});
+    if (outcome != nullptr) { name_memory_cut(payload["choices"][0], *outcome); }
     if (include_usage) { payload["usage"] = nullptr; }
     if (!timings.is_null()) { payload["timings"] = std::move(timings); }
     return event(std::move(payload));
@@ -306,6 +317,7 @@ std::string make_chat_completion_response(const OpenAIChatResponseIdentity& iden
                                              {"refusal", nullptr}}
                                       : Json(nullptr)},
         {"finish_reason", Json(chat_finish_reason(outcome))}}});
+    name_memory_cut(payload["choices"][0], outcome);
     payload["usage"]   = usage_json(usage_from(outcome));
     payload["timings"] = timings_json(outcome_timings(outcome));
     return payload.dump();
@@ -336,14 +348,15 @@ Json OpenAIChatStream::opening(Json delta) {
     return delta;
 }
 
-std::string OpenAIChatStream::stream_event(Json delta, Json finish_reason, Json timings) {
+std::string OpenAIChatStream::stream_event(Json delta, Json finish_reason, Json timings,
+                                           const GenerationOutcome* outcome) {
     Json logprobs = nullptr;
     if (!pending_logprobs_.empty()) {
         logprobs          = Json{{"content", std::move(pending_logprobs_)}, {"refusal", nullptr}};
         pending_logprobs_ = Json::array();
     }
     return chunk(identity_, opening(std::move(delta)), std::move(finish_reason), include_usage_,
-                 std::move(timings), std::move(logprobs));
+                 std::move(timings), std::move(logprobs), outcome);
 }
 
 void OpenAIChatStream::note_logprobs(const std::vector<ServedLogprob>& entries) {
@@ -475,8 +488,8 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     }
     // The terminal event carries the final timings unless the usage chunk that follows does.
     const char* reason = chat_finish_reason(outcome);
-    events.push_back(
-        stream_event(Json::object(), reason, include_usage_ ? Json(nullptr) : final_timings));
+    events.push_back(stream_event(Json::object(), reason,
+                                  include_usage_ ? Json(nullptr) : final_timings, &outcome));
     if (include_usage_) {
         events.push_back(
             usage_chunk(identity_, usage_from(outcome), final_timings, usage_chunk_choice_));

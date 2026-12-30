@@ -70,7 +70,7 @@ private:
     nlohmann::json opening(nlohmann::json delta);
     // One stream event: its delta goes through opening(), so no event path can drop the role.
     std::string stream_event(nlohmann::json delta, nlohmann::json finish_reason,
-                             nlohmann::json timings);
+                             nlohmann::json timings, const GenerationOutcome* outcome = nullptr);
 
     OpenAIChatResponseIdentity identity_;
     std::string reasoning_;

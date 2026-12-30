@@ -1214,9 +1214,9 @@ public:
     // credited system prompt is never destroyed to widen an optional window; their order is
     // shared_eviction_key. Owners that hold none of the short pool's pages are skipped, and a
     // shared prefix a retained private entry aliases frees none (the Program counts exclusive
-    // pages), so it goes only after that entry. Known gaps, left to follow-ups: admission can
-    // demote a shared prefix's pages to Host where this releases it outright, and two idle owners
-    // that alias each other with no exclusive pages are not released. Returns the owners released.
+    // pages), so it goes only after that entry. Owners that hold pages only together are left to
+    // give_way_for_lease. A known gap: admission can demote a shared prefix's pages to Host where
+    // this releases it outright. Returns the owners released.
     template <class Pages> // of the pools: main, backend, ring (DeviceKVPages)
     std::uint32_t reclaim_device_kv_for_lease(Program& program, const Pages& full,
                                               const Pages& minimum) {
@@ -1263,18 +1263,7 @@ public:
                 }
             }
             if (victim) {
-                CatalogEntry& entry             = catalog_[*victim];
-                const std::uint32_t checkpoints = continuation_checkpoint_count(entry.summary);
-                const std::uint64_t id          = entry.id;
-                if (program.release_continuation(std::move(*entry.handle)).status !=
-                    ConsumeStatus::Consumed) {
-                    break;
-                }
-                erase_session_if_owner(id);
-                clear_catalog_entry(entry);
-                rebuild_prefix_index();
-                saturating_increment(context_stats_.pressure_private_owners_evicted);
-                record_checkpoint_drops(context_stats_, checkpoints);
+                if (!release_private_for_lease(program, *victim)) { break; }
                 count(victim_pages);
                 ++released;
                 continue;
@@ -1297,20 +1286,81 @@ public:
                     victim_pages   = pages;
                 }
             }
-            if (!victim) { break; }
-            SharedCatalogEntry& entry = shared_catalog_[*victim];
-            if (program.release_shared_prefix(std::move(*entry.handle)).status !=
-                ConsumeStatus::Consumed) {
-                break;
-            }
-            clear_shared_entry(entry);
-            rebuild_prefix_index();
-            saturating_increment(context_stats_.pressure_shared_owners_evicted);
-            record_checkpoint_drops(context_stats_, 1U);
+            if (!victim || !release_shared_for_lease(program, *victim)) { break; }
             count(victim_pages);
             ++released;
         }
         return released;
+    }
+
+    // What is left to give a lease that still lacks the pages of `lacking` when no owner frees any
+    // alone: one owner that takes part in holding them (Program::gives_way), an idle one before one
+    // that a running request started from, a conversation before a shared prefix, each in the order
+    // above; and where no owner does, one checkpoint of the running requests. For the caller to
+    // repeat while the lease is short: a step may free nothing yet. False where nothing is left, so
+    // that only running requests hold the pages.
+    template <class Pages>
+    bool give_way_for_lease(Program& program, SequenceHandle needing, const Pages& lacking) {
+        if (!std::holds_alternative<std::monostate>(transaction_)) { return false; }
+        for (const bool in_use : {false, true}) {
+            std::optional<std::uint32_t> victim;
+            std::pair<std::uint32_t, std::uint64_t> best{};
+            for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+                const CatalogEntry& entry = catalog_[slot];
+                if (entry.state != CatalogState::Catalogued || !entry.handle ||
+                    private_has_active_edge(slot) != in_use ||
+                    !program.gives_way(*entry.handle, lacking)) {
+                    continue;
+                }
+                const std::pair<std::uint32_t, std::uint64_t> key{expected_uses_of(entry),
+                                                                  entry.id};
+                if (!victim || key < best) {
+                    victim = slot;
+                    best   = key;
+                }
+            }
+            if (victim) {
+                if (in_use) {
+                    for (ActiveEntry& active : active_) {
+                        if (active.retained_private_source &&
+                            active.retained_private_source->slot == *victim) {
+                            active.retained_private_source.reset();
+                        }
+                    }
+                    program.forget_source(*catalog_[*victim].handle);
+                }
+                return release_private_for_lease(program, *victim);
+            }
+            SharedEvictionKey shared_best{};
+            for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
+                const SharedCatalogEntry& entry = shared_catalog_[slot];
+                if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
+                    entry.transaction_pins != 0 ||
+                    (shared_active_edge_count(slot) != 0) != in_use ||
+                    !program.gives_way(*entry.handle, lacking)) {
+                    continue;
+                }
+                const SharedEvictionKey key = shared_eviction_key(entry);
+                if (!victim || key < shared_best) {
+                    victim      = slot;
+                    shared_best = key;
+                }
+            }
+            if (victim) {
+                if (in_use) {
+                    for (ActiveEntry& active : active_) {
+                        std::erase_if(active.shared_sources, [&](const ActiveOwnerEdge& edge) {
+                            return edge.slot == *victim;
+                        });
+                    }
+                    program.forget_source(*shared_catalog_[*victim].handle);
+                }
+                return release_shared_for_lease(program, *victim);
+            }
+        }
+        if (lacking.ring == 0 || !program.drop_running_checkpoint(needing)) { return false; }
+        record_checkpoint_drops(context_stats_, 1U);
+        return true;
     }
 
     void mark_terminal_pending(LaneId lane) {
@@ -4105,6 +4155,35 @@ private:
         clear_catalog_entry(catalog_.at(active_[lane.value].publication_slot));
         reset_active_entry(active_[lane.value]);
         lanes_[lane.value] = LogicalLaneState::Free;
+    }
+
+    [[nodiscard]] bool release_private_for_lease(Program& program, std::uint32_t slot) {
+        CatalogEntry& entry             = catalog_[slot];
+        const std::uint32_t checkpoints = continuation_checkpoint_count(entry.summary);
+        const std::uint64_t id          = entry.id;
+        if (program.release_continuation(std::move(*entry.handle)).status !=
+            ConsumeStatus::Consumed) {
+            return false;
+        }
+        erase_session_if_owner(id);
+        clear_catalog_entry(entry);
+        rebuild_prefix_index();
+        saturating_increment(context_stats_.pressure_private_owners_evicted);
+        record_checkpoint_drops(context_stats_, checkpoints);
+        return true;
+    }
+
+    [[nodiscard]] bool release_shared_for_lease(Program& program, std::uint32_t slot) {
+        SharedCatalogEntry& entry = shared_catalog_[slot];
+        if (program.release_shared_prefix(std::move(*entry.handle)).status !=
+            ConsumeStatus::Consumed) {
+            return false;
+        }
+        clear_shared_entry(entry);
+        rebuild_prefix_index();
+        saturating_increment(context_stats_.pressure_shared_owners_evicted);
+        record_checkpoint_drops(context_stats_, 1U);
+        return true;
     }
 
     [[nodiscard]] static std::uint64_t session_hash(const CacheSessionKey& key) noexcept {

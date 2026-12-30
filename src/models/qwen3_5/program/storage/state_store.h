@@ -380,8 +380,12 @@ public:
     // copies. Whoever references a checkpoint keeps it: it moves to Host. Empty without a Host
     // tier.
     [[nodiscard]] std::vector<StateImageHandle> movable_checkpoints() const {
+        return host_ == nullptr ? std::vector<StateImageHandle>{} : device_checkpoints();
+    }
+
+    // The checkpoints whose Device image could go now, those used longest ago first.
+    [[nodiscard]] std::vector<StateImageHandle> device_checkpoints() const {
         std::vector<StateImageHandle> out;
-        if (host_ == nullptr) { return out; }
         for (std::uint32_t index = 0; index < objects_.size(); ++index) {
             if (can_leave_device(objects_[index])) {
                 out.push_back(StateImageHandle(this, index, objects_[index].generation));

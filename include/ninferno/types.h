@@ -1365,6 +1365,9 @@ enum class FinishReason : std::uint8_t {
     Cancelled,
     // The output repeated one short period (StopPolicy::repetition_window).
     Repetition,
+    // The device had no page of KV left for it, only running requests held them, and none of those
+    // could resume later (EngineOptions::kv_lease_window). Not a limit the request asked for.
+    DeviceMemory,
 };
 
 // The request log's spelling of each reason; the operational log and the CLI print it with spaces
@@ -1385,6 +1388,8 @@ enum class FinishReason : std::uint8_t {
         return "cancelled";
     case FinishReason::Repetition:
         return "repetition";
+    case FinishReason::DeviceMemory:
+        return "device_memory";
     }
     return "unknown";
 }

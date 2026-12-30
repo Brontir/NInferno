@@ -723,13 +723,16 @@ public:
 
     [[nodiscard]] Core::Submission submit(qwen::PreparedPromptData prompt, std::uint32_t tokens,
                                           bool reuse                         = true,
-                                          rt::ResolvedRequestOptions request = {}) {
+                                          rt::ResolvedRequestOptions request = {},
+                                          bool streamed                      = false) {
         request.execution.requested_output_tokens = tokens;
         request.execution.allow_prefix_reuse      = reuse;
         qwen::PreparedPrompt prepared         = qwen::FrontendTestAccess::make(std::move(prompt));
         const ninferno::PromptSummary summary = prepared.summary();
         return core_->submit(std::move(prepared), summary, 0.0, std::move(request),
-                             ninferno::OutputConsumerMode::Aggregate, {});
+                             streamed ? ninferno::OutputConsumerMode::Streaming
+                                      : ninferno::OutputConsumerMode::Aggregate,
+                             {});
     }
 
     [[nodiscard]] ninferno::GenerationResult run(qwen::PreparedPromptData prompt,

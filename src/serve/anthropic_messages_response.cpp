@@ -56,6 +56,7 @@ StopPresentation stop_presentation(const GenerationOutcome& outcome) {
     case ninferno::FinishReason::Repetition:
         return StopPresentation{.reason = "max_tokens"};
     case ninferno::FinishReason::ContextCapacity:
+    case ninferno::FinishReason::DeviceMemory: // no room for more context, not max_tokens
         return StopPresentation{.reason = "model_context_window_exceeded"};
     case ninferno::FinishReason::StopString:
         if (!outcome.matched_stop_string) {

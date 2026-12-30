@@ -514,6 +514,20 @@ public:
                page.active_references == 0 && page.source_pins == 0 && !page.destination_pinned;
     }
 
+    // Whether the page takes Device room for no running sequence.
+    [[nodiscard]] bool idle_on_device(LogicalKVPageHandle handle) const {
+        const Page& page = require(handle);
+        return page.active_references == 0 && page.device_replica.has_value();
+    }
+
+    [[nodiscard]] std::uint32_t idle_device_pages() const noexcept {
+        return static_cast<std::uint32_t>(
+            std::count_if(pages_.begin(), pages_.end(), [](const Page& page) {
+                return page.occupied && page.active_references == 0 &&
+                       page.device_replica.has_value();
+            }));
+    }
+
     void retain_active_reference(LogicalKVPageHandle handle) {
         Page& page = require(handle);
         if (page.active_references == std::numeric_limits<std::uint32_t>::max() ||

@@ -1886,7 +1886,7 @@ bool ProgramImpl::move_checkpoints_for_rings(std::uint32_t pages) {
         if (state_store->host_images(state) == 0) {
             std::optional<StateImageTransfer> transfer =
                 state_store->begin_device_to_host(state, device.transfer_stream);
-            if (!transfer) { break; }
+            if (!transfer) { continue; } // no room there: only those with a copy on Host go
             move.transfer.emplace(std::move(*transfer));
         }
         moves.push_back(std::move(move));
@@ -1898,6 +1898,150 @@ bool ProgramImpl::move_checkpoints_for_rings(std::uint32_t pages) {
     publish_checkpoint_moves(moves);
     advance_resource_revision();
     return true;
+}
+
+bool ProgramImpl::owner_gives_way(const SequenceKVBundle& kv,
+                                  std::span<const StateImageHandle> states,
+                                  const qwen3_5::DeviceKVPages& lacking) const {
+    const auto idle_pages = [](const KVAddressSpaceStore& addresses,
+                               const LogicalKVPageStore& pages, KVAddressSpaceHandle address) {
+        for (std::uint32_t page = 0; page < addresses.mapped_pages(address); ++page) {
+            if (pages.idle_on_device(addresses.logical_page(address, page))) { return true; }
+        }
+        return false;
+    };
+    if (lacking.main != 0 && idle_pages(*text_kv_addresses, *text_kv_pages, kv.text)) {
+        return true;
+    }
+    if (lacking.backend != 0 && kv.backend &&
+        idle_pages(*backend_kv_addresses, *backend_kv_pages, *kv.backend)) {
+        return true;
+    }
+    if (lacking.ring == 0) { return false; }
+    const auto holds_ring = [&](StateImageHandle state) {
+        return state_store->device_images(state).ring_pages != 0;
+    };
+    const std::vector<StateImageHandle> movable = state_store->movable_checkpoints();
+    const bool moves = std::any_of(movable.begin(), movable.end(), holds_ring);
+    return std::any_of(states.begin(), states.end(), [&](StateImageHandle state) {
+        return holds_ring(state) || (moves && state_store->host_images(state) != 0);
+    });
+}
+
+bool ProgramImpl::gives_way(const ContinuationHandle& continuation,
+                            const qwen3_5::DeviceKVPages& lacking) const noexcept {
+    if (!valid_continuation(continuation)) { return false; }
+    const std::uint32_t index = ContractAccess::index(continuation);
+    try {
+        if (!can_release_continuation_slot_strict(index)) { return false; }
+        const SequenceState& owner = continuation_states[index];
+        std::vector<StateImageHandle> states;
+        if (owner.endpoint_valid) { states.push_back(owner.state.read); }
+        if (owner.rewrite_state) { states.push_back(*owner.rewrite_state); }
+        for (const LongAnchorCheckpoint& anchor : owner.long_anchors) {
+            states.push_back(anchor.state);
+        }
+        return owner_gives_way(*owner.kv, states, lacking);
+    } catch (...) { return false; }
+}
+
+bool ProgramImpl::gives_way(const SharedPrefixHandle& shared,
+                            const qwen3_5::DeviceKVPages& lacking) const noexcept {
+    if (!valid_shared_prefix(shared)) { return false; }
+    const std::uint32_t index = ContractAccess::index(shared);
+    try {
+        if (!can_release_unused_prefix(index, SharedPrefixSlotRole::Catalogued)) { return false; }
+        const SharedPrefixState& owner = shared_prefix_states[index];
+        return owner_gives_way(*owner.kv, {&owner.state, 1}, lacking);
+    } catch (...) { return false; }
+}
+
+void ProgramImpl::forget_source(const ContinuationHandle& continuation) noexcept {
+    const std::uint32_t index = ContractAccess::index(continuation);
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        SequenceState& sequence = continuation_states[active_continuations[lane]];
+        if (sequence.branched_from == index) { sequence.branched_from.reset(); }
+    }
+    advance_resource_revision();
+}
+
+void ProgramImpl::forget_source(const SharedPrefixHandle& shared) noexcept {
+    const std::uint32_t index = ContractAccess::index(shared);
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        std::erase(continuation_states[active_continuations[lane]].shared_prefix_references, index);
+    }
+    shared_prefix_states[index].active_references = 0;
+    advance_resource_revision();
+}
+
+bool ProgramImpl::drop_running_checkpoint(SequenceHandle needing) {
+    if (!state_store || has_context_transaction() || !valid_sequence(needing)) { return false; }
+    std::vector<SequenceState*> running;
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        running.push_back(&continuation_states[active_continuations[lane]]);
+    }
+    const SequenceState& own = active_sequence(ContractAccess::lane(needing).value);
+    std::optional<StateImageHandle> dropped;
+    for (const StateImageHandle state : state_store->device_checkpoints()) {
+        std::uint32_t held = 0;
+        for (const SequenceState* const sequence : running) {
+            held += owned_checkpoint_references(*sequence, state);
+        }
+        if (held == 0 || held != state_store->checkpoint_references(state) ||
+            state_store->device_images(state).ring_pages == 0) {
+            continue;
+        }
+        const bool others = owned_checkpoint_references(own, state) == 0;
+        if (others || !dropped) { dropped = state; }
+        if (others) { break; }
+    }
+    if (!dropped) { return false; }
+    for (SequenceState* const sequence : running) {
+        if (sequence->rewrite_state == *dropped) {
+            state_store->release_checkpoint_reference(*dropped);
+            sequence->rewrite_state.reset();
+            sequence->rewrite_checkpoint        = {};
+            sequence->rewrite_checkpoint_hidden = {};
+        }
+        std::erase_if(sequence->long_anchors, [&](const LongAnchorCheckpoint& anchor) {
+            if (anchor.state != *dropped) { return false; }
+            state_store->release_checkpoint_reference(anchor.state);
+            return true;
+        });
+    }
+    if (!state_store->release(*dropped)) {
+        throw std::logic_error("a dropped checkpoint of a running sequence remained pinned");
+    }
+    advance_resource_revision();
+    return true;
+}
+
+qwen3_5::DeviceKVPages ProgramImpl::idle_device_kv_pages() const noexcept {
+    qwen3_5::DeviceKVPages out{.main = text_kv_pages->idle_device_pages()};
+    if (backend_kv_pages) { out.backend = backend_kv_pages->idle_device_pages(); }
+    if (!state_store) { return out; }
+    std::vector<StateImageHandle> running;
+    const auto count = [&](StateImageHandle state) {
+        if (state_store->valid(state) &&
+            std::find(running.begin(), running.end(), state) == running.end()) {
+            running.push_back(state);
+        }
+    };
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        const SequenceState& sequence = continuation_states[active_continuations[lane]];
+        count(sequence.state.write);
+        if (sequence.state.fork_pending) { count(sequence.state.read); }
+        if (sequence.reserved_state) { count(*sequence.reserved_state); }
+    }
+    out.ring = state_store->device_occupied().ring_pages;
+    for (const StateImageHandle state : running) {
+        out.ring -= state_store->device_images(state).ring_pages;
+    }
+    return out;
 }
 
 qwen3_5::DeviceKVPages

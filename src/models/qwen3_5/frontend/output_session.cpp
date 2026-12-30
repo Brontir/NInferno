@@ -768,7 +768,8 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
         throw std::invalid_argument("generated-token round exceeds the remaining budget");
     }
     if (limit_reason != FinishReason::OutputLimit &&
-        limit_reason != FinishReason::ContextCapacity) {
+        limit_reason != FinishReason::ContextCapacity &&
+        limit_reason != FinishReason::DeviceMemory) {
         throw std::invalid_argument("generated-token budget has an invalid limit reason");
     }
 
@@ -1144,6 +1145,7 @@ PublishedOutput OutputSession::commit_preview() {
         chat::ToolCallOutputDecoder::Terminal terminal = impl_->tool_call_output.finish(
             impl_->finish_reason == FinishReason::OutputLimit ||
                 impl_->finish_reason == FinishReason::ContextCapacity ||
+                impl_->finish_reason == FinishReason::DeviceMemory ||
                 impl_->finish_reason == FinishReason::Repetition || forced_stop,
             stop_text ? std::optional<std::string_view>(*stop_text) : std::nullopt);
         impl_->tool_calls                              = std::move(terminal.tool_calls);

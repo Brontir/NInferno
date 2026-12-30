@@ -27,9 +27,11 @@ public:
     }
 
     // Narrows the licensed output to a bounded completion (a settled KV lease): the request then
-    // ends with the limit reason this budget already carries.
+    // ends for want of device memory, not at a limit it or its context set.
     void cap_remaining(std::uint32_t limit) noexcept {
-        if (limit < remaining_) { remaining_ = limit; }
+        if (limit >= remaining_) { return; }
+        remaining_    = limit;
+        limit_reason_ = FinishReason::DeviceMemory;
     }
 
 private:

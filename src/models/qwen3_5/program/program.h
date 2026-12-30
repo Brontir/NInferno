@@ -1035,6 +1035,23 @@ public:
     retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept;
     [[nodiscard]] DeviceKVPages
     retained_device_kv_pages(const SharedPrefixHandle& shared) const noexcept;
+    // Whether releasing this cached owner is a step towards the pages of `lacking`, though it may
+    // return none by itself: it holds some that no running sequence reads, together with other
+    // owners, or the Host image that a checkpoint with ring pages could move into. A running
+    // request may have started from it (forget_source).
+    [[nodiscard]] bool gives_way(const ContinuationHandle& continuation,
+                                 const DeviceKVPages& lacking) const noexcept;
+    [[nodiscard]] bool gives_way(const SharedPrefixHandle& shared,
+                                 const DeviceKVPages& lacking) const noexcept;
+    // The running sequences no longer hold this owner in use. They need nothing of it: they map
+    // its KV pages themselves and have an image of their own.
+    void forget_source(const ContinuationHandle& continuation) noexcept;
+    void forget_source(const SharedPrefixHandle& shared) noexcept;
+    // Drops the checkpoint with ring pages that only running sequences hold, one that `needing`
+    // does not hold first, then the one used longest ago. False where there is none.
+    [[nodiscard]] bool drop_running_checkpoint(SequenceHandle needing);
+    // What the pools hold for no running sequence. It is nothing of a pool that cuts an answer.
+    [[nodiscard]] DeviceKVPages idle_device_kv_pages() const noexcept;
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;

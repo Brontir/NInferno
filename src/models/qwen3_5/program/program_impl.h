@@ -803,6 +803,14 @@ public:
     retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept;
     [[nodiscard]] qwen3_5::DeviceKVPages
     retained_device_kv_pages(const SharedPrefixHandle& shared) const noexcept;
+    [[nodiscard]] bool gives_way(const ContinuationHandle& continuation,
+                                 const qwen3_5::DeviceKVPages& lacking) const noexcept;
+    [[nodiscard]] bool gives_way(const SharedPrefixHandle& shared,
+                                 const qwen3_5::DeviceKVPages& lacking) const noexcept;
+    void forget_source(const ContinuationHandle& continuation) noexcept;
+    void forget_source(const SharedPrefixHandle& shared) noexcept;
+    [[nodiscard]] bool drop_running_checkpoint(SequenceHandle needing);
+    [[nodiscard]] qwen3_5::DeviceKVPages idle_device_kv_pages() const noexcept;
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
@@ -1574,6 +1582,13 @@ private:
     void settle_state_fork(SequenceState& sequence);
     [[nodiscard]] detail::PhysicalResources
     release_checkpoint_reference(StateImageHandle checkpoint) noexcept;
+    // Whether the prefix could be released if no running sequence held it in use.
+    [[nodiscard]] bool can_release_unused_prefix(std::uint32_t index,
+                                                 SharedPrefixSlotRole expected_role) const;
+    // Whether an owner of these states and pages gives way for `lacking` (gives_way).
+    [[nodiscard]] bool owner_gives_way(const SequenceKVBundle& kv,
+                                       std::span<const StateImageHandle> states,
+                                       const qwen3_5::DeviceKVPages& lacking) const;
     [[nodiscard]] bool can_release_shared_prefix_state(std::uint32_t index,
                                                        SharedPrefixSlotRole expected_role) const;
     [[nodiscard]] detail::PhysicalResources
