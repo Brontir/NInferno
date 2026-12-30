@@ -1,6 +1,9 @@
 // gemma4_attention_side_kernel: the attention kernel at the decode tiles of D = 128, for calls with
 // columns beside the chain (gemma4_attention's places). Its tiles, splits and sums are those of
-// gemma4_attention_kernel, and a column of the chain has the same bytes in both.
+// gemma4_attention_kernel, and a column of the chain has the same bytes in both, but in the later
+// row groups of a sliding layer: a side draft there may stand at the call's first place, so they
+// fold from its window on, and a tile that no row sees may round the last bit another way
+// (kernel.cuh, range_lo).
 #define NINFERNO_GEMMA4_SIDE_DECODE
 #include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/side_decode.h"
