@@ -33,7 +33,9 @@
 //             the round's bytes / bus). The load-path bound: hypot(the launch's weight bytes /
 //             bus, its activation L1 requests at a wavefront each), the two sharing the load path
 //             (ncu: each one's busy share of the call is its hypot share, #1287); the activation's
-//             requests counted for the call's T, not the tile's.
+//             requests counted for the call's T, not the tile's. In a step's price the L1 also
+//             holds the codebook's lookups (IQ1 to IQ3), as vec's load unit does: the wavefronts of
+//             32 unrelated entries (Settings::queue_law).
 //   ggml_mmq  launch + pre-pass + waves of 128-row tiles; a unit = max(its MMA issue, its loop's
 //             stall clocks) + bytes / bus; the stream-k fixup where it runs; the epilogue kernel.
 //   ggml_vec  two launches (quantizer, product) + L0 + rounds of the persistent grid; a round =
@@ -86,10 +88,10 @@ struct Settings {
     // two overlapping in part (price_mmq): what a round measures on Turing. The ranker's input
     // keeps the form its trees were grown on.
     bool mmq_apart = false;
-    // Whether a register-MMA call is priced as a closed network of queues (route_analyzer.cpp
-    // price_rmma_queue), where its weights are in the formats that law was scored on (Q4, Q5 and Q6
-    // by 64, BF16) and the board is sm_75 or later. For a price that is a time, a round's: what
-    // orders routes (rank, the ranker's features) was scored with the round law and keeps it.
+    // Whether the price is a time, a round's. Then a register-MMA call is a closed network of
+    // queues (route_analyzer.cpp price_rmma_queue) where that law was scored: Q4, Q5 and Q6 by 64,
+    // BF16 and ggml's blocks, sm_75 or later. And r8 and vec count what a codebook's lookups take.
+    // What orders routes (rank, the ranker's features) was scored without either and keeps that.
     bool queue_law = false;
 };
 

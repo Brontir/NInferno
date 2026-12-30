@@ -194,6 +194,29 @@ void staged() {
     }
 }
 
+// A step's price counts the wavefronts of a codebook's lookups. Raced on an RTX 2080 Ti, 17408 x
+// 5120 at four tokens; without them these calls came out 9 to 20 % too short.
+void codebook() {
+    const GpuFactsRow* row = find_gpu_facts(0x1e07);
+    const auto card        = row ? a::card_of(*row) : std::nullopt;
+    check(card.has_value(), "a card of the raced board");
+    if (!card) { return; }
+    const auto price = [&](QType qtype, bool step) {
+        return a::price_ns(*card, {.qtype = qtype, .n = 17408, .k = 5120, .tokens = 4}, "ggml_vec",
+                           {.launch = a::LaunchMode::Graph, .queue_law = step});
+    };
+    for (const auto& [qtype, us] :
+         {std::pair{QType::GGML_IQ1_S, 85.2}, std::pair{QType::GGML_IQ2_XXS, 102.2},
+          std::pair{QType::GGML_IQ2_S, 110.0}}) {
+        const auto step = price(qtype, true), order = price(qtype, false);
+        check(step && *step > 0.85e3 * us && *step < 1.2e3 * us,
+              "a codebook call's price is near its raced time");
+        check(step && order && *step > *order, "the ranking keeps the price it was fitted on");
+    }
+    const auto step = price(QType::GGML_Q4_K, true), order = price(QType::GGML_Q4_K, false);
+    check(step && order && *step == *order, "a block without a codebook looks nothing up");
+}
+
 void work() {
     const auto d   = board(0x2782); // 60 SMs
     const auto bus = a::launch_roofline(d, {.dram_bytes = 1008000});
@@ -267,6 +290,7 @@ int main() {
     compare();
     finite_w4a8();
     staged();
+    codebook();
     work();
     residency();
     return failures == 0 ? 0 : 1;
