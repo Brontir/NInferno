@@ -56,7 +56,8 @@ void Parameters::attach_expert_cache() {
         }
     }
     if (layers.empty()) { return; }
-    expert_cache = make_expert_cache(std::move(layers), expert_offload_load(options), model.backing());
+    expert_cache =
+        make_expert_cache(std::move(layers), expert_offload_load(options), model.backing());
 }
 
 Parameters::Parameters(const Model& source)

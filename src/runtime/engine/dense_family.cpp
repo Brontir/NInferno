@@ -78,12 +78,11 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
         StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
         // --activations exact: BF16 activations on every projection, and (below) the invariant
         // route profile on every call.
-        loaded->model =
-            models::dense::Model::load(options.artifact_path, device,
-                                       options.activations == ActivationMode::Exact
-                                           ? models::dense::ActivationProfile::A16
-                                           : models::dense::ActivationProfile::Artifact,
-                                       models::expert_offload_load(options));
+        loaded->model = models::dense::Model::load(options.artifact_path, device,
+                                                   options.activations == ActivationMode::Exact
+                                                       ? models::dense::ActivationProfile::A16
+                                                       : models::dense::ActivationProfile::Artifact,
+                                                   models::expert_offload_load(options));
         if (dflash) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(

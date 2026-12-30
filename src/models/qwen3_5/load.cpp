@@ -70,7 +70,9 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
         out.text = loading::bind_text(bindings, text, options, config.mtp);
     }
     if (config.vision) { out.vision = loading::bind_vision(bindings, *config.vision, text); }
-    if (config.mtp && !out.qwen4) { out.mtp = loading::bind_mtp(bindings, text, out.text, options); }
+    if (config.mtp && !out.qwen4) {
+        out.mtp = loading::bind_mtp(bindings, text, out.text, options);
+    }
     if (config.draft) {
         out.draft = loading::bind_draft(bindings, *config.draft, text, out.text,
                                         std::string(options.speculative_component()));
