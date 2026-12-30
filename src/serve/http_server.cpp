@@ -902,7 +902,7 @@ void HttpServer::run_supervisor() {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const Clock::time_point now      = Clock::now();
         const ninferno::RuntimeStats stats = service_->runtime_stats();
-        const bool stalled               = monitor.update(stats, now);
+        const bool stalled                 = monitor.update(stats, now);
         // A kept thread silent past its ttl-ms falls to the private weight (cache_hint.h), on the
         // releaser's thread: the release waits for the executor between rounds, and a round that
         // hangs must not stop this one (#408). A turn still running under the keep publishes its

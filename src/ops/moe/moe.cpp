@@ -1791,7 +1791,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     {
         GemmArgs args     = grouped;
-        args.w            = weight_args(w.gate_up);
+        args.w                 = weight_args(w.gate_up);
         args.expert_codes      = gate_up_table;
         args.table_experts     = g.experts;
         args.x                 = gate_up_x;
@@ -1799,13 +1799,13 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.packed_token = static_cast<const int*>(ws.packed_token.data);
         args.rows         = g.inter;
         const bool gated  = c.activation != MoeActivation::Relu2;
-        args.expert_rows  = gated ? 2 * g.inter : g.inter;
+        args.expert_rows       = gated ? 2 * g.inter : g.inter;
         const bool interleaved = gated && c.gate_up_layout == MoeGateUpLayout::Interleaved;
         args.row_step     = interleaved ? 2 : 1;
         args.up_offset    = interleaved ? 1 : g.inter; // GateUp's second set (Up has one)
         args.bias         = w.gate_up_bias.data;
         args.bias_bf16    = w.gate_up_bias.dtype == DType::BF16;
-        args.activation   = static_cast<int>(c.activation);
+        args.activation        = static_cast<int>(c.activation);
         args.relu2_clamp       = c.activation == MoeActivation::Relu2 ? c.relu2_clamp : 0.0F;
         args.alpha        = c.alpha;
         args.limit        = c.limit;
@@ -1819,10 +1819,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xh        = ws.x_h.data;
             args.ldxh      = g.input;
             args.sub_tiles = p.job_columns / kVoltaHmmaSlots;
-            launch_moe_volta_hmma(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, args,
-                                  dim3(blocks(g.inter, kVoltaHmmaRows),
-                                       static_cast<unsigned>(jobs * args.sub_tiles)),
-                                  stream);
+            launch_moe_volta_hmma(
+                generic::codec_of(w.gate_up), is_frag(w.gate_up), first, args,
+                dim3(blocks(g.inter, kVoltaHmmaRows), static_cast<unsigned>(jobs * args.sub_tiles)),
+                stream);
         } else if (p.w4a8_gate_up) {
             const auto xq  = w4a8_buffers(ws.x_codes, ws.x_scales, ws.x_sums);
             const bool mx  = mx8_banks(w);
@@ -1856,8 +1856,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = sub_tiles(p.gate_up_schedule);
-            launch_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first,
-                        p.gate_up_schedule, args,
+            launch_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, p.gate_up_schedule,
+                        args,
                         dim3(blocks(g.inter, s.rows_per_cta()),
                              static_cast<unsigned>(jobs * args.sub_tiles)),
                         stream);

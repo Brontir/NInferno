@@ -261,9 +261,9 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                 w.router_bias  = optional_tensor(m.router_bias);
                 const auto gate_up = bank(m.gate_up, "gate/up");
                 const auto down    = bank(m.down, "down");
-                w.gate_up       = gate_up.weight;
+                w.gate_up          = gate_up.weight;
                 w.down          = down.weight;
-                w.expert_policy = loading::expert_policy(gate_up, down);
+                w.expert_policy    = loading::expert_policy(gate_up, down);
                 w.gate_up_bias = optional_tensor(m.gate_up_bias);
                 w.down_bias    = optional_tensor(m.down_bias);
                 if (m.shared_gate_up) {

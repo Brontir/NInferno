@@ -287,7 +287,7 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
         split_divisors(l.down, H, seed + 13);
     }
     l.weights.router  = l.router.weight;
-    l.weights.gate_up = l.gate_up.weight;
+    l.weights.gate_up       = l.gate_up.weight;
     l.weights.down    = l.down.weight;
     l.weights.expert_policy = c.expert_policy;
     if ((l.has_router_bias = c.router_bias)) {

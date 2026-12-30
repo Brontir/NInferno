@@ -319,7 +319,7 @@ MoeWeights prepare_moe_weights(const WeightInput& router, const WeightInput& sha
     // The routed experts take A8 only where every expert projection allows it, and keep A4 where
     // one allows that (moe_policy: the grouped W4A8 leaves A4 NVFP4 banks on A16 where W4A4
     // kernels exist, moe.cpp w4a8_bank_refusal).
-    out.expert_policy         = moe_policy(gate_up.policy, down.policy);
+    out.expert_policy = moe_policy(gate_up.policy, down.policy);
     // The shared gate and up rows: one parent, or a weight each where the file stores them in two
     // formats (a GGUF mixed tensor by tensor, ISTA-DASLab's Qwen3.8-Flash-Next).
     const std::array shared_rows{shared_gate, shared_up};

@@ -330,9 +330,12 @@ void schedules_read() {
         expect(rows.size() == kf::snapshot_header(arch)->kernels,
                name + ": " + std::to_string(rows.size()) + " rows read");
         int with = 0, without = 0, bad = 0;
+        [[maybe_unused]] int unchained = 0;
         std::string first;
         for (const auto& f : rows) {
             if (!f.loop) continue;
+            // Schema 6: every trip waits for its weight, if for a part of a latency.
+            if (!f.loop->stream || f.loop->stream->chain.value_or(0) <= 0) ++unchained;
             if (!f.loop->schedule) {
                 ++without;
                 continue;
@@ -354,6 +357,10 @@ void schedules_read() {
                name + ": " + std::to_string(without) + " loop rows without a schedule");
         expect(bad == 0,
                name + ": " + std::to_string(bad) + " schedules out of bounds, first " + first);
+#ifndef _WIN32 // the Windows snapshots are schema 5 yet (DECISIONS 317)
+        expect(unchained == 0,
+               name + ": " + std::to_string(unchained) + " loops without a chain of latencies");
+#endif
         std::cout << name << ": " << rows.size() << " rows, " << with << " with a schedule\n";
     }
 }
