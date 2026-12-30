@@ -21,6 +21,7 @@
 #include "core/moe_w4a8_blocks.h"
 #include "core/weight_view.h"
 #include "spec/artifact_round_facts.h"
+#include "spec/manifest.h"
 #include "spec/pairs.h"
 
 #include <cuda_runtime.h>
@@ -2313,6 +2314,23 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
         dir.uses.contains({std::string("proposal/head"), std::string("dflash/final_hidden")});
     out.model.proposal_serves_dflash2 =
         dir.uses.contains({std::string("proposal/head"), std::string("dflash2/final_hidden")});
+    // What a drafter's own leading rows take of it (qwen3_5 bind_proposal loads no others).
+    const spec::ProposalRows proposal_rows = spec::artifact_proposal_rows(dir);
+    const auto loaded                      = [&](std::uint64_t rows) {
+        std::uint64_t taken = 0;
+        for (const char* name : {"proposal/head", "proposal/token_ids"}) {
+            const auto bound = dir.bindings.find(name);
+            if (rows == 0 || bound == dir.bindings.end()) { continue; }
+            const auto& tensor = dir.tensor(bound->second.parts.at(0).object);
+            const auto layout  = artifact::parse_layout(tensor.layout);
+            const auto whole =
+                weight_geometry(artifact::parse_format(tensor.format), layout, tensor.shape);
+            taken += weight_row_prefix(whole, rows).value_or(whole).bytes;
+        }
+        return taken;
+    };
+    out.model.proposal_mtp_bytes    = loaded(proposal_rows.of("mtp"));
+    out.model.proposal_dflash_bytes = loaded(proposal_rows.of("dflash"));
     out.shape.builtin_mtp       = out.shape.builtin_mtp || dir.components.contains("mtp");
     // A Qwen artifact's own DFlash drafter (its dflash or dflash2 component).
     for (const char* component : {"dflash", "dflash2"}) {

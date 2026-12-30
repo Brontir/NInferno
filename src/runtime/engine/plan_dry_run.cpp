@@ -770,7 +770,8 @@ PlanModelFacts ladder_facts(const PlanModelFacts& model) {
     out.params = out.weight_elements = 0;
     out.weight_bytes = out.drafter_bytes = out.mtp_bytes = out.own_drafter_bytes = 0;
     out.weight_basis                                                             = {};
-    out.proposal_bytes = out.head_bytes = out.embedding_bytes = out.token_table_bytes = 0;
+    out.proposal_bytes = out.proposal_mtp_bytes = out.proposal_dflash_bytes = 0;
+    out.head_bytes = out.embedding_bytes = out.token_table_bytes = 0;
     out.proposal_serves_mtp = out.proposal_serves_dflash = out.proposal_serves_dflash2 = false;
     out.routed_expert_bytes = out.mtp_routed_expert_bytes = 0;
     out.vision_bytes = out.host_table_bytes = out.gguf_data_offset = 0;
@@ -1235,16 +1236,15 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     // speculation names).
     const SpeculativeBackend backend = options.speculative.backend;
     // The proposal head only when it drafts: asked for, or under a drafter it serves with no
-    // separate one in its place (product::model_draft_head).
+    // separate one in its place (product::model_draft_head), and then the rows that one reads.
+    const bool head = options.speculative.proposal_head == ProposalHead::Optimized ||
+                      (options.speculative.drafter.empty() && model.proposal_serves(backend));
     const std::uint64_t unloaded =
         (backend != SpeculativeBackend::Mtp ? model.mtp_bytes : 0) +
         (backend != SpeculativeBackend::DFlash && backend != SpeculativeBackend::DFlash2
              ? model.own_drafter_bytes
              : 0) +
-        (options.speculative.proposal_head == ProposalHead::Optimized ||
-                 (options.speculative.drafter.empty() && model.proposal_serves(backend))
-             ? 0
-             : model.proposal_bytes);
+        (model.proposal_bytes - (head ? model.proposal_loaded(backend) : 0));
     out.weight_bytes = (model.weight_bytes > unloaded ? model.weight_bytes - unloaded : 0) +
                        model.drafter_bytes + (options.enable_vision ? model.vision_bytes : 0);
     out.free_after_weights =

@@ -133,10 +133,9 @@ struct DraftWeights {
 struct ProposalWeights {
     WeightId head;
     std::optional<WeightId> token_ids;
+    // The rows the loaded drafter reads, and all that is loaded: the artifact's, or the leading
+    // ones where it names the drafter's own (proposal.drafter_rows).
     std::uint32_t rows = 0;
-    // The rows the loaded drafter reads: `rows`, or fewer where the artifact names its own
-    // (proposal.drafter_rows), the head's leading rows and ids.
-    std::uint32_t draft_rows = 0;
     std::vector<std::int32_t> global_token_ids;
 };
 
