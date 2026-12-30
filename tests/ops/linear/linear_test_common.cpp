@@ -472,15 +472,16 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
                                                               invocation.t))
                 ? ActivationCompute::A8
                 : activation_compute;
-        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule
-        // has it: its outputs are the sums of what that tile's quantizer makes of the activation.
-        const auto ring = ops::detail::generic::ring_verify_answer(
-            ops::detail::generic::resolve_ask(invocation.t, false),
+        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule or
+        // the ranking gives it: its outputs are the sums of what that tile's quantizer makes of the
+        // activation.
+        const auto taken = ops::detail::generic::select_route(
             {weight.qtype, invocation.policy, shape.n, shape.k,
              ops::detail::generic::Epilogue::Store},
-            weight);
-        const bool int8_ring = weight.qtype == QType::NVFP4 && ring &&
-                               ring->schedule != ops::detail::generic::kRingExact;
+            weight, invocation.t, false);
+        const bool int8_ring = weight.qtype == QType::NVFP4 &&
+                               taken.family == ops::detail::generic::Family::RingMma &&
+                               taken.schedule != ops::detail::generic::kRingExact;
         GuardedOutput output(checked_elements(shape.n, invocation.t, "guarded output"));
         Tensor input(device_activation.p, DType::BF16, {shape.k, invocation.t});
         Tensor destination(output.data(), DType::BF16, {shape.n, invocation.t});

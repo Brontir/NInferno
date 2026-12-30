@@ -277,10 +277,16 @@ bool wide_outside_round(const Ask& ask, QType qtype) {
     return ask.lanes == 0 && qtype == QType::NVFP4 && ask.tokens >= kPrefillBandMinTokens;
 }
 
-std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
-                                        const Weight& weight) {
+std::optional<Route> ring_verify_ruled(const Ask& ask, const Problem& problem,
+                                       const Weight& weight) {
     if (ask.prefill() || wide_outside_round(ask, problem.qtype)) return std::nullopt;
     return ring_verify_route(problem, weight, ask.tokens, ask.followed);
+}
+
+std::optional<Route> ring_verify_answer(const Ask& ask, const Problem& problem,
+                                        const Weight& weight) {
+    const auto ring = ring_verify_ruled(ask, problem, weight);
+    return ring && ranking_answers_ring(ask, problem, weight, *ring) ? std::nullopt : ring;
 }
 
 std::optional<int> nvfp4_wide_k_warps(const Ask& ask, const Problem& problem,

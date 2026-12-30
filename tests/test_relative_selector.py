@@ -15,7 +15,7 @@ import relative_fit_trees
 
 BOARDS = {75: 0x1E07, 86: 0x2204, 89: 0x2782, 120: 0x2C02}
 TILE = "rmma.m1.n1.w1x4"
-# The rule that gives the ring tile a verify whole, ahead of the ranking and of the evidence walk.
+# The rule that gives the ring tile a verify whole where the ranking leaves the call to it.
 RING = "ring-verify-rule"
 
 
@@ -88,8 +88,10 @@ class RelativeSelector(unittest.TestCase):
         if diagnostic:
             self.assertEqual(abstain, "unverified")
         if answer["authority"] == RING:
-            # The ranking is listed all the same.
+            # The ranking is listed all the same. It has the call where it trusts its order and
+            # the tile is in it.
             self.assertTrue(answer["executed"].startswith("ring"))
+            self.assertTrue(abstain != "none" or answer["asked"] not in routes)
         elif abstain == "none":
             self.assertEqual(answer["authority"], "relative")
             self.assertEqual(answer["evidence"], "predicted")
@@ -458,16 +460,15 @@ class RelativeSelector(unittest.TestCase):
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                # The ring tile is raced for the next fit and ranked by none. It needs a workspace
-                # and an sm_80 board, and only the schedule of its rule is in the menu.
+                # The ring tile needs a workspace and an sm_80 board, and only the schedule of its
+                # rule is in the menu.
                 rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
                 if "workspace_bytes" in q or reply["fit_arch"] < 80:
                     self.assertEqual(rings, [])
                 else:
                     self.assertIn(rings, (["ring"], ["ring.rows"]))
-                self.assertCountEqual(reply["fit_undescribed"], rings)
-                self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],
-                                      reply["shortlist"])
+                self.assertEqual(reply["fit_undescribed"], [])
+                self.assertCountEqual(reply["fit_candidates"], reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
 
     def test_features_are_independent_ordered_and_nullable(self):
@@ -492,7 +493,7 @@ class RelativeSelector(unittest.TestCase):
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 63)
+            self.assertEqual(len(vector), 68)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
         # A format is described whether or not the fit holds it, so its races can be collected.

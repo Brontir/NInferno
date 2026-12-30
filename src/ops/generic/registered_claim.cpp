@@ -40,7 +40,8 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
     const Ask ask = resolve_ask(tokens, false);
-    if (ring_verify_answer(ask, problem, weight)) return RegisteredClaim::RingVerify;
+    // The generic path has the calls of the tile's rule, whichever of its routes it gives them.
+    if (ring_verify_ruled(ask, problem, weight)) return RegisteredClaim::RingVerify;
     if (dueled_over_own(ask, problem, weight)) return RegisteredClaim::Duel;
     return ranked_over_own(ask, problem, weight) ? RegisteredClaim::RingBand
                                                  : RegisteredClaim::Owned;

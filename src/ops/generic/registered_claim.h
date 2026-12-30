@@ -25,7 +25,7 @@ enum class RegisteredClaim {
     OwnedPrefillW4a8, // an NVFP4 prefill under A8 but not A4 (owned_prefill_w4a8)
     VoltaTiled,       // the tiled tensor-core route without mma.sync (volta_generic_owns)
     Bf16Emulated,     // a decode or verify call without a BF16 MMA (owned_bf16_emulated)
-    RingVerify,       // the ring tile takes the width whole (ring_verify_route)
+    RingVerify,       // the ring tile's rule has the call (ring_verify_ruled)
     RingBand,         // it leaves the width to the ranking (ranked_over_own)
     Duel,             // a route this board's own timing put before the shape's kernel: a duel's
                       // winner, or the tile its rounds gave the call (dueled_over_own)

@@ -5,6 +5,7 @@
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
+#include "ops/generic/route_duel.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/relative_score.h"
 #include "ops/generic/route_authorities.h"
@@ -106,6 +107,8 @@ std::vector<RelativeCandidate> rank(const DeviceClass& d, const Problem& p, cons
     admitted(p, w, tokens, k_warps, [&](Route r) {
         // No race holds the kernel of 4-bit activations, and no round takes it (w4a4_rule).
         if (r.family == Family::W4a4Mma) return;
+        // Beside a companion the rounds decide about the ring tile (rounds_tile).
+        if (followed_by_companion(r)) return;
         const auto score = relative_score(d, p, tokens, r);
         if (score && std::isfinite(*score)) candidates.push_back({r, *score});
     });
@@ -224,7 +227,8 @@ std::span<const RelativeCandidate> ranked(const DeviceClass& d, const Ask& ask, 
                                 alignment(w.qdata),
                                 alignment(w.qhigh),
                                 alignment(w.scales),
-                                group_sums_plane_enabled()};
+                                group_sums_plane_enabled(),
+                                beside_companion()};
 
     struct Cache {
         int ordinal = -1;
@@ -336,6 +340,15 @@ std::vector<RelativeCandidate> relative_shortlist(const Ask& ask, const Problem&
     if (!device) return {};
     const auto list = ranked(*device, ask, problem, weight);
     return {list.begin(), list.end()};
+}
+
+bool ranking_answers_ring(const Ask& ask, const Problem& problem, const Weight& weight,
+                          Route ring) {
+    // The companion follows the tile's marks, and no other kernel leaves it any.
+    if (ask.followed && ring.schedule != kRingExact) return false;
+    if (!relative_route(ask, problem, weight)) return false;
+    const auto list = relative_candidates(ask, problem, weight);
+    return std::ranges::find(list, ring, &RelativeCandidate::route) != list.end();
 }
 
 std::string_view relative_abstain_name(RelativeAbstain reason) noexcept {
