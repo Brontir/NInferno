@@ -3934,18 +3934,20 @@ int main(int argc, char** argv) {
                 c.epilogue       = ops::MoeEpilogue::Store;
                 failures += check_relocation(c, situ ? 98U : 99U, {1, 2, 5, 8, 24, 40});
             }
-            // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of each
-            // kernel that adds them).
+            // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of
+            // each kernel that adds them).
             {
-                Case oss          = oss_like();
-                oss.hidden        = 512;
-                oss.router_bias   = true;
-                std::uint32_t at  = 200;
-                for (const auto& [gate_up, down] :
-                     {std::pair{QType::MXFP4, QType::MXFP4}, {QType::GGML_Q4_K, QType::GGML_Q6_K},
-                      {QType::GGML_IQ3_XXS, QType::GGML_IQ3_S},
-                      {QType::GGML_IQ2_XS, QType::GGML_IQ2_S}, {QType::GGML_Q2_0, QType::GGML_Q2_0},
-                      {QType::NVFP4, QType::NVFP4}, {QType::BF16, QType::BF16}}) {
+                Case oss         = oss_like();
+                oss.hidden       = 512;
+                oss.router_bias  = true;
+                std::uint32_t at = 200;
+                for (const auto& [gate_up, down] : {std::pair{QType::MXFP4, QType::MXFP4},
+                                                    {QType::GGML_Q4_K, QType::GGML_Q6_K},
+                                                    {QType::GGML_IQ3_XXS, QType::GGML_IQ3_S},
+                                                    {QType::GGML_IQ2_XS, QType::GGML_IQ2_S},
+                                                    {QType::GGML_Q2_0, QType::GGML_Q2_0},
+                                                    {QType::NVFP4, QType::NVFP4},
+                                                    {QType::BF16, QType::BF16}}) {
                     oss.label   = std::string("offload biased ") + qname(gate_up);
                     oss.gate_up = gate_up;
                     oss.down    = down;

@@ -195,10 +195,10 @@ struct GemmArgs {
     // at expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
     // (scale plane) instead of the bank, each plane's row l at local row l * row_step (+ up_offset)
     // of its base, with the bank's row bytes per plane; the entries of a plane the bank lacks are
-    // not read. table_experts is E. An NVFP4 bank's divisors and the experts' biases stay the bank's
-    // (moe_expert_planes, moe_bias_row).
-    // Null: every expert in the bank. Last in the struct, so the fields above
-    // keep master's parameter offsets and the plain kernels master's code (#1571).
+    // not read. table_experts is E. An NVFP4 bank's divisors and the experts' biases stay the
+    // bank's (moe_expert_planes, moe_bias_row). Null: every expert in the bank. Last in the struct,
+    // so the fields above keep master's parameter offsets and the plain kernels master's code
+    // (#1571).
     const std::uint8_t* const* expert_codes = nullptr;
     int table_experts                       = 0;
     // Relu2's soft cap (MoeConfig::relu2_clamp; the Up stage only, moe_up_activation). After the
@@ -956,8 +956,8 @@ __device__ __forceinline__ auto moe_expert_planes(const GemmArgs& a, int expert)
     }
 }
 
-// Where the bias of a row stands (GemmArgs::bias): a relocated expert's rows count from 0 of its own
-// planes, and the biases stay the bank's.
+// Where the bias of a row stands (GemmArgs::bias): a relocated expert's rows count from 0 of its
+// own planes, and the biases stay the bank's.
 template <bool kRelocated>
 __device__ __forceinline__ std::int64_t moe_bias_row(const GemmArgs& a, int expert,
                                                      std::int64_t row) {
