@@ -1437,6 +1437,10 @@ the four marker slots: when a request also carries the most explicit breakpoints
 explicit one is dropped, as for the last-content candidate. `prompt_cache_options.mode: "explicit"`
 never adds it. `--no-auto-system-shared-prefix` turns it off for both protocols.
 
+Requests sent at once that begin alike (an agent's subtasks) read the shared beginning once: the
+others wait while the first one is read, and a full cache then makes room for that beginning as it
+does for a client's own marker.
+
 ## 8. OpenAI Responses Core
 
 NInferno implements the typed-Item and semantic-event core of the OpenAI
@@ -1898,6 +1902,10 @@ and Anthropic SSE.
 - Request-level `cache_control` targets the last cacheable block. It merges with an explicit
   breakpoint at the same target and TTL, conflicts at the same target with a different TTL, and
   needs an available fifth slot when four different explicit targets already exist.
+- **Claude Code's auto mode** has each action checked by a request of its own, whose transcript grows
+  in front of a closing `</transcript>` block. That block gets a breakpoint before it when the last
+  User turn holds a `<transcript>` block as well and one of the four slots is free, so the next check
+  reads the new action and the instructions only. The prompt is unchanged.
 - TTL must be `5m` or `1h`. It is a protocol hint, not a wall-clock residency guarantee.
 - NInferno maps representable boundaries to exact prompt frontiers and ignores a legal but
   unrepresentable advisory boundary without changing the prompt. Reuse still requires exact rendered

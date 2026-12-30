@@ -1516,9 +1516,22 @@ private:
             throw std::logic_error("committed capture offer has invalid Engine ownership");
         }
         std::uint64_t waiting = 0;
+        std::vector<std::shared_ptr<Request>> next; // the requests the lanes take next
         {
             std::lock_guard lock(queue_mutex_);
             waiting = pending_.size();
+            next.assign(pending_.begin(),
+                        pending_.begin() + static_cast<std::ptrdiff_t>(
+                                               std::min<std::size_t>(waiting, max_concurrency_)));
+        }
+        std::vector<const BasePlan*> next_plans;
+        for (const std::shared_ptr<Request>& candidate : next) {
+            if (!candidate->options.execution.allow_prefix_reuse) { continue; }
+            // A prompt that cannot be planned is refused where it is admitted.
+            try {
+                ensure_base_plan(candidate);
+                next_plans.push_back(&*candidate->base_plan);
+            } catch (const std::exception&) {}
         }
         std::uint64_t blocked = waiting;
         for (const auto& active : slots_) {
@@ -1536,7 +1549,7 @@ private:
         const auto decision_started = std::chrono::steady_clock::now();
         const auto reserved         = resources_.reserve_active_capture(
             *instance_.program, *request->lane, std::move(offer), saturate(blocked),
-            saturate(waiting), CancellationFlagView{&request->cancelled});
+            saturate(waiting), CancellationFlagView{&request->cancelled}, next_plans);
         if (const std::uint32_t targets = resources_.last_capture_targets(); targets != 0) {
             const auto elapsed =
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
