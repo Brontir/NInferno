@@ -379,6 +379,26 @@ bool inkling2_scales_left_out(const std::filesystem::path& artifact, int revisio
     return false;
 }
 
+// Revision 15: an artifact from a GGUF whose experts' gates and ups have two formats, stored a
+// matrix at a time: the Engine reads a bank and refused to start on it.
+bool experts_apart(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 15) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        if (!report.contains("gguf")) { return false; }
+        for (const auto& method : report.at("methods")) {
+            const auto& names = method.at("parameters");
+            if (names.size() == 1 &&
+                names[0].get_ref<const std::string&>().ends_with("/experts/0/gate")) {
+                return true;
+            }
+        }
+    } catch (const std::exception&) { return false; }
+    return false;
+}
+
 // Revision 16: an artifact of Gemma 4 12B from a GGUF, made without the list of tokens the model
 // may never generate. Its report does not say whether the file had one; every known file has.
 bool gemma4_suppressed_left_out(const std::filesystem::path& artifact, int revision) {
@@ -411,6 +431,7 @@ Standing standing_of(const std::filesystem::path& artifact) {
                qwen4_gguf_normalizer_outdated(artifact, stamp.revision) ||
                qwen4_mtp_block_outdated(artifact, stamp.revision) ||
                inkling2_scales_left_out(artifact, stamp.revision) ||
+               experts_apart(artifact, stamp.revision) ||
                gemma4_suppressed_left_out(artifact, stamp.revision)) {
         return out;
     } else {

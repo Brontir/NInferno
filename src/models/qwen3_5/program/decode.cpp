@@ -254,9 +254,11 @@ bool observe_watchdog(RequestControl& request) {
 // stopped, it would verify its columns there without drafts and save only its share of the draft
 // phase while emitting one token per step instead of its tokens per round (Nemotron-H MTP on gb202
 // tripped at 58-66 % acceptance and rode at 142 tok/s against 216 plain; Qwen3.6 35B-A3B DFlash
-// rows tripped at about 2.8 tokens per round at C=2..8 and rode the rest of their requests). Its
-// drafting then stops only below `shared_floor` (SpeculativeOptions::shared_trip_floor; 0 when the
-// round was not shared), else the watchdog judges again after the next round.
+// rows tripped at about 2.8 tokens per round at C=2..8 and rode the rest of their requests). It
+// keeps drafting there, whatever its rate, and its watchdog judges again after the next round:
+// drafts cost a shared round nothing that a stopped row would save it, and the rows stop together
+// once each of them would (DECISIONS 319). `shared_floor`: SpeculativeOptions::shared_trip_floor,
+// 0 when the round was not shared.
 void apply_watchdog_trip(RequestControl& request, double shared_floor) {
     auto& stats         = request.speculative_stats;
     const auto rounds   = static_cast<std::int64_t>(request.judged_rounds);
@@ -284,7 +286,7 @@ void apply_watchdog_trip(RequestControl& request, double shared_floor) {
         stats.final_draft_window = step.draft_tokens;
         return;
     }
-    if (shared_floor > 1.0 && request.watchdog.rolling_tokens_per_round() >= shared_floor) {
+    if (shared_floor >= 1.0 && request.watchdog.rolling_tokens_per_round() >= shared_floor) {
         request.watchdog.rearm();
         stats.shared_trip_deferrals += 1;
         return;

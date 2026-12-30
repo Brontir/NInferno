@@ -95,7 +95,11 @@ ninferno_label_tests(ninferno_moe_int8_test LABELS gpu)
 # tickets (#882).
 add_test(NAME ninferno_moe_streams_test COMMAND ninferno_moe_test --part streams)
 ninferno_label_tests(ninferno_moe_streams_test LABELS gpu)
-list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_int8_test ninferno_moe_streams_test)
+# Experts whose gates and ups are two banks of two formats (MoeWeights::up).
+add_test(NAME ninferno_moe_halves_test COMMAND ninferno_moe_test --part halves)
+ninferno_label_tests(ninferno_moe_halves_test LABELS gpu)
+list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_int8_test ninferno_moe_streams_test
+  ninferno_moe_halves_test)
 set_tests_properties(${ninferno_moe_runs} PROPERTIES SKIP_RETURN_CODE 77)
 
 ninferno_add_op_test(ninferno_linear_topk_test

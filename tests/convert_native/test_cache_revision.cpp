@@ -119,6 +119,30 @@ void inkling2_scales(const std::filesystem::path& dir) {
           "another model's is current");
 }
 
+// Revision 15: experts whose gates and ups have two formats, stored a matrix at a time.
+void experts_apart(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, const std::string& gates,
+                          bool gguf = true) {
+        const auto path = dir / ("experts-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": "qwen3_5_moe_text"}}}, )"
+            << (gguf ? R"("gguf": {}, )" : "") << R"("methods": [{"parameters": [)" << gates
+            << R"(], "format": "ggml_iq2_xxs"}]})";
+        return path;
+    };
+    const std::string gate = R"("text/layers/3/moe/experts/0/gate")";
+    const std::string bank = gate + R"(, "text/layers/3/moe/experts/0/up")";
+    check(!cache_current(made("apart", 14, gate)),
+          "experts a matrix at a time are converted again");
+    check(cache_current(made("bank", 14, bank)), "experts in one bank are current");
+    check(cache_current(made("hf", 14, gate, false)), "so are a checkpoint's");
+    check(cache_current(made("now", kCacheRevision, gate)), "and those of this revision");
+}
+
 // Revision 16: Gemma 4 12B from a GGUF, made without its suppress_tokens.
 void gemma4_suppressed(const std::filesystem::path& dir) {
     using ninferno::convert::cache_current;
@@ -331,6 +355,7 @@ int main() {
     using ninferno::convert::cached_revision;
     using ninferno::convert::kCacheRevision;
     inkling2_scales(dir);
+    experts_apart(dir);
     gemma4_suppressed(dir);
     const auto text = artifact(dir, "text", 3, "text/output_head", "bf16");
     check(cache_current(text), "a text-only artifact at revision 3 is current");

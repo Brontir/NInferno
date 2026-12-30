@@ -60,6 +60,8 @@ namespace ninferno::convert {
 // 14: a <name>.scale beside another encoding than NVFP4 multiplies the values (it was left out, and
 //    unsloth's IQ2 and IQ3 files of Inkling 2 answered nonsense): only Inkling 2 artifacts from a
 //    GGUF whose first experts are not NVFP4 are converted again.
+// 15: experts whose gates and ups have two formats are stored as two banks (a matrix each before,
+//    which no start could read): only artifacts from a GGUF with such a layer are converted again.
 // 16: generation_config.json keeps a GGUF's suppress_tokens: only artifacts of Gemma 4 12B, the one
 //    model whose files have the key, from a GGUF are converted again.
 inline constexpr int kCacheRevision = 16;
