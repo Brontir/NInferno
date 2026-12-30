@@ -1079,7 +1079,6 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   turns out to be no call, leaves the part that was sent as unfinished JSON: do not run it. Where
   the output holds another call after all, that one follows whole. Without a stream, for a custom
   tool, for the other call syntaxes and in Responses the call comes whole, as before.
-- The option increases response serialization and transport volume and is off by default.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 
@@ -1313,6 +1312,7 @@ the latest cumulative timing snapshot to each visible reasoning or content chunk
 - A model commit that is temporarily hidden by UTF-8, stop-string, reasoning, or tool-call buffering
   still advances the cumulative token count. The next visible chunk observes that committed
   frontier.
+- The option increases response serialization and transport volume and is off by default.
 
 **`return_progress`.** Set top-level `return_progress: true` together with `stream: true` to receive
 prompt-processing chunks:
