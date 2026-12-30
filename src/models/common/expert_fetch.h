@@ -71,6 +71,9 @@ public:
         return static_cast<std::uint8_t*>(bounce_memory_->device());
     }
 
+    // The artifact's bytes from `offset` on, read now.
+    void read_at(std::uint64_t offset, std::span<std::byte> destination);
+
     // The bounce as the host writes it.
     [[nodiscard]] const std::uint8_t* bounce() const noexcept { return bounce_; }
 
@@ -96,7 +99,6 @@ private:
     void work(int id);
     void read_one(int index, int part = 0, int parts = 1);
     // The artifact's bytes at `offset` into `destination`, across pieces (continuation parts).
-    void read_at(std::uint64_t offset, std::span<std::byte> destination);
 
     std::vector<FetchLayer> layers_;
     std::vector<FetchPiece> pieces_;

@@ -171,8 +171,8 @@ struct MoeWeights {
     /// the bank (the same row bytes per plane and order), instead of at its place in the bank.
     /// gate_up and down still give each bank's format and geometry. A table entry may point at
     /// device memory or at mapped pinned host memory, and may change between calls (it is read on
-    /// the device at every call, so a captured graph follows it). Banks with per-source divisors
-    /// (NVFP4) do not relocate; a table there throws. Both null: the banks as stored. The result is
+    /// the device at every call, so a captured graph follows it). An NVFP4 bank's
+    /// divisors stay the bank's, at weight_divisors. Both null: the banks as stored. The result is
     /// the same with or without a table whose rows hold the bank's bytes.
     const std::uint8_t* const* gate_up_experts = nullptr;
     const std::uint8_t* const* down_experts    = nullptr;
@@ -236,7 +236,7 @@ struct MoeWeights {
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
 /// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
 /// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
-/// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
+/// its bytes there. Throws for a layout an expert is not one run of per plane.
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
                                                                 std::int32_t experts);
 

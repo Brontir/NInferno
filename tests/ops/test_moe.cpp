@@ -3823,6 +3823,52 @@ int main(int argc, char** argv) {
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
                 }
             }
+            // The expert offload's tables over such banks: an expert of whole 128-row scale tiles moves,
+            // its divisors stay the bank's. One that ends inside a tile is refused.
+            for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu}) {
+                Case c;
+                const bool situ       = activation == ops::MoeActivation::Situ;
+                c.label               = std::string("offload nvfp4 ") + (situ ? "situ" : "swiglu");
+                c.experts             = 16;
+                c.top_k               = 4;
+                c.hidden              = 256;
+                c.inter               = 128;
+                c.shared_inter        = 0;
+                c.gate_up = c.down    = QType::NVFP4;
+                c.split_divisors      = true;
+                c.config.top_k        = c.top_k;
+                c.config.scoring      = ops::MoeScoring::Sigmoid;
+                c.config.routed_scale = 2.0F;
+                c.config.activation   = activation;
+                if (situ) {
+                    c.config.alpha = 2.0F;
+                    c.config.limit = 4.0F;
+                }
+                c.router_bias    = false;
+                c.selection_bias = true;
+                c.expert_scale   = false;
+                c.expert_bias    = false;
+                c.shared_gate    = false;
+                c.epilogue       = ops::MoeEpilogue::Store;
+                failures += check_relocation(c, situ ? 98U : 99U, {1, 2, 5, 8, 24, 40});
+            }
+            {
+                Weight ends;
+                ends.qtype           = QType::NVFP4;
+                ends.n               = 8 * 192;
+                ends.k               = 320;
+                ends.padded_shape[0] = ends.n;
+                ends.padded_shape[1] = ends.k;
+                ends.scales          = &ends; // never read
+                bool refused         = false;
+                try {
+                    (void)ops::moe_expert_plane_bytes(ends, 8);
+                } catch (const std::invalid_argument&) { refused = true; }
+                if (!refused) {
+                    std::cerr << "nvfp4: an expert of 192 rows moved alone\n";
+                    ++failures;
+                }
+            }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.
             for (const int width : {256, 512, 768}) {

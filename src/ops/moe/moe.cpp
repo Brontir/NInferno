@@ -581,10 +581,6 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
-// A bank whose experts can be relocated (MoeWeights::gate_up_experts / down_experts): row-major
-// planes whose rows are intrinsic, without per-source divisors (not NVFP4).
-bool relocatable_bank(const Weight& w) { return w.weight_divisors == nullptr; }
-
 // What a staged copy of `w`'s experts reads of the layer: its tables, its cache and an expert's
 // planes. Whether each plane is whole 16-byte chunks, which the copies move.
 bool stage_layer(StageArgs& s, const MoeWeights& w, int experts) {
@@ -2035,12 +2031,6 @@ void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
         throw std::invalid_argument(
             "moe: expert relocation needs both the gate/up and down tables");
     }
-    if (w.gate_up_experts != nullptr &&
-        (!relocatable_bank(w.gate_up) || !relocatable_bank(w.down) ||
-         (halves(w) && !relocatable_bank(w.up)))) {
-        throw std::invalid_argument(
-            "moe: expert relocation needs banks without divisors (not NVFP4)");
-    }
     run(x, w, c, epilogue, out, workspace, stream, p, router_input);
 }
 
@@ -2146,14 +2136,22 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     if (experts <= 0 || bank.n % experts != 0) {
         throw std::invalid_argument("moe_expert_plane_bytes: the bank is not whole experts");
     }
-    if (bank.weight_divisors != nullptr) {
-        throw std::invalid_argument("moe_expert_plane_bytes: a bank with divisors (NVFP4)");
-    }
     const auto rows = static_cast<std::size_t>(bank.n / experts);
     const auto k =
         static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
     if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
         return {rows * k * 2, 0, 0};
+    }
+    // NVFP4: codes [N, K/2], then a byte of scale per 16 values in tiles of 128 rows and 64 values,
+    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane.
+    // The divisors are the bank's (moe_expert_planes finds the expert's).
+    if (bank.qtype == QType::NVFP4 && bank.scales != nullptr) {
+        if (rows % 128 != 0 || k % 64 != 0) {
+            throw std::invalid_argument("--expert-offload: this NVFP4 file's experts end "
+                                        "inside a scale tile of 128 rows and cannot be moved one "
+                                        "by one: drop it, or use a GGUF");
+        }
+        return {rows * (k / 2), 0, rows * (k / 16)};
     }
     // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
     // scale plane; an expert is its rows of each.
@@ -2193,7 +2191,7 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
                                                                       : 0;
         return {groups * 32, bank.qhigh != nullptr ? groups * high : 0, groups * 2};
     }
-    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml, groupwise or BF16 bank");
+    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml, groupwise, MXFP4, NVFP4 or BF16 bank");
 }
 
 MoeExpertSlot moe_expert_slot(const MoeWeights& w, std::int32_t experts) {
