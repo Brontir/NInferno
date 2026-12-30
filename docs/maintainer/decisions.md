@@ -13382,3 +13382,57 @@ fails, the two beside it answer token for token as they do alone, and the Engine
 Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
 
 **What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.
+
+## 316. One launch quantizes up to eight passes of the exact ring, and its tiles set back the sums they read: a prompt of a mixture of experts under `exact` is read up to 5 % faster (30.12, the calls' bytes on three architectures, whole prompts on five boards)
+
+**Question.** Qwen3.6 35B UD-Q4_K_M under `--activations exact` read a prompt of 23 thousand tokens at 6,430 tokens a second on an RTX 4090, and at 6,960 on 3 December. By nsys two things had changed: the
+dense Q8 matrices (attention, the shared expert), 900 ms of kernels then and 1,181 now, and the experts' down stage, 470 and 527 (decision 318). Since decision 124 the dense matrices run on the 16-bit
+ring tile, so that a token gets the same bytes at every width. A prompt goes through it 32 tokens at a time, with a launch before every tile that quantizes its activation: 116,800 launches of 1.9 us,
+217 ms beside 964 of the tiles. Do the bytes ask for a launch a pass?
+
+**Decision.** They ask for the planes, not for who fills them.
+1. *One launch quantizes several passes* (`ring_batch_passes`), each into planes of its own, laid out as one pass's are. A tile reads what it read before.
+2. *The memory in which the CTAs leave one another their sums comes back as it was.* The quantizer used to set it before every tile: on an RTX 4090 2 MB a pass, which was most of its time. A 16-bit tile
+   now sets back what it reads, as the tiles that quantize their own activation do, so it takes the arena's signals and nothing sets them. On the second stream of a mixture of experts, whose arena has no
+   signals, the quantizer sets one pass's memory once for all of its passes.
+3. *How many passes:* as many as the board's L2 holds the planes of (`ring_pass_bytes`), eight at most.
+
+| passes a launch, by the matrix | bytes a pass | RTX 3060, 2.25 MiB | RTX 3090, 6 | RTX 4060 Ti, 32 | RTX 4070 Ti, 5070 Ti, 48 | RTX 4090, 72 | RTX 5090, 96 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q8, K 2048 | 0.13 MiB | 8 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 4096 | 0.28 | 7 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 12288 | 0.85 | 2 | 7 | 8 | 8 | 8 | 8 |
+| Q6_K, K 17408 | 1.34 | 1 | 4 | 8 | 8 | 8 | 8 |
+
+The bound costs little either way: on the RTX 3060 a dense model reads as fast with eight passes everywhere as with one (below). It keeps the workspace small where the time would not repay it.
+
+**Whole prompts**, three of 23 thousand tokens, tokens a second, no speculation, by the most passes a launch may quantize. The tiles set the sums back in all of these. Two servers an arm where not said otherwise; texts and
+logprobs of 48 tokens are the same in every arm:
+
+| mixtures of experts | 1 | 2 | 4 | 8 | 8 for 1 |
+|---|---:|---:|---:|---:|---:|
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,383 | 3,469 | 3,531 | 3,560 | +5.2 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS | 2,354 | 2,370 | 2,382 | 2,387 | +1.4 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,803 | | 4,907 | 4,920 | +2.4 % |
+| **dense** | | | | | |
+| RTX 3060, Qwen3.5 9B Q4_K_M | 1,086 | 1,084 | 1,086 | 1,088 | 0 (one server) |
+| RTX 5070 Ti, Qwen3.5 9B Q5_K_M | 3,363 | | | 3,417 | +1.6 % |
+
+A dense model's matrices are large: the tile takes long enough that the quantizer of the next one is done beside it. The gain is for the small matrices of a mixture of experts.
+
+**Against the kernels before**, RTX 4090, Qwen3.6 35B UD-Q4_K_M, two servers an arm: 6,430 to 6,782 tokens a second (+5.5 %), the texts the same. Under `fast`, which does not use these tiles in a prompt, 19,421 and
+19,420. Rounds of eight requests under `exact`: 799 and 799.
+
+**Which tiles.** Those of the passes, up to 64 columns. The tiles of 72 to 96, which only end a call, keep the quantizer's clearing: on Blackwell the setting back cost the loops of the codebook formats' registers they
+did not have (IQ2_S at 96 columns: 16 reads and writes of the frame an iteration; `ninferno_frame_reads_test`).
+
+**The bytes.** `ninferno_linear_ring_exact_test` holds every format's outputs to a reference worked out on the host: now also calls of 64, 96, 128, 305, 500 and 1,024 tokens, so the calls of one pass and of
+many are the same bytes. And twelve calls of 1 to 160 tokens that follow one another in one arena, each finding the signals as it must: a launched tile runs to its end, so a call that is given up ends
+between two launches and leaves what a shorter call leaves.
+
+**The plans.** 22 files on six boards, at one and at eight requests, under `exact`: none moves.
+
+**What was not done.** The analyzer still prices the exact ring with a launch a pass that sets the sums' memory. With the new price the depths of some drafts move (Qwen3.8 27B UD-IQ2_XXS on an RTX 5070 Ti at six and
+seven requests), and no served pair says that they should.
+
+**What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
