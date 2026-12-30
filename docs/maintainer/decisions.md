@@ -13617,7 +13617,19 @@ the other kind stays beside the profile.
 
 The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.66 of plain decode); the running dflash2:7+head in 4 contexts pays (1.80 of plain decode)`.
 
-@@TABLE@@
+**Served, 1.** RTX 4060 Ti, UD-IQ3_XXS, eight sampled chats: 163 and 166 tok/s before, 282 and 292 after; ten requests of 2 K and three of 15 K prompt tokens by eight clients: 113 s before, 92 after.
+
+**Served, 2.** DFlash2 over the head, one build, a server for eight requests, asked by 1, 2, 4 and 8 clients (RTX 5070 Ti, UD-IQ3_XXS, priced 1.63 against 1.55 of plain decode, +5 %):
+
+| clients | sampled chats, tok/s | | the mix of 2 K and 15 K prompts, s | |
+|---:|---|---:|---|---:|
+| 1 | 164 -> 187 | +14 % | 62.1 -> 61.1 | +1.6 % |
+| 2 | 260 -> 318 | +22 % | 52.9 -> 51.9 | +1.9 % |
+| 4 | 431 -> 501 | +16 % | 46.3 -> 46.7 | -0.9 % |
+| 8 | 663 -> 683 | +3 % | 41.9 -> 42.1 | -0.5 % |
+
+The rule weighs the loads alike, and at eight clients alone it looks wrong: there both drafters run at depth 3, and DFlash2's smaller pool lets a long request wait. On the six boards the eight clients' mix takes 0.4 to 2.5 %
+longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A reading at one load does not judge it.
 
 **What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
 
