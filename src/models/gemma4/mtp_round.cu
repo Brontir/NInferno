@@ -10,6 +10,7 @@
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/scatter.h"
 #include "ninferno/ops/speculative_round.h"
+#include "ninferno/ops/suppress_tokens.h"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
@@ -40,8 +41,10 @@ __global__ void mtp_begin(const std::int32_t* position, const std::int32_t* toke
 
 } // namespace
 
-DrafterPass::DrafterPass(const Drafter& drafter, const Model& target, DeviceContext& device)
-    : drafter_(drafter), target_(target), device_(device) {
+DrafterPass::DrafterPass(const Drafter& drafter, const Model& target, DeviceContext& device,
+                         std::span<const TokenId> suppressed)
+    : drafter_(drafter), target_(target), device_(device),
+      suppressed_rows_(drafter.head_rows(suppressed)) {
     const auto& c = target.config();
     // The drafter shares the target's KV of its last sliding and last full layers.
     for (std::int32_t i = c.layers - 1; i >= 0; --i) {
@@ -209,6 +212,7 @@ void DrafterPass::step(DeviceArena& work_, const Tensor& tokens, const Tensor& h
         debug_dump(logits.data, logits.bytes(), (step + ".logits").c_str());
     }
     const auto* head_token_ids = static_cast<const std::int32_t*>(dw.head_token_ids.data);
+    ops::suppress_tokens(logits, suppressed_rows_, s);
     if (choices != nullptr) {
         ops::draft_choices(logits, logits.ne[0], head_token_ids, next, *choices, work_, s);
     } else {

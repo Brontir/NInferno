@@ -13434,7 +13434,6 @@ lays out every family's launch windows in its frame now, copies off and on.
 
 **What would reverse it.** A board and format where a served round under `exact` loses more than 1 % to the wide tile.
 
-
 ## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
 
 **Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
@@ -13509,6 +13508,44 @@ At one row the experts are the smaller part of that: 80 mixers of the hyper-conn
 
 **What would reverse it.** More files of this kind, or a pair of formats that many people run: then the kernel with two decoders pays for itself.
 
+## 314. The tokens a checkpoint holds back leave the logits before anything reads them (30.12, Gemma 4 12B on RTX 3060, 3090 and 4070 Ti; #2279)
+
+**Question.** Google's `generation_config.json` of Gemma 4 12B lists two tokens in `suppress_tokens`: `<audio|>` and its neighbour are never to be generated. We read that key nowhere.
+On an RTX 3090 with fast activations and FP8 keys the model wrote one in the middle of a list of rivers, and the reader got "9.a - Russia". It is the file, not a wrong product: exact
+activations give the token 3 to 5 % at that place, so with sampling any board could write it. Where does the ban belong?
+
+**Decision.** In the logits, behind the head and its soft cap and before the first reader: `ops::suppress_tokens` writes -1e20 into the listed rows of every column, the value a
+`logit_bias` of -100 gives. So one write serves the argmax, the draws, penalties, a grammar's mask, the log probabilities a client asks for and the verify of drafts. The shared rounds call it
+(ordinary decode, the prompt's last call, MTP and block rounds), so every family has it. A request's own `logit_bias` cannot lift such a token. The scorer does not call it: a perplexity is of
+the text as it is.
+
+Two places need the list itself. The pruned output head (`ops/pruned_head.h`) takes its bar from the best rows, and a row that is overwritten later would set one above rows that are read:
+`HeadReading::suppress` keeps those out. And a drafter's own head leaves them out too, or its round would end there; the assistant of Gemma 4 has a shortlist of 98,304 rows, so the tokens are
+looked up in it. A ranked draft head of the Qwen family may still draft one, which the verify refuses: no checkpoint of that family has the key.
+
+**Files.** An artifact made from safetensors carries the whole `generation_config.json` and needs no conversion. From a GGUF the converter now takes `tokenizer.ggml.suppress_tokens`; revision
+16 converts Gemma 4 12B's artifacts from GGUFs again (8 s for 7 GB) and no others. Of 37 checkpoints and 87 GGUF files on our boards only the 12B's have the key. None has `begin_suppress_tokens`,
+`bad_words_ids`, forced tokens or a repetition penalty.
+
+**Checked.** `ninferno_suppress_tokens_test`: logits whose whole weight lies on a listed token, read by the argmax, greedy and sampled draws, a `logit_bias` of +100 for it, a mask that allows
+it, twenty top log probabilities, and a round that drafted it. `ninferno_suppress_tokens_real_test` holds back the six tokens a model writes most often (the comma, the full stop, the line
+break), so that almost every round meets one: Gemma 4 12B and Qwen3.8 27B answer without them, plain, with MTP, sampled and four at once, and under exact activations the drafted answers are the
+plain ones. The question that showed it, asked again on the RTX 3090:
+the worst of its 320 tokens lies 0.44 nats under exact's best, it was 3.01, and the other four texts are the same to the token.
+
+**Price.** Rounds of Gemma 4 12B NVFP4 on an RTX 3090 with its list against none, the same binary, two starts a side in turn.
+
+| requests | drafts | with none | with the list | |
+|---:|---|---:|---:|---:|
+| 1 | none | 11.685 ms | 11.674 ms | -0.09 % |
+| 1 | MTP, 4 | 14.342 ms | 14.353 ms | +0.08 % |
+| 8 | none | 14.826 ms | 14.833 ms | +0.04 % |
+| 8 | MTP, 3 (32 columns) | 23.452 ms | 23.472 ms | +0.09 % |
+
+The starts of one side differ by up to 0.76 %.
+
+**What would reverse it.** A family whose checkpoint lists hundreds of such tokens: the pruned head takes eight and otherwise computes every row.
+
 ## 315. A request that names its depth pays for that many drafter steps (30.12, Gemma 4 26B on a Quadro GV100 and an RTX 4090)
 
 **Question.** Where chains stop themselves (274), a round of a request that names one draft takes longer the easier its text, though it verifies one draft either way (#2253). Who ends its chain?
@@ -13533,6 +13570,67 @@ The tokens a round are the same in every cell. A request that names no depth sta
 would cost its graphs' memory in every start.
 
 **What would reverse it.** A request that names its depth and gets fewer tokens a round than the cut on the host alone gave it.
+
+## 316. One launch quantizes up to eight passes of the exact ring, and its tiles set back the sums they read: a prompt of a mixture of experts under `exact` is read 3 to 6 % faster (30.12, the calls' bytes on three architectures, whole prompts on five boards)
+
+**Question.** Qwen3.6 35B UD-Q4_K_M under `--activations exact` read a prompt of 23 thousand tokens at 6,430 tokens a second on an RTX 4090, and at 6,960 on 3 December. By nsys two things had changed: the
+dense Q8 matrices (attention, the shared expert), 900 ms of kernels then and 1,181 now, and the experts' down stage, 470 and 527 (decision 318). Since decision 124 the dense matrices run on the 16-bit
+ring tile, so that a token gets the same bytes at every width. A prompt goes through it 32 tokens at a time, with a launch before every tile that quantizes its activation: 116,800 launches of 1.9 us,
+217 ms beside 964 of the tiles. Do the bytes ask for a launch a pass?
+
+**Decision.** They ask for the planes, not for who fills them.
+1. *One launch quantizes several passes* (`ring_batch_passes`), each into planes of its own, laid out as one pass's are. A tile reads what it read before.
+2. *The memory in which the CTAs leave one another their sums comes back as it was.* The quantizer used to set it before every tile: on an RTX 4090 2 MB a pass, which was most of its time. A 16-bit tile
+   now sets back what it reads, as the tiles that quantize their own activation do, so it takes the arena's signals and nothing sets them. On the second stream of a mixture of experts, whose arena has no
+   signals, the quantizer sets one pass's memory once for all of its passes.
+3. *How many passes:* as many as the board's L2 holds the planes of (`ring_pass_bytes`), eight at most.
+
+| passes a launch, by the matrix | bytes a pass | RTX 3060, 2.25 MiB | RTX 3090, 6 | RTX 4060 Ti, 32 | RTX 4070 Ti, 5070 Ti, 48 | RTX 4090, 72 | RTX 5090, 96 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q8, K 2048 | 0.13 MiB | 8 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 4096 | 0.28 | 7 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 12288 | 0.85 | 2 | 7 | 8 | 8 | 8 | 8 |
+| Q6_K, K 17408 | 1.34 | 1 | 4 | 8 | 8 | 8 | 8 |
+
+The bound costs little either way: on the RTX 3060 a dense model reads as fast with eight passes everywhere as with one (below). It keeps the workspace small where the time would not repay it.
+
+**Whole prompts**, three of 23 thousand tokens, tokens a second, no speculation, by the most passes a launch may quantize. The tiles set the sums back in all of these. Two servers an arm where not said otherwise; texts and
+logprobs of 48 tokens are the same in every arm:
+
+| mixtures of experts | 1 | 2 | 4 | 8 | 8 for 1 |
+|---|---:|---:|---:|---:|---:|
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,383 | 3,469 | 3,531 | 3,560 | +5.2 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS | 2,354 | 2,370 | 2,382 | 2,387 | +1.4 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,803 | | 4,907 | 4,920 | +2.4 % |
+| **dense** | | | | | |
+| RTX 3060, Qwen3.5 9B Q4_K_M | 1,086 | 1,084 | 1,086 | 1,088 | 0 (one server) |
+| RTX 5070 Ti, Qwen3.5 9B Q5_K_M | 3,363 | | | 3,417 | +1.6 % |
+
+A dense model's matrices are large: the tile takes long enough that the quantizer of the next one is done beside it. The gain is for the small matrices of a mixture of experts.
+
+**Against the kernels before**, both with decision 311, two servers an arm, the texts the same (`fast` and the rounds: with decision 318 too):
+
+| tokens a second | RTX 3090, Qwen4 35B UD-IQ3_XXS | RTX 4090, Qwen3.6 35B UD-Q4_K_M | RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS |
+|---|---:|---:|---:|
+| a prompt of 23 thousand tokens, `exact` | 3,362 to 3,552, +5.6 % | 6,421 to 6,778, +5.6 % | 4,796 to 4,932, +2.8 % |
+| the same, `fast`, which has no such tile in a prompt | 8,453 and 8,455 | 19,708 and 19,715 | 11,275 and 11,274 |
+| rounds of eight requests, `exact` | 683 and 681 | 1,197 and 1,200 | 964 and 964 |
+
+**Which tiles.** Those of the passes, up to 64 columns. The tiles of 72 to 96, which only end a call, keep the quantizer's clearing: on Blackwell the setting back cost the loops of the codebook formats' registers they
+did not have (IQ2_S at 96 columns: 16 reads and writes of the frame an iteration; `ninferno_frame_reads_test`).
+
+**The bytes.** `ninferno_linear_ring_exact_test` holds every format's outputs to a reference worked out on the host: now also calls of 64, 96, 128, 305, 500 and 1,024 tokens, so the calls of one pass and of
+many are the same bytes. And twelve calls of 1 to 160 tokens that follow one another in one arena, each finding the signals as it must: a launched tile runs to its end, so a call that is given up ends
+between two launches and leaves what a shorter call leaves.
+
+**The plans.** 22 files on six boards, at one and at eight requests, under `exact`: none moves.
+
+**The memory.** The workspace a server reserves is what it was, at every rung of the ladder: 277.0 MiB for Qwen3.6 35B UD-Q4_K_M on an RTX 4090 with one request and 107.5 with eight, 118.5 for Qwen3.5 9B Q4_K_M on an RTX
+3060 with either. Eight passes of planes, 6.8 MiB at K 12288, are less than other calls of the same chunk take there. No context pays for them.
+
+**What was not done.** The analyzer still prices a launch a pass that sets the sums' memory. With the new price the depths of some drafts move, and no served pair says that they should: #2294.
+
+**What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
 
 ## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
 

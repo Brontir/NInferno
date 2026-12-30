@@ -37,7 +37,8 @@ namespace program = qwen3_5::execution;
 class DenseExecution final : public ModelExecution, private speculation::BlockTarget {
 public:
     DenseExecution(const Model& model, const speculation::DFlashDrafter* drafter,
-                   DeviceContext& device, std::int32_t public_tokens, ActivationMode activations,
+                   DeviceContext& device, std::int32_t public_tokens,
+                   std::vector<TokenId> suppressed_tokens, ActivationMode activations,
                    EnginePurpose purpose);
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
