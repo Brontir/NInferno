@@ -1566,6 +1566,7 @@ Json plan_json(const runtime::DryRunPlan& plan, bool ladder) {
                     {"kv_tokens",
                      static_cast<std::uint64_t>(r.rung.kv_pages) * runtime::kAutomaticContextGrain},
                     {"cached_states", r.rung.cached_states},
+                    {"ring_tokens", r.rung.ring_pages * runtime::kAutomaticContextGrain},
                     {"prefill_chunk", r.rung.prefill_chunk},
                     {"step", std::string(runtime::plan_step_name(r.rung.step))},
                     {"survival", r.rung.survival},
@@ -1912,6 +1913,13 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
                        std::uint64_t{rung.kv_pages} * runtime::kAutomaticContextGrain,
                        plan.axes.concurrency,
                        std::min(rung.max_context, runtime::kPlanUsefulContext))
+                << "\n";
+        }
+        if (const runtime::PlanRung& rung = plan.ladder[plan.rung].rung;
+            rung.ring_pages != 0 && plan.axes.whole_ring_pages != 0) {
+            out << "plan   | the sliding layers' rings: one pool of "
+                << runtime::describe_ring_share(rung.ring_pages, plan.axes.whole_ring_pages,
+                                                plan.axes.concurrency, rung.cached_states)
                 << "\n";
         }
         if (plan.host_table_placement == "disk") {

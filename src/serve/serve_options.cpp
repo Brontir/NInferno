@@ -45,7 +45,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--kv-auto-headroom-mib N] "
            "[--max-concurrency N] "
            "[--max-pending-requests N] [--pending-timeout-ms N] "
-           "[--prefill-chunk N] [--kv-lease-window N] [--log-stats-interval-ms N] "
+           "[--prefill-chunk N] [--kv-lease-window N] [--ring-pages N] [--log-stats-interval-ms N] "
            "[--drain-timeout-ms N] "
            "[--health-stall-ms N] [--device N|pci:BUSID|GPU-UUID] "
            "[--context-cost-presets FILE] "
@@ -421,6 +421,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.prefill_chunk_explicit = true;
         } else if (arg == "--kv-lease-window") {
             options.kv_lease_window = count("--kv-lease-window");
+        } else if (arg == "--ring-pages") {
+            options.ring_pages = count("--ring-pages");
         } else if (arg == "--context-cost-presets") {
             options.context_cost_presets = require_value("--context-cost-presets");
             if (options.context_cost_presets.empty()) {

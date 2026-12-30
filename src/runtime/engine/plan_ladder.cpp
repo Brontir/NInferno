@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/paged_kv_cache.h"
 #include "runtime/engine/kv_capacity.h"
+#include "runtime/engine/quant_rule.h"
 
 #include <algorithm>
 #include <array>
@@ -45,6 +46,8 @@ std::string_view plan_step_name(PlanStep step) noexcept {
         return "pool";
     case PlanStep::States:
         return "states";
+    case PlanStep::Rings:
+        return "rings";
     case PlanStep::Context:
         return "context";
     case PlanStep::Chunk:
@@ -157,7 +160,7 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
                                     std::min(rung.prefill_chunk, rung.max_context);
             if (last.max_context == rung.max_context && last.kv_pages == rung.kv_pages &&
                 last.cached_states == rung.cached_states && same_chunk &&
-                last.survival == rung.survival) {
+                last.ring_pages == rung.ring_pages && last.survival == rung.survival) {
                 return;
             }
         }
@@ -195,6 +198,7 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
                   .kv_pages      = pool_at(ceiling, true),
                   .cached_states = states_top,
                   .prefill_chunk = widest,
+                  .ring_pages    = in.ring_pages_pinned,
                   .step          = PlanStep::Top};
     push(rung);
     for (std::uint32_t chunk = widest / 2; rung.prefill_chunk > in.prefill_chunk; chunk /= 2) {
@@ -237,8 +241,24 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
     // context of step s is N * g^s in whole pages.
     const auto grid = [&](std::uint32_t step) { return whole_pages(plan_scaled(ceiling, step)); };
     std::uint32_t context_step = 1;
+    const auto step_rings      = [&](std::uint32_t down_to) {
+        if (in.ring_pages_pinned != 0) { return; }
+        const std::uint32_t from = rung.ring_pages != 0 ? rung.ring_pages : in.whole_ring_pages;
+        if (from > down_to && in.dense && !in.chunk_pinned &&
+            rung.prefill_chunk > kPlanEqualChunk) {
+            rung.prefill_chunk = kPlanEqualChunk;
+            rung.step          = PlanStep::Chunk;
+            push(rung);
+        }
+        for (std::uint32_t pages = from; pages > down_to;) {
+            rung.ring_pages = --pages;
+            rung.step       = PlanStep::Rings;
+            push(rung);
+        }
+    };
     if (!context_pinned) {
         for (; grid(context_step) > floor; ++context_step) {
+            if (grid(context_step) < kPlanUsefulContext) { step_rings(kPlanRingPages); }
             rung.max_context = grid(context_step);
             rung.kv_pages    = pool_at(rung.max_context, false);
             rung.step        = PlanStep::Context;
@@ -251,6 +271,7 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
             push(rung);
         }
     }
+    step_rings(kPlanFewestRingPages);
     // A configured chunk wider than the floor quality's halves down to it, at the floor.
     for (const std::uint32_t chunk : chunks) {
         if (chunk >= rung.prefill_chunk || chunk < chunk_floor) { continue; }
@@ -500,6 +521,16 @@ std::string describe_pool_share(std::uint64_t kv_tokens, std::uint32_t concurren
     return out + grouped(kv_tokens / requests) + " each for all";
 }
 
+std::string describe_ring_share(std::uint32_t ring_pages, std::uint32_t whole_pages,
+                                std::uint32_t concurrency, std::uint32_t cached_states) {
+    const std::uint32_t pages = std::max(whole_pages, ring_pages * (concurrency + cached_states));
+    return describe_pool_share(std::uint64_t{pages} * kAutomaticContextGrain, concurrency,
+                               whole_pages * kAutomaticContextGrain) +
+           "; a request whose text outgrows what is left waits, or the one admitted last leaves "
+           "its "
+           "lane and resumes";
+}
+
 std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency) {
     const std::uint64_t kv_tokens =
         static_cast<std::uint64_t>(rung.kv_pages) * kAutomaticContextGrain;
@@ -517,7 +548,12 @@ std::string describe_plan_rung(const PlanRung& rung, std::uint32_t concurrency) 
     return grouped(rung.max_context) + " tokens x " + pool + " (" + grouped(kv_tokens) +
            " KV tokens for " + std::to_string(concurrency) +
            (concurrency == 1 ? " lane" : " lanes") + "), " + std::to_string(rung.cached_states) +
-           " cached states, chunk " + std::to_string(rung.prefill_chunk);
+           " cached states, chunk " + std::to_string(rung.prefill_chunk) +
+           (rung.ring_pages == 0
+                ? std::string()
+                : ", sliding rings of " +
+                      grouped(std::uint64_t{rung.ring_pages} * kAutomaticContextGrain) +
+                      " tokens a request");
 }
 
 } // namespace ninferno::runtime

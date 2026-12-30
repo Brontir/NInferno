@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/host_memory.h"
 #include "core/nvtx.h"
+#include "core/paged_kv_cache.h"
 #include "core/sha256.h"
 #include "core/startup.h"
 #include "models/qwen3_5/execution/prefill_cuts.h"
@@ -412,6 +413,7 @@ public:
         const MemorySummary memory               = backend->memory_summary();
         options.max_context                      = memory.max_context;
         options.prefill_chunk                    = memory.prefill_chunk;
+        options.ring_pages                       = paged_kv_pages(memory.plan.chosen.ring_tokens);
         options.context_cache.device_state_slots = memory.cached_device_states;
         if (memory.host_tier_automatic) {
             options.context_cache.host_state_slots       = memory.host_state_capacity_slots;
