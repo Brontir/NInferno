@@ -767,8 +767,9 @@ void Target::greedy_logits(const Tensor& normed, Tensor& out, bool verify) {
 }
 
 void Target::draft_embedding(const Tensor& ids, Tensor& out) {
-    // The table is stored pre-scaled by sqrt(H): exactly the drafter's input.
-    ops::embedding(ids, model_.weights().token_embedding, out, device_.stream);
+    // The drafter reads the rows scaled by sqrt(H). A table kept as published (a GGUF's) has not
+    // absorbed that scale.
+    model_.embed(ids, out, device_.stream);
 }
 
 } // namespace ninferno::models::gemma4
