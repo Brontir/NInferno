@@ -100,6 +100,13 @@ test only as `***Skipped` inside `100% tests passed` (and `LastTest.log` as `Tes
 `ctest_skips.sh` lists those lines with their tests and exits 1: a merge gate runs it after the full
 ctest and counts them as not run, not as passed.
 
+A test that lacks what it compares with prints `NOT PREPARED: ` and what is missing: the chat
+templates, tokenizers and the small GGUF that `python tests/prepare_references.py OUT` writes, or the
+packages of `tests/convert_native/requirements.txt` in `NINFERNO_CONVERT_PYTHON`. `. OUT/env.sh`
+names the files to the tests and sets `NINFERNO_TEST_REFERENCES`, with which `ctest_skips.sh` exits 1
+over such a line; elsewhere it only lists it. A test that wants a model's artifact stays a plain
+skip.
+
 ## Opt-in tests
 
 Tests that need model artifacts or reference data skip (exit 77) when their variable is unset.
