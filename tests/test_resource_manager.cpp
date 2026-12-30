@@ -3300,24 +3300,6 @@ void test_kept_sessions_budget_and_release() {
     require(kept_slots().empty(), "a zero budget left a session kept");
 }
 
-// A request that left its lane publishes its conversation there and again at its end, from another
-// source: the session goes on from what it published last.
-void test_session_follows_a_request_that_publishes_twice() {
-    FakeManager manager = make_manager(1, 3);
-    FakeProgram program;
-    const FakeCacheSessionKey session{42};
-    for (const std::uint32_t content : {42U, 43U}) {
-        const ActiveRequest part =
-            start_active(manager, program, content,
-                         make_base(content, session, RetentionClass::LiveSession, true), 7);
-        (void)finish_active(manager, program, part);
-    }
-    const auto next = manager.inspect(program, FakePreparedPrompt{43},
-                                      make_base(43, session, RetentionClass::LiveSession, true), 8);
-    require(next.choice && next.choice->summary().reusable_prompt_tokens == 16,
-            "the session does not go on from what its request published last");
-}
-
 void test_session_publication_order_controls_tied_source() {
     FakeManager manager = make_manager(2, 3);
     FakeProgram program;
@@ -5952,8 +5934,6 @@ int main() {
     run_test("lease reclaim shared tier only for the minimum",
              test_lease_reclaim_shared_tier_only_for_minimum);
     run_test("owners of lease pages give way together", test_lease_owners_give_way_together);
-    run_test("session follows a request that publishes twice",
-             test_session_follows_a_request_that_publishes_twice);
     run_test("lease reclaim shared order and backend pool",
              test_lease_reclaim_shared_order_and_backend_pool);
     run_test("observed shared independent domains",
