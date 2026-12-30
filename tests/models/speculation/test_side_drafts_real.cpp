@@ -6,8 +6,8 @@
 // then take the chain's place, and a chain may be verified in part. Whatever
 // it computes, a greedy request's output is the one of chains alone at the same depth, up to
 // near-ties: another width of a call takes other kernels, and int8 activations are not
-// width-invariant. Every divergence is scored on the shared prefix by a CausalScoring engine; a
-// gap above kBugGap fails.
+// width-invariant. Every divergence is scored on the shared prefix by a CausalScoring engine under
+// exact activations; a gap above kBugGap fails.
 //
 //   - Alone, with no more columns than the chain's length, with two more (behind MTP the 8 one tile
 //     of the verify kernels holds) and with all a row may have (16): the text, the counters, rounds
@@ -433,6 +433,9 @@ void score_divergences(const Subject& subject) {
     ninferno::EngineOptions options        = ninferno::test::engine_options();
     options.artifact_path                  = subject.artifact;
     options.purpose                        = ninferno::EnginePurpose::CausalScoring;
+    // What the model holds of the two tokens, not what one more width of int8 kernels makes of it:
+    // at a place Gemma 4 26B leaves open by 0.13 nats the widths of one text said 0.53 to 1.47.
+    options.activations                    = ninferno::ActivationMode::Exact;
     options.max_context                    = 1024;
     options.kv_capacity                    = ninferno::KvCapacityPolicy::explicit_capacity(1024);
     options.prefill_chunk                  = 512;

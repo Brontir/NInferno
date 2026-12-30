@@ -368,7 +368,7 @@ private:
             }
             for (std::uint64_t b = 0; b < k / 32; ++b) {
                 const auto* block = src + 34 * b;
-                auto word = static_cast<std::uint16_t>(block[0] | (block[1] << 8));
+                auto word         = static_cast<std::uint16_t>(block[0] | (block[1] << 8));
                 if (word == 0x8000) { word = 0; } // -0 scales the same zeros
                 if ((word & 0x8000) || (word & 0x7C00) == 0x7C00) {
                     throw std::runtime_error(part.tensor->name + ": a Q8_0 block scale is " +
@@ -1702,7 +1702,8 @@ void map_gemma4(Mapper& m) {
         vector("pre_ffw_norm_2.weight", "pre_feedforward_layernorm_2.weight", hidden);
         vector("post_ffw_norm_1.weight", "post_feedforward_layernorm_1.weight", hidden);
         vector("post_ffw_norm_2.weight", "post_feedforward_layernorm_2.weight", hidden);
-        m.add(p + "router.proj.weight", {experts, hidden}, m.whole(m.need(s + "ffn_gate_inp.weight")));
+        m.add(p + "router.proj.weight", {experts, hidden},
+              m.whole(m.need(s + "ffn_gate_inp.weight")));
         m.add(p + "router.scale", {hidden}, m.whole(m.need(s + "ffn_gate_inp.scale")));
         const auto ir     = m.per_layer("expert_feed_forward_length", i);
         const auto* fused = m.find(s + "ffn_gate_up_exps.weight");

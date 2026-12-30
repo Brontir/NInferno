@@ -19,11 +19,11 @@ namespace ninferno::spec {
 //     1 - E[(1 - q)^n] = 1 - B(a, b + n) / B(a, b),    n = streams x rows^p,  b = a (1 / pick - 1)
 //
 // Fitted on the experts that calls of one to eight requests and one to eight rows each route to in
-// six models (tests/fixtures/round_cost/expert_spread.json, tests/test_spec_step_exam.cpp). How
+// five models (tests/fixtures/round_cost/expert_spread.json, tests/test_spec_step_exam.cpp). How
 // even the favourites are is the model's own: Nemotron 3.5 Lightning's calls read a tenth to a
-// fifth more experts than the law says, the others' come within a tenth. No fact of a file tells it
-// (a router's load-balancing bias does not: Inkling 2 Mini has one and spreads the least), and a
-// constant for each model picked the same drafts on every board measured, so the law keeps one.
+// fifth more experts than the law says, the others' come within a tenth. No fact of a file told
+// it, and a constant for each model picked the same drafts on every board measured, so the law
+// keeps one.
 //
 // The law before it drew them from a pool of equals smaller than the layer, fitted on what a server
 // reads as its requests come and go (offload_call_spread, spec/offload_price.h): with eight
