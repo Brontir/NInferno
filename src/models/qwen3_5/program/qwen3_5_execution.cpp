@@ -5,6 +5,7 @@
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/suppress_tokens.h"
 #include "spec/engine_support.h"
 
 #include <algorithm>
@@ -48,6 +49,7 @@ void ModelExecution::sample_from_hidden(execution::PrefillContext& state, const 
     core.work.reset();
     Tensor logits = core.io.logits.slice(1, 0, 1);
     output_logits(hidden, logits, core.work, core.device.stream);
+    ops::suppress_tokens(logits, traits().suppressed_tokens, core.device.stream);
     CUDA_CHECK(cudaMemcpyAsync(core.io.pos.data, &absolute_position, sizeof(absolute_position),
                                cudaMemcpyHostToDevice, core.device.stream));
     ops::sample(logits, core.io.token, traits().public_tokens, state.sampling, core.io.pos, purpose,
@@ -127,7 +129,8 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
                                        : parameters.model.config().text.hidden_size),
           .output_rows   = execution::dimension(parameters.model.config().text.vocab_size),
           .public_tokens = execution::dimension(parameters.model.resources().public_token_count),
-          .weight_bytes  = parameters.model.storage_stats().device_capacity_bytes,
+          .suppressed_tokens = parameters.model.resources().suppressed_tokens,
+          .weight_bytes      = parameters.model.storage_stats().device_capacity_bytes,
           .draft_feature_rows =
               parameters.draft ? parameters.draft->feature_projection.weight.k : 0,
           .max_positions =

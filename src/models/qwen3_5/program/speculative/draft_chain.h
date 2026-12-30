@@ -46,9 +46,10 @@ inline void draft_chain(const MtpBatchContext& state, const qwen3_5::MtpDecodeSt
             [&](cudaGraphConditionalHandle next) {
                 Tensor held    = rows.chain_held;
                 Tensor extents = rows.next_extents;
-                ops::draft_chain_continue(
-                    step_choices(rows, step).probabilities, static_cast<std::int32_t>(step) + 1,
-                    state.chain_floor, kRowChainFloor, rows.run_all_steps, held, extents, next, s);
+                ops::draft_chain_continue(step_choices(rows, step).probabilities,
+                                          static_cast<std::int32_t>(step) + 1, state.chain_floor,
+                                          kRowChainFloor, rows.draft_caps, rows.run_all_steps, held,
+                                          extents, next, s);
             },
             [&] { from(step + 1U); });
     };

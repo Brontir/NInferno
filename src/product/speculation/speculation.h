@@ -388,7 +388,8 @@ load_price(const spec::Profile& priced, const ServedSpeculation& served, std::ui
 // measured its mode (drafter_priced_profile), and stays where that pays (#1337: RTX 3060,
 // Qwen3.5-9B at 32K x 8: dflash K=7 leaves 4.7 of 8 contexts, which hold every short chat; forced,
 // 308.7 tok/s at C8 and 255.4 at C4 against plain decode's 278.6 and 192.6, which the rule served
-// when it weighed only an MTP). One context always fits a drafter, so a server of one request never
+// when it weighed only an MTP). Where both the head and the drafter pay, the one of the greater
+// price stays (DECISIONS 322). One context always fits a drafter, so a server of one request never
 // loses it. A pool on a survival rung is priced as any other: no literal gives it way (#1389: the
 // RTX 3060's Qwen3.8-27B dflash2:3 in 1 context, priced x1.237 and measured 20-29 % faster at C
 // 2-8, went plain on the rung alone). `plain_pool` is called only inside the rule's range,
