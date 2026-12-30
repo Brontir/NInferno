@@ -801,7 +801,8 @@ int run_move(std::uint32_t seed) {
 // (the outputs alone: the two rings differ in size). The calls of heads of 256 over FP8 rows go
 // both ways, as on a board of one SM, in items of 64 rows, and as on one of 4,096, in items of 16.
 // The same over a ring of pages (Gemma4KvLayer::ring_rows), scattered in a pool; and then decode
-// calls over what each storage was left, their rows written past its turn.
+// calls over what each storage was left, their rows written past its turn. Those are always cut by
+// the board's own SMs: over int8 rows the number of a decode call's splits is in its bits.
 int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool block,
                   std::uint32_t seed) {
     constexpr int kImages = 3, kImage = 1, kStep = 256;
@@ -919,6 +920,7 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
         for (const GuardedDeviceBuffer& buffer : ring.buffers) {
             planes.push_back(download<std::uint8_t>(buffer, buffer.bytes()));
         }
+        ops::detail::gemma4_prompt_set_slots(0);
         int at = tokens;
         for (const int n : steps_after) {
             fill(g, row, context + at, context + at + n, n, ring.layer);
@@ -942,8 +944,8 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
     std::vector<std::uint16_t> first;
     int failures = 0;
     for (const int slots : both ? std::vector<int>{1, 4096} : std::vector<int>{0}) {
-        ops::detail::gemma4_prompt_set_slots(slots);
         for (const Kind kind : {Kind::Ring, Kind::Apart, Kind::Pages}) {
+            ops::detail::gemma4_prompt_set_slots(slots);
             std::vector<std::vector<std::uint8_t>> planes;
             std::vector<std::uint16_t> output;
             failures += run(kind, planes, output);
