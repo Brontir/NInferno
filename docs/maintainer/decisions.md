@@ -12972,4 +12972,7 @@ Noisy: the two arms write different texts after a near tie, and at eight request
 
 The rule in the last two columns has two thresholds, fitted on the other board's answers. The price is what a round pays to feed the drafter that does not run its accepted tokens: 66 us for DFlash2 beside MTP, 152 us for MTP beside DFlash2, of rounds of 4.4 to 5 ms (nsys, RTX 5090; the same shares taken for the RTX 3090). Holding both costs context: 524,288 tokens at most on 24 GB, 8 % less than MTP alone.
 
+Closed: less the price, agent turns gain 1 to 4 % and prose loses 1.6 to 3 %. What would reopen it is a drafter fed only at a switch, its keys rebuilt then
+from the target's rows of the tokens it missed. That would take most of the price a round away. What a rebuild costs, and keeping those rows, is not known.
+
 **What would reverse it.** A record of DBlaze's own acceptance under RadixArk's on some kind of text.
