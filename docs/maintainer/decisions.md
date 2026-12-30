@@ -12647,3 +12647,31 @@ and the row is not entered. The start does not rest on it: the codec comes in by
 serve a drafter from a shared pool of less than 8K a request, as before: Gemma 4 26B UD-IQ2_XXS at eight requests on the RTX 3060, 4070 and 4070 Ti.
 
 **What would reverse it.** A served mix in which a drafter chosen here answers later than the one with more context.
+
+## 296. Nothing of a prompt is kept behind a NaN, and a schema nests as deep as a thread's stack holds (30.12, RTX 3090)
+
+**Question.** Five faults were found in other engines this autumn. Does ours have them: a request closed while its prompt is read and sent again, a NaN in a state the context cache keeps, padding columns of a shared round behind a short row's KV pages, a very deep tool schema on a small stack, an end-of-text token inside the thinking of Qwen4?
+
+**Decision.** Two were ours and are mended.
+
+- **A NaN in a prompt outlived its request.** The hidden state was checked at the prompt's end, after the checkpoints inside the prompt had been published. The request failed, and the same prompt sent again went on from a checkpoint with the NaN in it and failed too, for as long as the cache kept it. The hidden of the last token read is now checked where a capture is offered and where a request ends half read. A NaN in a key, a value or a recurrent state goes into every token after it, so that one hidden stands for all in front of it.
+- **A schema could end the server.** The grammar compiler calls itself once for every reference it follows, every group of a pattern and every byte of a property name beside which other keys are allowed. The limits: 256 types and references inside one another, 200 groups and quantifiers in an automaton (a deeper pattern is written out as rules, which had a limit), 256 bytes of such a name. Beyond them the request answers 400. The Windows programs reserve the 8 MiB of stack that Linux gives a thread, instead of 1.
+
+**Measured.** The state-only engine, a NaN at token 100, 400 or 700 of a prompt with checkpoints at 320 and 512: 60 checks failed before, each a prompt sent again that failed for the first one's NaN, none after. The check waits where the capture waited already. Milliseconds to an answer of one token, the mean of three servers of each build in turn, each the median of seven new prompts:
+
+| | about 80 tokens | 650 | 3,120 | 9,480 | third turn |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.5 9B Q4_K_M | 28.3 -> 28.3 | 105.9 -> 105.6 | 488.9 -> 488.3 | 1,471.8 -> 1,470.5 | 70.1 -> 70.0 |
+| Gemma 4 12B Q4_K_M | 33.2 -> 33.3 | 147.5 -> 147.1 | 695.2 -> 693.8 | 2,095.5 -> 2,093.1 | 100.1 -> 99.9 |
+
+Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained references (bare, in `allOf`, `anyOf` or arrays), at 600 through objects, at a property name of 1,000 bytes beside other keys, at a pattern of 3,000 groups. With 8 MiB a name of 60,000 bytes and a pattern of 60,000 groups still ended it. After: every one is answered, the too deep ones with 400, and `ninferno_structured_output_test` passes with 512 KiB.
+
+**Not ours.**
+
+- **Closed while its prompt is read.** The lane is kept at the tokens it has read, once the device is done with them. Second turns closed at 2 to 90 % of their prompt and sent again (exact activations), six on the 9B and four each on Gemma 4 12B and Qwen4 35B, reuse 5,677 to 18,006 tokens. All but one answer word for word as a server without the cache. That one, on Qwen4, has the same log-probabilities whether the turn was closed or not: its difference comes from the first turn's answer, below.
+- **Padding columns.** A short row's padding repeats its last real place, and only its real columns write. The target's and the drafter's pages were compared before and after every shared round of four requests with copies, outputs ending around a page's edge, on the 9B, Gemma 4 12B and Qwen4 35B: 39 to 87 padded rows a run, 5 to 34 of them wider than the pages of their output, and no write outside a row's columns. With both guards taken out the same comparison finds 6,912 to 22,760 a run. The comparison is not kept: `verify_untouched` of the causal attention test guards the write itself.
+- **`<|endoftext|>` in thinking.** The model's `generation_config.json` names it beside `<|im_end|>` as an end of the text, so stopping there is what the reference engines do. Its template writes it nowhere. 200 questions with thinking, UD-IQ3_XXS, the model's own sampling, 7,000 tokens at most: none stopped without content, 140 stopped with an answer and 60 met the limit inside one, 1.17 million tokens in all. Nothing was changed.
+
+**What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
+
+**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.

@@ -411,6 +411,34 @@ std::optional<std::uint64_t> MaterializedArtifact::remote_place(const void* addr
     return static_cast<std::uint64_t>(p - remote_range_->base);
 }
 
+namespace {
+
+// A plane of a parent's leading rows: where it lies in the whole object and in the parent.
+struct RowPlane {
+    std::uint64_t source      = 0;
+    std::uint64_t destination = 0;
+    std::uint64_t bytes       = 0;
+};
+
+// What of an object goes to the device: all its bytes, or each plane's leading rows (the column
+// order, one for all rows, whole).
+std::vector<RowPlane> placed_planes(const Reader& reader, const DevicePlacement& placement) {
+    const auto& own = reader.geometry(placement.object);
+    if (placement.rows == 0) { return {{0, 0, own.bytes}}; }
+    const auto cut = device_geometry(reader, placement);
+    std::vector<RowPlane> out{{0, 0, cut.code_bytes}};
+    if (cut.high_bytes != 0) { out.push_back({own.high_offset, cut.high_offset, cut.high_bytes}); }
+    if (cut.scale_bytes != 0) {
+        out.push_back({own.scale_offset, cut.scale_offset, cut.scale_bytes});
+    }
+    if (cut.order_offset != 0) {
+        out.push_back({own.order_offset, cut.order_offset, cut.bytes - cut.order_offset});
+    }
+    return out;
+}
+
+} // namespace
+
 MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& plan,
                                  DeviceContext& device, const StartupObserver* startup_observer,
                                  Upload upload) {
@@ -421,11 +449,14 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
     const auto& observer = startup_observer ? *startup_observer : no_observer;
     std::uint64_t total  = 0; // of the upload: joined rows send their codes with it
     for (const auto& placement : plan.device_objects) {
-        total =
-            checked_add(total,
-                        placement.joined.empty() ? placement.bytes
-                                                 : device_geometry(reader, placement).code_bytes,
-                        "device payload bytes");
+        if (!placement.joined.empty()) {
+            total = checked_add(total, device_geometry(reader, placement).code_bytes,
+                                "device payload bytes");
+            continue;
+        }
+        for (const auto& plane : placed_planes(reader, placement)) {
+            total = checked_add(total, plane.bytes, "device payload bytes");
+        }
     }
     auto phase = std::make_unique<StartupPhaseScope>(observer, StartupPhase::WeightsMaterialize,
                                                      StartupProgressUnit::Bytes, total);
@@ -590,10 +621,12 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
     }
     std::vector<CopyRange> ranges;
     std::uint64_t widened = 0;
-    // The leading `bytes` of an object in the file, to `destination`.
-    const auto send = [&](ObjectHandle handle, std::uint64_t bytes, std::byte* destination) {
-        for (const auto& segment :
-             reader.segments(reader.directory().tensor(handle).offset, bytes)) {
+    // `bytes` of an object in the file from `begin` on, to `destination`.
+    const auto send = [&](ObjectHandle handle, std::uint64_t begin, std::uint64_t bytes,
+                          std::byte* destination) {
+        for (const auto& segment : reader.segments(
+                 checked_add(reader.directory().tensor(handle).offset, begin, "copy offset"),
+                 bytes)) {
             ranges.push_back({segment.file_index, segment.file_offset,
                               checked_add(segment.file_offset, segment.bytes, "copy range"),
                               destination + segment.destination_offset});
@@ -612,15 +645,19 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         if (offset != placement.offset) {
             throw ArtifactError("device offset differs from materialization plan");
         }
+        // Read where the file has them, whatever rows of the object are placed.
+        const auto& stored = reader.geometry(placement.object);
         const auto divisor = object.host
                                  ? object.host->weight_scale_divisor
-                                 : read_divisor(reader, placement.object, geometry, {}, out.stats_);
-        if (!object.host) { check_order(reader, placement.object, geometry, {}, out.stats_); }
+                                 : read_divisor(reader, placement.object, stored, {}, out.stats_);
+        if (!object.host) { check_order(reader, placement.object, stored, {}, out.stats_); }
         object.device =
             WeightParent{geometry, static_cast<const std::byte*>(storage.data), divisor};
         auto* const base = static_cast<std::byte*>(storage.data);
         if (placement.joined.empty()) {
-            send(placement.object, reader.directory().tensor(placement.object).bytes, base);
+            for (const auto& plane : placed_planes(reader, placement)) {
+                send(placement.object, plane.source, plane.bytes, base + plane.destination);
+            }
             continue;
         }
         std::uint64_t begin = 0; // a code is a byte: elements and bytes are one count
@@ -629,7 +666,7 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
             const auto codes = reader.geometry(handle).code_bytes;
             if (part.joined) { throw ArtifactError("an object lies in two joined parents"); }
             part.joined = {placement.object.index, begin, begin + codes};
-            send(handle, codes, base + begin);
+            send(handle, 0, codes, base + begin);
             begin += codes;
         };
         place(placement.object);

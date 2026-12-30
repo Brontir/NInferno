@@ -59,6 +59,12 @@ public:
     [[nodiscard]] ParameterReference binding(std::string name, const Binding& binding, Shape shape,
                                              Residency residency,
                                              std::optional<QType> exact_format = {});
+    // The leading `rows` rows of `name`, a matrix or vector of `shape`, on the device: only they
+    // are loaded, unless something else asks for the whole object. All rows where the layout has
+    // none to cut (weight_row_prefix); the reference's shape says which.
+    [[nodiscard]] ParameterReference leading_rows(std::string_view name, Shape shape,
+                                                  std::uint64_t rows,
+                                                  std::optional<QType> exact_format = {});
     [[nodiscard]] const Use& use(std::string_view parameter, std::string_view input) const;
     [[nodiscard]] bool contains(std::string_view parameter) const;
 
@@ -80,6 +86,7 @@ public:
 private:
     struct Demand {
         bool device             = false;
+        std::uint64_t rows      = 0; // the leading rows the device takes; 0: all
         bool host               = false;
         bool mapped             = false;
         bool remote             = false;

@@ -258,7 +258,8 @@ Shifted media placeholders use their corresponding composed Vision embedding col
 implementation own chunk-boundary and continuation alignment.
 
 An optional proposal head supplies an indexed vocabulary subset for draft prediction. Its row map
-converts proposal rows to actual token IDs. Full target verification continues to use the full
+converts proposal rows to actual token IDs. The device holds the rows the loaded drafter reads, MTP's
+the leading ones of the stored head (`proposal.drafter_rows`). Full target verification continues to use the full
 output head. Backend selection and proposal-head choice are fixed at startup; the draft depth is
 per request (`ExecutionOptions::speculation`), from 1 up to the engine's window, or 0 for plain
 decode. Every depth listed at start (`SpeculativeOptions::draft_tokens` and `request_draft_tokens`)
