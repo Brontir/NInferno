@@ -1931,6 +1931,8 @@ bool ProgramImpl::gives_way(const ContinuationHandle& continuation,
     if (!valid_continuation(continuation)) { return false; }
     const std::uint32_t index = ContractAccess::index(continuation);
     try {
+        // A branch that has not made its own copy yet pins the state it reads: an owner that alone
+        // holds it is not releasable then.
         if (!can_release_continuation_slot_strict(index)) { return false; }
         const SequenceState& owner = continuation_states[index];
         std::vector<StateImageHandle> states;
