@@ -24,7 +24,8 @@ transformers-based server hands them over -- assistant tool-call arguments (a JS
 wire) decoded to an object, the request's tools, add_generation_prompt, chat_template_kwargs as
 template variables, a top-level reasoning_effort as one -- where NInferno's request contract does not
 decide otherwise (hf_messages: a developer message is a system message, a null content is empty;
-a request with tools for a template without tool-call syntax, or with a reasoning effort and
+with thinking off a history without reasoning is rendered preserved, as docs/reference/serving.md
+says; a request with tools for a template without tool-call syntax, or with a reasoning effort and
 thinking disabled, is refused; a continuation needs the template's turn markup). When the checkpoint's tokenizer.json run
 directly by `tokenizers` gives other ids for the rendered text (transformers 5 rebuilds some
 pre-tokenizers from their class), the case keeps them as `tokenizers_ids`; the test accepts ids
@@ -210,7 +211,7 @@ def hf_messages(messages):
     """The messages as the template receives them. As a transformers-based server hands them over:
     tool-call arguments (a JSON string on the wire) decoded to objects. As NInferno hands them over,
     by its request contract, not transformers': a developer message renders as a system message
-    (src/models/qwen3_5/frontend/chat_template.cpp role_name: templates
+    (docs/reference/serving.md, line 1097; chat_template.cpp role_name: templates
     know system, and the official Qwen templates raise on any other role), and a null content is
     the empty string (the request parser keeps content as text)."""
     out = copy.deepcopy(messages)
@@ -228,6 +229,16 @@ def hf_messages(messages):
             if isinstance(arguments, str):
                 call["function"]["arguments"] = json.loads(arguments)
     return out
+
+
+def served_options(kwargs, messages):
+    """The template variables as NInferno sets them: with thinking off, preservation unset and no
+    reasoning in the history, preserve_thinking is on. Documented: docs/reference/serving.md, line
+    1245, "Preserve" (the turns of a history keep their text, and the cache its prefix)."""
+    if (kwargs.get("enable_thinking") is False and "preserve_thinking" not in kwargs
+            and not any(message.get("reasoning_content") for message in messages)):
+        return {**kwargs, "preserve_thinking": True}
+    return kwargs
 
 
 def first_match(conventions, category, template):
@@ -268,6 +279,7 @@ def build(tag, repo, revision, family, why, out, conventions):
 
     def add(case_id, request, messages, add_generation_prompt, continue_final, kwargs, tools):
         counts["cases"] += 1
+        kwargs = served_options(kwargs, messages)
         try:
             text = auto.apply_chat_template(
                 hf_messages(messages), tools=tools, add_generation_prompt=add_generation_prompt,

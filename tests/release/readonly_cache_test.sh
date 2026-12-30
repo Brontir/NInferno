@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # readonly_cache_test.sh DENSE GGUF: a conversion as an ordinary user against a model directory it
 # cannot write (#975, #1047). DENSE is a built ninferno-dense, GGUF a small dense GGUF file (the
-# ctest passes NINFERNO_TEST_GGUF; without it the test is skipped, exit 77).
+# ctest passes NINFERNO_TEST_GGUF, which tests/prepare_references.py writes; without it the test
+# is skipped, exit 77).
 #   1. The model directory is made unwritable (chmod a-w); the run is an ordinary user's (as root:
 #      setpriv to nobody, else the caller itself), with XDG_CACHE_HOME in a fresh directory.
 #   2. The first start converts into $XDG_CACHE_HOME/ninferno/converted/<key>/, writes nothing
@@ -17,7 +18,7 @@ set -euo pipefail
 DENSE=${1:?usage: readonly_cache_test.sh DENSE GGUF}
 GGUF=${2:-${NINFERNO_TEST_GGUF:-}}
 if [ -z "$GGUF" ] || [ ! -f "$GGUF" ]; then
-  echo "SKIP: no GGUF (set NINFERNO_TEST_GGUF to a small dense GGUF file)"; exit 77
+  echo "NOT PREPARED: no NINFERNO_TEST_GGUF (tests/prepare_references.py)"; exit 77
 fi
 work=$(mktemp -d /tmp/ninferno-rocache.XXXXXX)
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
@@ -28,12 +29,12 @@ chmod 555 "$work/model"
 chmod 444 "$work/model/model.gguf"
 as_user=()
 if [ "$(id -u)" = 0 ]; then
-  command -v setpriv > /dev/null || { echo "SKIP: running as root without setpriv"; exit 77; }
+  command -v setpriv > /dev/null || { echo "NOT PREPARED: running as root without setpriv"; exit 77; }
   chown 65534:65534 "$work/cache"
   as_user=(setpriv --reuid=65534 --regid=65534 --clear-groups)
   # nobody must reach the binary and the work directory (a build under /root, mode 700, is not).
   if ! "${as_user[@]}" test -x "$DENSE" || ! "${as_user[@]}" test -w "$work/cache"; then
-    echo "SKIP: nobody cannot run $DENSE or write $work/cache (put the build where other users can read it)"; exit 77
+    echo "NOT PREPARED: nobody cannot run $DENSE or write $work/cache (put the build where other users can read it)"; exit 77
   fi
 fi
 failures=0
