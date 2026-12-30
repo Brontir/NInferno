@@ -1043,10 +1043,48 @@ private:
         request->cv.notify_one();
     }
 
+    // One step of reading a request's output: its text, channels and stop strings, the calls of its
+    // tool syntax. It works on whatever bytes the model wrote, so what it throws is the failure of
+    // this request alone, which ends with it once its lane can be released; the others go on. False
+    // when it threw, now or before. Running out of host memory is nobody's own and is passed on.
+    template <typename Step>
+    [[nodiscard]] bool read_output(Request& request, Step&& step) {
+        if (request.output_error) { return false; }
+        try {
+            step();
+            return true;
+        } catch (const std::bad_alloc&) { throw; } catch (const std::exception& failure) {
+            // Not the exception's own type: an invalid_argument would blame the client's request.
+            request.output_error = std::make_exception_ptr(std::runtime_error(
+                std::string("the model's output could not be read: ") + failure.what()));
+            std::fprintf(
+                stderr,
+                "ninferno: a request's output could not be read (%s) after %zu tokens; the "
+                "request fails, the others go on\n",
+                failure.what(), request.generated.size());
+            return false;
+        }
+    }
+
+    // Ends the output of a cancelled request; false when reading it threw.
+    [[nodiscard]] bool finish_cancelled_output(const std::shared_ptr<Request>& request) {
+        PublishedOutput output;
+        if (!read_output(*request, [&] {
+                (void)request->output.preview_terminal(FinishReason::Cancelled);
+                output = request->output.commit_preview();
+            })) {
+            return false;
+        }
+        append_output(request, std::move(output));
+        return true;
+    }
+
     void complete_cancelled(const std::shared_ptr<Request>& request) {
-        (void)request->output.preview_terminal(FinishReason::Cancelled);
-        append_output(request, request->output.commit_preview());
-        complete_success(request, FinishReason::Cancelled);
+        if (finish_cancelled_output(request)) {
+            complete_success(request, FinishReason::Cancelled);
+        } else {
+            complete_error(request, request->output_error);
+        }
     }
 
     void complete_detached_cancelled(const std::shared_ptr<Request>& request) {
@@ -1086,13 +1124,19 @@ private:
     };
 
     // Completes the released rows of a commit: the terminal ones with their reason, the faulted
-    // ones (a NaN or an infinity, or a token outside the vocabulary) with a numerical failure.
+    // ones (a NaN or an infinity, or a token outside the vocabulary) with a numerical failure, or
+    // with what reading their output threw.
     void complete_released(const ReleasedRows& terminal, const ReleasedRows& faulted) {
         for (std::size_t index = 0; index < terminal.count; ++index) {
             complete_success(terminal.requests[index], terminal.reasons[index]);
             remove_completed_slot(terminal.lanes[index]);
         }
         for (std::size_t index = 0; index < faulted.count; ++index) {
+            if (faulted.requests[index]->output_error) {
+                complete_error(faulted.requests[index], faulted.requests[index]->output_error);
+                remove_completed_slot(faulted.lanes[index]);
+                continue;
+            }
             const std::size_t generated = faulted.requests[index]->generated.size();
             const std::string where =
                 generated == 0 ? std::string("at the end of the prompt")
@@ -1158,7 +1202,11 @@ private:
             request->terminal_reason.reset();
 
             finish_engine_phase(boundary, EngineHostPhase::Boundary);
-            complete_success(request, reason);
+            if (request->output_error) {
+                complete_error(request, request->output_error);
+            } else {
+                complete_success(request, reason);
+            }
             remove_completed_slot(lane);
             boundary = begin_host_phase();
             changed  = true;
@@ -1173,12 +1221,13 @@ private:
         bool changed = false;
         for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
             const auto& request = slots_[lane];
-            if (request == nullptr || !cancelled_at_boundary[lane]) { continue; }
+            if (request == nullptr || (!cancelled_at_boundary[lane] && !request->output_error)) {
+                continue;
+            }
             if (request->capture_pending) { continue; }
             if (!request->sequence || !request->lane || request->lane->value != lane) {
                 throw std::logic_error("active cancellation has no sequence binding");
             }
-            (void)request->output.preview_terminal(FinishReason::Cancelled);
             // Catalogued at its committed frontier where the Program can, so the conversation the
             // request consumed stays reusable; discarded otherwise.
             auto settled = resources_.finish(*instance_.program, *request->lane, *request->sequence,
@@ -1186,9 +1235,8 @@ private:
             request->generation_timings = settled.timings;
             request->speculative_stats  = std::move(settled.speculative);
             if (scheduler_.owns_prefill_lane(lane)) { scheduler_.clear_prefill_lane(lane); }
-            append_output(request, request->output.commit_preview());
             finish_engine_phase(boundary, EngineHostPhase::Boundary);
-            complete_success(request, FinishReason::Cancelled);
+            complete_cancelled(request);
             remove_completed_slot(lane);
             boundary = begin_host_phase();
             changed  = true;
@@ -1296,6 +1344,8 @@ private:
             }
             generated_staged = false;
         };
+        constexpr CommitDecision kReleasedRow{
+            .accepted_tokens = 0, .terminal = true, .cancelled = true};
         try {
             for (std::size_t row = 0; row < row_count; ++row) {
                 const std::uint32_t lane = lane_indices[row];
@@ -1310,6 +1360,8 @@ private:
                 } else if (!pending.row_faults().empty() && pending.row_faults()[row] != 0U) {
                     releases[row]  = RowRelease::Faulted;
                     row_fault[row] = pending.row_faults()[row];
+                } else if (request->output_error) {
+                    releases[row] = RowRelease::Faulted;
                 }
                 const std::int32_t raw_count =
                     pending.row_counts().empty() ? 1 : pending.row_counts()[row];
@@ -1321,19 +1373,19 @@ private:
                                                                      static_cast<std::size_t>(count));
                 generated_sizes[row]      = request->generated.size();
                 if (released(row)) {
-                    if (releases[row] == RowRelease::Cancelled) {
-                        (void)request->output.preview_terminal(FinishReason::Cancelled);
-                        finish_reasons[row] = FinishReason::Cancelled;
-                    }
-                    decisions[row] = CommitDecision{
-                        .accepted_tokens = 0,
-                        .terminal        = true,
-                        .cancelled       = true,
-                    };
+                    decisions[row] = kReleasedRow;
                     continue;
                 }
-                const OutputDecision decision = request->output.preview_model(
-                    row_tokens, request->budget->remaining(), request->budget->limit_reason());
+                OutputDecision decision;
+                if (!read_output(*request, [&] {
+                        decision =
+                            request->output.preview_model(row_tokens, request->budget->remaining(),
+                                                          request->budget->limit_reason());
+                    })) {
+                    releases[row]  = RowRelease::Faulted;
+                    decisions[row] = kReleasedRow;
+                    continue;
+                }
                 if (decision.accepted_tokens == 0 || decision.accepted_tokens > count ||
                     (!decision.finished() && decision.accepted_tokens != count) ||
                     (decision.finished() && decision.continuation != ContinuationAction::Decode) ||
@@ -1449,27 +1501,33 @@ private:
                     faulted_rows.add(request, lane, FinishReason::None, row_fault[row]);
                     continue;
                 }
-                const std::uint32_t accepted = decisions[row].accepted_tokens;
-                if (!released(row)) {
-                    request->budget->commit(accepted);
-                    if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
-                    // The constraint advances only along the committed prefix: rejected drafts
-                    // and tokens after an accepted stop never reach it.
-                    if (request->constraint && accepted != 0) {
-                        request->constraint->commit(
-                            std::span<const TokenId>(request->generated).last(accepted));
+                if (releases[row] == RowRelease::Cancelled) {
+                    if (finish_cancelled_output(request)) {
+                        terminal_rows.add(request, lane, FinishReason::Cancelled);
+                    } else {
+                        faulted_rows.add(request, lane);
                     }
+                    continue;
                 }
-                auto published = request->output.commit_preview();
-                auto timing    = record_committed_output(request, accepted);
+                const std::uint32_t accepted = decisions[row].accepted_tokens;
+                request->budget->commit(accepted);
+                if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
+                // The constraint advances only along the committed prefix: rejected drafts
+                // and tokens after an accepted stop never reach it.
+                if (request->constraint && accepted != 0) {
+                    request->constraint->commit(
+                        std::span<const TokenId>(request->generated).last(accepted));
+                }
+                PublishedOutput published;
+                if (!read_output(*request, [&] { published = request->output.commit_preview(); })) {
+                    // The row is committed: it ends at the next boundary, as a cancelled one does.
+                    continuations[row] = ContinuationAction::Decode;
+                }
+                auto timing = record_committed_output(request, accepted);
                 append_output(request, std::move(published), std::move(timing));
                 if (decisions[row].terminal) {
-                    if (released(row)) {
-                        terminal_rows.add(request, lane, finish_reasons[row]);
-                    } else {
-                        request->model_state     = EngineRequestState::ModelFinished;
-                        request->terminal_reason = finish_reasons[row];
-                    }
+                    request->model_state     = EngineRequestState::ModelFinished;
+                    request->terminal_reason = finish_reasons[row];
                 } else if (committed.captures[row]) {
                     if (!request->is_prefilling()) {
                         throw std::logic_error("prompt-frontier capture lost its prefill owner");
@@ -2523,7 +2581,9 @@ private:
             Scheduling::consume_service_work(*request, membership.row_stride);
             cumulative_stats_.committed_decode_tokens += membership.row_stride;
             auto timing = record_committed_output(request, membership.row_stride);
-            append_output(request, request->output.commit_preview(), std::move(timing));
+            PublishedOutput published;
+            (void)read_output(*request, [&] { published = request->output.commit_preview(); });
+            append_output(request, std::move(published), std::move(timing));
             request->model_state = EngineRequestState::DecodeReady;
         }
         publish_runtime_stats();
