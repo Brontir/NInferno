@@ -1015,6 +1015,7 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
         const int warp = row_at / 16 + l.warp;
         return x.parts + static_cast<std::size_t>((i * (Rows / 16) + warp) * kTiles) * 32 + l.lane;
     };
+    constexpr bool kSetsBack = ring_sets_back(M::kTile, Direct);
     // Ends a tile whose units of this share are done: into the outputs with the sums of the shares
     // it goes on in, or for the CTA it began in. The first half of a pair speaks for both.
     const auto close = [&](int tile) {
@@ -1027,8 +1028,8 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
             if (begin < first) {
                 sums.leave(parts_of, l.lane, mine, [&] { return share_of(begin); });
             } else {
-                sums.template gather<ring_sets_back(M::kTile, Direct)>(
-                    parts_of, l.lane, mine, share_of(begin + grid.steps - 1));
+                sums.template gather<kSetsBack>(parts_of, l.lane, mine,
+                                                share_of(begin + grid.steps - 1));
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums);
             }
         }
