@@ -169,4 +169,14 @@ struct RingPages {
 [[nodiscard]] RingPages ring_pages(std::uint32_t window, std::uint32_t widest_call,
                                    std::uint32_t chunk, std::uint32_t context);
 
+// The pages of the pool that `images` StateImages take theirs from: `image_pages` for each (0:
+// whole rings, of `capacity` rows), and at least one whole ring, which any request can grow to.
+[[nodiscard]] std::uint32_t ring_pool_pages(std::uint32_t capacity, std::uint32_t image_pages,
+                                            std::uint32_t images) noexcept;
+
+// The pages of a whole ring where a plan may give the images fewer (EngineOptions::ring_pages); 0
+// where the model has no such rings. A ring that holds a whole prefill call follows the chunk and
+// stays whole.
+[[nodiscard]] std::uint32_t shared_ring_pages(const StateShape& shape);
+
 } // namespace ninferno::models::qwen3_5::detail

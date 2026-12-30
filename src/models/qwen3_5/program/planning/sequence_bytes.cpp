@@ -398,7 +398,10 @@ PersistentLayout gemma4_layout(const StateShape& shape, const SequencePlanImpl& 
                                  .fp8          = plan.ring_storage == KvCacheStorage::Fp8E4M3Row256,
                                  .window       = shape.window,
                                  .table_blocks = paged_kv_capacity_pages(plan.capacity),
-                                 .spare_pages  = ring.spare_pages}},
+                                 .pool_pages   = ring_pool_pages(
+                                    ring.capacity, shape.ring_call != 0 ? plan.ring_pages : 0U,
+                                    static_cast<std::uint32_t>(slots)),
+                                 .spare_pages = ring.spare_pages}},
                  });
     plan_prefill_ahead(builder, shape, plan, nullptr, out);
     plan_program_buffers(builder, plan, program_buffers_of(shape), out);
@@ -764,6 +767,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
                        drafts_beside_chains(speculative.backend),
         .sure_chains          = speculative.sure_chains,
         .kv_lease_window      = options.kv_lease_window,
+        .ring_pages           = options.ring_pages,
         .decode_pacing        = options.pacing,
         .features             = models::load_options(options),
         .use_cuda_graph       = options.use_cuda_graph,
@@ -823,6 +827,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->side_drafts             = inputs.side_drafts;
     impl->sure_chains             = inputs.sure_chains;
     impl->kv_lease_window         = inputs.kv_lease_window;
+    impl->ring_pages              = inputs.ring_pages;
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;
     impl->use_cuda_graph          = inputs.use_cuda_graph;
@@ -898,6 +903,18 @@ RingPages ring_pages(std::uint32_t window, std::uint32_t widest_call, std::uint3
     if (context <= out.capacity || rows <= out.capacity) { return out; }
     out.spare_pages = (rows - out.capacity + page - 1U) / page;
     return out;
+}
+
+std::uint32_t ring_pool_pages(std::uint32_t capacity, std::uint32_t image_pages,
+                              std::uint32_t images) noexcept {
+    const std::uint32_t whole = paged_kv_pages(capacity);
+    if (image_pages == 0) { return whole * images; }
+    return std::max(whole, std::min(image_pages, whole) * images);
+}
+
+std::uint32_t shared_ring_pages(const StateShape& shape) {
+    if (shape.family != StateFamily::Gemma4 || shape.ring_call == 0) { return 0; }
+    return paged_kv_pages(ring_pages(shape.window, shape.ring_call, 1, 0).capacity);
 }
 
 } // namespace ninferno::models::qwen3_5::detail

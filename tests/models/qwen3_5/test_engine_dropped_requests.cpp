@@ -2,7 +2,8 @@
 // back into the queue for want of KV, beside others that go on. What they leave in the context
 // cache has one owner and lives as long as it does, the other answers are whole, and a prompt sent
 // again goes on from what was read of it. The whole engine over a model that is nothing but its
-// state (state_only_engine.h).
+// state (state_only_engine.h). Then the same of servers whose requests share a few pages of sliding
+// rings (EngineOptions::ring_pages): they grow, wait for each other, leave their lanes and resume.
 //
 //   ninferno_qwen3_5_engine_drops_test                      the cases, then thirty random servers
 //   ninferno_qwen3_5_engine_drops_test SECONDS FIRST_SEED   random servers with ten times the
@@ -11,6 +12,7 @@
 
 #include "models/qwen3_5/program/program_impl.h"
 #include "state_only_engine.h"
+#include "structured/output_constraint.h"
 
 #include <algorithm>
 #include <chrono>
@@ -121,6 +123,15 @@ void check_images(const detail::ProgramImpl& program) {
         }
     }
     if (images.size() != store.occupied()) { throw std::logic_error("nobody holds an image"); }
+    detail::DeviceImages held;
+    for (const auto& [index, image] : images) {
+        held = detail::DeviceImages::both(held, store.device_images(image.handle), std::plus{});
+    }
+    if (held != store.device_occupied()) {
+        throw std::logic_error(
+            "the pool counts " + std::to_string(store.device_occupied().ring_pages) +
+            " ring pages taken, the images hold " + std::to_string(held.ring_pages));
+    }
 }
 
 void watch(Served& engine) {
@@ -420,6 +431,89 @@ void prefix_replaced_with_its_conversation(std::uint32_t states, std::uint32_t h
     }
 }
 
+// ---- Eight people share the ring pages of `pages` each, at least one whole ring, on lanes for
+// all. Their answers outgrow the pool: every one is whole all the same, and at the end one text
+// alone has the pages of a whole ring. Some requests cannot leave their lane.
+constexpr std::uint32_t kRingWindow = 320; // six pages with a call of 65 tokens
+
+void rings_run_short(std::uint32_t pages, std::uint32_t states, bool host) {
+    const std::string where = std::to_string(pages) + " ring pages a request, " +
+                              std::to_string(states) + " kept images" +
+                              (host ? " and a Host tier" : "");
+    ninferno::EngineOptions options                 = engine_options(8, states);
+    options.ring_pages                              = pages;
+    options.kv_lease_window                         = 4096;
+    options.max_pending_requests                    = 32;
+    options.context_cache.max_private_continuations = 16;
+    options.context_cache.max_shared_prefixes       = 4;
+    if (host) {
+        options.context_cache.host_state_slots       = 16;
+        options.context_cache.host_kv_capacity_bytes = std::size_t{64} << 20U;
+    }
+    Served engine(options, 8, kRingWindow);
+    std::uint32_t most = 0, whole = 0;
+    engine.model().in_decode = [&] {
+        watch(engine);
+        const auto& store  = *qwen::ProgramTestAccess::inspect(engine.program()).state_store;
+        const auto held    = store.device_occupied();
+        const auto ceiling = store.device_capacity();
+        most               = std::max(most, held.ring_pages);
+        whole              = ceiling.ring_pages;
+        if (!held.within(ceiling)) { engine.model().texts.wrong("more ring pages than there are"); }
+    };
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) { watch(engine); };
+
+    const ninferno::structured::ConstraintCompiler compiler(grammar_vocabulary(), {});
+    ninferno::OutputConstraintSpec spec;
+    spec.kind       = ninferno::OutputConstraintKind::Regex;
+    spec.definition = "[a-z]{250}";
+    rt::ResolvedRequestOptions penalised, constrained;
+    penalised.execution.sampling.presence_penalty = 0.001F; // too little to turn an answer
+    constrained.constraint.compiled =
+        std::make_shared<const ninferno::OutputConstraint>(compiler.compile(spec), &compiler);
+
+    struct Asked {
+        std::vector<TokenId> prompt;
+        std::uint32_t tokens;
+        Served::Core::Submission request;
+    };
+
+    std::vector<Asked> asked;
+    for (std::uint32_t person = 0; person < 20; ++person) {
+        const std::uint32_t kind = person % 5U;
+        auto text = kind == 1 ? prompt(person, 700, {320}) : prompt(person, 10 + 17 * kind);
+        auto ids  = text.token_ids;
+        const std::uint32_t tokens = kind == 3 ? 250U : 200U + 20U * (person % 9U);
+        asked.push_back({std::move(ids), tokens,
+                         engine.submit(std::move(text), tokens, true,
+                                       kind == 2   ? penalised
+                                       : kind == 3 ? constrained
+                                                   : rt::ResolvedRequestOptions{})});
+    }
+    for (std::size_t person = 0; person < asked.size(); ++person) {
+        const std::vector<TokenId> got =
+            asked[person].request.wait(nullptr, {}).generated_token_ids;
+        require(got == expected(asked[person].prompt, asked[person].tokens),
+                where + ": person " + std::to_string(person) + " has a wrong answer of " +
+                    std::to_string(got.size()) + " tokens");
+        require_no_fault(engine, where);
+    }
+    // A request whose pages others need is admitted again.
+    const ninferno::RuntimeStats stats = engine.stats();
+    require(stats.root_selections + stats.private_endpoint_selections +
+                    stats.private_long_anchor_selections + stats.shared_stable_prefix_selections >
+                asked.size(),
+            where + ": no request left its lane");
+    require(whole == std::max(6U, pages * (8U + states)) && most + 2U >= whole,
+            where + ": " + std::to_string(most) + " of " + std::to_string(whole) +
+                " pages were taken at most");
+    const auto alone = prompt(100, 1000);
+    const auto ids   = alone.token_ids;
+    require(engine.run(alone, 100).generated_token_ids == expected(ids, 100),
+            where + ": a long text after them has a wrong answer");
+    require_no_fault(engine, where + ", at the end");
+}
+
 // ---- Random people on random servers.
 struct Random {
     std::uint64_t x;
@@ -526,7 +620,8 @@ struct Totals {
     std::uint64_t servers = 0, requests = 0, dropped = 0, captures = 0;
 };
 
-void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals, bool loud) {
+void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals, bool loud,
+                   bool rings) {
     Random random{seed * 0x9E3779B97F4A7C15ULL};
     const auto lanes                = random.of({1U, 2U, 2U, 3U});
     ninferno::EngineOptions options = engine_options(lanes, random.of({1U, 2U, 2U, 3U, 4U, 6U}));
@@ -554,9 +649,15 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
     Drafting drafting;
     if (kind <= 20) { drafting = {SpeculativeBackend::DFlash, true}; }
     if (kind > 80) { drafting = {SpeculativeBackend::Mtp, true}; }
+    if (rings) {
+        drafting                = {};
+        options.kv_lease_window = random.of({256U, 4096U});
+        options.ring_pages      = random.from(1, 3);
+    }
     drafting.serve(options);
-    const rt::ResolvedRequestOptions request = drafting.ask();
-    Served engine(options);
+    rt::ResolvedRequestOptions request = drafting.ask();
+    if (rings && random.chance(20)) { request.execution.sampling.presence_penalty = 0.001F; }
+    Served engine(options, 8, rings ? kRingWindow : 0U);
     ++totals.servers;
 
     std::mutex mutex;
@@ -731,6 +832,14 @@ int main(int argc, char** argv) {
                 test("an answer closed halfway", [&] { closed_in_its_answer(drafting); });
             }
         }
+        for (const bool host : {false, true}) {
+            for (const std::uint32_t states : {0U, 3U}) {
+                if (!host && states == 0) { continue; } // no place for a checkpoint at all
+                for (const std::uint32_t pages : {1U, 2U}) {
+                    test("ring pages run short", [&] { rings_run_short(pages, states, host); });
+                }
+            }
+        }
         // Kept images, images on the host, shared prefixes, system prompts after the first.
         const std::uint32_t servers[][4] = {{1, 1, 1, 1}, {1, 1, 1, 2}, {1, 2, 2, 2}, {2, 1, 2, 2}};
         for (const auto& [states, host_states, prefixes, systems] : servers) {
@@ -746,8 +855,10 @@ int main(int argc, char** argv) {
     const auto deadline = Clock::now() + std::chrono::seconds(seconds);
     Totals totals;
     for (; seed <= last || Clock::now() < deadline; ++seed) {
-        test("random server " + std::to_string(seed),
-             [&] { random_server(seed, cases ? 40 : 400, totals, one); });
+        for (const bool rings : {false, true}) {
+            test("random server " + std::to_string(seed) + (rings ? " with rings" : ""),
+                 [&] { random_server(seed, cases ? 40 : 400, totals, one, rings); });
+        }
     }
     std::cout << totals.servers << " random servers, " << totals.requests << " requests, "
               << totals.dropped << " of them to be dropped, " << totals.captures << " captures, "

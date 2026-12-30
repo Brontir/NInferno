@@ -225,7 +225,9 @@ public:
                   .max_positions  = static_cast<std::uint64_t>(c_.max_positions),
                   .copy_rounds    = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
                   .side_drafts    = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
-                  .joined_prefill = family_joins_prefill(StateFamily::Gemma4)} {
+                  .joined_prefill = family_joins_prefill(StateFamily::Gemma4),
+                  .ring_pages =
+                      qwen3_5::detail::shared_ring_pages(gemma4::state_shape(c_, public_tokens))} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
             throw std::invalid_argument("Gemma 4 public token domain exceeds the embedding rows");
         }
@@ -885,7 +887,7 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     }
     if (!state.passed_frontiers.empty()) {
         core.state_images.widen_rings(state.state_destination_slot, state.passed_frontiers.front(),
-                                      std::uint64_t{base} + len, s);
+                                      std::uint64_t{base} + len);
     }
     auto [device_ids, positions] = program::upload_prefill_text(core, ids, call);
     Tensor rows       = core.work.alloc(DType::I32, {2});

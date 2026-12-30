@@ -50,6 +50,8 @@ struct ModelTraits {
     // and hidden are the same bytes in every call that carries it; under the others as far as any
     // cut of the prompt leaves them (ops/prefill_routes.h).
     bool joined_prefill = false;
+    // The pages of a sliding ring of its StateImages (detail::shared_ring_pages; 0: none to share).
+    std::uint32_t ring_pages = 0;
     // Its MTP heads keep state in the StateImage beside their keys and values (Qwen4's indexer
     // tail). A resume makes the heads' last row again (MtpBridgeMode) and writes that state, so the
     // sequence goes on from an image of its own by then.

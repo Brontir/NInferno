@@ -588,6 +588,13 @@ struct EngineOptions {
     // holds a whole context out of the pool while it answers in a few hundred tokens.
     // ninferno-serve passes 4096.
     std::uint32_t kv_lease_window      = 0;
+    // The rings of a model's sliding-window layers (Gemma 4 without shared keys), in pages of 64
+    // tokens for each request and each cached state (0: as many as the window takes, 17 for
+    // 1,024 tokens; an automatic plan gives fewer rather than a context below 32,768). One pool
+    // holds them: a request takes pages as its text grows, at most a whole ring, and the pool is
+    // never smaller than one. Where it is short, cached states go to the Host and the request
+    // admitted last leaves its lane, as with kv_lease_window. Engine::options() reports the plan's.
+    std::uint32_t ring_pages           = 0;
     KvCacheStorage kv_cache            = KvCacheStorage::BFloat16;
     // true: kv_cache is ignored and the family of the artifact chooses it (FamilyEntry::kv_cache):
     // Int8Group64 for Qwen 3.5, FP8 rows (Fp8E4M3Row256) for Gemma 4 and the dense and MoE
@@ -1760,6 +1767,10 @@ struct PlanRungSummary {
     std::uint32_t kv_tokens            = 0; // the pool, every lane's
     std::uint32_t cached_device_states = 0;
     std::uint32_t prefill_chunk        = 0;
+    // The sliding rings' tokens for each request (EngineOptions::ring_pages; 0: whole rings, or
+    // none), and those of a whole ring.
+    std::uint32_t ring_tokens       = 0;
+    std::uint32_t whole_ring_tokens = 0;
     std::string step;      // the axis it stepped: top, pool, states, context, chunk, survival, ...
     bool survival = false; // below the context floor: served with a warning
     // Its Program reservation with the CUDA graph allowance, and what the selection needs free

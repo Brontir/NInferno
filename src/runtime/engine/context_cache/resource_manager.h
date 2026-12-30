@@ -1217,25 +1217,35 @@ public:
     // pages), so it goes only after that entry. Known gaps, left to follow-ups: admission can
     // demote a shared prefix's pages to Host where this releases it outright, and two idle owners
     // that alias each other with no exclusive pages are not released. Returns the owners released.
-    std::uint32_t reclaim_device_kv_for_lease(Program& program, std::uint32_t full_main,
-                                              std::uint32_t full_backend,
-                                              std::uint32_t minimum_main,
-                                              std::uint32_t minimum_backend) {
-        const std::uint32_t main_pages    = full_main;
-        const std::uint32_t backend_pages = full_backend;
+    template <class Pages> // of the pools: main, backend, ring (DeviceKVPages)
+    std::uint32_t reclaim_device_kv_for_lease(Program& program, const Pages& full,
+                                              const Pages& minimum) {
         if (!std::holds_alternative<std::monostate>(transaction_)) { return 0; }
-        std::uint64_t freed_main    = 0;
-        std::uint64_t freed_backend = 0;
-        std::uint32_t released      = 0;
-        while (freed_main < main_pages || freed_backend < backend_pages) {
-            const bool need_main    = freed_main < main_pages;
-            const bool need_backend = freed_backend < backend_pages;
-            const auto helps        = [&](const auto& pages) {
-                return (need_main && pages.main != 0) || (need_backend && pages.backend != 0);
-            };
+
+        struct Freed {
+            std::uint64_t main = 0, backend = 0, ring = 0;
+        } freed;
+
+        const auto count = [&](const Pages& pages) {
+            freed.main += pages.main;
+            freed.backend += pages.backend;
+            freed.ring += pages.ring;
+        };
+        // Whether an owner's pages are of a pool that still lacks some of `wanted`.
+        const auto helps = [&](const Pages& pages, const Pages& wanted) {
+            return (freed.main < wanted.main && pages.main != 0) ||
+                   (freed.backend < wanted.backend && pages.backend != 0) ||
+                   (freed.ring < wanted.ring && pages.ring != 0);
+        };
+        const auto lacks = [&](const Pages& wanted) {
+            return freed.main < wanted.main || freed.backend < wanted.backend ||
+                   freed.ring < wanted.ring;
+        };
+        std::uint32_t released = 0;
+        while (lacks(full)) {
             std::optional<std::uint32_t> victim;
             std::pair<std::uint32_t, std::uint64_t> best{};
-            std::uint64_t victim_main = 0, victim_backend = 0;
+            Pages victim_pages{};
             for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
                 const CatalogEntry& entry = catalog_[slot];
                 if (entry.state != CatalogState::Catalogued || !entry.handle ||
@@ -1243,14 +1253,13 @@ public:
                     continue;
                 }
                 const auto pages = program.retained_device_kv_pages(*entry.handle);
-                if (!helps(pages)) { continue; }
+                if (!helps(pages, full)) { continue; }
                 const std::pair<std::uint32_t, std::uint64_t> key{expected_uses_of(entry),
                                                                   entry.id};
                 if (!victim || key < best) {
                     victim         = slot;
                     best           = key;
-                    victim_main    = pages.main;
-                    victim_backend = pages.backend;
+                    victim_pages   = pages;
                 }
             }
             if (victim) {
@@ -1266,15 +1275,12 @@ public:
                 rebuild_prefix_index();
                 saturating_increment(context_stats_.pressure_private_owners_evicted);
                 record_checkpoint_drops(context_stats_, checkpoints);
-                freed_main += victim_main;
-                freed_backend += victim_backend;
+                count(victim_pages);
                 ++released;
                 continue;
             }
             // No private continuation left to give: a catalog-only shared prefix, for the minimum.
-            const bool shared_main    = freed_main < minimum_main;
-            const bool shared_backend = freed_backend < minimum_backend;
-            if (!shared_main && !shared_backend) { break; }
+            if (!lacks(minimum)) { break; }
             SharedEvictionKey shared_best{};
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
                 const SharedCatalogEntry& entry = shared_catalog_[slot];
@@ -1283,15 +1289,12 @@ public:
                     continue;
                 }
                 const auto pages = program.retained_device_kv_pages(*entry.handle);
-                if (!((shared_main && pages.main != 0) || (shared_backend && pages.backend != 0))) {
-                    continue;
-                }
+                if (!helps(pages, minimum)) { continue; }
                 const SharedEvictionKey key = shared_eviction_key(entry);
                 if (!victim || key < shared_best) {
                     victim         = slot;
                     shared_best    = key;
-                    victim_main    = pages.main;
-                    victim_backend = pages.backend;
+                    victim_pages   = pages;
                 }
             }
             if (!victim) { break; }
@@ -1304,8 +1307,7 @@ public:
             rebuild_prefix_index();
             saturating_increment(context_stats_.pressure_shared_owners_evicted);
             record_checkpoint_drops(context_stats_, 1U);
-            freed_main += victim_main;
-            freed_backend += victim_backend;
+            count(victim_pages);
             ++released;
         }
         return released;

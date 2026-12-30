@@ -659,7 +659,8 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
     SharedPrefixState* shared_state = transaction.has_shared_source
                                           ? &shared_prefix_states[transaction.shared_source_index]
                                           : nullptr;
-    std::uint32_t state_count       = demand.reservation_added.device.state_slots;
+    std::uint32_t state_count       = demand.reservation_added.device.images.count;
+    const std::uint32_t ring_pages  = details.ring_page_entitlement;
     std::optional<StateImageHandle> host_state_restore;
     std::optional<StateImageHandle> host_state_fork_destination;
     if (source_state != nullptr || shared_state != nullptr) {
@@ -717,7 +718,7 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
                 throw std::logic_error("StateImage Fork has no Device reservation");
             }
             --state_count;
-            transaction.state_fork_destination = state_store->reserve_destination();
+            transaction.state_fork_destination = state_store->reserve_destination(ring_pages);
             if (!transaction.state_fork_destination) { throw std::bad_alloc(); }
         }
     }
@@ -725,7 +726,7 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
         throw std::logic_error("materialization state reservation exceeds the active contract");
     }
     for (std::uint32_t index = 0; index < state_count; ++index) {
-        std::optional<StateImageHandle> state = state_store->reserve_destination();
+        std::optional<StateImageHandle> state = state_store->reserve_destination(ring_pages);
         if (!state) { throw std::bad_alloc(); }
         transaction.reserved_states[transaction.reserved_state_count++] = *state;
     }
@@ -875,11 +876,15 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
     }
     if (host_state_restore) {
         start_context_transfer_timer(runtime::ContextResourceClass::State);
+        // A call that read the ring pages another image gave up may still run.
+        context_source_ready_.record(device.stream);
+        context_source_ready_.wait(device.transfer_stream);
         std::optional<StateImageTransfer> restore =
             host_state_fork_destination
                 ? state_store->begin_host_fork(*host_state_restore, *host_state_fork_destination,
-                                               device.transfer_stream)
-                : state_store->begin_host_to_device(*host_state_restore, device.transfer_stream);
+                                               ring_pages, device.transfer_stream)
+                : state_store->begin_host_to_device(*host_state_restore, ring_pages,
+                                                    device.transfer_stream);
         if (!restore) { throw std::bad_alloc(); }
         transaction.state_restore.emplace(std::move(*restore));
         stop_context_transfer_timer(runtime::ContextResourceClass::State);
@@ -1745,7 +1750,8 @@ void ProgramImpl::recount_moved_checkpoint(const SequenceState& sequence,
         !state_exclusive_to_sequence(sequence, move.state)) {
         return;
     }
-    const detail::PhysicalResources left{.device = {.state_slots = 1}};
+    const detail::PhysicalResources left{
+        .device = {.images = state_store->device_images(move.state)}};
     const detail::PhysicalResources stored{.host = {.state_slots = move.transfer ? 1U : 0U}};
     for (detail::PhysicalResources* held : {&optional, &active}) {
         *held = checked_resource_sum(checked_resource_difference(*held, left), stored);

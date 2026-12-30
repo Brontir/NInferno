@@ -1696,6 +1696,9 @@ private:
 
     void ensure_base_plan(const std::shared_ptr<Request>& request) {
         if (!request->base_plan) {
+            if constexpr (kPreemptible) {
+                request->options.execution.resumable = resumable(*request);
+            }
             request->base_plan.emplace(
                 instance_.program->plan_request(request->prompt, request->options.execution));
         }
@@ -2208,12 +2211,16 @@ private:
                 progress = progress || request->is_prefilling() || request->is_control_ready();
                 continue;
             }
-            if (const auto shortfall =
-                    instance_.program->device_kv_lease_shortfall(*request->sequence)) {
+            if (auto shortfall = instance_.program->device_kv_lease_shortfall(*request->sequence)) {
                 if (!transaction) {
+                    // Of ring pages a checkpoint gives its own without going itself.
+                    if (shortfall->full.ring != 0 &&
+                        instance_.program->move_checkpoints_for_rings(shortfall->full.ring)) {
+                        shortfall =
+                            instance_.program->device_kv_lease_shortfall(*request->sequence);
+                    }
                     (void)resources_.reclaim_device_kv_for_lease(
-                        *instance_.program, shortfall->full.main, shortfall->full.backend,
-                        shortfall->minimum.main, shortfall->minimum.backend);
+                        *instance_.program, shortfall->full, shortfall->minimum);
                 }
                 if (transaction || !instance_.program->resume_device_kv_lease(*request->sequence)) {
                     short_lane[lane] = true;

@@ -477,6 +477,10 @@ bool Program::resume_device_kv_lease(SequenceHandle sequence) noexcept {
     return impl_->resume_device_kv_lease(sequence);
 }
 
+bool Program::move_checkpoints_for_rings(std::uint32_t pages) {
+    return impl_->move_checkpoints_for_rings(pages);
+}
+
 DeviceKVPages
 Program::retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept {
     return impl_->retained_device_kv_pages(continuation);
