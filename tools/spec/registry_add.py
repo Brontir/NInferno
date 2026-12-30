@@ -109,6 +109,7 @@ import datetime
 import functools
 import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -453,6 +454,43 @@ def pair_chip(pair: dict) -> str:
     return chip(((pair.get("tune") or {}).get("key") or {}).get("gpu", ""))
 
 
+def accepted_spread(mean: float, k: int) -> float:
+    """The standard deviation of the drafts a round accepts of a chain of k, `mean` on average, each
+    accepted as often as the others."""
+    low, high = 0.0, 1.0
+    for _ in range(50):
+        p = (low + high) / 2
+        low, high = (p, high) if sum(p**i for i in range(1, k + 1)) < mean else (low, p)
+    of = [p**i * (1 - p) for i in range(k)] + [p**k]
+    return math.sqrt(max(0.0, sum(i * i * x for i, x in enumerate(of)) - mean * mean))
+
+
+def impossible_chains(tune: dict) -> list[str]:
+    """The sections where a tune says that chains which stop themselves yield more tokens a round
+    than the whole chain of their depth, by more than three standard errors of the two runs' rounds:
+    a stopped chain is the beginning of the whole one, so the two runs wrote other texts."""
+    longest = max((i + 1 for cuts in (tune.get("chains") or {}).values() for cut in cuts
+                   for i, n in enumerate(cut["rounds"]) if n), default=0)
+    whole = {m["family"]: m for m in tune.get("measurements", [])
+             if m["config"].split("+")[0] == f"mtp:{longest}" and m.get("rounds")}
+    found = []
+    for family, cuts in (tune.get("chains") or {}).items():
+        if family not in whole:
+            continue
+        rounds = whole[family]["rounds"]
+        fixed = whole[family]["tokens"] / rounds
+        for cut in cuts:
+            n = sum(cut["rounds"])
+            stopped = 1 + cut["accepted"] / n if n else 0.0
+            error = math.hypot(accepted_spread(fixed - 1, longest) / math.sqrt(rounds),
+                               accepted_spread(stopped - 1, longest) / math.sqrt(n)) if n else 0.0
+            if stopped - fixed > 3 * error:
+                found.append(f"{family}: {stopped:.2f} tokens a round where chains stop at "
+                             f"{cut['floor']:g}, {fixed:.2f} with all {longest} drafts")
+                break
+    return found
+
+
 def pair_of(tune: dict, manifest: dict, target: str, quant: str, weights: list[str]) -> dict:
     """The registry's pair for one tune (src/spec/pairs.h MeasuredPair)."""
     # The same legacy suffix as spec::profile_from_json. --pair reads the tune directly.
@@ -468,6 +506,9 @@ def pair_of(tune: dict, manifest: dict, target: str, quant: str, weights: list[s
     # one) says nothing of the pair: a start would take it for unmeasured anyway (pair_choice).
     if not any(m.get("config", "plain") != "plain" for m in tune.get("measurements", [])):
         raise SystemExit("the tune measured no drafter configuration: nothing to record")
+    if found := impossible_chains(tune):
+        raise SystemExit("chains that stop themselves cannot yield more than whole ones, the tune's "
+                         "runs wrote other texts; run it over more tokens (" + "; ".join(found) + ")")
     engine = (manifest.get("target") or {}).get("engine") or manifest.get("engine", "")
     if not engine:
         raise SystemExit("the manifest names no engine family")

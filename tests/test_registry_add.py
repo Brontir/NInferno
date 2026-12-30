@@ -379,8 +379,29 @@ class ShippedPairs(unittest.TestCase):
                 self.assertRegex(pair["lab_board"], r"^0x[0-9A-Fa-f]{4}$", pair.get("target_repo"))
 
 
+    def test_no_chain_yields_more_by_stopping(self):
+        path = Path(__file__).resolve().parents[1] / "src/spec/data/drafter_registry.json"
+        for pair in json.loads(path.read_text(encoding="utf-8"))["pairs"]:
+            self.assertEqual(registry_add.impossible_chains(pair["tune"]), [],
+                             f"{pair['target_repo']} on {pair.get('lab_board')}")
+
+
 class PairTest(unittest.TestCase):
     """--pair: a lab measurement of one target and its drafters as the registry's pair."""
+
+    def test_a_chain_that_yields_more_by_stopping_is_refused(self):
+        # Qwen4 35B on an RTX 5090, prose: 1,000 rounds of five drafts yield 2.05 tokens, the
+        # chains' own run 2.31 a round though they stop at a confidence of 0.2.
+        def tune(accepted: int) -> dict:
+            return {"measurements": [{"config": "mtp:5+head", "family": "prose", "tokens": 2050,
+                                      "rounds": 1000}],
+                    "chains": {"prose": [{"floor": 0.2, "accepted": accepted,
+                                          "rounds": [100, 100, 100, 100, 600, 0, 0, 0, 0]}]}}
+
+        self.assertEqual(registry_add.impossible_chains(tune(1100)), [])  # within the noise
+        self.assertEqual(len(registry_add.impossible_chains(tune(1310))), 1)
+        with self.assertRaises(SystemExit):
+            registry_add.pair_of({**self.tune, **tune(1310)}, {"engine": "e"}, "r", "q", ["0" * 64])
 
     tune = {"key": {"engine": "ninferno-spec-1", "gpu": "ad104:60sm"},
             "measurements": [{"config": "plain"}, {"config": "dflash:7"}]}
