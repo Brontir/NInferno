@@ -1063,11 +1063,16 @@ std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfi
     // The tune's own chains, where it kept them: the floor of the least time of those it was cut
     // at.
     if (streams == 1 && !profile.chains.empty()) {
-        const std::vector<ChainRounds> mix = sections_of(profile, asked);
+        // Priced with the other head where not with its own.
+        SpecConfig config = asked;
+        if (!profile.stopped_price.contains(config.label())) {
+            config.proposal_head = !config.proposal_head;
+        }
+        const std::vector<ChainRounds> mix = sections_of(profile, config);
         std::optional<double> best;
         double least = std::numeric_limits<double>::infinity();
         for (const double floor : kChainFloors) {
-            const auto served = stopped_chains(profile, asked, mix, floor);
+            const auto served = stopped_chains(profile, config, mix, floor);
             if (!served) { break; }
             if (const double time = served->over / served->yield; time < least) {
                 least = time;
