@@ -818,7 +818,8 @@ void check_rule() {
     // Where the companion of a graph stops, in units of its window: before a tail behind more than
     // two windows of others' reads that is less than what the others read there, and no sooner.
     const std::vector<WalkReads> layers{{0, 5, 0}, {5, 10, 1}, {10, 15, 2}};
-    expect(walk_reach(layers, 50, 1) == 3, "to a round's last followed call, whatever comes behind");
+    expect(walk_reach(layers, 50, 1) == 3,
+           "to a round's last followed call, whatever comes behind");
     auto drafting = layers; // behind a head of 40, four small calls of a drafter
     for (int i = 0; i < 4; ++i) drafting.push_back({15 + .2 * i, 15.2 + .2 * i, 42 + .3 * i});
     expect(walk_reach(drafting, 43.2, 1) == 3, "not across the head into the drafter");
