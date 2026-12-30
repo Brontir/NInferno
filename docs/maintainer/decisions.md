@@ -13655,7 +13655,12 @@ The other eight boards move by 4 points at most: a wavefront takes 1 clock there
 
 The integer pipe, which decodes a codebook, was tried as the bound before the counters were read: it changes nothing in `ggml_vec`, and with it the exam fails. `ggml_mmq` is still 33 % too low on these blocks at 9 to 16 rows there (#2302).
 
-**Served with the lookups.** The 27B's two starts are timed again against the old build; the figures stand in the pull request.
+**Served with the lookups.** The same questions, the build before this change against the whole of it, before, now, now, before:
+
+| RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS | requests | before | now | |
+|---|---:|---:|---:|---:|
+| DFlash2 7 in both | 1 | 80.9, 81.3 | 81.1, 81.2 | +0.1 % |
+| MTP 3 in both | 2 | 55.6, 55.4 | 55.9, 55.9 | +0.7 % |
 
 **The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. A fit with the queue law's prices in those four places was grown too and is not taken: with a board left out it loses more, 6.90 % for 6.25, and it gains 0.01 points with a shape left out (0.96 for 0.97) and 0.04 on the RTX 4060 Ti (0.68 for 0.72). It also still names the cheapest route that caps a dispatched one's price.
 
