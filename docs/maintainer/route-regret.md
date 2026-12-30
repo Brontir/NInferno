@@ -150,8 +150,9 @@ when the feature identity matches the build, so a change of the inputs needs a r
 stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
 snapshot's aggregate source tag are outside the identity. So are the ring tile's sources
-(`generic_ring*`): no input describes the tile, so no race of a fit times it. The winners of
-[the duel](#the-duel), which does time it, are kept under this identity and one of the tile's
+(`generic_ring*`), although the fit ranks the tile: a change that makes it faster or slower
+has to bring races of its calls, and no digest asks for them. The winners of
+[the duel](#the-duel) are kept under this identity and one of the tile's
 sources together. Platform-specific snapshots can produce different identities for the same
 architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
@@ -222,11 +223,10 @@ The duels are held before the served graphs are captured:
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
-  matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
-  it is timed all the same: first in the menu where its rule (`ring_verify`) gives it the call,
-  last in a format or at a width the rule does not name. There the duel stands over the rule. The
-  wider calls of the rule's formats have none, and beside a companion [the rounds
-  decide](#the-companions-tile-is-for-whole-rounds).
+  matrix kernel here too. The ring tile is one of the ranking's routes. Its rule (`ring_verify`)
+  has the call only where the ranking leaves it: a board, a format or a width the fit does not
+  hold, or a lead inside the margin. A duel then starts with the tile. Beside a companion [the
+  rounds decide](#the-companions-tile-is-for-whole-rounds).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
@@ -238,8 +238,6 @@ The duels are held before the served graphs are captured:
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.
-  Where the ring tile is timed with no rule behind it no score says how it compares, so 2 % are
-  added: what it took off the calls of two to four tokens on an RTX 5090 and an RTX 5070 Ti.
   The best ratio goes first. The calls left out are, for each width, those that together would
   save less than 0.25 % of its rounds, or of an even share of all rounds where that is more: a
   width that few rounds run is not worth the time of a start. Three seconds are the bound.
@@ -910,8 +908,8 @@ and kernel build. The initial call list uses only width shares. The report asks 
 about all in-range calls, including absent races. A profile that reserves a call for its own
 kernel leaves no fit menu. Such calls count as `no_menu` and stay out of the retry file.
 The host must match the recorded architecture, fit digest and timed menu.
-Keep the source revision with the data. The fit digest excludes the ring tile, so a change
-to that kernel can require fresh timing even when the digest matches. Replace an incomplete
+Keep the source revision with the data. The fit digest excludes the ring tile's sources, so a
+change to that kernel requires fresh timing even when the digest matches. Replace an incomplete
 race for a given call before including a new one for that same call.
 
 Each call weighs its layer count times its observed width share. Coverage divides the
