@@ -324,6 +324,8 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                     checked_i32(frontier, "graph representative MTP frontier");
                 mtp_host_ingress->remaining_budgets[row] =
                     checked_i32(capacity, "graph representative MTP budget");
+                mtp_host_ingress->draft_caps[row] =
+                    static_cast<std::int32_t>(kMtpDecodeMaximumDrafts);
                 mtp_host_ingress->current_extents[row] = static_cast<std::int32_t>(extent);
                 mtp_host_ingress->chain_columns[row]   = static_cast<std::int32_t>(extent + 1U);
                 mtp_host_ingress->verify_extents[row]  = static_cast<std::int32_t>(extent);

@@ -281,6 +281,7 @@ void MtpDecodeState::bind_transfers(std::int32_t batch, std::int32_t drafts, std
         ingress_tensor(offsetof(MtpDecodeIngress, base_frontiers), DType::I32, {batch});
     remaining_budgets =
         ingress_tensor(offsetof(MtpDecodeIngress, remaining_budgets), DType::I32, {batch});
+    draft_caps = ingress_tensor(offsetof(MtpDecodeIngress, draft_caps), DType::I32, {batch});
     current_extents =
         ingress_tensor(offsetof(MtpDecodeIngress, current_extents), DType::I32, {batch});
     verify_extents =
@@ -439,6 +440,7 @@ MtpDecodeState MtpDecodeState::rows(std::int32_t rows) const {
     out.anchors                    = cut(anchors, 0);
     out.base_frontiers             = cut(base_frontiers, 0);
     out.remaining_budgets          = cut(remaining_budgets, 0);
+    out.draft_caps                 = cut(draft_caps, 0);
     out.current_extents            = cut(current_extents, 0);
     out.verify_extents             = cut(verify_extents, 0);
     out.target_valid_columns       = cut(target_valid_columns, 0);

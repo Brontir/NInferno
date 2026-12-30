@@ -269,11 +269,13 @@ int rejections() {
 
 // Chains of `chances` ([step][row], a draft's probability) that stop themselves at `floor` and
 // `row_floor`: from a graph each ends where the host's does and the steps past the last one's end
-// do not run; eager, every step runs and no chain ends.
+// do not run; eager, every step runs and no chain ends. `caps`: the most drafts of a row (empty:
+// the steps).
 int run_chain(const std::string& label, const std::vector<std::vector<float>>& chances, float floor,
-              float row_floor) {
+              float row_floor, std::vector<std::int32_t> caps = {}) {
     const int steps = static_cast<int>(chances.size());
     const int batch = static_cast<int>(chances[0].size());
+    if (caps.empty()) { caps.assign(batch, steps); }
     // The oracle: how deep each row's chain goes, and how many steps run.
     std::vector<std::int32_t> want(batch, steps);
     std::vector<float> held(batch, 1.0F);
@@ -283,7 +285,7 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
         for (int b = 0; b < batch; ++b) {
             if (want[b] <= done) { continue; }
             held[b] *= chances[done - 1][b];
-            if (held[b] >= row_floor) {
+            if (held[b] >= row_floor && caps[b] > done) {
                 sum += held[b];
             } else {
                 want[b] = done;
@@ -297,7 +299,8 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
     }
     DeviceContext context;
     GuardedDeviceBuffer d_source(steps * batch * kBest * 4), d_step(batch * kBest * 4),
-        d_held(batch * 4), d_extents(batch * 4), d_ran(4);
+        d_held(batch * 4), d_extents(batch * 4), d_caps(batch * 4), d_ran(4);
+    d_caps.copy_from_host(caps.data(), d_caps.bytes());
     std::vector<float> source(static_cast<std::size_t>(steps) * batch * kBest, 0.0F);
     for (int step = 0; step < steps; ++step) {
         for (int b = 0; b < batch; ++b) {
@@ -312,6 +315,7 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
     const Tensor probabilities(d_step.data(), DType::FP32, {kBest, batch});
     Tensor t_held(d_held.data(), DType::FP32, {batch});
     Tensor t_extents(d_extents.data(), DType::I32, {batch});
+    const Tensor t_caps(d_caps.data(), DType::I32, {batch});
     GuardedDeviceBuffer d_all(4);
     const Tensor t_all(d_all.data(), DType::I32, {1});
     const std::function<void(int)> from = [&](int step) {
@@ -327,8 +331,8 @@ int run_chain(const std::string& label, const std::vector<std::vector<float>>& c
         DecodeGraphDefinition::part(
             context.stream,
             [&](cudaGraphConditionalHandle next) {
-                ops::draft_chain_continue(probabilities, step + 1, floor, row_floor, t_all, t_held,
-                                          t_extents, next, context.stream);
+                ops::draft_chain_continue(probabilities, step + 1, floor, row_floor, t_caps, t_all,
+                                          t_held, t_extents, next, context.stream);
             },
             [&] { from(step + 1); });
     };
@@ -403,6 +407,12 @@ int main() {
     failures +=
         run_chain("rows end apart",
                   {{0.1F, 0.99F, 0.99F}, {0.99F, 0.99F, 0.9F}, {0.99F, 0.5F, 0.4F}}, 0.5F, 0.2F);
+    // A row that names its depth ends there, alone or beside others that go on.
+    failures += run_chain("one draft named", {{0.99F}, {0.99F}, {0.99F}}, 0.5F, 0.2F, {1});
+    failures += run_chain("two drafts named", {{0.99F}, {0.99F}, {0.99F}}, 0.5F, 0.2F, {2});
+    failures += run_chain("a depth named beside others",
+                          {{0.99F, 0.99F, 0.99F}, {0.99F, 0.99F, 0.99F}, {0.99F, 0.99F, 0.99F}},
+                          0.5F, 0.2F, {1, 4, 2});
     failures += run_chain("a NaN ends its row", {{std::nanf("")}, {0.9F}}, 0.7F, 0.2F);
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " draft_choices (" << failures
               << " failures)\n";
