@@ -125,11 +125,13 @@ std::uint64_t Target::kv_bytes() const noexcept {
 
 std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context,
                                     std::int32_t prefill_chunk, std::int32_t head_columns) {
-    return DensePass::workspace_bytes(model, max_context, prefill_chunk, head_columns);
+    return DensePass::workspace_bytes(model, max_context, prefill_chunk, head_columns,
+                                      Activations::Prompt);
 }
 
 std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_context,
-                                       std::int32_t prefill_chunk, std::int32_t head_columns) {
+                                       std::int32_t prefill_chunk, std::int32_t head_columns,
+                                       Activations activations) {
     const auto& c        = model.config();
     const std::int64_t t = prefill_chunk;
     const std::int64_t h = c.hidden_size;
@@ -153,10 +155,9 @@ std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_cont
     add(std::int64_t(c.vocab_size) * std::max<std::int64_t>(head_columns, 1));
     std::size_t op = 0;
     for (const auto& layer : model.weights().layers) {
-        // A prompt's calls of the attention, where they take other activations than a round's.
         for (const Projection* p : attention_projections(layer)) {
             const Projection prompt{p->weight, model.prompt_policy(*p)};
-            if (prompt.policy == p->policy) { continue; }
+            if (activations != Activations::Prompt || prompt.policy == p->policy) { continue; }
             op = std::max(op, ops::linear_workspace_capacity_bytes(prompt, 1, prefill_chunk));
             op = std::max(op, ops::linear_add_workspace_capacity_bytes(prompt, 1, prefill_chunk));
         }

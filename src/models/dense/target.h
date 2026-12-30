@@ -50,9 +50,10 @@ public:
 
     // Activations of one call of `tokens` columns and of a head over `head_columns` columns, plus
     // every Op's own transient capacity at its worst T, for attention up to `max_context` keys.
-    [[nodiscard]] static std::size_t workspace_bytes(const Model& model, std::int32_t max_context,
-                                                     std::int32_t tokens,
-                                                     std::int32_t head_columns);
+    // Activations::Prompt: of a prompt's call or a round's, whichever takes more.
+    [[nodiscard]] static std::size_t
+    workspace_bytes(const Model& model, std::int32_t max_context, std::int32_t tokens,
+                    std::int32_t head_columns, Activations activations = Activations::Recorded);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
     // positions `pos`; returns final_norm(x), the head's input.

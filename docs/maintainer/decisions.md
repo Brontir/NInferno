@@ -12591,3 +12591,34 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 **Found on the way.** The Session's drafter read a GGUF table's rows without the factor `sqrt(H)`, which only a converted table holds. With it the 26B's drafter went from 2.80 to 3.27 tokens a round without thinking and from 3.29 to 3.95 with it. The 31B's did not move on these questions.
 
 **What would reverse it.** A drafter with a candidate selector (DFlash2) for Gemma 4, or one that keeps up on prose. A server that holds two drafters and picks by request could take the gain on mathematics with thinking; an Engine loads one.
+
+## 297. A prompt runs the publisher's 16-bit attention matrices on int8 where that was measured to pay: Muse Glimmer 1.5 NVFP4 reads prompts 16 to 20 % faster on an RTX 4090, 34 to 42 % on an RTX 5090 (30.12, a real model on two boards)
+
+**Question.** Meta's NVFP4 file of Muse Glimmer 1.5 marks the five attention matrices of a layer for 16-bit activations (W4A16) and the three of its MLP for four. `--activations fast` kept to the mark, so the attention ran on the register MMA in prompts as well. The mark says what the publisher validated, not what eight bits cost. Is it worth it?
+
+**Decision (the owner's).** In a prompt's calls the attention's matrices take int8 activations. The rule is about the measurement (`models/common/prompt_activations.h`): a row holds, for one board and one family, the mean KL divergence from the exact mode at 16 and at 8 bits and the share of a prompt's time 8 save. Int8 is taken where every row of the family loses less than it gains, at the price the configuration choice puts on accuracy (`kAccuracyWeight`: 0.001 is worth 2.5 % of the time). A family without a row keeps the publisher's 16 bits. The start log says which holds, and by what numbers.
+
+What stays: the rounds, on the recorded 16 bits; the MLP on its four or eight; the output head; `--activations exact`, 16 everywhere. Scoring at a round's width (`--step-tokens`) runs as the rounds do.
+
+**Accuracy.** Mean KL divergence from the exact mode, 250,718 tokens in four texts (encyclopedia, novels, Chinese, source code):
+
+| | 16 bits | int8 | top-1 agreement |
+|---|---:|---:|---:|
+| RTX 4090 | 0.00103 | 0.00123 | 98.88 -> 98.71 % |
+| RTX 5090 | 0.01684 | 0.01724 | 94.96 -> 94.99 % |
+
+It grew in each of the four texts, by 0.00017 to 0.00026 on the RTX 4090 and by 0.00010 to 0.00067 on the RTX 5090. The RTX 5090's own level comes from the MLP, which it multiplies by 4-bit activations, as the file allows. At the rule's price the loss is 0.5 and 1.0 % of the time, against 17 and 29 % saved.
+
+**Speed.** Time to the first token without a drafter, ms, two servers each in turn (A B B A):
+
+@SPEED@
+
+The digests of 48 greedy tokens after each of the nine prompts are the same on both sides.
+
+@ROUNDS@
+
+**The same bytes at any cut.** The log-probabilities of 699 tokens are the same bytes in prompt calls of 128 and of 2,048 tokens on both boards, as they were at 16 bits, and the plan without the weights gives the workspace of the start to the byte.
+
+**Left.** Qwen3.8 and Qwen4 NVFP4 are other families with other loaders: nothing changed there. The family's name is the text config's `model_type`, so an NVFP4 file of Muse Glimmer 1.0 with the same marks would take the rule by this measurement of 1.5; none was run. Boards other than these two take int8 by the same rows, and none was timed. `--activations int8` remains refused by the dense family.
+
+**What would reverse it.** A longer or stricter test (tool calls, long contexts) that int8 prompts fail and 16-bit ones pass, or a board where they are slower.
