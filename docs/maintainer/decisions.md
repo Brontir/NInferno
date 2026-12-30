@@ -12597,7 +12597,7 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 
 **What would reverse it.** A drafter with a candidate selector (DFlash2) for Gemma 4, or one that keeps up on prose. A server that holds two drafters and picks by request could take the gain on mathematics with thinking; an Engine loads one.
 
-## 294. Gemma 4's requests share the pages of their sliding rings: eight on 12 GB draft with 32K of context instead of answering plainly (#2229) (30.12, two boards)
+## 294. Gemma 4's requests share the pages of their sliding rings: eight on 12 GB draft with 32K of context instead of answering plainly (#2229) (30.12, four boards)
 
 **Decision.** The sliding layers' rings of Gemma 4 without shared keys (12B, 26B, 31B) lie in pages of 64 tokens, read through a block table as the full layers' keys are, and the pages come out of one pool for all requests and cached states. An image has the pages of its text, 17 at most (1,088 rows: the window of 1,024, a call of 65 columns). A pool has 17 for every image wherever the context is 32,768 tokens or more. Below that the plan ladder takes a dense model's chunk to 512 and, beside a drafter, the pages a request has from 17 to twelve, one at a time, before it shortens the context. Plain decode shortens its context to 16,384 tokens first. At 8,192 tokens the pages go to five. Fewer pages buy a drafter, a start or context, never a wider KV codec or prompt chunk: the choice of those is made among the candidates that keep whole rings, then twelve pages and so on, and the first that serves as long a request with the same drafter stands.
 
@@ -12635,21 +12635,39 @@ The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 1
 
 **An image.** 26B UD-IQ3_XXS with its vision tower, RTX 4070 Ti SUPER, `--activations exact`, one whole ring for six requests: a picture, a penalty, a schema and three plain texts at once. The answers are those of a server with 17 pages a request, byte for byte.
 
-**Plans.** 520 plans, 13 artifacts on ten boards at one to eight requests: the 320 of other families are the same, and of the 200 of Gemma 4 the chosen rung moved in eleven: each was below 32,768 tokens, or would have been with its drafter.
+**Plans.** 600 plans, 15 artifacts on ten boards at one to eight requests, master of 30.12 against this: the 400 of other families are the same. Of the 200 of Gemma 4 ten have fewer pages than whole rings. The smaller ring alone, 1,088 rows for 1,279, also gives some starts a cached state, a wider chunk or 4 to 20 % more pool.
 
-| plan | before (whole rings in pages) | now |
+| plan | master | now |
 |---|---|---|
-| 12B NVFP4, RTX 4070 Ti, 8 | 17,088 tokens | 32,768, 15 pages a request |
-| 12B NVFP4, RTX 3060, 8 | plain, 34,176 | MTP, 21,184, 12 pages |
+| 12B NVFP4, RTX 4070 Ti, 8 | plain, 21,184 tokens | MTP, 13,184, 12 pages a request |
+| 12B NVFP4, RTX 3060, 8 | plain, 31,360 | MTP, 21,184, 12 pages |
 | 12B NVFP4, RTX 2080 Ti, 4 | 1,024, survival | 16,384, 12 pages |
 | 12B NVFP4, RTX 2080 Ti, 8 | does not fit | 8,192, 6 pages |
-| 12B QAT Q4_0, RTX 4060, 4 | 1,088, survival | 17,856, 12 pages |
+| 12B QAT Q4_0, RTX 4060, 4 | 1,024, survival | 16,384, 12 pages |
 | 12B QAT Q4_0, RTX 4060, 8 | does not fit | 8,192, 5 pages |
-| 12B Q4_K_M, RTX 4060, 2 | 21,184 | 32,768, 12 pages |
-| 12B Q4_K_M, RTX 4060, 4 | does not fit | 8,192, 8 pages |
+| 12B Q4_K_M, RTX 4060, 4 | does not fit | 8,512, 12 pages |
 | 12B Q4_K_M, RTX 4060, 8 | does not fit | 8,192, survival, 5 pages |
-| 26B UD-IQ2_XXS, RTX 2080 Ti, 2 | 30,016, chunk 512 | 32,768, chunk 1024, 12 pages |
-| 26B UD-IQ2_XXS, RTX 2080 Ti, 8 | plain, 4,608, survival | MTP, 6,272, survival, 5 pages |
+| 26B UD-IQ2_XXS, RTX 2080 Ti, 2 | MTP, 28,736, chunk 512 | MTP, 32,768, chunk 1024, 12 pages |
+| 26B UD-IQ2_XXS, RTX 2080 Ti, 8 | plain, 1,024, survival | MTP, 6,272, survival, 5 pages |
+
+A start has more room than its dry plan, for the warm-up takes less than declared: the first four serve 32,768, 32,768, 16,384 and 8,192 tokens with 13, 14, 16 and 8 pages. Nine of the ten buy a drafter, a start or the way out of a survival rung. The 26B on the RTX 2080 Ti at two buys 4,000 tokens and a wider chunk alone: a plan with a drafter does not know whether it had one with whole rings.
+
+**Measured: two smaller boards.** 12B NVFP4, default starts, master and this in turn, two servers each unless a row says otherwise.
+
+| | tokens a second, one request | all | first token, mean, ms | median | a whole answer, mean, s |
+|---|---|---|---|---|---|
+| RTX 3060, 8, plain -> MTP, forty questions | 29.1 -> 48.2 | 226 -> 338 | 252 -> **350** | 161 -> **207** | 9.0 -> 5.8 |
+| 24 chats of 1,000 tokens | 27.5 -> 36.6 | 214 -> 242 | 898 -> **1,170** | 440 -> **632** | 37.3 -> 29.0 |
+| RTX 2080 Ti, 4, plain both, questions (one server now) | 42.2 -> 42.0 | 165 -> 165 | 143 -> 143 | 138 -> 139 | 6.2 -> 6.2 |
+| 16 chats | 37.6 -> 37.7 | 147 -> **137** | 598 -> **638** | 450 -> **699** | 27.1 -> 27.4 |
+| RTX 2080 Ti, 8, plain, questions | none -> 25.8 | none -> 202 | none -> 225 | none -> 165 | none -> 10.1 |
+| 16 chats, 17 preemptions | none -> 26.9 | none -> 136 | none -> 11,900 | none -> 13,300 | none -> 50 |
+
+The RTX 2080 Ti at eight does not start on master. Three chats run at a time there and the others wait.
+
+**Context alone is not worth the pages.** The RTX 2080 Ti at four drafts neither before nor now. With 32,768 tokens and 13 pages a request its chats made 128 tokens a second together for master's 147, a whole answer took 29.1 s for 27.2, with seven preemptions in 16 chats: an answer of a thousand tokens wants a whole ring. So plain decode shortens its context to 16,384 tokens before it touches the rings, which leaves what the table says for twice master's context. `--max-context 8192 --ring-pages 17` gives master's numbers (147, 27.2 s).
+
+**A codec is not either.** With `--max-context 16384` the same start took BF16 rows and five pages a request, and 16 chats did not end in 165 s. Now it takes FP8 rows and 16 pages, and the chats end after 27.5 s each, 136 tokens a second together.
 
 **What it costs: the first token.** 12B NVFP4 on the RTX 4070 Ti at eight requests, from the servers' logs, two servers a row (one for the long texts):
 
