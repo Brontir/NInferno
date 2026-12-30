@@ -13278,7 +13278,7 @@ groups, the later groups fold from another key on, and a tile no row sees may ro
 | Quadro GV100, 26B UD-Q4_K_XL | 202.6 | 201.7 | 202.1 | 198.2 |
 | RTX 2080 Ti, 12B Q4_K_M | 154.4 | 142.2 | 148.3 | 146.1 |
 
-Two servers each, the GV100's automatic and plain ones one each so far. The automatic count is the best of the four on both boards. Under 307 the GV100 had lost by it: 196 against 201 without any.
+Two servers each. The automatic count is the best of the four on both boards. Under 307 the GV100 had lost by it: 196 against 201 without any.
 
 **The depth-one test (#2231).** The real test of Gemma 4's rounds held a fast round to a fast plain step and failed where the int8 kernels of two widths disagree. Two tests take its place. Under `exact` a
 round of any depth emits plain decode's tokens, one by one, with no bar: MTP at depths 1 and 4, DFlash at 1 and 7. Under `fast` a token may stand at most two BF16 steps behind the one exact decode has
