@@ -767,10 +767,10 @@ int exercise_load_bounds(const char* artifact, ninferno::SpeculativeBackend back
     return 0;
 }
 
-// The shared trip floor (SpeculativeOptions::shared_trip_floor, default 1.4): a request whose floor
-// no round reaches keeps drafting beside a request that keeps drafting, as long as it emits at
-// least 1.4 tokens per round (the watchdog's verdicts are held: shared_trip_deferrals), and stops
-// at its floor when it runs alone. Its output stays the target's greedy decode either way.
+// The shared trip floor (SpeculativeOptions::shared_trip_floor, by default one token a round): a
+// request whose floor no round reaches keeps drafting beside a request that keeps drafting (the
+// watchdog's verdicts are held: shared_trip_deferrals), and stops at its floor when it runs alone.
+// Two such requests stop together. Its output stays the target's greedy decode either way.
 int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend backend,
                           std::uint32_t draft_tokens, const char* name,
                           const std::vector<ninferno::TokenId>& plain_reference) {
@@ -802,9 +802,8 @@ int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend bac
         held.speculative.rounds == 0
             ? 0.0
             : 1.0 + double(held.speculative.accepted_tokens) / double(held.speculative.rounds);
-    // Held while it emitted at least 1.4 tokens per round: some verdicts held, and it stopped
-    // only if its rolling tokens per round fell below 1.4 (or the steady request finished first).
-    if (held.speculative.shared_trip_deferrals == 0 && tokens_per_round >= 1.6) {
+    // Its first verdict falls after sixteen rounds, and the steady request drafts beside it then.
+    if (held.speculative.shared_trip_deferrals == 0 && held.speculative.rounds > 16) {
         std::cerr << label << ": no verdict was held beside a drafting request ("
                   << tokens_per_round << " tokens per round)\n";
         return 1;
@@ -812,6 +811,18 @@ int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend bac
     if (kept.speculative.watchdog_tripped || kept.speculative.shared_trip_deferrals != 0) {
         std::cerr << label << ": the steady request's watchdog acted\n";
         return 1;
+    }
+    ninferno::GenerationHandle first =
+        engine.submit(engine.prepare_tokens(kPrompt), tripping_options);
+    ninferno::GenerationHandle second =
+        engine.submit(engine.prepare_tokens(kPrompt), tripping_options);
+    for (const ninferno::GenerationResult& both : {first.wait(), second.wait()}) {
+        compare_near(near_reference(backend, draft_tokens, plain_reference),
+                     both.generated_token_ids, label + " together");
+        if (!both.speculative.watchdog_tripped) {
+            std::cerr << label << ": two requests below their floors kept each other drafting\n";
+            return 1;
+        }
     }
     std::cout << "ok " << label << " (held " << held.speculative.shared_trip_deferrals
               << " verdicts at " << tokens_per_round << " tokens per round)\n";
