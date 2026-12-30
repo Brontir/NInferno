@@ -138,6 +138,7 @@ void launch_format(Stage stage, const GemmArgs& args, dim3 grid, cudaStream_t st
         switch (stage) {
         case Stage::GateUp: launch_stage<F, Stage::GateUp, true>(args, grid, stream); break;
         case Stage::Up: launch_stage<F, Stage::Up, true>(args, grid, stream); break;
+        case Stage::Half: launch_stage<F, Stage::Half, true>(args, grid, stream); break;
         case Stage::Down: launch_stage<F, Stage::Down, true>(args, grid, stream); break;
         case Stage::Router: throw std::invalid_argument("moe volta hmma: the router stage reads BF16 rows");
         }

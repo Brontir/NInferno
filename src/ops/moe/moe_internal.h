@@ -35,8 +35,13 @@
 namespace ninferno::ops::detail::moe {
 
 // Up: a non-gated (Relu2) expert's first projection, one set of rows whose one sum the activation
-// takes; GateUp reads a gate and an up row per output.
-enum class Stage : std::uint8_t { Router, GateUp, Down, Up };
+// takes; GateUp reads a gate and an up row per output. Half: one of the two rows of a gated expert
+// whose gate and up are banks of two formats (MoeWeights::up): the gate's launch writes its part of
+// the activation, the up's (kUpHalf) multiplies its own into it (moe_half).
+enum class Stage : std::uint8_t { Router, GateUp, Down, Up, Half };
+
+// Added to GemmArgs::activation in the Half stage over the up bank.
+inline constexpr int kUpHalf = 16;
 
 // Columns of one job: the slots of one expert, cut into runs of at most this many. A call picks
 // its job width (the columns one gate/up CTA covers) up to this.

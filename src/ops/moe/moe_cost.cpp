@@ -42,7 +42,9 @@ double int8_read_bytes_per_value(const MoeStageShape& shape) {
 }
 
 const Weight& bank_of(const MoeWeights& weights, Stage stage) {
-    return stage == Stage::Down ? weights.down : weights.gate_up;
+    return stage == Stage::Down   ? weights.down
+           : stage == Stage::Half ? weights.up
+                                  : weights.gate_up;
 }
 
 // The ops per second of the BF16 MMA (the register MMA, Volta's HMMA: a stage or the router), 0
@@ -214,12 +216,17 @@ std::optional<MoeStagePrice> price_moe_stage(const MoeStageShape& shape, MoeStag
 
 std::optional<MoeStageShape> moe_stage_shape(const MoeWeights& weights, const MoeConfig& config,
                                              Stage stage) {
-    if (stage != Stage::GateUp && stage != Stage::Down) return std::nullopt;
+    // Half: the up rows' launch of a layer that has them in a bank of their own (GateUp is then the
+    // gate rows').
+    const bool halves = weights.up.qdata != nullptr;
+    if (stage != Stage::GateUp && stage != Stage::Down && !(stage == Stage::Half && halves)) {
+        return std::nullopt;
+    }
     const Weight& bank         = bank_of(weights, stage);
     const std::int32_t experts = static_cast<std::int32_t>(weights.router.n);
     if (experts <= 0 || bank.n <= 0 || bank.n % experts != 0) return std::nullopt;
     MoeStageShape s;
-    s.stage   = stage;
+    s.stage   = stage == Stage::Half ? Stage::GateUp : stage;
     s.qtype   = bank.qtype;
     s.mx8     = moe_mx8_banks(weights);
     s.experts = experts;
@@ -228,7 +235,7 @@ std::optional<MoeStageShape> moe_stage_shape(const MoeWeights& weights, const Mo
     s.cols    = static_cast<std::int32_t>(bank.k);
     // The gate/up's x is the router's input, at the router's width; the down stage's activation has
     // the stage's own K.
-    s.x_cols = stage == Stage::GateUp ? static_cast<std::int32_t>(weights.router.k) : s.cols;
+    s.x_cols = stage != Stage::Down ? static_cast<std::int32_t>(weights.router.k) : s.cols;
     // The kernel walks the logical K; a grouped format stores K padded (padded_shape[1], a
     // multiple of 128) and its tail is never read: price the bytes of the logical K.
     const double stored_k = static_cast<double>(bank.padded_shape[1]);
@@ -240,7 +247,7 @@ std::optional<MoeStageShape> moe_stage_shape(const MoeWeights& weights, const Mo
     // moe_volta_hmma.cu), so a call reads the biases of the rows of the experts it touches.
     s.bias_bytes = optional_bytes(stage == Stage::Down ? weights.down_bias : weights.gate_up_bias);
     // A gate and an up row give one output (SwiGLU); a non-gated expert's one row gives one.
-    const std::int32_t sets = config.activation == MoeActivation::Relu2 ? 1 : 2;
+    const std::int32_t sets = config.activation == MoeActivation::Relu2 || halves ? 1 : 2;
     s.out_rows              = stage == Stage::GateUp ? s.rows / sets : s.rows;
     return s;
 }
@@ -417,7 +424,8 @@ std::optional<MoeLayerPrice> moe_layer_price(const MoeWeights& weights, const Mo
         }
     };
     std::int32_t hidden = 0;
-    for (const Stage stage : {Stage::GateUp, Stage::Down}) {
+    for (const Stage stage : {Stage::GateUp, Stage::Half, Stage::Down}) {
+        if (stage == Stage::Half && weights.up.qdata == nullptr) { continue; }
         const auto shape = moe_stage_shape(weights, config, stage);
         if (!shape) return std::nullopt;
         const auto price = price_moe_stage(
@@ -506,7 +514,8 @@ std::optional<double> moe_layer_dram_floor_seconds(const MoeWeights& weights,
     double bytes = static_cast<double>(weights.router.payload_bytes) +
                    optional_bytes(weights.router_bias) +
                    static_cast<double>(tokens) * weights.router.k * kBf16BytesPerValue;
-    for (const Stage stage : {Stage::GateUp, Stage::Down}) {
+    for (const Stage stage : {Stage::GateUp, Stage::Half, Stage::Down}) {
+        if (stage == Stage::Half && weights.up.qdata == nullptr) { continue; }
         const auto shape = moe_stage_shape(weights, config, stage);
         if (!shape) return std::nullopt;
         // At least top-k experts' weights (and biases) are read, whichever experts the T tokens

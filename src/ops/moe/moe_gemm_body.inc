@@ -15,7 +15,7 @@ constexpr bool kWhole = [] {
 static_assert(!kWhole || (S == Stage::Down && MT == 1 && NT == 1 && WK == 2 && R == 16));
 constexpr int kSets = S == Stage::GateUp ? 2 : 1;
 // The expert's first projection: slots gather their tokens, the epilogue applies the activation.
-constexpr bool kFirst = S == Stage::GateUp || S == Stage::Up;
+constexpr bool kFirst = S == Stage::GateUp || S == Stage::Up || S == Stage::Half;
 constexpr int kWidth  = NT * 8;
 using Run             = typename Decoder::Run;
 
@@ -232,6 +232,10 @@ for (int m = 0; m < MT; ++m) {
             const float v0 = acc[0][m][n][e] * scale0 + bias0;
             if constexpr (S == Stage::Router) {
                 a.out_f32[static_cast<std::int64_t>(col0 + c) * a.rows + l] = v0;
+            } else if constexpr (S == Stage::Half) {
+                __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                                            static_cast<std::int64_t>(col0 + c) * a.ldo + l;
+                *cell = moe_half(a, v0, cell);
             } else {
                 float value = v0;
                 if constexpr (S == Stage::GateUp) {
