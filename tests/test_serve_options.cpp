@@ -635,11 +635,11 @@ int main() {
     failures += check(widths.speculation_load && widths.speculation_load->size() == 2 &&
                           (*widths.speculation_load)[0].width == ninferno::spec::DraftWidth::Drafts,
                       "--spec-load did not read a bound's draft width");
-    failures += check(profiled.speculative.shared_trip_floor == 1.4 &&
+    failures += check(profiled.speculative.shared_trip_floor == 1.0 &&
                           parse({"ninferno-serve", "model.ninferno", "--spec", "auto",
                                  "--spec-shared-floor", "0"})
                                   .speculative.shared_trip_floor == 0.0,
-                      "--spec-shared-floor was not parsed (default 1.4)");
+                      "--spec-shared-floor was not parsed (default 1)");
     failures += check(
         profiled.speculative.draft_width == ninferno::DFlashDraftWidth::Default &&
             parse({"ninferno-serve", "model.ninferno", "--spec", "dflash", "--draft-tokens", "3",

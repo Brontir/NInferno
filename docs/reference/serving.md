@@ -394,9 +394,11 @@ times the launch's width) stay within 16. It decodes plainly beyond that, or onc
 step drafts.
 
 The floor is a break-even against plain decode of one request. While another request of its step
-keeps drafting, the step's speculative launch runs anyway. A request below its floor therefore keeps
-drafting as long as it emits at least 1.4 tokens per round (`--spec-shared-floor`;
-`shared_trip_deferrals` counts such verdicts). It stops once it falls below that or drafts alone.
+keeps drafting, the step's speculative launch runs anyway, and a request that stopped would get one
+token from each round without making it shorter. A request below its floor therefore keeps drafting
+while another one does (`shared_trip_deferrals` counts such verdicts). It stops when it drafts alone,
+and the requests of a step stop together once each of them is below its floor. `--spec-shared-floor F`
+stops a request earlier, below `F` tokens per round; `0` stops it at its own floor.
 
 ### Bounds under load
 
@@ -2157,7 +2159,7 @@ not take at startup.
 | `--spec-select fixed\|thinking` | under `--spec auto`: one configuration for every request, or the profile's thinking/non-thinking default per request | by the profile's measurements |
 | `--spec-load LANES:DEPTH[:block\|drafts],...\|none` | bounds on speculation under decode load instead of the profile's `load` table, each optionally with the DFlash draft width of its launches | the profile's |
 | `--draft-width block\|drafts` | the DFlash draft width of every launch (`block`: every column the drafter was trained on; `drafts`: the anchor and the round's drafts); `--spec auto` drops a width its speculation does not run | `block` at one row, `drafts` from two |
-| `--spec-shared-floor F` | a request below its break-even floor keeps drafting while another request of its step drafts and it emits at least `F` tokens per round (`1` or less: it stops at its floor) | `1.4` |
+| `--spec-shared-floor F` | a request below its break-even floor keeps drafting while another request of its step drafts and it emits at least `F` tokens per round (every round emits one, so `1`: whatever it accepts; below `1`: it stops at its floor) | `1` |
 | `--draft-tokens N` | MTP `1..15`, up to the model's own MTP depth (Qwen 3.5 `5`, the Gemma 4 assistant `15`); DFlash/DFlash2 `1..15` | with `--spec mtp\|dflash\|dflash2`: the model's profile depth for that backend, else MTP `3`, DFlash/DFlash2 `7` |
 | `--drafter DRAFTER.ninferno` | drafter artifact | the model's |
 | `--lm-head-draft` | optimized proposal head | off |
