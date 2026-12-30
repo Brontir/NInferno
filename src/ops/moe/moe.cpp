@@ -825,25 +825,6 @@ SegmentedProjectionWeights shared_halves(const MoeWeights& w) {
     return {{slice(w.shared_gate_up), slice(w.shared_up)}};
 }
 
-// Whether the shared expert of a call runs as passes of the exact ring (Family::RingMma), of a
-// prompt under the invariant profile: its gate and up as one SwiGLU, or of two formats as a product
-// each (segmented_swiglu).
-bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
-    if (!invariant_routes_active() || tokens <= generic::ring_pass_tokens(generic::kRingExact)) {
-        return false;
-    }
-    const auto in_passes = [&](const Weight& m, generic::Epilogue epilogue) {
-        const LinearPolicy policy = shared_projection_policy(w, m);
-        return generic::ring_dispatched(generic::kRingExact, {m.qtype, policy, m.n, m.k, epilogue},
-                                        tokens) &&
-               generic::ring_refusal(generic::kRingExact, m, policy) ==
-                   generic::ScheduleRefusal::None;
-    };
-    return present(w.shared_up) ? in_passes(w.shared_gate_up, generic::Epilogue::Store) ||
-                                      in_passes(w.shared_up, generic::Epilogue::Store)
-                                : in_passes(w.shared_gate_up, generic::Epilogue::SwiGlu);
-}
-
 // The workspace the shared expert's projections take on the generic path (where they run, whatever
 // the Linear tables own: a Q8 shape with its own kernels has no A8 there), under whatever policy
 // they run: an A8 one's activation planes, and under any policy what its A16 route reads too (on
@@ -878,6 +859,22 @@ bool moe_volta_hmma_admitted(const MoeWeights& weights, const MoeConfig& config,
 }
 
 bool moe_mx8_banks(const MoeWeights& weights) { return mx8_banks(weights); }
+
+bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
+    if (!invariant_routes_active() || tokens <= generic::ring_pass_tokens(generic::kRingExact)) {
+        return false;
+    }
+    const auto in_passes = [&](const Weight& m, generic::Epilogue epilogue) {
+        const LinearPolicy policy = shared_projection_policy(w, m);
+        return generic::ring_dispatched(generic::kRingExact, {m.qtype, policy, m.n, m.k, epilogue},
+                                        tokens) &&
+               generic::ring_refusal(generic::kRingExact, m, policy) ==
+                   generic::ScheduleRefusal::None;
+    };
+    return present(w.shared_up) ? in_passes(w.shared_gate_up, generic::Epilogue::Store) ||
+                                      in_passes(w.shared_up, generic::Epilogue::Store)
+                                : in_passes(w.shared_gate_up, generic::Epilogue::SwiGlu);
+}
 
 } // namespace detail::moe
 

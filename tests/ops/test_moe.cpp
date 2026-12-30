@@ -27,6 +27,7 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
@@ -2964,6 +2965,50 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     return failures;
 }
 
+// Where a prompt's shared expert runs under the invariant profile (shared_in_ring_passes): behind
+// the experts if a matrix of its gate and up is one of the exact ring's, whichever of the two holds
+// it where they have two formats.
+int check_shared_order() {
+    if (filtering()) return 0;
+    alignas(16) static const std::uint8_t stand_in[32] = {};
+    const auto matrix                                  = [](QType q, std::int32_t n) {
+        Weight w;
+        w.qtype  = q;
+        w.n      = n;
+        w.k      = 2048;
+        w.ndim   = 2;
+        w.qdata  = stand_in;
+        w.layout = default_weight_layout(q);
+        return w;
+    };
+    int failures  = 0;
+    const auto is = [&](const char* what, const ops::MoeWeights& w, std::int32_t tokens,
+                        bool want) {
+        if (ops::detail::moe::shared_in_ring_passes(w, tokens) != want) {
+            std::cerr << "shared expert, " << what << ", " << tokens << " tokens: expected "
+                      << (want ? "behind the experts" : "beside them") << '\n';
+            ++failures;
+        }
+    };
+    ops::MoeWeights one, gate, up, none;
+    one.shared_gate_up  = matrix(QType::GGML_Q6_K, 1024);
+    gate.shared_gate_up = matrix(QType::GGML_Q6_K, 512);
+    gate.shared_up      = matrix(QType::BF16, 512);
+    up.shared_gate_up   = matrix(QType::BF16, 512);
+    up.shared_up        = matrix(QType::GGML_Q6_K, 512);
+    none.shared_gate_up = matrix(QType::BF16, 512);
+    none.shared_up      = matrix(QType::BF16, 512);
+    is("fast", one, 1024, false);
+    const ops::ScopedInvariantRoutes invariant(true);
+    const bool ring = ops::detail::generic::ring_on_device();
+    is("one matrix", one, 1024, ring);
+    is("one matrix", one, 8, false);
+    is("the gate on the ring", gate, 1024, ring);
+    is("the up on the ring", up, 1024, ring);
+    is("neither on the ring", none, 1024, false);
+    return failures;
+}
+
 int check_bank_refusals() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -4003,6 +4048,7 @@ int main(int argc, char** argv) {
                 failures += check_r8_wide_jobs();
                 failures += check_expert_policy();
                 failures += check_bank_refusals();
+                failures += check_shared_order();
             }
             // IQ2 down. A packed IQ2 gate/up and the streaming register MMA
             // down stage. Full jobs, tail jobs and expert bias.
