@@ -740,12 +740,15 @@ double bank_bytes(const Weight& bank) {
     return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
 }
 
-// The W4A8 tile of a wide call by the slots an expert has on average.
+// The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
+// average.
+int wide_columns(double slots) {
+    return slots <= kMoeNarrowTileSlots ? 16 : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
+}
+
 int w4a8_columns(const MoeWeights& w, double slots) {
     constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
-    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
-                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
-                                                                            : kJobColumns;
+    const int columns        = std::min(wide_columns(slots), kWidePays ? kJobColumns : 32);
     return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
 }
 
@@ -759,10 +762,9 @@ void set_sm_memory(GemmArgs& args, const Weight& bank) {
 }
 
 // `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
-// register MMA takes as many columns as the other stage's jobs have slots, or eight.
+// register MMA takes as many columns as the jobs have slots, or eight.
 MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
-    if (!plan.w4a8()) { return plan; }
-    plan.job_columns   = w4a8_columns(w, slots);
+    plan.job_columns   = plan.w4a8() ? w4a8_columns(w, slots) : wide_columns(slots);
     const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
     if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
     if (!plan.w4a8_down) { plan.down_schedule = schedule; }
@@ -1269,11 +1271,11 @@ std::optional<MoeAnswer> prefill_w4a8_authority(const MoeCall& c) {
                      MoeAuthority::PrefillW4a8, by_rule("prefill-w4a8")};
 }
 
-// One register-MMA schedule for every board (kPrefillSchedule): a literal, no board in it.
+// The register MMA's prefill tiles: the columns by the slots an expert has, no board in it.
 std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
     if (!c.prefill_band()) { return std::nullopt; }
-    return MoeAnswer{with_w4a8(c.p, c.weights, false), MoeAuthority::PrefillSchedule,
-                     by_rule("prefill-schedule")};
+    return MoeAnswer{with_wide_tiles(with_w4a8(c.p, c.weights, false), c.weights, c.slots()),
+                     MoeAuthority::PrefillSchedule, by_rule("prefill-schedule")};
 }
 
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
