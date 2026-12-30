@@ -98,6 +98,18 @@ namespace ninferno::models::qwen3_5::detail {
     return nullptr;
 }
 
+// The most drafts a chain of a launch window has in a launch of at most `rows` rows: `depth`, the
+// window's own, or as many as the chains that stop themselves go to there. The copy window of one
+// row alone (`alone`) runs no such chain.
+[[nodiscard]] inline std::uint32_t deepest_chain(const std::vector<SureChains>& chains,
+                                                 std::uint32_t depth, bool alone,
+                                                 std::uint32_t rows) noexcept {
+    for (const SureChains& entry : chains) {
+        if (!alone && entry.rows <= rows) { depth = std::max(depth, entry.most); }
+    }
+    return depth;
+}
+
 // The side drafts of a row in a launch of `rows` rows whose chains are `draft_tokens` deep
 // (SpeculativeOptions::side_draft_tokens): as many as asked and fit beside its chain; else what the
 // launch's entry of sure_chains says of a chain that ended there, or the first entry of side_drafts

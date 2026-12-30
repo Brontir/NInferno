@@ -1772,6 +1772,53 @@ Case qwen36_a3b_u4(QType format, QType shared) {
     return c;
 }
 
+// The exact profile's two tiles, of eight columns for a round's experts and of 32 for a prompt's
+// (64 for a bank of K 256),
+// add a token up in one order: the same call on either gives the same bytes, in every format its
+// banks may have. The plans are those the profile makes for a call of 32 tokens and of 2,048.
+int check_exact_tiles() {
+    if (filtering()) return 0;
+    namespace mo       = ops::detail::moe;
+    int failures       = 0;
+    std::uint32_t seed = 311U;
+    for (const QType q : {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
+                          QType::GGML_Q4_K, QType::GGML_Q6_K, QType::GGML_IQ2_S,
+                          QType::GGML_IQ3_XXS, QType::GGML_IQ3_S, QType::GGML_IQ4_XS}) {
+        for (const auto [hidden, inter] : {std::pair{512, 256}, std::pair{2048, 512}}) {
+            Case c    = qwen3_like();
+            c.hidden  = hidden;
+            c.inter   = inter;
+            c.gate_up = c.down = q;
+            const Layer l      = make_layer(c, ++seed);
+            const ops::ScopedInvariantRoutes invariant(true);
+            const mo::MoePlan round  = mo::select_plan(l.weights, c.config, 32, false);
+            const mo::MoePlan prompt = mo::select_plan(l.weights, c.config, 2048, false);
+            const std::string label  = std::string(qname(q)) + " " + std::to_string(hidden) + "x" +
+                                      std::to_string(inter) + " " + mo::plan_name(round) + " and " +
+                                      mo::plan_name(prompt);
+            if (round.job_columns != 8 || prompt.job_columns < 32) {
+                std::cerr << "exact tiles " << label
+                          << ": not a tile of eight columns and a wide one\n";
+                ++failures;
+                continue;
+            }
+            constexpr std::int32_t kTokens = 33;
+            const std::size_t values       = static_cast<std::size_t>(kTokens) * c.hidden;
+            const auto x                   = random_bf16(values, seed + 31, -1.0, 1.0);
+            const auto residual            = random_bf16(values, seed + 32, -2.0, 2.0);
+            if (run_op(c, l, x, 0, kTokens, residual, &round).out !=
+                run_op(c, l, x, 0, kTokens, residual, &prompt).out) {
+                std::cerr << "exact tiles " << label << ": the bytes differ\n";
+                ++failures;
+            }
+        }
+    }
+    if (failures == 0) {
+        std::cout << "exact profile: narrow and wide tiles, ten formats, byte-identical\n";
+    }
+    return failures;
+}
+
 int check_table_plans() {
     if (filtering()) return 0;
     const TempDir scratch("ninferno_test_moe_routes");
@@ -1831,6 +1878,7 @@ int check_table_plans() {
             const char* plan;
         } expected[] = {{1, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1"},
                         {8, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1"},
+                        {64, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1"}, // eight rows an expert
                         {300, "rmma.m1.n4.w1x8|rmma.m1.n8.w4x1"}};
         for (const auto& e : expected) {
             for (const bool prefill : {false, true}) {
@@ -4194,6 +4242,7 @@ int main(int argc, char** argv) {
             //    other schedules, narrower jobs included, must fit moe_workspace_bytes, match the
             //    oracle and keep the prefill profile's chunk invariance.
             failures += check_table_plans();
+            failures += check_exact_tiles();
             failures += check_tuner();
             // 4. Refusals.
             if (!filtering()) {

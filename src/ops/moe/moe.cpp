@@ -391,17 +391,22 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
 constexpr int kWideSplit8      = 7; // 1 x 8 warps, 16 rows x 32 columns
 constexpr int kWideSplit4      = 8; // 1 x 4 warps, 16 rows x 32 columns
 
-// The invariant route profile (prefill_routes.h): the streaming K split of every stage at every
-// T, eight columns per CTA through T = 8 and 32 above (the order depends on WarpsK alone).
-MoePlan invariant_plan(const Geometry& g, std::int32_t tokens) {
-    const auto wide = [&](int schedule) {
-        if (tokens <= 8) { return schedule; }
+// The invariant route profile (prefill_routes.h): the streaming K split of every stage at every T,
+// on tiles of 32 columns where the experts of a call have the rows for them (`wide`: wide_call) and
+// of eight elsewhere; the router, which every token reads, on those of 32 from nine tokens on. The
+// order of the additions depends on WarpsK alone, so both give a token the same bytes. A tile
+// multiplies all its columns: of 32, with the two or three rows an expert has in a round of eight
+// requests with three drafts, the experts of Qwen3.6 35B UD-IQ3_XXS took 39 of a round's 47 ms on
+// an RTX 5070 Ti (DECISIONS 311).
+MoePlan invariant_plan(const Geometry& g, std::int32_t tokens, bool wide) {
+    const auto tile = [&](int schedule, bool columns) {
+        if (!columns) { return schedule; }
         return schedule == 0 ? kWideSplit8 : schedule == 1 ? kWideSplit4 : kPrefillSchedule;
     };
     MoePlan p;
-    p.router_schedule  = wide(streaming_schedule(g.hidden));
-    p.gate_up_schedule = wide(streaming_schedule(g.input));
-    p.down_schedule    = wide(streaming_schedule(g.inter));
+    p.router_schedule  = tile(streaming_schedule(g.hidden), tokens > 8);
+    p.gate_up_schedule = tile(streaming_schedule(g.input), wide);
+    p.down_schedule    = tile(streaming_schedule(g.inter), wide);
     p.job_columns      = 8;
     for (const int s : {p.gate_up_schedule, p.down_schedule}) {
         p.job_columns = std::max(p.job_columns, schedule_info(s).tokens_per_cta());
@@ -1241,7 +1246,9 @@ std::optional<MoeAnswer> tuner_authority(const MoeCall& c) {
 // The invariant profile: the streaming K split of every stage at every T.
 std::optional<MoeAnswer> invariant_authority(const MoeCall& c) {
     if (!invariant_routes_active()) { return std::nullopt; }
-    return MoeAnswer{invariant_plan(c.g, c.tokens), MoeAuthority::Invariant,
+    // By the rows an expert has, in a prompt's calls as in a round's: no token's bytes ride on it.
+    const bool wide = wide_call(c.weights, c.g, c.config.top_k, c.tokens, /*prefill=*/false);
+    return MoeAnswer{invariant_plan(c.g, c.tokens, wide), MoeAuthority::Invariant,
                      by_rule("invariant-profile")};
 }
 

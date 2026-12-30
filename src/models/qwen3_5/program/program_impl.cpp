@@ -384,11 +384,8 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         // Its frame and records hold as many rows as its widest launch has.
         const auto rows = static_cast<std::uint32_t>(std::max(std::bit_width(window.batches), 1));
         if (io.mtp_decode) {
-            std::uint32_t deepest = window.depth;
-            for (std::uint32_t batch = 1; batch <= rows; ++batch) {
-                deepest = std::max(deepest, drafting_of(window, batch).depth);
-            }
-            window.mtp = io.mtp_decode->laid_out(rows, drafts, deepest);
+            window.mtp = io.mtp_decode->laid_out(
+                rows, drafts, deepest_chain(sure_chains, window.depth, window.alone, rows));
         }
         if (io.dflash_decode) {
             window.dflash = io.dflash_decode->laid_out(

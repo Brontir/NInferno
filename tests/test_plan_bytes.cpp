@@ -1979,6 +1979,83 @@ void test_estimate_rings_copy_round(const std::vector<Subject>& all) {
     check(checked > 0, "a sliding-window family with MTP was checked");
 }
 
+// The launch windows of a start fit its decode frame, for every family, with the copy window off
+// and on: a Program lays each of them out in it as it starts (ProgramImpl). The copy window is the
+// widest of all, so its frame hid one whose steps were as few as its columns: Gemma 4 did not start
+// with
+// --ngram-draft-tokens 0 once its chains drafted deeper than their launches verify (#2275).
+void test_windows_fit_the_frame(const std::vector<Subject>& all) {
+    std::size_t deeper = 0; // windows whose chains draft deeper than they verify, copies off
+    for (const Subject& s : all) {
+        for (const SpeculativeBackend spec : s.spec) {
+            if (spec == SpeculativeBackend::None) { continue; }
+            for (const std::uint32_t concurrency : {1U, 2U, 4U, 8U}) {
+                for (const std::uint32_t copied :
+                     {0U, ninferno::SpeculativeOptions::kCopyWindowAuto}) {
+                    EngineOptions o = options_of(concurrency, spec, s.kv.front(), s.rings.front(),
+                                                 s.recurrent ? RecurrentStateStorage::FP16
+                                                             : RecurrentStateStorage::FP32);
+                    o.max_context   = 4096;
+                    o.prefill_chunk = 1024;
+                    o.context_cache.device_state_slots = 0;
+                    o.speculative.ngram_draft_tokens   = copied;
+                    // Chains that stop themselves, where the family's do (resolve_windows): the
+                    // fewer rows a launch has, the deeper, so the widest launch has room for a
+                    // chain of one row's depth only where the frame counts its steps.
+                    for (std::uint32_t rows = 1; rows <= concurrency; ++rows) {
+                        o.speculative.sure_chains.push_back({.rows  = rows,
+                                                             .most  = rows <= 2   ? 9U
+                                                                      : rows <= 4 ? 5U
+                                                                                  : 3U,
+                                                             .floor = 0.5F});
+                    }
+                    const detail::ShapeExecution model(s.family);
+                    auto planner     = detail::make_sequence_planner_impl(model, o, 0, false);
+                    const auto pages = std::max(rt::plan_context_pages(4096), concurrency);
+                    const auto plan =
+                        detail::finalize_sequence_plan_impl(std::move(planner), pages);
+                    // Addresses alone: nothing is read or written there.
+                    const ninferno::DeviceSpan nowhere{
+                        reinterpret_cast<void*>(std::uintptr_t{1} << 40U),
+                        plan->device_reservation_bytes};
+                    const m::qwen3_5::RoundState io(nowhere, plan->persistent.round);
+                    for (std::size_t w = 0; w < plan->launch_windows.size(); ++w) {
+                        const auto& shape = plan->launch_window_shapes[w];
+                        const auto drafts = plan->launch_windows[w];
+                        const auto rows   = static_cast<std::uint32_t>(
+                            std::max(std::bit_width(plan->launch_window_batches[w]), 1));
+                        const std::string where = s.name + " C" + std::to_string(concurrency) +
+                                                  " copies " + (copied == 0 ? "off" : "auto") +
+                                                  ", window of " + std::to_string(drafts) +
+                                                  " drafts and " + std::to_string(rows) + " rows";
+                        try {
+                            if (io.mtp_decode) {
+                                const std::uint32_t depth = detail::deepest_chain(
+                                    plan->sure_chains,
+                                    shape.alone ? 1U
+                                                : detail::launch_window_depth(
+                                                      plan->launch_window_shapes, w),
+                                    shape.alone, rows);
+                                deeper += copied == 0 && depth > drafts ? 1 : 0;
+                                (void)io.mtp_decode->laid_out(rows, drafts, depth);
+                            }
+                            if (io.dflash_decode) {
+                                const std::uint32_t chain =
+                                    shape.alone ? 0U : detail::window_chain(shape);
+                                (void)io.dflash_decode->laid_out(
+                                    rows, drafts, chain, (shape.copies ? drafts : chain) + 1U);
+                            }
+                        } catch (const std::exception& error) {
+                            check(false, where + ": " + error.what());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check(deeper != 0, "chains that draft deeper than their launch verifies are covered");
+}
+
 int main() {
     const std::vector<Subject> all = subjects();
     test_attention_width();
@@ -1987,6 +2064,7 @@ int main() {
     test_kv_rows_int8(all);
     test_frame_columns();
     test_default_copy_window(all);
+    test_windows_fit_the_frame(all);
     test_estimate_rings_copy_round(all);
     test_what_the_estimate_missed();
     test_dry_run_basis();

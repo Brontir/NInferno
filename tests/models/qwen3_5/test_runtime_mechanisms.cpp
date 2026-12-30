@@ -170,6 +170,10 @@ void test_round_layout() {
     expect(round.mtp_decode.has_value() && round.mtp_decode->alignment_ids.shape[0] == 12 &&
                round.mtp_decode->target_logits.shape[1] == 12,
            "MTP decode frame is explicit");
+    // Two requests that verify five drafts each may have drafted chains of any depth (#2275).
+    expect(round.mtp_decode->ar_positions.shape[0] ==
+               2 * static_cast<std::int32_t>(q36::kMtpDecodeMaximumDrafts - 1U),
+           "the steps of the deepest chain fit for every row");
 
     ninferno::LayoutBuilder speculative_builder;
     q36::RoundStateLayout dflash = q36::begin_round_state_layout(
