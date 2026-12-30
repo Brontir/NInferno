@@ -34,6 +34,12 @@ inline constexpr std::array kExpertOffloadFamilies{
 inline constexpr std::string_view kNoRoutedExperts =
     "--expert-offload: this model has no routed experts: drop it";
 
+// What refuses a file whose experts' gate and up matrices have two formats
+// (PlanExpertLayers::up_format): the cache moves an expert as one gate/up piece and one down.
+inline constexpr std::string_view kExpertsOfTwoFormats =
+    "--expert-offload: this file keeps its experts' gate and up matrices in two formats, which the "
+    "expert cache does not hold yet: drop it, or take a quantization that keeps them in one";
+
 // What refuses `model` (a model_type or an architecture), whose loader puts every weight on the
 // GPU, into the memory the plan would leave to the experts' cache.
 [[nodiscard]] inline std::string expert_offload_refusal(std::string_view model) {

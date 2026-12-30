@@ -885,6 +885,9 @@ void launch_moe_r8(Stage stage, int schedule, int slots, const GemmArgs& args, d
     case Stage::Up:
         launch_moe_r8_stage<C, Stage::Up>(schedule, slots, args, grid, stream);
         return;
+    case Stage::Half:
+        launch_moe_r8_stage<C, Stage::Half>(schedule, slots, args, grid, stream);
+        return;
     case Stage::Router:
         break;
     }

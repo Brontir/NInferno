@@ -782,6 +782,8 @@ public:
     // A16Only, the recipe's sites at the Recipe default A16Only). With a divisor
     // (`<stem>.input_scale`) the NVFP4 site is AllowA4, so the policy is the probe's and not
     // known: `policy` (none) and the kept fallback stand, assumed. The decode kind keeps `policy`.
+    // A layer's gate and up may come in two formats (a GGUF mixed tensor by tensor): the second one
+    // met is its `up` bank (ops MoeWeights::up), and the first stage runs in two launches.
     void add(const std::string& layer, bool down, const std::string& format,
              const std::string& layout, std::uint64_t k, std::uint64_t x_width, std::uint64_t bytes,
              const std::optional<artifact::ActivationPolicy>& policy, bool weight,
@@ -799,7 +801,8 @@ public:
                 const QuantLayout kept = layout.empty() || format == "fp32"
                                              ? default_weight_layout(q)
                                              : artifact::parse_layout(layout);
-                note(b, kept_format, std::string(artifact::layout_name(kept)), k, policy);
+                const std::string stored(artifact::layout_name(kept));
+                note(down ? b : first_bank(l, kept_format), kept_format, stored, k, policy);
             } catch (const std::exception&) {
                 // A bank not read: its layer's kind unknown, its prefill route untouched.
                 b.seen  = true;
@@ -820,7 +823,7 @@ public:
             // The bank as stored: a GGUF's ggml block bank in the layout above, any other format
             // in the converter's (MXFP4's block scales, Q8_0 as q8_g32_fp16); a gate and an up bank
             // of one layer are one gate/up bank only where they agree.
-            Bank& b = down ? l.down : l.gate_up;
+            Bank& b = down ? l.down : first_bank(l, format);
             const QuantLayout kept =
                 !layout.empty() || is_ggml_block(q) ? at : default_weight_layout(q);
             note(b, format, std::string(artifact::layout_name(kept)), k, policy);
@@ -881,7 +884,7 @@ public:
             // divisor: the loader's probe and the model's recipe set it, AllowA4 for the Qwen 3.5
             // and Gemma 4 recipes), never A16 by the kept fallback (#1090). Under --activations
             // int8 every bank runs at AllowA8 and no A4 policy remains.
-            const runtime::PlanExpertPolicy lp = layer_policy(l.gate_up, l.down);
+            const runtime::PlanExpertPolicy lp = layer_policy(first_banks(l), l.down);
             // A layer the loader runs at A16 (loader_a16: a Gemma 4 GGUF MXFP4 bank without a
             // divisor beside it) stays A16 whatever its policy (ops moe_policy).
             const bool build_decides = !int8 && !l.loader_a16 && l.nvfp4 && l.gate_up.seen &&
@@ -961,24 +964,30 @@ public:
     }
 
     // The layers by kind (runtime::PlanExpertLayers), `gated` the model's; a layer whose banks are
-    // not read whole (a format not parsed, a bank missing, gate and up of two formats) is one kind
-    // with empty formats.
+    // not read whole (a format not parsed, a bank missing, a third format) is one kind with empty
+    // formats.
     [[nodiscard]] std::vector<runtime::PlanExpertLayers> layers(bool gated) const {
         std::vector<runtime::PlanExpertLayers> out;
         for (const auto& [name, l] : layers_) {
             runtime::PlanExpertLayers kind;
             kind.gated = gated;
-            if (l.known && l.gate_up.seen && l.down.seen && l.gate_up.whole && l.down.whole) {
+            if (l.known && l.gate_up.seen && l.down.seen && l.gate_up.whole && l.down.whole &&
+                (!l.up.seen || (l.up.whole && l.up.k == l.gate_up.k))) {
+                if (l.up.seen) {
+                    kind.up_format = l.up.format;
+                    kind.up_layout = l.up.layout;
+                }
                 kind.gate_up_format = l.gate_up.format;
                 kind.gate_up_layout = l.gate_up.layout;
                 kind.gate_up_k      = l.gate_up.k;
                 kind.down_format    = l.down.format;
                 kind.down_layout    = l.down.layout;
                 kind.down_k         = l.down.k;
-                kind.policy         = layer_policy(l.gate_up, l.down);
+                kind.policy         = layer_policy(first_banks(l), l.down);
             }
             const auto same = [&](const runtime::PlanExpertLayers& o) {
-                return o.gate_up_format == kind.gate_up_format &&
+                return o.up_format == kind.up_format && o.up_layout == kind.up_layout &&
+                       o.gate_up_format == kind.gate_up_format &&
                        o.gate_up_layout == kind.gate_up_layout && o.gate_up_k == kind.gate_up_k &&
                        o.down_format == kind.down_format && o.down_layout == kind.down_layout &&
                        o.down_k == kind.down_k && o.policy == kind.policy;
@@ -1055,15 +1064,32 @@ private:
         bool all_nvfp4 = true;
         // any_nvfp4: a bank of the layer is NVFP4, in whole blocks or not (#1097).
         bool any_nvfp4 = false;
-        Bank gate_up, down;
+        Bank gate_up, up, down; // up: seen where the gate and the up have two formats
     };
+
+    // The first stage's bank a tensor of `format` belongs to.
+    static Bank& first_bank(Layer& l, const std::string& format) {
+        return l.gate_up.seen && l.gate_up.format != format ? l.up : l.gate_up;
+    }
+
+    // Both of them as one for the policy, the strictest of theirs.
+    static Bank first_banks(const Layer& l) {
+        Bank out = l.gate_up;
+        if (!l.up.seen) { return out; }
+        out.a16          = out.a16 || l.up.a16;
+        out.policy_known = out.policy_known && l.up.policy_known;
+        if (static_cast<int>(l.up.policy) < static_cast<int>(out.policy)) {
+            out.policy = l.up.policy;
+        }
+        return out;
+    }
 
     // Whether the layer's expert policy allows int8 activations in prefill (ops::allows_a8 of
     // ops::moe_policy): the policy its banks run at (layer_policy, the decode kind's, #769), and
     // the formats' kept policy only where a bank has none (or a bank is missing).
     static bool layer_allows_a8(const Layer& l) {
         if (l.gate_up.seen && l.down.seen) {
-            switch (layer_policy(l.gate_up, l.down)) {
+            switch (layer_policy(first_banks(l), l.down)) {
             case runtime::PlanExpertPolicy::A16Only:
                 return false;
             case runtime::PlanExpertPolicy::AllowA8:
@@ -1076,7 +1102,7 @@ private:
         // One bank known A16-only makes the layer A16 whatever the other records
         // (ops::moe_policy), even where the other's policy is unknown (codex on #792), and a bank
         // one of whose objects records A16Only is A16 even where another records none (#796).
-        if ((l.gate_up.seen && l.gate_up.a16) || (l.down.seen && l.down.a16)) { return false; }
+        if ((l.gate_up.seen && first_banks(l).a16) || (l.down.seen && l.down.a16)) { return false; }
         return l.kept_a8;
     }
     std::map<std::string, Layer> layers_;
@@ -1577,9 +1603,18 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 namespace {
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
 
+// A GGUF matrix's part in a layer of routed experts. NemoChonk's shared expert follows its routed
+// ones (models/nemotron_h/pass_nemochonk.cu).
+spec::MoePart moe_part_of(const std::string& name, const std::string& model_type) {
+    if (model_type == "nemochonk") { return spec::MoePart::None; }
+    if (name.ends_with(".ffn_gate_inp.weight")) { return spec::MoePart::Router; }
+    return name.find("_shexp.") != std::string::npos ? spec::MoePart::Shared : spec::MoePart::None;
+}
+
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
 // its shape and format; a bank of routed experts ([k, n, experts]) apart.
-void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
+void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head,
+                 spec::MoePart moe = spec::MoePart::None) {
     const auto values = static_cast<double>(t.elements());
     (expert ? pass.expert_bytes : pass.bytes) += static_cast<double>(t.bytes);
     (expert ? pass.expert_params : pass.params) += values;
@@ -1593,10 +1628,11 @@ void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool exper
                                 .count  = static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
                                 .head   = head,
                                 .expert = expert,
-                                .a16    = head};
+                                .a16    = head,
+                                .moe    = moe};
     const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
         return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
-               g.expert == one.expert;
+               g.expert == one.expert && g.moe == one.moe;
     });
     if (same != pass.linears.end()) {
         same->count += one.count;
@@ -1691,7 +1727,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
             add_weights(table_read, t, false, true);
         } else if (!starts_with(t.name, "per_layer_token_embd.")) {
             add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
-                        false);
+                        false, moe_part_of(t.name, g.model_type));
         }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {

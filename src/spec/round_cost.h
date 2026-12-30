@@ -10,7 +10,8 @@
 //   L   the pass's dense matrices (layers and output head) over its rows, each at the route
 //       analyzer's price of the kernel the dispatch launches for it (spec/analyzer_price.h);
 //   X   the routed experts its rows read (moe_read_fraction), priced as the matrix of them all over
-//       the rows of the tiles they run (moe_expert_tiles);
+//       the rows of the tiles they run (moe_expert_tiles). A model's shared expert runs beside
+//       them: L + X counts the two at the time of the longer (joint_seconds);
 //   N   the passes' matrices, each an empty node of a captured graph long (the architecture's,
 //       core/launch_facts.h): about one small kernel runs beside each (a norm, a gate, a state's
 //       step, a merge), and it waits for its launch and the memory rather than for its work;
@@ -55,6 +56,12 @@ namespace ninferno::spec {
 
 struct GpuKey; // spec/profile.h
 
+// A matrix's part in a layer of routed experts: the router that names them, or the expert every row
+// takes beside them (Qwen3.5 MoE, Qwen4, Nemotron 3), which runs at the same time as they do on a
+// stream of its own (ops/moe/moe.cpp). None: any other matrix, the routed experts included
+// (LinearGroup::expert).
+enum class MoePart { None, Router, Shared };
+
 // Linears a pass computes alike: `count` matrices of n output rows over k input columns in one
 // published format (tools/spec/round_facts.py: "gguf:Q4_K", "bf16", "nvfp4", "mxfp4", "fp8",
 // "u4_g32_zp_fp16", a four-bit integer weight as the converter keeps it, "conv:q8" or "conv:q4_g64"
@@ -70,6 +77,7 @@ struct LinearGroup {
     // Its use records BF16 activations (artifact::ActivationPolicy::A16Only). Facts that do not say
     // hold it of the output head alone, whose logits the converter keeps so (keep_published).
     bool a16 = false;
+    MoePart moe = MoePart::None;
 
     friend bool operator==(const LinearGroup&, const LinearGroup&) = default;
 };
@@ -144,6 +152,14 @@ struct RoundFacts {
 [[nodiscard]] double moe_read_fraction(const PassFacts& pass, double rows,
                                        std::int32_t streams) noexcept;
 
+// Two chains of kernels that begin together on two streams and are waited for together, seconds:
+// `one` and `other` alone, `one_work` and `other_work` of them what their kernels take past their
+// launches, at the rates of the whole card. Launches overlap, and so does what fills a part of the
+// card; the work of both does not. So the two take the longer chain, or the work of both where that
+// is more.
+[[nodiscard]] double joint_seconds(double one, double one_work, double other,
+                                   double other_work) noexcept;
+
 // The law's constants. b is the profiles' (the median of their boards and models). The others are
 // fitted on the steps of tests/fixtures/round_cost/ and of the registry's tunes since 2026-12-24,
 // on what tells the configurations of one model on one board apart (how far the price of a board's
@@ -202,6 +218,7 @@ void set_linear_price(LinearPriceNs price);
 struct StepTerms {
     double matrices      = 0; // L + X
     double experts       = 0; // X alone
+    double beside        = 0; // what running the shared expert beside them saved, off L + X
     double launches      = 0; // N x an empty graph node
     double row_work      = 0; // S / (SMs x clock)
     double expert_row    = 0; // Q / (SMs x clock)

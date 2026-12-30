@@ -13434,7 +13434,6 @@ lays out every family's launch windows in its frame now, copies off and on.
 
 **What would reverse it.** A board and format where a served round under `exact` loses more than 1 % to the wide tile.
 
-
 ## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
 
 **Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
@@ -13451,6 +13450,124 @@ fails, the two beside it answer token for token as they do alone, and the Engine
 Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
 
 **What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.
+
+## 313. Experts whose gate and up matrices have two formats run from two banks, the first stage in two launches (30.12, unsloth's Qwen4 files of 28 December; five architectures, one model from its GGUF to its scores)
+
+**Question.** unsloth made Qwen4-35B-A3B again on 28 December. In three of the files most layers keep the experts' gates in one format and their ups in another: UD-IQ2_XXS in 32 of 41 layers (IQ2_XXS with IQ2_XS, IQ2_S with IQ3_S), UD-IQ1_M in 40, UD-IQ1_S in 20 (IQ1_S or IQ1_M with IQ2_XS). We read the two as one bank of one format, so the file converted, its weights loaded, and the start ended with "native input requires one contiguous parent region" (#2278). None of 117 other files of mixtures looked at does this.
+
+**Decision.** The matrices stay as published, nothing is quantized again.
+
+- The converter stores all gates of such a layer in one parent and all ups in another (`emit_halves`). `MoeWeights::up` is the second bank; `gate_up` then holds the gates alone.
+- The first stage runs as two launches of a stage of its own (`Stage::Half`). Each activation we have is a function of the gate times a function of the up: the first launch writes the gate's part, the second multiplies the up's into it. The product passes through BF16 once more than in one launch.
+- Every tier has the stage: the register MMA, R8, the grouped W4A8, Volta's HMMA. Two banks take R8 only where both read the activation in one order of blocks. Which plan runs is asked as before, of both banks.
+- The price, the bytes a call reads, the timing at a start and the plan before a download count two launches.
+- It holds for every family whose converter lists gates and ups a matrix each (the Qwen mixtures, dense decoders with experts). Files that keep the two in one tensor (Gemma 4 26B, Inkling 2) have one format by construction.
+- `--expert-offload` refuses such a file in a sentence, and the plan does not offer it (#2281).
+
+Conversion revision 15: only an artifact from a GGUF whose experts were stored a matrix at a time is made again, at the next start.
+
+**Checked.** The Op against its FP64 reference: ten pairs of formats, 1 to 130 tokens, A16 and A8, on sm_70, 86, 89 and 120a; exact gives a token the same bytes at every width. A small Qwen4 of random weights, from its GGUF to its scores: ups that Q4_K and Q8_0 both hold to the bit, written as either. The scores of the two files lie 0.011 nats apart under exact and 0.021 by default; those of one file lie 0.020 apart between exact and the default. The three real files start and answer on an RTX 4070 Ti, 26 chats at one request: UD-IQ1_S 321 tokens a second and UD-IQ1_M 319 with three drafts, UD-IQ2_XXS 165 plain (half of the chats), because its weights leave no room for a drafter there.
+
+**The same file under llama.cpp** (b12198, the same tokens, windows of 4096), perplexity:
+
+| UD-IQ2_XXS | wikitext | source | books | Chinese wiki |
+|---|---:|---:|---:|---:|
+| new, llama.cpp | 7.019 | 1.667 | 7.471 | 9.069 |
+| new, here (exact) | 7.033 | 1.672 | | |
+| old, llama.cpp | 6.306 | 1.635 | 6.938 | 7.474 |
+| old, here (exact) | 6.312 | | | |
+
+So the new file is read as it is meant, and it is the worse one on these texts, in both engines: 0.02 to 0.19 nats a token, 291 of 339 stretches of 128 tokens. UD-IQ3_XXS, one format a layer, moves the same way by less (wikitext 6.506 new, 6.268 old). Its ups are not at fault: put into the old file they take wikitext from 6.312 to 6.272.
+
+**What the second launch costs.** One layer of Qwen4's shape, UD-IQ2_XXS's most frequent formats, RTX 4070 Ti, us:
+
+| tokens | one bank, all IQ2_XXS | all IQ2_XS | two banks, both IQ2_XXS | the file's pair |
+|---:|---:|---:|---:|---:|
+| 1 | 29.3 | 29.8 | 29.8 | 30.5 |
+| 4 | 72.8 | 76.5 | 75.3 | 77.8 |
+| 8 | 114.1 | 121.2 | 120.3 | 123.8 |
+| 16 | 189.5 | 205.8 | 203.5 | 209.1 |
+| 32 | 329.7 | 361.1 | 366.2 | 381.2 |
+
+A kernel with both decoders would take about the mean of the first two columns: 0.9 us a layer less at one token, 6 at eight, 36 at 32, that is 0.6 % of a round at one row and 6 % at 32. It would be a kernel a pair of formats, for the pairs of one publisher's three files.
+
+Served, RTX 4070 Ti SUPER, the new file against the old, two starts each, ms a round:
+
+| | rows | old | new | |
+|---|---:|---:|---:|---:|
+| plain, 1 request | 1 | 4.79 | 5.00 | +4.5 % |
+| plain, 4 | 4 | 6.75 | 7.12 | +5.4 % |
+| plain, 8 | 8 | 8.59 | 9.22 | +7.3 % |
+| three drafts, 1 request | 4 | 6.88 | 7.29 | +6.1 % |
+| three drafts, 4 | 16 | 11.61 | 12.76 | +9.9 % |
+| three drafts, 8 | 32 | 17.18 | 19.44 | +13.1 % |
+
+At one row the experts are the smaller part of that: 80 mixers of the hyper-connections went from Q4_K to Q8_0, 84 MB more to read.
+
+**Not taken.** Quantizing one half again to the other's format: weights no longer the publisher's, and worse. The two halves side by side into buffers of their own: the stage behind them would need a second variant of every kernel.
+
+**What would reverse it.** More files of this kind, or a pair of formats that many people run: then the kernel with two decoders pays for itself.
+
+## 316. One launch quantizes up to eight passes of the exact ring, and its tiles set back the sums they read: a prompt of a mixture of experts under `exact` is read 3 to 6 % faster (30.12, the calls' bytes on three architectures, whole prompts on five boards)
+
+**Question.** Qwen3.6 35B UD-Q4_K_M under `--activations exact` read a prompt of 23 thousand tokens at 6,430 tokens a second on an RTX 4090, and at 6,960 on 3 December. By nsys two things had changed: the
+dense Q8 matrices (attention, the shared expert), 900 ms of kernels then and 1,181 now, and the experts' down stage, 470 and 527 (decision 318). Since decision 124 the dense matrices run on the 16-bit
+ring tile, so that a token gets the same bytes at every width. A prompt goes through it 32 tokens at a time, with a launch before every tile that quantizes its activation: 116,800 launches of 1.9 us,
+217 ms beside 964 of the tiles. Do the bytes ask for a launch a pass?
+
+**Decision.** They ask for the planes, not for who fills them.
+1. *One launch quantizes several passes* (`ring_batch_passes`), each into planes of its own, laid out as one pass's are. A tile reads what it read before.
+2. *The memory in which the CTAs leave one another their sums comes back as it was.* The quantizer used to set it before every tile: on an RTX 4090 2 MB a pass, which was most of its time. A 16-bit tile
+   now sets back what it reads, as the tiles that quantize their own activation do, so it takes the arena's signals and nothing sets them. On the second stream of a mixture of experts, whose arena has no
+   signals, the quantizer sets one pass's memory once for all of its passes.
+3. *How many passes:* as many as the board's L2 holds the planes of (`ring_pass_bytes`), eight at most.
+
+| passes a launch, by the matrix | bytes a pass | RTX 3060, 2.25 MiB | RTX 3090, 6 | RTX 4060 Ti, 32 | RTX 4070 Ti, 5070 Ti, 48 | RTX 4090, 72 | RTX 5090, 96 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q8, K 2048 | 0.13 MiB | 8 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 4096 | 0.28 | 7 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 12288 | 0.85 | 2 | 7 | 8 | 8 | 8 | 8 |
+| Q6_K, K 17408 | 1.34 | 1 | 4 | 8 | 8 | 8 | 8 |
+
+The bound costs little either way: on the RTX 3060 a dense model reads as fast with eight passes everywhere as with one (below). It keeps the workspace small where the time would not repay it.
+
+**Whole prompts**, three of 23 thousand tokens, tokens a second, no speculation, by the most passes a launch may quantize. The tiles set the sums back in all of these. Two servers an arm where not said otherwise; texts and
+logprobs of 48 tokens are the same in every arm:
+
+| mixtures of experts | 1 | 2 | 4 | 8 | 8 for 1 |
+|---|---:|---:|---:|---:|---:|
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,383 | 3,469 | 3,531 | 3,560 | +5.2 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS | 2,354 | 2,370 | 2,382 | 2,387 | +1.4 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,803 | | 4,907 | 4,920 | +2.4 % |
+| **dense** | | | | | |
+| RTX 3060, Qwen3.5 9B Q4_K_M | 1,086 | 1,084 | 1,086 | 1,088 | 0 (one server) |
+| RTX 5070 Ti, Qwen3.5 9B Q5_K_M | 3,363 | | | 3,417 | +1.6 % |
+
+A dense model's matrices are large: the tile takes long enough that the quantizer of the next one is done beside it. The gain is for the small matrices of a mixture of experts.
+
+**Against the kernels before**, both with decision 311, two servers an arm, the texts the same (`fast` and the rounds: with decision 318 too):
+
+| tokens a second | RTX 3090, Qwen4 35B UD-IQ3_XXS | RTX 4090, Qwen3.6 35B UD-Q4_K_M | RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS |
+|---|---:|---:|---:|
+| a prompt of 23 thousand tokens, `exact` | 3,362 to 3,552, +5.6 % | 6,421 to 6,778, +5.6 % | 4,796 to 4,932, +2.8 % |
+| the same, `fast`, which has no such tile in a prompt | 8,453 and 8,455 | 19,708 and 19,715 | 11,275 and 11,274 |
+| rounds of eight requests, `exact` | 683 and 681 | 1,197 and 1,200 | 964 and 964 |
+
+**Which tiles.** Those of the passes, up to 64 columns. The tiles of 72 to 96, which only end a call, keep the quantizer's clearing: on Blackwell the setting back cost the loops of the codebook formats' registers they
+did not have (IQ2_S at 96 columns: 16 reads and writes of the frame an iteration; `ninferno_frame_reads_test`).
+
+**The bytes.** `ninferno_linear_ring_exact_test` holds every format's outputs to a reference worked out on the host: now also calls of 64, 96, 128, 305, 500 and 1,024 tokens, so the calls of one pass and of
+many are the same bytes. And twelve calls of 1 to 160 tokens that follow one another in one arena, each finding the signals as it must: a launched tile runs to its end, so a call that is given up ends
+between two launches and leaves what a shorter call leaves.
+
+**The plans.** 22 files on six boards, at one and at eight requests, under `exact`: none moves.
+
+**The memory.** The workspace a server reserves is what it was, at every rung of the ladder: 277.0 MiB for Qwen3.6 35B UD-Q4_K_M on an RTX 4090 with one request and 107.5 with eight, 118.5 for Qwen3.5 9B Q4_K_M on an RTX
+3060 with either. Eight passes of planes, 6.8 MiB at K 12288, are less than other calls of the same chunk take there. No context pays for them.
+
+**What was not done.** The analyzer still prices a launch a pass that sets the sums' memory. With the new price the depths of some drafts move, and no served pair says that they should: #2294.
+
+**What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
 
 ## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
 
