@@ -13284,4 +13284,4 @@ The tokens a round are the same in every cell. A request that names no depth sta
 **What stays open.** With side drafts on, which is the default, such a row still runs the window that has columns for them and uses none: one named draft takes 5.6 to 5.8 ms on the RTX 4090 there, against 5.2 to 5.4 without. A window of its own
 would cost its graphs' memory in every start.
 
-**What would reverse it.** Nothing measured speaks against it.
+**What would reverse it.** A request that names its depth and gets fewer tokens a round than the cut on the host alone gave it.
