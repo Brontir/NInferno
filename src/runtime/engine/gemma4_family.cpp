@@ -41,13 +41,12 @@ FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
     {
         StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
         // --activations exact: BF16 activations on every quantized linear, MoE experts included.
-        loaded->model =
-            models::gemma4::Model::load(options.artifact_path, device,
-                                        options.activations == ActivationMode::Exact
-                                            ? models::gemma4::ActivationProfile::A16Full
-                                            : models::gemma4::ActivationProfile::Artifact,
-                                        options.enable_vision,
-                                        models::expert_offload_load(options));
+        loaded->model = models::gemma4::Model::load(
+            options.artifact_path, device,
+            options.activations == ActivationMode::Exact
+                ? models::gemma4::ActivationProfile::A16Full
+                : models::gemma4::ActivationProfile::Artifact,
+            options.enable_vision, models::expert_offload_load(options));
         if (options.speculative.backend == SpeculativeBackend::Mtp) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(

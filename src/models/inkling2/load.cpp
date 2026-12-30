@@ -132,8 +132,8 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         l.ffn_norm       = demands.direct(p + "ffn_norm", {h}, QType::BF16);
         l.router         = demands.matrix(p + "moe/router", {e, h}, p + "moe/router_input");
         l.selection_bias = demands.direct(p + "moe/selection_bias", {e}, QType::FP32);
-        const auto at = offload.residency(static_cast<std::uint32_t>(i),
-                                          static_cast<std::uint32_t>(c.layers));
+        const auto at =
+            offload.residency(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(c.layers));
         for (U x = 0; x < e; ++x) {
             const auto ep = p + "moe/experts/" + std::to_string(x) + "/";
             l.gate_up.push_back(

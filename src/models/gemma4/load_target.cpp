@@ -376,7 +376,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
                 }
                 m.gate_up       = gate_up->weight;
                 m.down          = down->weight;
-                m.expert_policy = models::loading::expert_policy(*gate_up, *down);
+                m.expert_policy    = models::loading::expert_policy(*gate_up, *down);
                 const Tensor scale = prepare.tensor(ids.router_scale);
                 std::vector<float> values(static_cast<std::size_t>(c.hidden_size));
                 if (cudaMemcpy(values.data(), scale.data, values.size() * sizeof(float),
