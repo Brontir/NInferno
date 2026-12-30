@@ -133,7 +133,7 @@ int main() {
                     .find("ninferno_decision_fingerprint_info") == std::string::npos,
         "/metrics must carry the decision fingerprint as an info gauge when there is one");
     const std::string identified = ninferno::serve::make_prometheus_metrics(
-        stats, 3, ninferno::ModelMetadata{},
+        stats, 3, ninferno::ModelMetadata{}, 0.0,
         ninferno::serve::ServerProcess{"serve-4242-1762190000500000", 1762190000500000});
     failures += check(
         identified.find("# TYPE ninferno_server_info gauge\n"
@@ -143,6 +143,16 @@ int main() {
                             "process_start_time_seconds 1762190000.5\n") != std::string::npos &&
             metrics.find("ninferno_server_info") == std::string::npos,
         "/metrics must name the server process and its start time when given");
+    ninferno::RuntimeStats troubled;
+    troubled.engine_resets = 2;
+    const std::string trouble =
+        ninferno::serve::make_prometheus_metrics(troubled, 1, ninferno::ModelMetadata{}, 7.25);
+    failures += check(trouble.find("# TYPE ninferno_engine_resets_total counter\n"
+                                   "ninferno_engine_resets_total 2\n") != std::string::npos &&
+                          trouble.find("ninferno_engine_seconds_without_progress 7.25\n") !=
+                              std::string::npos &&
+                          metrics.find("ninferno_engine_resets_total 0\n") != std::string::npos,
+                      "/metrics must count the engine's resets and tell how long it has hung");
     const Json models = Json::parse(ninferno::serve::make_models_list("m", 0, 4096, fingerprinted));
     failures += check(
         models.at("data").at(0).at("meta").at("decision_fingerprint") == "nf1-0123456789abcdef" &&

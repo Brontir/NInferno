@@ -67,13 +67,15 @@ std::int32_t hidden_of(const MoeWeights& w) { return w.router.k; }
 std::string layer_key(const MoeWeights& w, const MoeConfig& c) {
     const bool gated = c.activation != MoeActivation::Relu2;
     const std::int32_t experts = w.router.n;
-    const std::int32_t inter   = w.gate_up.n / ((gated ? 2 : 1) * experts);
+    const bool halves          = w.up.qdata != nullptr;
+    const std::int32_t inter   = w.gate_up.n / ((gated && !halves ? 2 : 1) * experts);
     const auto bank = [](const Weight& b) {
         return std::to_string(static_cast<int>(b.qtype)) +
                (b.layout == QuantLayout::GgmlFrag ? "f" : "");
     };
     std::ostringstream k;
-    k << device_class().id() << '|' << bank(w.gate_up) << '/' << bank(w.down) << "|E" << experts
+    k << device_class().id() << '|' << bank(w.gate_up)
+      << (halves ? "+" + bank(w.up) : std::string()) << '/' << bank(w.down) << "|E" << experts
       << "|k" << c.top_k << "|H" << hidden_of(w) << "|F" << inter << "|act"
       << static_cast<int>(c.activation) << (allows_a8(w.expert_policy) ? "|a8" : "|a16") << "|s"
       << schedule_count() << '.' << r8_schedule_count();

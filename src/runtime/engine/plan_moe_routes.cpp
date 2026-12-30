@@ -46,6 +46,10 @@ void register_plan_moe_route_query() {
             shape.gate_up        = artifact::parse_format(layers.gate_up_format);
             shape.down           = artifact::parse_format(layers.down_format);
             shape.gate_up_layout = artifact::parse_layout(layers.gate_up_layout);
+            if (!layers.up_format.empty()) {
+                shape.up        = artifact::parse_format(layers.up_format);
+                shape.up_layout = artifact::parse_layout(layers.up_layout);
+            }
             shape.down_layout    = artifact::parse_layout(layers.down_layout);
             shape.experts        = static_cast<std::int32_t>(model.experts);
             shape.top_k          = static_cast<std::int32_t>(model.experts_used);

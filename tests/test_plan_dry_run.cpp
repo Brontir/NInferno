@@ -3656,6 +3656,15 @@ void test_expert_offload_not_run() {
     check(pr::pin_refusal(dense, inputs).why == rt::kNoRoutedExperts,
           "a Gemma 4 without experts is refused in the loader's words");
     check(pr::pin_refusal(dense, {}).code.empty(), "without --expert-offload nothing is refused");
+    pr::PlanSourceFacts halves;
+    halves.model.model_type = "qwen4_moe_text";
+    halves.model.experts    = 256;
+    rt::PlanExpertLayers two;
+    two.gate_up_format = two.down_format = "ggml_iq2_xxs";
+    two.up_format                        = "ggml_iq2_xs";
+    halves.model.expert_layers           = {two};
+    check(pr::pin_refusal(halves, inputs).why == rt::kExpertsOfTwoFormats,
+          "experts of two formats stay on the GPU: refused in the loader's words");
 }
 
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):

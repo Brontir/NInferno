@@ -2925,6 +2925,7 @@ private:
                                      "ninferno: transient error (%s); the unit's requests failed, "
                                      "the Engine goes on\n",
                                      failure.detail.c_str());
+                        ++cumulative_stats_.engine_resets;
                         recover_after_transient_locked(failure.error);
                         try {
                             publish_runtime_stats();

@@ -1301,6 +1301,20 @@ std::size_t gguf_parts(const std::string& path) {
     return std::regex_match(path, match, split) ? std::stoul(match[1].str()) : 1;
 }
 
+// The files of the split whose first is `first`, in order, where all of them are there; else it
+// alone.
+std::vector<fs::path> gguf_parts_here(const fs::path& first) {
+    const std::string name = first.filename().string();
+    std::vector<fs::path> out;
+    for (std::size_t part = 1, parts = gguf_parts(name); parts > 1 && part <= parts; ++part) {
+        char suffix[32];
+        std::snprintf(suffix, sizeof suffix, "-%05zu-of-%05zu.gguf", part, parts);
+        out.push_back(first.parent_path() / (gguf_group(name) + suffix));
+        if (!fs::is_regular_file(out.back())) { return {first}; }
+    }
+    return out.empty() ? std::vector{first} : out;
+}
+
 // A model's name without its folders, ".gguf" and quantization label, lowercase.
 std::string gguf_plain_name(const std::string& group) {
     auto name = ascii_lower(fs::path(group).filename().string());
@@ -2622,12 +2636,15 @@ GgufHead gguf_head(const std::string& spec, const FetchOptions& options, std::ui
         if (model == snapshot) {
             throw_as(error, no_gguf(" in the cached snapshot " + snapshot.string()).what());
         }
-        out.path = model.lexically_relative(snapshot).generic_string();
+        const auto files = gguf_parts_here(model);
+        out.parts        = files.size();
+        const auto& file = files.at(part);
+        out.path         = file.lexically_relative(snapshot).generic_string();
         if (const auto sidecar = gguf_mtp_sidecar(model)) {
             const auto beside = sidecar->lexically_relative(snapshot).generic_string();
             if (!beside.starts_with("..")) { out.mtp_sidecar = beside; }
         }
-        read_local(model);
+        read_local(file);
         return out;
     }
     check_pinned(options, repo, revision, listing);

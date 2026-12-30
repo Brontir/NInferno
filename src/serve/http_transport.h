@@ -183,12 +183,19 @@ public:
     bool update(const ninferno::RuntimeStats& stats, Clock::time_point now) noexcept;
     [[nodiscard]] bool stalled() const noexcept { return stalled_; }
 
+    // How long the Engine has held work without progress, as of the last observation; 0 without
+    // work. It counts from the first moment, whatever the threshold.
+    [[nodiscard]] std::chrono::milliseconds without_progress() const noexcept {
+        return without_progress_;
+    }
+
 private:
     std::chrono::milliseconds threshold_;
     std::uint64_t progress_ = 0;
     bool seen_              = false;
     bool stalled_           = false;
     Clock::time_point last_progress_{};
+    std::chrono::milliseconds without_progress_{0};
 };
 
 void prepare_sse_response(httplib::Response& response);

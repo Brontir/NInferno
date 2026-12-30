@@ -1,4 +1,5 @@
 // A16 IQ3_S down projection, one eight-slot job and four row warps.
+#define NINFERNO_MOE_HALVES
 #include "ops/moe/moe_gemm.cuh"
 
 namespace ninferno::ops::detail::moe {
