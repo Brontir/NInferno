@@ -24,6 +24,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -128,6 +129,47 @@ void watch(Served& engine) {
     try {
         check_images(qwen::ProgramTestAccess::inspect(engine.program()));
     } catch (const std::exception& error) { engine.model().texts.wrong(error.what()); }
+}
+
+// Zeros every image nobody holds, `late` from now: what a prompt leaves on the compute stream that
+// was closed as it began (#2256). Whoever takes such an image next has to come after it.
+void leave_work_on_free_images(Served& engine, std::chrono::microseconds late) {
+    const detail::ProgramImpl& program   = qwen::ProgramTestAccess::inspect(engine.program());
+    const detail::StateImageStore& store = *program.state_store;
+    std::vector<bool> held(program.state_images->slot_count());
+    const auto hold = [&](detail::StateImageHandle handle) {
+        if (!store.valid(handle)) { return; }
+        const detail::StateReplicaResidency at = store.residency(handle);
+        if (at == detail::StateReplicaResidency::DeviceOnly ||
+            at == detail::StateReplicaResidency::Both) {
+            held[static_cast<std::size_t>(store.physical_slot(handle))] = true;
+        }
+    };
+    for (const detail::SequenceState& sequence : program.continuation_states) {
+        hold(sequence.state.read);
+        hold(sequence.state.write);
+        if (sequence.reserved_state) { hold(*sequence.reserved_state); }
+        if (sequence.rewrite_state) { hold(*sequence.rewrite_state); }
+        for (const detail::LongAnchorCheckpoint& anchor : sequence.long_anchors) {
+            hold(anchor.state);
+        }
+    }
+    for (const detail::SharedPrefixState& prefix : program.shared_prefix_states) {
+        hold(prefix.state);
+    }
+    const cudaStream_t stream = program.device.stream;
+    CUDA_CHECK(cudaLaunchHostFunc(
+        stream,
+        [](void* wait) {
+            std::this_thread::sleep_for(
+                std::chrono::microseconds(reinterpret_cast<std::intptr_t>(wait)));
+        },
+        reinterpret_cast<void*>(static_cast<std::intptr_t>(late.count()))));
+    for (std::size_t slot = 0; slot < held.size(); ++slot) {
+        if (!held[slot]) {
+            program.state_images->zero_slot(static_cast<std::int32_t>(slot), stream);
+        }
+    }
 }
 
 // ---- What a request is asked, and what it has to answer.
@@ -724,6 +766,7 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
     bool open = false;
     engine.before_steps([&] {
         if (std::exchange(open, engine.program().has_context_transaction()) || !open) { return; }
+        leave_work_on_free_images(engine, std::chrono::microseconds(200));
         const std::lock_guard lock(mutex);
         // Whose it is cannot be seen from here: all of them go.
         std::erase_if(drops, [](const Drop& drop) { return drop.when == Drop::Transactions; });

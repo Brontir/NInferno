@@ -115,6 +115,9 @@ class G:
         # Q8_0 blocks as ggml's quantizer writes them (codes -127..127, one at +-127 per block),
         # instead of random bytes (which hold -128, a code no engine format keeps).
         self.q8_ggml = False
+        # A <name>.scale beside every quantized tensor, one value a matrix or an expert, as a file
+        # requantized from NVFP4 leaves them: powers of two, so a kept block's scales stay exact.
+        self.scaled = False
         self.words = {}   # GGUF name -> BF16 words when stored as BF16
 
     def f32(self, name, values):
@@ -152,6 +155,11 @@ class G:
         data = raw.reshape(*shape[:-1], shape[-1] // block * size)
         self.writer.add_tensor(name, data, raw_dtype=qtype)
         self.values[name] = dequantize(data, qtype).astype(np.float32).reshape(shape)
+        if self.scaled and name.endswith(".weight"):
+            banks = shape[0] if len(shape) == 3 else 1
+            scale = np.ldexp(np.float32(1), 1 + (np.arange(banks) + len(self.values)) % 3).astype(np.float32)
+            self.writer.add_tensor(name[: -len(".weight")] + ".scale", scale)
+            self.values[name] *= scale.reshape(banks, *[1] * (len(shape) - 1)) if banks > 1 else scale[0]
 
     def nvfp4(self, name, codes, scales):
         """codes [rows, k/2] with element 2i in the low nibble, E4M3 scales [rows, k/16]."""
@@ -493,8 +501,9 @@ def grouped(values, dim, head_dim):
 
 def qwen_case(work: Path, moe: bool, quant: dict | None, seed: int, rebuilt: bool = False,
               base_model: str | None = None, files: bool = True, q8_ggml: bool = False,
-              dt_bias: int | None = None, pre: str = "qwen35"):
+              dt_bias: int | None = None, pre: str = "qwen35", scaled: bool = False):
     """O -> G (llama.cpp's transforms) -> T (inverse, from G); returns (G dir, T dir, stats).
+    `scaled` puts a <name>.scale beside every quantized tensor (G.scaled).
     With `rebuilt`, G carries tokenizer metadata instead of files beside it; `base_model` names
     a repository URL as general.base_model.0.repo_url; `files` writes resources beside G;
     `dt_bias` stores blk.N.ssm_dt.bias (a tensor without .weight) in that ggml block type;
@@ -505,6 +514,7 @@ def qwen_case(work: Path, moe: bool, quant: dict | None, seed: int, rebuilt: boo
     gdir.mkdir(parents=True)
     g = G(gdir / "model.gguf", arch, rng)
     g.q8_ggml = q8_ggml
+    g.scaled = scaled
     t = Hf()
     stats = {"norm values": 0, "norm values inexact": 0, "A_log values": 0, "A_log values inexact": 0}
     # Metadata through gguf-py's own writers, so every key is llama.cpp's spelling.
@@ -2254,6 +2264,25 @@ def dense_cases(root: Path, native: Path, repository: Path) -> list[str]:
     return errors
 
 
+def scaled_check(name, artifact, gguf_file) -> list[str]:
+    """The kept token embedding decodes to the GGUF's values times its .scale (a check that does
+    not go through the converter's own reading of the values)."""
+    kv, kobj, kdata, koff = directory(artifact)
+    stored = {t.name: t for t in gguf.GGUFReader(gguf_file).tensors}
+    table, scale = stored["token_embd.weight"], float(stored["token_embd.scale"].data[0])
+    want = dequantize(table.data, table.tensor_type).astype(np.float32).reshape(-1, H) * np.float32(scale)
+    got = []
+    for oid, begin, end in binding_parts(kv, "text/token_embedding"):
+        o = kobj[oid]
+        k = o["shape"][1]
+        begin, end = (0, o["shape"][0] * k) if begin is None else (begin, end)
+        got.append(kquant_rows(o, kdata[koff + o["offset"]:koff + o["offset"] + o["bytes"]],
+                               slice(begin // k, end // k)))
+    if scale == 1.0 or not np.array_equal(np.concatenate(got), want):
+        return [f"{name}: the kept token embedding is not its blocks times token_embd.scale ({scale})"]
+    return []
+
+
 def kquant_cases(root: Path, native: Path, repository: Path) -> list[str]:
     """GGUF Q2_K .. Q6_K run as published: the chosen (BF16) recipe keeps them as ggml_q4_k /
     ggml_q5_k (the blocks unchanged) and ggml_q6_k / ggml_q3_k / ggml_q2_k (code, scale and d
@@ -2290,11 +2319,17 @@ def kquant_cases(root: Path, native: Path, repository: Path) -> list[str]:
         ("ternary-tq10-iq2xxs", {"attention": Q.TQ1_0, "embedding": Q.IQ2_XXS},
          ("ggml_tq1_0", "ggml_iq2_xxs")),
     ]
+    # Each again with a <name>.scale beside its blocks: the kept words carry it in their own scales,
+    # and the same file's values say the same (the BF16 words below, the twin of qwen35moe-scaled).
+    configs += [(name + "-scaled", quant, formats) for name, quant, formats in configs]
     for index, (name, quant, formats) in enumerate(configs):
         work = root / name
+        scaled = name.endswith("-scaled")
         gguf_file, _, _ = qwen_case(work, False, {"gdn": Q.Q8_0, "mlp": Q.Q8_0, **quant}, 24 + index,
-                                    q8_ggml=True)
+                                    q8_ggml=True, scaled=scaled)
         errors += kept_kquant_check(name, work, gguf_file, formats, convert, 5)
+        if scaled and (work / "kept.ninferno").exists():
+            errors += scaled_check(name, work / "kept.ninferno", gguf_file)
 
     # The GDN output projection kept as published in llama.cpp's tiled column order, with the
     # config saying so; its rows decode to exactly the words --maintainer-quantize gives. Q4_K and
@@ -2526,6 +2561,10 @@ def main() -> int:
                                                           "embedding": Q.Q6_K}, 2),
                            "qwen3_6_27b", "text,mtp", {False}),
         "qwen35moe-bf16": (lambda w: qwen_case(w, True, None, 3), "qwen3_6_35b_a3b", "text,mtp", set()),
+        # Experts with a .scale each beside blocks that are not NVFP4 (unsloth's IQ files of Inkling 2).
+        "qwen35moe-scaled": (lambda w: qwen_case(w, True, {"experts": Q.Q8_0, "experts_gate_up": Q.IQ3_XXS,
+                                                           "attention": Q.Q4_K}, 61, scaled=True),
+                             "qwen3_6_35b_a3b", "text,mtp", {False}),
         "qwen35moe-q8": (lambda w: qwen_case(w, True, {"experts": Q.Q8_0}, 4), "qwen3_6_35b_a3b", "text,mtp", {False}),
         "gemma4-bf16": (lambda w: gemma_case(w, False, "bf16", 5), "gemma4_31b_nvfp4", "text", set()),
         "gemma4-nvfp4": (lambda w: gemma_case(w, False, "nvfp4", 6), "gemma4_31b_nvfp4", "text", {True}),

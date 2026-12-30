@@ -48,8 +48,11 @@ struct Part {
     const TensorInfo* tensor = nullptr;
     std::uint64_t cols       = 0; // values per stored row (ne[0])
     std::uint64_t row_bytes  = 0;
-    // NVFP4 global scales (<name>.scale) and activation scales (<name>.input_scale): one per
-    // expert of a bank, one for a matrix; each covers rows_per_scale stored rows.
+    // What the stored values are multiplied by (<name>.scale) and NVFP4's activation scales
+    // (<name>.input_scale): one per expert of a bank, one for a matrix; each covers
+    // rows_per_scale stored rows. NVFP4 keeps the first as its divisor. In any other encoding, as
+    // in a file requantized from an NVFP4 one that left its scales beside the smaller blocks, the
+    // values are multiplied: kept blocks in their binary16 scales, rounded once.
     std::vector<float> weight_scales;
     std::vector<float> input_scales;
     std::uint64_t rows_per_scale = 1;
@@ -113,7 +116,10 @@ public:
             same       = same && part.tensor->ggml_type == type;
             quantized_ = quantized_ || !ggml::is_plain(part.tensor->ggml_type);
         }
-        passthrough_ = same && float_type(type) && s_.transform == Transform::None;
+        const bool scaled = std::any_of(s_.parts.begin(), s_.parts.end(), [](const Part& part) {
+            return !part.weight_scales.empty();
+        });
+        passthrough_      = same && !scaled && float_type(type) && s_.transform == Transform::None;
         dtype_       = passthrough_ ? dtype_of(type) : SourceDType::F32;
         std::set<std::string> names;
         std::string joined;
@@ -123,7 +129,7 @@ public:
         }
         encoding_ = "gguf " + joined + (s_.note.empty() ? "" : " (" + s_.note + ")");
         if (same && s_.transform == Transform::None &&
-            (type == ggml::NVFP4 || type == ggml::MXFP4) && s_.cols % 64 == 0 &&
+            (type == ggml::NVFP4 || (type == ggml::MXFP4 && !scaled)) && s_.cols % 64 == 0 &&
             (s_.chunk_of.empty() || s_.chunk % 64 == 0)) {
             // One engine plane carries one divisor: every row must share its scales.
             const auto [p0, r0]  = row(0);
@@ -140,7 +146,8 @@ public:
         // MXFP4 blocks (an E8M0 exponent, then 16 bytes holding values j and j + 16 in the low
         // and high nibble of byte j) are the engine's mxfp4 words once each block's nibbles are
         // put in natural order (value 2i low, 2i + 1 high): the same codes and exponents.
-        mxfp4_ = same && s_.transform == Transform::None && type == ggml::MXFP4 &&
+        // They have no scale but the exponents.
+        mxfp4_ = same && !scaled && s_.transform == Transform::None && type == ggml::MXFP4 &&
                  s_.cols % 32 == 0 && (s_.chunk_of.empty() || s_.chunk % 32 == 0);
         // Q8_0 blocks (a binary16 scale, then 32 int8 codes) are q8_g32_fp16's groups: the same
         // codes times the same scale, so the words move over unchanged.
@@ -221,6 +228,9 @@ public:
                                      decoded.data());
             } else {
                 ggml::dequantize(part.tensor->ggml_type, src, s_.cols, decoded.data());
+                if (const float scale = part.weight_scale(idx); scale != 1.0F) {
+                    for (auto& value : decoded) { value *= scale; }
+                }
             }
             auto* values = reinterpret_cast<float*>(target);
             for (auto c = low; c < high; ++c) {
@@ -368,7 +378,8 @@ private:
             }
             for (std::uint64_t b = 0; b < k / 32; ++b) {
                 const auto* block = src + 34 * b;
-                auto word         = static_cast<std::uint16_t>(block[0] | (block[1] << 8));
+                auto word = static_cast<std::uint16_t>(block[0] | (block[1] << 8));
+                word              = scaled_half(word, part, idx);
                 if (word == 0x8000) { word = 0; } // -0 scales the same zeros
                 if ((word & 0x8000) || (word & 0x7C00) == 0x7C00) {
                     throw std::runtime_error(part.tensor->name + ": a Q8_0 block scale is " +
@@ -400,6 +411,20 @@ private:
         out.divisor = 0;
     }
 
+    // A block's binary16 scale times the tensor's own (Part::weight_scales). One that leaves
+    // binary16's range upwards stops the conversion; one below its normal numbers would keep fewer
+    // than eleven bits, which no published file does.
+    static std::uint16_t scaled_half(std::uint16_t half, const Part& part, std::uint64_t row) {
+        const float scale = part.weight_scale(row);
+        if (scale == 1.0F) { return half; }
+        const auto product = f32_to_f16(f16_to_f32(half) * scale);
+        if ((product & 0x7C00) == 0x7C00) {
+            throw std::runtime_error(part.tensor->name +
+                                     ": a block scale times the tensor's .scale leaves binary16");
+        }
+        return product;
+    }
+
     // Where each engine plane's bytes sit in a ggml block (core/ggml_block_layout.h).
     [[nodiscard]] GgmlBlockRanges kquant_block() const { return ggml_block_ranges(*kquant_); }
 
@@ -415,6 +440,7 @@ private:
         const std::uint64_t size = layout.size;
         const auto values        = ggml_block_values(*kquant_);
         const auto blocks        = s_.cols / values;
+        std::vector<std::uint8_t> scaled(size);
         const auto finite        = [&](const std::uint8_t* p, const TensorInfo& t) {
             if (((p[0] | (p[1] << 8)) & 0x7C00) == 0x7C00) {
                 throw std::runtime_error(t.name + ": a " + ggml::type_name(t.ggml_type) +
@@ -436,6 +462,29 @@ private:
                                                   (s_.chunk / values) +
                                               b % (s_.chunk / values);
                 const auto* block = src + stored * size;
+                if (part.weight_scale(idx) != 1.0F) {
+                    // d and dmin (or m) multiply every value of the block.
+                    std::copy(block, block + size, scaled.begin());
+                    for (auto at = layout.d_begin; at < layout.halves_end; at += 2) {
+                        const auto half = scaled_half(
+                            static_cast<std::uint16_t>(block[at] | (block[at + 1] << 8)), part,
+                            idx);
+                        scaled[at]     = static_cast<std::uint8_t>(half & 0xFF);
+                        scaled[at + 1] = static_cast<std::uint8_t>(half >> 8);
+                    }
+                    if (kquant_ == QType::GGML_IQ1_M) {
+                        auto* sc        = scaled.data() + layout.d_begin;
+                        const auto half = scaled_half(
+                            static_cast<std::uint16_t>((sc[1] >> 4) | (sc[3] & 0xF0) |
+                                                       ((sc[5] >> 4) << 8) | ((sc[7] & 0xF0) << 8)),
+                            part, idx);
+                        for (int n = 0; n < 4; ++n) {
+                            sc[2 * n + 1] = static_cast<std::uint8_t>(
+                                (sc[2 * n + 1] & 0x0F) | (((half >> (4 * n)) & 0xF) << 4));
+                        }
+                    }
+                    block = scaled.data();
+                }
                 for (auto at = layout.d_begin; at < layout.halves_end; at += 2) {
                     finite(block + at, *part.tensor);
                 }
@@ -652,14 +701,16 @@ public:
         return value && value->is_number() ? value->get<double>() : fallback;
     }
 
-    // A stored tensor's rows, with its NVFP4 scales (<stem>.scale / <stem>.input_scale: one value
-    // for a matrix, one per expert for a bank) when it is NVFP4.
-    [[nodiscard]] Part part(const TensorInfo& tensor) const {
+    // A stored tensor's rows, with its scales (<stem>.scale, NVFP4's <stem>.input_scale: one value
+    // for a matrix, one per expert for a bank). `scales` false: a <stem>.scale beside another
+    // encoding than NVFP4 is not the values' and the caller takes it (Gemma's router gains).
+    [[nodiscard]] Part part(const TensorInfo& tensor, bool scales = true) const {
         Part out;
         out.tensor    = &tensor;
         out.cols      = tensor.shape.back();
         out.row_bytes = ggml::bytes_for(tensor.ggml_type, out.cols);
-        if (tensor.ggml_type != ggml::NVFP4 || !tensor.name.ends_with(".weight")) { return out; }
+        const bool nvfp4 = tensor.ggml_type == ggml::NVFP4;
+        if ((!nvfp4 && !scales) || !tensor.name.ends_with(".weight")) { return out; }
         const auto stem = tensor.name.substr(0, tensor.name.size() - 7);
         const auto rows = rows_of(tensor);
         std::optional<std::uint64_t> grouping;
@@ -677,7 +728,7 @@ public:
             read_(*scale, 0, 4 * count, into.data());
         };
         load(stem + ".scale", out.weight_scales);
-        load(stem + ".input_scale", out.input_scales);
+        if (nvfp4) { load(stem + ".input_scale", out.input_scales); }
         out.rows_per_scale = grouping.value_or(rows);
         return out;
     }
@@ -687,10 +738,10 @@ public:
     }
 
     // Rows [first, first + count) of a stored tensor.
-    [[nodiscard]] Spec slice(const TensorInfo& tensor, std::uint64_t first,
-                             std::uint64_t count) const {
+    [[nodiscard]] Spec slice(const TensorInfo& tensor, std::uint64_t first, std::uint64_t count,
+                             bool scales = true) const {
         Spec spec;
-        spec.parts.push_back(part(tensor));
+        spec.parts.push_back(part(tensor, scales));
         spec.cols = spec.parts[0].cols;
         if (first + count > rows_of(tensor)) {
             throw std::runtime_error(label_ + ": " + tensor.name + " has too few rows");
@@ -699,14 +750,14 @@ public:
         return spec;
     }
 
-    [[nodiscard]] Spec whole(const TensorInfo& tensor) const {
-        return slice(tensor, 0, rows_of(tensor));
+    [[nodiscard]] Spec whole(const TensorInfo& tensor, bool scales = true) const {
+        return slice(tensor, 0, rows_of(tensor), scales);
     }
 
     // The whole tensor, its rows in stored order and not listed (Spec::identity_rows).
-    [[nodiscard]] Spec whole_table(const TensorInfo& tensor) const {
+    [[nodiscard]] Spec whole_table(const TensorInfo& tensor, bool scales = true) const {
         Spec spec;
-        spec.parts.push_back(part(tensor));
+        spec.parts.push_back(part(tensor, scales));
         spec.cols          = spec.parts[0].cols;
         spec.identity_rows = rows_of(tensor);
         return spec;
@@ -1340,7 +1391,9 @@ void map_qwen4exp(Mapper& m) {
     kept("output_hc_down.weight", "model.hc_head.down.weight", {low_rank, hc});
     kept("output_hc_up.weight", "model.hc_head.up.weight", {hc, low_rank});
     if (table) {
-        m.add("model.ple.embed_tokens.weight", {table->shape[0], ple_dim}, m.whole_table(*table));
+        // Its scale is a parameter of its own (model.ple.embed_scale).
+        m.add("model.ple.embed_tokens.weight", {table->shape[0], ple_dim},
+              m.whole_table(*table, false));
         if (const auto* scale = m.find("per_layer_token_embd.scale")) {
             if (scale->ggml_type != ggml::F32 || scale->elements() != 1) {
                 throw std::runtime_error("qwen4exp: per_layer_token_embd.scale must be one F32");
@@ -1702,8 +1755,9 @@ void map_gemma4(Mapper& m) {
         vector("pre_ffw_norm_2.weight", "pre_feedforward_layernorm_2.weight", hidden);
         vector("post_ffw_norm_1.weight", "post_feedforward_layernorm_1.weight", hidden);
         vector("post_ffw_norm_2.weight", "post_feedforward_layernorm_2.weight", hidden);
+        // ffn_gate_inp.scale multiplies the router's input, not its matrix.
         m.add(p + "router.proj.weight", {experts, hidden},
-              m.whole(m.need(s + "ffn_gate_inp.weight")));
+              m.whole(m.need(s + "ffn_gate_inp.weight"), false));
         m.add(p + "router.scale", {hidden}, m.whole(m.need(s + "ffn_gate_inp.scale")));
         const auto ir     = m.per_layer("expert_feed_forward_length", i);
         const auto* fused = m.find(s + "ffn_gate_up_exps.weight");
@@ -1720,7 +1774,8 @@ void map_gemma4(Mapper& m) {
                 m.add(ep + (half ? "up_proj.weight" : "gate_proj.weight"), {ir, hidden},
                       std::move(spec));
             }
-            auto spec = m.slice(down, e * hidden, hidden);
+            // Beside other encodings than NVFP4, ffn_down_exps.scale is the router's gains (below).
+            auto spec = m.slice(down, e * hidden, hidden, false);
             m.add(ep + "down_proj.weight", {hidden, ir}, std::move(spec));
         }
         const auto* scale = m.find(s + "ffn_down_exps.scale");
