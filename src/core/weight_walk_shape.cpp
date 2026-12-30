@@ -22,4 +22,15 @@ std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexce
                            .trial = 96};
 }
 
+std::size_t walk_reach(std::span<const WalkReads> calls, double others, double window) noexcept {
+    for (std::size_t i = calls.size(); i-- > 1;) {
+        const double held = calls[i - 1].others;
+        if (calls[i].others - held > 2 * window &&
+            others - held > calls.back().after - calls[i].before) {
+            return i;
+        }
+    }
+    return calls.size();
+}
+
 } // namespace ninferno

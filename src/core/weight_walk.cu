@@ -552,6 +552,12 @@ void WeightWalk::close() {
 }
 
 std::shared_ptr<const WeightWalk::Plan> WeightWalk::plan(std::uint32_t kernels) {
+    std::vector<WalkReads> reads;
+    for (const Followed& c : impl_->calls) reads.push_back({c.before, c.after, c.others});
+    const std::size_t reach =
+        walk_reach(reads, impl_->others, static_cast<double>(impl_->shape.ahead_bytes));
+    impl_->calls.resize(reach);
+    impl_->tokens.resize(reach);
     std::shared_ptr<const Plan> plan;
     std::erase_if(impl_->plans, [](const auto& held) { return held.expired(); });
     for (const auto& held : impl_->plans) {
