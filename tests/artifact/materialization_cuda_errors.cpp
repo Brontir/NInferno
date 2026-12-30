@@ -1,7 +1,7 @@
 #include "artifact/binder.h"
 #include "artifact/fixture.h"
 #include "core/arena.h"
-#include "core/cuda_error.h"
+#include "core/device.h"
 #include "core/host_pages.h"
 
 #include <cuda_runtime.h>
