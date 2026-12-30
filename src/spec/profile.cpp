@@ -560,7 +560,8 @@ Profile profile_from_json(const Json& doc) {
         x.graph_rounds  = m.value("graph_rounds", std::int64_t{0});
         p.measurements.push_back(std::move(x));
     }
-    for (const auto& [family, rows] : doc.value("chains", Json::object()).items()) {
+    const Json chains = doc.value("chains", Json::object());
+    for (const auto& [family, rows] : chains.items()) {
         for (const auto& row : rows) {
             ChainCut cut{.floor    = row.at("floor").get<double>(),
                          .accepted = row.at("accepted").get<std::int64_t>()};
