@@ -55,6 +55,11 @@ struct MeasuredPair {
     // into the target, or not recorded). A target carrying another drafter of a kind is not
     // measured for it (pair_choice).
     std::map<std::string, std::string> drafters;
+    // By kind, a drafter this record answers for though it was measured with the one above: the
+    // measured one trained further, of the same shape, whose own measurement the registry does not
+    // hold yet (repo@revision, DECISIONS 305). Its rounds cost the same; how much of it is accepted
+    // is the measured one's.
+    std::map<std::string, std::string> answers_for;
     // The weights' facts a round's cost is computed from (spec/round_cost.h; absent: none recorded,
     // the measured ratios stand) and the lab board's PCI product id ("lab_board": "0x2782"; 0:
     // not recorded), whose rates price the lab's own rounds by those facts.
