@@ -3339,18 +3339,19 @@ int check_halves() {
     };
     std::uint32_t seed = 900U;
     for (const Pair& p : pairs) {
+        const bool file = &p - pairs.data() < 3; // the Qwen4 files' pairs, at that model's shape
         Case c;
-        c.label             = std::string("two formats ") + p.name + " E64 k8";
-        c.experts           = 64;
-        c.top_k             = 8;
-        c.hidden            = 1024;
-        c.inter             = 512;
-        c.shared_inter      = p.activation == ops::MoeActivation::SwiGlu ? 512 : 0;
-        c.gate_up           = p.gate;
-        c.up                = p.up;
-        c.down              = p.down;
-        c.frag_experts      = p.frag;
-        c.config.top_k      = 8;
+        c.label        = std::string("two formats ") + p.name + (file ? " E256 k8" : " E64 k8");
+        c.experts      = file ? 256 : 64;
+        c.top_k        = 8;
+        c.hidden       = file ? 2048 : 1024;
+        c.inter        = 512;
+        c.shared_inter = p.activation == ops::MoeActivation::SwiGlu ? 512 : 0;
+        c.gate_up      = p.gate;
+        c.up           = p.up;
+        c.down         = p.down;
+        c.frag_experts = p.frag;
+        c.config.top_k = 8;
         c.config.activation = p.activation;
         if (p.activation == ops::MoeActivation::ClampedSwiGlu) { c.config.limit = 7.0F; }
         if (p.activation == ops::MoeActivation::Situ) {

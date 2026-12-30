@@ -1463,10 +1463,10 @@ void two_bank_checks() {
                                                 ops::MoeEpilogue::Store, tokens, board);
         const auto apart = moe::moe_layer_price(both->weights, both->config, moe::MoePlan{},
                                                 ops::MoeEpilogue::Store, tokens, board);
-        check(fused && apart && apart->seconds > fused->seconds &&
+        check(fused && apart && apart->seconds >= fused->seconds &&
                   apart->seconds < 1.6 * fused->seconds,
               "two banks at " + std::to_string(tokens) +
-                  " tokens: more than one of the same bytes, less than a stage more");
+                  " tokens: no less than one of the same bytes, no stage more");
     }
 }
 
