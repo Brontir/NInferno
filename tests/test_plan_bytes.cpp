@@ -1033,6 +1033,14 @@ void test_proposal_bytes_only_when_drafting() {
           "DFlash: the head");
     check(weights(SpeculativeBackend::DFlash2, ProposalHead::Optimized) == facts.weight_bytes,
           "an asked-for head");
+    // Each drafter loads its own leading rows of it (qwen3_5 bind_proposal).
+    facts.proposal_mtp_bytes = facts.proposal_bytes / 2;
+    check(weights(SpeculativeBackend::Mtp, ProposalHead::Full) ==
+              without + facts.proposal_mtp_bytes,
+          "MTP: its rows of the head");
+    check(weights(SpeculativeBackend::DFlash, ProposalHead::Full) == facts.weight_bytes,
+          "DFlash: all of them");
+    check(weights(SpeculativeBackend::None, ProposalHead::Full) == without, "plain: none");
     // A head that does not serve MTP (revision 6's DFlash-only head) stays off an MTP plan.
     facts.proposal_serves_mtp = false;
     check(weights(SpeculativeBackend::Mtp, ProposalHead::Full) == without,

@@ -71,6 +71,8 @@ struct LayerSpec {
 };
 
 struct Config {
+    // The checkpoint's own text model_type ("muse_glimmer_text"): the family a measurement names.
+    std::string source_model_type;
     std::int32_t hidden_size       = 0;
     std::int32_t vocab_size        = 0;
     std::int32_t layers            = 0;

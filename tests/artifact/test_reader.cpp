@@ -133,21 +133,16 @@ void geometry_and_views() {
     require(std::to_integer<int>(planes.codes[0]) == 0x52 &&
                 std::to_integer<int>(planes.scales[1]) == 0x40,
             "row view selected the wrong represented values");
-    // A row prefix (a drafter reading the leading rows of a ranked head): the same parent, its
-    // planes where the whole matrix has them, only the row count cut.
-    const WeightView whole{{2, 130}, {{&parent, 0, 260}}};
-    const auto first = weight_row_prefix(whole, 1);
-    require(first && first->shape == std::vector<std::uint64_t>{1, 130} &&
-                first->parts.size() == 1 && first->parts[0].parent == &parent &&
-                first->parts[0].begin == 0 && first->parts[0].end == 130,
-            "a row prefix is not the leading rows of its parent");
-    const auto full_weight = native_weight(whole);
-    const auto prefix      = native_weight(*first);
-    require(prefix.n == 1 && prefix.k == 130 && prefix.qdata == full_weight.qdata &&
-                prefix.qhigh == full_weight.qhigh && prefix.scales == full_weight.scales &&
-                prefix.scale_nb[1] == full_weight.scale_nb[1],
-            "a RowSplit row prefix moved its planes or strides");
-    require(!weight_row_prefix(whole, 2) && !weight_row_prefix(whole, 0),
+    // The leading rows alone (a drafter's own of a ranked head): each plane shorter, a row as it
+    // was.
+    const auto first = weight_row_prefix(parent.geometry, 1);
+    require(first && first->shape == std::vector<std::uint64_t>{1, 130} && first->elements == 130 &&
+                first->code_bytes_per_row == parent.geometry.code_bytes_per_row &&
+                first->high_bytes_per_row == parent.geometry.high_bytes_per_row &&
+                first->scale_bytes_per_row == parent.geometry.scale_bytes_per_row &&
+                first->bytes == first->scale_offset + first->scale_bytes_per_row,
+            "a row prefix is not a parent of the leading rows");
+    require(!weight_row_prefix(parent.geometry, 2) && !weight_row_prefix(parent.geometry, 0),
             "a prefix of all rows or none was made");
 
     std::vector<std::byte> fp8(16896);
@@ -159,7 +154,7 @@ void geometry_and_views() {
             "FP8 view recomputed the parent scale base");
     rejects<std::invalid_argument>([&] { (void)native_weight(fp8_rows); },
                                    "complete-parent ABI accepted an FP8 submatrix");
-    require(!weight_row_prefix(WeightView{{256, 64}, {{&fp8_parent, 0, 256 * 64}}}, 128),
+    require(!weight_row_prefix(fp8_parent.geometry, 128),
             "an FP8 row-scaled parent (read whole) gave a row prefix");
 
     std::vector<std::byte> nvfp4(4612);

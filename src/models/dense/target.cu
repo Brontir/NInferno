@@ -71,11 +71,12 @@ ops::SegmentedProjectionWeights split_swiglu(const Projection& gate, ops::Linear
     return w;
 }
 
-ops::LinearPolicy policy_of(const Projection& p, Activations activations) {
-    return activations == Activations::Verify ? ops::verify_linear_policy(p.policy) : p.policy;
-}
-
 } // namespace
+
+ops::LinearPolicy DensePass::policy_of(const Projection& p, Activations activations) const {
+    if (activations == Activations::Verify) { return ops::verify_linear_policy(p.policy); }
+    return activations == Activations::Prompt ? model_.prompt_policy(p) : p.policy;
+}
 
 DensePass::DensePass(const Model& model, DeviceContext& device)
     : model_(model), c_(model.config()), device_(device) {}
@@ -124,11 +125,13 @@ std::uint64_t Target::kv_bytes() const noexcept {
 
 std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context,
                                     std::int32_t prefill_chunk, std::int32_t head_columns) {
-    return DensePass::workspace_bytes(model, max_context, prefill_chunk, head_columns);
+    return DensePass::workspace_bytes(model, max_context, prefill_chunk, head_columns,
+                                      Activations::Prompt);
 }
 
 std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_context,
-                                       std::int32_t prefill_chunk, std::int32_t head_columns) {
+                                       std::int32_t prefill_chunk, std::int32_t head_columns,
+                                       Activations activations) {
     const auto& c        = model.config();
     const std::int64_t t = prefill_chunk;
     const std::int64_t h = c.hidden_size;
@@ -152,6 +155,12 @@ std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_cont
     add(std::int64_t(c.vocab_size) * std::max<std::int64_t>(head_columns, 1));
     std::size_t op = 0;
     for (const auto& layer : model.weights().layers) {
+        for (const Projection* p : attention_projections(layer)) {
+            const Projection prompt{p->weight, model.prompt_policy(*p)};
+            if (activations != Activations::Prompt || prompt.policy == p->policy) { continue; }
+            op = std::max(op, ops::linear_workspace_capacity_bytes(prompt, 1, prefill_chunk));
+            op = std::max(op, ops::linear_add_workspace_capacity_bytes(prompt, 1, prefill_chunk));
+        }
         if (layer.moe) {
             // Both route profiles and every T up to a chunk.
             op = std::max(op, ops::moe_workspace_bytes(*layer.moe, c.moe->op, 1, prefill_chunk));
@@ -173,14 +182,8 @@ std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_cont
             }
             continue;
         }
-        std::vector<const Projection*> all{&layer.output, &layer.down};
-        if (layer.attention_gate) { all.push_back(&*layer.attention_gate); }
-        if (layer.qkv) {
-            all.push_back(&*layer.qkv);
-            if (layer.value.weight.n != 0) { all.push_back(&layer.value); }
-        } else {
-            all.insert(all.end(), {&layer.query, &layer.key, &layer.value});
-        }
+        std::vector<const Projection*> all = attention_projections(layer);
+        all.push_back(&layer.down);
         if (layer.gate_up) {
             if (c.activation == Activation::SiLU) {
                 op = std::max(op, ops::linear_swiglu_workspace_capacity_bytes(
@@ -346,7 +349,7 @@ speculation::TargetShape Target::shape() const noexcept {
 Tensor Target::draft_forward(const Tensor& ids, const Tensor& pos,
                              ops::Gemma4AttentionEnvelope envelope, bool verify,
                              const FeatureTap* tap) {
-    return forward(ids, pos, envelope, verify ? Activations::Verify : Activations::Recorded, tap);
+    return forward(ids, pos, envelope, verify ? Activations::Verify : Activations::Prompt, tap);
 }
 
 void Target::greedy_logits(const Tensor& normed, Tensor& out, bool verify) {
@@ -636,7 +639,10 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                          fold ? x : branch, scratch, s);
             } else {
                 added = fold;
-                mlp_released = dense_mlp(work_, layer, mlp_input, fold ? x : branch, t, activations,
+                // The measurement a prompt's int8 rests on is the attention's.
+                mlp_released = dense_mlp(work_, layer, mlp_input, fold ? x : branch, t,
+                                         activations == Activations::Prompt ? Activations::Recorded
+                                                                            : activations,
                                          fold, !dump_call);
             }
             if (dump_call) { dump(*dump_call, branch, i, "mlp"); }

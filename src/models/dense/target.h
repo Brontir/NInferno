@@ -21,8 +21,10 @@
 namespace ninferno::models::dense {
 
 // Every projection's activations: the Use's recorded policy, or a verify pass's
-// (ops::verify_linear_policy: the recorded one, never W4A4).
-enum class Activations : std::uint8_t { Recorded, Verify };
+// (ops::verify_linear_policy: the recorded one, never W4A4), or a prompt's: the recorded one, but
+// int8 for the attention's 16-bit matrices where Model::prompt_int8 takes them. The head has no
+// prompt of its own: it reads one column of it, at the recorded policy.
+enum class Activations : std::uint8_t { Recorded, Verify, Prompt };
 
 // Where a forward copies the residual stream after chosen layers (a DFlash drafter's context
 // features).
@@ -48,9 +50,10 @@ public:
 
     // Activations of one call of `tokens` columns and of a head over `head_columns` columns, plus
     // every Op's own transient capacity at its worst T, for attention up to `max_context` keys.
-    [[nodiscard]] static std::size_t workspace_bytes(const Model& model, std::int32_t max_context,
-                                                     std::int32_t tokens,
-                                                     std::int32_t head_columns);
+    // Activations::Prompt: of a prompt's call or a round's, whichever takes more.
+    [[nodiscard]] static std::size_t
+    workspace_bytes(const Model& model, std::int32_t max_context, std::int32_t tokens,
+                    std::int32_t head_columns, Activations activations = Activations::Recorded);
 
     // Embeds the T ids already on the device and runs every layer over them at the absolute
     // positions `pos`; returns final_norm(x), the head's input.
@@ -78,6 +81,7 @@ public:
     [[nodiscard]] const Model& model() const noexcept { return model_; }
 
 private:
+    [[nodiscard]] ops::LinearPolicy policy_of(const Projection& p, Activations activations) const;
     void project(DeviceArena& work, const Tensor& x, const Projection& p, Tensor& out,
                  Activations activations) const;
     // Several projections of one x, each into its own output, side by side (project_side_by_side,
