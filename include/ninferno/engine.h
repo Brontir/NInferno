@@ -27,6 +27,8 @@ public:
 
     [[nodiscard]] const PromptSummary& summary() const noexcept;
     [[nodiscard]] const PromptPreparationStats& preparation_stats() const noexcept;
+    // The prompt as the model reads it, valid as long as this object holds it.
+    [[nodiscard]] std::span<const TokenId> token_ids() const noexcept;
     // False for a default-constructed or moved-from prompt (submit takes the prompt).
     [[nodiscard]] explicit operator bool() const noexcept;
 
