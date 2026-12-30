@@ -351,7 +351,7 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
     const bool signals =
         ring_sets_back(l.tile, l.direct) && p.parts <= workspace->page().signal_bytes;
-    auto* const held   = static_cast<uint4*>(workspace->page().signals);
+    auto* const held = static_cast<uint4*>(workspace->page().signals);
     if (l.direct && signals) {
         const ring::Activation own{.parts = held};
         for (int i = 0; i < passes; ++i) launch(own, i);
