@@ -78,4 +78,12 @@ void debug_freeze_point() noexcept {
     }
 }
 
+void debug_output_error_point() {
+    static const std::string path = sys::env("NINFERNO_DEBUG_OUTPUT_ERROR_FILE");
+    if (path.empty()) { return; }
+    std::error_code error;
+    if (!std::filesystem::remove(path, error)) { return; }
+    throw std::runtime_error("NINFERNO_DEBUG_OUTPUT_ERROR_FILE");
+}
+
 } // namespace ninferno

@@ -1,6 +1,7 @@
 #include "models/qwen3_5/frontend/output_session.h"
 #include "chat/conventions.h"
 #include "chat/tool_calls.h"
+#include "core/debug_poison.h"
 #include "text/token_codec.h"
 #include "text/unicode.h"
 #include <algorithm>
@@ -1137,6 +1138,7 @@ PublishedOutput OutputSession::commit_preview() {
     impl_->preview_ready = false;
     impl_->finish_reason = impl_->preview_finish_reason;
 
+    if (impl_->tool_contract) { debug_output_error_point(); }
     for (OutputDelta& delta : output) {
         if (delta.channel == OutputChannel::Content) {
             delta.text = impl_->tool_call_output.feed(delta.text);
