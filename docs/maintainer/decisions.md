@@ -13715,3 +13715,17 @@ stays off for Inkling 2, whose activation the CPU pool does not compute. A separ
 Four chats gain nothing there: the time goes into fetching the missing experts over PCIe, and a token of four chats needs about as many as a token of one.
 
 **What would reverse it.** Nothing measured.
+
+## 325. The expert offload takes NVFP4 experts: a matrix's divisor stays with the bank (31.12)
+
+**Question.** `--expert-offload` refused every NVFP4 mixture, and Inkling 2's GGUF with it, whose `down` matrices we keep in NVFP4. A mixture in that format of 22 GB therefore did not start on a card of 16.
+
+**Cause.** An NVFP4 matrix has a divisor of its own, and a bank of experts lists them behind its scales. A moved expert is read by its local rows, which would have taken the first expert's divisor for all of them.
+
+**Decision.** The divisors of all layers are copied to Device memory once at the start, and a job reads its own: the relocated planes point at the expert's first (`moe_expert_planes`). They are a word per matrix, a few KiB a model.
+The codes and the scales move as two planes. The scales lie in tiles of 128 rows, so an expert must be whole tiles; one that is not is refused at the start with that reason (Nemotron 3.5 30B in NVFP4: 1,856 rows). While experts are
+offloaded, Qwen's mixtures run the generic expert Op at every width, since the fused one reads its experts in Device memory. A job of a bank that does not move compiles from the same code as before.
+
+@@TABLE@@
+
+**What would reverse it.** Nothing measured.
