@@ -368,7 +368,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                           Activations activations, const FeatureTap* tap,
                           const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
-    const std::int32_t t     = ids.ne[0];
+    std::int32_t t           = ids.ne[0];
     const std::int32_t batch = kv.batch;
     if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
         throw std::invalid_argument("dense forward: KV bindings do not match the layers or T");
@@ -390,9 +390,14 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                            tap->sink.ne[1] != (mapped ? t / batch : t))) {
         throw std::invalid_argument("dense forward: the feature tap does not match the layers or T");
     }
+    if (kv.last_output && (batch != 1 || kv.places != nullptr || final_output != nullptr ||
+                           (tap != nullptr && tap->slots.back() >= 0))) {
+        throw std::invalid_argument("dense forward: only a prompt's call that taps no last layer "
+                                    "returns its last output alone");
+    }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
     const std::int32_t row_tokens = t / batch;
-    const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_pos          = batch == 1 ? pos : pos.view({row_tokens, batch});
     Tensor attention_places;
     if (kv.places != nullptr) {
         attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});
@@ -445,7 +450,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             nvtx::ScopedRange range(spec.window > 0 ? nvtx::Name::PrefillLayerGdn
                                                     : nvtx::Name::PrefillLayerFull,
                                     nvtx::Category::Attention, i);
-            const Tensor& attention_input = pre ? h : x;
+            Tensor attention_input = pre ? h : x;
             ops::DenseQkvPrepare prep;
             // The attention output gate reads the attention input too: at decode widths it is
             // computed beside q/k/v (project_side_by_side) and applied after attention.
@@ -557,6 +562,19 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             // little from L2-resident weights.
             ops::dense_qkv_prepare(prep, s);
             if (dump_call) { dump(*dump_call, prep.q_out, i, "q"); }
+            if (kv.last_output && i + 1 == c_.layers && t > 1 && !dump_call) {
+                const auto keep = [&](Tensor& columns, int dim) {
+                    columns = columns.slice(dim, t - 1, 1);
+                };
+                keep(prep.q_out, 2);
+                keep(x, 1);
+                keep(h, 1);
+                keep(attention_input, 1);
+                keep(attention_pos, 0);
+                if (gate.data != nullptr) { keep(gate, 1); }
+                t                   = 1;
+                envelope.max_tokens = 1;
+            }
 
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             {
@@ -569,8 +587,8 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                     256)));
                 const Tensor* sinks = layer.sinks.data != nullptr ? &layer.sinks : nullptr;
                 if (batch == 1) {
-                    ops::gemma4_attention(prep.q_out, pos, kv.layers[i], c_.attention_scale,
-                                          envelope, scratch, context, s,
+                    ops::gemma4_attention(prep.q_out, attention_pos, kv.layers[i],
+                                          c_.attention_scale, envelope, scratch, context, s,
                                           ops::Gemma4AttentionMask::Causal, sinks, places);
                 } else {
                     const Tensor q_rows = prep.q_out.view({d, c_.query_heads, row_tokens, batch});

@@ -354,6 +354,12 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
         tap = rounds().prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
     }
 
+    // Of a call inside a prompt nothing but the last output is read: a request closed behind it
+    // goes on from there. The prompt's last call, one that ends on a capture and one that passes
+    // some are computed whole, so that a first token follows from the kernels of its call's width.
+    const bool captured    = split_frontier && *split_frontier == base + len;
+    const bool last_output = purpose_ != EnginePurpose::CausalScoring && !is_last && !captured &&
+                             state.passed_frontiers.empty() && !(tap && tap->slots.back() >= 0);
     // A scoring pass at a round's width (ops::ScopedSpeedRoutesOnly) runs as a round does.
     const Activations activations =
         ops::prefill_routes_active() ? Activations::Prompt : Activations::Recorded;
@@ -361,10 +367,13 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
     {
         auto scope          = core.work.scope();
         const Tensor normed = pass_.forward(
-            core.work, device_ids, positions, {.layers = layers}, session_context(core),
-            {.max_visible_keys = base + len, .max_tokens = t}, activations, tap ? &*tap : nullptr);
-        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+            core.work, device_ids, positions, {.layers = layers, .last_output = last_output},
+            session_context(core), {.max_visible_keys = base + len, .max_tokens = t}, activations,
+            tap ? &*tap : nullptr);
+        const Tensor kept = last_output ? hidden.slice(1, t - 1, 1) : hidden;
+        const Tensor read = last_output ? normed.slice(1, normed.ne[1] - 1, 1) : normed;
+        CUDA_CHECK(
+            cudaMemcpyAsync(kept.data, read.data, kept.bytes(), cudaMemcpyDeviceToDevice, s));
     }
     if (tap) {
         const std::int32_t appended = program::appended_columns(state, t);
