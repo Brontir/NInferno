@@ -3,6 +3,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/op_tester.h"
 #include "ops/softmax_attention/gemma4/launch.h"
+#include "ops/softmax_attention/gemma4/volta_decode.h"
 
 #include <algorithm>
 #include <atomic>
@@ -736,6 +737,69 @@ int run_split_invariance(const CallSpec& spec, const std::vector<int>& cuts,
 
 // Whether this build runs the wide prefill tile for a call (BF16 planes) under `slices`: a build
 // whose shared memory does not hold it (Volta, Turing) runs the narrow tile under every override.
+// What `places` may change of a call, byte for byte. With every column in the chain (places =
+// positions) nothing, where the rows of a key head are one group or the layer has no window: the
+// later groups fold from another key on (side_decode.cu), and heads of 128 values run another
+// kernel on a board without a BF16 MMA (gemma4_attention_decode_launch). And a column's bytes do
+// not move with the key and value of a column it does not see: those of a side draft move its own
+// output alone.
+int run_places_bytes(CallSpec spec) {
+    const Logical data    = make_logical(spec);
+    const Storage storage = make_storage(data);
+    Device dev(data);
+    const auto run = [&](const Storage& s) {
+        dev.upload(s);
+        dev.call(nullptr, spec.scale);
+        cuda_synchronize();
+        return from_device<std::uint16_t>(dev.out.data(), dev.out.bytes() / 2);
+    };
+    const std::size_t column = static_cast<std::size_t>(data.Hq) * data.D;
+    const auto differ        = [&](const std::vector<std::uint16_t>& a,
+                            const std::vector<std::uint16_t>& b, int skipped) {
+        std::int64_t n = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            n += static_cast<int>(i / column) != skipped && a[i] != b[i] ? 1 : 0;
+        }
+        return n;
+    };
+
+    Storage chain = storage;
+    chain.places.assign(chain.positions.begin(), chain.positions.end());
+    const auto placed     = run(chain);
+    dev.has_places        = false;
+    const auto plain      = run(chain);
+    dev.has_places        = true;
+    const int rows        = data.T * (data.Hq / data.Hkv);
+    const bool one_sweep  = data.W == 0 || rows <= 64;
+    const bool one_kernel = data.D > 128 || !ops::detail::gemma4_volta_decode_takes(data.D, rows);
+    const std::int64_t as_none = one_sweep && one_kernel ? differ(placed, plain, -1) : 0;
+
+    const auto whole    = run(storage);
+    std::int64_t leaked = 0, still = 0;
+    const int chained = data.T - static_cast<int>(spec.parents.size());
+    for (int t = chained; t < data.T; ++t) {
+        // The column's rows sign-flipped: as large as before, and another sum wherever they are
+        // read.
+        Storage other   = storage;
+        const auto flip = [&](std::vector<std::uint16_t>& bits, std::size_t row) {
+            for (std::size_t i = row * t; i < row * (t + 1); ++i) bits[i] ^= 0x8000U;
+        };
+        flip(other.k_new, static_cast<std::size_t>(data.Hkv) * data.D);
+        flip(other.v_new, static_cast<std::size_t>(data.Hkv) * data.D);
+        const auto moved = run(other);
+        leaked += differ(whole, moved, t);
+        still += differ(whole, moved, -1) == 0 ? 1 : 0; // the control: its own output has to move
+    }
+    if (as_none != 0 || leaked != 0 || still != 0) {
+        std::printf("  %-50s places as positions: %lld values differ; %lld of other columns move "
+                    "with a side draft; %lld side drafts miss their own key  FAIL\n",
+                    describe(data).c_str(), static_cast<long long>(as_none),
+                    static_cast<long long>(leaked), static_cast<long long>(still));
+        return 1;
+    }
+    return 0;
+}
+
 bool wide_tile_runs(const CallSpec& spec, ops::detail::Gemma4PrefillSlices slices) {
     ops::detail::gemma4_attention_set_prefill_slices(slices);
     const Geometry& g = *spec.geometry;
@@ -1016,6 +1080,37 @@ int main() {
                 failures += run_control("sees siblings", sixteen, {.siblings = true});
                 failures += run_control("misses itself", sixteen, {.no_own = true});
             }
+        }
+
+        {
+            // Chains of one to nine drafts and up to sixteen columns, each side draft behind a
+            // column of the chain drawn at random.
+            std::mt19937 draw(2267);
+            const auto pick = [&](int lo, int hi) {
+                return std::uniform_int_distribution<int>(lo, hi)(draw);
+            };
+            int calls = 0, failed = 0;
+            for (const Geometry* geometry :
+                 {&kSliding26, &kFull26, &kSliding31, &kFull31, &kGlimmerSliding, &kGlimmerFull,
+                  &kDraftFull26, &kGroup1Sliding, &kGroup3D128}) {
+                for (int i = 0; i < 12; ++i, ++calls) {
+                    const int chain = pick(2, 10), sides = pick(1, 16 - chain);
+                    const int longest = geometry->window > 0 ? 5000 : 3000;
+                    CallSpec spec{geometry,
+                                  chain + sides,
+                                  i % 4 == 0 ? pick(0, 40) : pick(41, longest),
+                                  pick(0, 3),
+                                  0,
+                                  0,
+                                  1.0F,
+                                  -1,
+                                  seed++};
+                    for (int s = 0; s < sides; ++s) spec.parents.push_back(pick(0, chain - 2));
+                    failed += run_places_bytes(spec);
+                }
+            }
+            std::printf("columns beside the chain, bytes: %d calls, %d failed\n", calls, failed);
+            failures += failed;
         }
 
         std::printf("prefill split invariance (parts of T >= 17 on the prefill route)\n");
