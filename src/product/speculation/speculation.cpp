@@ -741,7 +741,13 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
             p.portable.reset();
         }
     } else {
-        std::erase_if(p.measurements, [&](const spec::Measurement& m) {
+        // The other drafters' measurements stay beside it, in the profile as it was: where this
+        // mode's drafter does not fit, the model's MTP head is priced from them
+        // (head_priced_profile). Without them the head had no gain, and decoded plainly from two
+        // requests on.
+        spec::ResolvedSpeculation whole = *subject.resolved;
+        whole.other_kinds.clear();
+        const auto others = std::erase_if(p.measurements, [&](const spec::Measurement& m) {
             return m.config.enabled() && m.config.mode != mode;
         });
         p.served.reset();
@@ -750,6 +756,10 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
         options.portable_within = 0;
         options.served          = subject.support; // the choices the Engine runs
         spec::select(p, options);
+        if (others > 0) {
+            auto& kinds = subject.resolved->other_kinds;
+            kinds.insert(kinds.begin(), std::move(whole));
+        }
     }
     // A table derived from the facts (a pair priced for this card) is derived again for the
     // choices of this mode: the old one bounded the choices before the reselection, which may run
