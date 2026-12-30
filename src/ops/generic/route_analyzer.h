@@ -90,8 +90,11 @@ struct Settings {
     bool mmq_apart = false;
     // Whether the price is a time, a round's. Then a register-MMA call is a closed network of
     // queues (route_analyzer.cpp price_rmma_queue) where that law was scored: Q4, Q5 and Q6 by 64,
-    // BF16 and ggml's blocks, sm_75 or later. And r8 and vec count what a codebook's lookups take.
-    // What orders routes (rank, the ranker's features) was scored without either and keeps that.
+    // BF16 and ggml's blocks, sm_75 or later. And r8 and vec count what a codebook's lookups take
+    // and run at the clock the queues do (Card::run_clk); the ring tile has a factor of its own
+    // (kRingClock), and ggml_mmq, a quarter too cheap on Turing already, keeps the boost clock
+    // (#2302). What orders routes (rank, the ranker's features) was scored without all that and
+    // keeps it so.
     bool queue_law = false;
 };
 

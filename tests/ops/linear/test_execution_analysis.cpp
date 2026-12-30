@@ -201,20 +201,46 @@ void codebook() {
     const auto card        = row ? a::card_of(*row) : std::nullopt;
     check(card.has_value(), "a card of the raced board");
     if (!card) { return; }
-    const auto price = [&](QType qtype, bool step) {
-        return a::price_ns(*card, {.qtype = qtype, .n = 17408, .k = 5120, .tokens = 4}, "ggml_vec",
+    a::Card boost    = *card; // whose clock tells a step's price from an order's no more
+    boost.run_clk    = boost.clk;
+    const auto price = [](const a::Card& at, QType qtype, bool step) {
+        return a::price_ns(at, {.qtype = qtype, .n = 17408, .k = 5120, .tokens = 4}, "ggml_vec",
                            {.launch = a::LaunchMode::Graph, .queue_law = step});
     };
     for (const auto& [qtype, us] :
          {std::pair{QType::GGML_IQ1_S, 85.2}, std::pair{QType::GGML_IQ2_XXS, 102.2},
           std::pair{QType::GGML_IQ2_S, 110.0}}) {
-        const auto step = price(qtype, true), order = price(qtype, false);
-        check(step && *step > 0.85e3 * us && *step < 1.2e3 * us,
+        const auto round = price(*card, qtype, true);
+        check(round && *round > 0.85e3 * us && *round < 1.15e3 * us,
               "a codebook call's price is near its raced time");
+        const auto step = price(boost, qtype, true), order = price(boost, qtype, false);
         check(step && order && *step > *order, "the ranking keeps the price it was fitted on");
     }
-    const auto step = price(QType::GGML_Q4_K, true), order = price(QType::GGML_Q4_K, false);
+    const auto step  = price(boost, QType::GGML_Q4_K, true);
+    const auto order = price(boost, QType::GGML_Q4_K, false);
     check(step && order && *step == *order, "a block without a codebook looks nothing up");
+}
+
+// The kernels of a step are priced at one clock, the one the board runs at; an order at the boost
+// clock its ranking was fitted on.
+void run_clock() {
+    const GpuFactsRow* row = find_gpu_facts(0x1e07);
+    const auto card        = row ? a::card_of(*row) : std::nullopt;
+    check(card && card->run_clk > card->clk, "the board runs above its boost clock");
+    if (!card) { return; }
+    a::Card faster = *card;
+    faster.run_clk *= 1.1;
+    for (const std::string_view route : {"rmma.m1.n1.w1x8", "ggml_vec", "r8.w8r2"}) {
+        const auto price = [&](const a::Card& at, bool step) {
+            return a::price_ns(at,
+                               {.qtype = QType::GGML_IQ2_XXS, .n = 17408, .k = 5120, .tokens = 4},
+                               route, {.launch = a::LaunchMode::Graph, .queue_law = step});
+        };
+        const auto step = price(*card, true), sooner = price(faster, true);
+        check(step && sooner && *sooner < *step, "a step's price takes the run clock");
+        const auto order = price(*card, false), same = price(faster, false);
+        check(order && same && *order == *same, "an order's does not");
+    }
 }
 
 void work() {
@@ -291,6 +317,7 @@ int main() {
     finite_w4a8();
     staged();
     codebook();
+    run_clock();
     work();
     residency();
     return failures == 0 ? 0 : 1;

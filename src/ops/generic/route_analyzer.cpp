@@ -912,6 +912,15 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
            sets * (launch_ns(c, s, ctas) + fix + std::ceil(ctas / sms) * (unit / sets + out)) + epi;
 }
 
+// The board as r8 and vec price it: a step's time at the clock its SMs run at, as the register
+// MMA's queues have it; an order at the boost clock the ranking was fitted on
+// (Settings::queue_law).
+Card clocked(const Card& c, const Settings& s) {
+    Card at = c;
+    if (s.queue_law) at.clk = c.run_clk;
+    return at;
+}
+
 double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                 double T, double bits, double sets, int Wp, int R, double act, double smem,
                 bool finite_launch, const Codebook& book) {
@@ -1820,7 +1829,8 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         if (c.cc < 80 && book.bytes > 0) smem += book.bytes + 4.0;
         if (T <= 1 && smem > kR8StaticSmem) return std::nullopt;
         if (!r) return std::nullopt;
-        return price_r8(c, s, *r, n, k, T, bits, sets, Wp, R, act, smem, finite_launch, book);
+        return price_r8(clocked(c, s), s, *r, n, k, T, bits, sets, Wp, R, act, smem, finite_launch,
+                        book);
     }
     if (route == "ggml_mmq") {
         const FormatFacts& ff = format_facts(call.qtype);
@@ -1836,7 +1846,8 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
     }
     if (route == "ggml_vec.mma") {
         if (c.nr_bank == 0) return std::nullopt;
-        return T <= 8 ? price_vec_mma(c, s, call.qtype, ep, n, k, iT, bits, sets) : std::nullopt;
+        return T <= 8 ? price_vec_mma(clocked(c, s), s, call.qtype, ep, n, k, iT, bits, sets)
+                      : std::nullopt;
     }
     if (route == "ggml_vec" || route == "ggml_vec.ks" || route == "ggml_vec.loop") {
         if (c.nr_bank == 0) return std::nullopt;
@@ -1845,7 +1856,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
                                                                : "";
         if (!vec_row(c, call.qtype, ep, ik, iT, false, inst)) return std::nullopt;
         if (inst == "ks" && vec_ks(ep, ik, inst) == 0) return std::nullopt;
-        return price_vec(c, s, call.qtype, ep, n, ik, iT, bits, sets, inst);
+        return price_vec(clocked(c, s), s, call.qtype, ep, n, ik, iT, bits, sets, inst);
     }
     return std::nullopt;
 }
