@@ -296,6 +296,41 @@ void closed_half_read(std::uint32_t calls, const Drafting& drafting) {
     }
 }
 
+// ---- The next question of a conversation the server keeps is closed `calls` calls into it. It
+// took the conversation for its own, and sent again it goes on from all that was read.
+void question_closed_half_read(std::uint32_t calls, const Drafting& drafting) {
+    constexpr std::uint32_t kChunk = 256, kAsked = 400, kQuestion = 1500;
+    ninferno::EngineOptions options = engine_options(1, 4);
+    options.prefill_chunk           = kChunk;
+    drafting.serve(options);
+    Served engine(options);
+    qwen::PreparedPromptData asked = prompt(1, kAsked);
+    const auto said =
+        engine.run(asked, drafting.answer(), true, drafting.ask()).generated_token_ids;
+    const auto kept                   = static_cast<std::uint32_t>(kAsked + said.size() - 1U);
+    qwen::PreparedPromptData question = prompt(2, kQuestion);
+    std::copy(
+        said.begin(), said.end(),
+        std::copy(asked.token_ids.begin(), asked.token_ids.end(), question.token_ids.begin()));
+    const std::uint32_t read = kept + calls * kChunk;
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t end, std::size_t) {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        if (leaving && end >= read) { leaving.reset(); }
+    };
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(question, drafting.answer(), true, drafting.ask()));
+    }
+    for (bool closed = false; !closed; std::this_thread::yield()) {
+        const std::lock_guard lock(mutex);
+        closed = !leaving;
+    }
+    ask_again(engine, drafting, question, read, drafting.name() + ", a question half read");
+}
+
 // ---- A NaN at token `at` of a prompt with checkpoints at 320 and 512, read `chunk` tokens a call.
 // The request fails, or its client closes it before anyone has looked. Sent again, the prompt goes
 // on from the last checkpoint in front of the NaN and is answered.
@@ -793,6 +828,10 @@ int main(int argc, char** argv) {
                 }
             }
             if (!drafting.plain) { // whose finished answers have no end to go on from
+                for (const std::uint32_t calls : {1U, 3U}) {
+                    test("a question closed half read",
+                         [&] { question_closed_half_read(calls, drafting); });
+                }
                 test("a question closed before its first call",
                      [&] { closed_before_its_first_call(drafting); });
             }
