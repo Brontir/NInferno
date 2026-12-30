@@ -12931,18 +12931,18 @@ them tell another speed by 1 to 2 %. No drafter, depth, load bound, chain floor,
 | RTX 3090, the same | 4 | 366.9 | 371.7 | +1.3 % |
 | RTX 4090, the same | 4 | 458.6 | 457.1 | -0.3 % |
 | RTX 5090, the same | 4 | 723.1 | 731.4 | +1.1 % |
-| RTX 4090, 26B UD-IQ3_XXS | 4 | 574.3 | 568.6 | -1.0 % |
+| RTX 4090, 26B UD-IQ3_XXS | 8 | 573.0 | 570.9 | -0.4 % |
 | RTX 3090, 26B UD-IQ3_XXS | 4 | 386.8 | 398.5 | +3.0 % |
 | RTX 3090, Gemma 4 12B Q4_K_M | 2 | 290.0 | 301.5 | +4.0 % |
 | RTX 4090, the same | 2 | 385.8 | 402.6 | +4.3 % |
 | RTX 5090, the same | 2 | 599.7 | 621.1 | +3.6 % |
 | Quadro GV100, the same | 2 | 147.2 | 151.4 | +2.9 % |
 
-The RTX 4090's -1.0 % is made by the first start of the eight, 582.6 where the other three before the change gave 571.2 to 571.9; against those it is -0.5 %.
+The RTX 4090's eight servers a side ran in two sets of four: 574.3 to 568.6 (-1.0 %) and 571.7 to 573.1 (+0.2 %).
 The 12B ran before the experts of a side draft were in the law, which a dense model does not read.
 
-At two and four requests only a launch with one row left changes. 26B UD-Q4_K_XL, two requests: RTX 5090 539.3 to 539.5. Four requests, on the form without the experts: RTX 4090 244.0 to 242.2
-(26B) and 319.9 to 320.7 (12B), RTX 3090 199.6 to 198.6 and 225.6 to 226.1.
+At two and four requests only a launch with one row left changes. 26B UD-Q4_K_XL, two requests: RTX 5090 539.3 to 539.5. Four requests, 26B: RTX 4090 243.0 to 242.7,
+RTX 3090 198.5 to 198.8; 12B, on the form without the experts: RTX 4090 319.9 to 320.7, RTX 3090 225.6 to 226.1.
 
 **What stays open.** The GV100's prices are of kernels it does not run: its Q8 matrices have kernels of their own that the law does not ask about (#2249). Its counts are to be
 looked at again when that is settled.
