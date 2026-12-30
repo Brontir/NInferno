@@ -1875,9 +1875,7 @@ bool ProgramImpl::move_checkpoints_for_rings(std::uint32_t pages) {
     if (!state_store || has_context_transaction()) { return false; }
     const std::uint32_t wanted = state_store->device_free().ring_pages + pages;
     std::vector<CheckpointMove> moves;
-    // What wrote the images may still be on the compute stream.
-    context_source_ready_.record(device.stream);
-    context_source_ready_.wait(device.transfer_stream);
+    order_transfers();
     std::uint32_t freed = state_store->device_free().ring_pages;
     for (const StateImageHandle state : state_store->movable_checkpoints()) {
         if (freed >= wanted) { break; }

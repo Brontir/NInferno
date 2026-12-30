@@ -876,9 +876,6 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
     }
     if (host_state_restore) {
         start_context_transfer_timer(runtime::ContextResourceClass::State);
-        // A call that read the ring pages another image gave up may still run.
-        context_source_ready_.record(device.stream);
-        context_source_ready_.wait(device.transfer_stream);
         std::optional<StateImageTransfer> restore =
             host_state_fork_destination
                 ? state_store->begin_host_fork(*host_state_restore, *host_state_fork_destination,
