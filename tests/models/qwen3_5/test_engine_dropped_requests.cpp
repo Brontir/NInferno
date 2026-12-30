@@ -1,8 +1,8 @@
 // Requests that end before their answer is whole: closed by their clients at any moment, or put
-// back into the queue for want of KV, beside others that go on. What they leave in the context
-// cache has one owner and lives as long as it does, the other answers are whole, and a prompt sent
-// again goes on from what was read of it. The whole engine over a model that is nothing but its
-// state (state_only_engine.h).
+// back into the queue for want of KV, beside others that go on, or failed by a NaN. What they leave
+// in the context cache has one owner and lives as long as it does, holds nothing a NaN has touched,
+// the other answers are whole, and a prompt sent again goes on from what was read of it. The whole
+// engine over a model that is nothing but its state (state_only_engine.h).
 //
 //   ninferno_qwen3_5_engine_drops_test                      the cases, then thirty random servers
 //   ninferno_qwen3_5_engine_drops_test SECONDS FIRST_SEED   random servers with ten times the
@@ -294,6 +294,99 @@ void closed_half_read(std::uint32_t calls, const Drafting& drafting) {
         }
         ask_again(engine, drafting, prompt(again, again), read, drafting.name());
     }
+}
+
+// ---- The next question of a conversation the server keeps is closed `calls` calls into it. It
+// took the conversation for its own, and sent again it goes on from all that was read.
+void question_closed_half_read(std::uint32_t calls, const Drafting& drafting) {
+    constexpr std::uint32_t kChunk = 256, kAsked = 400, kQuestion = 1500;
+    ninferno::EngineOptions options = engine_options(1, 4);
+    options.prefill_chunk           = kChunk;
+    drafting.serve(options);
+    Served engine(options);
+    qwen::PreparedPromptData asked = prompt(1, kAsked);
+    const auto said =
+        engine.run(asked, drafting.answer(), true, drafting.ask()).generated_token_ids;
+    const auto kept                   = static_cast<std::uint32_t>(kAsked + said.size() - 1U);
+    qwen::PreparedPromptData question = prompt(2, kQuestion);
+    std::copy(
+        said.begin(), said.end(),
+        std::copy(asked.token_ids.begin(), asked.token_ids.end(), question.token_ids.begin()));
+    const std::uint32_t read = kept + calls * kChunk;
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t end, std::size_t) {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        if (leaving && end >= read) { leaving.reset(); }
+    };
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(question, drafting.answer(), true, drafting.ask()));
+    }
+    for (bool closed = false; !closed; std::this_thread::yield()) {
+        const std::lock_guard lock(mutex);
+        closed = !leaving;
+    }
+    ask_again(engine, drafting, question, read, drafting.name() + ", a question half read");
+}
+
+// ---- A NaN at token `at` of a prompt with checkpoints at 320 and 512, read `chunk` tokens a call.
+// The request fails, or its client closes it before anyone has looked. Sent again, the prompt goes
+// on from the last checkpoint in front of the NaN and is answered.
+void prompt_with_a_nan(std::uint32_t at, std::uint32_t chunk, bool closed, Checkpoint checkpoint,
+                       const Drafting& drafting) {
+    constexpr std::uint32_t kPrompt = 1500;
+    const std::string where         = drafting.name() + ", a NaN at " + std::to_string(at) +
+                              " in calls of " + std::to_string(chunk) + (closed ? ", closed" : "");
+    ninferno::EngineOptions options           = engine_options(1, 6);
+    options.prefill_chunk                     = chunk;
+    options.context_cache.max_shared_prefixes = 4;
+    drafting.serve(options);
+    Served engine(options);
+    const auto question = [&] {
+        qwen::PreparedPromptData out =
+            checkpoint == Checkpoint::Shared ? prompt(1, kPrompt) : prompt(1, kPrompt, {320, 512});
+        for (const std::uint32_t frontier : {320U, 512U}) {
+            if (checkpoint == Checkpoint::Own) { break; }
+            out.context_cache.opportunities.push_back(
+                {.kind        = PromptCacheMarkerKind::SharedStablePrefix,
+                 .evidence    = SharedCandidateEvidence::ExplicitBoundary,
+                 .frontier    = frontier,
+                 .input_order = frontier});
+        }
+        return out;
+    };
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t end, std::size_t) {
+        watch(engine);
+        const std::lock_guard lock(mutex);
+        if (leaving && end > at) { leaving.reset(); }
+    };
+    engine.model().nan_at = at;
+    if (closed) {
+        {
+            const std::lock_guard lock(mutex);
+            leaving.emplace(engine.submit(question(), drafting.answer(), true, drafting.ask()));
+        }
+        for (bool gone = false; !gone; std::this_thread::yield()) {
+            const std::lock_guard lock(mutex);
+            gone = !leaving;
+        }
+    } else {
+        bool failed = false;
+        try {
+            (void)engine.run(question(), drafting.answer(), true, drafting.ask());
+        } catch (const ninferno::RequestError& error) {
+            failed = error.kind() == ninferno::RequestErrorKind::NumericalFailure;
+        }
+        require(failed, where + ": the request did not fail for it");
+    }
+    require_no_fault(engine, where);
+    // What a failed request kept for itself went with it.
+    const std::uint32_t last = at < 320 ? 0 : at < 512 ? 320 : 512;
+    ask_again(engine, drafting, question(), checkpoint == Checkpoint::Own ? 0 : last, where);
 }
 
 // ---- Two long prompts are read in turns, and a person asks the next question of a conversation
@@ -723,7 +816,22 @@ int main(int argc, char** argv) {
             for (const std::uint32_t calls : {1U, 2U, 5U}) {
                 test("a prompt closed half read", [&] { closed_half_read(calls, drafting); });
             }
+            for (const std::uint32_t at : {100U, 400U, 700U}) {
+                for (const std::uint32_t chunk : {128U, 1024U}) {
+                    for (const Checkpoint checkpoint :
+                         {Checkpoint::Shared, Checkpoint::Own, Checkpoint::Both}) {
+                        test("a prompt with a NaN",
+                             [&] { prompt_with_a_nan(at, chunk, false, checkpoint, drafting); });
+                    }
+                    test("a prompt with a NaN",
+                         [&] { prompt_with_a_nan(at, chunk, true, Checkpoint::Shared, drafting); });
+                }
+            }
             if (!drafting.plain) { // whose finished answers have no end to go on from
+                for (const std::uint32_t calls : {1U, 3U}) {
+                    test("a question closed half read",
+                         [&] { question_closed_half_read(calls, drafting); });
+                }
                 test("a question closed before its first call",
                      [&] { closed_before_its_first_call(drafting); });
             }

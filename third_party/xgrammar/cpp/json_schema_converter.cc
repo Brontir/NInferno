@@ -1377,6 +1377,22 @@ Result<ObjectSpec, SchemaError> SchemaParser::ParseObject(const picojson::object
     spec.allow_unevaluated_properties = false;
   }
 
+  // NInferno local change (see README.ninferno.md): the pattern of the other keys an object admits
+  // nests once a byte of a property's name.
+  if (spec.allow_additional_properties || spec.allow_unevaluated_properties) {
+    constexpr size_t kMaxNameBytes = 256;
+    for (const auto& property : spec.properties) {
+      if (property.name.size() > kMaxNameBytes) {
+        return ResultErr<SchemaError>(
+            SchemaErrorType::kInvalidSchema,
+            "an object that admits other keys has a property name of " +
+                std::to_string(property.name.size()) + " bytes; at most " +
+                std::to_string(kMaxNameBytes) + " are supported"
+        );
+      }
+    }
+  }
+
   if (schema.count("minProperties")) {
     if (!schema.at("minProperties").is<int64_t>()) {
       return ResultErr<SchemaError>(
@@ -2162,6 +2178,18 @@ int32_t JSONSchemaConverter::CreateRule(
 int32_t JSONSchemaConverter::GenerateFromSpec(
     const SchemaSpecPtr& spec, const std::string& rule_name_hint
 ) {
+  // NInferno local change (see README.ninferno.md): a reference is followed the first time it is
+  // met, so a chain of them is as deep a recursion as the client wrote it.
+  constexpr int kMaxDepth = 256;
+  struct Level {
+    int& depth;
+    explicit Level(int& depth) : depth(depth) { ++depth; }
+    ~Level() { --depth; }
+  } level(generate_depth_);
+  if (generate_depth_ > kMaxDepth) {
+    XGRAMMAR_LOG(FATAL) << "The schema follows more than " << kMaxDepth
+                        << " types and references inside one another";
+  }
   return std::visit(
       [this, &rule_name_hint](const auto& s) -> int32_t {
         using T = std::decay_t<decltype(s)>;

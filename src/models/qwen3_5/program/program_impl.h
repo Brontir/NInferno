@@ -612,6 +612,9 @@ struct RequestControl {
         std::uint32_t initial_mtp_extent    = 0;
         double elapsed_seconds              = 0.0;
         bool prepare_mtp                    = false;
+        // The prompt was at every capture so far. One that was not is read to its end and fails
+        // there, and nothing more of it is kept.
+        bool finite                         = true;
         ReusePath reuse                     = ReusePath::Root;
         MtpBridgeMode mtp_bridge            = MtpBridgeMode::None;
 
@@ -1580,6 +1583,7 @@ private:
                           const RequestSpeculationPlan& speculation);
     void set_device_i32(Tensor& tensor, std::int32_t value);
     void copy_tail(SequenceState& sequence, const Tensor& source);
+    [[nodiscard]] bool stands_finite(const SequenceState& sequence);
     void copy_round_token();
     void
     commit_generated_prefix_identity(SequenceState& sequence, std::uint32_t base_ledger_frontier,
