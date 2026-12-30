@@ -324,6 +324,42 @@ bool closed_as_a_transaction_opens(std::uint32_t nth, std::uint32_t states,
     return closed;
 }
 
+// ---- Two answers outgrow the KV, and neither can leave its lane: one ends where its pages do. It
+// may be in a thought whose budget ends just before that, with no room left to close it.
+void thought_cut_short() {
+    const auto answers = [](std::optional<std::uint32_t> budget) {
+        ninferno::EngineOptions options = engine_options(2, 2);
+        options.max_context             = 2048;
+        options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2048);
+        options.kv_lease_window         = 256;
+        Served engine(options);
+        rt::ResolvedRequestOptions request;
+        request.execution.sampling.presence_penalty = 0.001F; // it cannot resume
+        request.execution.thinking.budget           = budget;
+        std::vector<std::pair<std::vector<TokenId>, Served::Core::Submission>> asked;
+        for (std::uint32_t person = 0; person < 2; ++person) {
+            auto text                = prompt(person, 300);
+            text.starts_in_reasoning = text.thinking_budget_control = true;
+            auto ids                                                = text.token_ids;
+            asked.emplace_back(std::move(ids), engine.submit(std::move(text), 1500, true, request));
+        }
+        std::size_t shortest = 1500;
+        for (auto& [ids, submission] : asked) {
+            const auto got = submission.wait(nullptr, {}).generated_token_ids;
+            shortest       = std::min(shortest, got.size());
+            require(!got.empty() && (budget || got == expected(ids, got.size())),
+                    "a wrong answer on a short pool");
+        }
+        require_no_fault(engine, "a thought cut short");
+        return shortest;
+    };
+    const std::size_t cut = answers(std::nullopt);
+    require(cut < 1500, "both answers had room");
+    for (const std::uint32_t before : {1U, 5U, 10U}) { // its close takes ten tokens
+        (void)answers(static_cast<std::uint32_t>(cut) - before);
+    }
+}
+
 // ---- What a closed request leaves, by the server's drafter and by whether the request drafts. A
 // request that does not decodes plainly beside a drafter, which follows its prompt all the same.
 struct Drafting {
@@ -1140,6 +1176,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        test("a thought cut short", [&] { thought_cut_short(); });
         using enum SpeculativeBackend;
         for (const Drafting& drafting :
              {Drafting{None}, {DFlash}, {DFlash, true}, {Mtp}, {Mtp, true}}) {

@@ -771,7 +771,8 @@ private:
 
     static qwen::Frontend frontend(std::uint32_t max_context) {
         qwen::FrontendResources resources{.tokenizer_config_json  = "{}",
-                                          .chat_template_jinja    = "{{ messages[0].content }}",
+                                          .chat_template_jinja    = "{{ messages[0].content }}"
+                                                                    "{# <|channel> <channel|> #}",
                                           .generation_config_json = "{}",
                                           .tokenizer              = std::make_shared<const Bytes>(),
                                           .public_token_count     = kTokens};
