@@ -361,8 +361,10 @@ Host tier, none with one. From the top:
 5. **rings,** on a model whose requests can share the pages of their sliding rings (Gemma 4 without
    shared keys, under `--kv-lease-window`), once the context would go below 32,768 tokens
    (`kPlanUsefulContext`, the one the choice of quantization aims at): a dense model's automatic
-   chunk goes to 512, which reads prompts as fast; then the pages a request has step from a whole
-   ring's 17 down to twelve, one at a time (DECISIONS 294);
+   chunk goes to 512, which reads prompts as fast; then, beside a drafter, the pages a request has
+   step from a whole ring's 17 down to twelve, one at a time. Without a drafter they do so below
+   16,384 tokens (`kPlanSteppedContext`): an answer of a thousand tokens takes a whole ring, and
+   context alone is not worth the preemptions of shorter ones (DECISIONS 294);
 6. **context:** the context steps down by g from N to F, the pool one context; at F the ring pages
    step on to five;
 7. **chunk:** a configured chunk wider than 1024 halves down to it, at F;
