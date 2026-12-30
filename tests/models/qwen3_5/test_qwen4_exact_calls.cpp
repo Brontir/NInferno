@@ -458,15 +458,14 @@ void same_weights(const fs::path& one, const fs::path& apart) {
         for (std::size_t i = 0; i < a.size(); ++i) { sum += std::abs(double(a[i]) - b[i]); }
         return sum / static_cast<double>(a.size());
     };
-    const auto exact_one = run(one, ninferno::ActivationMode::Exact);
-    const double fast    = distance(run(one, ninferno::ActivationMode::Fast), exact_one);
+    const auto exact_one     = run(one, ninferno::ActivationMode::Exact);
+    const double fast        = distance(run(one, ninferno::ActivationMode::Fast), exact_one);
     const double exact_apart = distance(run(apart, ninferno::ActivationMode::Exact), exact_one);
     const double fast_apart  = distance(run(apart, ninferno::ActivationMode::Fast), exact_one);
     check(exact_apart > 0 && exact_apart < fast && fast_apart < 2 * fast,
           "experts of two formats, the same weights: the scores lie " +
-              std::to_string(exact_apart) + " apart under exact and " +
-              std::to_string(fast_apart) + " by default; those of one format " +
-              std::to_string(fast) + " by default");
+              std::to_string(exact_apart) + " apart under exact and " + std::to_string(fast_apart) +
+              " by default; those of one format " + std::to_string(fast) + " by default");
 }
 
 struct Answer {

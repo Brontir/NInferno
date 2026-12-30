@@ -1455,9 +1455,9 @@ void two_bank_checks() {
     const auto one  = build(QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 256, 8, 2048, 512, false);
     const auto both = build(QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 256, 8, 2048, 512, true);
     both->config.activation = ops::MoeActivation::SwiGlu; // its one set of rows: the gates
-    const auto ups = qw::make_patterned_weight(QType::GGML_IQ2_XS, 256 * 512, 2048, 8U,
-                                               {.descriptor_only = true});
-    both->weights.up = ups.device_weight(reinterpret_cast<void*>(std::uintptr_t{1} << 32));
+    const auto ups          = qw::make_patterned_weight(QType::GGML_IQ2_XS, 256 * 512, 2048, 8U,
+                                                        {.descriptor_only = true});
+    both->weights.up        = ups.device_weight(reinterpret_cast<void*>(std::uintptr_t{1} << 32));
     for (const std::int32_t tokens : {1, 8, 32, 512}) {
         const auto fused = moe::moe_layer_price(one->weights, one->config, moe::MoePlan{},
                                                 ops::MoeEpilogue::Store, tokens, board);

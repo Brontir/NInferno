@@ -744,9 +744,8 @@ std::map<std::string, std::string> run_board(const NamedBoard& b, const std::vec
     // The MoE route query substitutes the board's class itself (moe_route_query): asked with no
     // substitute in place, as the configuration choice asks it.
     const auto& moe_routes                         = rt::plan_moe_route_query();
-    const std::vector<const Subject*> moe          = {&all[kGemmaMoe], &all[kQwenMoe],
-                                                      &all[kQwenMoe]};
-    std::vector<rt::PlanExpertLayers> layers       = {
+    const std::vector<const Subject*> moe    = {&all[kGemmaMoe], &all[kQwenMoe], &all[kQwenMoe]};
+    std::vector<rt::PlanExpertLayers> layers = {
         routed(QType::GGML_Q4_K, QType::Q8_G32_FP16, 2816, 704, 30),
         routed(QType::GGML_Q4_K, QType::GGML_Q6_K, 2048, 512, 40),
         routed(QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, 2048, 512, 24)};
