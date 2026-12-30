@@ -12117,6 +12117,11 @@ On a board with early starts a narrow call's CTA asks for its whole slice of wei
 
 **Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0834 before, 0.0827 now; at sixteen tokens a call 0.0534 and 0.0536. Nearly all of it is the experts' 4-bit activations: `--activations int8` gives 0.0137 and reads the longest prompt at 18,050 tok/s (`exact` over INT8 keys: 0.0114).
 
+**What did not hold** (30.12). In a real prompt a mix of 4096 columns takes an RTX 5090 195 us in down, 30 in the reduce kernel after it and 236 in up; bytes over the read rate would be 90 and 180. Two trials went after the difference, each with its forecast written first:
+
+- *Down in tiles of 64 columns*, which read the weights half as often. The first form spilled 296 bytes a thread and took a mix from 430 to 529 us (forecast -7 %). One without a spill, with two buffers of staged columns, took it to 454 (forecast -12 %), and to 714 from 630 on an RTX 4090. Its 1024 CTAs are 7 waves on 170 SMs, the last nearly empty. At 512 to 2048 columns the RTX 5090 gained 3 to 6 %, and the RTX 4090 lost 6 % at 2048.
+- *Up in as many runs of tiles as the SMs take side by side*, five for four on 170 SMs, no kernel changed (commit c3569dbaf, never pushed). With BF16 weights a mix of 4096 columns took 3.3 % less on the RTX 5090, about 1 % of a prompt by estimate. With Q8_0 it took 2.2 % more there, and an RTX 3090 lost 3 to 6 % with BF16 at 1300, 2880 and 3328 columns. A limit that kept the gains alone would have been drawn after the results.
+
 **What would reverse it.** A checkpoint whose residual does not survive one rounding to BF16; the test holds the tiles to an oracle that rounds as they do.
 
 ## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
@@ -12744,7 +12749,7 @@ Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained
 
 **What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
 
-**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+**Found on the way.** On Qwen4 the state kept behind a generated answer was not the one plain decoding leaves: [299](#299-a-qwen4-turn-that-ends-inside-its-accepted-drafts-commits-its-round-again-3012-rtx-3090).
 
 ## 297. A prompt runs the publisher's 16-bit attention matrices on int8 where that was measured to pay: Muse Glimmer 1.5 NVFP4 reads prompts 18 to 21 % faster on an RTX 4090, 34 to 42 % on an RTX 5090 (30.12, a real model on two boards)
 
@@ -12788,3 +12793,188 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 **Left.** Qwen3.8 and Qwen4 NVFP4 are other families with other loaders: nothing changed there. The family's name is the text config's `model_type`, so an NVFP4 file of Muse Glimmer 1.0 with the same marks would take the rule by this measurement of 1.5; none was run. Boards other than these two take int8 by the same rows, and none was timed. `--activations int8` remains refused by the dense family.
 
 **What would reverse it.** A longer or stricter test (tool calls, long contexts) that int8 prompts fail and 16-bit ones pass, or a board where they are slower.
+
+## 298. The ranking is fitted again, to races of today's kernels, and orders the ring tile with the others (30.12, nine boards)
+
+**Question.** The stored ranking was fitted to races of older kernels. The ring tile (decisions 126, 153, 272) came after them, so a rule of its own put it before the ranked routes at up to eight tokens, by a gain that was a constant (#2122, #2129). Which kernel is the fastest was then decided by two things that did not know of each other.
+
+**Decision.**
+
+- Nine boards raced today's kernels, 19,000 calls each: the heads, the census, and 425 matrices that 38 served starts read and no race had, which were 350 of the 552 matrices those starts read (drafters, assistants, other formats of the same models). The RTX 4060 Ti is in no fit: it is the examination.
+- The ranking has five inputs more (the ring's planes, held SMs, share and code) and orders the ring tile itself. The ring's rule stands only where the ranking leaves the call: a format, width or board out of its scope, or a lead too small. A start's timed race takes its candidates from the ranking alone.
+- Beside the companion that reads weights ahead, the int8 ring stays out of the ranking: which calls are followed is decided for the round as a whole.
+- NVFP4 under four-bit activations is ranked below a prefill's widths too. No kernel of four-bit activations takes a call there, and the old order was used.
+- The races of older kernels fill in what the new ones do not hold (`--earlier`): an old time stays true of a kernel that did not change, and only routes of one race are compared.
+
+**Examination.** Time lost to the best route of the race, by summed time, the engine's own pick:
+
+| Board | the calls raced before, stored -> new | matrices of served models | 33 tokens and wider of these |
+|---|---:|---:|---:|
+| RTX 4060 Ti (in no fit) | 2.07 -> 0.40 % | 1.65 -> 0.78 % | 6.46 -> 2.76 % |
+| RTX 4070 Ti | 0.54 -> 0.23 | 2.13 -> 0.16 | 7.90 -> 0.25 |
+| RTX 4070 Ti SUPER | 0.58 -> 0.33 | 2.31 -> 0.67 | 7.05 -> 2.49 |
+| RTX 4090 | 0.95 -> 0.48 | 2.16 -> 0.33 | 6.49 -> 0.37 |
+| RTX 3060 | 1.78 -> 0.35 | 2.16 -> 0.36 | 2.65 -> 0.18 |
+| RTX 3090 | 1.84 -> 0.44 | 1.62 -> 0.44 | 3.12 -> 0.56 |
+| RTX 2080 Ti | 1.21 -> 0.54 | not raced -> 1.47 | not raced -> 0.44 |
+| RTX 5090 | 1.26 -> 0.72 | 2.00 -> 0.67 | 3.16 -> 1.24 |
+| RTX 5070 Ti | 1.03 -> 0.42 | 2.21 -> 0.55 | 3.77 -> 0.26 |
+
+The boards of the fit are examined on calls it has seen. Two rows are not: the RTX 4060 Ti, and the second column under a fit without those matrices, which lost 0.88 to 1.88 % there, and up to 7.0 % on the wide calls. That is why they were raced.
+
+A fit that saw no race of a shape at any width loses on it 0.93 % (evidence walk 11.4 %).
+
+**Served.** Servers of master and of this change in turns, A B B A, each from a cache of its own, with the start's timing as a user has it: 37 pairs on nine boards, +0.2 % on average, none below -0.7 %.
+
+| Board | Model | requests: tok/s a request, stored -> new (%) |
+|---|---|---|
+| RTX 5090 | Gemma 4 26B-A4B Q4_K_XL | 1: 729.6 -> 729.3 (-0.0); 4: 403.8 -> 404.6 (+0.2) |
+| RTX 5090 | Qwen4 35B-A3B NVFP4 | 1: 649.0 -> 647.2 (-0.3); 4: 326.4 -> 325.6 (-0.2); 8: 219.6 -> 221.6 (+0.9) |
+| RTX 5070 Ti | Gemma 4 12B NVFP4 | 1: 340.0 -> 340.0 (+0.0); 4: 241.8 -> 241.3 (-0.2); 8: 180.8 -> 179.6 (-0.7) |
+| RTX 5070 Ti | Qwen3.8 27B IQ3_XXS | 4: 143.7 -> 143.1 (-0.4) |
+| RTX 5070 Ti | Gemma 4 12B Q4_K_M | 1: 342.8 -> 343.6 (+0.2) |
+| RTX 4090 | Gemma 4 26B-A4B NVFP4 | 1: 541.2 -> 547.5 (+1.2); 4: 255.2 -> 254.3 (-0.4); 8: 186.2 -> 186.3 (+0.0) |
+| RTX 4090 | Qwen3.8 27B NVFP4 | 1: 183.1 -> 183.8 (+0.4); 4: 135.8 -> 136.6 (+0.6) |
+| RTX 4070 Ti SUPER | Gemma 4 12B NVFP4 | 1: 270.2 -> 270.9 (+0.2); 4: 177.2 -> 181.9 (+2.7); 8: 135.8 -> 139.7 (+2.9) |
+| RTX 4070 Ti SUPER | Qwen3.8 27B IQ3_XXS | 1: 162.6 -> 162.6 (+0.0); 4: 119.0 -> 119.0 (-0.0) |
+| RTX 4070 Ti | Gemma 4 26B-A4B IQ2_XXS | 1: 361.8 -> 364.0 (+0.6); 4: 195.9 -> 196.6 (+0.3) |
+| RTX 4070 Ti | Gemma 4 12B Q4_K_M | 1: 207.4 -> 206.2 (-0.6); 4: 172.3 -> 171.2 (-0.6) |
+| RTX 4060 Ti | Gemma 4 12B NVFP4 | 1: 124.1 -> 123.4 (-0.6); 4: 90.1 -> 90.5 (+0.4) |
+| RTX 4060 Ti | Qwen3.8 27B IQ3_XXS | 4: 61.7 -> 62.1 (+0.8) |
+| RTX 3090 | Gemma 4 26B-A4B Q4_K_XL | 1: 367.3 -> 367.9 (+0.2); 4: 199.4 -> 199.1 (-0.2) |
+| RTX 3090 | Gemma 4 12B NVFP4 | 1: 250.8 -> 250.3 (-0.2); 8: 111.8 -> 111.2 (-0.4) |
+| RTX 3090 | Qwen3.8 27B Q4_K_S | 4: 109.5 -> 110.5 (+0.9) |
+| RTX 3060 | Gemma 4 12B Q4_K_M | 1: 132.5 -> 131.6 (-0.7); 4: 102.6 -> 102.5 (-0.0) |
+| RTX 3060 | Gemma 4 12B NVFP4 | 1: 100.8 -> 100.8 (-0.0) |
+| RTX 2080 Ti | Gemma 4 12B Q4_K_M | 1: 150.3 -> 149.7 (-0.4); 4: 82.2 -> 82.2 (-0.1) |
+
+A start's timed race had mended most of the old ranking's errors, so the served gain is small where it runs. Without it (`--start-timing off`) the ranking alone answers: RTX 4090, Gemma 4 26B-A4B NVFP4, one request +1.9 %, four +0.5 %; RTX 5090, Gemma 4 26B-A4B Q4_K_XL, one request +1.0 %; Qwen4 NVFP4 there, one request -1.4 %, four +0.4 %.
+
+Two of the small losses at one request were looked at again. On the RTX 3060 servers whose starts chose alike run level (131.3 and 131.5 tok/s); on the RTX 4060 Ti 0.6 % stay (124.1 and 123.4).
+
+**Found on the way: the companion did not know where a round's layers end.** With the new ranking two or more of a drafter's small matrices went to the ring tile, the companion follows ring calls, and it stayed to the end of the round, where it holds SMs from the head and the drafter: 15.3 ms a round for 14.4 (RTX 4070 Ti SUPER, Gemma 4 12B NVFP4, one request, nine drafts). It now stops before the first gap of more than two windows of calls it does not follow, from which on those read more than is left to follow (`walk_reach`). The head that leaves out rows (decision 291) told it nothing of what it reads, so the gap could not be seen on the boards that run it; it does now.
+
+**What would reverse it.** A change of the ranked kernels: the start says that a refit is due, and the host test fails until the changed kernels are raced (`relative_fit_aged.txt`).
+
+## 299. A Qwen4 turn that ends inside its accepted drafts commits its round again (30.12, RTX 3090)
+
+**Question.** Under `--activations exact` a follow-up on Qwen4 had other log-probabilities, and once another text, when the answer before it had been drafted two or three deep (#2238). Is a wide verify rounded otherwise, or does something of a rejected draft stay?
+
+**Neither.** Every part of the state was compared byte by byte with plain decoding's at the same token, before each round: keys, values and pooled index keys, both GatedDeltaNet states, the n-gram table's convolution and token history, the index tails, 122 tensors. With drafts as they come, all replaced by right ones and all by wrong ones, one to three deep, nothing differs. What differs is the state a request leaves when its stop token has accepted drafts behind it. The device commits Qwen4's own state inside the round, by the drafts it accepted. The host then finds the stop token and keeps fewer. It gave the GatedDeltaNet fold and the last hidden its own count, not that state: the histories and all ten tails stood some tokens past the answer's end, and the next turn went on from them. Fast activations have the same path.
+
+**Decision.** The round goes on committing by the device's count, which is right for every round but a request's last. It keeps each slot as it found it, in the kernel that moves the slots anyway, and where the host keeps fewer tokens the round's tail commits again from there, up to the last one kept. The commit cannot simply wait for the host: the MTP block writes its tail into the same slot later in the round.
+
+**Measured.** Qwen4 35B-A3B UD-IQ3_XXS, the state a follow-up resumes from, two conversations, stop tokens at ten places each: with right drafts one, two and three deep 11, 14 and 17 of 20 differ before, none after; with DFlash2 15 of 31 before, none after. Qwen3.8 27B, Qwen3.5 9B and Gemma 4 12B, checked the same way, never had it. One request: 363.6 tokens a second before and after, the same 3,832 rounds in two pairs. Eight requests: 119.0 and 119.2 tokens a second each, one pair. The kept slots take 2.6 MB.
+
+`ninferno_qwen4_exact_calls_test` holds it on a small model: 24 of 64 turns end inside what their last round accepted, 23 follow-ups were wrong, none is now.
+
+**Not needed elsewhere.** Mamba2 and the GatedDeltaNet fold after the host's count, and rows of keys past an answer's end are never read.
+
+## 300. A waiting request counts as a claim to the beginning it shares, and Claude Code's checks get a cache mark (30.12, RTX 3090)
+
+**Question.** Two ideas of other engines. Requests that begin alike wait for the first one's snapshot instead of reading the prompt each (Infernix, 33 to 64 % sooner). A cache mark before the line `</transcript>` for the request by which Claude Code's auto mode has each action checked (a report to Strata, 5.85 to 1.37 s a check).
+
+**What we had.** Prompts are read one after another, so requests that begin alike wait already, and the end of the system prompt is captured. But once the shared places had filled, that prompt had no claim to one: nobody else was known to ask for it. The second request read all of it, and only then had two asked. A check read its whole transcript again, for no mark stands where the next one goes on.
+
+**Decision.** A capture is told which requests wait, as many as there are lanes. One that begins with the candidate gives it the standing of a client's own mark. `ninferno-serve` puts a mark before a closing `</transcript>` block of the last User turn, where an opening one stands before it and one of the four marks is free. A weaker mark, an automatic one, did not hold: after four checks earlier marks, each used once, had all the places, and the checks read more and more again.
+
+**Measured.** Four requests at once, 4,000 tokens of system prompt alike and a question of their own, 48 tokens of answer, until all are done. The first groups after a start found room before and have not changed; those after them:
+
+| | before | after |
+|---|---:|---:|
+| Qwen3.5 9B Q4_K_M, groups 5 to 8 | 1.42 to 1.48 s | 0.84 to 0.91 s |
+| Gemma 4 12B Q4_K_M, groups 6 to 8 | 2.18 to 2.27 s | 1.26 to 1.35 s |
+| Qwen4 35B-A3B UD-IQ3_XXS, groups 4 to 8 | 1.53 to 1.57 s | 0.99 to 1.04 s |
+
+Checks of 12,000 tokens beside the turns of a conversation on the 9B: 4,665 tokens read and 784 ms a check before (ten checks), 363 tokens and 109 ms after (sixteen). The conversation's own turns reuse as much as before. The checks were written after the installed client's code, not recorded from it.
+
+**Left.** Requests alike inside one User message have no common boundary to capture and read it each, as before.
+
+## 301. A stream sends the arguments of a long tool call while the model writes them (30.12, RTX 3090)
+
+**Question.** A call was sent once it was complete, so a file of 5,000 bytes was silence and then all of it. Can its arguments be sent as they are written, though the parser reads the output whole on purpose? A value may hold the syntax's own tags, and a file cut at the wrong one must never be written as if it were whole.
+
+**Decision.** The parser stays the only judge. Beside it `WrittenToolCall` gives out what every reading that makes a call of the output agrees on: a value's text up to the first tag that might end it, and that tag only where the next parameter follows. The stream's end sends the rest. Where the output is no call after all, or was cut, the sent part stays unfinished JSON; it is never closed. Calls under 512 bytes come whole: they are complete a moment later, and prose that quotes a call is short.
+
+Only Qwen's syntax, in Chat Completions and Messages. A Responses stream has to match the Item it stores, and an unfinished call is none.
+
+**Measured.** Qwen3.5 9B Q4_K_M, a Python file of 4,967 bytes by one call: the tool's name after 0.30 s and the text in 146 parts, no two more than 0.05 s apart, of 1.76 s in all. Before, everything came at the end. The arguments equal those without a stream, in both protocols. With the output limit inside the file the part sent is no JSON and the turn ends with `length` or `max_tokens`.
+
+`ninferno_tool_call_parser_test` holds the promise on 20,000 random calls whose values are full of the syntax's tags, fed in pieces of any size: every call the parser reads begins with what was sent. A value closed at its first closing tag fails it.
+
+**Found on the way.** That test never ended: the parser itself hung on a value that begins with `<` and is not closed, and with it the server (#2242).
+
+**Where it differs from the answer without a stream.** A parameter written twice counts with its last value, and a call quoted in a long text can be begun and not finished. Both leave unfinished JSON, and what the parser reads, the right call or the text, follows it whole.
+**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+
+## 302. A dense decoder's call inside a prompt runs its last layer past the keys for one token: prompts up to 4.6 % faster (30.12, four files on an RTX 4090, one of them on an RTX 5090)
+
+**Question.** Decision 277 left the dense family out. Of a call inside a prompt later tokens read the keys and values. The outputs of its last layer, all but the last one, are read by nobody. What does leaving them out give Muse Glimmer, Ministral and gpt-oss?
+
+**Decision.** Such a call writes the last layer's keys and values for every token and runs what is behind them (the attention, its gate and output matrix, the feed-forward or the experts, the closing norm) for the last token alone (`KvBindings::last_output`). `reads_last_output_alone` (`models/dense/config.h`) says which calls: not one that is scored, ends the prompt, ends on a capture or passes captures, nor one whose drafter taps the last layer. Muse Glimmer's and gpt-oss's DFlash drafters tap earlier ones.
+
+The call that ends the prompt stays whole, unlike Gemma 4's. A first token then follows from the kernels it had before, so no answer changes under any activations.
+
+**Measured.** Time to the first token, ms, master -> this, servers in turn:
+
+| | 1K tokens | 8K | 32K | 64K |
+|---|---:|---:|---:|---:|
+| RTX 4090, Muse Glimmer 1.5 30B NVFP4 | 480.4 -> 475.5 (-1.0 %) | 3174 -> 3137 (-1.2 %) | 13071 -> 12862 (-1.6 %) | |
+| RTX 4090, the same, UD-Q4_K_XL | 294.1 -> 290.8 (-1.1 %) | 1834 -> 1810 (-1.3 %) | 7793 -> 7650 (-1.8 %) | |
+| RTX 4090, gpt-oss-20b MXFP4 | 58.2 -> 58.2 (0.0 %) | 359.2 -> 352.2 (-1.9 %) | 1956 -> 1866 (-4.6 %) | |
+| RTX 4090, Ministral 3 3B UD-Q4_K_XL | 41.8 -> 41.0 (-2.0 %) | 372.4 -> 359.5 (-3.5 %) | 2776 -> 2700 (-2.7 %) | |
+| RTX 5090, Muse Glimmer 1.5 30B NVFP4 | 158.5 -> 158.0 (-0.3 %) | 969.0 -> 962.1 (-0.7 %) | 4363 -> 4297 (-1.5 %) | 10271 -> 10089 (-1.8 %) |
+
+NVFP4 with its drafter as a start chooses it, the other files with `--spec none`. The RTX 4090 has two servers a side, starts within 0.5 % of each other (Ministral at 8K 2.0 %). The RTX 5090 has six, two at 64K, within 1.3 to 2.8 %, so its gains at 1K and 8K are smaller than the scatter of one start.
+
+The digests of 48 greedy tokens after each of the nine prompts of a cell are the same on both sides. No cell lost.
+
+**The same bytes.** `ninferno_dense_session_real_test` reads 700 tokens in calls of 384, 1, 127 and 188, whole and with the last output alone, over BF16 and FP8 rows. On Muse Glimmer 1.5 NVFP4 (RTX 4090 and 5090) every layer's keys, values and scales, the last output of every call and every output of the last call are the same bytes. On its UD-Q4_K_XL GGUF and on gpt-oss-20b (RTX 4090) the keys, values and the last call's outputs are; the one output a wider call inside the prompt returns is not, because under `fast` the kernels of these files' matrices follow the width of the call. The test's older check, that the chunk's width changes no log-probability, fails on both for the same reason. That output is read only when a request is closed inside its prompt and a later prompt is exactly the tokens it had read.
+
+**Not taken.**
+- *The drafter's features that its ring overwrites.* The whole of the drafter's part of a prompt, by starts with and without it, is about 0.9 % at 32K on the RTX 5090 and 0.4 % on the RTX 4090 (Muse Glimmer 1.5 NVFP4), and captures need some of them.
+- *Qwen3.8.* A lab switch on the 27B NVFP4 (RTX 4090) that dropped the last layer's feed-forward gave 0.9 % at 8K and 1.0 % at 32K; dropping the whole layer, which breaks the answers and so bounds the gain, 1.4 and 2.0 %.
+- *Qwen4.* Its MTP block, the default, reads the hidden state of every prompt token.
+
+**What would reverse it.** A drafter that taps the last layer (the rule then computes the call whole), or a reader of outputs inside a prompt that the rule does not name.
+
+**Blocks of 256 rows for FP8 experts, closed.** Another engine reads Qwen4 FP8 prompts 17 to 22 % faster since an expert's block takes 256 rows for 64. One expert layer of that model on an RTX 5090 (`ninferno_moe_bench --format fp8 --prefill`, 1,024 to 16,384 tokens) with such a schedule compiled in: gate/up 3.4 to 4.9 times the time of today's 64 rows, down 5 to 11 % more. Today's takes 0.74 ms at 1,024 tokens and 1.38 at 4,096, where that engine reports 0.96 and 1.58 after its change. The model's 33 GB of experts fit no consumer card whole, so no prompt of it was profiled.
+
+## 304. A staged tile has a price: the output head of a round past 32 rows costs one read of its weight, not two (30.12, eight boards, served pairs on five)
+
+**Question.** Under load the start bounds the drafts of a round (`load bounds`): each depth is weighed by the price of its joint round. On an RTX 4090 Gemma 4 26B-A4B NVFP4 ran three drafts at eight requests, 187.7 tok/s a request, and 198.4 with the bounds off. Why was five too dear?
+
+**Cause.** The bounds stood at 32 rows on every board with a BF16 head. Past them the ranking gives the head to a `staged.*` route, and `route_analyzer::price_ns` knew no such route. `kernel_ns` then took the cheapest it knew: the register MMA, in two passes.
+
+| 262144 x 2816 in BF16 | priced | raced |
+|---|---:|---:|
+| RTX 4090, 32 rows | 1756 us | 1666 us |
+| RTX 4090, 48 rows | 3514 us | 1673 us |
+
+A round of 48 rows was priced 30 % above one of 32; served rounds are 12 % longer.
+
+**Decision.** A staged tile takes the time of one pass of the register MMA's four-tile strip for each 64 tokens (`price_staged`). Both read the weight once, and at BF16's bytes that is their time: over eight boards 64 tokens take 0 to 4 % longer than 32 on matrices of 256 MB and more, at 1.08 to 1.18 times the memory's own time.
+
+**What moves.** Of the starts asked, only those of Gemma 4 NVFP4, whose head is BF16: 26B on the RTX 4090 `2:5,6:4,7:3` -> `2:5`; 12B on the RTX 4070 Ti SUPER the same, on the RTX 5070 Ti `7:3` -> `7:5`, on the RTX 4060 Ti `6:4` -> five. The RTX 3090 keeps its bounds, and rightly: without any it loses 7.2 % at eight requests. GGUF files, Qwen3.8 and Qwen4 keep theirs.
+
+**Served.** Servers in turns, A B B A, a cache of its own for each arm:
+
+| Board | Model | Requests | before, tok/s a request | after | |
+|---|---|---:|---:|---:|---:|
+| RTX 5070 Ti | Gemma 4 12B NVFP4 | 6 | 200.3 | 200.8 | +0.2 % |
+| RTX 5070 Ti | Gemma 4 12B NVFP4 | 8 | 179.6 | 181.1 | +0.8 % |
+| RTX 4090 | Gemma 4 26B-A4B NVFP4 | 6 | 217.9 | 217.4 | -0.2 % |
+| RTX 4090 | Gemma 4 26B-A4B NVFP4 | 8 | 187.4 | 195.1 | +4.1 % |
+| RTX 4070 Ti SUPER | Gemma 4 12B NVFP4 | 6 | 157.3 | 156.4 | -0.5 % |
+| RTX 4070 Ti SUPER | Gemma 4 12B NVFP4 | 8 | 139.3 | 141.9 | +1.8 % |
+| RTX 4060 Ti | Gemma 4 12B NVFP4 | 6 | 78.6 | 81.6 | +3.8 % |
+| RTX 4060 Ti | Gemma 4 12B NVFP4 | 8 | 74.4 | 75.2 | +1.1 % |
+| RTX 3090 | Gemma 4 12B NVFP4 | 4 | 145.3 | 144.2 | -0.8 % |
+| RTX 3090 | Gemma 4 12B NVFP4 | 6 | 126.4 | 126.9 | +0.4 % |
+| RTX 3090 | Gemma 4 12B NVFP4 | 8 | 111.3 | 111.8 | +0.4 % |
+
+The RTX 3090 has the same bounds in both arms: its rows show the scatter.
+
+**The bounds stay.** Without them Gemma 4 12B Q4_K_M loses 12.7 % at two requests on an RTX 2080 Ti and 5.7 % at eight on an RTX 3060. They are one depth for all requests of a round, though: over nine boards mathematics gains 3 to 15 % from more drafts at six to eight requests and prose loses 2 to 4 %. A depth of each request's own was priced before (#2225): 1 to 4 % at eight requests, since the verify is a rectangle.
+
+**Still without a price.** `w4a8.*` of the minor formats and `tiled.*`, 1 to 3 % of the raced calls; the cheapest priced route stands in for them.

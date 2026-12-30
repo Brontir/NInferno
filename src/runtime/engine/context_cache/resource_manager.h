@@ -662,7 +662,8 @@ public:
     [[nodiscard]] ActiveCaptureReserveResult
     reserve_active_capture(Program& program, LaneId lane, CaptureOffer&& offer,
                            std::uint32_t blocked_runnable_requests,
-                           std::uint32_t waiting_admissions, CancellationFlagView cancellation) {
+                           std::uint32_t waiting_admissions, CancellationFlagView cancellation,
+                           std::span<const RequestBasePlan* const> waiting = {}) {
         require_lane(lane, LogicalLaneState::Active);
         last_capture_targets_          = 0;
         const bool manager_transaction = !std::holds_alternative<std::monostate>(transaction_);
@@ -854,6 +855,14 @@ public:
             }
             return found->id;
         };
+        // Requests sent at once begin alike (an agent's subtasks): the first one is read while the
+        // others wait, and they read all of it again unless it leaves its beginning.
+        const bool waited_for =
+            candidate.publishes_shared &&
+            std::any_of(waiting.begin(), waiting.end(), [&](const RequestBasePlan* plan) {
+                return plan->prefix_shortlist_key(candidate.shortlist_key.frontier) ==
+                       candidate.shortlist_key;
+            });
         // One capture scenario through the planner. Without pressure evidence the scenario may
         // only use spare capacity (no victims); with it every eligible inactive owner may be
         // demoted or evicted when the complete post-state has strictly positive net value.
@@ -910,6 +919,7 @@ public:
                 .candidate_demand_mask = demand_mask(demands, scenario.assessment.shortlist_key),
                 .candidate_request     = request_demand(
                     demands, catalog_[active_[lane.value].publication_slot].pace.latest),
+                .candidate_waited_for    = scenario.assessment.publishes_shared && waited_for,
                 .candidate_rebuild_ns    = rebuild_ns,
                 .candidate_expected_uses = candidate_uses,
                 .candidate_recompute_ns  = recompute_ns(
@@ -955,6 +965,7 @@ public:
         std::uint64_t work = 0;
         if (candidate.publishes_shared) {
             const bool pressure_evidence =
+                waited_for ||
                 has_shared_candidate_evidence(candidate.shared_evidence,
                                               SharedCandidateEvidence::ExplicitBoundary) ||
                 has_shared_candidate_evidence(candidate.shared_evidence,

@@ -1241,7 +1241,7 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
 
 void passes_companion(const Problem& p, cudaStream_t stream) {
     if (!WeightWalk::follows(stream)) return;
-    WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k));
+    WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k), true);
 }
 
 namespace {

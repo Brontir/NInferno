@@ -157,6 +157,8 @@ struct StreamSink {
     std::function<void(const ninferno::GenerationTimingObservation& timing)> on_timing;
     std::function<void(const std::string& delta_text)> on_content;
     std::function<void(const std::string& delta_text)> on_reasoning;
+    // A part of a call the model is still writing; without a handler it comes with the outcome.
+    std::function<void(const ninferno::ToolCallDelta& delta)> on_tool_call;
     // The log probabilities of the tokens generated since the last call, before their text.
     std::function<void(std::vector<ServedLogprob> entries)> on_logprobs;
     std::function<bool()> is_cancelled;

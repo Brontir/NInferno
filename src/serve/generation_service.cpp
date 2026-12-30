@@ -298,6 +298,10 @@ public:
         }
     }
 
+    void tool_call(ninferno::ToolCallDelta delta) override {
+        if (sink_->on_tool_call) { sink_->on_tool_call(delta); }
+    }
+
     void logprobs(std::vector<ninferno::GeneratedLogprob> entries) override {
         if (sink_->on_logprobs && !entries.empty()) {
             sink_->on_logprobs(served_logprobs(*engine_, entries));

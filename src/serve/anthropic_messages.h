@@ -77,6 +77,7 @@ public:
 
     std::vector<std::string> reasoning_delta(const std::string& text);
     std::vector<std::string> content_delta(const std::string& text);
+    std::vector<std::string> tool_call_delta(const ninferno::ToolCallDelta& delta);
     std::vector<std::string> finish(const GenerationOutcome& outcome);
     std::string error(const ApiError& api_error) const;
 
@@ -89,10 +90,12 @@ private:
     AnthropicThinkingDisplay display_ = AnthropicThinkingDisplay::Visible;
     std::string reasoning_;
     std::string content_;
+    StreamedCall call_;
     int input_tokens_   = 0;
     int next_index_     = 0;
     int thinking_index_ = -1;
     int text_index_     = -1;
+    int call_index_     = -1;
     bool started_       = false;
     bool finished_      = false;
     bool thinking_open_ = false;

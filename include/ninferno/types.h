@@ -994,6 +994,14 @@ struct GeneratedToolCall {
     std::string arguments_json;
 };
 
+// A part of the output's first tool call while the model still writes it: the next bytes of its
+// arguments_json, and its name with the first of them. GenerationResult::tool_calls alone says
+// whether it became a call: the output may be cut short, or turn out to be text.
+struct ToolCallDelta {
+    std::string name;
+    std::string arguments;
+};
+
 // Terminal interpretation of model-origin tool-call markup. Parameter schemas guide JSON
 // normalization but do not validate the call; only a structure/identity failure can return a
 // complete marker region to ordinary content.
@@ -1452,6 +1460,9 @@ public:
     // that asked for them (SamplingOverrides::logprobs). They come before the text those tokens
     // produce, which a stop string or a tool call may hold back or drop.
     virtual void logprobs(std::vector<GeneratedLogprob> /*entries*/) {}
+
+    // Sent for a call that is long in the writing, in a syntax that can tell (Qwen's).
+    virtual void tool_call(ToolCallDelta /*delta*/) {}
 };
 
 enum class OutputConsumerMode : std::uint8_t {
@@ -1990,6 +2001,9 @@ struct RuntimeStats {
     std::uint32_t terminal_pending_requests = 0;
     std::uint64_t active_captures_completed = 0;
     std::uint64_t active_captures_aborted   = 0;
+    // Failures inside the Engine that it went on from: the requests in flight were answered
+    // Unavailable and the context cache was emptied. Each is a defect.
+    std::uint64_t engine_resets = 0;
     // Capture decisions that assessed a target, the targets they assessed, their host time and
     // the longest one (since start): what the work units of a search are held against
     // (materialization_budget.h).

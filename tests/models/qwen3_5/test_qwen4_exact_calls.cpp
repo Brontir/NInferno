@@ -8,7 +8,9 @@
 //   - generate: eight prompts alone, four and eight at once, plain and with MTP: the same tokens
 //     and log-probabilities;
 //   - a prompt closed while it is read and sent again, plain and with MTP: it goes on from what was
-//     read, with the tokens and log-probabilities of a cold run.
+//     read, with the tokens and log-probabilities of a cold run;
+//   - a turn that ends inside the drafts its last round accepted: the next one goes on from what is
+//     kept of it, with the tokens and log-probabilities of a cold run.
 // And the default mode's over INT8 keys (DECISIONS 163): a prompt that passes the context whose
 // keys a row selects all of, in calls of any width above 64 tokens, the same log-probabilities.
 
@@ -44,6 +46,7 @@ constexpr int kKeyHeads = 16, kKeyDim = 128, kValueHeads = 32, kValueDim = 128, 
 constexpr int kExperts = 8, kTopExperts = 2, kFfn = 512;
 constexpr int kStreams = 4, kRank = 256, HC = kStreams * H;
 constexpr int kIndexHeads = 4, kIndexDim = 128, kCompress = 4;
+constexpr int kWord     = 300; // of the two that `two_words` answers with
 constexpr int kPleHeads = 16, kPleDim = H / kPleHeads, kPleRows = 25, kPleTaps = 4;
 
 int failures = 0;
@@ -83,13 +86,25 @@ public:
     }
 
     // Codes -127..127, one of them at the end of the range, as ggml's quantizer leaves a block.
-    void q8(const std::string& name, std::vector<std::uint64_t> ne, float size) {
+    // `two_words`: row kWord is a dozen times as large and the next one its negative.
+    void q8(const std::string& name, std::vector<std::uint64_t> ne, float size,
+            bool two_words = false) {
         std::vector<std::uint8_t> bytes(count(ne) / 32 * 34);
         for (std::size_t i = 0; i < bytes.size(); i += 34) {
             put(bytes, i, half(size / 127.0F * uniform(0.7F, 1.0F)));
             for (int j = 0; j < 32; ++j) {
                 bytes[i + 2 + j] =
                     static_cast<std::uint8_t>(j == 5 ? 127 : int(next() % 255) - 127);
+            }
+        }
+        if (two_words) {
+            const std::size_t row = ne[0] / 32 * 34;
+            for (std::size_t i = kWord * row; i < (kWord + 1) * row; i += 34) {
+                put(bytes, i, half(12.0F * size / 127.0F));
+                put(bytes, i + row, half(12.0F * size / 127.0F));
+                for (std::size_t j = i + 2; j < i + 34; ++j) {
+                    bytes[j + row] = static_cast<std::uint8_t>(-static_cast<int>(bytes[j]));
+                }
             }
         }
         gguf.tensor(name, ne, 8, bytes);
@@ -189,7 +204,8 @@ void block(Model& m, int index, bool attends, bool ple) {
     }
 }
 
-void write_model(const fs::path& path) {
+// `two_words`: whatever the model reads, it and its MTP block nearly always say one of two words.
+void write_model(const fs::path& path, bool two_words) {
     static_assert(H == kFfn); // a down projection's shape is a gate's
     Model m;
     auto& g             = m.gguf;
@@ -271,7 +287,7 @@ void write_model(const fs::path& path) {
                                         "<|im_end|>{% endfor %}\n");
 
     m.bf16("token_embd.weight", {H, kVocab}, 1.0F);
-    m.q8("output.weight", {H, kVocab}, 0.3F);
+    m.q8("output.weight", {H, kVocab}, 0.3F, two_words);
     m.f32("output_hc_norm.weight", {HC}, 0.8F, 1.2F);
     m.q8("output_hc_down.weight", {HC, kRank}, 0.15F);
     m.q8("output_hc_up.weight", {kRank, HC}, 0.2F);
@@ -493,6 +509,64 @@ void closed_prompts(const fs::path& artifact) {
     }
 }
 
+// A turn ends on a stop string whose last token has accepted drafts behind it: the host keeps fewer
+// tokens than the device accepted. What the round had advanced by all of them (the n-gram table's
+// histories, the sparse attention's open pools, #2238) goes back to the last one kept. The request
+// allows one word alone; for one of the two it is what the MTP block drafts.
+void ended_turns(const fs::path& artifact) {
+    Model random;
+    auto options = exact(artifact, 1, ninferno::KvCacheStorage::Int8Group64);
+    with_mtp(options, 3);
+    ninferno::Engine engine(options);
+    std::uint32_t turns = 0, inside = 0, kept = 0, same = 0;
+    for (int i = 0; i < 8; ++i) {
+        const TokenId word               = kWord + i % 2;
+        const auto prompt                = random_tokens(random, 300 + 350 * i);
+        ninferno::RequestOptions request = greedy(/*reuse=*/true);
+        request.execution.sampling.logprobs.reset(); // such a request does not draft
+        for (TokenId token = 0; token < kVocab; ++token) {
+            if (token != word) {
+                request.execution.sampling.logit_bias.push_back({.token = token, .bias = -100.0F});
+            }
+        }
+        // The next turn leaves both words out: the others' logits lie closer together.
+        const auto others = [](bool reuse) {
+            ninferno::RequestOptions out      = greedy(reuse);
+            out.execution.sampling.logit_bias = {{.token = kWord, .bias = -100.0F},
+                                                 {.token = kWord + 1, .bias = -100.0F}};
+            return out;
+        };
+        std::uint64_t before = 0; // the rounds of the turn a word shorter
+        std::string text;
+        for (std::size_t words = 1; words < 14; ++words) {
+            text += "word" + std::to_string(word);
+            if (words < 6) { continue; }
+            ninferno::RequestOptions turn = request;
+            turn.stop.strings             = {{.text = text}};
+            const ninferno::GenerationResult said =
+                engine.generate(engine.prepare_tokens(prompt), turn);
+            turns += said.generated_token_ids.size() == words;
+            // As many rounds as the shorter turn: that one's last round had accepted this word.
+            inside += said.speculative.rounds == before;
+            before                    = said.speculative.rounds;
+            std::vector<TokenId> next = prompt;
+            next.insert(next.end(), said.generated_token_ids.begin(),
+                        said.generated_token_ids.end());
+            const auto more = random_tokens(random, 40);
+            next.insert(next.end(), more.begin(), more.end());
+            const auto on   = engine.generate(engine.prepare_tokens(next), others(/*reuse=*/true));
+            const auto cold = engine.generate(engine.prepare_tokens(next), others(/*reuse=*/false));
+            kept += on.reused_prompt_tokens + 1 >= prompt.size() + words;
+            same += answer_of(on) == answer_of(cold);
+        }
+    }
+    check(turns == 64, std::to_string(turns) + " of 64 turns end at their stop string");
+    check(inside >= 16, std::to_string(inside) + " of them inside what their last round accepted");
+    check(kept == 64, std::to_string(kept) + " of the next ones go on from their ends");
+    check(same == 64,
+          std::to_string(same) + " answers as a cold run's, log-probabilities included");
+}
+
 } // namespace
 
 int main() {
@@ -501,19 +575,24 @@ int main() {
     int result = 1;
     try {
         fs::create_directories(root);
-        write_model(root / "small.gguf");
-        ninferno::convert::ConvertOptions options;
-        options.model      = root / "small.gguf";
-        options.recipe     = "qwen4_published";
-        options.components = "text,mtp";
-        options.out        = root / "small.ninferno";
-        options.threads    = 4;
-        (void)ninferno::convert::convert(options);
-        scores(options.out, ninferno::KvCacheStorage::Int8Group64, "INT8");
-        scores(options.out, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
-        conversations(options.out);
-        closed_prompts(options.out);
-        default_scores(options.out);
+        const auto made = [&](const std::string& name, bool two_words) {
+            write_model(root / (name + ".gguf"), two_words);
+            ninferno::convert::ConvertOptions options;
+            options.model      = root / (name + ".gguf");
+            options.recipe     = "qwen4_published";
+            options.components = "text,mtp";
+            options.out        = root / (name + ".ninferno");
+            options.threads    = 4;
+            (void)ninferno::convert::convert(options);
+            return options.out;
+        };
+        const fs::path small = made("small", false);
+        scores(small, ninferno::KvCacheStorage::Int8Group64, "INT8");
+        scores(small, ninferno::KvCacheStorage::Fp8E4M3Row256, "FP8");
+        conversations(small);
+        closed_prompts(small);
+        ended_turns(made("two-words", true));
+        default_scores(small);
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }
     std::error_code ignored;

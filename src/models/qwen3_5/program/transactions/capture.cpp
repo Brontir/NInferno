@@ -497,10 +497,9 @@ runtime::ContextTransactionReserveStatus ProgramImpl::reserve_active_capture_imp
         transaction.pressure_results.resize(pressure_details->pressure_options.size());
         transaction.pressure.reserve(pressure_details->pressure_options.size());
         for (std::size_t index = 0; index < pressure_details->pressure_options.size(); ++index) {
+            // Without a summary until its action is done: a capture aborted before that changed
+            // none.
             transaction.pressure_results[index].owner = pressure_details->pressure_owner_ids[index];
-            transaction.pressure_results[index].final_summary.emplace();
-            transaction.pressure_results[index].final_summary->long_anchors.reserve(
-                continuation_states[transaction.victim_indices[index]].long_anchors.size());
             transaction.pressure.push_back(MaterializationTransaction::PressureWork{
                 .option                  = pressure_details->pressure_options[index],
                 .continuation_index      = transaction.victim_indices[index],

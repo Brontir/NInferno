@@ -111,8 +111,8 @@ struct RequestRecord {
     using OutputSession  = typename ModelContract::OutputSession;
     using BasePlan       = typename ModelContract::RequestBasePlan;
     using SequenceHandle = typename ModelContract::SequenceHandle;
-    using StreamEvent =
-        std::variant<GenerationTimingObservation, OutputDelta, std::vector<GeneratedLogprob>>;
+    using StreamEvent    = std::variant<GenerationTimingObservation, OutputDelta,
+                                        std::vector<GeneratedLogprob>, ToolCallDelta>;
 
     RequestRecord(std::uint64_t request_identity, std::uint64_t publication_sequence,
                   PreparedPrompt input, OutputSession output_session, PromptSummary summary,

@@ -711,12 +711,14 @@ public:
 };
 
 PublishedOutput::PublishedOutput(PublishedOutput&& other) noexcept
-    : values_(std::move(other.values_)), size_(std::exchange(other.size_, 0)) {}
+    : tool_call(std::exchange(other.tool_call, std::nullopt)), values_(std::move(other.values_)),
+      size_(std::exchange(other.size_, 0)) {}
 
 PublishedOutput& PublishedOutput::operator=(PublishedOutput&& other) noexcept {
     if (this != &other) {
-        values_ = std::move(other.values_);
-        size_   = std::exchange(other.size_, 0);
+        tool_call = std::exchange(other.tool_call, std::nullopt);
+        values_   = std::move(other.values_);
+        size_     = std::exchange(other.size_, 0);
     }
     return *this;
 }
@@ -724,6 +726,7 @@ PublishedOutput& PublishedOutput::operator=(PublishedOutput&& other) noexcept {
 void PublishedOutput::clear() noexcept {
     for (std::size_t index = 0; index < size_; ++index) { values_[index] = {}; }
     size_ = 0;
+    tool_call.reset();
 }
 
 void PublishedOutput::push_back(OutputDelta value) {
@@ -1134,6 +1137,7 @@ PublishedOutput OutputSession::commit_preview() {
             impl_->reasoning_text.append(delta.text);
         }
     }
+    if (!impl_->state.terminal) { output.tool_call = impl_->tool_call_output.take_written(); }
     if (impl_->state.terminal) {
         // The caller's stop string matched inside a forced call: what it left unfinished is as
         // unfinished as a call the limit cut off, and the forced answer is never the call's markup.
