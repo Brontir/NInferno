@@ -19,6 +19,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_cost.h"
@@ -782,13 +783,23 @@ double bank_bytes(const Weight& bank) {
     return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
 }
 
-// The W4A8 tile of a wide call by the slots an expert has on average.
+// The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
+// average.
+int wide_columns(double slots) {
+    return slots <= kMoeNarrowTileSlots ? 16 : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
+}
+
 int w4a8_columns(const MoeWeights& w, double slots) {
     constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
-    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
-                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
-                                                                            : kJobColumns;
+    const int columns        = std::min(wide_columns(slots), kWidePays ? kJobColumns : 32);
     return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
+}
+
+// The same of the register MMA. Its tile of 16 slots is two of eight columns, which read the
+// weights of an expert of more slots twice: only weights that come faster than such a tile works
+// them off are worth it (kMoeStreamReadBytes: not FP8's, not BF16's).
+int rmma_columns(const MoeWeights& w, double slots) {
+    return expert_bytes_per_weight(w) <= kMoeStreamReadBytes ? wide_columns(slots) : kJobColumns;
 }
 
 // What moe_w4a8_ctas asks of the board for a stage of `bank`.
@@ -801,10 +812,9 @@ void set_sm_memory(GemmArgs& args, const Weight& bank) {
 }
 
 // `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
-// register MMA takes as many columns as the other stage's jobs have slots, or eight.
+// register MMA takes as many columns as the jobs have slots, or eight.
 MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
-    if (!plan.w4a8()) { return plan; }
-    plan.job_columns   = w4a8_columns(w, slots);
+    plan.job_columns   = plan.w4a8() ? w4a8_columns(w, slots) : rmma_columns(w, slots);
     const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
     if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
     if (!plan.w4a8_down) { plan.down_schedule = schedule; }
@@ -884,6 +894,22 @@ bool moe_volta_hmma_admitted(const MoeWeights& weights, const MoeConfig& config,
 }
 
 bool moe_mx8_banks(const MoeWeights& weights) { return mx8_banks(weights); }
+
+bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
+    if (!invariant_routes_active() || tokens <= generic::ring_pass_tokens(generic::kRingExact)) {
+        return false;
+    }
+    const auto in_passes = [&](const Weight& m, generic::Epilogue epilogue) {
+        const LinearPolicy policy = shared_projection_policy(w, m);
+        return generic::ring_dispatched(generic::kRingExact, {m.qtype, policy, m.n, m.k, epilogue},
+                                        tokens) &&
+               generic::ring_refusal(generic::kRingExact, m, policy) ==
+                   generic::ScheduleRefusal::None;
+    };
+    return present(w.shared_up) ? in_passes(w.shared_gate_up, generic::Epilogue::Store) ||
+                                      in_passes(w.shared_up, generic::Epilogue::Store)
+                                : in_passes(w.shared_gate_up, generic::Epilogue::SwiGlu);
+}
 
 } // namespace detail::moe
 
@@ -1320,11 +1346,11 @@ std::optional<MoeAnswer> prefill_w4a8_authority(const MoeCall& c) {
                      MoeAuthority::PrefillW4a8, by_rule("prefill-w4a8")};
 }
 
-// One register-MMA schedule for every board (kPrefillSchedule): a literal, no board in it.
+// The register MMA's prefill tiles: the columns by the slots an expert has, no board in it.
 std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
     if (!c.prefill_band()) { return std::nullopt; }
-    return MoeAnswer{with_w4a8(c.p, c.weights, false), MoeAuthority::PrefillSchedule,
-                     by_rule("prefill-schedule")};
+    return MoeAnswer{with_wide_tiles(with_w4a8(c.p, c.weights, false), c.weights, c.slots()),
+                     MoeAuthority::PrefillSchedule, by_rule("prefill-schedule")};
 }
 
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
@@ -1583,11 +1609,14 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // The shared expert runs on the branch (on the stream: RTX 4090, Qwen3.6-35B-A3B -6..-10 %,
     // Nemotron -3 %), with its routes' workspace in a region of its own. One of a weight stored
     // in another column order stays on the stream: its gathered activation takes workspace no
-    // capacity bound covers here.
+    // capacity bound covers here. So does one in passes of the exact ring. A tile of that takes
+    // 100 KiB of an SM's memory from its L1, and an SM keeps the split until it is empty: a down
+    // stage that starts beside such a tile runs to its end with the smaller L1 (RTX 4090,
+    // Qwen3.6-35B-A3B Q4_K_M, a chunk's Q5_K down stage: 2.38 ms, 2.06 behind another kernel).
     SharedBranch* branch = nullptr;
     std::optional<WorkspaceArena> branch_arena;
-    if (g.shared && w.shared_gate_up.k_order == nullptr && w.shared_down.k_order == nullptr &&
-        (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
+    if (g.shared && !shared_in_ring_passes(w, t) && w.shared_gate_up.k_order == nullptr &&
+        w.shared_down.k_order == nullptr && (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
         // Under any policy (an A16 expert's Volta copy as an A8 one's planes); a route that takes
         // no workspace at this T reads none.
         if (const std::size_t bytes = shared_planes_bytes(w, t, t); bytes > 0) {

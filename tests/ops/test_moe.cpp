@@ -27,6 +27,7 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
@@ -2961,6 +2962,59 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     return failures;
 }
 
+// A weight's descriptor over an address nothing reads.
+Weight stand_in_weight(QType q, std::int32_t n, std::int32_t k) {
+    void* const payload = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
+    if (q == QType::BF16) {
+        Weight w;
+        w.qtype  = q;
+        w.layout = QuantLayout::Contiguous;
+        w.qdata = w.payload = payload;
+        w.payload_bytes     = static_cast<std::size_t>(n) * k * 2;
+        w.n = w.shape[0] = w.padded_shape[0] = n;
+        w.k = w.shape[1] = w.padded_shape[1] = k;
+        w.ndim                               = 2;
+        return w;
+    }
+    qw::PatternedWeightOptions options;
+    options.descriptor_only = true;
+    return qw::make_patterned_weight(q, n, k, 7U, options).device_weight(payload);
+}
+
+// Where a prompt's shared expert runs under the invariant profile (shared_in_ring_passes): behind
+// the experts if a matrix of its gate and up is one of the exact ring's, whichever of the two holds
+// it where they have two formats.
+int check_shared_order() {
+    if (filtering()) return 0;
+    const auto matrix = [](QType q, std::int32_t n) { return stand_in_weight(q, n, 2048); };
+    int failures      = 0;
+    const auto is     = [&](const char* what, const ops::MoeWeights& w, std::int32_t tokens,
+                        bool want) {
+        if (ops::detail::moe::shared_in_ring_passes(w, tokens) != want) {
+            std::cerr << "shared expert, " << what << ", " << tokens << " tokens: expected "
+                      << (want ? "behind the experts" : "beside them") << '\n';
+            ++failures;
+        }
+    };
+    ops::MoeWeights one, gate, up, none;
+    one.shared_gate_up  = matrix(QType::GGML_Q6_K, 1024);
+    gate.shared_gate_up = matrix(QType::GGML_Q6_K, 512);
+    gate.shared_up      = matrix(QType::BF16, 512);
+    up.shared_gate_up   = matrix(QType::BF16, 512);
+    up.shared_up        = matrix(QType::GGML_Q6_K, 512);
+    none.shared_gate_up = matrix(QType::BF16, 512);
+    none.shared_up      = matrix(QType::BF16, 512);
+    is("fast", one, 1024, false);
+    const ops::ScopedInvariantRoutes invariant(true);
+    const bool ring = ops::detail::generic::ring_on_device();
+    is("one matrix", one, 1024, ring);
+    is("one matrix", one, 8, false);
+    is("the gate on the ring", gate, 1024, ring);
+    is("the up on the ring", up, 1024, ring);
+    is("neither on the ring", none, 1024, false);
+    return failures;
+}
+
 int check_bank_refusals() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -3113,6 +3167,34 @@ int check_bank_refusals() {
     }
     if (failures == 0) {
         std::cout << "bank refusals: each bank names the first check that keeps it off R8 or W4A8\n";
+    }
+    return failures;
+}
+
+// The columns of a prompt's experts on the register MMA go by the slots an expert has, where their
+// weights are light enough to be read twice (moe.cpp rmma_columns): a layer of 256 experts, eight
+// a token.
+int check_prefill_columns() {
+    if (filtering()) return 0;
+    int failures = 0;
+    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
+        ops::MoeWeights w;
+        w.router        = stand_in_weight(QType::BF16, 256, 2048);
+        w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
+        w.down          = stand_in_weight(q, 256 * 2048, 512);
+        w.expert_policy = ops::LinearPolicy::A16Only; // the register MMA
+        ops::MoeConfig config;
+        config.top_k = 8;
+        for (const auto [tokens, columns] :
+             {std::pair{64, 16}, std::pair{384, 16}, std::pair{1024, 32}, std::pair{2048, 64}}) {
+            const auto plan = ops::detail::moe::select_plan(w, config, tokens, true);
+            const int want  = q == QType::BF16 ? 64 : columns;
+            if (plan.volta_hmma || (plan.job_columns == want && !plan.w4a8())) { continue; }
+            std::cerr << "prefill columns, " << qname(q) << ", " << tokens
+                      << " tokens: " << ops::detail::moe::plan_name(plan) << " of "
+                      << plan.job_columns << " slots, expected " << want << '\n';
+            ++failures;
+        }
     }
     return failures;
 }
@@ -4000,7 +4082,9 @@ int main(int argc, char** argv) {
                 failures += check_r8_k_limit(12288, false);
                 failures += check_r8_wide_jobs();
                 failures += check_expert_policy();
+                failures += check_prefill_columns();
                 failures += check_bank_refusals();
+                failures += check_shared_order();
             }
             // IQ2 down. A packed IQ2 gate/up and the streaming register MMA
             // down stage. Full jobs, tail jobs and expert bias.

@@ -9603,7 +9603,7 @@ tried on paper and refused by the RTX 4070 Ti, whose tiles meet before 12 slots.
   slots) are on the right side everywhere. A limit that moves by board would gain rounds of 128 to 272 columns 5 to 40 % of the experts' time on the smaller
   boards; none of the laws tried did it without a call getting slower on the RTX 4090 or 5090. Timing the two at start would.
 - The register MMA keeps its 64 columns for a wide call: on fewer FP8, BF16 and NVFP4 lose up to 46 %. The codebook formats in fragment order would gain
-  there; they go to int8 instead (198).
+  there (321 gives it to them).
 - Relocated and offloaded experts, and MXFP4 on the block-scaled products of RTX 50, have the 64-slot tile alone.
 
 ## 197. A start goes back to the usual prefill chunk where its memory allows it (25.12, plans on the host, servers on an RTX 5070 Ti)
@@ -13632,6 +13632,68 @@ between two launches and leaves what a shorter call leaves.
 
 **What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
 
+## 318. Under `exact` a prompt's shared expert follows the experts instead of running beside them, for the L1 they would lose to it (30.12, a probe on three boards, a chunk's stages on an RTX 4090, whole prompts on four)
+
+**Question.** The rest of the loss of decision 316: the experts' down stage of Qwen3.6 35B UD-Q4_K_M took 2.07 ms a chunk on 3 December on an RTX 4090 and 2.38 now. The Q5_K kernel is the same, byte for byte, and
+so are its grid and its shared memory; the clocks were the same in two starts of each build in turns (2,754 MHz, memory 10,250). What changed around it?
+
+**The neighbour.** The shared expert runs on a stream of its own beside the router and the experts. In December it was one kernel a matrix and over before the down stage began. Since decision 124 it is a row
+of tiles of the exact ring, which take 100 KiB of an SM's shared memory each, and one of them mostly still ran when the down stage began. The stage's time by what still ran then, Q5_K, us:
+
+| | calls | median | least |
+|---|---:|---:|---:|
+| 3 December: nothing, the gate and up stage was over | 185 | 2,068 | 2,032 |
+| now: a quantizer of the ring (no shared memory of its own) | 63 | 2,232 | 2,038 |
+| now: a tile of the ring (100 KiB) | 122 | 2,380 | 2,347 |
+
+**The law.** An SM divides 128 KiB between shared memory and the L1. Decision 176 found on the RTX 50 that a kernel which begins on an SM before the one ahead has left it keeps that one's split. The third
+table of `tools/sm_split_probe.cu` asks it of two streams: a kernel with 2 KiB of shared memory a CTA reads 40 KiB again and again, while another has CTAs on half of the SMs. Clocks a load in the median, the
+kernel's time from its first CTA to its last, and the share of its CTAs that begin before the other's first ends:
+
+| the split it asks for | on the other stream | RTX 3060 | RTX 4090 | RTX 5070 Ti |
+|---|---|---:|---:|---:|
+| none (the driver's) | nothing | 74, 394 us | 76, 267 us | 81, 284 us |
+| none | 96 KiB a CTA, over | 74, 393 | 76, 267 | 81, 284 |
+| none | 96 KiB a CTA, running | 208, 901, 13.5 % | 261, 705, 13.5 % | 82, 514, 13.5 % |
+| none | 2 KiB a CTA that asks for all of the split, running | 208, 896, 22.9 % | 261, 701, 22.9 % | 82, 527, 22.9 % |
+| 25 % shared | 96 KiB a CTA, running | 74, 394, **none** | 76, 268, **none** | 81, 327, 12.5 % |
+| 25 % shared | 2 KiB a CTA that asks for all of the split, running | 74, 394, **none** | 76, 268, **none** | 81, 326, 12.5 % |
+| 100 % shared | nothing | 209, 802 | 262, 672 | 333, 814 |
+
+- On the RTX 30 and 40 the kernel keeps the neighbour's split to its last CTA, long after the neighbour is over. On the RTX 50 28 % of its CTAs read past the L1, for 6 % alone.
+- A kernel that asks for a split of its own has its L1, and waits for it: on the RTX 30 and 40 until the neighbour is over, on the RTX 50 on the SMs the neighbour holds.
+- The clocks are read in the kernel: ncu runs kernels one after another and cannot show it.
+
+**Decision.** Where the shared expert of a call runs as passes of the exact ring (`shared_in_ring_passes`: the invariant profile, a call of more than 48 tokens, a format the ring reads; of a gate and an up in two formats, decision 313, one of the two is enough), it runs on the call's own stream
+behind the down stage. Everything else keeps its stream, rounds and `fast` too. The sums have no order there (decision 124), so the bytes stay.
+
+**Whole prompts**, three of 23 thousand tokens under `exact`, tokens a second, both arms with decision 316, two servers each, the texts the same:
+
+| | beside the experts | behind them | |
+|---|---:|---:|---:|
+| RTX 4090, Qwen3.6 35B UD-Q4_K_M | 6,778 | 6,903 | +1.8 % |
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,552 | 3,572 | +0.6 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS, before decision 311 | 2,387 | 2,401 | +0.6 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,932 | 4,924 | -0.2 % |
+
+The gain is the RTX 40's, and there the large board's. On the RTX 50, where the probe has a quarter of the CTAs lose the L1 and not all, nothing is gained and nothing lost. With 316 the prompt of the question is at 6,903, where 3 December had 6,960. `fast` and rounds are as they were (decision 316's table).
+
+**The other repair, and why not** (#2285). The experts' stages, the shared gate and the ring's quantizer each ask for the split the driver would give them alone. It buys the L1 with the wait. In the
+default mode a few kernels are concerned: 1.6 % of a round's kernel time at eight requests lies in kernels of little shared memory that begin beside a split of 64 KiB and more, 6.8 % at one (RTX 4090). Qwen3.6
+35B under `fast`, two servers an arm, tokens a second:
+
+| | RTX 4090 UD-Q4_K_M, as it is | asking | RTX 3060 UD-IQ1_M, as it is | asking |
+|---|---:|---:|---:|---:|
+| 1 request | 529.7 | 528.5 | 238.1 | 237.6 |
+| 4 | 977 | 958 | 410.9 | 408.9 |
+| 8 | 1,267 | 1,264 | 517.8 | 518.3 |
+| a prompt of 23 thousand tokens | 19,711 | 19,708 | 3,983 | 3,973 |
+
+Nothing is won and up to 1.9 % lost. A long prompt under `exact` takes the same from either: 6,792 beside the experts, 6,931 beside them and asking, 6,912 behind them (RTX 4090). The order asks nothing of any
+kernel, so it is the order.
+
+**What would reverse it.** A shared expert under `exact` whose tiles leave an SM its L1.
+
 ## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
 
 **Question.** gpt-oss 20B (GGUF, MXFP4) starts with DFlash at three drafts on the RTX 5090. Forty-eight sampled chats at eight requests ran at 1,322 tok/s with it and at 1,455 without. The price of a round is
@@ -13738,3 +13800,86 @@ stays off for Inkling 2, whose activation the CPU pool does not compute. A separ
 @@TABLE@@
 
 **What would reverse it.** Nothing measured.
+## 321. A prompt's experts on the 16-bit tile take its columns by the rows an expert has, and the codebook formats in fragment order stay on it (30.12, prompts of 64 to 21,700 tokens on six boards, one layer in seven formats on two)
+
+**Question.** Qwen3.6 35B UD-IQ3_XXS takes 43 ms for a prompt of 119 tokens on an RTX 5070 Ti, and at about that length 37 ms of kernel time lie in the experts' two stages (nsys). Its gate and up are in IQ2_S and most of its down matrices in IQ3_XXS, which the loader keeps in fragment
+order, and such banks were kept off the grouped W4A8: a run on an RTX 5090 in October had it 3 to 4 % behind. So these layers run on the 16-bit tile (`prefill-schedule`). What do they lose there?
+
+**Cause.** Not the kernel. Decision 195 gave the W4A8 tile 16, 32 or 64 columns by the rows an expert has, and left the 16-bit one at 64. At 100 tokens an expert of 256 has three rows, and the tile multiplies 64 columns for them.
+Gate and up of one layer, RTX 5070 Ti, nsys: 576 us with 64 columns, 386 with jobs of 16 on the same 16-bit kernel, 371 on W4A8.
+
+**Decision.**
+
+- *The 16-bit prefill plan goes by the same two limits as the W4A8 one* (`wide_columns`: 16 up to 12 rows an expert, 32 up to 32, then 64).
+- *Heavy weights keep the 64 columns* (`rmma_columns`): the 16-bit tile for 16 rows is two of eight columns, and an expert of more than eight rows is read twice. Weights of up to 0.7 bytes (`kMoeStreamReadBytes`, decision 184) come
+  faster than such a tile works them off; those of FP8 and BF16 do not. No constant is new.
+
+**One layer by format.** 272 calls of `ninferno_moe_bench`, five shapes, 17, 32, 48 and 64 tokens, 0.5 to 16 rows an expert, 16-bit policy, the narrow tile against the one of 64 columns, mean (least .. most). The output's bytes are equal in all of them.
+
+| | bytes a weight | RTX 5070 Ti, up to 4 rows | 4 to 8 | RTX 4090, up to 4 rows | 4 to 8 |
+|---|---:|---:|---:|---:|---:|
+| IQ2_S, down IQ3_XXS | 0.35 | -57 % (-59 .. -50) | -48 (-52 .. -45) | -48 (-51 .. -39) | -40 (-43 .. -38) |
+| IQ3_XXS | 0.41 | -63 (-65 .. -57) | -56 (-60 .. -54) | -43 (-45 .. -41) | -42 (-42 .. -41) |
+| Q4_K | 0.56 | -67 (-69 .. -62) | -66 (-68 .. -63) | -45 (-50 .. -43) | -48 (-53 .. -45) |
+| NVFP4 | 0.56 | -15 (-23 .. 0) | -11 (-23 .. +2) | -5 (-17 .. +3) | 0 (-16 .. +10) |
+| Q6_K | 0.82 | -37 (-39 .. -36) | -39 (-40 .. -38) | -4 (-20 .. -1) | -12 (-24 .. -4) |
+| FP8 | 1.0 | -4 (-13 .. 0) | -1 (-9 .. +3) | +6 (-10 .. +14) | +9 (-7 .. +16) |
+| BF16 | 2.0 | -2 (-4 .. +1) | +7 (+1 .. +14) | +5 (+3 .. +6) | +11 (+8 .. +15) |
+
+| the narrow tile is taken | mean of all calls | the worst call | calls more than 1 % slower |
+|---|---:|---:|---:|
+| always | -21.7 % | +18.1 % | 54 |
+| by 184's law, rows up to `narrow_mean_slots` | -19.8 % | +13.5 % | 18 |
+| **up to 0.7 bytes a weight** | -19.8 % | +10.0 % | 4 |
+
+The four are NVFP4 experts of gpt-oss's shape (E 32, k 4, 2,880 x 2,880): +3.2, +5.4 and +10.0 % at 32, 48 and 64 tokens on the RTX 4090, +1.9 % at 64 on the RTX 5070 Ti. We know of no such file: gpt-oss ships in MXFP4. Q6_K would gain on the RTX 50; under `fast` it runs on W4A8 anyway.
+
+**Served.** Qwen3.6 35B UD-IQ3_XXS, `fast`, master against this, two servers an arm in turns, the server's prompt time in ms; the last column is the mean first token of eight requests of about 100 tokens sent at once. The texts are the same byte for byte.
+
+| | 57 tokens | 119 | 234 | 456 | 964 | 21,712 | eight at once |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5070 Ti | 34.3 → 19.4 | 43.4 → 27.8 | 54.5 → 41.1 | 69.3 → 53.9 | 101.8 → 87.4 | 2,478 → 2,172 | 205 → 137 |
+| RTX 4060 Ti | 66.3 → 40.3 | 83.1 → 56.6 | 105.9 → 85.1 | 136.8 → 113.2 | 207.5 → 190.3 | 4,437 → 4,437 | 413 → 298 |
+| RTX 4090 | 22.4 → 15.3 | 27.3 → 20.0 | 34.0 → 28.1 | 42.1 → 35.6 | 60.7 → 56.1 | 1,166 → 1,166 | 139 → 106 |
+| RTX 3090 | 41.4 → 24.4 | 52.4 → 34.7 | 66.2 → 51.8 | 84.1 → 68.6 | 125.5 → 113.1 | 3,189 → 2,945 | 251 → 175 |
+| Quadro GV100 | 476 → 163 | 586 → 224 | 713 → 326 | 863 → 535 | 1,156 → 812 | 26,670 → 18,760 | 2,485 → 954 |
+
+The long prompt gains where the plan for eight requests reads it in chunks of 1,024 tokens (RTX 5070 Ti, 3090 and GV100): 32 rows an expert, so every chunk takes 32 columns. The RTX 4060 Ti reads 2,048 at a time, 64 rows.
+`exact` has a plan of its own (311), which stays: the bytes are the same and the times too, up to the spread of the servers (RTX 5070 Ti, 4060 Ti, 4090 and 3090). An RTX 2080 Ti has no such file that fits; its Gemma 4 26B UD-IQ2_XXS
+keeps its plan and its times.
+
+**Whom it reaches.** Layers whose gate and up *and* down are both refused by W4A8. Where one bank is admitted, it already set the width for both: Qwen4 35B UD-IQ3_XXS and Gemma 4 26B UD-IQ3_XXS do not change. Nor do NVFP4 experts of Gemma 4 26B under `fast`: on W4A8 on the
+RTX 4090, on the fused W4A4 kernels on the RTX 5090 (nsys).
+
+**Not taken: these banks on W4A8.** The October run no longer holds: the W4A8 tile is ahead now. But it turns 16-bit activations into 8-bit ones, and on long prompts that is all it has to offer. Tokens a second, 23 thousand tokens, one request, two servers an arm:
+
+| | 16-bit tile, 64 columns | W4A8 | |
+|---|---:|---:|---:|
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 11,322 | 11,960 | +5.6 % |
+| RTX 4060 Ti, the same | 5,299 | 5,554 | +4.8 % |
+| RTX 3090, Gemma 4 26B UD-IQ3_XXS | 8,219 | 8,453 | +2.8 % |
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 8,483 | 8,603 | +1.4 % |
+| RTX 4090, the same | 16,432 | 16,645 | +1.3 % |
+
+The divergence of `fast` from `exact`, 64 thousand scored tokens a row, RTX 4060 Ti (Qwen3.6) and 4090 (Qwen4, Q4_K_M):
+
+| | KLD, 16-bit tile | W4A8 | top-1, 16-bit tile | W4A8 |
+|---|---:|---:|---:|---:|
+| Qwen3.6 35B UD-IQ3_XXS, mixed text | 0.00464 | 0.00563 (+21 %) | 97.35 % | 97.22 % |
+| the same, English reference | 0.00712 | 0.00794 (+11 %) | 96.98 % | 96.78 % |
+| the same, English books | 0.00366 | 0.00392 (+7 %) | 96.94 % | 96.85 % |
+| the same, Chinese reference | 0.00469 | 0.00494 (+5 %) | 97.00 % | 96.83 % |
+| the same, C++ | 0.00341 | 0.00343 (+1 %) | 98.68 % | 98.58 % |
+| the same, mixed text, down alone on W4A8 | | 0.00545 | | 97.42 % |
+| the same, gate and up alone | | 0.00559 | | 97.35 % |
+| Qwen4 35B UD-IQ3_XXS, mixed text | 0.01222 | 0.01231 | 95.70 % | 95.58 % |
+| Qwen3.6 35B UD-Q4_K_M, mixed text, on W4A8 already | | 0.00459 | | 97.55 % |
+
+More divergence on every text, 10 % over the five together, for 1 to 6 % of a long prompt: no. On short prompts the 16-bit tile is the quicker one now (57 to 184 tokens, median: 26.0 ms against 27.5 on the RTX 5070 Ti, 53.3 against 55.4 on the RTX 4060 Ti).
+
+**Open: Volta.** The GV100's tensor-core path refuses these banks' layout, so they run on the emulated 16-bit tile, and W4A8 is worth more: the scoring of the mixed text goes from 395 to 877 tokens a second (against 64 columns everywhere), and
+the divergence does not grow, 0.00527 to 0.00515 for Qwen3.6 and 0.01173 to 0.01166 for Qwen4, a text each. Not decided here.
+
+**The price** cannot make either choice: on long calls it has W4A8 ahead 1.7 to 3.4 times where nsys has 1.1 and 1.3, and on short ones it does not see the width (#2299).
+
+**What would reverse it.** A W4A8 tile for these formats whose activations lose no more than the 16-bit ones do.

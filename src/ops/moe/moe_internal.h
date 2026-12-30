@@ -488,7 +488,7 @@ enum class MoeAuthority {
     TableR8Refused,  // a route-table band whose R8 stages this layer does not admit
     VoltaHmma,       // T >= 17 on a build without mma.sync
     PrefillW4a8,     // a prefill call of T >= 17 on the grouped W4A8
-    PrefillSchedule, // a prefill call of T >= 17 on the one register-MMA prefill schedule
+    PrefillSchedule, // a prefill call of T >= 17 on the register MMA (moe.cpp rmma_columns)
     SpeedW4a8,       // a wide call outside the prefill profile on the grouped W4A8
     SpeedSchedule,   // the same, the grouped W4A8 refused: plan_for's wide one
     DecodeR8,        // a decode or verify call, an R8 gate/up
@@ -551,6 +551,11 @@ enum class MoeRouterKernel { Simt, VoltaHmma, RegisterMma };
 // Whether two plain MXFP4 banks take the block-scaled MMA with MXFP8 activations (route name
 // "w4a8.mx8") where the plan runs the W4A8 tier.
 [[nodiscard]] bool moe_mx8_banks(const MoeWeights& weights);
+
+// Whether the shared expert of a call runs as passes of the exact ring (Family::RingMma), of a
+// prompt under the invariant profile: its gate and up as one SwiGLU, or of two formats as a product
+// each (segmented_swiglu). It then follows the experts on the call's own stream (moe.cpp run).
+[[nodiscard]] bool shared_in_ring_passes(const MoeWeights& weights, std::int32_t tokens);
 [[nodiscard]] bool table_covers(const MoeWeights& weights, const MoeConfig& config,
                                 std::int32_t tokens);
 // Forgets every tuned plan (tests).
@@ -667,8 +672,9 @@ inline constexpr double kMoeStreamReadBytes = 0.7;
 [[nodiscard]] double expert_bytes_per_weight(const MoeWeights& weights);
 // The W4A8 tile of a wide call by the slots an expert has on average (T x top_k / E): 16 slots up
 // to the first, 32 up to the second, 64 past it where an SM holds two such CTAs
-// (moe_w4a8_wide_pays; moe.cpp w4a8_columns). The register MMA's wide plan keeps its 64 columns:
-// fewer lose up to 46 % at FP8, BF16 and NVFP4.
+// (moe_w4a8_wide_pays; moe.cpp w4a8_columns). The register MMA's prefill plan goes by the same two
+// for weights of up to kMoeStreamReadBytes, and keeps its 64 columns for heavier ones (moe.cpp
+// rmma_columns, DECISIONS 321).
 inline constexpr double kMoeNarrowTileSlots = 12;
 inline constexpr double kMoeMiddleTileSlots = 32;
 
