@@ -10,6 +10,13 @@ cmake_minimum_required(VERSION 3.28)
 # through the same macros (NINFERNO_BUILD_ARCH, NINFERNO_WITHOUT_NVFP4, ...) and an sm_70 tree still
 # fetches CUTLASS, so each architecture's tree reads the golden set it reads in a full build.
 option(NINFERNO_DECISIONS_ONLY "Build only the decision core and its host-only tests (no CUDA compiler)" OFF)
+# The converter beside it, for a machine with no CUDA compiler: ninferno-convert and its tests
+# (tests/convert_native/tests.cmake). It needs libcurl, OpenSSL and the CUDA runtime's headers.
+option(NINFERNO_DECISIONS_CONVERTER "Build ninferno-convert and its tests in a decisions-only tree" OFF)
+if(NINFERNO_DECISIONS_CONVERTER AND NOT NINFERNO_DECISIONS_ONLY)
+  message(FATAL_ERROR "NINFERNO_DECISIONS_CONVERTER adds the converter to a decisions-only tree "
+                      "(NINFERNO_DECISIONS_ONLY); every other tree has it with its apps")
+endif()
 
 # One architecture per build tree. 120a (Blackwell GB20x) is the full engine: NVFP4 weights and
 # the TMA W4A4 GEMMs. 89 (Ada) builds the same engine without the NVFP4 family: the format is
@@ -231,7 +238,9 @@ ninferno_define_redirects() # ninferno::core, ninferno::ops, ... (cmake/NInferno
 if(NINFERNO_SHARED_OP_TESTS)
   include(cmake/SharedTestLibrary.cmake)
 endif()
-if(NINFERNO_BUILD_APPS)
+if(NINFERNO_DECISIONS_CONVERTER)
+  add_subdirectory(apps) # ninferno-convert alone
+elseif(NINFERNO_BUILD_APPS)
   add_subdirectory(apps)
   # `cmake --install`: the executables, the route tables and token rankings they look up beside
   # themselves (<prefix>/share/ninferno/routes and .../rankings), ninferno-ui's chat window

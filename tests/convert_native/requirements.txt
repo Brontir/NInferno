@@ -1,0 +1,7 @@
+# What the converter's tests compare its artifacts with (NINFERNO_CONVERT_PYTHON). Without these a
+# test exits 77 and ctest calls it skipped; the converter workflow fails then. torch: the CPU build.
+gguf==0.19.0
+numpy==2.5.4
+safetensors==0.8.0
+torch==2.15.0
+transformers==5.27.1
