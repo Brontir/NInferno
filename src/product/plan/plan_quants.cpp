@@ -298,8 +298,10 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
     {
         double embedding = static_cast<double>(m.embedding_bytes);
         if (embedding == 0 && !facts.shape.tied_embeddings && m.params > 0) {
+            // At the bits of the weights the passes read: neither the parameters nor the bytes
+            // here count a table in host memory.
             embedding = static_cast<double>(m.vocab) * static_cast<double>(m.hidden) *
-                        static_cast<double>(read_bytes) / m.params;
+                        m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
         }
         const double stored = static_cast<double>(read_bytes) - mtp_bytes - embedding;
         const bool routed   = facts.shape.experts > 0 && facts.shape.experts_per_token > 0 &&
