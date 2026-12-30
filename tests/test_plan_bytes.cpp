@@ -1999,10 +1999,15 @@ void test_windows_fit_the_frame(const std::vector<Subject>& all) {
                     o.prefill_chunk = 1024;
                     o.context_cache.device_state_slots = 0;
                     o.speculative.ngram_draft_tokens   = copied;
-                    // Chains that stop themselves, where the family's do (resolve_windows).
+                    // Chains that stop themselves, where the family's do (resolve_windows): the
+                    // fewer rows a launch has, the deeper, so the widest launch has room for a
+                    // chain of one row's depth only where the frame counts its steps.
                     for (std::uint32_t rows = 1; rows <= concurrency; ++rows) {
-                        o.speculative.sure_chains.push_back(
-                            {.rows = rows, .most = 9U, .floor = 0.5F});
+                        o.speculative.sure_chains.push_back({.rows  = rows,
+                                                             .most  = rows <= 2   ? 9U
+                                                                      : rows <= 4 ? 5U
+                                                                                  : 3U,
+                                                             .floor = 0.5F});
                     }
                     const detail::ShapeExecution model(s.family);
                     auto planner     = detail::make_sequence_planner_impl(model, o, 0, false);
