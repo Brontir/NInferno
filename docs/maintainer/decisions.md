@@ -13638,3 +13638,41 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
+
+## 322. The MTP head that stands in for a drafter keeps its price, and the pool rule takes the better of the two (30.12, Qwen3.8 27B on six boards; #2301)
+
+**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 4060 Ti, 16K contexts, eight requests: DFlash2 leaves the pool 4 of 8 contexts, so the model's own `mtp:3+head` ran, with load bounds of `2:0`. From two requests on that
+is plain decode, 163 to 166 tok/s for eight sampled chats, though a verify of 32 rows costs 1.12 plain steps of eight there. Why has the head no price?
+
+**Cause.** Its gain is in the lab's record of the model, which holds both drafters. `subject_of_mode`, by which a start takes the drafter the choice named, dropped the measurements of every other drafter from the
+profile. `head_priced_profile` then found the head's rounds priced and its gain missing, and an unpriced head decodes plainly beside others (`set_unpriced_load`). Records that hold one drafter each were not hit: there
+the other kind stays beside the profile.
+
+**Decision.**
+1. The profile as it was stays beside the drafter's own as one of its other kinds, so the head is priced from it.
+2. *The better of the two.* The pool rule asked the head first and took it wherever it beat plain decode; the drafter it stood in for was weighed only where the head did not pay. Unpriced heads hid that. Now both are
+   weighed against plain decode over the same mix and the one of the greater price stays. A head without a price keeps the rule of four fifths.
+
+The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.66 of plain decode); the running dflash2:7+head in 4 contexts pays (1.80 of plain decode)`.
+
+**Served, 1.** RTX 4060 Ti, UD-IQ3_XXS, eight sampled chats: 163 and 166 tok/s before, 282 and 292 after; ten requests of 2 K and three of 15 K prompt tokens by eight clients: 113 s before, 92 after.
+
+**Served, 2.** DFlash2 over the head, one build, a server for eight requests, asked by 1, 2, 4 and 8 clients (RTX 5070 Ti, UD-IQ3_XXS, priced 1.63 against 1.55 of plain decode, +5 %):
+
+| clients | sampled chats, tok/s | | the mix of 2 K and 15 K prompts, s | |
+|---:|---|---:|---|---:|
+| 1 | 164 -> 187 | +14 % | 62.1 -> 61.1 | +1.6 % |
+| 2 | 260 -> 318 | +22 % | 52.9 -> 51.9 | +1.9 % |
+| 4 | 431 -> 501 | +16 % | 46.3 -> 46.7 | -0.9 % |
+| 8 | 663 -> 683 | +3 % | 41.9 -> 42.1 | -0.5 % |
+
+RTX 4070 Ti, UD-IQ2_XXS, priced 1.60 against 1.53: chats +16, +18, +5 and -0.5 % at 1, 2, 4 and 8 clients, the mix +3.9, +9.6, +4.7 and -2.3 %.
+
+RTX 2080 Ti, UD-IQ2_XXS, a server for four, priced 1.30 against 1.28: chats +5, -1 and -3 % at 1, 2 and 4 clients. There the two are even, as priced. RTX 3060, UD-IQ2_XXS, 1.40 against 1.38: +18, +5 and -5 % at 1, 2 and 8.
+
+The rule weighs the loads alike, and at eight clients alone it looks wrong: there both drafters run at depth 3, and DFlash2's smaller pool lets a long request wait. On the six boards the eight clients' mix takes 0.4 to 2.5 %
+longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A reading at one load does not judge it.
+
+**What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
+
+**What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.
