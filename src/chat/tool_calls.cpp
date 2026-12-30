@@ -870,16 +870,20 @@ private:
                                             std::string_view name, const RawToolCall& call) const {
         static constexpr std::array<std::string_view, 5> kTags = {
             kParamOpen, kFunctionClose, kFunctionOpen, kToolOpen, kToolClose};
-        std::size_t at = begin;
-        do {
-            at = text_.find('<', at == begin ? at : at + 1);
-            if (at == std::string_view::npos || starts_with_at(text_, at, kParamClose)) {
-                return std::nullopt;
-            }
-        } while (!values_.begins_line(at) ||
-                 std::none_of(kTags.begin(), kTags.end(), [&](std::string_view tag) {
-                     return starts_with_at(text_, at, tag);
-                 }));
+        const auto decides = [&](std::size_t at) {
+            return values_.begins_line(at) &&
+                   std::any_of(kTags.begin(), kTags.end(), [&](std::string_view tag) {
+                       return starts_with_at(text_, at, tag);
+                   });
+        };
+        std::size_t at = text_.find('<', begin);
+        while (at != std::string_view::npos && !starts_with_at(text_, at, kParamClose) &&
+               !decides(at)) {
+            at = text_.find('<', at + 1);
+        }
+        if (at == std::string_view::npos || starts_with_at(text_, at, kParamClose)) {
+            return std::nullopt;
+        }
         if (starts_with_at(text_, at, kParamOpen)) {
             const std::optional<std::string_view> next = values_.parameter_name(at);
             const bool repeated =
