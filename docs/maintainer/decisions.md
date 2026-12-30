@@ -12644,7 +12644,17 @@ The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 1
 | 26B UD-IQ2_XXS, RTX 2080 Ti, 2 | 30,016, chunk 512 | 32,768, chunk 1024, 12 pages |
 | 26B UD-IQ2_XXS, RTX 2080 Ti, 8 | plain, 4,608, survival | MTP, 6,272, survival, 5 pages |
 
-**What it costs.** The first token comes later at eight requests on that board. The drafted round is longer than the plain step it replaces, 23 ms for 20, and a prompt waits for its end: 10 ms at the median of the questions. In the chats all eight outgrow twelve pages, and a new one waits until there are pages: 0.2 s at the median. With 15 pages a request and 16,384 tokens (`--ring-pages 15 --max-context 16384`, one server) that median is 290 ms. Every answer still ends sooner: a chat's 1,000 tokens after 12.9 s instead of 22.2.
+**What it costs: the first token.** 12B NVFP4 on the RTX 4070 Ti at eight requests, from the servers' logs, two servers a row (one for the long texts):
+
+| | first token, mean, ms | median | a whole answer, mean, s |
+|---|---|---|---|
+| forty questions, 256 tokens | 116 -> **151** | 73 -> **83** | 5.3 -> 2.4 |
+| 24 chats, 1,000 tokens | 320 -> **473** | 159 -> **357** | 22.2 -> 13.2 |
+| 12 texts of 8,000 tokens | 13,000 -> 10,475 | 15,700 -> 12,600 | 18.2 -> 13.7 |
+
+The drafted round is longer than the plain step it replaces, 23 ms for 20, and a prompt waits for its end. In the chats all eight outgrow twelve pages, and a new one waits until there are pages. It is taken for answers that end in about half the time.
+
+**The way back.** `--ring-pages 15 --max-context 16384` gives a request two more pages and half the context: chats 377 ms (median 280), questions 168 (103), a whole chat 12.5 s, one server.
 
 26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K. `--spec none` does not bring that back: its plan was 42,432 tokens at a chunk of 128 and is 32,768 at 512, for the choice now reaches the context it aims at without the narrowest chunk (`--prefill-chunk 128` gives 50,496).
 
