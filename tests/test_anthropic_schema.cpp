@@ -1261,6 +1261,47 @@ int test_stream() {
                           cold_delta["usage"]["output_tokens"] == 3,
                       "cold terminal stream usage was not cumulative and exact");
 
+    // A call sent in parts while the model wrote it is one block, with the rest at the end; one
+    // that did not become a call is closed as it is, and what the turn ended with follows it.
+    for (const bool call : {true, false}) {
+        AnthropicMessagesStream written(identity, 25);
+        std::string all = written.start(ninferno::GenerationStart{
+            .prompt = ninferno::PromptSummary{.prompt_tokens = 25}, .reused_prompt_tokens = 0});
+        GenerationOutcome end;
+        end.finish_reason = ninferno::FinishReason::StopToken;
+        end.text          = call ? "Now." : "Now.<tool_call>";
+        if (call) { end.tool_calls = {{"read", R"({"path":"/a/b"})"}, {"list", "{}"}}; }
+        std::vector<std::vector<std::string>> steps;
+        steps.push_back(written.content_delta("Now."));
+        steps.push_back(written.tool_call_delta({"read", R"({"path":"/a)"}));
+        steps.push_back(written.tool_call_delta({"", "/"}));
+        steps.push_back(written.finish(end));
+        std::vector<std::string> blocks; // as type, input or text, "." where it stopped
+        for (const std::vector<std::string>& step : steps) {
+            for (const std::string& event : step) {
+                const Json value = parse_event(event);
+                if (value.at("type") == "content_block_start") {
+                    failures += check(value.at("index") == blocks.size(), "a block's index");
+                    blocks.push_back(value.at("content_block").at("type").get<std::string>() + " ");
+                } else if (value.at("type") == "content_block_delta") {
+                    const Json& delta = value.at("delta");
+                    blocks.at(value.at("index").get<std::size_t>()) +=
+                        delta.at(delta.contains("text") ? "text" : "partial_json")
+                            .get<std::string>();
+                } else if (value.at("type") == "content_block_stop") {
+                    blocks.at(value.at("index").get<std::size_t>()) += ".";
+                }
+            }
+        }
+        const std::vector<std::string> expected =
+            call ? std::vector<std::string>{"text Now..", R"(tool_use {"path":"/a/b"}.)",
+                                            "tool_use {}."}
+                 : std::vector<std::string>{"text Now..", R"(tool_use {"path":"/a/.)",
+                                            "text <tool_call>."};
+        failures +=
+            check(blocks == expected, "the blocks of a call sent in parts: " + Json(blocks).dump());
+    }
+
     AnthropicMessagesStream pre_admission_error(identity, 25);
     const Json provisional = parse_event(pre_admission_error.start());
     failures += check(provisional["message"]["usage"]["input_tokens"] == 25 &&
