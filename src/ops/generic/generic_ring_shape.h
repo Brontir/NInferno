@@ -6,6 +6,8 @@
 //
 // Plain C++ with no include of the engine's, so the lab harness of the kernel times the same law.
 
+#include <cstddef>
+
 namespace ninferno::ops::detail::generic {
 
 // K values of a weight superblock: what a stage of the ring holds of every row and token.
@@ -122,6 +124,35 @@ static_assert(ring_next_pass(kRingExact, 48) == 48 && ring_next_pass(kRingExact,
               ring_last_pass(kRingExact, 96) == 32 && ring_last_pass(kRingA8, 130) == 2 &&
               ring_next_pass(kRingA8, 65) == 64);
 
+// The passes of a 16-bit call that one launch quantizes at most, each into planes of its own, as
+// the tiles read them one by one. A prompt has a pass every 32 tokens, and a launch before each
+// took a fifth of the tiles' time beside them (RTX 4090, Qwen3.6 35B Q4_K_M, 23 thousand tokens:
+// 217 ms and 964). Eight leave an eighth of the launches, and more ask for more workspace than that
+// costs.
+inline constexpr int kRingBatchPasses = 8;
+
+// Those of the next launch, of a call with `tokens` to go: whole passes before the call's last one,
+// or that one alone. As many as the board's L2 holds the planes of, `pass_bytes` a pass
+// (ring_pass_bytes): the tiles read them back once the launch is done. One where the L2 is not
+// known.
+[[nodiscard]] constexpr int ring_batch_passes(int schedule, int tokens, std::size_t pass_bytes,
+                                              std::size_t l2_bytes) noexcept {
+    if (ring_planes_of(schedule) == 1 || tokens <= ring_pass_tokens(schedule)) return 1;
+    const int whole =
+        (tokens - ring_last_pass(schedule, tokens)) / ring_next_pass(schedule, tokens);
+    const std::size_t held = pass_bytes > 0 ? l2_bytes / pass_bytes : kRingBatchPasses;
+    const int most         = held < kRingBatchPasses ? static_cast<int>(held) : kRingBatchPasses;
+    return whole < most ? whole : most > 1 ? most : 1;
+}
+
+static_assert(ring_batch_passes(kRingExact, 48, 1, 8) == 1 &&
+              ring_batch_passes(kRingExact, 49, 1, 8) == 1 &&
+              ring_batch_passes(kRingExact, 96, 1, 8) == 2 &&
+              ring_batch_passes(kRingExact, 512, 1, 8) == 8 &&
+              ring_batch_passes(kRingExact, 512, 1, 3) == 3 &&
+              ring_batch_passes(kRingExact, 512, 2, 1) == 1 &&
+              ring_batch_passes(kRingA8, 512, 1, 8) == 1);
+
 // The bytes of a column's scales and of its BF16 group sums a stage (generic_ring_quantize.cuh
 // Activation): a sum is two BF16 in both schedules.
 [[nodiscard]] constexpr int ring_scale_bytes(int planes) noexcept { return planes == 1 ? 32 : 2; }
@@ -191,6 +222,25 @@ inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, t
         if (form->columns >= tile.columns && form->rows == tile.rows) return form->direct;
         if (last) return false; // ring_schedule_tile's own, of a codec whose rows are too long
     }
+}
+
+// Whether the tile sets back the memory it reads other CTAs' sums from (generic_ring.cuh, "Who
+// quantizes"), which then nobody has to set before it: one that quantizes its activation itself
+// (`direct`), and a 16-bit one of the columns a long call's passes have. The wider ones, which only
+// end a call, have no register left for it: on Blackwell IQ2_S's of 96 columns kept 16 words of its
+// loop in the frame.
+[[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct) noexcept {
+    return direct || (tile.planes == 2 && tile.columns <= kRingMaxColumns);
+}
+
+// The bytes of a pass's activation in the workspace, a launch before the tile's: its codes, scales
+// and group sums (generic_ring_quantize.cuh Activation). None of a 16-bit tile that quantizes its
+// own.
+[[nodiscard]] constexpr std::size_t ring_pass_bytes(const RingCodec& codec, const RingTile& tile,
+                                                    int k, int arch = kRingBuildArch) noexcept {
+    if (tile.planes == 2 && ring_direct(tile, arch)) return 0;
+    return static_cast<std::size_t>(k / kRingStageK) * tile.columns *
+           (kRingStageK + ring_scale_bytes(tile.planes) + ring_sum_bytes(codec));
 }
 
 // The slots of the activation: two, one filled while the products run on the other. A 16-bit tile
