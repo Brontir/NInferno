@@ -13243,3 +13243,83 @@ law's price of the matrices is not at fault, it is of the kernels that now run: 
 A call with side drafts passes `places`, which the decode kernel of boards without a BF16 MMA does not take, so the general one runs: 1.35 to 2.05 ms a round for the first side draft (#2267).
 
 **What would reverse it.** A board without a fit where the walk's route wins the timing and loses the served pair by more than 1 %.
+
+## 309. The wide tile takes IQ3_S and IQ3_XXS from a table of FP16 and holds four runs in its loop: a prompt of Glimmer 30B UD-IQ3_XXS runs 12 to 16 % faster, and the rule needs no price (30.12, nine matrices on eight boards, whole prompts on seven)
+
+**Question.** On an RTX 5070 Ti a prompt of 21 thousand tokens of Muse-Glimmer-30B UD-IQ3_XXS ran at 2,236 tok/s in v0.1.0-beta.2 and at 2,112 to 2,142 since the wide tile (135). IQ3_S is three quarters of that prompt, and its calls were slower than on the W4A8 tile with producer warps. 135 had timed neither IQ3_S nor IQ3_XXS by the matrix; #1693 had found IQ3_XXS slower than ggml's kernel at 128 tokens. Should the rule ask a price?
+
+**Measured, the kernels.** The wide tile against the fastest other kernel, per cent, before and after. Each number is the mean of nine matrices: 19968x6656 as SwiGLU, 6656x19968, 4096x6656 and 6656x4096 of Glimmer; 17408x5120 as SwiGLU, 5120x17408 and 10240x5120 of Qwen3.8 27B; 15360x3840 and 3840x15360 of Gemma 4 12B.
+
+| IQ3_S | 128 tokens | 256 | 512 | 1 024 |
+|---|---:|---:|---:|---:|
+| RTX 3060 | -1 to -11 | -1 to -13 | 0 to -13 | +9 to -14 |
+| RTX 3090 | +6 to -3 | -2 to -13 | -1 to -14 | +7 to -14 |
+| RTX 4060 Ti | 0 to -9 | +1 to -11 | +3 to -10 | +5 to -13 |
+| RTX 4070 Ti | -1 to -9 | 0 to -13 | +3 to -11 | +3 to -14 |
+| RTX 4070 Ti SUPER | +2 to -6 | +2 to -9 | +4 to -9 | +5 to -13 |
+| RTX 4090 | +9 to +2 | +7 to -1 | +9 to 0 | +5 to -7 |
+| RTX 5070 Ti | +6 to -9 | +10 to -6 | +9 to -8 | +15 to -7 |
+| RTX 5090 | +11 to -1 | +11 to -1 | +9 to -1 | +6 to -5 |
+
+| IQ3_XXS | 128 tokens | 256 | 512 | 1 024 |
+|---|---:|---:|---:|---:|
+| RTX 3090 | +15 to -10 | +8 to -16 | +7 to -16 | 0 to -14 |
+| RTX 4060 Ti | +11 to -8 | +12 to -11 | +9 to -13 | -4 to -16 |
+| RTX 4070 Ti | +9 to -11 | +11 to -12 | +12 to -12 | -6 to -17 |
+| RTX 4070 Ti SUPER | +13 to -8 | +15 to -9 | +12 to -10 | -6 to -16 |
+| RTX 4090 | +15 to -1 | +15 to -5 | +15 to -2 | +3 to -9 |
+| RTX 5070 Ti | +7 to -10 | +9 to -6 | +7 to -9 | +12 to -9 |
+| RTX 5090 | +10 to -6 | +11 to -4 | +8 to -7 | +3 to -12 |
+
+IQ4_NL, Q4_0 and Q2_K, the other formats 135 has no table of, were ahead before: on the mean by 0 to 10, up to 14 and 32 to 50 %, but for Q4_0 at 1 024 tokens on the RTX 5070 Ti (+3, now -3) and at 128 on the RTX 5090 (+1, as it was).
+
+**Causes.** By PC samples on an RTX 5090 (IQ3_S, 512 tokens, the first of the two changes made) the tile waited for its own arithmetic and not for products: 38 % of the samples were fixed latencies, 15 % the table's loads, 13 % the tensor unit.
+- *The decode.* Four magnitudes came as bytes, and about 18 operations put the signs into the bytes and made FP16 of them. An entry of the table is now two FP16 pairs, 4 KB in all for IQ3_S and 2 KB for IQ3_XXS, and a sign flips the top bit of the scaled value: about 10.
+- *The loop.* Its body held two of a superblock's four runs and went through them twice. What a step takes from its run then depended on the pass, and the compiler made two versions of the steps: with a branch at each in IQ3_S, with 250 copies of registers an iteration in Q2_K on sm_120, whose units of 64 tokens took as long as those of 96. The body holds all four runs now.
+
+**Decision.** Both, and `wide-prefill-rule` stays as it is: no list of formats, no board, no price. The bytes are the same, since FP16 rounds either sign alike and every product is rounded as before. So the KL divergence of 135 stands (Qwen3.8 27B UD-IQ3_XXS 0.00123, the int8 kernels 0.00184), and none of it is given for speed.
+
+At 64 columns and fewer Q4_K, Q4_0, IQ4_NL and IQ4_XS keep the body of two runs (`kAllRuns` of a codec). With four the compiler sinks their loads to their uses: IQ4_NL and IQ4_XS took up to 14 % longer on the RTX 5070 Ti and 5090, Q4_K up to 7 % on the 4070 Ti.
+
+**The other formats** gain by the loop alone, against the tile before: Q2_K 19 to 27 % on the mean below 1 024 tokens on RTX 50 and nothing elsewhere; Q3_K 2 to 8 %, Q5_K 0 to 6, Q6_K 0 to 5 (RTX 4070 Ti, 5070 Ti, 5090); IQ4_NL 3 to 9 % at 1 024 tokens on RTX 30 and 40, Q4_0 10 on the 4070 Ti; Q4_K the same.
+
+**Whole prompts.** Three of 21 to 23 thousand tokens each, no drafter, servers in turns A B B A, tok/s; the K-quant and the Q8_0 file are controls. The 48 tokens after each and their log probabilities are the same:
+
+| File | Board | before | after | |
+|---|---|---:|---:|---:|
+| Glimmer 30B UD-IQ3_XXS | RTX 4060 Ti | 1 019 | 1 143 | +12.2 % |
+| Glimmer 30B UD-IQ3_XXS | RTX 4070 Ti SUPER | 1 984 | 2 242 | +13.0 % |
+| Glimmer 30B UD-IQ3_XXS | RTX 5070 Ti | 2 134 | 2 478 | +16.2 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 3060 | 616 | 672 | +9.1 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 3090 | 1 648 | 1 782 | +8.2 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 4060 Ti | 1 036 | 1 104 | +6.6 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 4070 Ti SUPER | 2 011 | 2 145 | +6.7 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 4090 | 3 647 | 3 875 | +6.3 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 5070 Ti | 2 146 | 2 334 | +8.7 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 5090 | 4 377 | 4 615 | +5.5 % |
+| Gemma 4 12B Q4_K_M | RTX 3060 | 1 627 | 1 670 | +2.7 % |
+| Gemma 4 12B Q4_K_M | RTX 3090 | 4 367 | 4 423 | +1.3 % |
+| Qwen3.5 4B Q8_0 | RTX 3090 | 10 103 | 10 640 | +5.3 % |
+| Qwen3.5 4B Q8_0 | RTX 4090 | 22 116 | 23 099 | +4.4 % |
+| Qwen3.5 4B Q8_0 | RTX 5070 Ti | 14 405 | 14 613 | +1.4 % |
+
+**Short prompts.** On the RTX 4090 single matrices of IQ3_S still lose at 128 tokens, so its Qwen3.8 27B UD-IQ3_XXS was asked 120 prompts of 106 to 226 tokens, one at a time, 1 fresh server an arm in turns; the last column has the int8 matrix kernel pinned (`--prefill-route mmq`). Milliseconds of the prompt, the mean:
+
+| tokens | prompts | before | after | | int8 pinned |
+|---|---:|---:|---:|---:|---:|
+| all | 120 | 56.5 | 53.7 | -5.0 % | 62.7 |
+| 106 to 128 | 29 | 45.3 | 42.9 | -5.4 % | 45.2 |
+| 129 to 160 | 55 | 58.9 | 55.9 | -5.1 % | 67.5 |
+| 161 to 226 | 36 | 61.8 | 58.9 | -4.6 % | 69.6 |
+
+No group is slower than before, and none than the int8 kernel: a layer's other matrices outweigh the one that loses.
+
+**What it loses.** Single matrices still, most of them at 128 tokens or a K of 15 thousand and more: IQ3_S up to 20 % on the RTX 4090 (6656x19968 at 128 tokens, the worst of all in a format changed here) and 15 elsewhere, IQ3_XXS up to 16 on the 4090 and 8 elsewhere, IQ4_NL 16, Q4_0 23.
+
+**Not measured.** The kernel tables of RTX 30 are incomplete: IQ3_XXS after the change on the RTX 3060 is missing, and Q3_K to Q6_K, IQ4_XS and Q8_0 on both boards. So is Q8_0 on the others. Grids of calls past 64 tokens are closed by the owner's rule, and these were stopped when that was noticed. For RTX 30 the whole prompts above stand in.
+
+**Left out.**
+- *Two passes for a long K.* 1 024 tokens at K 19968 are 42 MB of activation, and the RTX 5070 Ti's L2 holds 48. Before the change IQ3_S, IQ3_XXS, Q4_0, IQ4_NL and IQ4_XS lost there (10 to 31 %). After it two passes take 5 to 8 % less in IQ3_S and Q4_K, the same in Q4_0 and up to 5 % more in IQ3_XXS and IQ4_NL.
+- *A barrier of the warp at every step*, to hold the loads where the source has them: IQ4_NL no faster, and its SwiGLU up to 9 % slower.
+
+**What would reverse it.** Another compiler: which body suits a format is a matter of where ptxas puts its loads.
