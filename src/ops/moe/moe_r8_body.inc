@@ -341,9 +341,8 @@ if constexpr (kR8Pair) {
     // All lanes own the same row. The count is uniform across the CTA.
     if (local0 >= a.rows) return;
     // The rows of its two biases.
-    const int gate =
-        static_cast<int>(moe_bias_row<relocated>(a, expert, weight_row(local0, 0)));
-    const int up = static_cast<int>(moe_bias_row<relocated>(a, expert, weight_row(local0, 1)));
+    const int gate = static_cast<int>(moe_bias_row<relocated>(a, expert, weight_row(local0, 0)));
+    const int up   = static_cast<int>(moe_bias_row<relocated>(a, expert, weight_row(local0, 1)));
     if constexpr (NT > 1) {
         if (count == 1) {
             C::template fold<0, 1>(a, lane, local0, gate, up, col0, count, acc, far_acc);
@@ -376,7 +375,9 @@ const auto finish = [&](int n, float (&sum)[kSets][kRows]) {
         float value    = sum[0][r] + moe_bias(a, moe_bias_row<relocated>(a, expert, row0));
         if constexpr (St == Stage::GateUp) {
             const int row1 = weight_row(l, 1);
-            value          = moe_activation(a, value, sum[kSets - 1][r] + moe_bias(a, moe_bias_row<relocated>(a, expert, row1)));
+            value          = moe_activation(a, value,
+                                            sum[kSets - 1][r] +
+                                                moe_bias(a, moe_bias_row<relocated>(a, expert, row1)));
         } else if constexpr (St == Stage::Up) {
             value = moe_up_activation(a, value);
         } else if constexpr (St == Stage::Half) {

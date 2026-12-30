@@ -200,7 +200,8 @@ for (int i = 0; i < 8; ++i) {
         continue;
     }
     const float bias0 = moe_bias(a, moe_bias_row<kRelocated>(a, bias_expert, r0));
-    const float bias1 = kGated ? moe_bias(a, moe_bias_row<kRelocated>(a, bias_expert, r0 + a.up_offset)) : 0.0F;
+    const float bias1 =
+        kGated ? moe_bias(a, moe_bias_row<kRelocated>(a, bias_expert, r0 + a.up_offset)) : 0.0F;
 #    pragma unroll
     for (int g = 0; g < kNG; ++g) {
         const int slot = 8 * g + (i & 4) + (lane & 2) + (i & 1);

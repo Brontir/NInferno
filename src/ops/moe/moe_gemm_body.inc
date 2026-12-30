@@ -223,8 +223,11 @@ for (int m = 0; m < MT; ++m) {
                 scale1 = Decoder::row_scale(a.w, row1);
             }
         }
-        const float bias0 = kWhole ? 0.0F : moe_bias(a, S == Stage::Router ? l : moe_bias_row<relocated>(a, expert, row0));
-        const float bias1 = S == Stage::GateUp ? moe_bias(a, moe_bias_row<relocated>(a, expert, row1)) : 0.0F;
+        const float bias0 =
+            kWhole ? 0.0F
+                   : moe_bias(a, S == Stage::Router ? l : moe_bias_row<relocated>(a, expert, row0));
+        const float bias1 =
+            S == Stage::GateUp ? moe_bias(a, moe_bias_row<relocated>(a, expert, row1)) : 0.0F;
 #pragma unroll
         for (int n = 0; n < NT; ++n) {
             const int c = n * 8 + 2 * quad + (e & 1);
