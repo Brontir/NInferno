@@ -804,9 +804,10 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
                                     static_cast<unsigned>(args.q_heads),
                                     static_cast<unsigned>(args.tokens) * rows);
             const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
-            // The SIMT kernel knows no columns beside the chain.
-            const bool volta =
-                args.places == nullptr && gemma4_volta_decode_takes(Geo::D, plan.rows);
+            // The SIMT kernel of D = 256 and 512 takes columns beside the chain
+            // (gemma4_visible_keys); the tiled one of D <= 128 knows none.
+            const bool volta = (args.places == nullptr || Geo::D > 128) &&
+                               gemma4_volta_decode_takes(Geo::D, plan.rows);
             if (plan.line) {
                 gemma4_step_launch(row, Geo::D, grid, stream);
             } else if (volta) {

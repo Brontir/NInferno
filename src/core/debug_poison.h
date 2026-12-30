@@ -52,4 +52,10 @@ void debug_transient_cuda_error_point();
 // one token. Unset, one cached check.
 [[nodiscard]] bool debug_token_domain_point();
 
+// Debug-only failure to read an output. When the file named by NINFERNO_DEBUG_OUTPUT_ERROR_FILE
+// exists, debug_output_error_point() removes it and throws std::runtime_error, as a defect of a
+// tool-call decoder would on the bytes of one request. Each new file is one failure. Unset, one
+// cached check.
+void debug_output_error_point();
+
 } // namespace ninferno

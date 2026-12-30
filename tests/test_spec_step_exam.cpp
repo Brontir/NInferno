@@ -21,6 +21,10 @@
 //     what that board's tune took;
 //   - a board the constants have not seen: the same time and choice of each board's cells at the
 //     fit without them (the holdout record of the constants, core/fitted_holdouts.h);
+//   - the open sets: cells whose price has a known fault, by the issue it is open under (a row's
+//     "open" in steady.json). They are priced and printed every run and judged by none of the
+//     above; once their source would hold its limits with them the exam fails, until they stand
+//     among its own cells;
 //   - the constants themselves: a refit gains less than kRefitGain on these cells, and the small
 //     kernels beside the matrices take what profiles of a step show
 //     (tests/fixtures/round_cost/beside.json, tools/bench/step_kernels.py).
@@ -117,6 +121,7 @@ struct Cell {
     std::int32_t streams = 1;
     double ms            = 0;     // a step's: of plain decode, or a round
     bool every_mode      = false; // 16-bit activations or the exact kernels: not in the fit
+    std::string open;             // the issue its price's fault is open under: printed, not judged
     sp::StepTerms terms;
     const Model* file = nullptr; // whose facts price it
 
@@ -279,6 +284,7 @@ std::vector<Cell> cells() {
                          .streams = std::int32_t(std::stoi(streams)),
                          .ms      = ms.get<double>(),
                          .every_mode = activations != "fast",
+                         .open       = row.value("open", std::string()),
                          .file       = file},
                         terms_of(*file, board_of(row), label, std::stoi(streams),
                                  activations_of(activations)));
@@ -747,6 +753,7 @@ void print_cells(const std::vector<Cell>& all) {
                             {"rows", c.streams * (config.enabled() ? config.k + 1 : 1)},
                             {"ms", c.ms},
                             {"exact", c.every_mode},
+                            {"open", c.open},
                             {"sms", card.sms},
                             {"ghz", card.clock_hz * 1e-9},
                             {"gbps", card.dram_bytes_per_s * 1e-9},
@@ -1089,7 +1096,7 @@ int main(int argc, char** argv) {
     const bool full = asked == "--fit";
     std::vector<const Cell*> fitted;
     for (const auto& c : all) {
-        if (!c.every_mode) { fitted.push_back(&c); }
+        if (!c.every_mode && c.open.empty()) { fitted.push_back(&c); }
     }
     const Constants best = fit(fitted);
     const auto without   = held_out(fitted);
@@ -1135,32 +1142,54 @@ int main(int argc, char** argv) {
     }
     // The time and the ranking of each source.
     std::map<std::string, std::vector<const Cell*>> by_source;
+    std::map<std::pair<std::string, std::string>, std::vector<const Cell*>> open; // source, issue
     for (const auto& c : all) {
-        by_source[c.source + (c.every_mode ? " exact" : "")].push_back(&c);
+        const std::string source = c.source + (c.every_mode ? " exact" : "");
+        (c.open.empty() ? by_source[source] : open[{source, c.open}]).push_back(&c);
     }
     const auto as_priced = [](const Cell& c) { return c.priced(); };
     std::vector<Loss> derived;
-    for (const auto& [source, own_cells] : by_source) {
-        const auto allowed =
-            std::find_if(std::begin(kAllowed), std::end(kAllowed),
-                         [&](const Allowed& a) { return source.starts_with(a.source); });
-        const Cell* worst = own_cells.front();
-        for (const auto* c : own_cells) {
+    const auto allowed_of = [](const std::string& source) {
+        return std::find_if(std::begin(kAllowed), std::end(kAllowed),
+                            [&](const Allowed& a) { return source.starts_with(a.source); });
+    };
+    // Whether the price of `cells` holds what their source allows; `named`: prints how far off it
+    // is.
+    const auto holds = [&](const std::vector<const Cell*>& cells, const Allowed& allowed,
+                           const std::string& named) {
+        const Cell* worst = cells.front();
+        for (const auto* c : cells) {
             if (std::abs(c->priced() / c->ms - 1) > std::abs(worst->priced() / worst->ms - 1)) {
                 worst = c;
             }
         }
-        const Off priced_off = off(own_cells, as_priced);
+        const Off priced_off = off(cells, as_priced);
         const double most    = 100 * (worst->priced() / worst->ms - 1);
-        std::printf(
-            "%s: %zu cells priced %.1f %% off within a group, %.1f %% in its level, at worst "
-            "%+.1f %% (%s, %s %s x%d)\n",
-            source.c_str(), own_cells.size(), priced_off.within, priced_off.level, most,
-            board_name(worst->board).c_str(), worst->model.c_str(), worst->config.c_str(),
-            worst->streams);
-        expect(priced_off.within <= allowed->within && priced_off.level <= allowed->level &&
-                   std::abs(most) <= allowed->worst,
-               source + ": the price is too far off");
+        if (!named.empty()) {
+            std::printf(
+                "%s: %zu cells priced %.1f %% off within a group, %.1f %% in its level, at worst "
+                "%+.1f %% (%s, %s %s x%d)\n",
+                named.c_str(), cells.size(), priced_off.within, priced_off.level, most,
+                board_name(worst->board).c_str(), worst->model.c_str(), worst->config.c_str(),
+                worst->streams);
+        }
+        return priced_off.within <= allowed.within && priced_off.level <= allowed.level &&
+               std::abs(most) <= allowed.worst;
+    };
+    for (const auto& [key, open_cells] : open) {
+        const auto& [source, issue] = key;
+        (void)holds(open_cells, *allowed_of(source),
+                    source + ", open under " + issue + ", not judged");
+        std::vector<const Cell*> with = by_source[source];
+        with.insert(with.end(), open_cells.begin(), open_cells.end());
+        expect(!holds(with, *allowed_of(source), ""),
+               source + " holds its limits with the cells open under " + issue +
+                   ": take \"open\" off their rows in steady.json");
+    }
+    for (const auto& [source, own_cells] : by_source) {
+        if (own_cells.empty()) { continue; }
+        const auto allowed = allowed_of(source);
+        expect(holds(own_cells, *allowed, source), source + ": the price is too far off");
         const Ranking ranked = ranking(own_cells, as_priced);
         report((source + ", the ranking at one count").c_str(), ranked.of_measured,
                allowed->mean_loss, allowed->worst_loss, full);
