@@ -12944,6 +12944,25 @@ The 12B ran before the experts of a side draft were in the law, which a dense mo
 At two and four requests only a launch with one row left changes. 26B UD-Q4_K_XL, two requests: RTX 5090 539.3 to 539.5. Four requests, 26B: RTX 4090 243.0 to 242.7,
 RTX 3090 198.5 to 198.8; 12B, on the form without the experts: RTX 4090 319.9 to 320.7, RTX 3090 225.6 to 226.1.
 
+**Is a side column's answer right?** `ninferno_speculation_side_drafts_real_test`, run by hand on the 26B UD-Q4_K_XL (RTX 4090), called one divergence decisive: 1.03 nats against
+its limit of 1. Master fails the same place. Exact activations leave it open by 0.13; int8 kernels make 0.53 to 1.47 of it by the width of the call alone, without any speculation, and
+the test scored with them. The place lies two tokens past the end of the answer, where a request has stopped. The logits of every committed column were then held against an exact
+pass of the same text (four texts, one and four at once). The margin of the two likeliest tokens moves by, in nats, inside the answers:
+
+| | places | rms | largest | chosen token below the exact best |
+|---|---:|---:|---:|---|
+| no speculation, calls of 1, 2, 4, 8 and 16 tokens and a prompt's | 1,220 each | 0.29 to 0.41 | 3.9 | 4 to 10, by 3.2 at most |
+| chains alone, a chain's column | 1,719 | 0.44 | 8.8 | 4, by 0.5 at most |
+| with side drafts, a chain's column | 1,613 | 0.38 | 3.0 | 6, by 0.75 at most |
+| a side draft's column | 106 | 0.31 | 0.9 | 1, by 0.25 |
+| the six places behind one | 636 | 0.30 to 0.36 | 3.0 | |
+
+Side columns are no further off than others. Under `--activations exact` chains repeat the exact pass in all 762 places, one or four at once; side drafts do not run there. The test scores
+under exact activations now, its limit as it was: 0.56 nats at most over 38 divergences of the 26B, 0.62 over 29 of the 12B.
+
+**Two rows less under it.** The spread of 193 counted 2 of its 51 calls on Inkling 2 at UD-IQ3_XXS, whose answers were nonsense (306). Without them a refit gives 0.842 and 0.764, as far
+off as the shipped 0.82 and 0.77 (7.7 %, 9.8 for a model left out), which stay; `kMoeSideRow` has no call of that model.
+
 **What stays open.** The GV100's prices are of kernels it does not run: its Q8 matrices have kernels of their own that the law does not ask about (#2249). Its counts are to be
 looked at again when that is settled.
 
