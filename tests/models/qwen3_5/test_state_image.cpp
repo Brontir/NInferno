@@ -650,7 +650,34 @@ void test_paged_rings(ninferno::DeviceContext& device, bool fp8) {
     expect(rings.table(2) == places[2] && pool.ring_rows(0, 2) == 192,
            "nothing is left on the spare pages");
 
+    // Two lanes read prompts over captures in turn. While the first has stops to take the other's
+    // calls pass none, so the spare pages stay its own: a call that asked for them is an error, and
+    // changes nothing.
+    const auto widens = [&](std::int32_t slot, std::uint64_t first, std::uint64_t end) {
+        try {
+            pool.widen_rings(slot, first, end, device.stream);
+        } catch (const std::logic_error&) { return false; }
+        return true;
+    };
+    pool.zero_all(device.stream);
+    rings.write(0, 0, 400);
+    rings.write(1, 0, 500, 41);
+    expect(widens(0, 420, 640), "the first lane's call past a capture");
+    rings.write(0, 400, 640);
+    expect(!widens(1, 520, 740), "no other lane takes the spare pages meanwhile");
+    rings.write(1, 500, 520, 41); // the other lane's call ends at its capture
+    rings.expect_held(0, 321, 640, kind + ": the first lane beside the other's call");
+    pool.narrow_rings(0, 640, page, device.stream);
+    rings.expect_held(0, 640 - PagedRings::kWindow, 640, kind + ": the first lane's end");
+    expect(widens(1, 540, 760), "then the other lane's call past a capture");
+    rings.write(1, 520, 760, 41);
+    rings.expect_held(1, 441, 760, kind + ": the other lane's rows", 41);
+    pool.narrow_rings(1, 760, page, device.stream);
+    rings.expect_held(1, 760 - PagedRings::kWindow, 760, kind + ": the other lane's end", 41);
+    rings.expect_held(0, 640 - PagedRings::kWindow, 640, kind + ": the first lane after it");
+
     // A request that ends at its capture gives them back, and what it read stays.
+    rings.write(2, 0, 620);
     pool.widen_rings(2, 640, 820, device.stream);
     rings.write(2, 620, 820);
     pool.release_wide_rings(device.stream);

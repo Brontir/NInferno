@@ -723,7 +723,8 @@ void StateImageDevicePool::bind_wide(std::int32_t slot, bool in_place, cudaStrea
 void StateImageDevicePool::widen_rings(std::int32_t slot, std::uint64_t first, std::uint64_t end,
                                        cudaStream_t stream) {
     validate_slot(slot, slot_count(), "StateImage wide ring slot is out of range");
-    release_wide_rings(stream);
+    // The rows past the frontier of the lane that holds them are read only on the spare pages.
+    if (wide_.slot >= 0) { throw std::logic_error("the spare ring pages are another call's"); }
     for (const RingGroup& ring : rings_) {
         const KvRingSpec& spec = ring.spec;
         if (!spec.paged() || first >= end) { continue; }
