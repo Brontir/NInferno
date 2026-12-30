@@ -47,9 +47,9 @@ class ExpertCache {
 public:
     // `layers`: the MoE layers whose banks are mapped host memory; each gets its tables, staging
     // and device cache attached. `bytes`: the VRAM the slots take (the same share of
-    // every layer's experts, whole ones). `cpu`: the CPU computes a share of a staged call's misses (EngineOptions::
-    // expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds without CPU dots).
-    // Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
+    // every layer's experts, whole ones). `cpu`: the CPU computes a share of a staged call's misses
+    // (EngineOptions:: expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds
+    // without CPU dots). Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
     // `backing`: the artifact a layer's banks were bound from; a layer whose banks it left in the
     // file (artifact::Residency::Remote, #1574) has its misses read from there (ExpertFetch).
     // `relu2` / `relu2_clamp`: the experts' activation for the CPU pool (ops::host_moe::Layer);
