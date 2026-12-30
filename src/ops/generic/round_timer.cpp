@@ -235,6 +235,9 @@ RoundRace::Row RoundRace::row(Launch&& launch) {
         for (int i = 0; i < launches_; ++i) launch(i);
     });
     r.graph.instantiate(r.definition);
+    // The first launch of a graph copies it to the device, in the time of its row: on a Quadro
+    // GV100 (driver 580.178) a row of 340 us took 410, and a quiet board's start called it busy.
+    r.graph.launch(timer_.stream_);
     return r;
 }
 

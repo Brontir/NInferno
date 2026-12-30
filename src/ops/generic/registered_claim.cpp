@@ -146,7 +146,10 @@ std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_
     if (ring) widest = std::max(widest, kRingMaxColumns);
     if (duel) widest = std::max(widest, kRingContestedTokens);
     if (route_policy() == RoutePolicy::Relative) {
-        widest = std::max<std::int32_t>(widest, relative_fit_tokens(problem.qtype));
+        // Where the ranking holds no race of the format, a start times the shape's kernel against
+        // the evidence walk's route at every width of a round (duel_menu).
+        const std::int32_t ranked = relative_fit_tokens(problem.qtype);
+        widest                    = std::max(widest, ranked != 0 ? ranked : kRingMaxColumns);
     }
     return min_tokens > widest ? 0
                                : workspace_capacity_bytes(problem, nullptr, min_tokens,
