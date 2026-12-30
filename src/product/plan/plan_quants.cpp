@@ -1848,7 +1848,8 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
         << (facts.model.model_type.empty() ? std::string("none") : facts.model.model_type)
         << ", own context " << grouped(facts.model.native_context) << ")\n";
     if (!priced_from_own_tensors(facts)) {
-        out << "facts  | the file's tensors were not read (a checkpoint, or no listing and no header "
+        out << "facts  | the file's tensors were not read (a checkpoint, or no listing and no "
+               "header "
                "here): a round is priced from the registry's record of the model, and what a start "
                "keeps in host memory counts as the GPU's. A plan that does not fit may fit\n";
     }
