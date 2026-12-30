@@ -628,22 +628,42 @@ inline ninferno::structured::GrammarVocabulary grammar_vocabulary() {
 }
 
 // ---- The engine over it.
+// The instance as the engine holds it, with a hook before every step the engine takes into the
+// Program, on its thread: between a transaction's reservation and its first step as well, where no
+// call of the model comes.
+struct SteppedInstance : rt::ModelInstance {
+    using rt::ModelInstance::ModelInstance;
+
+    struct Steps {
+        qwen::Program* program = nullptr;
+        std::function<void()> before;
+
+        qwen::Program& operator*() const {
+            if (before) { before(); }
+            return *program;
+        }
+
+        qwen::Program* operator->() const { return &**this; }
+    } program;
+};
+
 class Served {
 public:
-    using Core = rt::EngineCore<rt::ModelInstance>;
+    using Core = rt::EngineCore<SteppedInstance>;
 
     explicit Served(ninferno::EngineOptions options, std::int32_t state_dim = 8)
         : options_(rt::normalize_engine_options(std::move(options))) {
         auto model = std::make_unique<StateOnly>(options_.speculative.backend, state_dim);
         model_     = model.get();
         model->validate_options(device_, options_);
-        instance_ = std::make_unique<rt::ModelInstance>(
+        instance_ = std::make_unique<SteppedInstance>(
             rt::FamilyLoad{.model = std::make_unique<Nothing>(), .execution = std::move(model)},
             frontend(options_.max_context), options_.max_context);
         auto planner = qwen::make_sequence_planner(*instance_->execution, device_, options_);
         const std::uint32_t pages = ninferno::paged_kv_pages(options_.kv_capacity.explicit_tokens);
-        instance_->program        = qwen::create_program(
+        instance_->rt::ModelInstance::program = qwen::create_program(
             *instance_->execution, std::move(planner).finalize(pages), device_, {}, {});
+        instance_->program.program = instance_->rt::ModelInstance::program.get();
         device_.synchronize();
         core_ = std::make_unique<Core>(*instance_, device_, options_,
                                        rt::generic_context_machine_cost_model());
@@ -652,7 +672,10 @@ public:
     [[nodiscard]] StateOnly& model() { return *model_; }
 
     // To look at on the engine's thread alone: in the model's hooks.
-    [[nodiscard]] const qwen::Program& program() const { return *instance_->program; }
+    [[nodiscard]] const qwen::Program& program() const { return *instance_->program.program; }
+
+    // Set it while no request runs.
+    void before_steps(std::function<void()> hook) { instance_->program.before = std::move(hook); }
 
     [[nodiscard]] Core::Submission submit(qwen::PreparedPromptData prompt, std::uint32_t tokens,
                                           bool reuse                         = true,
@@ -690,7 +713,7 @@ private:
     ninferno::DeviceContext device_;
     ninferno::EngineOptions options_;
     StateOnly* model_ = nullptr;
-    std::unique_ptr<rt::ModelInstance> instance_;
+    std::unique_ptr<SteppedInstance> instance_;
     std::unique_ptr<Core> core_;
 };
 

@@ -193,6 +193,16 @@ stream equals plain greedy decode depends on the profile:
   either way, unchanged). An earlier trial that forced R8 at every verify width cost 27-63 % of
   speculative throughput (R8's dp4a work grows with T); the width rule keeps R8 where it is not.
 
+### The published NVFP4 scheme
+
+RedHatAI's NVFP4 files mark every matrix of the text model, attention included, for 4-bit activations, and on RTX 50 boards a prompt runs them so. On 1,787 tokens of the 12B's own answers (RTX 5090) such a prompt lies at a KL divergence of 0.11 from the 16-bit one and puts another token first at one place in ten. That is the file's scheme, not an error of the kernels:
+
+- *A matrix at a time.* `tools/bench/nvfp4_reference.py matrices` recomputes q, o_proj and the MLP of the 48 layers over the engine's own inputs by the scheme in plain FP32 (FP4 values in groups of 16, a group's scale rounded to FP8, one global scale a matrix). The engine's outputs lie 0.002 from it, which is the rounding to BF16 its 16-bit path shows as well. Four bits themselves cost 0.047 (q), 0.059 (o_proj) and 0.067 (MLP). The keys and values are not dumped, so only the next check covers them.
+- *The whole model.* `nvfp4_reference.py model` runs transformers' code over the same scheme. Four bits from sixteen: 0.111 here, 0.140 in the reference, 0.131 in the reference with its outputs rounded to BF16 (standard errors 0.007 to 0.012: one text, heavy tails). Sixteen bits here from the reference's: 0.0017.
+- *Two correct 4-bit runs differ as much as four bits cost*: the engine from the reference by 0.17, the reference from itself by 0.146 once its outputs are rounded to BF16.
+
+Over 84,159 tokens of such answers a prompt with eight bits in every matrix lies at 0.0075 for 0.130 with four, and takes 4 to 4.8 times as long (a lab build). The script's header says how to repeat both checks.
+
 ## MTP drafter
 
 A round from the pending token at position P takes k single-token steps. Step i reads

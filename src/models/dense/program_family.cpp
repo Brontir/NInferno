@@ -354,6 +354,12 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
         tap = rounds().prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
     }
 
+    const bool last_output =
+        reads_last_output_alone({.scores          = purpose_ == EnginePurpose::CausalScoring,
+                                 .ends_prompt     = is_last,
+                                 .ends_capture    = split_frontier && *split_frontier == base + len,
+                                 .passes_captures = !state.passed_frontiers.empty(),
+                                 .taps_last_layer = tap && tap->slots.back() >= 0});
     // A scoring pass at a round's width (ops::ScopedSpeedRoutesOnly) runs as a round does.
     const Activations activations =
         ops::prefill_routes_active() ? Activations::Prompt : Activations::Recorded;
@@ -361,10 +367,13 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
     {
         auto scope          = core.work.scope();
         const Tensor normed = pass_.forward(
-            core.work, device_ids, positions, {.layers = layers}, session_context(core),
-            {.max_visible_keys = base + len, .max_tokens = t}, activations, tap ? &*tap : nullptr);
-        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+            core.work, device_ids, positions, {.layers = layers, .last_output = last_output},
+            session_context(core), {.max_visible_keys = base + len, .max_tokens = t}, activations,
+            tap ? &*tap : nullptr);
+        const Tensor kept = last_output ? hidden.slice(1, t - 1, 1) : hidden;
+        const Tensor read = last_output ? normed.slice(1, normed.ne[1] - 1, 1) : normed;
+        CUDA_CHECK(
+            cudaMemcpyAsync(kept.data, read.data, kept.bytes(), cudaMemcpyDeviceToDevice, s));
     }
     if (tap) {
         const std::int32_t appended = program::appended_columns(state, t);

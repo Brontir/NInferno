@@ -12117,6 +12117,11 @@ On a board with early starts a narrow call's CTA asks for its whole slice of wei
 
 **Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0834 before, 0.0827 now; at sixteen tokens a call 0.0534 and 0.0536. Nearly all of it is the experts' 4-bit activations: `--activations int8` gives 0.0137 and reads the longest prompt at 18,050 tok/s (`exact` over INT8 keys: 0.0114).
 
+**What did not hold** (30.12). In a real prompt a mix of 4096 columns takes an RTX 5090 195 us in down, 30 in the reduce kernel after it and 236 in up; bytes over the read rate would be 90 and 180. Two trials went after the difference, each with its forecast written first:
+
+- *Down in tiles of 64 columns*, which read the weights half as often. The first form spilled 296 bytes a thread and took a mix from 430 to 529 us (forecast -7 %). One without a spill, with two buffers of staged columns, took it to 454 (forecast -12 %), and to 714 from 630 on an RTX 4090. Its 1024 CTAs are 7 waves on 170 SMs, the last nearly empty. At 512 to 2048 columns the RTX 5090 gained 3 to 6 %, and the RTX 4090 lost 6 % at 2048.
+- *Up in as many runs of tiles as the SMs take side by side*, five for four on 170 SMs, no kernel changed (commit c3569dbaf, never pushed). With BF16 weights a mix of 4096 columns took 3.3 % less on the RTX 5090, about 1 % of a prompt by estimate. With Q8_0 it took 2.2 % more there, and an RTX 3090 lost 3 to 6 % with BF16 at 1300, 2880 and 3328 columns. A limit that kept the gains alone would have been drawn after the results.
+
 **What would reverse it.** A checkpoint whose residual does not survive one rounding to BF16; the test holds the tiles to an oracle that rounds as they do.
 
 ## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
@@ -12831,6 +12836,39 @@ Only Qwen's syntax, in Chat Completions and Messages. A Responses stream has to 
 
 **Where it differs from the answer without a stream.** A parameter written twice counts with its last value, and a call quoted in a long text can be begun and not finished. Both leave unfinished JSON, and what the parser reads, the right call or the text, follows it whole.
 **Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+
+## 302. A dense decoder's call inside a prompt runs its last layer past the keys for one token: prompts up to 4.6 % faster (30.12, four files on an RTX 4090, one of them on an RTX 5090)
+
+**Question.** Decision 277 left the dense family out. Of a call inside a prompt later tokens read the keys and values. The outputs of its last layer, all but the last one, are read by nobody. What does leaving them out give Muse Glimmer, Ministral and gpt-oss?
+
+**Decision.** Such a call writes the last layer's keys and values for every token and runs what is behind them (the attention, its gate and output matrix, the feed-forward or the experts, the closing norm) for the last token alone (`KvBindings::last_output`). `reads_last_output_alone` (`models/dense/config.h`) says which calls: not one that is scored, ends the prompt, ends on a capture or passes captures, nor one whose drafter taps the last layer. Muse Glimmer's and gpt-oss's DFlash drafters tap earlier ones.
+
+The call that ends the prompt stays whole, unlike Gemma 4's. A first token then follows from the kernels it had before, so no answer changes under any activations.
+
+**Measured.** Time to the first token, ms, master -> this, servers in turn:
+
+| | 1K tokens | 8K | 32K | 64K |
+|---|---:|---:|---:|---:|
+| RTX 4090, Muse Glimmer 1.5 30B NVFP4 | 480.4 -> 475.5 (-1.0 %) | 3174 -> 3137 (-1.2 %) | 13071 -> 12862 (-1.6 %) | |
+| RTX 4090, the same, UD-Q4_K_XL | 294.1 -> 290.8 (-1.1 %) | 1834 -> 1810 (-1.3 %) | 7793 -> 7650 (-1.8 %) | |
+| RTX 4090, gpt-oss-20b MXFP4 | 58.2 -> 58.2 (0.0 %) | 359.2 -> 352.2 (-1.9 %) | 1956 -> 1866 (-4.6 %) | |
+| RTX 4090, Ministral 3 3B UD-Q4_K_XL | 41.8 -> 41.0 (-2.0 %) | 372.4 -> 359.5 (-3.5 %) | 2776 -> 2700 (-2.7 %) | |
+| RTX 5090, Muse Glimmer 1.5 30B NVFP4 | 158.5 -> 158.0 (-0.3 %) | 969.0 -> 962.1 (-0.7 %) | 4363 -> 4297 (-1.5 %) | 10271 -> 10089 (-1.8 %) |
+
+NVFP4 with its drafter as a start chooses it, the other files with `--spec none`. The RTX 4090 has two servers a side, starts within 0.5 % of each other (Ministral at 8K 2.0 %). The RTX 5090 has six, two at 64K, within 1.3 to 2.8 %, so its gains at 1K and 8K are smaller than the scatter of one start.
+
+The digests of 48 greedy tokens after each of the nine prompts of a cell are the same on both sides. No cell lost.
+
+**The same bytes.** `ninferno_dense_session_real_test` reads 700 tokens in calls of 384, 1, 127 and 188, whole and with the last output alone, over BF16 and FP8 rows. On Muse Glimmer 1.5 NVFP4 (RTX 4090 and 5090) every layer's keys, values and scales, the last output of every call and every output of the last call are the same bytes. On its UD-Q4_K_XL GGUF and on gpt-oss-20b (RTX 4090) the keys, values and the last call's outputs are; the one output a wider call inside the prompt returns is not, because under `fast` the kernels of these files' matrices follow the width of the call. The test's older check, that the chunk's width changes no log-probability, fails on both for the same reason. That output is read only when a request is closed inside its prompt and a later prompt is exactly the tokens it had read.
+
+**Not taken.**
+- *The drafter's features that its ring overwrites.* The whole of the drafter's part of a prompt, by starts with and without it, is about 0.9 % at 32K on the RTX 5090 and 0.4 % on the RTX 4090 (Muse Glimmer 1.5 NVFP4), and captures need some of them.
+- *Qwen3.8.* A lab switch on the 27B NVFP4 (RTX 4090) that dropped the last layer's feed-forward gave 0.9 % at 8K and 1.0 % at 32K; dropping the whole layer, which breaks the answers and so bounds the gain, 1.4 and 2.0 %.
+- *Qwen4.* Its MTP block, the default, reads the hidden state of every prompt token.
+
+**What would reverse it.** A drafter that taps the last layer (the rule then computes the call whole), or a reader of outputs inside a prompt that the rule does not name.
+
+**Blocks of 256 rows for FP8 experts, closed.** Another engine reads Qwen4 FP8 prompts 17 to 22 % faster since an expert's block takes 256 rows for 64. One expert layer of that model on an RTX 5090 (`ninferno_moe_bench --format fp8 --prefill`, 1,024 to 16,384 tokens) with such a schedule compiled in: gate/up 3.4 to 4.9 times the time of today's 64 rows, down 5 to 11 % more. Today's takes 0.74 ms at 1,024 tokens and 1.38 at 4,096, where that engine reports 0.96 and 1.58 after its change. The model's 33 GB of experts fit no consumer card whole, so no prompt of it was profiled.
 
 ## 304. A staged tile has a price: the output head of a round past 32 rows costs one read of its weight, not two (30.12, eight boards, served pairs on five)
 

@@ -39,6 +39,10 @@ struct KvBindings {
     // I32 [T], or null: where each column stands in its text, for a verify whose side drafts stand
     // beside the chain (ops::gemma4_attention's places); `pos` says where its keys and values go.
     const Tensor* places = nullptr;
+    // A prompt's call (batch 1) of which the caller reads the last output alone: forward returns
+    // that one column. The last layer writes the keys and values of every token, and what is behind
+    // them runs for the last one.
+    bool last_output = false;
 };
 
 // The forward pass over caches it does not own: the Program's paged pool and state-image rings,
