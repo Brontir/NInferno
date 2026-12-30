@@ -1446,9 +1446,34 @@ void replica(const std::filesystem::path& routes_dir, const std::filesystem::pat
 
 } // namespace
 
+// A layer whose gates and ups are two banks (MoeWeights::up) is priced as the two launches it runs:
+// what each reads and multiplies, and the gates' product written by one and read by the other.
+void two_bank_checks() {
+    const DeviceClass scoped_class = generic::board_device_class(board_named("rtx4090"));
+    const ScopedDeviceClass scoped(scoped_class);
+    const moe::MoeBoardFacts board{1e12, 100, 2e9, 64.0, 2048.0, 128.0};
+    const auto one  = build(QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 256, 8, 2048, 512, false);
+    const auto both = build(QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 256, 8, 2048, 512, true);
+    both->config.activation = ops::MoeActivation::SwiGlu; // its one set of rows: the gates
+    const auto ups          = qw::make_patterned_weight(QType::GGML_IQ2_XS, 256 * 512, 2048, 8U,
+                                                        {.descriptor_only = true});
+    both->weights.up        = ups.device_weight(reinterpret_cast<void*>(std::uintptr_t{1} << 32));
+    for (const std::int32_t tokens : {1, 8, 32, 512}) {
+        const auto fused = moe::moe_layer_price(one->weights, one->config, moe::MoePlan{},
+                                                ops::MoeEpilogue::Store, tokens, board);
+        const auto apart = moe::moe_layer_price(both->weights, both->config, moe::MoePlan{},
+                                                ops::MoeEpilogue::Store, tokens, board);
+        check(fused && apart && apart->seconds >= fused->seconds &&
+                  apart->seconds < 1.6 * fused->seconds,
+              "two banks at " + std::to_string(tokens) +
+                  " tokens: no less than one of the same bytes, no stage more");
+    }
+}
+
 int main() {
     try {
         law_checks();
+        two_bank_checks();
         shape_checks();
         layer_checks();
         strict_floor_checks();

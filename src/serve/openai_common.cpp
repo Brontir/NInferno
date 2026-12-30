@@ -305,7 +305,7 @@ std::string make_props(const std::string& model_id, std::uint32_t max_context,
 std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
                                     std::uint32_t http_active_requests,
                                     const ninferno::ModelMetadata& metadata,
-                                    const ServerProcess& process) {
+                                    double seconds_without_progress, const ServerProcess& process) {
     std::string out;
     const auto metric = [&out](const char* name, const char* type, const char* help,
                                double value) {
@@ -365,6 +365,14 @@ std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
                "Routed experts the CPU computed (--expert-cpu on).", stats.expert_cache_cpu_experts,
                stats.expert_cache_prefill_cpu_experts);
     }
+    metric(
+        "ninferno_engine_resets_total", "counter",
+        "Failures the engine went on from: the requests in flight got 503, the context cache was "
+        "emptied.",
+        static_cast<double>(stats.engine_resets));
+    metric("ninferno_engine_seconds_without_progress", "gauge",
+           "Seconds the engine has held work without progress; 0 while it works or is idle.",
+           seconds_without_progress);
     metric("ninferno_weight_walk_gave_up_total", "counter",
            "Decode graph replays that took 70 ms or waited for their companion kernel.",
            static_cast<double>(stats.weight_walk_gave_up));

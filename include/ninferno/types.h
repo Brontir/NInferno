@@ -2009,7 +2009,8 @@ struct RuntimeStats {
     std::uint64_t active_captures_completed = 0;
     std::uint64_t active_captures_aborted   = 0;
     // Failures inside the Engine that it went on from: the requests in flight were answered
-    // Unavailable and the context cache was emptied. Each is a defect.
+    // Unavailable and the context cache was emptied. Each is a defect, or a CUDA error the device
+    // survived.
     std::uint64_t engine_resets = 0;
     // Capture decisions that assessed a target, the targets they assessed, their host time and
     // the longest one (since start): what the work units of a search are held against

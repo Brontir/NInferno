@@ -3,7 +3,7 @@
 // the same text as before the offload (#1571).
 static_assert(St != Stage::Router);
 constexpr bool kGated = St == Stage::GateUp;
-constexpr bool kFirst = St == Stage::GateUp || St == Stage::Up;
+constexpr bool kFirst = St == Stage::GateUp || St == Stage::Up || St == Stage::Half;
 using Buf             = generic::W4a8BufferOf<C, S>;
 extern __shared__ __align__(16) unsigned char moe_w4a8_shared[];
 const int tid       = static_cast<int>(threadIdx.x);
@@ -160,6 +160,11 @@ for (int m = 0; m < S::kMmaM; ++m) {
                     value = moe_activation(a, v0, acc[m][n + 1][h * 2 + c] + bias1);
                 } else if constexpr (St == Stage::Up) {
                     value = moe_activation(a, v0, v0);
+                } else if constexpr (St == Stage::Half) {
+                    __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                                                static_cast<std::int64_t>(col0 + slot) * a.ldo + l;
+                    *cell = moe_half(a, v0, cell);
+                    continue;
                 }
                 static_cast<__nv_bfloat16*>(
                     a.out_bf16)[static_cast<std::int64_t>(col0 + slot) * a.ldo + l] =
