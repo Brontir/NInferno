@@ -160,16 +160,17 @@ void finite_w4a8() {
 }
 
 // The output head of Gemma 4 26B in BF16 over a round's columns, microseconds of the fastest staged
-// tile (tools/bench/data/relative/rounds): the price of the rounds past 32 rows stands on it (#2254).
+// tile (tools/bench/data/relative/rounds): the price of the rounds past 32 rows stands on it
+// (#2254).
 void staged() {
     struct Raced {
         unsigned pci;
         double us_48, us_64;
     };
 
-    for (const Raced& board : {Raced{0x2b85, 915, 919}, Raced{0x2c05, 1845, 1852},
-                               Raced{0x2684, 1673, 1688}, Raced{0x2705, 2564, 2578},
-                               Raced{0x2782, 3294, 3320}, Raced{0x2805, 5620, 5654}}) {
+    for (const Raced& board :
+         {Raced{0x2b85, 915, 919}, Raced{0x2c05, 1845, 1852}, Raced{0x2684, 1673, 1688},
+          Raced{0x2705, 2564, 2578}, Raced{0x2782, 3294, 3320}, Raced{0x2805, 5620, 5654}}) {
         const GpuFactsRow* row = find_gpu_facts(board.pci);
         const auto card        = row ? a::card_of(*row) : std::nullopt;
         check(card.has_value(), "a card of the raced board");
