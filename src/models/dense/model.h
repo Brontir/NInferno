@@ -92,10 +92,12 @@ public:
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
     [[nodiscard]] const Weights& weights() const noexcept { return weights_; }
+
     // What a prompt's calls do with the attention matrices the publisher marked for 16-bit
     // activations (models/common/prompt_activations.h); nullopt: the model has none, or runs
     // ActivationProfile::A16.
     [[nodiscard]] std::optional<PromptInt8> prompt_int8() const noexcept { return prompt_int8_; }
+
     // The policy a prompt's call gives an attention projection.
     [[nodiscard]] ops::LinearPolicy prompt_policy(const Projection& p) const noexcept {
         return prompt_int8_ == PromptInt8::Taken && marked_16(p) ? ops::LinearPolicy::AllowA8
@@ -107,6 +109,7 @@ public:
 
 private:
     Model() = default;
+
     // An NVFP4 matrix whose publisher marked it for 16-bit activations.
     [[nodiscard]] static bool marked_16(const Projection& p) noexcept {
         return p.weight.qtype == QType::NVFP4 && p.policy == ops::LinearPolicy::A16Only;
