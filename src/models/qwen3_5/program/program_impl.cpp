@@ -788,7 +788,13 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
     }
 }
 
+void ProgramImpl::order_transfers() {
+    context_source_ready_.record(device.stream);
+    context_source_ready_.wait(device.transfer_stream);
+}
+
 void ProgramImpl::start_context_transfer_timer(runtime::ContextResourceClass resource) {
+    order_transfers();
     context_transfer_timers_[context_resource_index(resource)].start();
 }
 
