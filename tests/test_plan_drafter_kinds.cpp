@@ -828,6 +828,16 @@ void test_planned_draft_head() {
     check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
     check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
     check(rows.q4, "of a Q6_K head, in Q4");
+    // A table that stays in host memory is read by the row, by no pass whole (Qwen4's per-layer
+    // token embeddings): the file with one keeps the rows of the file without.
+    pr::PlanSourceFacts with_table = facts;
+    with_table.model.host_table_bytes = 11520258048;
+    with_table.model.weight_bytes += with_table.model.host_table_bytes;
+    const pr::SpeculationSubject beside = subject_of(with_table);
+    check(beside.resolved && beside.resolved->planned_rows &&
+              beside.resolved->planned_rows->of("mtp") == rows.of("mtp") &&
+              beside.resolved->planned_rows->of("dflash") == rows.of("dflash"),
+          "a table in host memory leaves the draft head's rows as they are");
     const spec::ProposalRows tuned =
         unread.resolved ? unread.resolved->profile.proposal_rows : spec::ProposalRows{};
     for (const std::uint32_t streams : {1U, 4U, 8U}) {
