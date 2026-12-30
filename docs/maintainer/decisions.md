@@ -12908,3 +12908,68 @@ The RTX 3090 has the same bounds in both arms: its rows show the scatter.
 **The bounds stay.** Without them Gemma 4 12B Q4_K_M loses 12.7 % at two requests on an RTX 2080 Ti and 5.7 % at eight on an RTX 3060. They are one depth for all requests of a round, though: over nine boards mathematics gains 3 to 15 % from more drafts at six to eight requests and prose loses 2 to 4 %. A depth of each request's own was priced before (#2225): 1 to 4 % at eight requests, since the verify is a rectangle.
 
 **Still without a price.** `w4a8.*` of the minor formats and `tiled.*`, 1 to 3 % of the raced calls; the cheapest priced route stands in for them.
+
+## 305. Qwen4's DFlash2 drafter is DBlaze-FT; automatic starts stay as they are until one request is judged on the whole mix (30.12, served on two boards, plans for ten)
+
+**Question.** `nxtlvltech/DBlaze-FT-Qwen4-35B-A3B` is RadixArk's DFlash2 drafter trained further on agent turns. Its author reports +15 % on agent turns and +17 % on tool calls on Intel cards. Should it take RadixArk's place, or MTP's?
+
+**Source.** Revision `4f54d2e66098c7875f8a507e6e45e29dc35318e8`, Apache-2.0 (card, LICENSE, NOTICE), `model.safetensors` sha256 `cc242be6e4a6933f2c87b6855414304241b413d746ca3d5de9bd111ae1429d2c`, 790,326,352 bytes. All 81 tensors of `RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21` are retrained, with ThinkingCap-Qwen4-35B-A3B as the teacher; the training prompts are NVIDIA's Nemotron-Agentic-v1 and Post-Training-v2 (CC BY 4.0). Shape, taps and the feature it reads are the same (273). It converts and loads without a change.
+
+**Measured.** Three groups written for this test: 36 tool calls (thinking off), 32 agent turns (system prompt, 11 or 12 tools, results in the history, thinking on), 52 chats (forty ordinary questions, six edits of a file, six longer talks). Greedy, answers of their natural length, fresh starts, tokens a second of a request. RTX 5090 with NVFP4, RTX 3090 with UD-IQ3_XXS. DFlash2 drafts 7 at one request and 5 at four and eight.
+
+DBlaze against RadixArk at the same depth:
+
+| | calls | agent turns | chats |
+|---|---:|---:|---:|
+| RTX 5090, 1 request | 628.8 -> 1080.1, +72 % | 616.3 -> 733.6, +19 % | 652.3 -> 675.4, +3.5 % |
+| RTX 5090, 4 | 261.6 -> 372.2, +42 % | 281.4 -> 322.0, +14 % | 355.5 -> 357.4, +0.5 % |
+| RTX 5090, 8 | 165.2 -> 241.4, +46 % | 178.1 -> 197.1, +11 % (noisy) | 232.3 -> 237.4, +2.2 % |
+| RTX 3090, 1 | 316.2 -> 612.7, +94 % | 334.3 -> 440.8, +32 % | 355.6 -> 354.7, -0.3 % |
+| RTX 3090, 8 | 76.7 -> 125.3, +63 % | 91.3 -> 91.9, +0.7 % (noisy) | 117.4 -> 120.8, +2.9 % |
+
+DBlaze against the MTP of an automatic start:
+
+| | calls | agent turns | chats |
+|---|---:|---:|---:|
+| RTX 5090, 1 request | 907.9 -> 1080.1, +19.0 % | 748.6 -> 733.6, -2.0 % | 678.3 -> 675.4, -0.4 % |
+| RTX 5090, 4 | 326.7 -> 372.2, +13.9 % | 299.7 -> 322.0, +7.4 % | 345.4 -> 357.4, +3.5 % |
+| RTX 5090, 8 | 205.6 -> 241.4, +17.4 % | 214.3 -> 197.1, -8.0 % (noisy) | 242.3 -> 237.4, -2.0 % |
+| RTX 3090, 1 | 526.8 -> 612.7, +16.3 % | 398.9 -> 440.8, +10.5 % | 383.7 -> 354.7, -7.6 % |
+| RTX 3090, 4 | 153.2 -> 185.7, +21.2 % | 143.7 -> 140.1, -2.5 % (noisy) | 187.6 -> 181.3, -3.4 % |
+| RTX 3090, 8 | 99.2 -> 125.3, +26.3 % | 106.3 -> 91.9, -13.5 % (noisy) | 130.1 -> 120.8, -7.1 % |
+
+Noisy: the two arms write different texts after a near tie, and at eight requests the agent group moves up to 13 % between equal starts. At one request a start repeats within 0.1 %, but a changed text moves the agent group by several percent. The median prompt of the agent group gains 0.7 to 5.9 %, or loses 1.6 % (RTX 5090, eight requests).
+
+**Decision.** DBlaze takes RadixArk's place in the registry: it is better or level in every cell but one (-0.3 %). It does not take MTP's place in an automatic start yet, and its own tune stays out of the pair records.
+
+**Why the tune stays out.** It was made (spec-tune, RTX 3090, UD-IQ3_XXS, and RTX 5090, NVFP4). With it one-request starts go from MTP to DFlash2 on all ten boards, also where the engine's own price over the whole mix puts MTP first (RTX 3060: 1.531 against 1.486). At one request a start takes the profile's choice for its thinking flag, and that is judged on the corpus's thinking section alone, 8 of 32 prompts and one part in twenty of the mix. From two requests on, the drafters are ranked over the whole mix (117). Served, one request, that start against today's:
+
+| | calls | agent turns | chats | of them prose | short talk | code | mathematics |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RTX 5090, NVFP4 | +14.8 % | -3.7 % (median prompt +1.7 %) | -0.5 % | -10 % | -8 % | +10 % | +16 % |
+| RTX 3090, UD-IQ3_XXS | +9.7 % | -1.2 % | -2.8 % | -11 % | -9 % | +6 % | +10 % |
+
+**What waits.** The RTX 5090 would gain at more requests: at four +2.0 % on calls, +7.6 % on agent turns, +2.4 % on chats; at eight -0.1, +4.4 and +3.0 %. That comes with the rule that judges one request on the whole mix too, in a change of its own. The corpus has no tool calls, so it understates this drafter where it is best; it is not reweighed for that.
+
+**How the starts stay.** A drafter nobody measured is priced at its group's prior. That alone would have changed four starts: NVFP4 on the RTX 4090 and 3090 at four and eight requests, which already serve DFlash2, as it leaves more memory; the RTX 3090 would have decoded plainly from five streams on. So the two pair records of Qwen4, measured with RadixArk's drafter, name the one trained on from it (`answers_for`): the rounds cost the same, and the acceptance is a floor by the first table. A record of DBlaze's own replaces that. Plans of the old registry and the new: 120 from the repositories (three files, ten boards, 1, 2, 4 and 8 requests) are the same in every field, and so are 80 from two converted files, of which 32 have a plan (four boards of 24 GB and more; the smaller ones do not hold these files). The file for 16 GB, UD-IQ2_XXS, was not at hand.
+
+**A model converted earlier keeps its drafter.** The component is built into the artifact. A start used to write the registry's name for it, whatever it was converted from. It now keeps the name recorded at conversion and says so; `--drafter nxtlvltech/DBlaze-FT-Qwen4-35B-A3B` converts the model again.
+
+**Memory.** DFlash2 loads without the MTP block and leaves more context: 623,424 tokens for one request against 571,712 (UD-IQ3_XXS, 24 GB), 808,512 against 710,016 (NVFP4, 32 GB).
+
+**A choice by text: its ceiling.** Both drafters' rounds recorded over the same 84 answers (agent turns and chats; `--activations exact` gives one text whatever drafts), DBlaze with 5 drafts, timed as the served starts. At four requests each arm is scaled to its served seconds a token. Against MTP:
+
+| | the better one for each answer | for each 64 tokens | by what the running drafter kept in the last 64 | the last, less the price |
+|---|---:|---:|---:|---:|
+| agent turns, RTX 5090, 1 / 4 requests | +7.1 / +10.6 % | +9.1 / +12.3 % | +4.6 / +6.2 % | +2.2 / +3.9 % |
+| agent turns, RTX 3090 | +7.2 / +6.9 % | +11.3 / +11.0 % | +4.3 / +4.0 % | +2.0 / +1.2 % |
+| code, RTX 5090 | +10.0 / +14.5 % | +12.4 / +16.1 % | +7.4 / +11.2 % | +4.1 / +7.9 % |
+| code, RTX 3090 | +13.4 / +12.8 % | +15.9 / +15.4 % | +11.4 / +11.3 % | +8.0 / +7.8 % |
+| prose, RTX 5090 | 0 / 0 % | +0.8 / +1.6 % | -0.2 / -0.1 % | -1.7 / -1.6 % |
+| prose, RTX 3090 | 0 / 0 % | +0.3 / +0.2 % | -0.3 / -1.3 % | -1.8 / -3.0 % |
+| all chats, RTX 5090 | +5.1 / +7.1 % | +6.7 / +8.8 % | +3.9 / +5.7 % | +1.6 / +3.4 % |
+| all chats, RTX 3090 | +6.3 / +6.1 % | +7.7 / +7.5 % | +5.1 / +4.3 % | +2.7 / +1.7 % |
+
+The rule in the last two columns has two thresholds, fitted on the other board's answers. The price is what a round pays to feed the drafter that does not run its accepted tokens: 66 us for DFlash2 beside MTP, 152 us for MTP beside DFlash2, of rounds of 4.4 to 5 ms (nsys, RTX 5090; the same shares taken for the RTX 3090). Holding both costs context: 524,288 tokens at most on 24 GB, 8 % less than MTP alone.
+
+**What would reverse it.** A record of DBlaze's own acceptance under RadixArk's on some kind of text.
