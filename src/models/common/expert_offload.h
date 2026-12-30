@@ -55,7 +55,7 @@ struct CpuExpertKind {
 };
 
 // The cache over `layers` (their banks bound at ExpertOffloadLoad::residency), logged; null without
-// the offload. Throws for an NVFP4 bank, whose weight divisors are not relocated yet.
+// the offload.
 [[nodiscard]] std::unique_ptr<ExpertCache>
 make_expert_cache(std::vector<ops::MoeWeights*> layers, const ExpertOffloadLoad& offload,
                   const artifact::MaterializedArtifact& backing, const CpuExpertKind& kind = {});

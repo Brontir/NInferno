@@ -4,7 +4,6 @@
 #include "artifact/materializer.h"
 
 #include <cstdio>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -21,12 +20,6 @@ std::unique_ptr<ExpertCache> make_expert_cache(std::vector<ops::MoeWeights*> lay
                                                const artifact::MaterializedArtifact& backing,
                                                const CpuExpertKind& kind) {
     if (!offload.mapped) { return nullptr; }
-    for (const ops::MoeWeights* w : layers) {
-        if (w->gate_up.weight_divisors != nullptr || w->down.weight_divisors != nullptr) {
-            throw std::invalid_argument("--expert-offload: NVFP4 expert banks are not offloaded "
-                                        "yet: drop it, or use a GGUF");
-        }
-    }
     if (offload.cpu && !kind.absent.empty()) {
         std::fprintf(stderr, "expert cache | CPU experts off: %s experts are not in the CPU pool\n",
                      std::string(kind.absent).c_str());

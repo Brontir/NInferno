@@ -1,7 +1,7 @@
 #pragma once
 
 #include "core/arena.h"
-#include "models/common/expert_cache.h"
+#include "models/common/expert_offload.h"
 #include "models/common/verify_head.h"
 #include "models/qwen3_5/execution/parameter_types.h"
 #include "models/qwen3_5/model.h"

@@ -51,10 +51,12 @@ void Parameters::attach_expert_cache() {
         }
     }
     if (layers.empty()) { return; }
-    const std::size_t b = std::size_t{options.expert_cache_mib} << 20;
-    expert_cache =
-        std::make_unique<ExpertCache>(std::move(layers), b, options.expert_cpu, &model.backing());
-    std::fprintf(stderr, "expert cache | %s\n", expert_cache->describe().c_str());
+    expert_cache = make_expert_cache(std::move(layers),
+                                     {.mapped      = options.experts_mapped,
+                                      .cache_mib   = options.expert_cache_mib,
+                                      .cpu         = options.expert_cpu,
+                                      .file_layers = options.expert_file_layers},
+                                     model.backing());
 }
 
 Parameters::Parameters(const Model& source)

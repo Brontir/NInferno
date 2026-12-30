@@ -240,6 +240,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         fetch_state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(fetch_state_.p, 0, fetch_state_.bytes));
     }
+    place_divisors(backing);
     // Attach: tables, staging and the CPU mailbox, per layer.
     for (auto& l : layers_) {
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
@@ -349,6 +350,38 @@ ExpertCache::~ExpertCache() {
         if (e != nullptr) { (void)cudaEventDestroy(e); }
     }
     if (prestage_stream_ != nullptr) { (void)cudaStreamDestroy(prestage_stream_); }
+}
+
+// An NVFP4 bank has a divisor per source matrix behind its scales, in host memory or in the file
+// with them: every job reads its expert's, so they live on the Device.
+void ExpertCache::place_divisors(const artifact::MaterializedArtifact* backing) {
+    std::vector<std::pair<Weight*, std::size_t>> banks; // and where its divisors start
+    std::size_t count = 0;
+    for (const Layer& l : layers_) {
+        for (Weight* w : {&l.weights->gate_up, &l.weights->down}) {
+            if (w->weight_divisors == nullptr || w->weight_divisor_rows <= 0) { continue; }
+            banks.emplace_back(w, count);
+            count += static_cast<std::size_t>(w->n / w->weight_divisor_rows);
+        }
+    }
+    if (count == 0) { return; }
+    std::vector<float> values(count);
+    for (std::size_t i = 0; i < banks.size(); ++i) {
+        const auto [w, first] = banks[i];
+        const std::size_t end = i + 1 < banks.size() ? banks[i + 1].second : count;
+        const std::span<float> mine(values.data() + first, end - first);
+        if (host_memory(w->weight_divisors)) {
+            std::memcpy(mine.data(), w->weight_divisors, mine.size_bytes());
+        } else {
+            fetch_->read_at(backing->remote_place(w->weight_divisors).value(),
+                            std::as_writable_bytes(mine));
+        }
+    }
+    divisors_ = DeviceBuffer(count * sizeof(float));
+    divisors_.copy_from_host(values.data(), divisors_.bytes);
+    for (const auto& [w, first] : banks) {
+        w->weight_divisors = static_cast<const float*>(divisors_.p) + first;
+    }
 }
 
 // Expert e's entries in `tables`: its slot's planes when it is held, the bank's otherwise (a

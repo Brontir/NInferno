@@ -195,8 +195,8 @@ struct GemmArgs {
     // at expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
     // (scale plane) instead of the bank, each plane's row l at local row l * row_step (+ up_offset)
     // of its base, with the bank's row bytes per plane; the entries of a plane the bank lacks are
-    // not read. table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp
-    // relocatable_bank); null: every expert in the bank. Last in the struct, so the fields above
+    // not read. table_experts is E. An NVFP4 bank's divisors stay the bank's (moe_expert_planes).
+    // Null: every expert in the bank. Last in the struct, so the fields above
     // keep master's parameter offsets and the plain kernels master's code (#1571).
     const std::uint8_t* const* expert_codes = nullptr;
     int table_experts                       = 0;
@@ -947,6 +947,8 @@ __device__ __forceinline__ auto moe_expert_planes(const GemmArgs& a, int expert)
             w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
         if (w.scales != nullptr)
             w.scales = moe_rebase(a.w.scales, a.expert_codes[2 * a.table_experts + expert]);
+        // The divisors stay where they are (NVFP4, one per source matrix): the expert's own first.
+        if (w.divisors != nullptr) { w.divisors += expert * a.expert_rows / w.divisor_rows; }
         return w;
     } else {
         return MoeBankPlanes{};

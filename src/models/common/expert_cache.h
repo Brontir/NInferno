@@ -93,10 +93,12 @@ private:
 
     void write_entry(std::vector<const std::uint8_t*>& tables, int layer, int expert) const;
     void fill_slot(const Layer& l, int expert, int slot) const;
+    void place_divisors(const artifact::MaterializedArtifact* backing);
 
     std::vector<Layer> layers_;
     std::size_t slot_count_ = 0, expert_count_ = 0, slot_bytes_ = 0;
     DeviceBuffer arena_;
+    DeviceBuffer divisors_; // the NVFP4 banks' divisors, which no slot carries
     DeviceBuffer tables_; // per layer: kExpertPlanes * E pointers (plane-major)
     std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (EngineOptions::expert_cpu)
     std::unique_ptr<ExpertFetch> fetch_;        // the file-resident layers' readers
