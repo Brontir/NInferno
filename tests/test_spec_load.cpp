@@ -2,6 +2,7 @@
 // side drafts beside its chains (spec::priced_side_drafts), on tables of made-up prices: which
 // depth runs at each count of requests, given what the depths gain at one request and what the
 // joint rounds cost. No GPU.
+#include "spec/corpus.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
 
@@ -195,7 +196,7 @@ int main() {
         const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
         expect(near(code.over, 0.75, 1e-9) && near(code.yield, 1.2, 1e-6), "a section's own");
         expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
-        expect(sp::profile_from_json(sp::profile_to_json(p)).chains == p.chains,
+        expect(sp::profile_from_json(sp::to_json(p)).chains == p.chains,
                "a profile keeps them");
         p.chains.erase("code");
         expect(one().yield == 1, "a section without them: the whole chain for all");
