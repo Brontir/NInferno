@@ -18,8 +18,9 @@
 //      CTAs have four warps and 2 KiB of shared memory each, 24 KiB an SM, and read one table of
 //      40 KiB again and again, each load by the last one's value: the clocks of a load say whether
 //      the L1 holds the table. Before it nothing, or a kernel of 2 or 96 KiB a CTA, over when it is
-//      launched or still running on half of the SMs. With the driver's split and with one asked
-//      for.
+//      launched or still running on half of the SMs, at last one of 2 KiB that asks for all of the
+//      split as shared, as the weight walk does (src/core/weight_walk.cu). With the driver's split
+//      and with one asked for; and how many of its CTAs begin before the other kernel's first ends.
 //
 // The wide tile's launch (src/ops/generic/generic_wide_shape.h, wide_begins_under and
 // wide_early_ctas) rests on both.
@@ -216,11 +217,14 @@ void begins_under(const cudaDeviceProp& board, int spins) {
 }
 
 // Table 3, the kernel on the other stream: tells the host that it runs, and keeps its SMs.
-__global__ void __launch_bounds__(kThreads) holds(int* started, int spins, int bytes) {
+__global__ void __launch_bounds__(kThreads)
+    holds(int* started, unsigned long long* span, int spins, int bytes) {
     extern __shared__ unsigned char shared[];
     if (threadIdx.x == 0) atomicAdd(started, 1);
     __syncthreads();
     spin(shared, spins, bytes);
+    __syncthreads();
+    if (threadIdx.x == 0) atomicMin(span + 2, now());
 }
 
 // And the one whose loads are timed: `loads` steps through the table, after one round that brings
@@ -229,9 +233,13 @@ __global__ void __launch_bounds__(kThreads) holds(int* started, int spins, int b
 constexpr int kLines = 320; // of 128 bytes: 40 KiB
 
 __global__ void __launch_bounds__(128)
-    reads(const int* table, int loads, unsigned* clocks, unsigned long long* span, int bytes) {
+    reads(const int* table, int loads, unsigned* clocks, unsigned long long* began,
+          unsigned long long* span, int bytes) {
     extern __shared__ unsigned char shared[];
-    if (threadIdx.x == 0) atomicMin(span, now());
+    if (threadIdx.x == 0) {
+        began[blockIdx.x] = now();
+        atomicMin(span, began[blockIdx.x]);
+    }
     int at = 0;
     for (int i = 0; i < kLines; ++i) at = table[at];
     const unsigned first = clock();
@@ -250,11 +258,12 @@ void loads_beside(const cudaDeviceProp& board, int spins) {
     const int sms = board.multiProcessorCount, ctas = kWaves * sms;
     int *table, *started;
     unsigned* clocks;
-    unsigned long long* span;
+    unsigned long long *began, *span;
     check(cudaMalloc(&table, kLines * 128), "allocate");
     check(cudaMallocHost(&started, sizeof(int)), "allocate");
     check(cudaMalloc(&clocks, ctas * sizeof(*clocks)), "allocate");
-    check(cudaMalloc(&span, 2 * sizeof(*span)), "allocate");
+    check(cudaMalloc(&began, ctas * sizeof(*began)), "allocate");
+    check(cudaMalloc(&span, 3 * sizeof(*span)), "allocate");
     // One cycle through all lines, 167 lines a step.
     std::vector<int> host(kLines * 32, 0);
     for (int i = 0; i < kLines; ++i) host[i * 32] = (i + 167) % kLines * 32;
@@ -267,20 +276,25 @@ void loads_beside(const cudaDeviceProp& board, int spins) {
     std::printf("\nA kernel that reads 40 KiB again and again, %d CTAs of %d bytes, by what ran on "
                 "another stream; median of %d\n",
                 ctas, kSmall, kRuns);
-    std::printf("%-50s clocks a load, median | CTAs past %d, %% | the kernel, us\n",
+    std::printf("%-60s clocks a load, median | CTAs past %d, %% | begun beside it, %% | the "
+                "kernel, us\n",
                 "split asked, the other kernel", kMissed);
     std::vector<unsigned> seen(ctas);
+    std::vector<unsigned long long> starts(ctas);
     for (const int split : {static_cast<int>(cudaSharedmemCarveoutDefault), 25, 100}) {
-        for (int way = 0; way < 5; ++way) {
-            const int bytes    = way == 0 ? 0 : way % 2 == 1 ? kSmall : kLarge;
-            const bool running = way > 2;
-            std::vector<double> middle, missed, time;
+        for (int way = 0; way < 6; ++way) {
+            const int bytes    = way == 0 ? 0 : way == 2 || way == 4 ? kLarge : kSmall;
+            const bool running = way > 2, all = way == 5;
+            std::vector<double> middle, missed, beside, time;
             for (int run = 0; run <= kRuns; ++run) { // the first is not read
-                const unsigned long long t[2] = {~0ULL, 0};
+                const unsigned long long t[3] = {~0ULL, 0, ~0ULL};
                 check(cudaMemcpy(span, t, sizeof(t), cudaMemcpyHostToDevice), "clear");
                 check(cudaDeviceSynchronize(), "synchronize");
                 check(cudaFuncSetAttribute(reads, cudaFuncAttributePreferredSharedMemoryCarveout,
                                            split),
+                      "the split");
+                check(cudaFuncSetAttribute(holds, cudaFuncAttributePreferredSharedMemoryCarveout,
+                                           all ? 100 : cudaSharedmemCarveoutDefault),
                       "the split");
                 *static_cast<volatile int*>(started) = 0;
                 if (bytes > 0) {
@@ -290,7 +304,8 @@ void loads_beside(const cudaDeviceProp& board, int spins) {
                     config.blockDim           = dim3(kThreads);
                     config.dynamicSmemBytes   = bytes;
                     config.stream             = other;
-                    check(cudaLaunchKernelEx(&config, holds, started, spins, bytes), "launch");
+                    check(cudaLaunchKernelEx(&config, holds, started, span, spins, bytes),
+                          "launch");
                     while (*static_cast<volatile int*>(started) < held) {}
                     if (!running) check(cudaStreamSynchronize(other), "synchronize");
                 }
@@ -300,10 +315,13 @@ void loads_beside(const cudaDeviceProp& board, int spins) {
                 config.dynamicSmemBytes   = kSmall;
                 config.stream             = own;
                 check(cudaLaunchKernelEx(&config, reads, static_cast<const int*>(table), kLoads,
-                                         clocks, span, kSmall),
+                                         clocks, began, span, kSmall),
                       "launch");
                 check(cudaDeviceSynchronize(), "synchronize");
-                unsigned long long s[2];
+                unsigned long long s[3];
+                check(
+                    cudaMemcpy(starts.data(), began, ctas * sizeof(*began), cudaMemcpyDeviceToHost),
+                    "read");
                 check(cudaMemcpy(seen.data(), clocks, ctas * sizeof(unsigned),
                                  cudaMemcpyDeviceToHost),
                       "read");
@@ -314,6 +332,9 @@ void loads_beside(const cudaDeviceProp& board, int spins) {
                 missed.push_back(100.0 / ctas *
                                  std::count_if(seen.begin(), seen.end(),
                                                [](unsigned c) { return c > 16U * kMissed; }));
+                beside.push_back(100.0 / ctas *
+                                 std::count_if(starts.begin(), starts.end(),
+                                               [&](unsigned long long b) { return b < s[2]; }));
                 time.push_back((s[1] - s[0]) / 1e3);
             }
             const auto median = [](std::vector<double> v) {
@@ -325,14 +346,16 @@ void loads_beside(const cudaDeviceProp& board, int spins) {
                                    : std::to_string(split) + " %, ";
             name += bytes == 0 ? "none"
                                : std::to_string(bytes / 1024) + " KiB a CTA, " +
+                                     (all ? "all asked, " : "") +
                                      (running ? "running on half the SMs" : "over");
-            std::printf("%-50s %21.1f | %16.1f | %8.1f\n", name.c_str(), median(middle),
-                        median(missed), median(time));
+            std::printf("%-60s %21.1f | %16.1f | %18.1f | %8.1f\n", name.c_str(), median(middle),
+                        median(missed), running ? median(beside) : 0.0, median(time));
         }
     }
     check(cudaFree(table), "free");
     check(cudaFreeHost(started), "free");
     check(cudaFree(clocks), "free");
+    check(cudaFree(began), "free");
     check(cudaFree(span), "free");
     check(cudaStreamDestroy(other), "stream");
     check(cudaStreamDestroy(own), "stream");
