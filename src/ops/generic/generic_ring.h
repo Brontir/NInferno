@@ -87,7 +87,8 @@ struct RingPlanes {
     std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
 };
 
-// Of `passes` passes, one after another in each plane.
+// Of `passes` passes, one after another in each plane but the parts: a 16-bit tile leaves them
+// missing again, so the next pass has them.
 [[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes = 1);
 // Their bytes for a call of any width.
 [[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,

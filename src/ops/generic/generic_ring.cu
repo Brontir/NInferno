@@ -23,10 +23,7 @@ void launch_ring_codec(Epilogue epilogue, const GemmArgs& args, const RingLaunch
 
 void launch_ring_quantizer(const GemmArgs& a, const RingLaunch& l,
                            const ring::ActivationLayout& layout, const ring::Activation& x,
-                           cudaStream_t stream) {
-    const int each = l.tile.columns / l.tile.planes;
-    const auto parts =
-        static_cast<int>(ring_planes(l, a.k, (a.tokens + each - 1) / each).parts / sizeof(uint4));
+                           int parts, cudaStream_t stream) {
     const auto q =
         ring::quantizer(l.tile.planes, a.ldx, a.k, a.tokens, parts, layout, device_class().sms);
     CUDA_CHECK(pdl::launch_dependent({dim3(q.ctas), dim3(q.threads), 0, stream}, q.kernel,

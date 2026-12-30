@@ -174,8 +174,7 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes) {
             .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
             .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
-                     static_cast<std::size_t>(tile.rows) * sizeof(float) *
-                     static_cast<std::size_t>(passes)};
+                     static_cast<std::size_t>(tile.rows) * sizeof(float)};
 }
 
 std::size_t ring_signal_bytes() {

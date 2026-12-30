@@ -34,9 +34,11 @@
 // started before it (ring_kernel).
 //
 // Who quantizes. The tile itself (ring_direct): each CTA the stages it multiplies, and the call is
-// one launch. The memory it leaves sums in is the arena's signals (ArenaPage), which hold kMissing
-// between calls: the reader sets back what it took. Or a launch before the tile
-// (generic_ring_quantize.cuh), which also sets that memory. The codes are the same bytes.
+// one launch. Or a launch before the tile (generic_ring_quantize.cuh). The codes are the same
+// bytes. The memory a tile leaves sums in is the arena's signals (ArenaPage), which hold kMissing
+// between calls, where the reader sets back what it took: in a tile of the first kind and in every
+// one of 16 bits, whose prompts have a tile every 32 tokens. Before the others the quantizer sets
+// that memory.
 //
 // Launch order. The quantizer waits for the kernel that wrote x, then lets the tile start: the tile
 // copies its first weights before it waits for the kernel ahead of it. It lets the next kernel
@@ -1025,8 +1027,8 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
             if (begin < first) {
                 sums.leave(parts_of, l.lane, mine, [&] { return share_of(begin); });
             } else {
-                sums.template gather<Direct>(parts_of, l.lane, mine,
-                                             share_of(begin + grid.steps - 1));
+                sums.template gather<Direct || Planes == 2>(parts_of, l.lane, mine,
+                                                            share_of(begin + grid.steps - 1));
                 a.store(tile * Rows + row_at + l.warp * 16 + l.q, l, sums);
             }
         }

@@ -1371,7 +1371,8 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
     const double quantizer =
         direct ? 0.0
-               : (launch_ns(c, s, g::ring_quantizer_ctas(k, T * together, parts * together)) +
+               : (launch_ns(c, s,
+                            g::ring_quantizer_ctas(k, T * together, tile.planes == 2 ? 0 : parts)) +
                   behind) /
                      together;
     const double launch = launch_ns(c, s, grid.ctas);

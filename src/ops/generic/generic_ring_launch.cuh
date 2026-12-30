@@ -181,10 +181,11 @@ private:
 
 } // namespace ring
 
-// The quantizer of the launch, into `x` (generic_ring.cu, one copy for the codecs' files).
+// The quantizer of the launch, into `x`, of whose parts it sets the first `parts` missing
+// (generic_ring.cu, one copy for the codecs' files).
 void launch_ring_quantizer(const GemmArgs& args, const RingLaunch& launch,
                            const ring::ActivationLayout& layout, const ring::Activation& x,
-                           cudaStream_t stream);
+                           int parts, cudaStream_t stream);
 
 namespace {
 
@@ -325,10 +326,10 @@ void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, co
 }
 
 // The passes of the call that go together (ring_batch_passes), most often one: the tile alone where
-// it quantizes its activation itself, its parts the arena's signals; else the quantizer of them all
-// into the workspace, then a tile a pass. In an arena without as many signals an int8 tile runs
-// after the quantizer, and one of 16 bits, which has no such form, on parts of the workspace set
-// here.
+// it quantizes its activation itself, else the quantizer of them all into the workspace, then a
+// tile a pass. The parts are the arena's signals where the tile sets them back. In an arena without
+// as many an int8 tile runs after the quantizer, and one of 16 bits, which has no such form, on
+// parts of the workspace set here once: a pass finds them as the one before it left them.
 template <class C, bool Gated>
 void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
@@ -348,8 +349,11 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
-    if (l.direct && p.parts <= workspace->page().signal_bytes) {
-        const ring::Activation own{.parts = static_cast<uint4*>(workspace->page().signals)};
+    const bool wide    = l.tile.planes == 2;
+    const bool signals = (l.direct || wide) && p.parts <= workspace->page().signal_bytes;
+    auto* const held   = static_cast<uint4*>(workspace->page().signals);
+    if (l.direct && signals) {
+        const ring::Activation own{.parts = held};
         for (int i = 0; i < passes; ++i) launch(own, i);
         return;
     }
@@ -362,20 +366,20 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
     x.codes              = static_cast<std::uint8_t*>(allocate(all.codes));
     x.scales             = static_cast<float*>(allocate(all.scales));
     x.sums               = static_cast<std::uint16_t*>(allocate(all.sums));
-    x.parts              = static_cast<uint4*>(allocate(all.parts));
-    l.direct = l.direct && l.tile.planes == 2;
+    x.parts              = signals ? held : static_cast<uint4*>(allocate(all.parts));
+    l.direct             = l.direct && wide;
     if (l.direct) {
         CUDA_CHECK(cudaMemsetAsync(x.parts, 0xff, all.parts, stream));
     } else {
-        launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x, stream);
+        launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x,
+                              signals ? 0 : static_cast<int>(all.parts / sizeof(uint4)), stream);
     }
     for (int i = 0; i < passes; ++i) {
         const auto at = static_cast<std::size_t>(i);
-        ring::Activation mine;
+        ring::Activation mine{.parts = x.parts};
         if (p.codes > 0) mine.codes = x.codes + at * p.codes;
         if (p.scales > 0) mine.scales = x.scales + at * (p.scales / sizeof(float));
         if (p.sums > 0) mine.sums = x.sums + at * (p.sums / sizeof(std::uint16_t));
-        mine.parts = x.parts + at * (p.parts / sizeof(uint4));
         launch(mine, i);
     }
 }
