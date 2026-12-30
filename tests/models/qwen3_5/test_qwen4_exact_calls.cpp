@@ -11,6 +11,9 @@
 //     read, with the tokens and log-probabilities of a cold run;
 //   - a turn that ends inside the drafts its last round accepted: the next one goes on from what is
 //     kept of it, with the tokens and log-probabilities of a cold run.
+//   - experts whose up matrices have a format of their own (ops::MoeWeights::up), which hold the
+//     very weights of a file with one format: the same scores but for a rounding, and the promise
+//     of the first line kept.
 // And the default mode's over INT8 keys (DECISIONS 163): a prompt that passes the context whose
 // keys a row selects all of, in calls of any width above 64 tokens, the same log-probabilities.
 
@@ -21,6 +24,7 @@
 #include "support/engine_options.h"
 
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -28,6 +32,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -122,6 +127,39 @@ public:
         gguf.tensor(name, ne, 12, bytes);
     }
 
+    // Weights that Q4_K and Q8_0 both hold to the bit, written as either: each 32 of them are
+    // s (2 c - 15) with sixteen codes c and s a small multiple of a power of two.
+    void q4k_or_q8(const std::string& name, std::vector<std::uint64_t> ne, bool as_q8) {
+        const std::size_t blocks = count(ne) / 256;
+        std::vector<std::uint8_t> q4(blocks * 144), q8(blocks * 8 * 34);
+        for (std::size_t b = 0; b < blocks; ++b) {
+            std::uint8_t* k = q4.data() + b * 144;
+            put(q4, b * 144, half(0x1p-13F));
+            put(q4, b * 144 + 2, half(7.5F * 0x1p-13F));
+            for (int part = 0; part < 8; ++part) {
+                const std::uint32_t scale = 32 + next() % 32; // six bits, the minimum's the same
+                const int at              = part & 3;
+                if (part < 4) {
+                    k[4 + at] |= static_cast<std::uint8_t>(scale);
+                    k[8 + at] |= static_cast<std::uint8_t>(scale);
+                } else {
+                    k[4 + at] |= static_cast<std::uint8_t>(scale >> 4 << 6);
+                    k[8 + at] |= static_cast<std::uint8_t>(scale >> 4 << 6);
+                    k[12 + at] = static_cast<std::uint8_t>((scale & 15) * 17);
+                }
+                const std::size_t q = (b * 8 + part) * 34;
+                put(q8, q, half(static_cast<float>(scale) * 0x1p-14F));
+                for (int j = 0; j < 32; ++j) {
+                    const int code = static_cast<int>(next() % 16);
+                    k[16 + part / 2 * 32 + j] |=
+                        static_cast<std::uint8_t>((part & 1) != 0 ? code << 4 : code);
+                    q8[q + 2 + j] = static_cast<std::uint8_t>(2 * code - 15);
+                }
+            }
+        }
+        gguf.tensor(name, ne, as_q8 ? 8 : 12, as_q8 ? q8 : q4);
+    }
+
     std::uint32_t next() {
         state_ ^= state_ << 13;
         state_ ^= state_ >> 17;
@@ -163,7 +201,10 @@ void mixer(Model& m, const std::string& site) {
     m.q8(site + "_up.weight", {kRank, HC}, 0.2F);
 }
 
-void block(Model& m, int index, bool attends, bool ple) {
+// The experts' up matrices: like the gates', or weights that two formats hold alike, in either.
+enum class Ups { Q4, SharedQ4, SharedQ8 };
+
+void block(Model& m, int index, bool attends, bool ple, Ups ups) {
     const std::string s = "blk." + std::to_string(index) + ".";
     mixer(m, s + "hc_attn");
     mixer(m, s + "hc_ffn");
@@ -200,12 +241,17 @@ void block(Model& m, int index, bool attends, bool ple) {
     m.f32(s + "ffn_gate_inp_shexp.weight", {H}, -0.1F, 0.1F);
     for (const char* role : {"gate", "up", "down"}) {
         m.q4k(s + "ffn_" + role + "_shexp.weight", {H, kFfn}, 0.08F);
-        m.q4k(s + "ffn_" + role + "_exps.weight", {H, kFfn, kExperts}, 0.08F);
+        const std::string bank = s + "ffn_" + role + "_exps.weight";
+        if (ups != Ups::Q4 && std::string_view(role) == "up") {
+            m.q4k_or_q8(bank, {H, kFfn, kExperts}, ups == Ups::SharedQ8);
+        } else {
+            m.q4k(bank, {H, kFfn, kExperts}, 0.08F);
+        }
     }
 }
 
 // `two_words`: whatever the model reads, it and its MTP block nearly always say one of two words.
-void write_model(const fs::path& path, bool two_words) {
+void write_model(const fs::path& path, bool two_words, Ups ups) {
     static_assert(H == kFfn); // a down projection's shape is a gate's
     Model m;
     auto& g             = m.gguf;
@@ -292,8 +338,8 @@ void write_model(const fs::path& path, bool two_words) {
     m.q8("output_hc_down.weight", {HC, kRank}, 0.15F);
     m.q8("output_hc_up.weight", {kRank, HC}, 0.2F);
     m.q8("per_layer_token_embd.weight", {kPleDim, kPleHeads * kPleRows}, 1.0F);
-    for (int i = 0; i < kLayers; ++i) { block(m, i, i == kLayers - 1, i == 1); }
-    block(m, kLayers, true, false);
+    for (int i = 0; i < kLayers; ++i) { block(m, i, i == kLayers - 1, i == 1, ups); }
+    block(m, kLayers, true, false, ups);
     const std::string mtp = "blk." + std::to_string(kLayers) + ".nextn.";
     m.q8(mtp + "eh_proj.weight", {2 * H, H}, 0.06F);
     m.f32(mtp + "enorm.weight", {H}, 0.8F, 1.2F);
@@ -392,6 +438,35 @@ void default_scores(const fs::path& artifact) {
                               std::to_string(moved) + " of " + std::to_string(got.size()) +
                               " log-probabilities follow the call");
     }
+}
+
+// `apart` holds the weights of `one`, its up matrices in another format: two banks and two launches
+// of the experts' first stage, whose product is rounded once more on its way. The scores differ by
+// less than those of `one` under the default mode's int8 activations do.
+void same_weights(const fs::path& one, const fs::path& apart) {
+    Model random;
+    const auto tokens = random_tokens(random, 600);
+    const auto run    = [&](const fs::path& artifact, ninferno::ActivationMode mode) {
+        auto options        = exact(artifact, 1, ninferno::KvCacheStorage::BFloat16);
+        options.activations = mode;
+        options.purpose     = ninferno::EnginePurpose::CausalScoring;
+        ninferno::Engine engine(options);
+        return engine.score_tokens(tokens, 1);
+    };
+    const auto distance = [](const std::vector<float>& a, const std::vector<float>& b) {
+        double sum = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) { sum += std::abs(double(a[i]) - b[i]); }
+        return sum / static_cast<double>(a.size());
+    };
+    const auto exact_one = run(one, ninferno::ActivationMode::Exact);
+    const double fast    = distance(run(one, ninferno::ActivationMode::Fast), exact_one);
+    const double exact_apart = distance(run(apart, ninferno::ActivationMode::Exact), exact_one);
+    const double fast_apart  = distance(run(apart, ninferno::ActivationMode::Fast), exact_one);
+    check(exact_apart > 0 && exact_apart < fast && fast_apart < 2 * fast,
+          "experts of two formats, the same weights: the scores lie " +
+              std::to_string(exact_apart) + " apart under exact and " +
+              std::to_string(fast_apart) + " by default; those of one format " +
+              std::to_string(fast) + " by default");
 }
 
 struct Answer {
@@ -575,8 +650,8 @@ int main() {
     int result = 1;
     try {
         fs::create_directories(root);
-        const auto made = [&](const std::string& name, bool two_words) {
-            write_model(root / (name + ".gguf"), two_words);
+        const auto made = [&](const std::string& name, bool two_words, Ups ups = Ups::Q4) {
+            write_model(root / (name + ".gguf"), two_words, ups);
             ninferno::convert::ConvertOptions options;
             options.model      = root / (name + ".gguf");
             options.recipe     = "qwen4_published";
@@ -593,6 +668,10 @@ int main() {
         closed_prompts(small);
         ended_turns(made("two-words", true));
         default_scores(small);
+        const fs::path apart = made("apart", false, Ups::SharedQ8);
+        same_weights(made("one", false, Ups::SharedQ4), apart);
+        scores(apart, ninferno::KvCacheStorage::Int8Group64, "two formats, INT8");
+        default_scores(apart);
         result = failures == 0 ? 0 : 1;
     } catch (const std::exception& error) { std::cerr << "error: " << error.what() << '\n'; }
     std::error_code ignored;

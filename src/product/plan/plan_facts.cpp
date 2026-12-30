@@ -1089,7 +1089,7 @@ private:
     // the formats' kept policy only where a bank has none (or a bank is missing).
     static bool layer_allows_a8(const Layer& l) {
         if (l.gate_up.seen && l.down.seen) {
-            switch (layer_policy(l.gate_up, l.down)) {
+            switch (layer_policy(first_banks(l), l.down)) {
             case runtime::PlanExpertPolicy::A16Only:
                 return false;
             case runtime::PlanExpertPolicy::AllowA8:
@@ -1102,7 +1102,7 @@ private:
         // One bank known A16-only makes the layer A16 whatever the other records
         // (ops::moe_policy), even where the other's policy is unknown (codex on #792), and a bank
         // one of whose objects records A16Only is A16 even where another records none (#796).
-        if ((l.gate_up.seen && l.gate_up.a16) || (l.down.seen && l.down.a16)) { return false; }
+        if ((l.gate_up.seen && first_banks(l).a16) || (l.down.seen && l.down.a16)) { return false; }
         return l.kept_a8;
     }
     std::map<std::string, Layer> layers_;
