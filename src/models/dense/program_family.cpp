@@ -354,13 +354,15 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
         tap = rounds().prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
     }
 
+    // A scoring pass at a round's width (ops::ScopedSpeedRoutesOnly) runs as a round does.
+    const Activations activations =
+        ops::prefill_routes_active() ? Activations::Prompt : Activations::Recorded;
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
     {
         auto scope          = core.work.scope();
         const Tensor normed = pass_.forward(
             core.work, device_ids, positions, {.layers = layers}, session_context(core),
-            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Prompt,
-            tap ? &*tap : nullptr);
+            {.max_visible_keys = base + len, .max_tokens = t}, activations, tap ? &*tap : nullptr);
         CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
                                    cudaMemcpyDeviceToDevice, s));
     }

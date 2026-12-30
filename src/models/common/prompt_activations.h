@@ -33,6 +33,7 @@ struct PromptInt8Measurement {
 inline constexpr PromptInt8Measurement kPromptInt8Measurements[] = {
     // Muse Glimmer 1.5 30B NVFP4 (decision 297).
     {"muse_glimmer_text", QType::NVFP4, "RTX 4090", 0.00086, 0.00109, 0.17},
+    {"muse_glimmer_text", QType::NVFP4, "RTX 5090", 0.01684, 0.01724, 0.29},
 };
 
 // A unit of KL divergence in shares of a request's time, as the configuration choice weighs the
