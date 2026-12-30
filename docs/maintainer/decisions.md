@@ -13601,7 +13601,7 @@ kernel's time from its first CTA to its last, and the share of its CTAs that beg
 - A kernel that asks for a split of its own has its L1, and waits for it: on the RTX 30 and 40 until the neighbour is over, on the RTX 50 on the SMs the neighbour holds.
 - The clocks are read in the kernel: ncu runs kernels one after another and cannot show it.
 
-**Decision.** Where the shared expert of a call runs as passes of the exact ring (`shared_in_ring_passes`: the invariant profile, a call of more than 48 tokens, a format the ring reads), it runs on the call's own stream
+**Decision.** Where the shared expert of a call runs as passes of the exact ring (`shared_in_ring_passes`: the invariant profile, a call of more than 48 tokens, a format the ring reads; of a gate and an up in two formats, decision 313, one of the two is enough), it runs on the call's own stream
 behind the down stage. Everything else keeps its stream, rounds and `fast` too. The sums have no order there (decision 124), so the bytes stay.
 
 **Whole prompts**, three of 23 thousand tokens under `exact`, tokens a second, both arms with decision 316, two servers each, the texts the same:
