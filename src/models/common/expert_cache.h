@@ -46,8 +46,8 @@ inline constexpr int kExpertCpuMinMisses = 4;
 class ExpertCache {
 public:
     // `layers`: the MoE layers whose banks are mapped host memory; each gets its tables, staging
-    // and device cache attached. `bytes`: the VRAM the slots take (split evenly over the layers;
-    // whole experts). `cpu`: the CPU computes a share of a staged call's misses (EngineOptions::
+    // and device cache attached. `bytes`: the VRAM the slots take (the same share of
+    // every layer's experts, whole ones). `cpu`: the CPU computes a share of a staged call's misses (EngineOptions::
     // expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds without CPU dots).
     // Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
     // `backing`: the artifact a layer's banks were bound from; a layer whose banks it left in the

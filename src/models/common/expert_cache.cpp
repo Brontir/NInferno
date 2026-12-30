@@ -76,15 +76,22 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         table_entries_ += ops::kExpertPlanes * static_cast<std::size_t>(l.experts);
         layers_.push_back(std::move(l));
     }
-    // Slots: the bytes split evenly over the layers, whole experts (a slot keeps its layer's
-    // size: an expert only ever moves into a slot of its own layer).
-    const std::size_t per_layer = bytes / layers_.size();
-    std::size_t arena           = 0;
+    // Slots: the same share of every layer's experts, whole ones (a slot keeps its layer's size: an
+    // expert only ever moves into a slot of its own layer). Not the same bytes: a miss costs its
+    // expert's bytes and a slot takes them, so what counts is how often an expert is asked for. An
+    // MTP block with 16-bit experts beside NVFP4 layers held 15 % of them by bytes, and missed
+    // nearly every one.
+    std::size_t banks_bytes = 0;
+    for (const auto& l : layers_) {
+        banks_bytes += static_cast<std::size_t>(l.experts) * l.slot.bytes;
+    }
+    const double share =
+        std::min(1.0, static_cast<double>(bytes) / static_cast<double>(banks_bytes));
+    std::size_t arena = 0;
     std::vector<std::size_t> offset(layers_.size());
     for (std::size_t i = 0; i < layers_.size(); ++i) {
         auto& l = layers_[i];
-        const auto n =
-            std::min<std::size_t>(per_layer / l.slot.bytes, static_cast<std::size_t>(l.experts));
+        const auto n = static_cast<std::size_t>(share * l.experts);
         l.expert_of.assign(n, -1);
         offset[i] = arena;
         arena += n * l.slot.bytes;
