@@ -372,6 +372,9 @@ int main() {
     std::vector<RecordedCall> calls;
     std::vector<TileRound> rounds;
     start(directory.path(), "1.0", true); // for the rounds: a companion beside them
+    // Its route there is another than without one where the ranking puts the ring tile first: the
+    // rounds decide about the tile beside a companion.
+    const auto beside = selected();
     {
         DenseCallRecorder recorder;
         generic::linear(x, layers.front().weight, out, problem.policy, &workspace, stream);
@@ -453,7 +456,10 @@ int main() {
     start(directory.path(), "2.0");
     check(kept(), "another driver's winners are none of this one's");
     start(directory.path(), "1.0", true);
-    check(kept(), "nor is one timed without a companion a winner for rounds beside one");
+    const auto kept_beside = [&] {
+        return !duel_result({problem, kTokens}) && selected().route == beside.route;
+    };
+    check(kept_beside(), "nor is one timed without a companion a winner for rounds beside one");
     if (!rounds.empty()) { // a board the ring tile runs on
         const TileRound& one = rounds[0];
         const auto kind      = [&](int lanes, int tokens) {
@@ -474,7 +480,7 @@ int main() {
                 seconds);
             return tiles;
         };
-        check(timed(90, 0).rounds == 0 && kept(), "no round is timed past the seconds");
+        check(timed(90, 0).rounds == 0 && kept_beside(), "no round is timed past the seconds");
         report = quiet_start(calls, stream);
         check(report.held == 1, "a call no round has judged is dueled");
         start(directory.path(), "3.0", true);
