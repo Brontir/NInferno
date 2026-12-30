@@ -13509,6 +13509,44 @@ At one row the experts are the smaller part of that: 80 mixers of the hyper-conn
 
 **What would reverse it.** More files of this kind, or a pair of formats that many people run: then the kernel with two decoders pays for itself.
 
+## 314. The tokens a checkpoint holds back leave the logits before anything reads them (30.12, Gemma 4 12B on RTX 3060, 3090 and 4070 Ti; #2279)
+
+**Question.** Google's `generation_config.json` of Gemma 4 12B lists two tokens in `suppress_tokens`: `<audio|>` and its neighbour are never to be generated. We read that key nowhere.
+On an RTX 3090 with fast activations and FP8 keys the model wrote one in the middle of a list of rivers, and the reader got "9.a - Russia". It is the file, not a wrong product: exact
+activations give the token 3 to 5 % at that place, so with sampling any board could write it. Where does the ban belong?
+
+**Decision.** In the logits, behind the head and its soft cap and before the first reader: `ops::suppress_tokens` writes -1e20 into the listed rows of every column, the value a
+`logit_bias` of -100 gives. So one write serves the argmax, the draws, penalties, a grammar's mask, the log probabilities a client asks for and the verify of drafts. The shared rounds call it
+(ordinary decode, the prompt's last call, MTP and block rounds), so every family has it. A request's own `logit_bias` cannot lift such a token. The scorer does not call it: a perplexity is of
+the text as it is.
+
+Two places need the list itself. The pruned output head (`ops/pruned_head.h`) takes its bar from the best rows, and a row that is overwritten later would set one above rows that are read:
+`HeadReading::suppress` keeps those out. And a drafter's own head leaves them out too, or its round would end there; the assistant of Gemma 4 has a shortlist of 98,304 rows, so the tokens are
+looked up in it. A ranked draft head of the Qwen family may still draft one, which the verify refuses: no checkpoint of that family has the key.
+
+**Files.** An artifact made from safetensors carries the whole `generation_config.json` and needs no conversion. From a GGUF the converter now takes `tokenizer.ggml.suppress_tokens`; revision
+16 converts Gemma 4 12B's artifacts from GGUFs again (8 s for 7 GB) and no others. Of 37 checkpoints and 87 GGUF files on our boards only the 12B's have the key. None has `begin_suppress_tokens`,
+`bad_words_ids`, forced tokens or a repetition penalty.
+
+**Checked.** `ninferno_suppress_tokens_test`: logits whose whole weight lies on a listed token, read by the argmax, greedy and sampled draws, a `logit_bias` of +100 for it, a mask that allows
+it, twenty top log probabilities, and a round that drafted it. `ninferno_suppress_tokens_real_test` holds back the six tokens a model writes most often (the comma, the full stop, the line
+break), so that almost every round meets one: Gemma 4 12B and Qwen3.8 27B answer without them, plain, with MTP, sampled and four at once, and under exact activations the drafted answers are the
+plain ones. The question that showed it, asked again on the RTX 3090:
+the worst of its 320 tokens lies 0.44 nats under exact's best, it was 3.01, and the other four texts are the same to the token.
+
+**Price.** Rounds of Gemma 4 12B NVFP4 on an RTX 3090 with its list against none, the same binary, two starts a side in turn.
+
+| requests | drafts | with none | with the list | |
+|---:|---|---:|---:|---:|
+| 1 | none | 11.685 ms | 11.674 ms | -0.09 % |
+| 1 | MTP, 4 | 14.342 ms | 14.353 ms | +0.08 % |
+| 8 | none | 14.826 ms | 14.833 ms | +0.04 % |
+| 8 | MTP, 3 (32 columns) | 23.452 ms | 23.472 ms | +0.09 % |
+
+The starts of one side differ by up to 0.76 %.
+
+**What would reverse it.** A family whose checkpoint lists hundreds of such tokens: the pruned head takes eight and otherwise computes every row.
+
 ## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
 
 **Question.** gpt-oss 20B (GGUF, MXFP4) starts with DFlash at three drafts on the RTX 5090. Forty-eight sampled chats at eight requests ran at 1,322 tok/s with it and at 1,455 without. The price of a round is

@@ -14,6 +14,7 @@
 #include "ninferno/ops/prepare_ragged_prefix.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scatter.h"
+#include "ninferno/ops/suppress_tokens.h"
 #include "runtime/contract/timing.h"
 
 #include <algorithm>
@@ -119,6 +120,8 @@ auto ordinary_batch_body(OrdinaryBatchContext& state, std::int32_t batch_size,
                                    state_destinations, envelope, hidden, logits);
         ops::scatter(hidden, state_destinations, state.continuation_hidden_store,
                      state.execution.device.stream);
+        ops::suppress_tokens(logits, state.execution.model.traits().suppressed_tokens,
+                             state.execution.device.stream);
         ops::sample(logits, sampled,
                     dimension(qwen3_5::detail::qwen_parameters(state.execution)
                                   .model.resources()

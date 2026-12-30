@@ -3,6 +3,7 @@
 #include "artifact/reader.h"
 #include "models/common/config_json.h"
 
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <optional>
@@ -21,6 +22,17 @@ Drafter::~Drafter() = default;
 
 std::uint64_t Drafter::device_bytes() const noexcept {
     return backing_ ? backing_->materialized.stats().device_capacity_bytes : 0;
+}
+
+std::vector<TokenId> Drafter::head_rows(std::span<const TokenId> tokens) const {
+    if (shortlist_.empty()) { return {tokens.begin(), tokens.end()}; }
+    std::vector<TokenId> rows;
+    for (std::size_t row = 0; row < shortlist_.size(); ++row) {
+        if (std::find(tokens.begin(), tokens.end(), shortlist_[row]) != tokens.end()) {
+            rows.push_back(static_cast<TokenId>(row));
+        }
+    }
+    return rows;
 }
 
 std::unique_ptr<Drafter> Drafter::load(const std::filesystem::path& path, DeviceContext& device,
@@ -69,8 +81,8 @@ std::unique_ptr<Drafter> Drafter::load(const std::filesystem::path& path, Device
     if (c.head_rows != c.vocab_size) {
         head_ids =
             demands.direct("text/head_token_ids", {std::uint64_t(c.head_rows)}, QType::INT32);
-        const auto values = demands.values(*head_ids, QType::INT32).integers();
-        validate_token_ids(values, static_cast<std::uint32_t>(c.vocab_size),
+        drafter->shortlist_ = demands.values(*head_ids, QType::INT32).integers();
+        validate_token_ids(drafter->shortlist_, static_cast<std::uint32_t>(c.vocab_size),
                            "gemma4 drafter head_token_ids");
     }
     const Id final_norm = demands.direct("text/final_norm", {h}, QType::BF16);

@@ -816,7 +816,8 @@ llama.cpp-style base URLs.
   offsets in `[-100,100]`, added to the logit before the penalties and the sampler; -100 bans the
   token: it loses to every token that is not banned, whatever its logit or the penalties (where an
   output constraint allows only banned tokens, one of those is still picked). A token id past the model's vocabulary is refused with 400; zero offsets are
-  dropped. Speculative verification samples from the same biased logits.
+  dropped. The tokens the checkpoint itself holds back (`suppress_tokens` in its
+  `generation_config.json`) stay out, whatever their offset. Speculative verification samples from the same biased logits.
 - `logprobs` and `top_logprobs` (Chat Completions; `top_logprobs` in `[0,20]`, nonzero only with
   `logprobs:true`): each output token's log probability, its text and bytes, and its most likely
   alternatives in `choices[0].logprobs.content`. They are vLLM's raw log probabilities: a
