@@ -13462,7 +13462,7 @@ Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, stre
 - Every tier has the stage: the register MMA, R8, the grouped W4A8, Volta's HMMA. Two banks take R8 only where both read the activation in one order of blocks. Which plan runs is asked as before, of both banks.
 - The price, the bytes a call reads, the timing at a start and the plan before a download count two launches.
 - It holds for every family whose converter lists gates and ups a matrix each (the Qwen mixtures, dense decoders with experts). Files that keep the two in one tensor (Gemma 4 26B, Inkling 2) have one format by construction.
-- `--expert-offload` refuses such a file in a sentence, and the plan does not offer it (#2281).
+- `--expert-offload` refused such a file until decision 323 (#2281).
 
 Conversion revision 15: only an artifact from a GGUF whose experts were stored a matrix at a time is made again, at the next start.
 
@@ -13600,3 +13600,21 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
+
+## 323. The expert offload moves an expert as three pieces where its gate and up matrices have two formats (31.12, unsloth's Qwen4 files of 28 December; #2281)
+
+**Question.** Decision 313 runs experts whose gates and ups are two banks. The offload's cache moved an expert as six planes, three of gate/up and three of down, and refused such a file: UD-IQ2_XXS, UD-IQ1_M and
+UD-IQ1_S of Qwen4-35B-A3B, the small ones, which are what somebody with 8 or 12 GB takes the offload for.
+
+**Decision.** An expert has nine planes (`ops::kExpertPlanes`), the last three those of the ups where they are a bank of their own and empty elsewhere. One struct says what a slot holds and where (`ops::moe_expert_slot`);
+the cache, the staging, the prestaging, the prefetch and the readers of banks left in the file all take it from there. The copying kernels go over six planes for a file of one format, as before. `MoeWeights::up_experts` is
+the ups' table, and the second launch of the first stage reads it. No kernel is new. `--expert-cpu` stays off for such a file: the pool reads gate and up as one bank.
+
+**Found on the way.** The planes of a bank in fragment order whose format keeps its blocks whole (Q4_K, Q5_K) counted zero bytes when the weight named a scale plane. They are one plane now.
+
+**Checked.** Ten pairs of formats at 1 to 33 tokens: experts at shuffled places, half of them in host memory, staged, cached, prestaged and fetched from a file give the bytes of the banks as stored. Qwen4 UD-IQ2_XXS, RTX 4070 Ti
+SUPER, ten greedy answers of 160 tokens: the same texts with every expert on the GPU, with a cache of 6,000 MiB and with one of 3,000.
+
+@@TABLE@@
+
+**What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
