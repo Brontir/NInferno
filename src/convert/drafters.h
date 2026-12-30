@@ -191,6 +191,9 @@ struct NamedDrafter {
     // weights), once a caller found it: the conversion is then the default one (no content option),
     // its drafter the registry's. "" unknown or another drafter.
     std::string registry_drafter;
+    // That drafter's repo@revision: an artifact another one was built into (an earlier registry's)
+    // is converted again for it. "" with registry_drafter "".
+    std::string registry_source;
     // The commit it was checked at before the conversion (ninferno-serve's check before the
     // download, ninferno-convert's listing): it keys the conversion and is the commit fetched when
     // no revision was named. "" unknown.

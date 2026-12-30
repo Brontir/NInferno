@@ -241,6 +241,7 @@ ModelSource resolve_model_source(const ServeOptions& options,
         acquire.named_drafter           = convert::parse_named_drafter(options.named_drafter);
         if (acquire.named_drafter) {
             acquire.named_drafter->registry_drafter = checked.registry_drafter;
+            acquire.named_drafter->registry_source  = checked.registry_source;
             acquire.named_drafter->commit           = checked.commit;
         }
     }

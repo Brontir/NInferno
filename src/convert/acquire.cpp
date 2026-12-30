@@ -1675,6 +1675,19 @@ static AcquiredModel acquire(const std::string& spec, AcquireOptions options) {
             say(options, "converting " + fetched.repo + " again: " + outdated_text(out.artifact));
             remove_artifact(out.artifact);
         }
+        // The registry's drafter asked for by name, and the artifact holds the one an earlier
+        // registry named (attach_drafters keeps that one's name; a start that names none keeps it).
+        if (options.named_drafter && !options.named_drafter->registry_source.empty() &&
+            complete(out.artifact, false)) {
+            const NamedDrafter& named = *options.named_drafter;
+            const HubRevision built   = built_from(
+                artifact::Reader(out.artifact).directory().provenance, named.registry_drafter);
+            if (!built.empty() && !built.same_as(HubRevision::parse(named.registry_source))) {
+                say(options, "converting " + fetched.repo + " again: it was converted with " +
+                                 built.id() + ", --drafter names " + named.registry_source);
+                remove_artifact(out.artifact);
+            }
+        }
         if (complete(out.artifact, false)) {
             refresh_drafters(options, out.artifact);
             const auto action =

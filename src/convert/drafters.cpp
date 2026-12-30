@@ -1580,8 +1580,8 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     if (d.compatible && !built.empty() && !built.same_as(declared)) {
                         const std::string why =
                             "the artifact was converted with " + built.id() + ", " + declared.id() +
-                            " is taken when the model is converted again (remove " +
-                            target_artifact.string() + " to have the next start do it)";
+                            " is taken when the model is converted again (a start with --drafter " +
+                            declared.id() + " does it)";
                         if (d.required) {
                             d.status = "not in the artifact: " + why;
                         } else {
