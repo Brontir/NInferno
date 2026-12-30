@@ -1341,7 +1341,7 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 constexpr double kRingClock = 1.1;
 
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
-                       int T, double bytes, int schedule, int together) {
+                       int T, double bytes, int schedule) {
     namespace g              = detail::generic;
     const g::RingCodec shape = g::ring_codec(codec);
     const g::RingWork work   = g::ring_work(codec);
@@ -1370,11 +1370,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     // stream's launch.
     const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
     const double quantizer =
-        direct ? 0.0
-               : (launch_ns(c, s,
-                            g::ring_quantizer_ctas(k, T * together, tile.planes == 2 ? 0 : parts)) +
-                  behind) /
-                     together;
+        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, T, parts)) + behind;
     const double launch = launch_ns(c, s, grid.ctas);
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)
@@ -1404,17 +1400,9 @@ std::optional<double> price_ring(const Card& c, const Settings& s, const Call& c
     const double rows  = gated ? std::ceil(call.n / 8.0) * 16.0 : call.n;
     const double bytes = call.n * (gated ? 2.0 : 1.0) * call.k * bits / 8.0;
     double ns = 0;
-    for (int left = std::max(call.tokens, 1); left > 0;) {
-        const int pass     = g::ring_next_pass(schedule, left);
-        const g::RingCodec shape = g::ring_codec(*codec);
-        const g::RingTile tile =
-            g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, pass), call.k, c.cc);
-        const int together =
-            g::ring_batch_passes(schedule, left, g::ring_pass_bytes(shape, tile, call.k, c.cc),
-                                 static_cast<std::size_t>(c.l2));
-        ns +=
-            together * price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule, together);
-        left -= pass * together;
+    for (int left = std::max(call.tokens, 1), pass = 0; left > 0; left -= pass) {
+        pass = g::ring_next_pass(schedule, left);
+        ns += price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule);
     }
     return ns;
 }
