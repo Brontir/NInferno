@@ -851,8 +851,7 @@ int main() {
                     both.joint_scale["mtp:3"][c]     = 0.9;
                     both.joint_scale["dflash2:7"][c] = 0.9;
                 }
-                const auto subject =
-                    pr::subject_of_mode(subject_of(both), sp::Mode::DFlash2);
+                const auto subject = pr::subject_of_mode(subject_of(both), sp::Mode::DFlash2);
                 const auto drafter = pr::served_speculation(subject, false, false);
                 const auto keep    = [&](std::uint32_t contexts) {
                     return pr::pool_rule(
