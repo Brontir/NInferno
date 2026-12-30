@@ -210,8 +210,10 @@ bool ExecutorStallMonitor::update(const ninferno::RuntimeStats& stats,
         progress_      = progress;
         last_progress_ = now;
         stalled_       = false;
+        without_progress_ = std::chrono::milliseconds(0);
         return false;
     }
+    without_progress_ = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_progress_);
     stalled_ = threshold_.count() > 0 && now - last_progress_ >= threshold_;
     return stalled_;
 }

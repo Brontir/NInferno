@@ -170,7 +170,7 @@ struct SequencePlanningInputs {
     std::uint32_t context_limit       = 0;        // SpeculativeOptions::context_limit
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
-    double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
+    double shared_trip_floor          = 1.0; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
@@ -220,7 +220,7 @@ struct SequencePlanImpl {
     std::uint32_t context_limit       = 0;        // SpeculativeOptions::context_limit
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
-    double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
+    double shared_trip_floor          = 1.0; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window

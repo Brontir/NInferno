@@ -53,13 +53,17 @@ public:
                     throw std::runtime_error("explicit groups overlap or include a shared alias");
                 }
             }
-            emit(names);
+            if (!emit_halves(names)) { emit(names); }
             for (const auto name : names) { used[name] = true; }
         }
         for (const auto& names : model_.packing_groups) {
             if (std::any_of(names.begin(), names.end(), [&](std::size_t i) {
                     return used[i] || recipe_.alias[i] || recipe_.separate[i];
                 })) {
+                continue;
+            }
+            if (emit_halves(names)) {
+                for (const auto name : names) { used[name] = true; }
                 continue;
             }
             // The whole group, else its longest leading run of two or more that packs: a GGUF
@@ -156,6 +160,27 @@ private:
             const auto& selection = recipe_.selections[i];
             return selection.format == first.format && selection.method == first.method;
         });
+    }
+
+    // A routed experts' gate/up bank whose gates and ups have two formats (a GGUF mixed tensor by
+    // tensor, unsloth's Qwen4 IQ1 and IQ2 files of 28 December 2026): all the gates in one parent
+    // and all the ups in another, which the MoE Op reads as two banks (ops MoeWeights::up). Whether
+    // it was one.
+    bool emit_halves(const std::vector<std::size_t>& names) {
+        if (names.size() < 2 || names.size() % 2 != 0 || compatible(names)) { return false; }
+        std::vector<std::size_t> gates, ups;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const std::string& name = model_.parameters[names[i]].name;
+            if (name.find("/experts/") == std::string::npos ||
+                !name.ends_with(i % 2 == 0 ? "/gate" : "/up")) {
+                return false;
+            }
+            (i % 2 == 0 ? gates : ups).push_back(names[i]);
+        }
+        if (!packable(gates) || !packable(ups)) { return false; }
+        emit(gates);
+        emit(ups);
+        return true;
     }
 
     void emit(const std::vector<std::size_t>& names) {
