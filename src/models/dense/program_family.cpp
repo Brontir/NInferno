@@ -354,12 +354,12 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
         tap = rounds().prefill_tap(state.dflash->prefill_features.slice(1, 0, t), core.work, s);
     }
 
-    // Of a call inside a prompt nothing but the last output is read: a request closed behind it
-    // goes on from there. The prompt's last call, one that ends on a capture and one that passes
-    // some are computed whole, so that a first token follows from the kernels of its call's width.
-    const bool captured    = split_frontier && *split_frontier == base + len;
-    const bool last_output = purpose_ != EnginePurpose::CausalScoring && !is_last && !captured &&
-                             state.passed_frontiers.empty() && !(tap && tap->slots.back() >= 0);
+    const bool last_output =
+        reads_last_output_alone({.scores          = purpose_ == EnginePurpose::CausalScoring,
+                                 .ends_prompt     = is_last,
+                                 .ends_capture    = split_frontier && *split_frontier == base + len,
+                                 .passes_captures = !state.passed_frontiers.empty(),
+                                 .taps_last_layer = tap && tap->slots.back() >= 0});
     // A scoring pass at a round's width (ops::ScopedSpeedRoutesOnly) runs as a round does.
     const Activations activations =
         ops::prefill_routes_active() ? Activations::Prompt : Activations::Recorded;

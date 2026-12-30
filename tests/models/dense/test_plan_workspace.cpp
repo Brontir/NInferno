@@ -1062,6 +1062,20 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
     cuda_check(cudaFree(buffer), "the buffer");
 }
 
+// Which of a prompt's calls run the last layer past its keys for one token (dense/target.h): the
+// ones inside it that nobody reads.
+void last_output_alone() {
+    check(dense::reads_last_output_alone({}), "a call inside a prompt is read at its end alone");
+    check(!dense::reads_last_output_alone({.scores = true}), "a scored call is read whole");
+    check(!dense::reads_last_output_alone({.ends_prompt = true}),
+          "the prompt's last call is whole");
+    check(!dense::reads_last_output_alone({.ends_capture = true}), "a capture's call is whole");
+    check(!dense::reads_last_output_alone({.passes_captures = true}),
+          "a call that passes captures is whole");
+    check(!dense::reads_last_output_alone({.taps_last_layer = true}),
+          "a drafter that taps the last layer reads every token");
+}
+
 int main() {
     try {
         // The plan's workspace query (and the tokenizer's), as ninferno-serve registers them.
@@ -1104,6 +1118,7 @@ int main() {
                                             .mlp        = art::ActivationPolicy::AllowA8});
         };
         const auto muse = [&] { return nvfp4("muse_glimmer_text"); };
+        last_output_alone();
         prompt_activations(muse(), nvfp4("llama"), llama());
         const std::vector<Case> cases = {
             {"Inkling-2-Mini Q8_0, RTX 4070 Ti, ctx 32k, chunk 1024, 1 stream", inkling, 200058,
