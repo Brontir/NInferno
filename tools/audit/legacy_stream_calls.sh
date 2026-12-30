@@ -25,6 +25,7 @@ src/core/arena.cu|5|DeviceBuffer::fill/copy_from_host/copy_to_host: startup and 
 src/artifact/materializer.cpp|1|--debug-poison fill of the weight arena, followed by cudaDeviceSynchronize before the first upload
 src/core/paged_kv_cache.cpp|1|--debug-poison fill at pool construction, followed by cudaDeviceSynchronize
 src/models/qwen3_5/execution/parameters.cpp|1|Qwen4 load: the FP32 norm vectors read once to convert them to BF16, after cudaDeviceSynchronize, before any stream work of the program
+src/models/qwen3_5/state/state_image.cpp|1|the paged rings' block table, written once at the pool's construction; the default stream settled before any stream reads it
 src/models/common/expert_cache.cpp|10|expert offload cache construction at load (Qwen Parameters, Gemma 4 Model::load): fills, the table upload, the file readers' state and the first slot fills, settled by cudaDeviceSynchronize at the end of the constructor before any Engine stream work
 src/models/common/layer_dump.h|1|the debug layer dump (dense, Gemma 4, Qwen): D2H after cudaDeviceSynchronize
 src/models/gemma4/target.cu|1|NINFERNO_GEMMA4_DUMP: the first position of a dumped pass, after cudaStreamSynchronize
@@ -37,7 +38,7 @@ tests/artifact/test_materialization.cpp|11|D2H after materialize, which synchron
 tests/models/qwen3_5/test_dflash_prefill_real.cpp|3|cache and block-table D2H, every prefill synchronizes device.stream first
 tests/models/qwen3_5/test_context_store.cpp|2|block-table and StateImage D2H, every caller synchronizes the stream that wrote them first
 tests/models/qwen3_5/test_loading_real.cpp|1|D2H after materialize_model, which synchronizes its transfer stream
-tests/models/qwen3_5/test_state_image.cpp|2|expect_bytes and expect_rows D2H, every caller synchronizes device.stream first
+tests/models/qwen3_5/test_state_image.cpp|5|expect_bytes and expect_rows D2H, every caller synchronizes device.stream first; PagedRings reads the table and the planes after device.synchronize() and settles the default stream after it writes them
 tests/ops/test_dsa.cpp|3|positions and guard before a replay on a cudaStreamCreate (blocking) stream, idle since the last cuda_synchronize; the timed run fills its keys before any launch
 tests/ops/test_fp8_e4m3.cu|1|D2H after the widening kernel on the same legacy stream; the test makes no other stream
 tests/ops/test_gemma4_attention_fp8.cu|4|zero fills on the legacy stream before the appends and launches on the same stream (stream nullptr)

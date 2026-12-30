@@ -89,8 +89,7 @@ struct Config {
 // workspace, one place for all lanes and layers: 32 MiB for that model and chunk.
 //
 // 65 is what 17 pages of 64 rows have beside a window of 1,024: the Engine keeps a lane's rings in
-// pages (KvRingSpec::table_blocks). No round is so wide, and the calls that are cost the same with
-// their rows apart.
+// pages (KvRingSpec::table_blocks). A prompt's call over more columns keeps its rows apart.
 inline constexpr std::uint32_t kRingCallTokens = 65;
 
 [[nodiscard]] Config parse_config(const artifact::Json& text_config);

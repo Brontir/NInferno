@@ -564,6 +564,7 @@ struct PagedRings {
                 if (write) {
                     CUDA_CHECK(
                         cudaMemcpy(plane->data, host.data(), host.size(), cudaMemcpyHostToDevice));
+                    CUDA_CHECK(cudaStreamSynchronize(nullptr));
                 }
             }
         }

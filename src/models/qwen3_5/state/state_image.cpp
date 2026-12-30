@@ -613,6 +613,8 @@ StateImageDevicePool::StateImageDevicePool(DeviceSpan backing, const StateImageD
             }
             CUDA_CHECK(cudaMemcpy(bound.table.data, table.data(), bound.table.bytes(),
                                   cudaMemcpyHostToDevice));
+            // A small copy may return before it lands, and no device stream waits for this one.
+            CUDA_CHECK(cudaStreamSynchronize(nullptr));
         }
     }
     if (layout.history) {
