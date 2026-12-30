@@ -748,7 +748,8 @@ Maintained templates used by the official examples:
 - Use your own Jinja file to change the artifact's default template. A startup
   [`--chat-template FILE`](cli.md#thinking-controls) overrides the stored template.
 - `generation_config.json` is preserved. Sampling presets stay determined by the architecture and
-  explicit application/request settings.
+  explicit application/request settings. The tokens its `suppress_tokens` lists are never generated
+  (a GGUF names them in `tokenizer.ggml.suppress_tokens`).
 
 Files:
 

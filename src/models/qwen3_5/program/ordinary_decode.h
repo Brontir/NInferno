@@ -10,6 +10,7 @@
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
 #include "ninferno/ops/scatter.h"
+#include "ninferno/ops/suppress_tokens.h"
 
 #include <cuda_runtime.h>
 
@@ -53,6 +54,7 @@ ordinary_decode_body(OrdinaryBatchContext& state, std::int32_t batch_size,
         CUDA_CHECK(
             cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(), cudaMemcpyDeviceToDevice, s));
         head(core.work, hidden, logits);
+        ops::suppress_tokens(logits, core.model.traits().suppressed_tokens, s);
         ops::scatter(hidden, destinations, state.continuation_hidden_store, s);
         ops::sample(logits, sampled, public_tokens, io.sampling, positions,
                     ops::kSamplePurposeDecode, core.work, s);

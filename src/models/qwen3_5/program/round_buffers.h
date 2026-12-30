@@ -92,6 +92,9 @@ struct MtpDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> base_frontiers{};
     std::array<std::int32_t, kMaximumConcurrency> remaining_budgets{};
+    // The most drafts a row's next round takes: a depth its request named. Its chain ends there
+    // where chains stop themselves (ops::draft_chain_continue).
+    std::array<std::int32_t, kMaximumConcurrency> draft_caps{};
     std::array<std::int32_t, kMaximumConcurrency> current_extents{};
     std::array<std::int32_t, kMaximumConcurrency> verify_extents{};
     std::array<std::int32_t, kMaximumConcurrency> target_valid_columns{};
@@ -336,6 +339,7 @@ struct MtpDecodeState {
     Tensor anchors;
     Tensor base_frontiers;
     Tensor remaining_budgets;
+    Tensor draft_caps;
     Tensor current_extents;
     Tensor verify_extents;
     Tensor target_valid_columns;

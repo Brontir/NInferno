@@ -22,6 +22,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ninferno::models::dense {
@@ -29,12 +30,14 @@ namespace detail {
 
 DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDrafter* drafter,
                                DeviceContext& device, std::int32_t public_tokens,
-                               ActivationMode activations, EnginePurpose purpose)
+                               std::vector<TokenId> suppressed_tokens, ActivationMode activations,
+                               EnginePurpose purpose)
     : model_(model), c_(model.config()), pass_(model, device),
       invariant_(activations == ActivationMode::Exact), purpose_(purpose),
       traits_{.hidden             = c_.hidden_size,
               .output_rows        = c_.vocab_size,
               .public_tokens      = public_tokens,
+              .suppressed_tokens  = std::move(suppressed_tokens),
               .weight_bytes       = model.device_bytes() + (drafter ? drafter->device_bytes() : 0),
               .draft_feature_rows = drafter ? drafter->weights().feature_projection.weight.k : 0,
               // The target's positions, and its drafter's when the drafter records a limit.
@@ -63,11 +66,12 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
     }
     if (drafter != nullptr) {
         rounds_.emplace(*drafter, static_cast<const speculation::BlockTarget&>(*this),
-                        speculation::BlockShape{.hidden        = c_.hidden_size,
-                                                .logits        = c_.vocab_size,
-                                                .layers        = c_.layers,
-                                                .places        = c_.layers,
-                                                .public_tokens = public_tokens});
+                        speculation::BlockShape{.hidden            = c_.hidden_size,
+                                                .logits            = c_.vocab_size,
+                                                .layers            = c_.layers,
+                                                .places            = c_.layers,
+                                                .public_tokens     = public_tokens,
+                                                .suppressed_tokens = traits_.suppressed_tokens});
     }
 }
 
@@ -453,9 +457,10 @@ StateShape state_shape(const Config& config, const speculation::DFlashConfig* dr
 std::unique_ptr<const qwen3_5::detail::ModelExecution>
 make_program_execution(const Model& model, const speculation::DFlashDrafter* drafter,
                        DeviceContext& device, std::int32_t public_tokens,
-                       ActivationMode activations, EnginePurpose purpose) {
-    return std::make_unique<const detail::DenseExecution>(model, drafter, device, public_tokens,
-                                                          activations, purpose);
+                       std::vector<TokenId> suppressed_tokens, ActivationMode activations,
+                       EnginePurpose purpose) {
+    return std::make_unique<const detail::DenseExecution>(
+        model, drafter, device, public_tokens, std::move(suppressed_tokens), activations, purpose);
 }
 
 } // namespace ninferno::models::dense

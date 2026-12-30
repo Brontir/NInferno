@@ -260,15 +260,15 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
 // One thread for the few rows of a round.
 __global__ void draft_chain_continue_kernel(const float* probabilities, std::int32_t rows,
                                             std::int32_t done, float floor, float row_floor,
-                                            const std::int32_t* run_all, float* held,
-                                            std::int32_t* extents,
+                                            const std::int32_t* caps, const std::int32_t* run_all,
+                                            float* held, std::int32_t* extents,
                                             cudaGraphConditionalHandle next) {
     float sum = 0.0F;
     for (std::int32_t row = 0; row < rows; ++row) {
         if (extents[row] <= done) { continue; }
         const float product = probabilities[row * kBest] * (done == 1 ? 1.0F : held[row]);
         held[row]           = product;
-        if (product >= row_floor) {
+        if (product >= row_floor && caps[row] > done) {
             sum += product;
         } else {
             extents[row] = done;
@@ -287,13 +287,13 @@ __global__ void draft_chain_continue_kernel(const float* probabilities, std::int
 } // namespace
 
 void draft_chain_continue_launch(const Tensor& probabilities, std::int32_t done, float floor,
-                                 float row_floor, const Tensor& run_all, Tensor& held,
-                                 Tensor& extents, cudaGraphConditionalHandle next,
+                                 float row_floor, const Tensor& caps, const Tensor& run_all,
+                                 Tensor& held, Tensor& extents, cudaGraphConditionalHandle next,
                                  cudaStream_t stream) {
     draft_chain_continue_kernel<<<1, 1, 0, stream>>>(
         static_cast<const float*>(probabilities.data), probabilities.ne[1], done, floor, row_floor,
-        static_cast<const std::int32_t*>(run_all.data), static_cast<float*>(held.data),
-        static_cast<std::int32_t*>(extents.data), next);
+        static_cast<const std::int32_t*>(caps.data), static_cast<const std::int32_t*>(run_all.data),
+        static_cast<float*>(held.data), static_cast<std::int32_t*>(extents.data), next);
     CUDA_CHECK(cudaGetLastError());
 }
 

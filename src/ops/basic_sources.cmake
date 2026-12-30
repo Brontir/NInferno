@@ -62,6 +62,7 @@ ninferno_target_sources(ninferno_ops_non_rdc PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/launcher/rmsnorm.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/rmsnorm_pack_tail.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/logit_softcap.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/launcher/suppress_tokens.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/rope.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/sampling.cu"
   "${CMAKE_CURRENT_LIST_DIR}/launcher/logits_top16.cu"

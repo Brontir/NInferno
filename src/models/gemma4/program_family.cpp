@@ -33,6 +33,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace ninferno::models::gemma4 {
@@ -215,17 +216,19 @@ static_assert(gemma4::kMaximumMtpDraftTokens + 1 <= program::kNarrowCallTokens &
 class Gemma4Execution final : public ModelExecution {
 public:
     Gemma4Execution(const Model& model, const Drafter* drafter, DeviceContext& device,
-                    std::int32_t public_tokens, ActivationMode activations, EnginePurpose purpose)
+                    std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                    ActivationMode activations, EnginePurpose purpose)
         : model_(model), c_(model.config()), pass_(model, device), drafter_(drafter),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
-          traits_{.hidden         = c_.hidden_size,
-                  .output_rows    = c_.vocab_size,
-                  .public_tokens  = public_tokens,
-                  .weight_bytes   = model.device_bytes(),
-                  .max_positions  = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds    = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
-                  .side_drafts    = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
-                  .joined_prefill = family_joins_prefill(StateFamily::Gemma4),
+          traits_{.hidden            = c_.hidden_size,
+                  .output_rows       = c_.vocab_size,
+                  .public_tokens     = public_tokens,
+                  .suppressed_tokens = std::move(suppressed_tokens),
+                  .weight_bytes      = model.device_bytes(),
+                  .max_positions     = static_cast<std::uint64_t>(c_.max_positions),
+                  .copy_rounds       = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
+                  .side_drafts       = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
+                  .joined_prefill    = family_joins_prefill(StateFamily::Gemma4),
                   .ring_pages =
                       qwen3_5::detail::shared_ring_pages(gemma4::state_shape(c_, public_tokens))} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
@@ -246,7 +249,9 @@ public:
         if (full_layers_ == 0 || sliding_layers_ == 0) {
             throw std::invalid_argument("Gemma 4 Program requires full and sliding layers");
         }
-        if (drafter_ != nullptr) { drafter_pass_.emplace(*drafter_, model, device); }
+        if (drafter_ != nullptr) {
+            drafter_pass_.emplace(*drafter_, model, device, traits_.suppressed_tokens);
+        }
         if (model.vision_config()) {
             encoder_.emplace(*model.vision_config(), *model.vision_weights());
         }
@@ -707,17 +712,17 @@ private:
                                                    .moved_from    = fb.moved_from,
                                                    .moved_to      = fb.moved_to};
             // The argmax and the acceptance are all that reads these logits.
-            const ops::HeadReading reading{
-                .token_domain = traits_.public_tokens,
-                .configs      = frame.sampling,
-                .lane_columns = width,
-                .ids          = static_cast<const std::int32_t*>(fb.verify_ids.data)};
+            ops::HeadReading reading{.token_domain = traits_.public_tokens,
+                                     .configs      = frame.sampling,
+                                     .lane_columns = width,
+                                     .ids = static_cast<const std::int32_t*>(fb.verify_ids.data)};
+            const bool bounded = reading.suppress(traits_.suppressed_tokens);
             program::mtp_verify_accept(
-                fb, frame.sampling, c_.hidden_size, columns, traits_.public_tokens,
+                fb, frame.sampling, traits_, columns,
                 static_cast<std::int32_t>(state.text_cache.max_context()),
                 state.continuation_hidden_store, core.work, s,
                 [&](auto& work, const Tensor& hidden, Tensor& logits) {
-                    pass_.head(work, hidden, logits, &reading);
+                    pass_.head(work, hidden, logits, bounded ? &reading : nullptr);
                 },
                 static_cast<std::int32_t>(depth), state.verifies_sides() ? &sides : nullptr);
             // An accepted side draft's keys and values go to its place, where the drafter below
@@ -995,14 +1000,12 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
     return out;
 }
 
-std::unique_ptr<const ModelExecution> make_program_execution(const Model& model,
-                                                             const Drafter* drafter,
-                                                             DeviceContext& device,
-                                                             std::int32_t public_tokens,
-                                                             ActivationMode activations,
-                                                             EnginePurpose purpose) {
-    return std::make_unique<const Gemma4Execution>(model, drafter, device, public_tokens,
-                                                   activations, purpose);
+std::unique_ptr<const ModelExecution>
+make_program_execution(const Model& model, const Drafter* drafter, DeviceContext& device,
+                       std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                       ActivationMode activations, EnginePurpose purpose) {
+    return std::make_unique<const Gemma4Execution>(
+        model, drafter, device, public_tokens, std::move(suppressed_tokens), activations, purpose);
 }
 
 } // namespace ninferno::models::gemma4

@@ -31,6 +31,7 @@
 #include "ninferno/ops/sliding_window_attention.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/speculative_round.h"
+#include "ninferno/ops/suppress_tokens.h"
 
 #include <cuda_runtime.h>
 
@@ -716,6 +717,8 @@ Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState&
             project(proposal_hidden,
                     qwen3_5::detail::qwen_parameters(state.execution).draft->output_head, logits,
                     state.execution.work, state.execution.device.stream);
+            ops::suppress_tokens(logits, state.execution.model.traits().suppressed_tokens,
+                                 state.execution.device.stream);
             ops::argmax(logits, flat_drafts,
                         dimension(qwen3_5::detail::qwen_parameters(state.execution)
                                       .model.resources()

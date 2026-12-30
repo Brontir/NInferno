@@ -14,6 +14,7 @@
 #include "ninferno/ops/prepare_ragged_prefix.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scatter.h"
+#include "ninferno/ops/suppress_tokens.h"
 #include "runtime/contract/timing.h"
 
 #include <algorithm>
@@ -66,6 +67,7 @@ void poison_ingress_tail(MtpDecodeIngress& in, std::size_t rows, std::size_t dra
     poison_tail(in.anchors, rows, *byte);
     poison_tail(in.base_frontiers, rows, *byte);
     poison_tail(in.remaining_budgets, rows, *byte);
+    poison_tail(in.draft_caps, rows, *byte);
     poison_tail(in.current_extents, rows, *byte);
     poison_tail(in.verify_extents, rows, *byte);
     poison_tail(in.target_valid_columns, rows, *byte);
@@ -119,6 +121,8 @@ auto ordinary_batch_body(OrdinaryBatchContext& state, std::int32_t batch_size,
                                    state_destinations, envelope, hidden, logits);
         ops::scatter(hidden, state_destinations, state.continuation_hidden_store,
                      state.execution.device.stream);
+        ops::suppress_tokens(logits, state.execution.model.traits().suppressed_tokens,
+                             state.execution.device.stream);
         ops::sample(logits, sampled,
                     dimension(qwen3_5::detail::qwen_parameters(state.execution)
                                   .model.resources()
@@ -1219,6 +1223,8 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
         mtp_host_ingress->remaining_budgets[row] = checked_i32(
             part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
+        mtp_host_ingress->draft_caps[row] = static_cast<std::int32_t>(
+            request.caps_drafts ? request.draft_depth : kMtpDecodeMaximumDrafts);
         // The row's columns go to the likeliest places of its drafter's chain, its copy's and
         // beside them (choose_draft_columns). A row with a token mask (the mask rows follow its
         // chain) or a drafter that weighs no other tokens verifies a chain alone, the drafter's
