@@ -1492,16 +1492,14 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             probe.axes.context_ceiling != 0
                 ? std::min(kExpertOffloadContext, probe.axes.context_ceiling)
                 : kExpertOffloadContext;
-        const std::uint64_t lanes =
-            static_cast<std::uint64_t>(
-                plan_context_pages(std::min(target, kExpertOffloadLaneTokens))) *
-            std::max(1U, probe.axes.concurrency);
+        const std::uint64_t lanes = static_cast<std::uint64_t>(plan_context_pages(
+                                        std::min(target, kExpertOffloadLaneTokens))) *
+                                    std::max(1U, probe.axes.concurrency);
         std::optional<std::uint64_t> needed;
         // A pool pinned smaller has no rung with every lane's tokens: then any.
         for (const std::uint64_t pool : {lanes, std::uint64_t{0}}) {
             for (const auto& r : probe.ladder) {
-                if (r.rung.survival || r.rung.max_context < target ||
-                    r.rung.kv_pages < pool ||
+                if (r.rung.survival || r.rung.max_context < target || r.rung.kv_pages < pool ||
                     r.rung.prefill_chunk <
                         std::min(options.prefill_chunk, probe.axes.prefill_chunk)) {
                     continue;
