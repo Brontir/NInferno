@@ -959,6 +959,13 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
     }
     if (impl_->preview_semantic.in_reasoning && impl_->preview_semantic.budget &&
         impl_->preview_semantic.model_thinking_tokens == *impl_->preview_semantic.budget) {
+        if (total_budget_remaining - count < impl_->thinking_control_tokens->size() + 1U) {
+            // The device's memory cut the output after the request came in
+            // (GenerationBudget::cap_remaining): the control suffix no longer fits, and the
+            // thinking ends with the output.
+            impl_->preview_semantic.budget.reset();
+            return complete(count, FinishReason::None);
+        }
         if (auto stopped = held_close_stop()) { return *stopped; }
         impl_->preview_semantic.control_pending = true;
         return complete(count, FinishReason::None, runtime::ContinuationAction::ApplyTargetControl);

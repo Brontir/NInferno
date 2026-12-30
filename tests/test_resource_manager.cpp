@@ -3183,6 +3183,21 @@ void test_retained_source_is_protected_until_terminal() {
             "released source did not participate in the sealed pressure plan");
 }
 
+// A request leaves its lane for want of KV: its conversation is published under its session, and
+// again when it has resumed from another one and ends. The second is the session's then.
+void test_a_resumed_request_publishes_its_session_again() {
+    FakeManager manager = make_manager(1, 3);
+    FakeProgram program;
+    const auto base = [](std::uint32_t digest) {
+        return make_base(digest, FakeCacheSessionKey{1}, RetentionClass::LiveSession);
+    };
+    (void)finish_active(manager, program, start_active(manager, program, 9, base(9), 1));
+    (void)finish_active(manager, program, start_active(manager, program, 77, base(77), 1));
+    (void)finish_active(manager, program, start_active(manager, program, 77, base(77), 2));
+    require(program.started_source_mode == PrivateSourceMode::ConsumeToActive,
+            "the session does not go on from what its resumed request left");
+}
+
 // A router's keep (#338): the kept sessions together hold at most the kept-token budget at their
 // endpoints, the oldest kept falling to the private weight first; a release falls one, its session
 // still bound; a stored Response's LiveSession (not kept) is outside the budget.
@@ -5790,6 +5805,8 @@ int main() {
     run_test("aborted source is not a hit",
              test_aborted_source_selection_does_not_create_hit_history);
     run_test("retained source protection", test_retained_source_is_protected_until_terminal);
+    run_test("a resumed request publishes its session again",
+             test_a_resumed_request_publishes_its_session_again);
     run_test("session publication order", test_session_publication_order_controls_tied_source);
     run_test("expected uses", test_expected_uses_follow_the_pace);
     run_test("new conversations", test_a_conversation_counts_by_those_that_return);
