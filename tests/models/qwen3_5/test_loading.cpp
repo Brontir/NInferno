@@ -3,6 +3,7 @@
 #include "artifact/formats.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/load.h"
+#include "models/qwen3_5/load/bindings.h"
 #include "ops/common/native_nvfp4.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -728,9 +729,61 @@ void qwen4_kernel_geometry() {
     q35::require_qwen4_kernel_geometry(flash);
 }
 
+// The proposal head keeps the rows its most demanding drafter asks for; a load takes those of its
+// own drafter alone, the leading ones, and their ids. DFlash2 reads all of them.
+void proposal_rows_per_drafter() {
+    ModelFixture fixture;
+    fixture.tensor("proposal/head", {64, 128}, QType::Q4_G64_FP16, QuantLayout::RowSplit);
+    fixture.tensor("proposal/head-fp8", {64, 128}, QType::FP8_E4M3FN_ROW_BF16,
+                   QuantLayout::RowScale);
+    fixture.tensor("proposal/token_ids", {64}, QType::INT32);
+    const auto ids = fixture.file.root["objects"].back()["offset"].get<std::size_t>();
+    for (std::size_t i = 0; i < 64; ++i) { put_word(fixture.file.payload, ids + 4 * i, 63 - i, 4); }
+    fixture.file.root["bindings"]["proposal/token_ids"] = {{"object", "proposal/token_ids"}};
+    for (const char* drafter : {"mtp", "dflash", "dflash2"}) {
+        fixture.use("proposal/head", std::string(drafter) + "/final_hidden");
+    }
+    fixture.file.root["files"] =
+        Json::array({{{"path", nullptr}, {"payload_bytes", fixture.file.payload.size()}}});
+    artifact::Proposal proposal;
+    proposal.indexed      = true;
+    proposal.rows         = 64;
+    proposal.drafter_rows = {{"mtp", 24}, {"dflash2", 48}};
+    qwen::TextConfig text;
+    text.hidden_size = 128;
+    text.vocab_size  = 272;
+    const auto check = [&](const char* object, SpeculativeBackend backend, std::uint64_t rows) {
+        fixture.file.root["bindings"]["proposal/head"] = {{"object", object}};
+        fixture.file.write();
+        const artifact::Reader reader(fixture.file.entry);
+        artifact::Binder binder(reader);
+        qwen::loading::Bindings bindings(binder);
+        const auto bound =
+            qwen::loading::bind_proposal(bindings, proposal, text, {.speculative = backend}, 272);
+        require(bound.rows == rows && bound.global_token_ids.size() == rows &&
+                    bound.global_token_ids.front() == 63 &&
+                    bindings.at(bound.head).reference.shape == artifact::Shape{rows, 128} &&
+                    bindings.at(*bound.token_ids).reference.shape == artifact::Shape{rows},
+                "a drafter binds other rows of the proposal head than its own");
+        const auto plan = std::move(binder).finish();
+        require(plan.device_objects.size() == 2, "the proposal head places more than head and ids");
+        for (const auto& placed : plan.device_objects) {
+            const auto geometry = artifact::device_geometry(reader, placed);
+            require(geometry.shape.at(0) == rows && placed.bytes == geometry.bytes,
+                    "rows no drafter reads take device memory");
+        }
+    };
+    check("proposal/head", SpeculativeBackend::Mtp, 24);
+    check("proposal/head", SpeculativeBackend::DFlash, 64);
+    check("proposal/head", SpeculativeBackend::DFlash2, 64);
+    // Row-scaled FP8 is read whole.
+    check("proposal/head-fp8", SpeculativeBackend::Mtp, 64);
+}
+
 int main() {
     try {
         text_only_artifact();
+        proposal_rows_per_drafter();
         draft_positions();
         joined_input_rows();
         logical_data_and_instances();

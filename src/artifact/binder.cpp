@@ -71,6 +71,28 @@ ParameterReference Binder::binding(std::string name, const Binding& binding, Sha
     return {std::move(name), std::move(shape), binding, residency};
 }
 
+ParameterReference Binder::leading_rows(std::string_view name, Shape shape, std::uint64_t rows,
+                                        std::optional<QType> exact_format) {
+    // Residency::File demands nothing yet: how much of the object goes to the device is told below.
+    auto out          = parameter(name, std::move(shape), Residency::File, exact_format);
+    out.residency     = Residency::Device;
+    const auto object = out.binding.parts.at(0).object;
+    if (!out.binding.whole_object || !weight_row_prefix(reader_.geometry(object), rows)) {
+        for (const auto& part : out.binding.parts) { require_device(part.object); }
+        return out;
+    }
+    auto& demand             = demands_.at(object.index);
+    const bool all           = demand.device && demand.rows == 0;
+    const auto asked         = std::max(demand.rows, rows);
+    out.shape[0]             = rows;
+    out.binding.elements     = weight_element_count(out.shape);
+    out.binding.parts        = {{object, 0, out.binding.elements}};
+    out.binding.whole_object = false;
+    require_device(object);
+    if (!all) { demand.rows = asked; }
+    return out;
+}
+
 const Use& Binder::use(std::string_view parameter, std::string_view input) const {
     const auto found = reader_.directory().uses.find({std::string(parameter), std::string(input)});
     if (found == reader_.directory().uses.end()) {
@@ -90,6 +112,7 @@ void Binder::require_device(ObjectHandle object, std::uint64_t alignment) {
     }
     auto& demand     = demands_.at(object.index);
     demand.device    = true;
+    demand.rows      = 0;
     demand.alignment = std::max({demand.alignment, alignment, geometry.alignment});
 }
 
@@ -214,6 +237,7 @@ HostValues Binder::values(const Binding& binding, std::optional<QType> format) {
 
 WeightGeometry device_geometry(const Reader& reader, const DevicePlacement& placement) {
     const auto& own = reader.geometry(placement.object);
+    if (placement.rows != 0) { return weight_row_prefix(own, placement.rows).value(); }
     if (placement.joined.empty()) { return own; }
     std::uint64_t rows = own.shape.at(0);
     for (const auto object : placement.joined) {
@@ -268,7 +292,8 @@ MaterializationPlan Binder::finish(UnusedBindings unused) && {
         if (demand.mapped) { plan.mapped_objects.push_back(ObjectHandle{i}); }
         if (demand.remote) { plan.remote_objects.push_back(ObjectHandle{i}); }
         if (demand.device && (!joined[i] || joined[i]->front().index == i)) {
-            DevicePlacement placement{.object = ObjectHandle{i}, .alignment = demand.alignment};
+            DevicePlacement placement{
+                .object = ObjectHandle{i}, .alignment = demand.alignment, .rows = demand.rows};
             if (joined[i]) {
                 placement.joined.assign(joined[i]->begin() + 1, joined[i]->end());
                 for (const auto object : placement.joined) {

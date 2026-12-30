@@ -37,6 +37,10 @@ public:
                                      std::vector<std::string> inputs   = {},
                                      std::optional<QType> exact_format = {},
                                      artifact::Residency residency = artifact::Residency::Device);
+    // The leading `rows` rows of a weight alone (artifact::Binder::leading_rows).
+    [[nodiscard]] WeightId leading_rows(std::string name, artifact::Shape shape, std::uint64_t rows,
+                                        std::vector<std::string> inputs   = {},
+                                        std::optional<QType> exact_format = {});
     [[nodiscard]] WeightId direct(std::string name, artifact::Shape shape,
                                   QType format = QType::BF16);
     // A table read in place from pinned host memory mapped into the device (Residency::Mapped).
@@ -55,6 +59,9 @@ public:
     std::vector<PendingWeight> weights;
 
 private:
+    WeightId add(std::string name, artifact::ParameterReference reference,
+                 const std::vector<std::string>& inputs);
+
     std::map<std::string, WeightId, std::less<>> parameters_;
 };
 
