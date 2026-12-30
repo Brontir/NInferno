@@ -609,10 +609,15 @@ int main() {
     }
     // What a record answers for is the drafter its model's registry entry attaches: a name left
     // behind after the entry moved on would serve nobody.
-    for (const sp::MeasuredPair& pair : sp::Registry::builtin().pairs()) {
+    // Parsed here: use_file() below wants a process that has not read builtin() yet.
+    std::ifstream shipped_file(std::string(NINFERNO_SOURCE_DIR) +
+                               "/src/spec/data/drafter_registry.json");
+    const std::string shipped_text((std::istreambuf_iterator<char>(shipped_file)), {});
+    const sp::Registry shipped_registry = sp::Registry::parse(shipped_text);
+    for (const sp::MeasuredPair& pair : shipped_registry.pairs()) {
         for (const auto& [kind, id] : pair.answers_for) {
             const std::string repo = pair.target_repo.substr(0, pair.target_repo.find('@'));
-            const auto* entry      = sp::Registry::builtin().by_repo(repo);
+            const auto* entry      = shipped_registry.by_repo(repo);
             const bool attached =
                 entry != nullptr &&
                 std::any_of(entry->drafters.begin(), entry->drafters.end(), [&](const auto& d) {
