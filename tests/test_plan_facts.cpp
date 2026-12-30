@@ -297,8 +297,7 @@ int gguf_qwen35() {
             halves->layers == 1 && halves->bytes == 320 && halves->gate_up_format == "ggml_q4_k" &&
                 halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
                 halves->down_format == "ggml_q6_k" &&
-                halves->policy == rt::PlanExpertPolicy::AllowA8 &&
-                rt::experts_of_two_formats(pr::plan_facts_of_gguf(kinds, 999999).model),
+                halves->policy == rt::PlanExpertPolicy::AllowA8,
             "routed layers: gate and up of two formats are named each");
     }
     // The GGUF banks' policy (gguf_expert_policy): MXFP4 kept as stored (AllowA8, qwen3_5's and

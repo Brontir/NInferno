@@ -80,19 +80,15 @@ private:
     struct Layer {
         ops::MoeWeights* weights = nullptr;
         int experts              = 0;
-        // Six planes: gate/up's code, high and scale, then down's. One expert's bytes in each (0:
-        // the bank lacks the plane), the mapped bank's plane bases, and each plane's offset in a
-        // slot (256-byte aligned).
-        std::size_t plane[6]        = {};
-        const std::uint8_t* bank[6] = {};
-        std::size_t at[6]           = {};
-        std::size_t slot            = 0;       // one slot's bytes
-        std::uint8_t* slot_base     = nullptr; // this layer's slots in the arena
-        std::size_t table_at        = 0;       // its first entry in the tables
-        std::vector<int> slot_of;              // expert -> slot or -1
-        std::vector<int> expert_of;            // slot -> expert or -1
-        bool remote = false;                   // its banks in the file (bank[] all null)
-        FetchLayer fetch;                      // where they lie there
+        // An expert's planes and their places in a slot, and the mapped banks' plane bases.
+        ops::MoeExpertSlot slot;
+        const std::uint8_t* bank[ops::kExpertPlanes] = {};
+        std::uint8_t* slot_base                      = nullptr; // this layer's slots in the arena
+        std::size_t table_at                         = 0;       // its first entry in the tables
+        std::vector<int> slot_of;                               // expert -> slot or -1
+        std::vector<int> expert_of;                             // slot -> expert or -1
+        bool remote = false; // its banks in the file (bank[] all null)
+        FetchLayer fetch;    // where they lie there
     };
 
     void write_entry(std::vector<const std::uint8_t*>& tables, int layer, int expert) const;
@@ -101,7 +97,7 @@ private:
     std::vector<Layer> layers_;
     std::size_t slot_count_ = 0, expert_count_ = 0, slot_bytes_ = 0;
     DeviceBuffer arena_;
-    DeviceBuffer tables_; // per layer: 3E gate/up then 3E down pointers (plane-major)
+    DeviceBuffer tables_; // per layer: kExpertPlanes * E pointers (plane-major)
     std::unique_ptr<ops::host_moe::Pool> pool_; // CPU experts (EngineOptions::expert_cpu)
     std::unique_ptr<ExpertFetch> fetch_;        // the file-resident layers' readers
     DeviceBuffer fetch_state_;

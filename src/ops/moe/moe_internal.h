@@ -810,21 +810,23 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 // Calls of at most this many assignments (decode, verify) admit their misses into the device
 // cache; wider ones (prefill) only stage them, so a long prompt does not flush decode's experts.
 inline constexpr int kStageAdmitAssignments  = 256;
-inline constexpr int kStageMaxExperts        = 1024;
-inline constexpr std::size_t kStagePlanBytes = 16 + kStageMaxExperts * 7 * sizeof(void*);
+inline constexpr int kStageMaxExperts        = kMoeStageMaxExperts;
+inline constexpr std::size_t kStagePlanBytes = kMoeStagePlanBytes;
 
 struct StageArgs {
     const int* ids                       = nullptr; // [assignments]
     int assignments                      = 0;
     int experts                          = 0;
-    const std::uint8_t* const* tables[2] = {};      // gate/up, down: 3E entries each (plane-major)
-    const std::uint8_t** out[2]          = {};      // the call's tables, same layout
+    // gate/up, down and, where the ups are a bank of their own, up: 3E entries each (plane-major)
+    const std::uint8_t* const* tables[kExpertPlanes / 3] = {};
+    const std::uint8_t** out[kExpertPlanes / 3]          = {}; // the call's tables, same layout
+    int planes                                           = 6;  // kExpertPlanes with an up bank
     const std::uint8_t* arena_begin      = nullptr; // an entry inside is held in VRAM
     const std::uint8_t* arena_end        = nullptr;
     std::uint8_t* staging                = nullptr;
     std::size_t slot_bytes               = 0;
-    std::size_t at[6]                    = {}; // each plane's offset in a slot
-    std::int64_t chunks[6]               = {}; // each plane's 16-byte chunks an expert
+    std::size_t at[kExpertPlanes]        = {}; // each plane's offset in a slot
+    std::int64_t chunks[kExpertPlanes]   = {}; // each plane's 16-byte chunks an expert
     std::int64_t chunks_per_expert       = 0;
     // CPU experts (MoeWeights::cpu_mailbox; ops/host_moe): the misses past the PCIe share go to
     // the pool, their table entries to the zero expert.

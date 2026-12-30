@@ -7,6 +7,7 @@
 // reads, laid out as a staging slot.
 
 #include "core/arena.h"
+#include "ninferno/ops/moe.h"
 #include "ops/host_moe/expert_fetch.h"
 
 #include <atomic>
@@ -32,16 +33,15 @@ struct FetchPiece {
     std::uint64_t file_offset = 0;
 };
 
-// One layer as the readers see it: where each of its six planes (gate/up code, high, scale; down
-// code, high, scale) holds expert 0's bytes in the artifact (an artifact offset, FetchPiece), one
+// One layer as the readers see it: where each of its planes (ops::kExpertPlanes) holds expert 0's bytes in the artifact (an artifact offset, FetchPiece), one
 // expert's bytes of each, and where each lies in a slot, and the slot's bytes: the copy kernel
-// reads bounce slot i at i times the call's own slot bytes (ops::moe_expert_slot_bytes), not the
+// reads bounce slot i at i times the call's own slot bytes (ops::moe_expert_slot), not the
 // largest layer's. A pinned layer's entry is all zero (never fetched).
 struct FetchLayer {
-    std::uint64_t offset[6]    = {};
-    std::size_t plane_bytes[6] = {};
-    std::size_t at[6]          = {};
-    std::size_t slot           = 0;
+    std::uint64_t offset[ops::kExpertPlanes]    = {};
+    std::size_t plane_bytes[ops::kExpertPlanes] = {};
+    std::size_t at[ops::kExpertPlanes]          = {};
+    std::size_t slot                            = 0;
 
     [[nodiscard]] bool remote() const noexcept {
         for (const auto b : plane_bytes) {
