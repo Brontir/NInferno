@@ -13303,14 +13303,14 @@ At 64 columns and fewer Q4_K, Q4_0, IQ4_NL and IQ4_XS keep the body of two runs 
 | Qwen3.5 4B Q8_0 | RTX 4090 | 22 116 | 23 099 | +4.4 % |
 | Qwen3.5 4B Q8_0 | RTX 5070 Ti | 14 405 | 14 613 | +1.4 % |
 
-**Short prompts.** On the RTX 4090 single matrices of IQ3_S still lose at 128 tokens, so its Qwen3.8 27B UD-IQ3_XXS was asked 120 prompts of 106 to 226 tokens, one at a time, 1 fresh server an arm in turns; the last column has the int8 matrix kernel pinned (`--prefill-route mmq`). Milliseconds of the prompt, the mean:
+**Short prompts.** On the RTX 4090 single matrices of IQ3_S still lose at 128 tokens, so its Qwen3.8 27B UD-IQ3_XXS was asked 120 prompts of 106 to 226 tokens, one at a time, 4 fresh servers an arm in turns; the last column has the int8 matrix kernel pinned (`--prefill-route mmq`). Milliseconds of the prompt, the mean:
 
 | tokens | prompts | before | after | | int8 pinned |
 |---|---:|---:|---:|---:|---:|
-| all | 120 | 56.5 | 53.7 | -5.0 % | 62.7 |
-| 106 to 128 | 29 | 45.3 | 42.9 | -5.4 % | 45.2 |
-| 129 to 160 | 55 | 58.9 | 55.9 | -5.1 % | 67.5 |
-| 161 to 226 | 36 | 61.8 | 58.9 | -4.6 % | 69.6 |
+| all | 120 | 56.3 | 53.5 | -5.0 % | 62.4 |
+| 106 to 128 | 29 | 45.1 | 42.7 | -5.2 % | 45.0 |
+| 129 to 160 | 55 | 58.8 | 55.8 | -5.1 % | 67.3 |
+| 161 to 226 | 36 | 61.5 | 58.7 | -4.6 % | 69.0 |
 
 No group is slower than before, and none than the int8 kernel: a layer's other matrices outweigh the one that loses.
 
