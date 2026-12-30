@@ -59,6 +59,8 @@ public:
         PortfolioDemandMask candidate_demand_mask = 0;
         // The running request itself: it asks for the shared prefix it publishes.
         PortfolioDemandMask candidate_request       = 0;
+        // A request waits that begins with the shared prefix: a use as sure as a declared one's.
+        bool candidate_waited_for                   = false;
         std::uint64_t candidate_rebuild_ns          = 0;
         // The uses the candidate's checkpoint is valued with: those expected of the private
         // continuation it is published into when the baseline does not already publish it, 0 when
@@ -295,6 +297,7 @@ private:
         if (input.capture->publishes_shared) {
             const SharedCandidateEvidence evidence = input.capture->shared_evidence;
             add({.explicit_shared_credit =
+                     input.candidate_waited_for ||
                      has_shared_candidate_evidence(evidence,
                                                    SharedCandidateEvidence::ExplicitBoundary) ||
                      has_shared_candidate_evidence(evidence,
