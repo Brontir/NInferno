@@ -13244,7 +13244,7 @@ A call with side drafts passes `places`, which the decode kernel of boards witho
 
 **What would reverse it.** A board without a fit where the walk's route wins the timing and loses the served pair by more than 1 %.
 
-## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070)
+## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
 
 **Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
 the Engine's: every request in flight was answered 503, the context cache was emptied, and three in a row restarted the server. Whose failure is it?
