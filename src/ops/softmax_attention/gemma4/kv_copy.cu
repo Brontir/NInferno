@@ -14,8 +14,7 @@ constexpr int kCopyBlock = 256;
 struct CopySide {
     char* planes[2];  // k, v
     float* scales[2]; // null for BF16 planes
-    const std::int32_t* bindings;
-    std::int32_t capacity;
+    Gemma4KvAddress address;
 };
 
 struct CopyArgs {
@@ -37,14 +36,14 @@ __launch_bounds__(kCopyBlock) void gemma4_kv_copy_kernel(const __grid_constant__
     if (row >= args.rows) return;
     const int chunk  = threadIdx.x & (chunks - 1);
     const int newest = args.positions[args.tokens - 1];
-    // Both rings hold the copied suffix. Walking backwards from the last
-    // slot wraps at most once, even when the capacities are different.
+    // Where the row lies, in rows from the start of a plane.
     const auto offset = [&](const CopySide& side) {
-        const int binding = side.bindings ? side.bindings[0] : 0;
-        const int start   = static_cast<unsigned>(newest) % static_cast<unsigned>(side.capacity);
-        const int at      = start - row;
-        const auto first = (static_cast<std::int64_t>(binding) * args.heads + head) * side.capacity;
-        return first + (at < 0 ? at + side.capacity : at);
+        const Gemma4KvAddress& at = side.address;
+        const int binding         = gemma4_kv_binding(at, 0);
+        const std::int64_t image =
+            at.tables ? 0 : static_cast<std::int64_t>(binding) * args.heads * at.capacity;
+        return image + static_cast<std::int64_t>(head) * at.capacity +
+               gemma4_kv_slot(at, binding, newest - row);
     };
     const auto from = offset(args.from), to = offset(args.to);
     reinterpret_cast<uint4*>(args.to.planes[plane])[to * chunks + chunk] =
@@ -60,8 +59,7 @@ CopySide copy_side(const Gemma4KvMove& side) {
     return {{static_cast<char*>(cache.k.data), static_cast<char*>(cache.v.data)},
             {codes ? static_cast<float*>(cache.k_scale.data) : nullptr,
              codes ? static_cast<float*>(cache.v_scale.data) : nullptr},
-            side.binding.address.bindings,
-            side.binding.address.capacity};
+            side.binding.address};
 }
 
 } // namespace

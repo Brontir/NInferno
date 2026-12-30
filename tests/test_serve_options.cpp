@@ -1096,6 +1096,10 @@ int main() {
         parse({"ninferno-serve", "model.ninferno", "--kv-lease-window", "0"});
     failures += check(chunk_default.kv_lease_window == 4096 && unleased.kv_lease_window == 0,
                       "--kv-lease-window did not reach serving options, or its default is not 4096");
+    failures +=
+        check(chunk_default.ring_pages == 0 &&
+                  parse({"ninferno-serve", "model.ninferno", "--ring-pages", "5"}).ring_pages == 5,
+              "--ring-pages did not reach serving options, or its default is not the plan's");
 
     const ServeOptions logged = parse({"ninferno-serve", "model.ninferno", "--request-log-jsonl",
                                        "requests.jsonl", "--api-key", "do-not-log"});

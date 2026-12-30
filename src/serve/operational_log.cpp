@@ -6,6 +6,7 @@
 #include "product/activation_options.h"
 #include "product/speculative_options.h"
 #include "runtime/engine/plan_ladder.h"
+#include "runtime/engine/kv_capacity.h"
 #include "runtime/engine/quant_rule.h"
 
 #include <spdlog/fmt/fmt.h>
@@ -565,6 +566,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                           runtime::describe_pool_share(
                               memory.kv_capacity, engine.max_concurrency,
                               std::min(memory.max_context, runtime::kPlanUsefulContext)));
+        }
+        if (const ninferno::PlanRungSummary& rung = memory.plan.chosen;
+            rung.ring_tokens != 0 && rung.whole_ring_tokens != 0) {
+            logger_->info("context | the sliding layers' rings: one pool of {}",
+                          runtime::describe_ring_share(
+                              rung.ring_tokens / runtime::kAutomaticContextGrain,
+                              rung.whole_ring_tokens / runtime::kAutomaticContextGrain,
+                              std::max(1U, engine.max_concurrency), rung.cached_device_states));
         }
         for (OperationalRecord& record :
              render_plan(memory, !memory.max_context_automatic, engine.max_concurrency)) {

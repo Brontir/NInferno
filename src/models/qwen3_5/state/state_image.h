@@ -4,6 +4,7 @@
 #include "core/cyclic_kv_cache.h"
 #include "core/layout.h"
 #include "core/linear_attention_state.h"
+#include "core/paged_kv_cache.h"
 #include "core/tensor.h"
 #include "core/transfer_work.h"
 
@@ -32,6 +33,13 @@ struct DFlashLocalStateSpec {
 // [1, capacity, kv_heads] per slot (the row is scale * code; ops/gemma4_attention.h FP8 storage).
 // window: the positions below its first that a later call still reads, so a checkpoint's Host
 // replica carries only those rows (0: every row).
+// table_blocks, not 0: the rings lie in pages of kPagedKVPageSize rows out of one pool for all the
+// slots, and are read through a block table as the paged KV pool is: planes [head_dim, 64, pages,
+// kv_heads] and a table row a slot of as many blocks. A slot holds as many pages as it was given
+// (StateImageDevicePool::resize_rings), up to `capacity` rows of them: block b of its positions is
+// on the page b % held, so position p is in row p % capacity of a whole ring, and a slot with fewer
+// pages holds the positions below their end only. A Host image keeps position p in row p % capacity
+// whatever the pages.
 struct KvRingSpec {
     std::uint32_t layers   = 0;
     std::uint32_t capacity = 0;
@@ -39,6 +47,15 @@ struct KvRingSpec {
     std::int32_t head_dim  = 0;
     bool fp8               = false;
     std::uint32_t window   = 0;
+    std::uint32_t table_blocks = 0;
+    std::uint32_t pool_pages   = 0; // of all the slots together
+    std::uint32_t spare_pages  = 0; // beside them, lent to a call past a capture (widen_rings)
+
+    [[nodiscard]] bool paged() const noexcept { return table_blocks != 0; }
+
+    [[nodiscard]] std::uint32_t pages() const noexcept {
+        return capacity / static_cast<std::uint32_t>(kPagedKVPageSize);
+    }
 
     friend bool operator==(const KvRingSpec&, const KvRingSpec&) = default;
 };
@@ -73,13 +90,15 @@ struct KvRingHostLayout {
 };
 
 // Per layer of the group, a K and a V plane [head_dim, capacity, kv_heads, slots], and for FP8
-// rings a K and a V scale plane [1, capacity, kv_heads, slots].
+// rings a K and a V scale plane [1, capacity, kv_heads, slots]; of paged rings [head_dim | 1, 64,
+// pages, kv_heads] (pool_pages and spare_pages) and the table [table_blocks, slots].
 struct KvRingDeviceLayout {
     KvRingSpec spec;
     std::vector<TensorRegion> k;
     std::vector<TensorRegion> v;
     std::vector<TensorRegion> k_scale;
     std::vector<TensorRegion> v_scale;
+    std::optional<TensorRegion> table;
 };
 
 struct StateImageHostLayout {
@@ -214,7 +233,7 @@ public:
 
     // Ring group `group`, layer `layer`: its K and V planes [head_dim, capacity, kv_heads, slots]
     // (BF16, or E4M3 codes), and for FP8 rings its FP32 scale planes [1, capacity, kv_heads,
-    // slots] (empty for BF16 rings).
+    // slots] (empty for BF16 rings). Paged rings: KvRingDeviceLayout's shapes.
     struct RingPlanes {
         Tensor k;
         Tensor v;
@@ -226,6 +245,48 @@ public:
 
     [[nodiscard]] const KvRingSpec& ring_spec(std::size_t group) const;
     [[nodiscard]] RingPlanes ring_planes(std::size_t group, std::uint32_t layer) const;
+    // Paged rings: the table [table_blocks, slots] (I32), empty for others.
+    [[nodiscard]] const Tensor& ring_table(std::size_t group) const;
+    // The last positions written that a slot's ring keeps.
+    [[nodiscard]] std::uint32_t ring_rows(std::size_t group, std::int32_t slot) const;
+
+    // The pool of pages (0 everywhere without paged rings). StateImageStore gives and takes them
+    // with the slots, and nobody else does.
+    [[nodiscard]] std::uint32_t ring_pool_pages() const noexcept;
+
+    [[nodiscard]] std::uint32_t ring_pool_held() const noexcept { return held_pages_; }
+
+    // The pages of a slot whose sequence has `kv_pages` pages of positions: as many, up to a whole
+    // ring.
+    [[nodiscard]] std::uint32_t ring_pages_for(std::uint32_t kv_pages) const noexcept;
+    [[nodiscard]] std::uint32_t ring_pages(std::int32_t slot) const;
+
+    // The stream table rows are written on: the one every reader of the table is launched on.
+    void write_tables_on(cudaStream_t stream) noexcept { table_stream_ = stream; }
+
+    // Gives the slot pages, or takes its last ones, until it holds `pages`. False, and nothing
+    // changed, where the pool has not so many. The blocks on the pages it keeps stay where they
+    // are.
+    [[nodiscard]] bool resize_rings(std::int32_t slot, std::uint32_t pages);
+    // Takes all of a slot's pages, lent ones too.
+    void drop_rings(std::int32_t slot) noexcept;
+    // `destination` holds as many of its first blocks as it has pages for, and gets the pages of
+    // the source's later ones, with their rows: the source keeps the blocks below.
+    void hand_over_rings(std::int32_t source, std::int32_t destination);
+
+    // Makes a slot's rings hold positions `first` - (window - 1) to `end` - 1 at once, for a call
+    // that ends at `end` and runs past a capture at `first`: the blocks whose place in the ring is
+    // still read go on lent pages. One slot at a time. Nothing where the ring holds them.
+    void widen_rings(std::int32_t slot, std::uint64_t first, std::uint64_t end);
+    // The slot, if wide, stands at `frontier` now. The pages of the blocks behind the window go
+    // back, and the lent ones take their places in the ring. At the call's end none is lent.
+    void narrow_rings(std::int32_t slot, std::uint64_t frontier);
+    // The lent pages of a wide slot pass to `destination`, a copy of its rings: a capture at the
+    // stop it stands at took the slot, whose own pages reach past that.
+    void pass_wide_rings(std::int32_t source, std::int32_t destination);
+    // A wide slot nobody goes on with (its request ended at a capture, whose rows lie on its own
+    // pages) gives the lent pages back.
+    void release_wide_rings();
 
     [[nodiscard]] Tensor& continuation_hidden_store() noexcept { return continuation_hidden_; }
 
@@ -248,7 +309,7 @@ public:
     void copy_slot(std::int32_t source, std::int32_t destination, cudaStream_t stream);
     void copy_dflash_local(std::int32_t source, std::int32_t destination,
                            cudaStream_t stream);
-    // Copies one slot's rings, every group and layer.
+    // Copies one slot's rings, every group and layer: of paged ones the blocks the source holds.
     void copy_rings(std::int32_t source, std::int32_t destination, cudaStream_t stream);
     // `frontier`: the positions the image holds (0 .. frontier - 1). Given, a ring moves only the
     // rows of its last `window` positions (KvRingSpec::window); no call from the frontier on reads
@@ -267,16 +328,49 @@ private:
         std::vector<Tensor> v;
         std::vector<Tensor> k_scale; // FP8 rings only
         std::vector<Tensor> v_scale;
+        Tensor table; // paged rings only
 
         // Every plane of one layer: K, V, then (FP8) the K and V scales.
         [[nodiscard]] std::vector<const Tensor*> planes(std::size_t layer) const;
+        // The same over the layers.
+        [[nodiscard]] std::vector<const std::vector<Tensor>*> parts() const;
     };
+
+    // The one slot whose rings are wide: block first_block + i lies on the lent page pages[i].
+    struct WideRings {
+        std::int32_t slot         = -1;
+        std::uint32_t first_block = 0;
+        std::uint32_t rows        = 0; // what the ring keeps (ring_rows)
+        std::vector<std::int32_t> pages;
+        // The call's last block, after those, where it ends before the oldest rows still read begin
+        // in their page: on that page of the slot's own, the one of this place. -1: none.
+        std::int32_t last_place = -1;
+    };
+
+    // The paged rings, null without them: they are the only group then.
+    [[nodiscard]] const RingGroup* paged_rings() const noexcept;
+    // The pages of a slot's own blocks, null where the rings are not paged.
+    [[nodiscard]] const std::vector<std::int32_t>* pages_of(std::int32_t slot) const;
+    // The rows a slot has.
+    [[nodiscard]] std::uint32_t held_rows(const RingGroup& ring, std::int32_t slot) const;
+    // `count` free pages, side by side where the pool has them so.
+    [[nodiscard]] std::vector<std::int32_t> take_pages(std::uint32_t count);
+
+    void give_page(std::int32_t page) { page_free_.at(static_cast<std::size_t>(page)) = true; }
+
+    // Writes a slot's row of the table.
+    void write_table(std::int32_t slot) const;
 
     std::optional<LinearAttentionStatePool> linear_;
     std::int32_t slot_count_ = 0;
     Tensor continuation_hidden_;
     std::optional<CyclicKVCache> dflash_local_;
     std::vector<RingGroup> rings_;
+    std::vector<std::vector<std::int32_t>> slot_pages_; // paged rings: a slot's own, block by block
+    std::vector<bool> page_free_;
+    std::uint32_t held_pages_  = 0; // by the slots, without the lent ones
+    cudaStream_t table_stream_ = nullptr;
+    WideRings wide_;
     Tensor history_;
     StateImageHostLayout host_layout_;
 };

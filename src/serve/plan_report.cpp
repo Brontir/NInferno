@@ -33,7 +33,11 @@ std::string describe(const ninferno::PlanRungSummary& rung) {
            product::format_pretty_count(rung.kv_tokens) + " KV tokens), " +
            std::to_string(rung.cached_device_states) +
            (rung.cached_device_states == 1 ? " cached state" : " cached states") + ", chunk " +
-           std::to_string(rung.prefill_chunk);
+           std::to_string(rung.prefill_chunk) +
+           (rung.ring_tokens == 0
+                ? std::string()
+                : ", sliding rings of " + product::format_pretty_count(rung.ring_tokens) +
+                      " tokens a request");
 }
 
 Json rung_json(const ninferno::PlanRungSummary& rung) {
@@ -41,6 +45,7 @@ Json rung_json(const ninferno::PlanRungSummary& rung) {
                 {"kv_tokens", rung.kv_tokens},
                 {"cached_device_states", rung.cached_device_states},
                 {"prefill_chunk", rung.prefill_chunk},
+                {"ring_tokens", rung.ring_tokens},
                 {"step", rung.step},
                 {"survival", rung.survival},
                 {"bytes", rung.bytes},

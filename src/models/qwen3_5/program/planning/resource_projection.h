@@ -6,11 +6,34 @@
 
 namespace ninferno::models::qwen3_5::detail {
 
+// Device StateImages, and what their sliding rings hold of the pool of ring pages (0 where a family
+// keeps none in pages). They are one value because they are given and taken as one, by
+// StateImageStore: no count of the images goes without the pages, and no other count is kept.
+struct DeviceImages {
+    std::uint32_t count      = 0;
+    std::uint32_t ring_pages = 0;
+
+    [[nodiscard]] friend constexpr bool operator==(DeviceImages, DeviceImages) noexcept = default;
+
+    // Whether so many are there.
+    [[nodiscard]] constexpr bool within(DeviceImages limit) const noexcept {
+        return count <= limit.count && ring_pages <= limit.ring_pages;
+    }
+
+    // `op` on the counts and on the pages.
+    template <class Op>
+    [[nodiscard]] static constexpr DeviceImages both(DeviceImages left, DeviceImages right,
+                                                     const Op& op) {
+        return {.count      = op(left.count, right.count),
+                .ring_pages = op(left.ring_pages, right.ring_pages)};
+    }
+};
+
 // Concrete allocator quantities remain inside the Program boundary. These values describe one
 // complete physical state or transition; ResourceManager never observes or reconstructs them.
 struct PhysicalDeviceResources {
     std::uint32_t active_lanes     = 0;
-    std::uint32_t state_slots      = 0;
+    DeviceImages images;
     std::uint32_t main_kv_pages    = 0;
     std::uint32_t backend_kv_pages = 0;
 

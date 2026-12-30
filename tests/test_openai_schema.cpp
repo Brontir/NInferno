@@ -1645,12 +1645,16 @@ int test_aggregate_response() {
     // length, whether the limit, the context or a repetition loop ended it.
     for (const auto cut :
          {ninferno::FinishReason::OutputLimit, ninferno::FinishReason::ContextCapacity,
-          ninferno::FinishReason::Repetition}) {
+          ninferno::FinishReason::Repetition, ninferno::FinishReason::DeviceMemory}) {
         outcome.finish_reason = cut;
         response              = Json::parse(make_chat_completion_response(identity(), outcome));
         failures += check(response["choices"][0]["finish_reason"] == "length" &&
                               response["choices"][0]["message"]["tool_calls"].size() == 1,
                           "a cut turn reports length and keeps its complete calls");
+        const bool memory = cut == ninferno::FinishReason::DeviceMemory;
+        failures += check(response["choices"][0].value("stop_reason", "") ==
+                              (memory ? "device_memory" : ""),
+                          "only an answer the device's memory cut says so beside length");
     }
     outcome.finish_reason = ninferno::FinishReason::StopString;
     response              = Json::parse(make_chat_completion_response(identity(), outcome));

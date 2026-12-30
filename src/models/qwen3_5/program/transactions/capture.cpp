@@ -119,7 +119,9 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     // checkpoint's, else that of the anchor which gives up its place.
     const auto recyclable = [&](StateImageHandle state) {
         return state != sequence.state.write &&
-               state_store->can_recycle_checkpoint_destination(state);
+               state_store->can_recycle_checkpoint_destination(state) &&
+               state_store->device_images(state).within(
+                   state_store->image_for(paged_kv_pages(sequence.text_kv_valid)));
     };
     std::optional<StateImageHandle> recycled;
     if (group.rewrite && sequence.rewrite_state && sequence.rewrite_checkpoint.valid &&
@@ -161,7 +163,7 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     replacements.recycled = recycled;
     if (host_state_images != nullptr &&
         !checkpoint_has_place(kept_checkpoints(sequence, replacements),
-                              state_store->device_capacity() - max_concurrency,
+                              state_store->device_capacity().count - max_concurrency,
                               host_state_images->capacity())) {
         assessment.publishes_private = assessment.publishes_shared = false;
         return assessment;
@@ -176,39 +178,32 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
             !state_store->valid(*state) || !replaced_by_capture(replacements, *state)) {
             continue;
         }
-        const StateReplicaResidency residency = state_store->residency(*state);
-        if (residency == StateReplicaResidency::DeviceOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++replaced_private.device.state_slots;
-        }
-        if (residency == StateReplicaResidency::HostOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++replaced_private.host.state_slots;
-        }
+        replaced_private = checked_resource_sum(replaced_private, state_resources(*state));
     }
     detail::PhysicalResources replaced_shared;
     if (publish_shared && replacement != nullptr) {
         replaced_shared =
             owner_exclusive_resources(shared_prefix_states[ContractAccess::index(*replacement)]);
     }
-    if (replaced_shared.device.state_slots > state_store->device_occupied()) {
+    if (!replaced_shared.device.images.within(state_store->device_occupied())) {
         throw std::logic_error("shared capture replacement exceeds Device State occupancy");
     }
-    const std::uint32_t device_state_after_preparation =
-        state_store->device_occupied() - replaced_shared.device.state_slots;
-    const std::uint32_t free_device_images =
-        device_state_after_preparation < state_store->device_capacity()
-            ? state_store->device_capacity() - device_state_after_preparation
-            : 0U;
+    const detail::DeviceImages free_device_images = detail::DeviceImages::both(
+        state_store->device_free(), replaced_shared.device.images, std::plus{});
     std::uint32_t idle_lanes = 0;
     for (std::uint32_t other = 0; other < max_concurrency; ++other) {
         if (requests[other].lifecycle == Lifecycle::Empty) { ++idle_lanes; }
     }
-    const auto movable = static_cast<std::uint32_t>(movable_checkpoints(replacements).size());
-    if (capture_prefers_device(free_device_images, movable, idle_lanes, waiting_admissions,
-                               host_state_images != nullptr, recycled.has_value())) {
+    const std::vector<std::uint32_t> movable = ring_pages_of(movable_checkpoints(replacements));
+    // The checkpoint keeps the ring pages of its positions, and the sequence goes on with as many
+    // as it had: the capture adds the checkpoint's.
+    const detail::DeviceImages checkpoint =
+        state_store->image_for(paged_kv_pages(sequence.text_kv_valid));
+    if (capture_prefers_device(checkpoint, free_device_images, movable, idle_lanes,
+                               waiting_admissions, host_state_images != nullptr,
+                               recycled.has_value())) {
         assessment.state_placement = qwen3_5::CaptureStatePlacement::DeviceFork;
-        added.device.state_slots   = 1;
+        added.device.images        = checkpoint;
     } else {
         // Snapshot the frozen logical checkpoint to Host, then transfer ownership of its
         // unchanged Device replica to the continuing active identity. This preserves both
@@ -230,14 +225,13 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
         if (assessment.state_placement != qwen3_5::CaptureStatePlacement::DeviceFork) {
             throw std::logic_error("recycling capture selected Host placement");
         }
-        if (replaced_private.device.state_slots == 0) {
+        const detail::PhysicalResources reused{
+            .device = {.images = state_store->device_images(*recycled)}};
+        if (!reused.device.images.within(replaced_private.device.images)) {
             throw std::logic_error("recycling capture has no Device state replacement");
         }
-        if (assessment.implementation->demand.reservation_credit.device.state_slots ==
-            std::numeric_limits<std::uint32_t>::max()) {
-            throw std::overflow_error("capture StateImage reservation credit overflow");
-        }
-        ++assessment.implementation->demand.reservation_credit.device.state_slots;
+        assessment.implementation->demand.reservation_credit =
+            checked_resource_sum(assessment.implementation->demand.reservation_credit, reused);
     }
     detail::CheckpointMovePlan& moves = assessment.implementation->checkpoint_moves;
     moves.movable                     = movable;
@@ -586,22 +580,15 @@ ProgramImpl::release_checkpoint_reference(StateImageHandle checkpoint) noexcept 
     detail::PhysicalResources removed;
     if (!state_store->valid(checkpoint)) { return removed; }
     try {
-        const StateReplicaResidency residency = state_store->residency(checkpoint);
-        const std::uint32_t references        = state_store->checkpoint_references(checkpoint);
+        const detail::PhysicalResources held = state_resources(checkpoint);
+        const std::uint32_t references       = state_store->checkpoint_references(checkpoint);
         if (references != 0) { state_store->release_checkpoint_reference(checkpoint); }
         if (state_store->checkpoint_references(checkpoint) != 0 ||
             state_store->source_pins(checkpoint) != 0) {
             return removed;
         }
         if (!state_store->release(checkpoint)) { return removed; }
-        if (residency == StateReplicaResidency::DeviceOnly ||
-            residency == StateReplicaResidency::Both) {
-            removed.device.state_slots = 1;
-        }
-        if (residency == StateReplicaResidency::HostOnly ||
-            residency == StateReplicaResidency::Both) {
-            removed.host.state_slots = 1;
-        }
+        removed = held;
     } catch (...) {}
     return removed;
 }
@@ -709,7 +696,8 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
         throw std::logic_error("private-only capture has shared preparation resources");
     }
 
-    transaction.source_state = sequence.state.write;
+    transaction.source_state             = sequence.state.write;
+    const std::uint32_t checkpoint_pages = paged_kv_pages(sequence.text_kv_valid);
     if (transaction.state_placement == qwen3_5::CaptureStatePlacement::HostSnapshot) {
         if (transaction.replacements.recycled || host_state_images == nullptr) {
             throw std::logic_error("Host capture placement has no valid backing");
@@ -723,8 +711,15 @@ void ProgramImpl::prepare_active_capture(ActiveCaptureTransaction& transaction) 
         transaction.destination_state = *transaction.replacements.recycled;
         transaction.recycled_state_epoch =
             state_store->recycle_checkpoint_destination(transaction.destination_state);
+        transaction.recycled_images = state_store->device_images(transaction.destination_state);
+        if (!state_store->resize_rings(transaction.destination_state, checkpoint_pages)) {
+            state_store->restore_recycled_checkpoint(transaction.destination_state,
+                                                     transaction.recycled_state_epoch);
+            throw std::logic_error("selected capture has no prepared ring pages");
+        }
     } else {
-        std::optional<StateImageHandle> destination = state_store->reserve_destination();
+        std::optional<StateImageHandle> destination =
+            state_store->reserve_destination(checkpoint_pages);
         if (!destination) {
             throw std::logic_error("selected capture has no prepared Device State capacity");
         }
@@ -969,7 +964,8 @@ ActiveCaptureResult ProgramImpl::publish_active_capture(ActiveCaptureTransaction
                 throw std::logic_error("recycled checkpoint metadata changed before publication");
             }
             // Beside the shared prefix's, where this capture took the place of one too.
-            ++removed.device.state_slots;
+            removed =
+                checked_resource_sum(removed, {.device = {.images = transaction.recycled_images}});
             // A cancel up to here gives the old checkpoint back, with the drafter's rows in its
             // image: they give way only now, not with the capture's other copies.
             if (is_masked_draft_backend(speculative_backend) &&

@@ -86,7 +86,7 @@ struct DrafterStateShape {
 // The widest call Gemma 4's short rings hold (gemma4::kRingCallTokens, held equal by a
 // static_assert in models/gemma4/program_family.cpp): the planners outside the family read it from
 // here.
-inline constexpr std::uint32_t kGemma4RingCallTokens = 256;
+inline constexpr std::uint32_t kGemma4RingCallTokens = 65;
 
 struct StateShape {
     StateFamily family = StateFamily::Qwen35;

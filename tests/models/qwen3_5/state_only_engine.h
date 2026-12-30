@@ -2,10 +2,12 @@
 
 // The served engine, scheduler, context cache and Program, over a model that is nothing but its
 // state: the recurrent state, every KV row and every hidden column hold the hash of the text up to
-// there. A call first follows the rows back to the text's first token and compares them with the
-// state, so whatever reaches it from another text, another place of the same text or a slot nobody
-// wrote is found on the spot, and the token it answers with depends on every token before it.
-// Needs a GPU for the engine's pools and samplers, no artifact.
+// there. With sliding rings (StateOnly's `ring_window`) the state is the ring's last rows instead,
+// and they are looked for where the ring's pages should be. A call first follows the rows back to
+// the text's first token and compares them with the state, so whatever reaches it from another
+// text, another place of the same text or a slot nobody wrote is found on the spot, and the token
+// it answers with depends on every token before it. Needs a GPU for the engine's pools and
+// samplers, no artifact.
 
 #include "core/cyclic_kv_cache.h"
 #include "core/device.h"
@@ -181,6 +183,12 @@ public:
     Rows(const ninferno::CyclicKVCacheLayerView& layer, std::int32_t slot, cudaStream_t stream)
         : keys_(layer.k.slice(3, slot, 1)), stream_(stream), ring_(layer.capacity) {}
 
+    // A slot's sliding ring, which lies in pages.
+    Rows(const qwen::StateImageDevicePool& images, std::int32_t slot, cudaStream_t stream)
+        : keys_(images.ring_planes(0, 0).k), stream_(stream) {
+        table_ = read<std::int32_t>(images.ring_table(0).slice(1, slot, 1), stream);
+    }
+
     [[nodiscard]] std::vector<Text> range(std::size_t first, std::size_t count) const {
         const std::vector<std::byte> plane = read<std::byte>(keys_, stream_);
         std::vector<Text> out(count);
@@ -224,8 +232,11 @@ class StateOnly final : public detail::ModelExecution {
 public:
     // With a DFlash drafter of one full and one sliding layer, with MTP heads, or without either.
     // A state takes 4 * state_dim * state_dim bytes and little more.
-    explicit StateOnly(ninferno::SpeculativeBackend drafter, std::int32_t state_dim = 8)
-        : drafter_(drafter) {
+    // With `ring_window` a layer that sees that many tokens, whose rows lie in a ring of pages in
+    // the sequence's image as Gemma 4's do, and no other state; without a drafter.
+    explicit StateOnly(ninferno::SpeculativeBackend drafter, std::int32_t state_dim = 8,
+                       std::uint32_t ring_window = 0)
+        : drafter_(drafter), ring_window_(ring_window) {
         shape_  = {.family           = ninferno::models::StateFamily::Qwen35,
                    .full_layers      = 1,
                    .kv_heads         = 1,
@@ -239,6 +250,20 @@ public:
                    .hidden           = kHidden,
                    .output_rows      = kTokens,
                    .public_tokens    = kTokens};
+        if (ring_window != 0) {
+            shape_ = {.family           = ninferno::models::StateFamily::Gemma4,
+                      .full_layers      = 1,
+                      .kv_heads         = 1,
+                      .head_dim         = 64,
+                      .sliding_layers   = 1,
+                      .sliding_kv_heads = 1,
+                      .sliding_head_dim = 64,
+                      .window           = ring_window,
+                      .ring_call        = ninferno::models::kGemma4RingCallTokens,
+                      .hidden           = kHidden,
+                      .output_rows      = kTokens,
+                      .public_tokens    = kTokens};
+        }
         traits_ = {.hidden            = kHidden,
                    .output_rows       = kTokens,
                    .public_tokens     = kTokens,
@@ -318,9 +343,14 @@ public:
         core.work.reset();
         const std::string where = "prefill of " + std::to_string(call.base) + " to " +
                                   std::to_string(call.base + call.len);
-        ninferno::LinearAttentionStatePool& states = core.state_images.linear();
-        Text text = call.base == 0 ? 0 : load(states, state.state_source_slot, stream);
         const Rows rows(state.text_kv.layer_view(0), stream);
+        Text text = 0;
+        if (ring_window_ != 0) {
+            text = open_ring(core, rows, state.state_source_slot, state.state_destination_slot,
+                             call.base, where);
+        } else if (call.base != 0) {
+            text = load(core.state_images.linear(), state.state_source_slot, stream);
+        }
         texts.expect(rows.range(0, call.base), call.base, text, where);
 
         std::vector<Text> prefixes(call.len);
@@ -351,7 +381,18 @@ public:
         std::vector<std::uint32_t> stops(state.passed_frontiers.begin(),
                                          state.passed_frontiers.end());
         stops.push_back(call.base + call.len);
+        if (ring_window_ != 0) {
+            // The rings hold the window below the first stop and all that follows it.
+            auto& images            = core.state_images;
+            const std::int32_t slot = state.state_destination_slot;
+            const std::uint32_t end = call.base + call.len;
+            if (stops.size() > 1) { images.widen_rings(slot, stops.front(), end); }
+            const std::uint32_t kept = std::min(images.ring_rows(0, slot), call.len);
+            Rows(images, slot, stream).put(end - kept, std::span<const Text>(prefixes).last(kept));
+            stops.clear();
+        }
         for (std::size_t i = 0; i < stops.size(); ++i) {
+            ninferno::LinearAttentionStatePool& states = core.state_images.linear();
             const Text at = prefixes.at(stops[i] - call.base - 1U);
             if (i == 0) {
                 store(states, state.state_destination_slot, at, stream);
@@ -479,19 +520,25 @@ public:
                 const auto place = read<std::int32_t>(positions, stream);
                 const auto table = read<std::int32_t>(table_rows, stream);
                 const auto to    = read<std::int32_t>(destinations, stream);
-                auto& states     = core.state_images.linear();
                 const Tensor out = core.work.alloc(DType::BF16, {kHidden, batch_size});
                 std::vector<std::uint16_t> hidden(static_cast<std::size_t>(batch_size) * kHidden);
                 for (std::int32_t row = 0; row < batch_size; ++row) {
                     const auto base = static_cast<std::size_t>(place[row]);
                     const Rows rows(state.text_cache.batch_layer_view(0), table[row], stream);
-                    const Text text =
-                        load(states, state.host_ingress.state_source_slots[row], stream);
-                    texts.expect(rows.range(0, base), base, text,
-                                 "decode at " + std::to_string(base));
+                    const std::int32_t from = state.host_ingress.state_source_slots[row];
+                    const std::string where = "decode at " + std::to_string(base);
+                    const Text text         = ring_window_ != 0
+                                                  ? open_ring(core, rows, from, to[row], base, where)
+                                                  : load(core.state_images.linear(), from, stream);
+                    texts.expect(rows.range(0, base), base, text, where);
                     const Text next = texts.after(text, token[row]);
                     rows.put(base, std::span<const Text>(&next, 1));
-                    store(states, to[row], next, stream);
+                    if (ring_window_ != 0) {
+                        Rows(core.state_images, to[row], stream)
+                            .put(base, std::span<const Text>(&next, 1));
+                    } else {
+                        store(core.state_images.linear(), to[row], next, stream);
+                    }
                     to_hidden(next, hidden.data() + static_cast<std::size_t>(row) * kHidden);
                 }
                 write(out.data, hidden.data(), out.bytes(), stream);
@@ -502,6 +549,23 @@ public:
     }
 
 private:
+    // The ring of a sequence that stands at `base`, in the image its call writes (a copy of the one
+    // it reads after a fork): the text its last row is of. The rows of the window are those of the
+    // full layer.
+    Text open_ring(exec::ExecutionCore& core, const Rows& full, std::int32_t from, std::int32_t to,
+                   std::size_t base, const std::string& where) const {
+        const cudaStream_t stream = core.device.stream;
+        if (from != to) { core.state_images.copy_rings(from, to, stream); }
+        if (base == 0) { return 0; }
+        const std::size_t count = std::min<std::size_t>(base, ring_window_ - 1U);
+        const std::vector<Text> held =
+            Rows(core.state_images, to, stream).range(base - count, count);
+        if (held != full.range(base - count, count)) {
+            texts.wrong(where + ": the ring's rows are not the text's");
+        }
+        return held.back();
+    }
+
     // Where a state holds its text: at both ends of its two parts, so that one copied while
     // another is written over it shows.
     static std::array<std::byte*, 4> places(const ninferno::LinearAttentionStatePool& states,
@@ -555,6 +619,7 @@ private:
     }
 
     ninferno::SpeculativeBackend drafter_;
+    std::uint32_t ring_window_ = 0;
     ninferno::models::StateShape shape_;
     detail::ModelTraits traits_;
 };
@@ -651,9 +716,11 @@ class Served {
 public:
     using Core = rt::EngineCore<SteppedInstance>;
 
-    explicit Served(ninferno::EngineOptions options, std::int32_t state_dim = 8)
+    explicit Served(ninferno::EngineOptions options, std::int32_t state_dim = 8,
+                    std::uint32_t ring_window = 0)
         : options_(rt::normalize_engine_options(std::move(options))) {
-        auto model = std::make_unique<StateOnly>(options_.speculative.backend, state_dim);
+        auto model =
+            std::make_unique<StateOnly>(options_.speculative.backend, state_dim, ring_window);
         model_     = model.get();
         model->validate_options(device_, options_);
         instance_ = std::make_unique<SteppedInstance>(
@@ -679,13 +746,16 @@ public:
 
     [[nodiscard]] Core::Submission submit(qwen::PreparedPromptData prompt, std::uint32_t tokens,
                                           bool reuse                         = true,
-                                          rt::ResolvedRequestOptions request = {}) {
+                                          rt::ResolvedRequestOptions request = {},
+                                          bool streamed                      = false) {
         request.execution.requested_output_tokens = tokens;
         request.execution.allow_prefix_reuse      = reuse;
         qwen::PreparedPrompt prepared         = qwen::FrontendTestAccess::make(std::move(prompt));
         const ninferno::PromptSummary summary = prepared.summary();
         return core_->submit(std::move(prepared), summary, 0.0, std::move(request),
-                             ninferno::OutputConsumerMode::Aggregate, {});
+                             streamed ? ninferno::OutputConsumerMode::Streaming
+                                      : ninferno::OutputConsumerMode::Aggregate,
+                             {});
     }
 
     [[nodiscard]] ninferno::GenerationResult run(qwen::PreparedPromptData prompt,

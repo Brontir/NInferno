@@ -249,6 +249,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     if (logical_state_capacity > std::numeric_limits<std::uint32_t>::max()) {
         throw std::overflow_error("Qwen3.5 logical StateImage capacity exceeds uint32");
     }
+    state_images->write_tables_on(device.stream);
     state_store = std::make_unique<StateImageStore>(
         *state_images, host_state_images.get(), static_cast<std::uint32_t>(logical_state_capacity));
     if (const std::optional<unsigned char> poison = debug_poison_byte_for("state")) {
@@ -608,7 +609,7 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
     std::uint32_t staged_columns = 0;
 
     try {
-        state = state_store->reserve_reset(device.stream);
+        state = state_store->reserve_reset(entitlement, device.stream);
         if (!state) { throw std::bad_alloc(); }
         address = text_kv_addresses->create_active(entitlement, 0, device.stream);
         if (!address) { throw std::bad_alloc(); }
