@@ -260,8 +260,7 @@ int gguf_qwen35() {
 
     // The routed layers by kind, as the MoE op's route query is asked for them (#616 step 7): two
     // layers of Q4_K gate and up over a Q6_K down are one kind; a layer whose gate and up are two
-    // formats is a kind with no formats (not read whole); the MTP layer's banks are not the
-    // trunk's.
+    // formats is another, the second named apart; the MTP layer's banks are not the trunk's.
     GgufFile kinds = file;
     for (const int block : {0, 1, 2}) {
         const std::string b = "blk." + std::to_string(block) + ".";
@@ -277,27 +276,30 @@ int gguf_qwen35() {
         tensor("blk.64.ffn_down_exps.weight", {512, 5120, 64}, ninferno::convert::ggml::Q6_K, 70));
     const auto layers = pr::plan_facts_of_gguf(kinds, 999999).model.expert_layers;
     const auto read = std::find_if(layers.begin(), layers.end(), [](const rt::PlanExpertLayers& l) {
-        return !l.gate_up_format.empty();
+        return l.up_format.empty();
     });
-    const auto unread =
+    const auto halves =
         std::find_if(layers.begin(), layers.end(),
-                     [](const rt::PlanExpertLayers& l) { return l.gate_up_format.empty(); });
-    failures += check(layers.size() == 2 && read != layers.end() && unread != layers.end(),
+                     [](const rt::PlanExpertLayers& l) { return !l.up_format.empty(); });
+    failures += check(layers.size() == 2 && read != layers.end() && halves != layers.end(),
                       "routed layers: two kinds");
     failures += check(pr::plan_facts_of_gguf(kinds, 999999).model.routed_layer_bytes ==
                           std::vector<std::uint64_t>{320, 320, 320},
                       "routed layers' bytes in layer order, the MTP layer's apart (#1574)");
-    if (read != layers.end() && unread != layers.end()) {
+    if (read != layers.end() && halves != layers.end()) {
         failures += check(read->gate_up_format == "ggml_q4_k" && read->down_format == "ggml_q6_k" &&
                               !read->gate_up_layout.empty() && !read->down_layout.empty() &&
                               read->gate_up_k == 5120 && read->down_k == 512 && read->gated &&
                               read->policy == rt::PlanExpertPolicy::AllowA8 && read->layers == 2 &&
                               read->bytes == 640,
                           "routed layers: Q4_K gate/up over Q6_K down, two layers, int8 kept");
-        failures +=
-            check(unread->layers == 1 && unread->bytes == 320 && unread->down_format.empty() &&
-                      unread->policy == rt::PlanExpertPolicy::Unknown,
-                  "routed layers: gate and up of two formats are not read whole");
+        failures += check(
+            halves->layers == 1 && halves->bytes == 320 && halves->gate_up_format == "ggml_q4_k" &&
+                halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
+                halves->down_format == "ggml_q6_k" &&
+                halves->policy == rt::PlanExpertPolicy::AllowA8 &&
+                rt::experts_of_two_formats(pr::plan_facts_of_gguf(kinds, 999999).model),
+            "routed layers: gate and up of two formats are named each");
     }
     // The GGUF banks' policy (gguf_expert_policy): MXFP4 kept as stored (AllowA8, qwen3_5's and
     // moe_recipe's); NVFP4 without an activation divisor at BF16 inputs; NVFP4 with one

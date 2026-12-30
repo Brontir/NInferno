@@ -376,6 +376,11 @@ const auto finish = [&](int n, float (&sum)[kSets][kRows]) {
             value          = moe_activation(a, value, sum[kSets - 1][r] + moe_bias(a, row1));
         } else if constexpr (St == Stage::Up) {
             value = moe_up_activation(a, value);
+        } else if constexpr (St == Stage::Half) {
+            __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                                        static_cast<std::int64_t>(col0 + n) * a.ldo + l;
+            *cell = moe_half(a, value, cell);
+            continue;
         }
         static_cast<__nv_bfloat16*>(a.out_bf16)[static_cast<std::int64_t>(col0 + n) * a.ldo + l] =
             __float2bfloat16_rn(value);
