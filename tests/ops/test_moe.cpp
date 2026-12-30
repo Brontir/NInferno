@@ -314,7 +314,7 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
         l.weights.down_bias    = l.down_bias.tensor;
     }
     if ((l.has_shared = c.shared_inter > 0)) {
-        const int stacked = c.shared_up_format ? 1 : sets;
+        const int stacked = c.shared_up_format || relu2(c) ? 1 : 2;
         l.shared_gate_up  = make_matrix(c.shared_format, stacked * c.shared_inter, H, seed + 9);
         l.shared_down     = make_matrix(c.shared_format, H, c.shared_inter, seed + 10);
         if (c.shared_up_format) {
