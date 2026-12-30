@@ -13615,6 +13615,10 @@ the ups' table, and the second launch of the first stage reads it. No kernel is 
 **Checked.** Ten pairs of formats at 1 to 33 tokens: experts at shuffled places, half of them in host memory, staged, cached, prestaged and fetched from a file give the bytes of the banks as stored. Qwen4 UD-IQ2_XXS, RTX 4070 Ti
 SUPER, ten greedy answers of 160 tokens: the same texts with every expert on the GPU, with a cache of 6,000 MiB and with one of 3,000.
 
-@@TABLE@@
+| Qwen4 UD-IQ2_XXS, no drafter | experts held in VRAM at a call | one request, tok/s | four, tok/s |
+|---|---:|---:|---:|
+| every expert on the GPU | all | 218 | 551 |
+| `--expert-offload 6000` | 96.5 % | 177 | 347 |
+| `--expert-offload 3000` | 84.1 % | 120 | 156 |
 
 **What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
