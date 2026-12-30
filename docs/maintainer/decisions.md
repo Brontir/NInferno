@@ -13244,6 +13244,74 @@ A call with side drafts passes `places`, which the decode kernel of boards witho
 
 **What would reverse it.** A board without a fit where the walk's route wins the timing and loses the served pair by more than 1 %.
 
+## 311. Under `exact` an expert's tile is as wide as the rows it has: drafted rounds of eight requests take 28 to 47 % less time (30.12, five generations; served on an RTX 5070 Ti and an RTX 4090)
+
+**Question.** Under `--activations exact` an RTX 5070 Ti serves Qwen3.6 35B UD-IQ3_XXS at eight requests a third slower with its drafter than without, and the start expects a gain (#2271). Which part of the round
+does the price miss?
+
+**Cause.** The engine's, not the price's. nsys of a round of 32 rows, 47 ms: the experts take 39. One layer's gate/up goes from 114 us at 8 rows to 739 at 32, where a call reads about 2.5 times the experts. Past
+eight rows the exact plan (`invariant_plan`, ops/moe) gave every expert's job a CTA of 32 columns, and a tile multiplies all its columns: an expert of that round has two or three rows. Outside `exact` the
+plan has asked for the rows since 184 (`wide_call`): eight columns while an expert has up to 8.5 on average at four bits a weight.
+
+**Decision.** The exact plan asks the same law, in rounds and in prompts. The router, which every token reads, keeps its tile by the width of the call. The order of a token's additions depends on the split of K
+alone, so the bytes stay: the op's test holds the narrow tile to the wide one byte for byte in ten formats, on sm_70, 75, 86, 89 and 120.
+
+**Where the narrow tile pays.** One stage of a layer on tiles of 32 columns over the same on tiles of eight, 8 to 64 rows a call, three geometries (`ninferno_moe_bench --plans gate-up`, K split over eight
+warps). `R` is that ratio with few rows. The wide tile overtakes at about `8 R - 3.5` rows an expert, since the narrow one reads the weights again for every eight:
+
+| gate/up, up to 4 rows an expert | RTX 5070 Ti | RTX 4090 | RTX 3090 | RTX 2080 Ti |
+|---|---:|---:|---:|---:|
+| IQ2_S | 1.9 to 2.0 | 1.7 to 1.8 | 1.9 to 2.1 | 2.2 to 2.5 |
+| IQ3_XXS | 1.9 to 2.1 | 1.7 to 1.8 | 1.9 to 2.2 | 2.0 to 2.6 |
+| Q4_K | 2.1 to 2.2 | 1.6 | 2.0 to 2.3 | 2.8 to 3.3 |
+| Q6_K | 1.2 to 1.3 | 1.0 to 1.1 | 1.4 to 1.6 | 2.1 to 2.7 |
+| NVFP4 | 1.5 to 1.7 | 1.2 to 1.3 | 1.8 to 2.0 | 2.1 to 2.3 |
+| BF16 | 1.0 | 0.9 | 1.0 | 1.2 to 1.4 |
+
+At eight rows an expert the narrow tile still wins or ties in every format up to Q6_K.
+
+BF16 and Q8 are the exception. On the RTX 4090 the wide tile takes 0.87 of the narrow one's time with few rows an expert and 0.77 (BF16) at eight, so below 64 rows a call such experts lose up to 13 % there with few rows and up to 23 % (BF16) with
+eight; the law gives them the wide tile from 64 on. It counts how often a tile reads an expert again, and with few rows neither does. To see this case it would need the time a board takes to bring an expert's bytes beside the time its SMs take
+to multiply them: the RTX 4090 brings about 3 bytes a clock to an SM, the other three 5 to 7. That reason is read off the boards' data and was not tested. No file of these models that fits that card has all its experts in the two formats; Gemma
+4 26B UD-Q4_K_XL has one layer of 30 with a Q8 down bank.
+
+**Served**, `--activations exact`, a decode step (ms) with every request answering, automatic starts without copies and side drafts, the same md5 of eight greedy answers in every arm, the plain one too:
+
+| | requests | plain | drafted before | after | tokens a second, plain / before / after |
+|---|---:|---:|---:|---:|---:|
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4 | 6.7 | 30.1 | 14.7 | 597 / 434 / 889 |
+| | 8 | 9.8 | 41.0 | 21.7 | 820 / 617 / 1,166 |
+| RTX 4090, Gemma 4 26B UD-Q4_K_XL | 2 | 5.6 | 16.4 | 10.2 | 358 / 355 / 571 |
+| | 4 | 7.0 | 18.7 | 13.2 | 570 / 736 / 1,044 |
+| | 8 | 9.1 | 26.0 | 16.4 | 878 / 1,123 / 1,780 |
+| RTX 4090, Qwen4 UD-IQ3_XXS (e1bd2361) | 2 | 5.5 | 8.6 | 8.6 | 366 / 592 / 592 |
+| | 4 | 6.8 | 18.2 | 12.4 | 590 / 593 / 869 |
+| | 8 | 9.2 | 24.9 | 17.9 | 870 / 961 / 1,337 |
+
+Two requests of Qwen4 stay at eight rows, where nothing changes.
+The issue's model and board, forty questions of 256 tokens at eight requests: 63.9 tokens a second of a request before, 118.0 after, 93.4 without a drafter.
+
+Prompts under `exact` on the RTX 5070 Ti, the median of nine, ms:
+
+| tokens | 32 | 76 | 143 | 231 | 453 | 1,000 | 3,309 | 8,799 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| before | 23.2 | 31.9 | 43.1 | 57.4 | 94.2 | 180.1 | 568 | 1,577 |
+| after | 15.0 | 24.1 | 36.4 | 53.1 | 94.3 | 181.1 | 570 | 1,578 |
+
+**The price.** It had asked for eight-row tiles all along, but of the wrong kernel. It took an expert bank for a dense matrix, which under `exact` runs on the ring's 16-bit tile; the grouped kernels run the register MMA. On the RTX 5070 Ti the
+experts of 32 rows are priced 11.2 ms now and were 7.2; nsys has 11.6. The step exam holds 16 exact cells of Qwen3.6 there: with the old price it fails (6.1 % off within a group, 4.6 allowed), with the new one the group stands at 4.3.
+
+*Open.* On the RTX 4090 the exact rounds of Gemma 4 26B are priced too long, by up to 34 % (five drafts at eight requests; 20 % in the level). Its down bank is Q5_1, and the route analyzer prices the grouped register MMA of the four ggml formats
+with one scale per 32 values 1.12 to 1.83 times as long as it takes on that board and the RTX 5070 Ti (#1310, item 1). The exam prints these cells under that issue and does not judge them; once the price holds its limits with them, it fails until they stand
+among the others.
+
+**The default mode** has no such fault: at 16 and 32 rows every format of the twenty layers in the plan goldens runs jobs of eight columns, but for Volta's HMMA, whose wide jobs run in parts; the plan has no edge between them.
+
+**Found on the way (#2275).** Gemma 4 26B did not start with `--ngram-draft-tokens 0`: a chain that stops itself (#2208) may draft deeper than its round verifies, and the frame had room for as many steps as columns. Qwen's MTP plans had the same fault. A host test
+lays out every family's launch windows in its frame now, copies off and on.
+
+**What would reverse it.** A board and format where a served round under `exact` loses more than 1 % to the wide tile.
+
 ## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
 
 **Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
