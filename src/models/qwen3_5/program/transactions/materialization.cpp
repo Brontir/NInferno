@@ -1680,10 +1680,7 @@ void ProgramImpl::copy_checkpoint_ahead() {
     if (has_context_transaction()) { return; }
     const std::optional<StateImageHandle> next = state_store->next_copy_ahead();
     if (!next) { return; }
-    // What wrote the image may still be on the compute stream: a capture, or the last row that a
-    // request closed between two calls of its prompt has read (copy_tail).
-    context_source_ready_.record(device.stream);
-    context_source_ready_.wait(device.transfer_stream);
+    order_transfers();
     copy_ahead_timer_.start();
     state_store->begin_copy_ahead(*next, device.transfer_stream);
     copy_ahead_timer_.record_stop();
@@ -1711,12 +1708,7 @@ bool ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
     const bool ahead      = std::any_of(states.begin(), states.end(), copied_ahead);
     const bool ahead_runs = ahead && state_store->copying_ahead();
     constexpr runtime::ContextResourceClass kState = runtime::ContextResourceClass::State;
-    if (copies != 0) {
-        // The capture of a running sequence may still be on the compute stream.
-        context_source_ready_.record(device.stream);
-        context_source_ready_.wait(device.transfer_stream);
-        start_context_transfer_timer(kState);
-    }
+    if (copies != 0) { start_context_transfer_timer(kState); }
     for (const StateImageHandle state : states) {
         moves.push_back({.state = state, .transfer = std::nullopt});
         if (!on_device_alone(state)) { continue; }
