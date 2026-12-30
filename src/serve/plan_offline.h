@@ -81,6 +81,7 @@ largest_fitting_hub_quant(const ServeOptions& options,
 // Empty without one.
 struct NamedDrafterCheck {
     std::string registry_drafter;
+    std::string registry_source; // that one's repo@revision
     std::string commit;
 };
 

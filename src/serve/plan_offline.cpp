@@ -452,13 +452,20 @@ std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
 
 // The registry drafter of the model a checked named drafter is (convert::registry_equivalent: the
 // same repository, or byte-identical weights by their LFS digests); "" for another drafter.
-std::string registry_own(const ModelRead& model, const convert::PlannedDrafter& named) {
+std::string registry_own(const ModelRead& model, const convert::PlannedDrafter& named,
+                         std::string* source = nullptr) {
     if (!named.compatible) { return {}; }
     const product::PlannedTarget target{
         .repo = model.repo, .facts = model.facts, .gguf = model.gguf, .commit = model.commit};
     const auto plan  = convert::plan_drafters(product::drafter_target_of(target));
     const auto fetch = fetch_options();
-    return convert::registry_equivalent(plan, named, &fetch);
+    const std::string name = convert::registry_equivalent(plan, named, &fetch);
+    for (const auto& d : plan.drafters) {
+        if (source != nullptr && d.decl.name == name) {
+            *source = HubRevision{d.decl.repo, d.decl.revision}.id();
+        }
+    }
+    return name;
 }
 
 // What the plan says of a named drafter: its kind, where it runs, whether it fits and why not,
@@ -1193,7 +1200,8 @@ check_named_drafter_before_download(const ServeOptions& options,
         throw std::runtime_error("--drafter " + options.named_drafter + " does not fit " +
                                  model.repo + ": " + checked->reason);
     }
-    const std::string own = registry_own(model, *checked);
+    std::string source;
+    const std::string own = registry_own(model, *checked, &source);
     if (log && !own.empty()) {
         log("drafters | --drafter " + options.named_drafter + ": the registry's pinned " +
             checked->decl.kind + " drafter for " + model.repo + " (" + own +
@@ -1205,7 +1213,7 @@ check_named_drafter_before_download(const ServeOptions& options,
             "); its acceptance on this model is not measured: --spec auto prices it at its "
             "kind's group prior until a calibration (ninferno-kit) measures it");
     }
-    return {.registry_drafter = own, .commit = checked->commit};
+    return {.registry_drafter = own, .registry_source = source, .commit = checked->commit};
 }
 
 std::string drafter_gain_note(const product::SpeculationReport& with) {

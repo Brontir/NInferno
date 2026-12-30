@@ -21,8 +21,10 @@
 // DFlash2) as embedded when the target carries their component, and writes
 // <target>.speculation.json (spec/manifest.h) with the drafters and the published profiles.
 
+#include "artifact/schema.h"
 #include "convert/convert.h"
 #include "convert/fetch.h"
+#include "core/hub_revision.h"
 #include "ninferno/types.h"
 #include "spec/registry.h"
 
@@ -189,6 +191,9 @@ struct NamedDrafter {
     // weights), once a caller found it: the conversion is then the default one (no content option),
     // its drafter the registry's. "" unknown or another drafter.
     std::string registry_drafter;
+    // That drafter's repo@revision: an artifact another one was built into (an earlier registry's)
+    // is converted again for it. "" with registry_drafter "".
+    std::string registry_source;
     // The commit it was checked at before the conversion (ninferno-serve's check before the
     // download, ninferno-convert's listing): it keys the conversion and is the commit fetched when
     // no revision was named. "" unknown.
@@ -258,6 +263,11 @@ fetch_companions(DrafterPlan& plan, const AttachOptions& options);
 // is given for a component the artifact lacks, so the manifest records the failure and
 // drafters_incomplete() has the next run retry it, instead of the artifact merely lacking it.
 void carry_failures(DrafterPlan& plan, const std::vector<PlannedDrafter>& failed);
+
+// The hub commit an artifact's component was converted from, by its provenance's "sources" (the
+// path of the snapshot read); empty for a component the target's own files hold, or a local source.
+[[nodiscard]] HubRevision built_from(const artifact::Json& provenance,
+                                     const std::string& component);
 
 DrafterPlan attach_drafters(DrafterPlan plan, const std::filesystem::path& target_artifact,
                             const AttachOptions& options);

@@ -91,7 +91,8 @@ Recipe `qwen4_published` (the GGUF's default): every tensor in its stored encodi
 the FP8 experts with their block scales, BF16, the vectors FP32); the checkpoint's FP8 engram
 table as q8_g32_fp16 (its scale folded in, no `text/ple_table_scale`).
 
-**DFlash2 drafter** RadixArk/Qwen4-35B-A3B-Dflash2 (5 layers, taps 19/23/27/31/35, block 8): the
+**DFlash2 drafter** nxtlvltech/DBlaze-FT-Qwen4-35B-A3B (decision 305; RadixArk/Qwen4-35B-A3B-Dflash2
+trained further, of the same shape: 5 layers, taps 19/23/27/31/35, block 8): the
 registry's `qwen4-35b-a3b` entry (engine `qwen4`), converted as Qwen 3.5's `dflash2` component
 (convert/qwen3_5.cpp add_qwen_drafter). Its feature of target layer i is the row layer i + 1
 reads: the output of that layer's attention hyper-connection mix (of the head mix after the last
@@ -227,9 +228,9 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 
 ## Not done
 
-- No DFlash2 profile ships: on chat prompts its acceptance (13-24 % on the RTX 3090, as
-  llama.cpp's with the same drafter) loses to mtp:1 at every concurrency; the built-in corpus
-  favours it (math, code, thinking: 0.63-0.71 at dflash2:3) (#1367). `--spec auto` serves MTP
+- No profile of the DFlash2 drafter ships: at one request it is 10 to 19 % faster than MTP on tool
+  calls and 10 % slower on prose, and its record waits for a choice judged on the whole mix
+  (decision 305, #1367). `--spec auto` serves MTP
   through the ranked draft head (#1364): on unsloth's files of 2026-12-07 (400b9113, an updated
   MTP layer) mtp:3+head from the registry pairs measured on GA102, AD102, AD103, GB202 and GB203
   (#1438, DECISIONS 112); on the earlier files (85a51187) mtp:2+head from their pairs. Other
