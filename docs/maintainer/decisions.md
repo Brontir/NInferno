@@ -13382,3 +13382,49 @@ fails, the two beside it answer token for token as they do alone, and the Engine
 Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
 
 **What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.
+
+## 318. Under `exact` a prompt's shared expert follows the experts instead of running beside them, for the L1 they would lose to it (30.12, a probe on three boards, a chunk's stages on an RTX 4090, whole prompts on four)
+
+**Question.** The rest of the loss of decision 316: the experts' down stage of Qwen3.6 35B UD-Q4_K_M took 2.07 ms a chunk on 3 December on an RTX 4090 and 2.38 now. The Q5_K kernel is the same, byte for byte, and
+so are its grid and its shared memory; the clocks were the same in two starts of each build in turns (2,754 MHz, memory 10,250). What changed around it?
+
+**The neighbour.** The shared expert runs on a stream of its own beside the router and the experts. In December it was one kernel a matrix and over before the down stage began. Since decision 124 it is a row
+of tiles of the exact ring, which take 100 KiB of an SM's shared memory each, and one of them mostly still ran when the down stage began. The stage's time by what still ran then, Q5_K, us:
+
+| | calls | median | least |
+|---|---:|---:|---:|
+| 3 December: nothing, the gate and up stage was over | 185 | 2,068 | 2,032 |
+| now: a quantizer of the ring (no shared memory of its own) | 63 | 2,232 | 2,038 |
+| now: a tile of the ring (100 KiB) | 122 | 2,380 | 2,347 |
+
+**The law.** An SM divides 128 KiB between shared memory and the L1. Decision 176 found on the RTX 50 that a kernel which begins on an SM before the one ahead has left it keeps that one's split. The third
+table of `tools/sm_split_probe.cu` asks it of two streams: a kernel with 2 KiB of shared memory a CTA reads 40 KiB again and again. Clocks a load in the median, and the kernel's time:
+
+| the split it asks for | on the other stream | RTX 3060 | RTX 4090 | RTX 5070 Ti |
+|---|---|---:|---:|---:|
+| none (the driver's) | nothing | 74, 394 us | 76, 266 us | 81, 285 us |
+| none | 96 KiB a CTA, over | 74, 393 | 76, 266 | 81, 285 |
+| none | 2 KiB a CTA, running | 74, 394 | 76, 279 | 81, 297 |
+| none | 96 KiB a CTA, running | 208, 900 | 261, 704 | 81, 511 |
+| 25 % shared | 96 KiB a CTA, running | 74, 394 | 76, 267 | 81, 327 |
+| 100 % shared | nothing | 208, 801 | 262, 668 | 333, 814 |
+
+On the RTX 30 and 40 the kernel keeps the neighbour's split to its last CTA, long after the neighbour is over. On the RTX 50 28 % of its CTAs read past the L1, for 6 % alone. The clocks are read in the kernel:
+ncu runs kernels one after another and cannot show it.
+
+**Decision.** Where the shared expert of a call runs as passes of the exact ring (`shared_in_ring_passes`: the invariant profile, a call of more than 48 tokens, a format the ring reads), it runs on the call's own stream
+behind the down stage. Everything else keeps its stream, rounds and `fast` too. The sums have no order there (decision 124), so the bytes stay.
+
+**Whole prompts**, three of 23 thousand tokens under `exact`, tokens a second, both arms with decision 316, two servers each, the texts the same:
+
+| | beside the experts | behind them | |
+|---|---:|---:|---:|
+| RTX 4090, Qwen3.6 35B UD-Q4_K_M | 6,782 | 6,898 | +1.7 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS | 2,387 | 2,401 | +0.6 % |
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,560 | 3,576 | +0.4 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,920 | 4,912 | -0.2 % |
+
+**What was tried first.** Nothing else was timed. The stages could ask for a split of their own, which the probe says would do on all three boards: that would keep the two streams side by side and help rounds, if they need it. #2285 has it,
+with the other places where a kernel of 100 KiB runs beside one of little shared memory.
+
+**What would reverse it.** The experts' stages asking for their split: then the shared expert can go back beside them.
