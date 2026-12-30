@@ -34,14 +34,12 @@ struct WalkReads {
     double before = 0, after = 0, others = 0;
 };
 
-// How many of a graph's followed calls its companion goes along with; `others`: what the other
-// kernels have read at the graph's end. It stops before the first tail of which it could read
-// little: where more than two windows lie before the tail nothing is read across them, and where
-// the other kernels read many times more from there to the end than the tail does, its CTAs only
-// hold SMs from them. That is a round's drafting behind the model's head (Gemma 4 12B NVFP4, four
-// sequences, RTX 5070 Ti: five steps of a drafter with one small matrix in four on the tile kept
-// the companion for 13.0 ms, not 9.4, and cost the head and the drafter 1.4 % of the round).
-[[nodiscard]] std::size_t walk_reach(std::span<const WalkReads> calls, double others,
-                                     double window) noexcept;
+// How many of a graph's followed calls its companion goes along with. It reads nothing across a gap
+// of more than two windows of other kernels' bytes, only holds SMs from those kernels, so it stops
+// before the first such gap that is larger than all that is left to follow behind it. That is a
+// model's head before a round's drafting (Gemma 4 12B NVFP4, four sequences, RTX 5070 Ti: five
+// steps of a drafter with one small matrix in four on the tile kept the companion for 13.0 ms, not
+// 9.5, and cost the head and the drafter 1.4 % of the round).
+[[nodiscard]] std::size_t walk_reach(std::span<const WalkReads> calls, double window) noexcept;
 
 } // namespace ninferno

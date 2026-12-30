@@ -815,17 +815,20 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
-    // Where the companion of a graph stops, in units of its window: before a tail behind more than
-    // two windows of others' reads that is less than what the others read there, and no sooner.
+    // Where the companion of a graph stops, in units of its window: before a gap that is larger than
+    // what is left behind it, and no sooner.
     const std::vector<WalkReads> layers{{0, 5, 0}, {5, 10, 1}, {10, 15, 2}};
-    expect(walk_reach(layers, 50, 1) == 3,
-           "to a round's last followed call, whatever comes behind");
-    auto drafting = layers; // behind a head of 40, four small calls of a drafter
-    for (int i = 0; i < 4; ++i) drafting.push_back({15 + .2 * i, 15.2 + .2 * i, 42 + .3 * i});
-    expect(walk_reach(drafting, 43.2, 1) == 3, "not across the head into the drafter");
-    const std::vector<WalkReads> long_context{{0, 5, 0}, {5, 10, 15}, {10, 15, 30}};
-    expect(walk_reach(long_context, 45, 1) == 3, "over a layer's keys and values to its weight");
-    expect(walk_reach({}, 5, 1) == 0, "a graph without a followed call");
+    expect(walk_reach(layers, 1) == 3, "to a round's last followed call");
+    for (const double head : {8., 40.}) { // a model's head, then eight small calls of a drafter
+        auto drafting = layers;
+        for (int i = 0; i < 8; ++i) {
+            drafting.push_back({15 + .5 * i, 15.5 + .5 * i, 2 + head + .3 * i});
+        }
+        expect(walk_reach(drafting, 1) == 3, "not across the head into the drafter");
+    }
+    const std::vector<WalkReads> long_context{{0, 5, 0}, {5, 10, 4}, {10, 15, 8}};
+    expect(walk_reach(long_context, 1) == 3, "over a layer's keys and values to its weight");
+    expect(walk_reach({}, 1) == 0, "a graph without a followed call");
     // A wide 16-bit tile of 256 threads writes no marks where its registers leave a companion no
     // room (generic_ring_shape.h ring_marks): past 64 columns in no build, to them on sm_120 where
     // the companion has something to give. One of 128 threads has all of its registers beside it.

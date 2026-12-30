@@ -22,14 +22,13 @@ std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexce
                            .trial = 96};
 }
 
-std::size_t walk_reach(std::span<const WalkReads> calls, double others, double window) noexcept {
-    // The others' bytes to one of the tail's. A drafter behind a head has some 15 of them, a
-    // layer whose keys and values fill the L2 many times over some 3.
-    constexpr double kMostOthers = 6;
+std::size_t walk_reach(std::span<const WalkReads> calls, double window) noexcept {
+    // Beside the companion the other kernels of a gap run some 5 % longer, and it saves some 8 % of
+    // the time of what it reads ahead.
+    constexpr double kGapForTail = 1.5;
     for (std::size_t i = 1; i < calls.size(); ++i) {
-        const double held = calls[i - 1].others;
-        if (calls[i].others - held > 2 * window &&
-            others - held > kMostOthers * (calls.back().after - calls[i].before)) {
+        const double gap = calls[i].others - calls[i - 1].others;
+        if (gap > 2 * window && gap > kGapForTail * (calls.back().after - calls[i].before)) {
             return i;
         }
     }
