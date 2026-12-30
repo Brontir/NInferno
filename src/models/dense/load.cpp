@@ -259,11 +259,26 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                 ops::MoeWeights w;
                 w.router       = prepare.projection(m.router).weight;
                 w.router_bias  = optional_tensor(m.router_bias);
-                const auto gate_up = bank(m.gate_up, "gate/up");
-                const auto down    = bank(m.down, "down");
-                w.gate_up          = gate_up.weight;
+                const auto down = bank(m.down, "down");
                 w.down          = down.weight;
-                w.expert_policy    = loading::expert_policy(gate_up, down);
+                if (const auto gate_up = prepare.packed(m.gate_up)) {
+                    w.gate_up       = gate_up->weight;
+                    w.expert_policy = loading::expert_policy(*gate_up, down);
+                } else if (m.gate_up.size() == 2 * m.down.size()) {
+                    // The gates in one format and the ups in another: a bank each (MoeWeights::up).
+                    std::vector<Id> gates, ups;
+                    for (std::size_t x = 0; x < m.gate_up.size(); x += 2) {
+                        gates.push_back(m.gate_up[x]);
+                        ups.push_back(m.gate_up[x + 1]);
+                    }
+                    const auto gate = bank(gates, "gate"), up = bank(ups, "up");
+                    w.gate_up       = gate.weight;
+                    w.up            = up.weight;
+                    w.expert_policy = ops::moe_policy(loading::expert_policy(gate, up),
+                                                      loading::expert_policy(gate, down));
+                } else {
+                    (void)bank(m.gate_up, "gate/up"); // says what is wrong with it
+                }
                 w.gate_up_bias = optional_tensor(m.gate_up_bias);
                 w.down_bias    = optional_tensor(m.down_bias);
                 if (m.shared_gate_up) {

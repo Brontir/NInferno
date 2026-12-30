@@ -249,10 +249,12 @@ struct Case {
     // MXFP4 banks: added to the E8M0 block scales (see PatternedWeightOptions).
     int mx_shift = 0;
     bool frag_experts = false;
+    // The up rows in a bank of their own format (MoeWeights::up); gate_up is then the gates'.
+    std::optional<QType> up;
 };
 
 struct Layer {
-    Matrix router, gate_up, down, shared_gate_up, shared_up, shared_down, shared_gate;
+    Matrix router, gate_up, up, down, shared_gate_up, shared_up, shared_down, shared_gate;
     Vector router_bias, selection_bias, expert_scale, gate_up_bias, down_bias;
     ops::MoeWeights weights;
     bool has_router_bias = false, has_selection_bias = false, has_expert_scale = false,
@@ -264,14 +266,16 @@ bool relu2(const Case& c) { return c.config.activation == ops::MoeActivation::Re
 Layer make_layer(const Case& c, std::uint32_t seed) {
     Layer l;
     const auto E = c.experts, H = c.hidden, F = c.inter;
-    const int sets = relu2(c) ? 1 : 2; // a non-gated expert has up rows only
+    const int sets = relu2(c) || c.up ? 1 : 2; // a non-gated expert has up rows only
+    if (c.up) { l.up = make_matrix(*c.up, E * F, H + c.input_pad, seed + 15, 0.05); }
     l.router  = make_matrix(QType::BF16, E, H, seed + 1, 0.08);
     l.gate_up = make_matrix(c.gate_up, E * sets * F, H + c.input_pad, seed + 2, 0.05, c.mx_shift);
     l.down    = make_matrix(c.down, E * H, F, seed + 3, 0.05, c.mx_shift);
     if (c.frag_experts) {
         // Only the device sees the permutation. Matrix::at still decodes
         // the original stored planes for the FP64 reference.
-        for (auto* m : {&l.gate_up, &l.down}) {
+        for (auto* m : {&l.gate_up, &l.up, &l.down}) {
+            if (m->n == 0 || !ggml_frag_format(m->qtype)) { continue; }
             auto bytes        = m->packed.payload;
             const auto stride = m->packed.code_plane_bytes / m->n;
             for (int r = 0; r < m->n; ++r) {
@@ -287,7 +291,8 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
         split_divisors(l.down, H, seed + 13);
     }
     l.weights.router  = l.router.weight;
-    l.weights.gate_up       = l.gate_up.weight;
+    l.weights.gate_up = l.gate_up.weight;
+    if (c.up) { l.weights.up = l.up.weight; }
     l.weights.down    = l.down.weight;
     l.weights.expert_policy = c.expert_policy;
     if ((l.has_router_bias = c.router_bias)) {
@@ -309,7 +314,7 @@ Layer make_layer(const Case& c, std::uint32_t seed) {
         l.weights.down_bias    = l.down_bias.tensor;
     }
     if ((l.has_shared = c.shared_inter > 0)) {
-        const int stacked = c.shared_up_format ? 1 : sets;
+        const int stacked = c.shared_up_format || relu2(c) ? 1 : 2;
         l.shared_gate_up  = make_matrix(c.shared_format, stacked * c.shared_inter, H, seed + 9);
         l.shared_down     = make_matrix(c.shared_format, H, c.shared_inter, seed + 10);
         if (c.shared_up_format) {
@@ -345,6 +350,28 @@ double act(const ops::MoeConfig& c, double g, double u) {
         break;
     }
     return g / (1.0 + std::exp(-g)) * u;
+}
+
+// The product of two halves in two launches: the gate's part of the activation is stored in BF16
+// before the up's multiplies it (Stage::Half).
+double act_halves(const ops::MoeConfig& c, double g, double u) {
+    double gate = g / (1.0 + std::exp(-g)), up = u;
+    switch (c.activation) {
+    case ops::MoeActivation::GeGluTanh:
+        gate = act(c, g, 1.0);
+        break;
+    case ops::MoeActivation::ClampedSwiGlu:
+        gate = act(c, g, 0.0);
+        up   = std::clamp(u, -static_cast<double>(c.limit), static_cast<double>(c.limit)) + 1.0;
+        break;
+    case ops::MoeActivation::Situ:
+        gate = c.alpha * std::tanh(g / c.alpha) / (1.0 + std::exp(-g));
+        up   = c.limit * std::tanh(u / c.limit);
+        break;
+    default:
+        break;
+    }
+    return round_bf16(gate) * up;
 }
 
 // fn(0) .. fn(n - 1) on the host's threads: the oracle's products are most of this test's time, and
@@ -493,6 +520,12 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
                 const int ur = e * F + i;
                 const double u = dot(l.gate_up, ur, xe) + (l.has_expert_bias ? l.gate_up_bias.values[ur] : 0.0);
                 mid[i] = round_bf16(act(c.config, u, 0.0));
+                continue;
+            }
+            if (c.up) {
+                const int row = e * F + i;
+                mid[i] =
+                    round_bf16(act_halves(c.config, dot(l.gate_up, row, xe), dot(l.up, row, xe)));
                 continue;
             }
             const int gr = e * 2 * F + (interleaved ? 2 * i : i);
@@ -3323,13 +3356,109 @@ int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
     return failures;
 }
 
+// Layers whose gates and ups are two banks (MoeWeights::up): on every route of every width, under
+// the A16 and the A8 policy, against the oracle, and a token's bytes the same in every call. The
+// pairs are those of unsloth's Qwen4 35B files of 28 December 2026 and wider ones a GGUF may mix.
+int check_halves() {
+    int failures = 0;
+
+    struct Pair {
+        const char* name;
+        QType gate, up, down;
+        ops::MoeActivation activation = ops::MoeActivation::SwiGlu;
+        bool frag                     = false;
+    };
+
+    const std::vector<Pair> pairs{
+        {"iq2_xxs+iq2_xs", QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_XS},
+        {"iq2_s+iq3_s", QType::GGML_IQ2_S, QType::GGML_IQ3_S, QType::GGML_IQ3_XXS},
+        {"iq2_s+iq3_s frag", QType::GGML_IQ2_S, QType::GGML_IQ3_S, QType::GGML_IQ3_XXS,
+         ops::MoeActivation::SwiGlu, true},
+        {"iq2_xxs+iq2_s", QType::GGML_IQ2_XXS, QType::GGML_IQ2_S, QType::GGML_IQ2_XS},
+        {"iq1_s+iq2_xs", QType::GGML_IQ1_S, QType::GGML_IQ2_XS, QType::GGML_IQ2_XXS},
+        {"iq1_m+iq2_xs", QType::GGML_IQ1_M, QType::GGML_IQ2_XS, QType::GGML_IQ2_XXS},
+        {"q4_k+q6_k gelu", QType::GGML_Q4_K, QType::GGML_Q6_K, QType::GGML_Q4_K,
+         ops::MoeActivation::GeGluTanh},
+        {"q8+q5_k", QType::Q8_G32_FP16, QType::GGML_Q5_K, QType::GGML_Q4_K},
+        {"q4_k+q4_0 frag clamped", QType::GGML_Q4_K, QType::GGML_Q4_0, QType::GGML_Q4_0,
+         ops::MoeActivation::ClampedSwiGlu, true},
+        {"iq3_xxs+iq4_xs situ", QType::GGML_IQ3_XXS, QType::GGML_IQ4_XS, QType::GGML_IQ3_S,
+         ops::MoeActivation::Situ},
+    };
+    std::uint32_t seed = 900U;
+    for (const Pair& p : pairs) {
+        const bool file = &p - pairs.data() < 3; // the Qwen4 files' pairs, at that model's shape
+        Case c;
+        c.label        = std::string("two formats ") + p.name + (file ? " E256 k8" : " E64 k8");
+        c.experts      = file ? 256 : 64;
+        c.top_k        = 8;
+        c.hidden       = file ? 2048 : 1024;
+        c.inter        = 512;
+        c.shared_inter = p.activation == ops::MoeActivation::SwiGlu ? 512 : 0;
+        c.gate_up      = p.gate;
+        c.up           = p.up;
+        c.down         = p.down;
+        c.frag_experts = p.frag;
+        c.config.top_k = 8;
+        c.config.activation = p.activation;
+        if (p.activation == ops::MoeActivation::ClampedSwiGlu) { c.config.limit = 7.0F; }
+        if (p.activation == ops::MoeActivation::Situ) {
+            c.config.alpha = 0.25F;
+            c.config.limit = 0.75F;
+        }
+        c.router_bias = c.selection_bias = c.expert_scale = c.expert_bias = false;
+        c.shared_gate                                                     = c.shared_inter > 0;
+        c.epilogue = ops::MoeEpilogue::AddResidual;
+        // Decode and verify widths, the streaming ones and a prompt's, A16 then A8.
+        failures += check_case(c, ++seed, {1, 2, 5, 8, 17, 40, 70});
+        failures += check_invariant_profile(c, ++seed);
+        Case a8          = c;
+        a8.expert_policy = ops::LinearPolicy::AllowA8;
+        failures += check_case(a8, ++seed, {1, 2, 5, 8, 17, 40, 70});
+        {
+            const ops::ScopedPrefillRoutes prefill;
+            failures += check_case(c, ++seed, {24, 130});
+            failures += check_case(a8, ++seed, {24, 130});
+        }
+        Case alone         = c; // without a shared expert every token's bytes are compared
+        alone.shared_inter = 0;
+        alone.shared_gate  = false;
+        const Layer l      = make_layer(alone, seed);
+        ops::MoeWeights w  = l.weights;
+        w.expert_policy    = ops::LinearPolicy::AllowA8;
+        if (ops::detail::moe::r8_admits(w, w.gate_up, 1) &&
+            ops::detail::moe::r8_admits(w, w.down, 1)) {
+            failures += check_r8(alone, ++seed, {1, 4});
+        }
+    }
+    return failures;
+}
+
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
-        part != "layers" && part != "mx8" && part != "int8" && part != "streams") {
+        part != "layers" && part != "mx8" && part != "int8" && part != "streams" &&
+        part != "halves") {
         std::cerr << "usage: ninferno_moe_test "
-                     "[--part random0|random1|random2|layers|mx8|int8|streams]\n";
+                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves]\n";
         return 2;
+    }
+    if (part == "halves") {
+        if (!cuda_available()) return 77;
+        int failures = 0;
+        try {
+            failures += check_halves();
+        } catch (const std::exception& e) {
+            std::cerr << "halves: " << e.what() << '\n';
+            ++failures;
+        }
+        if (!filter_matched(part)) return 1;
+        if (failures != 0) {
+            std::cerr << "moe halves: " << failures << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "moe halves: OK\n";
+        return 0;
     }
     if (part == "streams") {
         // Two layers' calls in flight on two streams at once (#882). Under a case filter it runs

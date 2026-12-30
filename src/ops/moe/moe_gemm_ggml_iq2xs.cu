@@ -1,4 +1,5 @@
 // Generic MoE grouped GEMM, ggml_iq2_xs weights: every compiled schedule and stage.
+#define NINFERNO_MOE_HALVES
 #include "ops/moe/moe_iq2_down.cuh"
 
 namespace ninferno::ops::detail::moe {

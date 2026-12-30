@@ -49,11 +49,15 @@ std::optional<MoeRouteAnswer> moe_route_query(const DeviceClass& device, const M
     const ScopedInvariantRoutes invariant_routes(invariant);
     try {
         const auto experts       = static_cast<std::uint64_t>(layer.experts);
-        const std::uint64_t sets = layer.relu2 ? 1 : 2;
+        const std::uint64_t sets = layer.relu2 || layer.up ? 1 : 2;
         const std::uint64_t k    = layer.gate_up_k > 0 ? layer.gate_up_k : layer.hidden;
-        DescribedBank gate_up, down;
+        DescribedBank gate_up, up, down;
         describe_bank(gate_up, layer.gate_up, layer.gate_up_layout,
                       experts * sets * static_cast<std::uint64_t>(layer.inter), k);
+        if (layer.up) {
+            describe_bank(up, *layer.up, layer.up_layout,
+                          experts * static_cast<std::uint64_t>(layer.inter), k);
+        }
         describe_bank(down, layer.down, layer.down_layout,
                       experts * static_cast<std::uint64_t>(layer.hidden),
                       static_cast<std::uint64_t>(layer.inter));
@@ -69,6 +73,7 @@ std::optional<MoeRouteAnswer> moe_route_query(const DeviceClass& device, const M
         r.k = r.shape[1] = r.padded_shape[1] = layer.hidden;
         r.ndim                               = 2;
         weights.gate_up                      = gate_up.weight;
+        if (layer.up) { weights.up = up.weight; }
         weights.down                         = down.weight;
         weights.expert_policy                = layer.policy;
         MoeConfig config;
