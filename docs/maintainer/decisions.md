@@ -13434,7 +13434,6 @@ lays out every family's launch windows in its frame now, copies off and on.
 
 **What would reverse it.** A board and format where a served round under `exact` loses more than 1 % to the wide tile.
 
-
 ## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
 
 **Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
@@ -13451,3 +13450,229 @@ fails, the two beside it answer token for token as they do alone, and the Engine
 Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
 
 **What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.
+
+## 313. Experts whose gate and up matrices have two formats run from two banks, the first stage in two launches (30.12, unsloth's Qwen4 files of 28 December; five architectures, one model from its GGUF to its scores)
+
+**Question.** unsloth made Qwen4-35B-A3B again on 28 December. In three of the files most layers keep the experts' gates in one format and their ups in another: UD-IQ2_XXS in 32 of 41 layers (IQ2_XXS with IQ2_XS, IQ2_S with IQ3_S), UD-IQ1_M in 40, UD-IQ1_S in 20 (IQ1_S or IQ1_M with IQ2_XS). We read the two as one bank of one format, so the file converted, its weights loaded, and the start ended with "native input requires one contiguous parent region" (#2278). None of 117 other files of mixtures looked at does this.
+
+**Decision.** The matrices stay as published, nothing is quantized again.
+
+- The converter stores all gates of such a layer in one parent and all ups in another (`emit_halves`). `MoeWeights::up` is the second bank; `gate_up` then holds the gates alone.
+- The first stage runs as two launches of a stage of its own (`Stage::Half`). Each activation we have is a function of the gate times a function of the up: the first launch writes the gate's part, the second multiplies the up's into it. The product passes through BF16 once more than in one launch.
+- Every tier has the stage: the register MMA, R8, the grouped W4A8, Volta's HMMA. Two banks take R8 only where both read the activation in one order of blocks. Which plan runs is asked as before, of both banks.
+- The price, the bytes a call reads, the timing at a start and the plan before a download count two launches.
+- It holds for every family whose converter lists gates and ups a matrix each (the Qwen mixtures, dense decoders with experts). Files that keep the two in one tensor (Gemma 4 26B, Inkling 2) have one format by construction.
+- `--expert-offload` refuses such a file in a sentence, and the plan does not offer it (#2281).
+
+Conversion revision 15: only an artifact from a GGUF whose experts were stored a matrix at a time is made again, at the next start.
+
+**Checked.** The Op against its FP64 reference: ten pairs of formats, 1 to 130 tokens, A16 and A8, on sm_70, 86, 89 and 120a; exact gives a token the same bytes at every width. A small Qwen4 of random weights, from its GGUF to its scores: ups that Q4_K and Q8_0 both hold to the bit, written as either. The scores of the two files lie 0.011 nats apart under exact and 0.021 by default; those of one file lie 0.020 apart between exact and the default. The three real files start and answer on an RTX 4070 Ti, 26 chats at one request: UD-IQ1_S 321 tokens a second and UD-IQ1_M 319 with three drafts, UD-IQ2_XXS 165 plain (half of the chats), because its weights leave no room for a drafter there.
+
+**The same file under llama.cpp** (b12198, the same tokens, windows of 4096), perplexity:
+
+| UD-IQ2_XXS | wikitext | source | books | Chinese wiki |
+|---|---:|---:|---:|---:|
+| new, llama.cpp | 7.019 | 1.667 | 7.471 | 9.069 |
+| new, here (exact) | 7.033 | 1.672 | | |
+| old, llama.cpp | 6.306 | 1.635 | 6.938 | 7.474 |
+| old, here (exact) | 6.312 | | | |
+
+So the new file is read as it is meant, and it is the worse one on these texts, in both engines: 0.02 to 0.19 nats a token, 291 of 339 stretches of 128 tokens. UD-IQ3_XXS, one format a layer, moves the same way by less (wikitext 6.506 new, 6.268 old). Its ups are not at fault: put into the old file they take wikitext from 6.312 to 6.272.
+
+**What the second launch costs.** One layer of Qwen4's shape, UD-IQ2_XXS's most frequent formats, RTX 4070 Ti, us:
+
+| tokens | one bank, all IQ2_XXS | all IQ2_XS | two banks, both IQ2_XXS | the file's pair |
+|---:|---:|---:|---:|---:|
+| 1 | 29.3 | 29.8 | 29.8 | 30.5 |
+| 4 | 72.8 | 76.5 | 75.3 | 77.8 |
+| 8 | 114.1 | 121.2 | 120.3 | 123.8 |
+| 16 | 189.5 | 205.8 | 203.5 | 209.1 |
+| 32 | 329.7 | 361.1 | 366.2 | 381.2 |
+
+A kernel with both decoders would take about the mean of the first two columns: 0.9 us a layer less at one token, 6 at eight, 36 at 32, that is 0.6 % of a round at one row and 6 % at 32. It would be a kernel a pair of formats, for the pairs of one publisher's three files.
+
+Served, RTX 4070 Ti SUPER, the new file against the old, two starts each, ms a round:
+
+| | rows | old | new | |
+|---|---:|---:|---:|---:|
+| plain, 1 request | 1 | 4.79 | 5.00 | +4.5 % |
+| plain, 4 | 4 | 6.75 | 7.12 | +5.4 % |
+| plain, 8 | 8 | 8.59 | 9.22 | +7.3 % |
+| three drafts, 1 request | 4 | 6.88 | 7.29 | +6.1 % |
+| three drafts, 4 | 16 | 11.61 | 12.76 | +9.9 % |
+| three drafts, 8 | 32 | 17.18 | 19.44 | +13.1 % |
+
+At one row the experts are the smaller part of that: 80 mixers of the hyper-connections went from Q4_K to Q8_0, 84 MB more to read.
+
+**Not taken.** Quantizing one half again to the other's format: weights no longer the publisher's, and worse. The two halves side by side into buffers of their own: the stage behind them would need a second variant of every kernel.
+
+**What would reverse it.** More files of this kind, or a pair of formats that many people run: then the kernel with two decoders pays for itself.
+
+## 314. The tokens a checkpoint holds back leave the logits before anything reads them (30.12, Gemma 4 12B on RTX 3060, 3090 and 4070 Ti; #2279)
+
+**Question.** Google's `generation_config.json` of Gemma 4 12B lists two tokens in `suppress_tokens`: `<audio|>` and its neighbour are never to be generated. We read that key nowhere.
+On an RTX 3090 with fast activations and FP8 keys the model wrote one in the middle of a list of rivers, and the reader got "9.a - Russia". It is the file, not a wrong product: exact
+activations give the token 3 to 5 % at that place, so with sampling any board could write it. Where does the ban belong?
+
+**Decision.** In the logits, behind the head and its soft cap and before the first reader: `ops::suppress_tokens` writes -1e20 into the listed rows of every column, the value a
+`logit_bias` of -100 gives. So one write serves the argmax, the draws, penalties, a grammar's mask, the log probabilities a client asks for and the verify of drafts. The shared rounds call it
+(ordinary decode, the prompt's last call, MTP and block rounds), so every family has it. A request's own `logit_bias` cannot lift such a token. The scorer does not call it: a perplexity is of
+the text as it is.
+
+Two places need the list itself. The pruned output head (`ops/pruned_head.h`) takes its bar from the best rows, and a row that is overwritten later would set one above rows that are read:
+`HeadReading::suppress` keeps those out. And a drafter's own head leaves them out too, or its round would end there; the assistant of Gemma 4 has a shortlist of 98,304 rows, so the tokens are
+looked up in it. A ranked draft head of the Qwen family may still draft one, which the verify refuses: no checkpoint of that family has the key.
+
+**Files.** An artifact made from safetensors carries the whole `generation_config.json` and needs no conversion. From a GGUF the converter now takes `tokenizer.ggml.suppress_tokens`; revision
+16 converts Gemma 4 12B's artifacts from GGUFs again (8 s for 7 GB) and no others. Of 37 checkpoints and 87 GGUF files on our boards only the 12B's have the key. None has `begin_suppress_tokens`,
+`bad_words_ids`, forced tokens or a repetition penalty.
+
+**Checked.** `ninferno_suppress_tokens_test`: logits whose whole weight lies on a listed token, read by the argmax, greedy and sampled draws, a `logit_bias` of +100 for it, a mask that allows
+it, twenty top log probabilities, and a round that drafted it. `ninferno_suppress_tokens_real_test` holds back the six tokens a model writes most often (the comma, the full stop, the line
+break), so that almost every round meets one: Gemma 4 12B and Qwen3.8 27B answer without them, plain, with MTP, sampled and four at once, and under exact activations the drafted answers are the
+plain ones. The question that showed it, asked again on the RTX 3090:
+the worst of its 320 tokens lies 0.44 nats under exact's best, it was 3.01, and the other four texts are the same to the token.
+
+**Price.** Rounds of Gemma 4 12B NVFP4 on an RTX 3090 with its list against none, the same binary, two starts a side in turn.
+
+| requests | drafts | with none | with the list | |
+|---:|---|---:|---:|---:|
+| 1 | none | 11.685 ms | 11.674 ms | -0.09 % |
+| 1 | MTP, 4 | 14.342 ms | 14.353 ms | +0.08 % |
+| 8 | none | 14.826 ms | 14.833 ms | +0.04 % |
+| 8 | MTP, 3 (32 columns) | 23.452 ms | 23.472 ms | +0.09 % |
+
+The starts of one side differ by up to 0.76 %.
+
+**What would reverse it.** A family whose checkpoint lists hundreds of such tokens: the pruned head takes eight and otherwise computes every row.
+
+## 316. One launch quantizes up to eight passes of the exact ring, and its tiles set back the sums they read: a prompt of a mixture of experts under `exact` is read 3 to 6 % faster (30.12, the calls' bytes on three architectures, whole prompts on five boards)
+
+**Question.** Qwen3.6 35B UD-Q4_K_M under `--activations exact` read a prompt of 23 thousand tokens at 6,430 tokens a second on an RTX 4090, and at 6,960 on 3 December. By nsys two things had changed: the
+dense Q8 matrices (attention, the shared expert), 900 ms of kernels then and 1,181 now, and the experts' down stage, 470 and 527 (decision 318). Since decision 124 the dense matrices run on the 16-bit
+ring tile, so that a token gets the same bytes at every width. A prompt goes through it 32 tokens at a time, with a launch before every tile that quantizes its activation: 116,800 launches of 1.9 us,
+217 ms beside 964 of the tiles. Do the bytes ask for a launch a pass?
+
+**Decision.** They ask for the planes, not for who fills them.
+1. *One launch quantizes several passes* (`ring_batch_passes`), each into planes of its own, laid out as one pass's are. A tile reads what it read before.
+2. *The memory in which the CTAs leave one another their sums comes back as it was.* The quantizer used to set it before every tile: on an RTX 4090 2 MB a pass, which was most of its time. A 16-bit tile
+   now sets back what it reads, as the tiles that quantize their own activation do, so it takes the arena's signals and nothing sets them. On the second stream of a mixture of experts, whose arena has no
+   signals, the quantizer sets one pass's memory once for all of its passes.
+3. *How many passes:* as many as the board's L2 holds the planes of (`ring_pass_bytes`), eight at most.
+
+| passes a launch, by the matrix | bytes a pass | RTX 3060, 2.25 MiB | RTX 3090, 6 | RTX 4060 Ti, 32 | RTX 4070 Ti, 5070 Ti, 48 | RTX 4090, 72 | RTX 5090, 96 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q8, K 2048 | 0.13 MiB | 8 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 4096 | 0.28 | 7 | 8 | 8 | 8 | 8 | 8 |
+| Q4_K, K 12288 | 0.85 | 2 | 7 | 8 | 8 | 8 | 8 |
+| Q6_K, K 17408 | 1.34 | 1 | 4 | 8 | 8 | 8 | 8 |
+
+The bound costs little either way: on the RTX 3060 a dense model reads as fast with eight passes everywhere as with one (below). It keeps the workspace small where the time would not repay it.
+
+**Whole prompts**, three of 23 thousand tokens, tokens a second, no speculation, by the most passes a launch may quantize. The tiles set the sums back in all of these. Two servers an arm where not said otherwise; texts and
+logprobs of 48 tokens are the same in every arm:
+
+| mixtures of experts | 1 | 2 | 4 | 8 | 8 for 1 |
+|---|---:|---:|---:|---:|---:|
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,383 | 3,469 | 3,531 | 3,560 | +5.2 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS | 2,354 | 2,370 | 2,382 | 2,387 | +1.4 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,803 | | 4,907 | 4,920 | +2.4 % |
+| **dense** | | | | | |
+| RTX 3060, Qwen3.5 9B Q4_K_M | 1,086 | 1,084 | 1,086 | 1,088 | 0 (one server) |
+| RTX 5070 Ti, Qwen3.5 9B Q5_K_M | 3,363 | | | 3,417 | +1.6 % |
+
+A dense model's matrices are large: the tile takes long enough that the quantizer of the next one is done beside it. The gain is for the small matrices of a mixture of experts.
+
+**Against the kernels before**, both with decision 311, two servers an arm, the texts the same (`fast` and the rounds: with decision 318 too):
+
+| tokens a second | RTX 3090, Qwen4 35B UD-IQ3_XXS | RTX 4090, Qwen3.6 35B UD-Q4_K_M | RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS |
+|---|---:|---:|---:|
+| a prompt of 23 thousand tokens, `exact` | 3,362 to 3,552, +5.6 % | 6,421 to 6,778, +5.6 % | 4,796 to 4,932, +2.8 % |
+| the same, `fast`, which has no such tile in a prompt | 8,453 and 8,455 | 19,708 and 19,715 | 11,275 and 11,274 |
+| rounds of eight requests, `exact` | 683 and 681 | 1,197 and 1,200 | 964 and 964 |
+
+**Which tiles.** Those of the passes, up to 64 columns. The tiles of 72 to 96, which only end a call, keep the quantizer's clearing: on Blackwell the setting back cost the loops of the codebook formats' registers they
+did not have (IQ2_S at 96 columns: 16 reads and writes of the frame an iteration; `ninferno_frame_reads_test`).
+
+**The bytes.** `ninferno_linear_ring_exact_test` holds every format's outputs to a reference worked out on the host: now also calls of 64, 96, 128, 305, 500 and 1,024 tokens, so the calls of one pass and of
+many are the same bytes. And twelve calls of 1 to 160 tokens that follow one another in one arena, each finding the signals as it must: a launched tile runs to its end, so a call that is given up ends
+between two launches and leaves what a shorter call leaves.
+
+**The plans.** 22 files on six boards, at one and at eight requests, under `exact`: none moves.
+
+**The memory.** The workspace a server reserves is what it was, at every rung of the ladder: 277.0 MiB for Qwen3.6 35B UD-Q4_K_M on an RTX 4090 with one request and 107.5 with eight, 118.5 for Qwen3.5 9B Q4_K_M on an RTX
+3060 with either. Eight passes of planes, 6.8 MiB at K 12288, are less than other calls of the same chunk take there. No context pays for them.
+
+**What was not done.** The analyzer still prices a launch a pass that sets the sums' memory. With the new price the depths of some drafts move, and no served pair says that they should: #2294.
+
+**What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
+
+## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
+
+**Question.** gpt-oss 20B (GGUF, MXFP4) starts with DFlash at three drafts on the RTX 5090. Forty-eight sampled chats at eight requests ran at 1,322 tok/s with it and at 1,455 without. The price of a round is
+right: on the RTX 3090 a round of eight requests takes 2.19 plain steps, priced 2.17. What costs the rest?
+
+**Cause.** The watchdog. A request that fell under 1.4 tokens a round (`shared_trip_floor`) stopped drafting. While other rows of its step draft, the speculative launch runs all the same, so the stopped row rode it
+for one token a round: 46.8 tok/s in a request that had accepted 1.74 tokens a round before. The round gets no shorter by it. Past sixteen riding columns, four rows at three drafts, the stopped rows took a launch
+of their own besides, two a step.
+
+**Decision.** A row below its floor drafts on for as long as another row of its step does. Its watchdog judges again after each round, as it did above 1.4. The rows stop together, in the first round after which each of
+them would: then the launch does get shorter, by all its drafts. The floor's default is one token a round, which every round emits. No new constant; the option stays, `0` for the old behaviour at a request's
+own floor.
+
+**Speed.** Chats at temperature 1, 512 tokens, eight at a time, --max-concurrency 8, two servers a side, tok/s:
+
+| gpt-oss 20B GGUF | before | after | | without a drafter |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 1,322 | 1,632 | +23.4 % | 1,455 |
+| RTX 4090 | 923 | 1,004 | +8.7 % | 874 |
+| RTX 3090, drafts forced | 582 | 660 | +13.4 % | 697 |
+
+On the RTX 5090 no kind of question is slower than without a drafter now; talk had been at 136 for 189. The RTX 3090 and 5070 Ti start this file without a drafter, which stays right for the 3090.
+
+A request that runs below its own depth under a load bound is not judged by the watchdog. So Qwen3.8 27B, Qwen4 35B, Gemma 4 12B and 26B, Inkling 2 Mini and Nemotron 3.5 never stopped a row in these chats, and
+nothing can move with them. 26 pairs at four and eight requests on the RTX 5090, 5070 Ti, 4090, 4070 Ti SUPER and 3090: -1.7 to +0.7 %, median -0.2 %, the server with the old floor started first in each. The three
+worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requests.
+
+**Refuted on the way.** A choice that is plain at one request, asked again at the mean of its price over the counts the start serves. It made gpt-oss draft at eight on the RTX 3090 and 5070 Ti too: 582 for 697 and
+789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
+
+**What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
+
+## 322. The MTP head that stands in for a drafter keeps its price, and the pool rule takes the better of the two (30.12, Qwen3.8 27B on six boards; #2301)
+
+**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 4060 Ti, 16K contexts, eight requests: DFlash2 leaves the pool 4 of 8 contexts, so the model's own `mtp:3+head` ran, with load bounds of `2:0`. From two requests on that
+is plain decode, 163 to 166 tok/s for eight sampled chats, though a verify of 32 rows costs 1.12 plain steps of eight there. Why has the head no price?
+
+**Cause.** Its gain is in the lab's record of the model, which holds both drafters. `subject_of_mode`, by which a start takes the drafter the choice named, dropped the measurements of every other drafter from the
+profile. `head_priced_profile` then found the head's rounds priced and its gain missing, and an unpriced head decodes plainly beside others (`set_unpriced_load`). Records that hold one drafter each were not hit: there
+the other kind stays beside the profile.
+
+**Decision.**
+1. The profile as it was stays beside the drafter's own as one of its other kinds, so the head is priced from it.
+2. *The better of the two.* The pool rule asked the head first and took it wherever it beat plain decode; the drafter it stood in for was weighed only where the head did not pay. Unpriced heads hid that. Now both are
+   weighed against plain decode over the same mix and the one of the greater price stays. A head without a price keeps the rule of four fifths.
+
+The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.66 of plain decode); the running dflash2:7+head in 4 contexts pays (1.80 of plain decode)`.
+
+**Served, 1.** RTX 4060 Ti, UD-IQ3_XXS, eight sampled chats: 163 and 166 tok/s before, 282 and 292 after; ten requests of 2 K and three of 15 K prompt tokens by eight clients: 113 s before, 92 after.
+
+**Served, 2.** DFlash2 over the head, one build, a server for eight requests, asked by 1, 2, 4 and 8 clients (RTX 5070 Ti, UD-IQ3_XXS, priced 1.63 against 1.55 of plain decode, +5 %):
+
+| clients | sampled chats, tok/s | | the mix of 2 K and 15 K prompts, s | |
+|---:|---|---:|---|---:|
+| 1 | 164 -> 187 | +14 % | 62.1 -> 61.1 | +1.6 % |
+| 2 | 260 -> 318 | +22 % | 52.9 -> 51.9 | +1.9 % |
+| 4 | 431 -> 501 | +16 % | 46.3 -> 46.7 | -0.9 % |
+| 8 | 663 -> 683 | +3 % | 41.9 -> 42.1 | -0.5 % |
+
+RTX 4070 Ti, UD-IQ2_XXS, priced 1.60 against 1.53: chats +16, +18, +5 and -0.5 % at 1, 2, 4 and 8 clients, the mix +3.9, +9.6, +4.7 and -2.3 %.
+
+RTX 2080 Ti, UD-IQ2_XXS, a server for four, priced 1.30 against 1.28: chats +5, -1 and -3 % at 1, 2 and 4 clients. There the two are even, as priced. RTX 3060, UD-IQ2_XXS, 1.40 against 1.38: +18, +5 and -5 % at 1, 2 and 8.
+
+The rule weighs the loads alike, and at eight clients alone it looks wrong: there both drafters run at depth 3, and DFlash2's smaller pool lets a long request wait. On the six boards the eight clients' mix takes 0.4 to 2.5 %
+longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A reading at one load does not judge it.
+
+**What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
+
+**What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.

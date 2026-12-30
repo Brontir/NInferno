@@ -127,9 +127,10 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
     const ExpertFacts experts = expert_facts(config); // family_experts.h
     out.routed_experts        = experts.routed;
     out.experts_per_token     = experts.per_token;
-    out.execution = models::dense::make_program_execution(model, loaded->drafter.get(), device,
-                                                          vocabulary, options.activations,
-                                                          options.purpose);
+    out.execution             = models::dense::make_program_execution(
+        model, loaded->drafter.get(), device, vocabulary,
+        models::qwen3_5::suppressed_tokens(loaded->text.generation_config_json, vocabulary),
+        options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;

@@ -21,6 +21,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ninferno::models::inkling2 {
@@ -49,13 +50,15 @@ std::vector<LayerKind> slot_kinds(const Config& c) {
 class Inkling2Execution final : public ModelExecution, private speculation::BlockTarget {
 public:
     Inkling2Execution(const Model& model, const speculation::DFlashDrafter* drafter,
-                      std::int32_t public_tokens, ActivationMode activations, EnginePurpose purpose)
+                      std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                      ActivationMode activations, EnginePurpose purpose)
         : model_(model), c_(model.config()), pass_(model), kinds_(slot_kinds(c_)),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
-          traits_{.hidden        = c_.hidden_size,
-                  .output_rows   = c_.vocab_rows,
-                  .public_tokens = public_tokens,
-                  .weight_bytes  = model.device_bytes() + (drafter ? drafter->device_bytes() : 0),
+          traits_{.hidden            = c_.hidden_size,
+                  .output_rows       = c_.vocab_rows,
+                  .public_tokens     = public_tokens,
+                  .suppressed_tokens = std::move(suppressed_tokens),
+                  .weight_bytes = model.device_bytes() + (drafter ? drafter->device_bytes() : 0),
                   .draft_feature_rows =
                       drafter ? drafter->weights().feature_projection.weight.k : 0,
                   .max_positions      = static_cast<std::uint64_t>(c_.max_positions),
@@ -77,12 +80,14 @@ public:
         if (drafter != nullptr) {
             // The drafter reads what a visit begins with, and the final-normed hidden behind the
             // last one.
-            rounds_.emplace(*drafter, static_cast<const speculation::BlockTarget&>(*this),
-                            speculation::BlockShape{.hidden        = c_.hidden_size,
-                                                    .logits        = c_.vocab_rows,
-                                                    .layers        = c_.visits(),
-                                                    .places        = c_.visits() + 1,
-                                                    .public_tokens = public_tokens});
+            rounds_.emplace(
+                *drafter, static_cast<const speculation::BlockTarget&>(*this),
+                speculation::BlockShape{.hidden            = c_.hidden_size,
+                                        .logits            = c_.vocab_rows,
+                                        .layers            = c_.visits(),
+                                        .places            = c_.visits() + 1,
+                                        .public_tokens     = public_tokens,
+                                        .suppressed_tokens = traits_.suppressed_tokens});
         }
     }
 
@@ -438,10 +443,11 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
 std::unique_ptr<const ModelExecution>
 make_program_execution(const Model& model, const speculation::DFlashDrafter* drafter,
                        DeviceContext& device, std::int32_t public_tokens,
-                       ActivationMode activations, EnginePurpose purpose) {
+                       std::vector<TokenId> suppressed_tokens, ActivationMode activations,
+                       EnginePurpose purpose) {
     (void)device;
-    return std::make_unique<const Inkling2Execution>(model, drafter, public_tokens, activations,
-                                                     purpose);
+    return std::make_unique<const Inkling2Execution>(
+        model, drafter, public_tokens, std::move(suppressed_tokens), activations, purpose);
 }
 
 WorkspacePlan target_workspace_plan(const Model& model, std::int32_t public_tokens,

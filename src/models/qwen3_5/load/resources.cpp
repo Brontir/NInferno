@@ -20,6 +20,8 @@ FrontendResources bind_resources(artifact::Binder& binder, const Config& config,
     if (tokenizer || !parse_resources_without_tokenizer(out, config)) {
         parse_resources(out, config);
     }
+    out.suppressed_tokens = suppressed_tokens(out.generation_config_json,
+                                              static_cast<std::int32_t>(out.public_token_count));
     return out;
 }
 

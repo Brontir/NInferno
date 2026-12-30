@@ -419,6 +419,25 @@ bool throws_context_length(Callable&& callable) {
     return false;
 }
 
+// generation_config.json's suppress_tokens: each public id once, nothing of a list that is none.
+int test_suppressed_tokens() {
+    using ninferno::models::qwen3_5::suppressed_tokens;
+    using Ids    = std::vector<ninferno::TokenId>;
+    int failures = 0;
+    failures += check(suppressed_tokens(R"({"suppress_tokens": [258883, 258882]})", 262144) ==
+                          Ids{258883, 258882},
+                      "Gemma 4 12B's suppressed tokens were not read");
+    failures += check(suppressed_tokens(R"({"suppress_tokens": [7, -1, 7, 100, "8", 9.5, 99]})",
+                                        100) == Ids{7, 99},
+                      "a suppressed token outside the public ones, or none at all, was kept");
+    for (const char* json : {R"({"suppress_tokens": null})", R"({"suppress_tokens": 5})",
+                             R"({"eos_token_id": 1})", "[]", ""}) {
+        failures += check(suppressed_tokens(json, 100).empty(),
+                          (std::string("suppressed tokens out of ") + json).c_str());
+    }
+    return failures;
+}
+
 // generation_config.json sampling: Gemma 4 recommends top_k 64, the sampler's whole exact domain;
 // a top_k above it keeps the domain, and the rest of the recommendation stays as is.
 int test_generation_config_sampling() {
@@ -4755,6 +4774,7 @@ int main() {
     const Frontend frontend       = make_frontend(owned);
     int failures                  = 0;
     failures += test_generation_config_sampling();
+    failures += test_suppressed_tokens();
     failures += test_tokenizer_shared_for_the_same_files(owned);
     failures += test_hf_tokenizer_shared_for_the_same_files();
     failures += test_declared_frontend_semantics();

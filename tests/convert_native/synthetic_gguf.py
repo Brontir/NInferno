@@ -260,6 +260,8 @@ def tokenizer_metadata(g: G, family: str, qwen35: bool = False) -> dict:
     g.writer.add_eot_token_id(3)
     g.writer.add_pad_token_id(0)
     g.writer.add_unk_token_id(9)
+    if family == "gemma4":  # as the 12B's files name its two audio markers
+        g.writer.add_array("tokenizer.ggml.suppress_tokens", [21, 20])
     template = GEMMA4_TEMPLATE if family == "gemma4" else TEMPLATE
     g.writer.add_chat_template(template)
     added = [{"id": i, "content": tokens[i], "single_word": False, "lstrip": False, "rstrip": False,
@@ -316,7 +318,9 @@ def tokenizer_metadata(g: G, family: str, qwen35: bool = False) -> dict:
                                           **({"add_prefix_space": False} if gpt2 else {})}),
         "generation_config.json": compact({"bos_token_id": 2,
                                            "eos_token_id": [1, 3, 10, 11, 12] if family == "gemma4" else [1, 3],
-                                           "pad_token_id": 0, **sampling_metadata(g, family)}),
+                                           "pad_token_id": 0,
+                                           **({"suppress_tokens": [21, 20]} if family == "gemma4" else {}),
+                                           **sampling_metadata(g, family)}),
         "chat_template.jinja": template,
     }
 

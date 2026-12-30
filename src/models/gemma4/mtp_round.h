@@ -11,6 +11,8 @@
 #include "ninferno/ops/draft_choices.h"
 
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace ninferno::models::gemma4 {
 
@@ -20,7 +22,9 @@ namespace ninferno::models::gemma4 {
 // reads.
 class DrafterPass {
 public:
-    DrafterPass(const Drafter& drafter, const Model& target, DeviceContext& device);
+    // It drafts none of `suppressed`, which the target's rounds would refuse.
+    DrafterPass(const Drafter& drafter, const Model& target, DeviceContext& device,
+                std::span<const TokenId> suppressed = {});
 
     // Activations and every Op's transient capacity of one step over `batch` rows, with its
     // `choices` or its draft alone, over the target's caches of `coded` rows.
@@ -48,6 +52,7 @@ private:
     const Drafter& drafter_;
     const Model& target_;
     DeviceContext& device_;
+    std::vector<TokenId> suppressed_rows_; // of its head
     std::int32_t sliding_source_ = -1, full_source_ = -1;
 };
 

@@ -162,6 +162,13 @@ __device__ __forceinline__ bool unadjusted(const PrunedHeadCall& a, const Sampli
     return true;
 }
 
+// Whether a token's logit is overwritten before the reading (HeadReading::suppressed).
+__device__ __forceinline__ bool suppressed(const HeadReading& reading, int token) {
+    for (int i = 0; i < reading.suppressed_count; ++i)
+        if (reading.suppressed[i] == token) return true;
+    return false;
+}
+
 // One CTA a column: of each thread's rows the best by the copy, of these the best `cap`, and the
 // least of those rows' products with the head. A lane that reports log probabilities or has a token
 // mask keeps every row, and so does one that may raise a logit, which the bound does not hold for.
@@ -218,6 +225,7 @@ __global__ __launch_bounds__(kBarThreads) void head_bar_kernel(PrunedHeadCall a)
                 const int turn  = first + j * 4 * kBarThreads + i;
                 const int token = turn * 16 + (value & 0xffff);
                 if (value > best && token < a.reading.token_domain &&
+                    !suppressed(a.reading, token) &&
                     (!adjusts || unadjusted(a, cfg, column, token))) {
                     best = value;
                     row  = token;

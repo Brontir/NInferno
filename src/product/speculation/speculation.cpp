@@ -741,7 +741,13 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
             p.portable.reset();
         }
     } else {
-        std::erase_if(p.measurements, [&](const spec::Measurement& m) {
+        // The other drafters' measurements stay beside it, in the profile as it was: where this
+        // mode's drafter does not fit, the model's MTP head is priced from them
+        // (head_priced_profile). Without them the head had no gain, and decoded plainly from two
+        // requests on.
+        spec::ResolvedSpeculation whole = *subject.resolved;
+        whole.other_kinds.clear();
+        const auto others = std::erase_if(p.measurements, [&](const spec::Measurement& m) {
             return m.config.enabled() && m.config.mode != mode;
         });
         p.served.reset();
@@ -750,6 +756,10 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
         options.portable_within = 0;
         options.served          = subject.support; // the choices the Engine runs
         spec::select(p, options);
+        if (others > 0) {
+            auto& kinds = subject.resolved->other_kinds;
+            kinds.insert(kinds.begin(), std::move(whole));
+        }
     }
     // A table derived from the facts (a pair priced for this card) is derived again for the
     // choices of this mode: the old one bounded the choices before the reselection, which may run
@@ -980,6 +990,17 @@ std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served) {
     return served.menu.mode;
 }
 
+namespace {
+
+// A priced pool in the start's log: " pays (2.10 of plain decode)".
+std::string weighed_price(const HeadPrice& price) {
+    char of[40];
+    std::snprintf(of, sizeof of, " (%.2f of plain decode)", *price.over_plain);
+    return (price.pays ? " pays" : " does not pay") + std::string(of);
+}
+
+} // namespace
+
 PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                        std::uint32_t with_drafter, std::uint32_t concurrency,
                        const std::function<PoolSize()>& plain_pool,
@@ -1036,22 +1057,24 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                 [&](std::uint32_t streams) { return plain_step_price(priced, streams); }, prefill);
             out.head_price = price.over_plain;
             out.priced     = "the MTP head";
-            out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+            out.weighed += price.over_plain ? weighed_price(price)
                                             : (price.pays ? " (unpriced, holds four fifths)"
                                                           : " (unpriced, below four fifths)");
             if (price.pays) {
                 out.keep = PoolKeep::Head;
                 out.head = std::move(head);
-                return out;
+                // Priced, it is held against the drafter below; a literal's word is the last one.
+                if (!price.over_plain) { return out; }
             }
         }
     }
     // The drafter itself, whatever its mode (the model's MTP, the profile's or the built-in
-    // default where no profile applies, or a separate DFlash), where no head pays in its place: its
-    // own pool is priced against plain decode's the same way, from the profile that measured its
-    // mode, and stays where it pays (RTX 4090, Qwen3.8 27B at 32K x 8: the built-in mtp K=5 leaves
-    // 4 of 8 contexts, plain 5; the published 366 tok/s at C8 against plain decode's 255. #1337:
-    // RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in 4.7 of 8 contexts, 308.7 at C8 against 278.6).
+    // default where no profile applies, or a separate DFlash), where no head pays in its place or
+    // the head's price is less than its own: its pool is priced against plain decode's the same
+    // way, from the profile that measured its mode, and stays where it pays (RTX 4090, Qwen3.8 27B
+    // at 32K x 8: the built-in mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s at
+    // C8 against plain decode's 255. #1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in 4.7 of 8
+    // contexts, 308.7 at C8 against 278.6).
     if (drafted != nullptr && drafted->menu.mode != spec::Mode::None && drafted_pool) {
         const std::string label = drafted->menu.primary.config.label();
         if (!out.weighed.empty()) { out.weighed += "; "; }
@@ -1067,14 +1090,17 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // #1341: a built-in DFlash's table is a literal, never a price).
         const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
         if (literal) { price.pays = false; }
-        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+        out.weighed += price.over_plain ? weighed_price(price)
                        : literal        ? " (unpriced: gives way)"
                                         : (price.pays ? " (unpriced, holds four fifths)"
                                                       : " (unpriced, below four fifths)");
-        if (price.pays) {
+        const bool better =
+            out.keep != PoolKeep::Head || (price.over_plain && *price.over_plain > *out.head_price);
+        if (price.pays && better) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;
             out.priced     = label;
+            out.head.reset();
         } else if (!out.head_price) {
             out.head_price = price.over_plain;
             out.priced     = label;

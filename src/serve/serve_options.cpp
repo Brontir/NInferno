@@ -281,7 +281,7 @@ std::string serve_usage_text(const char* argv0) {
            "       class or drafters) refuses start-up.\n"
            "       --spec-shared-floor F: a request below its break-even floor keeps drafting\n"
            "       while another request of its step drafts and it emits F tokens per round or\n"
-           "       more (default 1.4; 1 or less: it stops at its floor).\n"
+           "       more (default 1: whatever it accepts; below 1: it stops at its floor).\n"
            "       --draft-width: the columns a DFlash drafter computes each round: block (every\n"
            "       column it was trained on) or drafts (the anchor and the round's drafts only);\n"
            "       by default block for a round of one request, drafts from two (any case).\n"

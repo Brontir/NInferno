@@ -36,6 +36,7 @@
 #include "runtime/contract/expert_offload.h"
 #include "runtime/engine/plan_ladder.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -260,14 +261,15 @@ struct PlanLinear {
 // gguf_expert_policy); A16Only where either bank, or any object of a bank, is known A16 (#796);
 // else Unknown where a bank records none, or the recipe or the weights' bytes
 // decide (a GGUF NVFP4 bank with an activation divisor, Gemma 4's MXFP4 experts). A layer whose
-// banks are not read whole (a format not parsed, a bank missing, gate and up of two formats) is one
-// kind with empty formats (and Unknown policy): the query is not asked for it, and its bytes are
-// priced as an unknown route.
+// banks are not read whole (a format not parsed, a bank missing) is one kind with empty formats
+// (and Unknown policy): the query is not asked for it, and its bytes are priced as an unknown
+// route. A layer whose gates and ups have two formats names the second in up_format (else empty).
 enum class PlanExpertPolicy : std::uint8_t { Unknown, A16Only, AllowA8, AllowA4 };
 
 struct PlanExpertLayers {
     std::string gate_up_format, down_format;
     std::string gate_up_layout, down_layout;
+    std::string up_format, up_layout;
     std::uint64_t gate_up_k = 0, down_k = 0;
     bool gated              = true;
     PlanExpertPolicy policy = PlanExpertPolicy::Unknown;
@@ -488,6 +490,12 @@ struct PlanModelFacts {
 
     friend bool operator==(const PlanModelFacts&, const PlanModelFacts&) = default;
 };
+
+// Whether a layer keeps its experts' gates and ups in two formats (PlanExpertLayers::up_format).
+[[nodiscard]] inline bool experts_of_two_formats(const PlanModelFacts& model) {
+    return std::any_of(model.expert_layers.begin(), model.expert_layers.end(),
+                       [](const PlanExpertLayers& l) { return !l.up_format.empty(); });
+}
 
 struct PlanDeviceFacts {
     std::string name;
