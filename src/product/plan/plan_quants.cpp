@@ -240,6 +240,11 @@ DryRunInputs inputs_for(const DryRunInputs& inputs, const QuantListing& quant) {
 convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     const auto& m = facts.model;
     if (!inputs.proposal_planned) { return {}; }
+    // What the passes read: without a table that stays in host memory (Qwen4's per-layer token
+    // embeddings, 11.5 GB of a file of 28.7), of which a token takes a row. With it the verify
+    // looked heavier than it is, and the head was planned at 147,456 rows where the converter
+    // keeps 81,920.
+    const std::uint64_t read_bytes = m.weight_bytes - std::min(m.host_table_bytes, m.weight_bytes);
     // The quantization's own MTP layers (its subject's components: a repository's quantizations
     // differ), their bytes where the facts count them, else one decoder layer's share of the
     // weights without the head and the embedding table (a checkpoint keeping mtp.* inside its
@@ -253,13 +258,10 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         // One decoder layer and the MTP layer's own input projection (eh_proj: [H, 2H]) at the
         // weights' bits (Codex on #192: the projection is the MTP pass's, not a layer's share).
         const double trunk = static_cast<double>(
-            m.weight_bytes > 2 * m.head_bytes ? m.weight_bytes - 2 * m.head_bytes : m.weight_bytes);
+            read_bytes > 2 * m.head_bytes ? read_bytes - 2 * m.head_bytes : read_bytes);
         const double hidden     = static_cast<double>(m.hidden);
         const double projection =
-            2 * hidden * hidden *
-            m.bits_per_weight(static_cast<double>(m.weight_bytes -
-                                                  std::min(m.host_table_bytes, m.weight_bytes))) /
-            8;
+            2 * hidden * hidden * m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
         mtp_bytes = trunk / static_cast<double>(facts.shape.num_hidden_layers) + projection;
     }
     // A MoE MTP layer's routed experts are read as its one row routes them (the converter's
@@ -296,10 +298,12 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
     {
         double embedding = static_cast<double>(m.embedding_bytes);
         if (embedding == 0 && !facts.shape.tied_embeddings && m.params > 0) {
+            // At the bits of the weights the passes read: neither the parameters nor the bytes
+            // here count a table in host memory.
             embedding = static_cast<double>(m.vocab) * static_cast<double>(m.hidden) *
-                        static_cast<double>(m.weight_bytes) / m.params;
+                        m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
         }
-        const double stored = static_cast<double>(m.weight_bytes) - mtp_bytes - embedding;
+        const double stored = static_cast<double>(read_bytes) - mtp_bytes - embedding;
         const bool routed   = facts.shape.experts > 0 && facts.shape.experts_per_token > 0 &&
                             (m.routed_expert_bytes != 0 || by_params);
         if (stored > 0 && (embedding > 0 || routed)) {
@@ -317,7 +321,7 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         }
     }
     return convert::planned_proposal(
-        head, static_cast<double>(m.weight_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
+        head, static_cast<double>(read_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
         m.hidden, facts.shape.experts > 0, mtp_read, target ? &*target : nullptr);
 }
 
@@ -1689,6 +1693,13 @@ Json device_json(const runtime::PlanDeviceFacts& device, const runtime::DryRunPl
     return out;
 }
 
+// Whether the plan read what the model's passes read off its own tensors (an artifact's directory,
+// a GGUF's header); else the registry's record of the model prices its rounds.
+bool priced_from_own_tensors(const PlanSourceFacts& facts) {
+    return facts.round_facts != nullptr ||
+           facts.model.weight_basis == runtime::WeightBasis::Artifact;
+}
+
 Json model_json(const PlanSourceFacts& facts, const std::string& source, const std::string& kind) {
     const runtime::PlanModelFacts& m = facts.model;
     return {{"source", source},
@@ -1700,6 +1711,7 @@ Json model_json(const PlanSourceFacts& facts, const std::string& source, const s
             {"shape_known", m.known()},
             {"weights_bytes", m.weight_bytes},
             {"weights_basis", std::string(runtime::weight_basis_name(m.weight_basis))},
+            {"own_facts", priced_from_own_tensors(facts)},
             {"kv_bytes_per_token",
              {{"bf16", runtime::plan_kv_bytes_per_token(m, KvCacheStorage::BFloat16)},
               {"int8", runtime::plan_kv_bytes_per_token(m, KvCacheStorage::Int8Group64)},
@@ -1838,6 +1850,12 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
     out << "model  | " << source << " (" << facts.model.architecture << ", family "
         << (facts.model.model_type.empty() ? std::string("none") : facts.model.model_type)
         << ", own context " << grouped(facts.model.native_context) << ")\n";
+    if (!priced_from_own_tensors(facts)) {
+        out << "facts  | the file's tensors were not read (a checkpoint, or no listing and no "
+               "header "
+               "here): a round is priced from the registry's record of the model, and what a start "
+               "keeps in host memory counts as the GPU's. A plan that does not fit may fit\n";
+    }
     out << "device | " << device.name << " (" << device.source << ", " << class_text(device)
         << (device.paravirtual ? ", WDDM" : "") << (device.drives_display ? ", display" : "")
         << "), " << (device.free_bytes ? "free now " : "idle card ") << gib(plan.free_bytes)

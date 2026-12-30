@@ -128,8 +128,14 @@ private:
     std::vector<std::string> faults_;
 };
 
-// The token a text goes on with, a letter.
-inline TokenId answer(Text text) { return static_cast<TokenId>('a' + text % 26U); }
+// What a text goes on with where a test has said so. Set while no engine runs.
+inline std::unordered_map<Text, TokenId> written;
+
+// The token a text goes on with: a letter, if none is written.
+inline TokenId answer(Text text) {
+    const auto found = written.find(text);
+    return found != written.end() ? found->second : static_cast<TokenId>('a' + text % 26U);
+}
 
 // ---- Host copies, each of them after all the stream was given.
 template <class T>
@@ -286,6 +292,8 @@ public:
     // end, and the captures it ran past.
     std::function<void(std::uint32_t, std::uint32_t, std::size_t)> after_call;
     std::function<void()> in_decode; // called in every decode round, on the engine's thread
+    // Called for every row of a decode round, on the engine's thread: the tokens read of its text.
+    std::function<void(std::uint32_t)> after_row;
     // The next prefill call over this place computes a NaN there, once.
     mutable std::atomic<std::uint32_t> nan_at{kNowhere};
     static constexpr std::uint32_t kNowhere = ~std::uint32_t{0};
@@ -540,6 +548,7 @@ public:
                         store(core.state_images.linear(), to[row], next, stream);
                     }
                     to_hidden(next, hidden.data() + static_cast<std::size_t>(row) * kHidden);
+                    if (after_row) { after_row(static_cast<std::uint32_t>(base + 1U)); }
                 }
                 write(out.data, hidden.data(), out.bytes(), stream);
                 return out;
@@ -609,7 +618,7 @@ private:
         for (std::size_t c = 0; c < count; ++c) {
             const TokenId first         = answer(of_hidden(columns.data() + c * kHidden));
             values[c * kTokens + first] = 4.0F;
-            values[c * kTokens + 'a' + (first - 'a' + 1) % 26] = 0.0F;
+            values[c * kTokens + (first >= 'a' && first < 'z' ? first + 1 : TokenId{'a'})] = 0.0F;
         }
         std::vector<std::uint16_t> narrow(values.size());
         std::transform(values.begin(), values.end(), narrow.begin(), [](float x) {

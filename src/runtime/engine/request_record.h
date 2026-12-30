@@ -195,6 +195,9 @@ struct RequestRecord {
     std::uint64_t resume_after_releases = 0;
     EngineRequestState post_capture_state = EngineRequestState::Prefill;
     std::optional<FinishReason> terminal_reason;
+    // Reading its output threw (EngineCore::read_output): the request ends with this, and its
+    // OutputSession is not touched again.
+    std::exception_ptr output_error;
 
     std::optional<BasePlan> base_plan;
     std::uint64_t remaining_service_work = 0;

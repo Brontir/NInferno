@@ -9,6 +9,8 @@
 //   kPlanes        a superblock's bytes in the planes of the call's weight;
 //   kAhead         whether its calls gain by asking the L2 for the next superblock, as timed
 //                  (wide_asks_ahead);
+//   kAllRuns       whether the body of the kernel's loop holds a superblock's four runs at 64
+//                  columns and fewer too, as timed (generic_wide.cuh, kPairsOfRuns);
 //   kTable         bytes of its table in the CTA's shared memory, which tables() fills; none, 0;
 //   Head, head     what a superblock is scaled by, as it lies in the planes of the call's weight;
 //   largest        a bound of the superblock's weights over 64 (kWideWeightBound), one number for
@@ -105,18 +107,14 @@ __device__ __forceinline__ unsigned two_halves(float first, float second) {
     return bits_of(__floats2half2_rn(first, second));
 }
 
-// The codec's table: past the outputs of the CTA's warps.
-__device__ __forceinline__ unsigned table_word(unsigned offset) {
-    return shared_load<unsigned>(kWideOutputBytes + offset);
-}
-
 struct PlaneBytes {
     unsigned codes, high, scales;
 };
 
 struct NoTable {
-    static constexpr int kTable  = 0;
-    static constexpr bool kAhead = false;
+    static constexpr int kTable    = 0;
+    static constexpr bool kAhead   = false;
+    static constexpr bool kAllRuns = true;
 
     __device__ __forceinline__ static void tables(int /*thread*/) {}
 };
@@ -127,6 +125,7 @@ template <int Bits>
 struct Q45K : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Halves;
     static constexpr bool kAhead      = true;
+    static constexpr bool kAllRuns    = Bits == 5;
     static constexpr unsigned kHigh   = Bits == 5 ? 32 : 0;
     static constexpr unsigned kBytes  = 16 + kHigh + 128;
     static constexpr PlaneBytes kPlanes{kBytes, 0, 0};
@@ -445,6 +444,7 @@ struct Q8 : NoTable, BlockScales {
 // high one) and an FP16 d (scales). A value is a nibble less 8.
 struct Q40 : NoTable, BlockScales {
     static constexpr WideOrder kOrder = WideOrder::Nibbles;
+    static constexpr bool kAllRuns    = false;
     static constexpr PlaneBytes kPlanes{128, 0, 16};
 
     using Run = uint2;
@@ -510,6 +510,7 @@ struct Iq4Nl : Q40 {
 // the scales' two high bits (scales).
 struct Iq4Xs : NoTable {
     static constexpr WideOrder kOrder = WideOrder::Pairs;
+    static constexpr bool kAllRuns    = false;
     static constexpr PlaneBytes kPlanes{128, 4, 4};
 
     struct Head {
@@ -552,33 +553,40 @@ struct Iq4Xs : NoTable {
     }
 };
 
-// A grid codec's four magnitudes are a word of its table, bytes of 1 .. 127, their signs a bit a
-// value: plus 128, as code_pairs takes them.
-template <class Codec, int Words>
+// A grid codec's four magnitudes are two FP16 pairs of its table, and a sign flips the top bit of
+// the scaled value: nothing is converted, and FP16 rounds either sign alike. The table takes twice
+// the shared memory of ggml's words of four bytes.
+template <class Codec, int Entries>
 struct Grid {
     static constexpr WideOrder kOrder = WideOrder::Straight;
-    static constexpr int kTable       = 4 * Words;
+    static constexpr int kTable       = 8 * Entries;
     static constexpr bool kAhead      = true;
+    static constexpr bool kAllRuns    = true;
 
     __device__ __forceinline__ static void tables(int thread) {
-        auto* const to = reinterpret_cast<std::uint32_t*>(wide_smem + kWideOutputBytes);
-        for (int i = thread; i < Words; i += kWideThreads) to[i] = Codec::grid(i);
+        auto* const to = reinterpret_cast<uint2*>(wide_smem + kWideOutputBytes);
+        for (int i = thread; i < Entries; i += kWideThreads) {
+            __half2 pair[2];
+            code_pairs<0>(Codec::grid(i), pair);
+            to[i] = make_uint2(bits_of(pair[0]), bits_of(pair[1]));
+        }
     }
 
-    // Bit 0 of byte i: bit i of the four.
-    __device__ __forceinline__ static unsigned sign_bytes(unsigned signs) {
-        return ((signs & 0xfU) * 0x00204081U) & 0x01010101U;
+    // The signs of sixteen values, a bit each, so that those of values 2p and 2p + 1 lie at bits
+    // 2p and 2p + 16: a shift puts both on the signs of an FP16 pair.
+    __device__ __forceinline__ static unsigned sign_pairs(unsigned signs) {
+        return (signs & 0xffffU) | ((signs << 15) & 0xffff0000U);
     }
 
-    // -x is ~x + 1, and a byte that is not zero carries nothing into the next.
-    __device__ __forceinline__ static unsigned with_signs(unsigned magnitudes, unsigned signs) {
-        const unsigned minus = sign_bytes(signs);
-        return (magnitudes ^ (minus * 0xffU) ^ 0x80808080U) + minus;
-    }
-
-    // Of odd magnitudes -x is x ^ 0xfe.
-    __device__ __forceinline__ static unsigned odd_with_signs(unsigned magnitudes, unsigned signs) {
-        return magnitudes ^ (sign_bytes(signs) * 0xfeU) ^ 0x80808080U;
+    // The four weights of `step` from the table's entry at byte `at`.
+    __device__ __forceinline__ static void signed_weights(unsigned at, unsigned pairs_of_signs,
+                                                          __half2 scale, int step,
+                                                          unsigned (&out)[2]) {
+        const uint2 pairs = shared_load<uint2>(kWideOutputBytes + at);
+        out[0]            = bits_of(__hmul2(half2_of(pairs.x), scale)) ^
+                 ((pairs_of_signs << (15 - 4 * step)) & 0x80008000U);
+        out[1] = bits_of(__hmul2(half2_of(pairs.y), scale)) ^
+                 ((pairs_of_signs << (13 - 4 * step)) & 0x80008000U);
     }
 };
 
@@ -637,9 +645,9 @@ struct Iq3Xxs : Grid<Iq3Xxs, 256> {
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned at    = (step == 0 ? r << 2 : r >> (8 * step - 2)) & 0x3fcU;
-        const unsigned signs = s.signs[u >> 1] >> (16 * (u & 1) + 4 * step);
-        scaled<128>(with_signs(table_word(at), signs), both(s.pair, u >= 2), out);
+        const unsigned at = (step == 0 ? r << 3 : r >> (8 * step - 3)) & 0x7f8U;
+        signed_weights(at, sign_pairs(s.signs[u >> 1] >> (16 * (u & 1))), both(s.pair, u >= 2),
+                       step, out);
     }
 };
 
@@ -691,10 +699,11 @@ struct Iq3S : Grid<Iq3S, 512> {
 
     __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
                                                    unsigned (&out)[2]) {
-        const unsigned at = ((step == 0 ? r.low << 2 : r.low >> (8 * step - 2)) & 0x3fcU) |
-                            (((s.ninth >> (4 * u + step)) & 1U) << 10);
-        scaled<128>(odd_with_signs(table_word(at), r.signs >> (4 * step)), both(s.pair, u >= 2),
-                    out);
+        // The run's ninth bits, a byte each; then the indices of two steps, a halfword each.
+        const unsigned ninth = (((s.ninth >> (4 * u)) & 15U) * 0x00204081U) & 0x01010101U;
+        const unsigned two   = __byte_perm(r.low, ninth, step < 2 ? 0x5140U : 0x7362U) << 3;
+        signed_weights((step & 1) != 0 ? two >> 16 : two & 0xffffU, sign_pairs(r.signs),
+                       both(s.pair, u >= 2), step, out);
     }
 };
 

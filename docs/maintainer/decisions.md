@@ -13240,6 +13240,145 @@ turn. The change does nothing for this file: 35.8 on both sides, no call timed.
 
 **What stays open.** `--activations exact` holds no duels, so the GV100 keeps the own kernels there. And with the side drafts of 303 on top it answers with 196 tokens a second, 201 without any. The
 law's price of the matrices is not at fault, it is of the kernels that now run: rounds of 1, 3, 4 and 5 drafts take 1.43 to 1.45 times what it says, one factor for all. The step is in the attention.
-A call with side drafts passes `places`, which the decode kernel of boards without a BF16 MMA does not take, so the general one runs: 1.35 to 2.05 ms a round for the first side draft (#2267).
+A call with side drafts passes `places`, which the decode kernel of boards without a BF16 MMA does not take, so the general one runs: 1.35 to 2.05 ms a round for the first side draft (#2267; 310 since).
 
 **What would reverse it.** A board without a fit where the walk's route wins the timing and loses the served pair by more than 1 %.
+
+## 309. The wide tile takes IQ3_S and IQ3_XXS from a table of FP16 and holds four runs in its loop: a prompt of Glimmer 30B UD-IQ3_XXS runs 12 to 16 % faster, and the rule needs no price (30.12, nine matrices on eight boards, whole prompts on seven)
+
+**Question.** On an RTX 5070 Ti a prompt of 21 thousand tokens of Muse-Glimmer-30B UD-IQ3_XXS ran at 2,236 tok/s in v0.1.0-beta.2 and at 2,112 to 2,142 since the wide tile (135). IQ3_S is three quarters of that prompt, and its calls were slower than on the W4A8 tile with producer warps. 135 had timed neither IQ3_S nor IQ3_XXS by the matrix; #1693 had found IQ3_XXS slower than ggml's kernel at 128 tokens. Should the rule ask a price?
+
+**Measured, the kernels.** The wide tile against the fastest other kernel, per cent, before and after. Each number is the mean of nine matrices: 19968x6656 as SwiGLU, 6656x19968, 4096x6656 and 6656x4096 of Glimmer; 17408x5120 as SwiGLU, 5120x17408 and 10240x5120 of Qwen3.8 27B; 15360x3840 and 3840x15360 of Gemma 4 12B.
+
+| IQ3_S | 128 tokens | 256 | 512 | 1 024 |
+|---|---:|---:|---:|---:|
+| RTX 3060 | -1 to -11 | -1 to -13 | 0 to -13 | +9 to -14 |
+| RTX 3090 | +6 to -3 | -2 to -13 | -1 to -14 | +7 to -14 |
+| RTX 4060 Ti | 0 to -9 | +1 to -11 | +3 to -10 | +5 to -13 |
+| RTX 4070 Ti | -1 to -9 | 0 to -13 | +3 to -11 | +3 to -14 |
+| RTX 4070 Ti SUPER | +2 to -6 | +2 to -9 | +4 to -9 | +5 to -13 |
+| RTX 4090 | +9 to +2 | +7 to -1 | +9 to 0 | +5 to -7 |
+| RTX 5070 Ti | +6 to -9 | +10 to -6 | +9 to -8 | +15 to -7 |
+| RTX 5090 | +11 to -1 | +11 to -1 | +9 to -1 | +6 to -5 |
+
+| IQ3_XXS | 128 tokens | 256 | 512 | 1 024 |
+|---|---:|---:|---:|---:|
+| RTX 3090 | +15 to -10 | +8 to -16 | +7 to -16 | 0 to -14 |
+| RTX 4060 Ti | +11 to -8 | +12 to -11 | +9 to -13 | -4 to -16 |
+| RTX 4070 Ti | +9 to -11 | +11 to -12 | +12 to -12 | -6 to -17 |
+| RTX 4070 Ti SUPER | +13 to -8 | +15 to -9 | +12 to -10 | -6 to -16 |
+| RTX 4090 | +15 to -1 | +15 to -5 | +15 to -2 | +3 to -9 |
+| RTX 5070 Ti | +7 to -10 | +9 to -6 | +7 to -9 | +12 to -9 |
+| RTX 5090 | +10 to -6 | +11 to -4 | +8 to -7 | +3 to -12 |
+
+IQ4_NL, Q4_0 and Q2_K, the other formats 135 has no table of, were ahead before: on the mean by 0 to 10, up to 14 and 32 to 50 %, but for Q4_0 at 1 024 tokens on the RTX 5070 Ti (+3, now -3) and at 128 on the RTX 5090 (+1, as it was).
+
+**Causes.** By PC samples on an RTX 5090 (IQ3_S, 512 tokens, the first of the two changes made) the tile waited for its own arithmetic and not for products: 38 % of the samples were fixed latencies, 15 % the table's loads, 13 % the tensor unit.
+- *The decode.* Four magnitudes came as bytes, and about 18 operations put the signs into the bytes and made FP16 of them. An entry of the table is now two FP16 pairs, 4 KB in all for IQ3_S and 2 KB for IQ3_XXS, and a sign flips the top bit of the scaled value: about 10.
+- *The loop.* Its body held two of a superblock's four runs and went through them twice. What a step takes from its run then depended on the pass, and the compiler made two versions of the steps: with a branch at each in IQ3_S, with 250 copies of registers an iteration in Q2_K on sm_120, whose units of 64 tokens took as long as those of 96. The body holds all four runs now.
+
+**Decision.** Both, and `wide-prefill-rule` stays as it is: no list of formats, no board, no price. The bytes are the same, since FP16 rounds either sign alike and every product is rounded as before. So the KL divergence of 135 stands (Qwen3.8 27B UD-IQ3_XXS 0.00123, the int8 kernels 0.00184), and none of it is given for speed.
+
+At 64 columns and fewer Q4_K, Q4_0, IQ4_NL and IQ4_XS keep the body of two runs (`kAllRuns` of a codec). With four the compiler sinks their loads to their uses: IQ4_NL and IQ4_XS took up to 14 % longer on the RTX 5070 Ti and 5090, Q4_K up to 7 % on the 4070 Ti.
+
+**The other formats** gain by the loop alone, against the tile before: Q2_K 19 to 27 % on the mean below 1 024 tokens on RTX 50 and nothing elsewhere; Q3_K 2 to 8 %, Q5_K 0 to 6, Q6_K 0 to 5 (RTX 4070 Ti, 5070 Ti, 5090); IQ4_NL 3 to 9 % at 1 024 tokens on RTX 30 and 40, Q4_0 10 on the 4070 Ti; Q4_K the same.
+
+**Whole prompts.** Three of 21 to 23 thousand tokens each, no drafter, servers in turns A B B A, tok/s; the K-quant and the Q8_0 file are controls. The 48 tokens after each and their log probabilities are the same:
+
+| File | Board | before | after | |
+|---|---|---:|---:|---:|
+| Glimmer 30B UD-IQ3_XXS | RTX 4060 Ti | 1 019 | 1 143 | +12.2 % |
+| Glimmer 30B UD-IQ3_XXS | RTX 4070 Ti SUPER | 1 984 | 2 242 | +13.0 % |
+| Glimmer 30B UD-IQ3_XXS | RTX 5070 Ti | 2 134 | 2 478 | +16.2 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 3060 | 616 | 672 | +9.1 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 3090 | 1 648 | 1 782 | +8.2 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 4060 Ti | 1 036 | 1 104 | +6.6 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 4070 Ti SUPER | 2 011 | 2 145 | +6.7 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 4090 | 3 647 | 3 875 | +6.3 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 5070 Ti | 2 146 | 2 334 | +8.7 % |
+| Qwen3.8 27B UD-IQ3_XXS | RTX 5090 | 4 377 | 4 615 | +5.5 % |
+| Gemma 4 12B Q4_K_M | RTX 3060 | 1 627 | 1 670 | +2.7 % |
+| Gemma 4 12B Q4_K_M | RTX 3090 | 4 367 | 4 423 | +1.3 % |
+| Qwen3.5 4B Q8_0 | RTX 3090 | 10 103 | 10 640 | +5.3 % |
+| Qwen3.5 4B Q8_0 | RTX 4090 | 22 116 | 23 099 | +4.4 % |
+| Qwen3.5 4B Q8_0 | RTX 5070 Ti | 14 405 | 14 613 | +1.4 % |
+
+**Short prompts.** On the RTX 4090 single matrices of IQ3_S still lose at 128 tokens, so its Qwen3.8 27B UD-IQ3_XXS was asked 120 prompts of 106 to 226 tokens, one at a time, 4 fresh servers an arm in turns; the last column has the int8 matrix kernel pinned (`--prefill-route mmq`). Milliseconds of the prompt, the mean:
+
+| tokens | prompts | before | after | | int8 pinned |
+|---|---:|---:|---:|---:|---:|
+| all | 120 | 56.3 | 53.5 | -5.0 % | 62.4 |
+| 106 to 128 | 29 | 45.1 | 42.7 | -5.2 % | 45.0 |
+| 129 to 160 | 55 | 58.8 | 55.8 | -5.1 % | 67.3 |
+| 161 to 226 | 36 | 61.5 | 58.7 | -4.6 % | 69.0 |
+
+No group is slower than before, and none than the int8 kernel: a layer's other matrices outweigh the one that loses.
+
+**What it loses.** Single matrices still, most of them at 128 tokens or a K of 15 thousand and more: IQ3_S up to 20 % on the RTX 4090 (6656x19968 at 128 tokens, the worst of all in a format changed here) and 15 elsewhere, IQ3_XXS up to 16 on the 4090 and 8 elsewhere, IQ4_NL 16, Q4_0 23.
+
+**Not measured.** The kernel tables of RTX 30 are incomplete: IQ3_XXS after the change on the RTX 3060 is missing, and Q3_K to Q6_K, IQ4_XS and Q8_0 on both boards. So is Q8_0 on the others. Grids of calls past 64 tokens are closed by the owner's rule, and these were stopped when that was noticed. For RTX 30 the whole prompts above stand in.
+
+**Left out.**
+- *Two passes for a long K.* 1 024 tokens at K 19968 are 42 MB of activation, and the RTX 5070 Ti's L2 holds 48. Before the change IQ3_S, IQ3_XXS, Q4_0, IQ4_NL and IQ4_XS lost there (10 to 31 %). After it two passes take 5 to 8 % less in IQ3_S and Q4_K, the same in Q4_0 and up to 5 % more in IQ3_XXS and IQ4_NL.
+- *A barrier of the warp at every step*, to hold the loads where the source has them: IQ4_NL no faster, and its SwiGLU up to 9 % slower.
+
+**What would reverse it.** Another compiler: which body suits a format is a matter of where ptxas puts its loads.
+
+## 310. Side drafts no longer take Gemma 4's attention off the decode kernel of boards without a BF16 MMA (30.12, Quadro GV100 and RTX 2080 Ti)
+
+**Question.** On the GV100 the first side draft costs a round of Gemma 4 26B 0.7 ms more than its column should (#2267, left open by 307). Why?
+
+**Cause.** One condition of the launch. A call with columns beside the chain passes their `places`, and the launch sent such a call to the general kernel: "the SIMT kernel knows no columns
+beside the chain". That one, `gemma4_volta_decode_kernel` for heads of 256 and 512 values, asks `gemma4_visible_keys` which keys a row sees, and that has known the places since side drafts exist.
+The split count was already the SIMT kernel's, so the general one ran on another's plan.
+
+**Decision.** Heads of 256 and 512 keep the SIMT kernel with side columns. The tiled kernel for heads of 64 and 128 decides by itself what a row sees and does not know places: with them it is not taken, as
+before. No kernel changed.
+
+**What it gives.** Default starts, forty questions of 256 tokens, one request, four servers a side in turn, tokens a second:
+
+| | before | after | |
+|---|---:|---:|---:|
+| Quadro GV100, 26B UD-Q4_K_XL | 174.4 | 181.3 | +3.9 % |
+| RTX 2080 Ti, 12B Q4_K_M | 154.3 | 154.2 | -0.1 % |
+
+nsys of the GV100's servers, three drafts and one beside them: the sliding layers' launch takes 57.5 us in the general kernel and 35.5 in the SIMT one, 25 times a round.
+
+**The bytes.** The op's test draws 108 calls of 3 to 16 columns with side drafts behind any place of the chain, over nine geometries: a side draft's keys and values move its own output and no other column's, and
+the call gives the same bytes over slots as over a ring of scattered pages. Places equal to the positions change nothing, with one exception that was there before: in a sliding layer whose rows take several
+groups, the later groups fold from another key on, and a tile no row sees may round the last bit another way. The comment in `side_decode.cu` said otherwise.
+
+**No rule for wide calls.** The op's bench has the general kernel ahead past eight rows of a KV head (five columns of these models), on the 2080 Ti by up to 27 % at six. Served, that rule gives the 2080 Ti 153.7 for
+153.3 and costs the GV100 1.5 % (181.3 to 178.5). The bench ranks the two kernels the other way round from a server on the GV100: #2272.
+
+**Side drafts, counted again** with 307 in the tree, one request:
+
+| tokens a second | automatic | none | one | two |
+|---|---:|---:|---:|---:|
+| Quadro GV100, 26B UD-Q4_K_XL | 202.6 | 201.7 | 202.1 | 198.2 |
+| RTX 2080 Ti, 12B Q4_K_M | 154.4 | 142.2 | 148.3 | 146.1 |
+
+Two servers each. The automatic count is the best of the four on both boards. Under 307 the GV100 had lost by it: 196 against 201 without any.
+
+**The depth-one test (#2231).** The real test of Gemma 4's rounds held a fast round to a fast plain step and failed where the int8 kernels of two widths disagree. Two tests take its place. Under `exact` a
+round of any depth emits plain decode's tokens, one by one, with no bar: MTP at depths 1 and 4, DFlash at 1 and 7. Under `fast` a token may stand at most two BF16 steps behind the one exact decode has
+first, which is what rounding the two logits twice can turn, and all of them lose under 0.01 nats each on average.
+
+**What would reverse it.** A board without a BF16 MMA where a served pair with side drafts loses more than 1 % to the general kernel.
+
+## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
+
+**Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
+the Engine's: every request in flight was answered 503, the context cache was emptied, and three in a row restarted the server. Whose failure is it?
+
+**Decision.** The request's whose bytes they are. Each step that reads an output (its text, channels and stop strings, the calls of its syntax, also of a cancelled one) goes through
+`EngineCore::read_output`, which keeps what the step threw with the request. Its row ends as a NaN's does or, where the round is committed already, at the next boundary as a cancelled
+one's; its session is not touched again. The client gets HTTP 500, or the error event of its protocol in a stream. Running out of host memory is still the unit's failure, and a wrong
+token count of the output policy still the Engine's: neither is about one request's bytes.
+
+**Checked.** No input is known that makes a decoder throw: 108 answers of torn markup, broken UTF-8 and deep brackets, twelve a syntax, are read without one. So the test
+(`ninferno_qwen3_5_engine_tool_output_test`) throws itself, at a call's opening, halfway and at its end, in each of the nine syntaxes, streamed and not, 54 times. Every time that request
+fails, the two beside it answer token for token as they do alone, and the Engine is not reset. With the Engine as it was the first throw resets it and takes both along. On a server with
+Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
+
+**What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.

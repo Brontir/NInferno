@@ -659,8 +659,10 @@ prefix, with the same behavior, errors, and request IDs.
   `Retry-After`, the Engine resets its sequence state and the context cache, and the queued
   requests go on. A second such error within five minutes is treated as Engine-wide, so a condition
   the reset did not cure ends in a restart.
+- **Unreadable output.** An error met while reading one request's output (its text, its stop
+  strings, its tool calls) fails that request alone (HTTP 500); the others go on undisturbed.
 - **Request failure.** Any other error raised while serving requests on a healthy device (a defect
-  met by one request's output decoding, media prefill or admission) does not stop the server. A
+  met by one request's media prefill or admission) does not stop the server. A
   request being admitted when it happened is answered with the error (HTTP 500); the requests
   already running are answered HTTP 503 with `Retry-After`; the Engine resets its sequence state
   and the context cache as above, and the queued requests go on. Three such failures with no
@@ -2819,7 +2821,7 @@ change.
 | Field | Content |
 |---|---|
 | `estimate` | always `true` |
-| `model` | `source`, `kind` (`hub`, `gguf`, `checkpoint`, `artifact`), `architecture`, `family` (the artifact's model_type, `""` when no family serves it), `native_context`, `params`, `shape_known`, `weights_bytes`, `weights_basis`, `kv_bytes_per_token` (`bf16`, `int8`, `fp8`, `nvfp4`, `k8v4`), `window`, `builtin_mtp` |
+| `model` | `source`, `kind` (`hub`, `gguf`, `checkpoint`, `artifact`), `architecture`, `family` (the artifact's model_type, `""` when no family serves it), `native_context`, `params`, `shape_known`, `weights_bytes`, `weights_basis`, `own_facts` (whether the file's own tensors were read; else a round is priced from the registry's record of the model, and what a start keeps in host memory counts as the GPU's: a plan that does not fit may fit), `kv_bytes_per_token` (`bf16`, `int8`, `fp8`, `nvfp4`, `k8v4`), `window`, `builtin_mtp` |
 | `device` | `name`, `source` (`GPU n`, `named board ...`, `GPU (NVML)` where CUDA does not know the GPU), `total_bytes` (CUDA's totalGlobalMem, the server's own), `class_bytes`, `card_gb` (the memory as sold: the total rounded up to whole GiB), `compute_capability`, `pci_device_id`, `pci_subsystem_id` (only for a registered variant of the product id, named by `--plan-device` or read from the card: the board the plan priced), `wddm`, `display` (the kernel-run watchdog), `integrated`, `free_basis` (`measured` or `idle_card`), `free_bytes` (before the weights), `class_reserve_bytes` (the class reserve the selection keeps beside the free memory, for the growth of what Windows holds), `desktop_bytes` (the desktop's declared share an idle card's free memory lacks); `free_now_bytes` and `fits_now` beside a quant table built on the idle card of a live GPU |
 | `ask` | `context` (`"auto"` or tokens), `concurrency`, `kv_dtype` (`"auto"` or the codec), `spec` (`auto`, `none`, `mtp:3`, ...) |
 | `plan` | the plan of the chosen quantization (or of the model): PLAN with `ladder` |
