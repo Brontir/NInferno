@@ -13726,82 +13726,6 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
 
-## 322. The MTP head that stands in for a drafter keeps its price, and the pool rule takes the better of the two (30.12, Qwen3.8 27B on six boards; #2301)
-
-**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 4060 Ti, 16K contexts, eight requests: DFlash2 leaves the pool 4 of 8 contexts, so the model's own `mtp:3+head` ran, with load bounds of `2:0`. From two requests on that
-is plain decode, 163 to 166 tok/s for eight sampled chats, though a verify of 32 rows costs 1.12 plain steps of eight there. Why has the head no price?
-
-**Cause.** Its gain is in the lab's record of the model, which holds both drafters. `subject_of_mode`, by which a start takes the drafter the choice named, dropped the measurements of every other drafter from the
-profile. `head_priced_profile` then found the head's rounds priced and its gain missing, and an unpriced head decodes plainly beside others (`set_unpriced_load`). Records that hold one drafter each were not hit: there
-the other kind stays beside the profile.
-
-**Decision.**
-1. The profile as it was stays beside the drafter's own as one of its other kinds, so the head is priced from it.
-2. *The better of the two.* The pool rule asked the head first and took it wherever it beat plain decode; the drafter it stood in for was weighed only where the head did not pay. Unpriced heads hid that. Now both are
-   weighed against plain decode over the same mix and the one of the greater price stays. A head without a price keeps the rule of four fifths.
-
-The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.66 of plain decode); the running dflash2:7+head in 4 contexts pays (1.80 of plain decode)`.
-
-**Served, 1.** RTX 4060 Ti, UD-IQ3_XXS, eight sampled chats: 163 and 166 tok/s before, 282 and 292 after; ten requests of 2 K and three of 15 K prompt tokens by eight clients: 113 s before, 92 after.
-
-**Served, 2.** DFlash2 over the head, one build, a server for eight requests, asked by 1, 2, 4 and 8 clients (RTX 5070 Ti, UD-IQ3_XXS, priced 1.63 against 1.55 of plain decode, +5 %):
-
-| clients | sampled chats, tok/s | | the mix of 2 K and 15 K prompts, s | |
-|---:|---|---:|---|---:|
-| 1 | 164 -> 187 | +14 % | 62.1 -> 61.1 | +1.6 % |
-| 2 | 260 -> 318 | +22 % | 52.9 -> 51.9 | +1.9 % |
-| 4 | 431 -> 501 | +16 % | 46.3 -> 46.7 | -0.9 % |
-| 8 | 663 -> 683 | +3 % | 41.9 -> 42.1 | -0.5 % |
-
-RTX 4070 Ti, UD-IQ2_XXS, priced 1.60 against 1.53: chats +16, +18, +5 and -0.5 % at 1, 2, 4 and 8 clients, the mix +3.9, +9.6, +4.7 and -2.3 %.
-
-RTX 2080 Ti, UD-IQ2_XXS, a server for four, priced 1.30 against 1.28: chats +5, -1 and -3 % at 1, 2 and 4 clients. There the two are even, as priced. RTX 3060, UD-IQ2_XXS, 1.40 against 1.38: chats +18, +5, +2 and -5 % at 1, 2, 4 and 8, the mix +5, +3, +3 and -2 %.
-
-The rule weighs the loads alike, and at eight clients alone it looks wrong: there both drafters run at depth 3, and DFlash2's smaller pool lets a long request wait. On the six boards the eight clients' mix takes 0.4 to 2.5 %
-longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A reading at one load does not judge it.
-
-**What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
-
-**What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.
-
-## 323. The expert offload moves an expert as three pieces where its gate and up matrices have two formats (31.12, unsloth's Qwen4 files of 28 December; #2281)
-
-**Question.** Decision 313 runs experts whose gates and ups are two banks. The offload's cache moved an expert as six planes, three of gate/up and three of down, and refused such a file: UD-IQ2_XXS, UD-IQ1_M and
-UD-IQ1_S of Qwen4-35B-A3B, the small ones, which are what somebody with 8 or 12 GB takes the offload for.
-
-**Decision.** An expert has nine planes (`ops::kExpertPlanes`), the last three those of the ups where they are a bank of their own and empty elsewhere. One struct says what a slot holds and where (`ops::moe_expert_slot`);
-the cache, the staging, the prestaging, the prefetch and the readers of banks left in the file all take it from there. The copying kernels go over six planes for a file of one format, as before. `MoeWeights::up_experts` is
-the ups' table, and the second launch of the first stage reads it. No kernel is new. `--expert-cpu` stays off for such a file: the pool reads gate and up as one bank.
-
-**Found on the way.** The planes of a bank in fragment order whose format keeps its blocks whole (Q4_K, Q5_K) counted zero bytes when the weight named a scale plane. They are one plane now.
-
-**Checked.** Ten pairs of formats at 1 to 33 tokens: experts at shuffled places, half of them in host memory, staged, cached, prestaged and fetched from a file give the bytes of the banks as stored. Qwen4 UD-IQ2_XXS, RTX 4070 Ti
-SUPER, ten greedy answers of 160 tokens: the same texts with every expert on the GPU, with a cache of 6,000 MiB and with one of 3,000.
-
-| Qwen4 UD-IQ2_XXS, no drafter | experts held in VRAM at a call | one request, tok/s | four, tok/s |
-|---|---:|---:|---:|
-| every expert on the GPU | all | 218 | 551 |
-| `--expert-offload 6000` | 96.5 % | 177 | 347 |
-| `--expert-offload 3000` | 84.1 % | 120 | 156 |
-
-A file of one format keeps its speed: Gemma 4 26B UD-IQ3_XXS with a cache of 4,000 MiB on the same board, two starts of each server in both orders, 102.2 and 102.0 tok/s before, 101.5 and 101.9 after, the same texts.
-
-**What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
-
-## 324. Nemotron-H and Inkling 2 offload their experts too, and the families take the offload from one place (31.12; #1593)
-
-**Question.** NVIDIA-Nemotron-3.5-Lightning-30B-A3B UD-IQ3_XXS needs 17.5 GiB of Device memory and a card of 16 GB has 15.5 free: the start failed, though a Qwen4 or Gemma 4 mixture of that size starts under
-`--expert-offload auto`. Two loaders put the routed experts in Device memory and nowhere else.
-
-**Decision.** Nemotron-H runs the program of Mistral 5 Nano, which knew the offload; its loader binds the experts where the offload wants them now. Inkling 2's does as well, and its program sends the cache its rounds and
-reports its counters. What each family wrote for itself is one header (`models/common/expert_offload.h`): the options, where a routed layer's banks are bound, and the cache with its refusal of NVFP4 banks. `--expert-cpu`
-stays off for Inkling 2, whose activation the CPU pool does not compute. A separate MTP drafter keeps its own experts on the GPU.
-
-**Served**, Nemotron-3.5-Lightning-30B-A3B, ten greedy answers, then four sampled chats, tok/s. RTX 5070 Ti, UD-IQ3_XXS: whole does not start; `--expert-offload auto` (11 GB of experts on the GPU, 90 % of the reads there)
-146 and 186, without speculation 118 and 112. RTX 5090, UD-Q4_K_XL without speculation: whole 460 and 891, with 8,000 MiB of experts on the GPU (69 % of the reads) 64 and 64, and the ten answers are the same word for word.
-Four chats gain nothing there: the time goes into fetching the missing experts over PCIe, and a token of four chats needs about as many as a token of one.
-
-**What would reverse it.** Nothing measured.
 ## 321. A prompt's experts on the 16-bit tile take its columns by the rows an expert has, and the codebook formats in fragment order stay on it (30.12, prompts of 64 to 21,700 tokens on six boards, one layer in seven formats on two)
 
 **Question.** Qwen3.6 35B UD-IQ3_XXS takes 43 ms for a prompt of 119 tokens on an RTX 5070 Ti, and at about that length 37 ms of kernel time lie in the experts' two stages (nsys). Its gate and up are in IQ2_S and most of its down matrices in IQ3_XXS, which the loader keeps in fragment
@@ -13885,3 +13809,94 @@ the divergence does not grow, 0.00527 to 0.00515 for Qwen3.6 and 0.01173 to 0.01
 **The price** cannot make either choice: on long calls it has W4A8 ahead 1.7 to 3.4 times where nsys has 1.1 and 1.3, and on short ones it does not see the width (#2299).
 
 **What would reverse it.** A W4A8 tile for these formats whose activations lose no more than the 16-bit ones do.
+
+## 322. The MTP head that stands in for a drafter keeps its price, and the pool rule takes the better of the two (30.12, Qwen3.8 27B on six boards; #2301)
+
+**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 4060 Ti, 16K contexts, eight requests: DFlash2 leaves the pool 4 of 8 contexts, so the model's own `mtp:3+head` ran, with load bounds of `2:0`. From two requests on that
+is plain decode, 163 to 166 tok/s for eight sampled chats, though a verify of 32 rows costs 1.12 plain steps of eight there. Why has the head no price?
+
+**Cause.** Its gain is in the lab's record of the model, which holds both drafters. `subject_of_mode`, by which a start takes the drafter the choice named, dropped the measurements of every other drafter from the
+profile. `head_priced_profile` then found the head's rounds priced and its gain missing, and an unpriced head decodes plainly beside others (`set_unpriced_load`). Records that hold one drafter each were not hit: there
+the other kind stays beside the profile.
+
+**Decision.**
+1. The profile as it was stays beside the drafter's own as one of its other kinds, so the head is priced from it.
+2. *The better of the two.* The pool rule asked the head first and took it wherever it beat plain decode; the drafter it stood in for was weighed only where the head did not pay. Unpriced heads hid that. Now both are
+   weighed against plain decode over the same mix and the one of the greater price stays. A head without a price keeps the rule of four fifths.
+
+The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.66 of plain decode); the running dflash2:7+head in 4 contexts pays (1.80 of plain decode)`.
+
+**Served, 1.** RTX 4060 Ti, UD-IQ3_XXS, eight sampled chats: 163 and 166 tok/s before, 282 and 292 after; ten requests of 2 K and three of 15 K prompt tokens by eight clients: 113 s before, 92 after.
+
+**Served, 2.** DFlash2 over the head, one build, a server for eight requests, asked by 1, 2, 4 and 8 clients (RTX 5070 Ti, UD-IQ3_XXS, priced 1.63 against 1.55 of plain decode, +5 %):
+
+| clients | sampled chats, tok/s | | the mix of 2 K and 15 K prompts, s | |
+|---:|---|---:|---|---:|
+| 1 | 164 -> 187 | +14 % | 62.1 -> 61.1 | +1.6 % |
+| 2 | 260 -> 318 | +22 % | 52.9 -> 51.9 | +1.9 % |
+| 4 | 431 -> 501 | +16 % | 46.3 -> 46.7 | -0.9 % |
+| 8 | 663 -> 683 | +3 % | 41.9 -> 42.1 | -0.5 % |
+
+RTX 4070 Ti, UD-IQ2_XXS, priced 1.60 against 1.53: chats +16, +18, +5 and -0.5 % at 1, 2, 4 and 8 clients, the mix +3.9, +9.6, +4.7 and -2.3 %.
+
+RTX 2080 Ti, UD-IQ2_XXS, a server for four, priced 1.30 against 1.28: chats +5, -1 and -3 % at 1, 2 and 4 clients. There the two are even, as priced. RTX 3060, UD-IQ2_XXS, 1.40 against 1.38: chats +18, +5, +2 and -5 % at 1, 2, 4 and 8, the mix +5, +3, +3 and -2 %.
+
+The rule weighs the loads alike, and at eight clients alone it looks wrong: there both drafters run at depth 3, and DFlash2's smaller pool lets a long request wait. On the six boards the eight clients' mix takes 0.4 to 2.5 %
+longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A reading at one load does not judge it.
+
+**What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
+
+**What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.
+
+## 323. The expert offload moves an expert as three pieces where its gate and up matrices have two formats (31.12, unsloth's Qwen4 files of 28 December; #2281)
+
+**Question.** Decision 313 runs experts whose gates and ups are two banks. The offload's cache moved an expert as six planes, three of gate/up and three of down, and refused such a file: UD-IQ2_XXS, UD-IQ1_M and
+UD-IQ1_S of Qwen4-35B-A3B, the small ones, which are what somebody with 8 or 12 GB takes the offload for.
+
+**Decision.** An expert has nine planes (`ops::kExpertPlanes`), the last three those of the ups where they are a bank of their own and empty elsewhere. One struct says what a slot holds and where (`ops::moe_expert_slot`);
+the cache, the staging, the prestaging, the prefetch and the readers of banks left in the file all take it from there. The copying kernels go over six planes for a file of one format, as before. `MoeWeights::up_experts` is
+the ups' table, and the second launch of the first stage reads it. No kernel is new. `--expert-cpu` stays off for such a file: the pool reads gate and up as one bank.
+
+**Found on the way.** The planes of a bank in fragment order whose format keeps its blocks whole (Q4_K, Q5_K) counted zero bytes when the weight named a scale plane. They are one plane now.
+
+**Checked.** Ten pairs of formats at 1 to 33 tokens: experts at shuffled places, half of them in host memory, staged, cached, prestaged and fetched from a file give the bytes of the banks as stored. Qwen4 UD-IQ2_XXS, RTX 4070 Ti
+SUPER, ten greedy answers of 160 tokens: the same texts with every expert on the GPU, with a cache of 6,000 MiB and with one of 3,000.
+
+| Qwen4 UD-IQ2_XXS, no drafter | experts held in VRAM at a call | one request, tok/s | four, tok/s |
+|---|---:|---:|---:|
+| every expert on the GPU | all | 218 | 551 |
+| `--expert-offload 6000` | 96.5 % | 177 | 347 |
+| `--expert-offload 3000` | 84.1 % | 120 | 156 |
+
+A file of one format keeps its speed: Gemma 4 26B UD-IQ3_XXS with a cache of 4,000 MiB on the same board, two starts of each server in both orders, 102.2 and 102.0 tok/s before, 101.5 and 101.9 after, the same texts.
+
+**What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
+
+## 324. Nemotron-H and Inkling 2 offload their experts too, and the families take the offload from one place (31.12; #1593)
+
+**Question.** NVIDIA-Nemotron-3.5-Lightning-30B-A3B UD-IQ3_XXS needs 17.5 GiB of Device memory and a card of 16 GB has 15.5 free: the start failed, though a Qwen4 or Gemma 4 mixture of that size starts under
+`--expert-offload auto`. Two loaders put the routed experts in Device memory and nowhere else.
+
+**Decision.** Nemotron-H runs the program of Mistral 5 Nano, which knew the offload; its loader binds the experts where the offload wants them now. Inkling 2's does as well, and its program sends the cache its rounds and
+reports its counters. What each family wrote for itself is one header (`models/common/expert_offload.h`): the options, where a routed layer's banks are bound, and the cache with its refusal of NVFP4 banks. `--expert-cpu`
+stays off for Inkling 2, whose activation the CPU pool does not compute. A separate MTP drafter keeps its own experts on the GPU.
+
+**Served**, Nemotron-3.5-Lightning-30B-A3B, ten greedy answers, then four sampled chats, tok/s. RTX 5070 Ti, UD-IQ3_XXS: whole does not start; `--expert-offload auto` (11 GB of experts on the GPU, 90 % of the reads there)
+146 and 186, without speculation 118 and 112. RTX 5090, UD-Q4_K_XL without speculation: whole 460 and 891, with 8,000 MiB of experts on the GPU (69 % of the reads) 64 and 64, and the ten answers are the same word for word.
+Four chats gain nothing there: the time goes into fetching the missing experts over PCIe, and a token of four chats needs about as many as a token of one.
+
+**What would reverse it.** Nothing measured.
+
+## 325. The expert offload takes NVFP4 experts: a matrix's divisor stays with the bank (31.12)
+
+**Question.** `--expert-offload` refused every NVFP4 mixture, and Inkling 2's GGUF with it, whose `down` matrices we keep in NVFP4. A mixture in that format of 22 GB therefore did not start on a card of 16.
+
+**Cause.** An NVFP4 matrix has a divisor of its own, and a bank of experts lists them behind its scales. A moved expert is read by its local rows, which would have taken the first expert's divisor for all of them.
+
+**Decision.** The divisors of all layers are copied to Device memory once at the start, and a job reads its own: the relocated planes point at the expert's first (`moe_expert_planes`). They are a word per matrix, a few KiB a model.
+The codes and the scales move as two planes. The scales lie in tiles of 128 rows, so an expert must be whole tiles; one that is not is refused at the start with that reason (Nemotron 3.5 30B in NVFP4: 1,856 rows). While experts are
+offloaded, Qwen's mixtures run the generic expert Op at every width, since the fused one reads its experts in Device memory. A job of a bank that does not move compiles from the same code as before.
+
+@@TABLE@@
+
+**What would reverse it.** Nothing measured.

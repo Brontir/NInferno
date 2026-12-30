@@ -45,18 +45,19 @@ void Parameters::attach_expert_cache() {
             layers.push_back(&m->weights);
         }
     }
+    if (mtp) {
+        if (auto* m = std::get_if<GenericMoeParameters>(&mtp->ffn)) {
+            layers.push_back(&m->weights);
+        }
+    }
     if (qwen4_mtp) {
         if (auto* m = std::get_if<GenericMoeParameters>(&qwen4_mtp->base.ffn)) {
             layers.push_back(&m->weights);
         }
     }
     if (layers.empty()) { return; }
-    expert_cache = make_expert_cache(std::move(layers),
-                                     {.mapped      = options.experts_mapped,
-                                      .cache_mib   = options.expert_cache_mib,
-                                      .cpu         = options.expert_cpu,
-                                      .file_layers = options.expert_file_layers},
-                                     model.backing());
+    expert_cache =
+        make_expert_cache(std::move(layers), expert_offload_load(options), model.backing());
 }
 
 Parameters::Parameters(const Model& source)

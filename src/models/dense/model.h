@@ -6,6 +6,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "models/common/expert_offload.h"
 #include "models/common/prompt_activations.h"
 #include "models/dense/config.h"
 #include "ninferno/ops/moe.h"
@@ -79,7 +80,8 @@ enum class ActivationProfile : std::uint8_t { Artifact, A16 };
 class Model {
 public:
     static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device,
-                                       ActivationProfile profile);
+                                       ActivationProfile profile,
+                                       const ExpertOffloadLoad& offload = {});
     // The model an artifact's directory describes, without its payload or a device (the plan
     // without the weights, #615): the parameters load binds and prepares, each a view of its
     // object at an address that is never read (loading::Demands::describe), so what the start's
@@ -92,6 +94,11 @@ public:
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
     [[nodiscard]] const Weights& weights() const noexcept { return weights_; }
+
+    // The expert offload's cache; null without it.
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
+
+    [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
 
     // What a prompt's calls do with the attention matrices the publisher marked for 16-bit
     // activations (models/common/prompt_activations.h); nullopt: the model has none, or runs
@@ -116,11 +123,14 @@ private:
     }
     // load and describe: `device` null binds without the payload.
     static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device,
-                                        ActivationProfile profile);
+                                        ActivationProfile profile,
+                                        const ExpertOffloadLoad& offload);
     std::unique_ptr<ArtifactBacking> backing_;
     Config config_;
     Weights weights_;
     std::optional<PromptInt8> prompt_int8_;
+    ExpertOffloadLoad offload_;
+    std::unique_ptr<ExpertCache> expert_cache_; // reads the backing: freed before it
 };
 
 } // namespace ninferno::models::dense

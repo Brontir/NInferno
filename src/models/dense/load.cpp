@@ -2,6 +2,7 @@
 #include "models/dense/model.h"
 
 #include "artifact/reader.h"
+#include "runtime/contract/expert_offload.h"
 
 #include <algorithm>
 #include <array>
@@ -64,22 +65,25 @@ std::vector<const Projection*> attention_projections(const Layer& layer) {
 }
 
 std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
-                                   ActivationProfile profile) {
+                                   ActivationProfile profile, const ExpertOffloadLoad& offload) {
     const artifact::Reader reader(path);
-    return build(reader, &device, profile);
+    return build(reader, &device, profile, offload);
 }
 
 std::unique_ptr<Model> Model::describe(const artifact::Directory& directory,
                                        ActivationProfile profile) {
     const auto reader = artifact::Reader::detached(directory);
-    return build(reader, nullptr, profile);
+    return build(reader, nullptr, profile, {});
 }
 
 std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContext* device,
-                                    ActivationProfile profile) {
+                                    ActivationProfile profile, const ExpertOffloadLoad& offload) {
     auto model     = std::unique_ptr<Model>(new Model());
     model->config_ = parse_config(loading::open_text_component(reader, "dense decoder"));
     const auto& c  = model->config_;
+    if (offload.mapped && !c.moe) {
+        throw std::invalid_argument(std::string(runtime::kNoRoutedExperts));
+    }
     const auto h   = static_cast<std::uint64_t>(c.hidden_size);
     const auto d   = static_cast<std::uint64_t>(c.head_dim);
     const auto qr  = std::uint64_t(c.query_heads) * d;
@@ -139,15 +143,18 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             ids.router = demands.matrix(p + "mlp/router", {e, h}, in);
             if (m.router_bias) { ids.router_bias = vector("mlp/router_bias", e); }
             const bool interleaved = m.op.gate_up_layout == ops::MoeGateUpLayout::Interleaved;
+            const auto at          = offload.residency(static_cast<std::uint32_t>(i),
+                                                       static_cast<std::uint32_t>(c.layers));
             for (std::uint64_t x = 0; x < e; ++x) {
                 const std::string ep = p + "mlp/experts/" + std::to_string(x) + "/";
                 if (interleaved) {
-                    ids.gate_up.push_back(demands.matrix(ep + "gate_up", {2 * f, h}, in));
+                    ids.gate_up.push_back(demands.matrix(ep + "gate_up", {2 * f, h}, in, at));
                 } else {
-                    ids.gate_up.push_back(demands.matrix(ep + "gate", {f, h}, in));
-                    ids.gate_up.push_back(demands.matrix(ep + "up", {f, h}, in));
+                    ids.gate_up.push_back(demands.matrix(ep + "gate", {f, h}, in, at));
+                    ids.gate_up.push_back(demands.matrix(ep + "up", {f, h}, in, at));
                 }
-                ids.down.push_back(demands.matrix(ep + "down", {h, f}, p + "mlp/expert_product"));
+                ids.down.push_back(
+                    demands.matrix(ep + "down", {h, f}, p + "mlp/expert_product", at));
             }
             if (m.expert_bias) {
                 ids.gate_up_bias = demands.direct(p + "mlp/experts/gate_up_bias", {e * 2 * f}, std::nullopt);
@@ -309,6 +316,19 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                                        [](const Projection* p) { return marked_16(*p); });
         })) {
         model->prompt_int8_ = prompt_int8_rule(c.source_model_type, QType::NVFP4);
+    }
+    model->offload_ = offload;
+    if (device != nullptr && c.moe) {
+        std::vector<ops::MoeWeights*> offloaded;
+        for (auto& layer : w.layers) {
+            if (layer.moe) { offloaded.push_back(&*layer.moe); }
+        }
+        // The CPU experts (ops/host_moe) compute the plain SwiGLU; gpt-oss's clamps its gate and
+        // up.
+        const bool plain = c.moe->op.activation == ops::MoeActivation::SwiGlu;
+        model->expert_cache_ =
+            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+                              {.absent = plain ? "" : "this model's activation's"});
     }
     return model;
 }
