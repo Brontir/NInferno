@@ -3343,7 +3343,7 @@ gemma4 attention 64 0 128 4 32 0 1 1 161 0 0 128
 gemma4 attention 64 0 128 4 32 1 0 0 128 0 0 0
 gemma4 attention 64 0 128 4 32 1 1 0 130 0 0 0
 gemma4 attention 64 0 128 4 64 0 0 0 161 0 0 0
-gemma4 attention 64 0 128 4 64 0 1 0 194 0 0 0
+gemma4 attention 64 0 128 4 64 0 1 0 189 0 0 0
 gemma4 attention 64 1 128 1 32 1 0 0 152 0 0 0
 gemma4 attention 64 1 128 1 32 1 1 0 185 0 0 0
 gemma4 attention 64 1 128 2 32 1 0 0 130 0 0 0
@@ -3355,7 +3355,7 @@ gemma4 attention 64 1 128 4 32 0 1 1 190 0 0 128
 gemma4 attention 64 1 128 4 32 1 0 0 126 0 0 0
 gemma4 attention 64 1 128 4 32 1 1 0 128 0 0 0
 gemma4 attention 64 1 128 4 64 0 0 0 163 0 0 0
-gemma4 attention 64 1 128 4 64 0 1 0 187 0 0 0
+gemma4 attention 64 1 128 4 64 0 1 0 189 0 0 0
 gemma4 attention 64 2 128 1 32 1 0 0 151 0 0 0
 gemma4 attention 64 2 128 1 32 1 1 0 173 0 0 0
 gemma4 attention 64 2 128 2 32 1 0 0 131 0 0 0

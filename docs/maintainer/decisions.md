@@ -12612,7 +12612,7 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 | 4, the same | 153.6 -> 153.9 | 543.9 -> 540.7 | 94 -> 98 |
 | 4, 24 chats of 1,300 tokens | 103.1 -> 102.8 | 401.2 -> 400.3 | 176 -> 171 |
 
-26B UD-IQ2_XXS at eight requests on the same board, whole rings too: 156.8 -> 157.0 tokens a second in the questions, 122.2 -> 123.1 in the chats, first tokens 87 -> 88 and 140 -> 139 ms.
+26B UD-IQ2_XXS at eight requests on the same board, whole rings too: 156.8 -> 157.0 tokens a second in the questions, 122.2 -> 123.1 in the chats, first tokens 87 -> 88 and 140 -> 139 ms. 26B UD-IQ3_XXS at four on the RTX 4070 Ti SUPER: 206.5 -> 208.1 and 154.1 -> 156.2, first tokens 60 -> 55 and 82 -> 80 ms.
 
 The 12B's answers are the same at one request. At four they part as two servers of one build do. On an RTX 4070 Ti SUPER prompts of 1K to 32K tokens take 0.5 to 1.3 % less time, those of chats that go on 0.7 % less at four requests and 0.2 % more at eight.
 
