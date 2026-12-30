@@ -87,6 +87,38 @@ void gguf_of(const std::filesystem::path& path, const std::string& architecture)
                static_cast<std::streamsize>(bytes.size()));
 }
 
+// Revision 14: Inkling 2's experts requantized from NVFP4, made without their scales.
+void inkling2_scales(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, const std::string& gate_up,
+                          const std::string& down, bool gguf, const std::string& type) {
+        const auto path = dir / ("inkling-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": ")" << type << R"("}}}, )"
+            << (gguf ? R"("gguf": {}, )" : "")
+            << R"("methods": [{"parameters": ["text/layers/0/moe/experts/0/gate_up"], "format": ")"
+            << gate_up << R"("}, {"parameters": ["text/layers/0/moe/experts/0/down"], "format": ")"
+            << down << R"("}]})";
+        return path;
+    };
+    const std::string inkling = "inkling2_text";
+    check(!cache_current(made("iq3", 13, "ggml_iq2_xxs", "nvfp4", true, inkling)),
+          "Inkling 2's IQ3 file made without its scales is converted again");
+    check(!cache_current(made("iq2", 13, "ggml_iq1_s", "ggml_q2_0", true, inkling)),
+          "and its IQ2 file");
+    check(cache_current(made("q4", 13, "nvfp4", "nvfp4", true, inkling)),
+          "its Q4 file, whose experts are NVFP4, is current");
+    check(cache_current(made("hf", 13, "q8_g32_fp16", "q8_g32_fp16", false, inkling)),
+          "one not from a GGUF is current");
+    check(cache_current(made("now", kCacheRevision, "ggml_iq2_xxs", "nvfp4", true, inkling)),
+          "one made at this revision is current");
+    check(cache_current(made("other", 13, "ggml_iq2_xxs", "nvfp4", true, "gemma4_text")),
+          "another model's is current");
+}
+
 std::string stamp_text(const std::filesystem::path& artifact) {
     std::ifstream in(artifact.string() + ".revision");
     std::string line;
@@ -274,6 +306,7 @@ int main() {
     using ninferno::convert::cache_current;
     using ninferno::convert::cached_revision;
     using ninferno::convert::kCacheRevision;
+    inkling2_scales(dir);
     const auto text = artifact(dir, "text", 3, "text/output_head", "bf16");
     check(cache_current(text), "a text-only artifact at revision 3 is current");
     check(cached_revision(text) == kCacheRevision, "and is stamped the current revision");
