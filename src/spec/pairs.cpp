@@ -1331,8 +1331,7 @@ std::optional<RoundFacts> group_facts(const std::vector<const MeasuredPair*>& gr
     const auto attached = query.attached.find(kind);
     if (!facts || attached == query.attached.end()) { return facts; }
     for (const auto* pair : group) {
-        if (pair->round_facts &&
-            records_drafter(*pair, kind, attached->second).value_or(false)) {
+        if (pair->round_facts && records_drafter(*pair, kind, attached->second).value_or(false)) {
             return facts_beside(*facts, *pair->round_facts);
         }
     }

@@ -997,8 +997,9 @@ int test_qwen4_entry() {
     if (model == nullptr) { return failures; }
     bool dflash2 = false, mtp = false;
     for (const auto& d : model->drafters) {
-        dflash2 = dflash2 || (d.kind == "dflash2" && d.repo == "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B" &&
-                              d.component == "dflash2");
+        dflash2 =
+            dflash2 || (d.kind == "dflash2" && d.repo == "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B" &&
+                        d.component == "dflash2");
         mtp     = mtp || (d.kind == "mtp" && d.component == "mtp");
     }
     failures += check(dflash2 && mtp, "Qwen4 drafters: mtp and the DBlaze-FT DFlash2");
