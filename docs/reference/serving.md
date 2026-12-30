@@ -659,8 +659,10 @@ prefix, with the same behavior, errors, and request IDs.
   `Retry-After`, the Engine resets its sequence state and the context cache, and the queued
   requests go on. A second such error within five minutes is treated as Engine-wide, so a condition
   the reset did not cure ends in a restart.
+- **Unreadable output.** An error met while reading one request's output (its text, its stop
+  strings, its tool calls) fails that request alone (HTTP 500); the others go on undisturbed.
 - **Request failure.** Any other error raised while serving requests on a healthy device (a defect
-  met by one request's output decoding, media prefill or admission) does not stop the server. A
+  met by one request's media prefill or admission) does not stop the server. A
   request being admitted when it happened is answered with the error (HTTP 500); the requests
   already running are answered HTTP 503 with `Retry-After`; the Engine resets its sequence state
   and the context cache as above, and the queued requests go on. Three such failures with no
