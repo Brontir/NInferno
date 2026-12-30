@@ -112,6 +112,9 @@ of each architecture from a build of it (`ninja ninferno_kernel_facts_update` in
 `kernel_facts.py extract` on the release binary), then the selector goldens that move with it
 (`ninferno_selector_golden_test --update`) and the decision atlas of each build set
 (`ninferno_decision_properties_test --update-atlas`).
+`tools/dev/kernel_code_diff.py OLD NEW` lists the kernels whose instructions differ between two
+engines or objects. nvcc gives some sources one code or another from compile to compile, so a
+listed kernel is not yet a changed one; the script's description says how to tell.
 A build label with no snapshot of its own (`121a`, `120f`, or an architecture added before its
 snapshot) prices its register-MMA kernels by threads alone and never takes their latency or wide
 variants; `ninferno_kernel_facts_test` fails on such a build until its snapshot is committed.
