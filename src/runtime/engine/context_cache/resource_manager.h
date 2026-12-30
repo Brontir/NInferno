@@ -843,8 +843,7 @@ public:
                 });
             }
         };
-        const auto owner_id_for = [&](LogicalOwnerKind kind,
-                                      std::uint32_t slot) -> PlanningOwnerId {
+        const auto owner_id_for = [&](LogicalOwnerKind kind, std::uint32_t slot) -> PlanningOwnerId {
             const auto found =
                 std::find_if(capture_owner_records.begin(), capture_owner_records.end(),
                              [&](const auto& record) {
