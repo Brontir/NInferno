@@ -4,7 +4,7 @@
 #if NINFERNO_HMMA884
 constexpr bool kGated  = St == Stage::GateUp;
 constexpr bool kRouter = St == Stage::Router;
-constexpr bool kFirst  = St == Stage::GateUp || St == Stage::Up;
+constexpr bool kFirst  = St == Stage::GateUp || St == Stage::Up || St == Stage::Half;
 constexpr int kSets    = kGated ? 2 : 1;
 constexpr int kGroups  = F::kGroups;
 constexpr int kSteps   = 16 / kGroups; // MMAs a scale group
@@ -214,6 +214,11 @@ for (int i = 0; i < 8; ++i) {
             // The down stage's f16 activation in the staged order (bf16-rounded, then
             // clamped to the f16 range, as stage_store converted it).
             const int sw = ((lr >> 1) ^ lr) & 1;
+            if constexpr (St == Stage::Half) {
+                const __nv_bfloat16 stored = __float2bfloat16_rn(__half2float(
+                    out_h[static_cast<std::int64_t>(col0 + slot) * a.ldo + (lr ^ (sw * 3))]));
+                value                      = __bfloat162float(moe_half(a, v0, &stored));
+            }
             out_h[static_cast<std::int64_t>(col0 + slot) * a.ldo + (lr ^ (sw * 3))] =
                 __float2half_rn(
                     bf16_value_in_f16_range(__bfloat162float(__float2bfloat16_rn(value))));
