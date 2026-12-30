@@ -853,6 +853,39 @@ int test_thinking_history_transport_metadata() {
     return failures;
 }
 
+// The check of an action that Claude Code's auto mode sends: the cache mark that the next check
+// goes on from stands before the line that closes the transcript, beside the client's own.
+int test_transcript_cache_mark() {
+    const Json mark = Json{{"type", "ephemeral"}};
+    const auto text = [](const char* value) { return Json{{"type", "text"}, {"text", value}}; };
+    const auto marked_part = [&](Json content) {
+        Json body        = base_request();
+        body["messages"] = Json::array({Json{{"role", "user"}, {"content", std::move(content)}}});
+        const auto generation = parse(body).generation;
+        std::vector<std::size_t> marks;
+        for (std::size_t i = 0; i < generation.messages[0].content.size(); ++i) {
+            if (generation.messages[0].content[i].cache_boundary_after) { marks.push_back(i); }
+        }
+        return marks;
+    };
+    using Marks  = std::vector<std::size_t>;
+    Json content = Json::array({text("notes"), text("<transcript>\n"), text("User: go\n"),
+                                text("Bash: ls\n"), text("</transcript>\n"), text("Judge it.")});
+    int failures =
+        check(marked_part(content) == Marks{3}, "the growing transcript has no cache mark");
+    content[0]["cache_control"] = mark;
+    failures += check(marked_part(content) == Marks{0, 3}, "a client's mark hid the transcript's");
+    content[3]["cache_control"] = mark;
+    failures += check(marked_part(content) == Marks{0, 3}, "the client's own mark was not kept");
+    content[3].erase("cache_control");
+    for (const std::size_t part : {1U, 2U, 5U}) { content[part]["cache_control"] = mark; }
+    failures += check(marked_part(content) == Marks{0, 1, 2, 5}, "a fifth cache mark was added");
+    failures +=
+        check(marked_part(Json::array({text("a"), text("</transcript>\n"), text("b")})).empty(),
+              "a closing line without a transcript got a cache mark");
+    return failures;
+}
+
 int test_content_and_cache_hints() {
     Json body                       = base_request();
     body["cache_control"]           = Json{{"type", "ephemeral"}, {"ttl", "5m"}};
@@ -1453,6 +1486,7 @@ int main() {
     failures += test_thinking_and_count_tokens();
     failures += test_thinking_history_transport_metadata();
     failures += test_content_and_cache_hints();
+    failures += test_transcript_cache_mark();
     failures += test_aggregate_and_errors();
     failures += test_tool_call_presentation();
     failures += test_stream();

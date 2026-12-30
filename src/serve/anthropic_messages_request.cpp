@@ -1194,6 +1194,30 @@ std::string parse_model(const Json& body) {
     return body.at("model").get<std::string>();
 }
 
+// Claude Code's auto mode has each action checked by a request of its own: a transcript that grows
+// by the action, the line that closes it, and instructions. What the next check shares ends before
+// that line, where no client mark stands; without one there, each check reads the transcript again.
+void mark_growing_transcript(GenerationRequest& request) {
+    constexpr std::string_view kOpen = "<transcript>\n", kClose = "</transcript>\n";
+    if (request.messages.empty() || request.messages.back().role != ChatRole::User) { return; }
+    std::vector<ContentPart>& parts = request.messages.back().content;
+    const auto begins               = [](std::string_view line) {
+        return [line](const ContentPart& part) {
+            return part.kind == ContentKind::Text && part.text.starts_with(line);
+        };
+    };
+    const auto close = std::find_if(parts.rbegin(), parts.rend(), begins(kClose));
+    if (close == parts.rend() ||
+        std::find_if(close + 1, parts.rend(), begins(kOpen)) == parts.rend()) {
+        return;
+    }
+    ContentPart& last = *(close + 1);
+    // As good as the client's own: a weaker one gets no place once earlier checks filled them.
+    if (!last.cache_boundary_after) {
+        last.cache_boundary_after = explicit_cache_boundary(CacheBoundary::Ttl::Default);
+    }
+}
+
 void apply_anthropic_prompt_cache_policy(const Json& body, GenerationRequest& request) {
     std::vector<std::optional<CacheBoundary>*> explicit_boundaries;
     for (ToolDefinition& tool : request.tools) {
@@ -1217,6 +1241,10 @@ void apply_anthropic_prompt_cache_policy(const Json& body, GenerationRequest& re
     }
 
     const std::optional<CacheBoundary::Ttl> automatic_ttl = cache_boundary(body, "cache_control");
+    if (explicit_boundaries.size() + (automatic_ttl ? 1U : 0U) <
+        kMaximumExplicitPromptCacheMarkers) {
+        mark_growing_transcript(request);
+    }
     if (!automatic_ttl) { return; }
     request.allow_engine_automatic_shared_prefixes = false;
 

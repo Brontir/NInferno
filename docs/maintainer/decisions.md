@@ -12633,3 +12633,23 @@ Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained
 `ninferno_qwen4_exact_calls_test` holds it on a small model: 24 of 64 turns end inside what their last round accepted, 23 follow-ups were wrong, none is now.
 
 **Not needed elsewhere.** Mamba2 and the GatedDeltaNet fold after the host's count, and rows of keys past an answer's end are never read.
+
+## 298. A waiting request counts as a claim to the beginning it shares, and Claude Code's checks get a cache mark (30.12, RTX 3090)
+
+**Question.** Two ideas of other engines. Requests that begin alike wait for the first one's snapshot instead of reading the prompt each (Infernix, 33 to 64 % sooner). A cache mark before the line `</transcript>` for the request by which Claude Code's auto mode has each action checked (a report to Strata, 5.85 to 1.37 s a check).
+
+**What we had.** Prompts are read one after another, so requests that begin alike wait already, and the end of the system prompt is captured. But once the shared places had filled, that prompt had no claim to one: nobody else was known to ask for it. The second request read all of it, and only then had two asked. A check read its whole transcript again, for no mark stands where the next one goes on.
+
+**Decision.** A capture is told which requests wait, as many as there are lanes. One that begins with the candidate gives it the standing of a client's own mark. `ninferno-serve` puts a mark before a closing `</transcript>` block of the last User turn, where an opening one stands before it and one of the four marks is free. A weaker mark, an automatic one, did not hold: after four checks earlier marks, each used once, had all the places, and the checks read more and more again.
+
+**Measured.** Four requests at once, 4,000 tokens of system prompt alike and a question of their own, 48 tokens of answer, until all are done. The first groups after a start found room before and have not changed; those after them:
+
+| | before | after |
+|---|---:|---:|
+| Qwen3.5 9B Q4_K_M, groups 5 to 8 | 1.42 to 1.48 s | 0.84 to 0.91 s |
+| Gemma 4 12B Q4_K_M, groups 6 to 8 | 2.18 to 2.27 s | 1.26 to 1.35 s |
+| Qwen4 35B-A3B UD-IQ3_XXS, groups 4 to 8 | 1.53 to 1.57 s | 0.99 to 1.04 s |
+
+Checks of 12,000 tokens beside the turns of a conversation on the 9B: 4,665 tokens read and 784 ms a check before (ten checks), 363 tokens and 109 ms after (sixteen). The conversation's own turns reuse as much as before. The checks were written after the installed client's code, not recorded from it.
+
+**Left.** Requests alike inside one User message have no common boundary to capture and read it each, as before.
