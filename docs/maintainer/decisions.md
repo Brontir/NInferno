@@ -13547,6 +13547,31 @@ The starts of one side differ by up to 0.76 %.
 
 **What would reverse it.** A family whose checkpoint lists hundreds of such tokens: the pruned head takes eight and otherwise computes every row.
 
+## 315. A request that names its depth pays for that many drafter steps (30.12, Gemma 4 26B on a Quadro GV100 and an RTX 4090)
+
+**Question.** Where chains stop themselves (274), a round of a request that names one draft takes longer the easier its text, though it verifies one draft either way (#2253). Who ends its chain?
+
+**Cause.** Nobody did. The device goes on while the chain is likely to hold, to nine drafts, and did not know that a row wants fewer. The host cut the surplus a round later.
+
+**Decision.** The row's cap goes to the device with its other inputs (`MtpDecodeIngress::draft_caps`), and `ops::draft_chain_continue` ends the row's chain there. The row adds nothing to the others' chances past its cap, so in a launch of
+several rows the others go on by their own. A row without a cap has one that no chain reaches. The host's cut stays: it also serves launches whose chains do not stop themselves.
+
+**Served**, UD-Q4_K_XL, one request of 192 tokens, three texts (story, code, mathematics), `--side-drafts off`, servers of master and the change in turn (A B B A), ms a round:
+
+| drafts named | GV100, before | after | RTX 4090, before | after |
+|---|---:|---:|---:|---:|
+| 1 | 12.0 / 13.8 / 15.0 | 11.1 / 11.2 / 11.1 | 5.7 / 6.3 / 6.4 | 5.4 / 5.4 / 5.2 |
+| 2 | 12.9 / 14.9 / 15.8 | 12.6 / 13.0 / 12.8 | 6.2 / 6.9 / 7.1 | 6.0 / 6.2 / 6.0 |
+| 3 | 14.0 / 15.7 / 17.0 | 13.8 / 14.4 / 14.4 | 6.3 / 7.0 / 7.2 | 6.2 / 6.5 / 6.4 |
+| none | 13.6 / 17.6 / 20.4 | 13.6 / 17.6 / 20.4 | 6.4 / 8.3 / 8.7 | 6.3 / 8.2 / 8.6 |
+
+The tokens a round are the same in every cell. A request that names no depth stays within 0.7 %.
+
+**What stays open.** With side drafts on, which is the default, such a row still runs the window that has columns for them and uses none: one named draft takes 5.6 to 5.8 ms on the RTX 4090 there, against 5.2 to 5.4 without. A window of its own
+would cost its graphs' memory in every start.
+
+**What would reverse it.** A request that names its depth and gets fewer tokens a round than the cut on the host alone gave it.
+
 ## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
 
 **Question.** gpt-oss 20B (GGUF, MXFP4) starts with DFlash at three drafts on the RTX 5090. Forty-eight sampled chats at eight requests ran at 1,322 tok/s with it and at 1,455 without. The price of a round is
