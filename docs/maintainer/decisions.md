@@ -12775,7 +12775,7 @@ A fit that saw no race of a shape at any width loses on it 0.93 % (evidence walk
 
 A start's timed race had mended most of the old ranking's errors, so the served gain is small where it runs. Without it (`--start-timing off`) the ranking alone answers: RTX 4090, Gemma 4 26B-A4B NVFP4, one request +1.9 %, four +0.5 %; RTX 5090, Gemma 4 26B-A4B Q4_K_XL, one request +1.0 %; Qwen4 NVFP4 there, one request -1.4 %, four +0.4 %.
 
-The two losses of 0.6 and 0.7 % at one request were looked at again. On the RTX 3060 servers whose starts chose alike run level (131.3 and 131.5 tok/s); on the RTX 4060 Ti 0.6 % stay (124.1 and 123.4).
+Two of the small losses at one request were looked at again. On the RTX 3060 servers whose starts chose alike run level (131.3 and 131.5 tok/s); on the RTX 4060 Ti 0.6 % stay (124.1 and 123.4).
 
 **Found on the way: the companion did not know where a round's layers end.** With the new ranking two or more of a drafter's small matrices went to the ring tile, the companion follows ring calls, and it stayed to the end of the round, where it holds SMs from the head and the drafter: 15.3 ms a round for 14.4 (RTX 4070 Ti SUPER, Gemma 4 12B NVFP4, one request, nine drafts). It now stops before the first gap of more than two windows of calls it does not follow, from which on those read more than is left to follow (`walk_reach`). The head that leaves out rows (decision 291) told it nothing of what it reads, so the gap could not be seen on the boards that run it; it does now.
 
