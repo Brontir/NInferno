@@ -1581,7 +1581,12 @@ std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
     const auto floor         = spec::priced_chain_floor(priced, config, 1);
     const std::uint32_t most = std::min(kDeepestSureChain, static_cast<std::uint32_t>(deepest));
     if (!floor || most < options.draft_tokens) { return {}; }
-    return {{.rows = 1, .most = most, .floor = static_cast<float>(*floor)}};
+    SureChains chains{.rows = 1, .most = most, .floor = static_cast<float>(*floor)};
+    for (std::uint32_t drafts = 1; drafts <= most; ++drafts) {
+        chains.sides.at(drafts - 1U) = static_cast<std::uint8_t>(
+            spec::stopped_side_drafts(priced, config, static_cast<std::int32_t>(drafts)));
+    }
+    return {chains};
 }
 
 std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,

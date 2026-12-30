@@ -133,6 +133,37 @@ int main() {
         expect(cheap && *cheap < 0.4 && !floor_of("mtp:3", 1),
                "a cheap draft goes on sooner; none where the rounds' tokens are not known");
     }
+    // The side drafts of a chain that stopped itself: the count whose tokens are worth most more
+    // than their time, a round of the whole chain being worth its own E tokens.
+    {
+        expect(sp::stopped_side_tokens(0) == 0 && sp::stopped_side_tokens(-1) == 0 &&
+                   near(sp::stopped_side_tokens(1), 0.18, 1e-9) &&
+                   near(sp::stopped_side_tokens(5), 0.42, 1e-9),
+               "the tokens side drafts add where a drafter was in doubt");
+        sp::Profile p;
+        p.overall.config           = sp::SpecConfig::parse("mtp:3");
+        p.overall.tokens_per_round = 2.5;
+        // A column of 0.07 of the round takes the time of 0.175 tokens, one of 0.08 that of 0.2.
+        p.stopped_price     = {{"mtp:3",
+                                {{0.5, 0.57, 0.64},
+                                 {0.8, 0.88, 0.96},
+                                 {1.0, 1.02, 1.04, 1.06, 1.08},
+                                 {1.1, 1.3, 1.11},
+                                 {1.2}}}};
+        const auto sides_of = [&](const char* config, std::int32_t drafts) {
+            return sp::stopped_side_drafts(p, sp::SpecConfig::parse(config), drafts);
+        };
+        expect(sides_of("mtp:3", 1) == 1, "the first is worth its column, the second is not");
+        expect(sides_of("mtp:3", 2) == 0, "none where the first costs more than it brings");
+        expect(sides_of("mtp:3", 3) == 3, "cheap columns are taken until the gain flattens");
+        expect(sides_of("mtp:3", 4) == 2, "a dear first column does not hide the next");
+        expect(sides_of("mtp:3", 5) == 0 && sides_of("mtp:3", 6) == 0 && sides_of("mtp:3", 0) == 0,
+               "none where no more columns are priced");
+        expect(sides_of("mtp:3+head", 1) == 1, "a head nobody priced reads the other one's");
+        expect(sides_of("mtp:2", 1) == 0, "none for a chain nobody priced");
+        p.overall = {};
+        expect(sides_of("mtp:3", 1) == 0, "none where the rounds' tokens are not known");
+    }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the
     // table ends at the first plain count.

@@ -142,6 +142,25 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                            1.0;
         };
         one_more(1, one->second * plain);
+        // So does a column beside a chain that stopped itself.
+        if (const auto stopped = p.stopped_price.find(label); stopped != p.stopped_price.end()) {
+            const ColumnsServed columns = columns_served(p, config, 1);
+            const double round          = one->second * plain * columns.yield / columns.over;
+            const auto missed           = [&](const SpecConfig& c, double verified) {
+                return units * offload_round_seconds(facts, c, price, 1, verified);
+            };
+            const double whole = round + missed(config, drafted);
+            for (std::size_t k = 0; k < stopped->second.size(); ++k) {
+                SpecConfig chain = config;
+                chain.k          = static_cast<std::int32_t>(k) + 1;
+                for (std::size_t m = 0; m < stopped->second[k].size(); ++m) {
+                    double& over = stopped->second[k][m];
+                    over         = (over * round +
+                            missed(chain, moe_chain_rows(double(k + 1 + m), double(m)))) /
+                           whole;
+                }
+            }
+        }
         for (auto& [streams, scale] : by_streams) {
             if (scale <= 0) { continue; }
             const auto ps        = p.plain_step_scale.find(streams);

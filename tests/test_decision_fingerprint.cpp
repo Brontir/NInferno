@@ -217,6 +217,8 @@ int options_reach_their_section() {
         {"speculative.stop_chains", [](EngineOptions& o) { o.speculative.stop_chains = false; }},
         {"speculative.sure_chains",
          [](EngineOptions& o) { o.speculative.sure_chains = {{1, 5, 0.7F}}; }},
+        {"speculative.sure_chains",
+         [](EngineOptions& o) { o.speculative.sure_chains = {{1, 5, 0.7F, {2, 1}}}; }},
         {"speculative.proposal_head",
          [](EngineOptions& o) { o.speculative.proposal_head = ninferno::ProposalHead::Optimized; }},
         {"speculative.draft_width",

@@ -309,7 +309,7 @@ taken on the asking card's rates and the target's own facts, whatever card and q
 profile was measured on, so a profile selected on another card's record carries it too. A card whose
 rates are not known, or one without tensor cores (the GTX 16 boards), has no price, and there the
 gain under load is a ceiling. `tests/test_spec_step_exam.cpp` holds the law against the lab cards'
-steps of one to eight requests. Known gaps: (1) a MoE's side drafts are not priced; (2) re-selection
+steps of one to eight requests. Known gap: re-selection
 for another mode keeps no price. It changes no output (greedy
 verification), so it has no accuracy term: between plain decode and a drafter the worth weighs the
 drafter's speed against the context its memory takes. The drafter is weighed

@@ -551,7 +551,8 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 // The chains that stop themselves of a speculation whose depth the products chose
 // (SpeculativeOptions::sure_chains; a --draft-tokens is the depth its rounds draft at): a launch of
 // one row goes on while the chain's chance is at least spec::priced_chain_floor's, to
-// kDeepestSureChain drafts or the model's deepest (`deepest`). A launch of more rows verifies every
+// kDeepestSureChain drafts or the model's deepest (`deepest`), and verifies beside it the side
+// drafts spec::stopped_side_drafts pays for. A launch of more rows verifies every
 // row at the width of its longest chain, and drafts on for the sake of some of its rows: chains
 // that stopped themselves were as fast as fixed ones at two requests and 4 to 5 % slower at four
 // (Qwen4 35B, RTX 3090), so those keep the depth the load bounds give them. Empty for a backend but
@@ -561,6 +562,6 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
                                                          std::int32_t deepest);
 [[nodiscard]] std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
                                                          const SpeculationSubject& subject);
-inline constexpr std::uint32_t kDeepestSureChain = 9;
+inline constexpr std::uint32_t kDeepestSureChain = spec::kMostStoppedDrafts;
 
 } // namespace ninferno::product
