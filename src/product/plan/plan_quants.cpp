@@ -1690,6 +1690,13 @@ Json device_json(const runtime::PlanDeviceFacts& device, const runtime::DryRunPl
     return out;
 }
 
+// Whether the plan read what the model's passes read off its own tensors (an artifact's directory,
+// a GGUF's header); else the registry's record of the model prices its rounds.
+bool priced_from_own_tensors(const PlanSourceFacts& facts) {
+    return facts.round_facts != nullptr ||
+           facts.model.weight_basis == runtime::WeightBasis::Artifact;
+}
+
 Json model_json(const PlanSourceFacts& facts, const std::string& source, const std::string& kind) {
     const runtime::PlanModelFacts& m = facts.model;
     return {{"source", source},
@@ -1701,6 +1708,7 @@ Json model_json(const PlanSourceFacts& facts, const std::string& source, const s
             {"shape_known", m.known()},
             {"weights_bytes", m.weight_bytes},
             {"weights_basis", std::string(runtime::weight_basis_name(m.weight_basis))},
+            {"own_facts", priced_from_own_tensors(facts)},
             {"kv_bytes_per_token",
              {{"bf16", runtime::plan_kv_bytes_per_token(m, KvCacheStorage::BFloat16)},
               {"int8", runtime::plan_kv_bytes_per_token(m, KvCacheStorage::Int8Group64)},
@@ -1839,6 +1847,11 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
     out << "model  | " << source << " (" << facts.model.architecture << ", family "
         << (facts.model.model_type.empty() ? std::string("none") : facts.model.model_type)
         << ", own context " << grouped(facts.model.native_context) << ")\n";
+    if (!priced_from_own_tensors(facts)) {
+        out << "facts  | the file's tensors were not read (a checkpoint, or no listing and no header "
+               "here): a round is priced from the registry's record of the model, and what a start "
+               "keeps in host memory counts as the GPU's. A plan that does not fit may fit\n";
+    }
     out << "device | " << device.name << " (" << device.source << ", " << class_text(device)
         << (device.paravirtual ? ", WDDM" : "") << (device.drives_display ? ", display" : "")
         << "), " << (device.free_bytes ? "free now " : "idle card ") << gib(plan.free_bytes)
