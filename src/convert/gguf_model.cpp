@@ -755,9 +755,9 @@ public:
     }
 
     // The whole tensor, its rows in stored order and not listed (Spec::identity_rows).
-    [[nodiscard]] Spec whole_table(const TensorInfo& tensor) const {
+    [[nodiscard]] Spec whole_table(const TensorInfo& tensor, bool scales = true) const {
         Spec spec;
-        spec.parts.push_back(part(tensor));
+        spec.parts.push_back(part(tensor, scales));
         spec.cols          = spec.parts[0].cols;
         spec.identity_rows = rows_of(tensor);
         return spec;
@@ -1391,7 +1391,9 @@ void map_qwen4exp(Mapper& m) {
     kept("output_hc_down.weight", "model.hc_head.down.weight", {low_rank, hc});
     kept("output_hc_up.weight", "model.hc_head.up.weight", {hc, low_rank});
     if (table) {
-        m.add("model.ple.embed_tokens.weight", {table->shape[0], ple_dim}, m.whole_table(*table));
+        // Its scale is a parameter of its own (model.ple.embed_scale).
+        m.add("model.ple.embed_tokens.weight", {table->shape[0], ple_dim},
+              m.whole_table(*table, false));
         if (const auto* scale = m.find("per_layer_token_embd.scale")) {
             if (scale->ggml_type != ggml::F32 || scale->elements() != 1) {
                 throw std::runtime_error("qwen4exp: per_layer_token_embd.scale must be one F32");
