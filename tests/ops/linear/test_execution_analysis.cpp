@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 namespace {
 using namespace ninferno;
@@ -158,6 +159,40 @@ void finite_w4a8() {
     }
 }
 
+// The output head of Gemma 4 26B in BF16 over a round's columns, microseconds of the fastest staged
+// tile (tools/bench/data/relative/rounds): the price of the rounds past 32 rows stands on it (#2254).
+void staged() {
+    struct Raced {
+        unsigned pci;
+        double us_48, us_64;
+    };
+
+    for (const Raced& board : {Raced{0x2b85, 915, 919}, Raced{0x2c05, 1845, 1852},
+                               Raced{0x2684, 1673, 1688}, Raced{0x2705, 2564, 2578},
+                               Raced{0x2782, 3294, 3320}, Raced{0x2805, 5620, 5654}}) {
+        const GpuFactsRow* row = find_gpu_facts(board.pci);
+        const auto card        = row ? a::card_of(*row) : std::nullopt;
+        check(card.has_value(), "a card of the raced board");
+        if (!card) { continue; }
+        const a::Settings round{.launch = a::LaunchMode::Graph, .queue_law = true};
+        const auto price = [&](int tokens, std::string_view route) {
+            return a::price_ns(*card,
+                               {.qtype = QType::BF16, .n = 262144, .k = 2816, .tokens = tokens},
+                               route, round);
+        };
+        const auto strip = price(32, "rmma.m1.n4.w1x8");
+        for (const auto& [tokens, us] : {std::pair{48, board.us_48}, std::pair{64, board.us_64}}) {
+            const auto tile = price(tokens, "staged.64x64.w2x2.s4");
+            check(tile && *tile > 0.85e3 * us && *tile < 1.25e3 * us,
+                  "a staged tile's price is within a quarter of its raced time");
+            check(tile && strip && *tile <= *strip,
+                  "its 64 tokens are one pass over the weight, as the register MMA's 32");
+        }
+        const auto two = price(65, "staged.64x64.w2x2.s4"), one = price(64, "staged.64x64.w2x2.s4");
+        check(two && one && std::abs(*two / *one - 2) < 1e-9, "past its tokens it reads it again");
+    }
+}
+
 void work() {
     const auto d   = board(0x2782); // 60 SMs
     const auto bus = a::launch_roofline(d, {.dram_bytes = 1008000});
@@ -230,6 +265,7 @@ void residency() {
 int main() {
     compare();
     finite_w4a8();
+    staged();
     work();
     residency();
     return failures == 0 ? 0 : 1;
