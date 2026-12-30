@@ -13600,3 +13600,25 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
+
+## 322. The MTP head that stands in for a drafter keeps its price, and the pool rule takes the better of the two (30.12, Qwen3.8 27B on six boards; #2301)
+
+**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 4060 Ti, 16K contexts, eight requests: DFlash2 leaves the pool 4 of 8 contexts, so the model's own `mtp:3+head` ran, with load bounds of `2:0`. From two requests on that
+is plain decode, 163 to 166 tok/s for eight sampled chats, though a verify of 32 rows costs 1.12 plain steps of eight there. Why has the head no price?
+
+**Cause.** Its gain is in the lab's record of the model, which holds both drafters. `subject_of_mode`, by which a start takes the drafter the choice named, dropped the measurements of every other drafter from the
+profile. `head_priced_profile` then found the head's rounds priced and its gain missing, and an unpriced head decodes plainly beside others (`set_unpriced_load`). Records that hold one drafter each were not hit: there
+the other kind stays beside the profile.
+
+**Decision.**
+1. The profile as it was stays beside the drafter's own as one of its other kinds, so the head is priced from it.
+2. *The better of the two.* The pool rule asked the head first and took it wherever it beat plain decode; the drafter it stood in for was weighed only where the head did not pay. Unpriced heads hid that. Now both are
+   weighed against plain decode over the same mix and the one of the greater price stays. A head without a price keeps the rule of four fifths.
+
+The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.66 of plain decode); the running dflash2:7+head in 4 contexts pays (1.80 of plain decode)`.
+
+@@TABLE@@
+
+**What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
+
+**What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.
