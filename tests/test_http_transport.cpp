@@ -865,15 +865,18 @@ int test_executor_stall_monitor() {
     Monitor monitor(3000ms);
     failures += check(!monitor.update(busy, t0), "first observation is not a stall");
     failures += check(!monitor.update(busy, t0 + 2999ms), "busy below the threshold");
+    failures += check(monitor.without_progress() == 2999ms, "the wait is told before the stall");
     failures += check(monitor.update(busy, t0 + 3000ms), "busy without progress for 3 s stalls");
     ninferno::RuntimeStats moved       = busy;
     moved.committed_decode_tokens    = 5;
     failures += check(!monitor.update(moved, t0 + 3100ms), "progress clears the stall at once");
+    failures += check(monitor.without_progress() == 0ms, "and the wait with it");
     failures += check(!monitor.update(moved, t0 + 6000ms), "the clock restarts at progress");
     failures += check(monitor.update(moved, t0 + 6100ms), "and a stall is reported again after it");
     ninferno::RuntimeStats idle = moved;
     idle.running_requests     = 0;
-    failures += check(!monitor.update(idle, t0 + 20000ms), "an idle engine is never stalled");
+    failures += check(!monitor.update(idle, t0 + 20000ms) && monitor.without_progress() == 0ms,
+                      "an idle engine is never stalled");
     ninferno::RuntimeStats queued = idle;
     queued.waiting_requests     = 1;
     failures += check(!monitor.update(queued, t0 + 20001ms), "queued work starts a new window");
@@ -881,6 +884,7 @@ int test_executor_stall_monitor() {
     Monitor off(0ms);
     failures += check(!off.update(busy, t0) && !off.update(busy, t0 + 3600s),
                       "a zero threshold disables the check");
+    failures += check(off.without_progress() == 3600s, "but not the wait it tells");
     return failures;
 }
 
