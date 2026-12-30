@@ -13285,3 +13285,20 @@ round of any depth emits plain decode's tokens, one by one, with no bar: MTP at 
 first, which is what rounding the two logits twice can turn, and all of them lose under 0.01 nats each on average.
 
 **What would reverse it.** A board without a BF16 MMA where a served pair with side drafts loses more than 1 % to the general kernel.
+
+## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
+
+**Question.** The decoder of tool calls works on whatever bytes a model wrote, on the thread that serves everybody, after the round is committed on the device. An exception in it counted as
+the Engine's: every request in flight was answered 503, the context cache was emptied, and three in a row restarted the server. Whose failure is it?
+
+**Decision.** The request's whose bytes they are. Each step that reads an output (its text, channels and stop strings, the calls of its syntax, also of a cancelled one) goes through
+`EngineCore::read_output`, which keeps what the step threw with the request. Its row ends as a NaN's does or, where the round is committed already, at the next boundary as a cancelled
+one's; its session is not touched again. The client gets HTTP 500, or the error event of its protocol in a stream. Running out of host memory is still the unit's failure, and a wrong
+token count of the output policy still the Engine's: neither is about one request's bytes.
+
+**Checked.** No input is known that makes a decoder throw: 108 answers of torn markup, broken UTF-8 and deep brackets, twelve a syntax, are read without one. So the test
+(`ninferno_qwen3_5_engine_tool_output_test`) throws itself, at a call's opening, halfway and at its end, in each of the nine syntaxes, streamed and not, 54 times. Every time that request
+fails, the two beside it answer token for token as they do alone, and the Engine is not reset. With the Engine as it was the first throw resets it and takes both along. On a server with
+Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
+
+**What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.
