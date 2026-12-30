@@ -228,9 +228,9 @@ A verify round runs T rows (1..8, up to 32) on a tree of drafts; only accepted r
 
 ## Not done
 
-- No profile of the DFlash2 drafter ships: at one request it is 10 to 19 % faster than MTP on tool
-  calls and 10 % slower on prose, and its record waits for a choice judged on the whole mix
-  (decision 305, #1367). `--spec auto` serves MTP
+- The DFlash2 drafter's record leads MTP nowhere by the price's error but on a Quadro GV100 with the
+  NVFP4 file: at one request it is 10 to 19 % faster on tool calls and 10 % slower on prose
+  (decisions 305 and 308, #1367); `--spec dflash2` takes it. `--spec auto` serves MTP
   through the ranked draft head (#1364): on unsloth's files of 2026-12-07 (400b9113, an updated
   MTP layer) mtp:3+head from the registry pairs measured on GA102, AD102, AD103, GB202 and GB203
   (#1438, DECISIONS 112); on the earlier files (85a51187) mtp:2+head from their pairs. Other

@@ -320,15 +320,18 @@ would weigh a gain of 1 and lose to plain decode on memory alone: it is left out
 its own (`Choice::drafter_not_measured`, `why_code` `unmeasured`), and where it is the profile's own
 choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a measured MTP from
 being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
-the axis. The axis's default (what stands where the worth does not decide it) is the profile's own
-drafter at one stream; at two streams or more it is the drafter whose price over the server's
-loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ... and C streams with
-every request held, each option at its own served table; DECISIONS 117, #1412), where every option
-is priced at every load. Where the worth decides the axis, it decides plain decode against
+the axis. The axis's default (what stands where the worth does not decide it) goes by the drafters'
+price over the whole mix (`product::load_price`: the pool rule's price at 1, 2, 4, ... and C streams
+with every request held, each option at its own served table; DECISIONS 117, 308, #1412), where
+every option is priced at every load. At one stream it is the model's own MTP unless a separate
+drafter leads it by more than 4.5 %, the error of that price between two drafters
+(`spec::kDrafterTie`); at more it is the drafter of one stream unless another leads it by as much
+over the loads. What the choice weighs beside memory and context has that lead taken off already.
+Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
 decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is
 weighed too ("The price of context" below). The profile's own stays where an option is
-not priced and where none is strictly faster.
+not priced.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper
 round's graphs), the server, the CLI and the plan without the weights take one order

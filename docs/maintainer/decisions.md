@@ -13095,3 +13095,44 @@ Conversion revision 14: only Inkling 2 artifacts from a GGUF whose first layer's
 **Not taken.** A plane of divisors for these formats, as NVFP4 experts have: it would keep the scale exact at the price of a load a block in every kernel, for a rounding of 2^-12.
 
 **What would reverse it.** A file whose `.scale` beside a weight means something else, as Gemma's does: its mapping has to say so.
+
+## 308. One request judges its drafter on the whole mix, and a drafter changes places only with a lead past the price's error (30.12, served on four boards, plans for ten)
+
+**Question.** From two requests on the drafters are ranked over the whole mix (117). At one request a start took the profile's choice for its thinking flag, judged on the corpus's thinking section alone, and ran it for every request. DBlaze's own record would have moved Qwen4 on ten boards that way (305). What should decide one request?
+
+**Rule.** The same price as at more requests: the gain over the whole mix. The model's own drafter, its MTP, serves unless a separate one leads it by more than 4.5 %. From two requests on the drafter of one request serves unless another leads it by as much over the loads the start runs. DBlaze's own record (RTX 3090) replaces the `answers_for` of 305: DFlash2 is priced from it on every board, and the RTX 5090's record, made with RadixArk's drafter, answers for MTP alone.
+
+**The 4.5 %.** How far the price is off between two drafters: the root mean square of ln(priced ratio of their rounds / ratio that ran) over the step exam's cells, 63 places (board, model, count of requests) on nine boards. At one request alone it is 3.7 %, at two and more 5.1. One number for all; it does not come from the servers below. `tests/test_spec_step_exam.cpp` holds it.
+
+**Exam, written down before the runs.** Both drafters forced on fresh starts, 36 tool calls, 32 agent turns and 52 chats, greedy, thinking off in all chats but two. The chats at the corpus's shares (code 7, mathematics 4, prose 8, thinking 1) judge; right is a choice no more than 1 % slower than the other drafter. The separate drafter against MTP:
+
+| | serves | 1 request: mix | calls | agent turns | 4 requests: mix | calls | agent turns |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Qwen4 NVFP4, RTX 5090 | MTP | -0.9 % | +14.8 | -3.7 | **+3.0 %** | +2.0 | +7.6 |
+| Qwen4 UD-IQ3_XXS, RTX 4090 | MTP | -4.8 % | +8.0 | -4.2 | 0.0 % | +1.5 | +16.5 |
+| the same, RTX 3090 | MTP | -3.2 % | +9.8 | -1.2 | -3.7 % | +21.2 | -2.5 |
+| Qwen4 UD-IQ2_XXS, RTX 4070 Ti SUPER | MTP | -4.2 % | +5.4 | +0.3 | **+3.0 %** (twice) | +5.3 | +4.4 |
+| Qwen3.8 27B NVFP4, RTX 5090 | DFlash2 | +22.2 % | +34.0 | +25.0 | +18.7 % | +23.0 | +25.9 |
+| Qwen3.8 27B UD-Q4_K_S, RTX 3090 | DFlash2 | +15.9 % | +20.5 | +22.2 | +14.1 % | +16.1 | +16.7 |
+| Qwen3.5 9B Q4_K_M, RTX 3090 | MTP | -1.7 % | -28.0 | -9.6 | -11.5 % | -18.1 | -2.8 |
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | MTP | -2.4 % | -27.0 | -5.5 | -2.5 % | -16.2 | -5.9 |
+
+14 of 16 are right. The two misses are Qwen4 at four requests, where the price saw a lead of about 1 %. No margin as wide as the price's error can see that, and the margin was not moved to fit. The bare price without a margin would have taken both, and lost 4.2 % with Qwen4 at one request on the RTX 4070 Ti SUPER. Each cell is one start of each drafter but the one marked.
+
+**What it costs a server that thinks.** The mix gives thinking one part in twenty, and a default start thinks. The same 52 chats with thinking on in all, one request:
+
+| one start each | all tokens | median answer | at the mix's shares |
+|---|---:|---:|---:|
+| Qwen4 UD-IQ3_XXS, RTX 4090 | 479.2 -> 463.4, -3.3 % | -3.1 % | -2.6 % |
+| the same, RTX 3090 | 372.5 -> 369.3, -0.9 % | -0.1 % | -0.5 % |
+| Qwen3.5 9B Q4_K_M, RTX 3090 | 391.1 -> 403.8, **+3.2 %** | +5.2 % | +4.2 % |
+
+Qwen4 is right with thinking on as well. The 9B is not: DFlash would be faster there.
+
+**117 is bounded, not contradicted.** It found DFlash faster at one request for the 9B on the RTX 3090 (330 against 312 tok/s). Its workload, `short_chat_20req`, run again, two starts each: 417 against 389, still 7 %. Its answers are cut at 512 tokens, up to 384 of them thinking, so it says what a thinking server decodes in ordinary chats. MTP has gained 9.5 % there from side drafts, longer chains and copies (355 without them) and DFlash more. The other way go tool calls and agent turns, which 117 did not measure. A thinking 9B at one request gives up 3 to 7 % of its chats' speed for 28 % on tool calls (an answer without thinking there) and 10 % on agent turns. What share of real text is thinking nobody has measured, and no weight is changed before that (#2269).
+
+**Plans.** Ten files on ten boards at 1, 2, 4 and 8 requests, 277 of the 400 with a start, master before (1e049ad59) against this change: 40 change their drafter or its depth. At one request the 9B and the 4B go from DFlash to MTP, on the nine boards that ran DFlash for the Q4_K_M files and on seven for the 9B's NVFP4 (there at two requests too on the RTX 5070 Ti), and so does Qwen3.6 35B UD-IQ3_XXS on the RTX 4090 and 4070 Ti SUPER; other boards ran MTP for it already. Qwen4 stays but on the Quadro GV100: DFlash2 for the NVFP4 file, one MTP draft less for UD-IQ3_XXS. The 27B changes in four plans. On the Quadro GV100 UD-IQ3_XXS goes to MTP at one request and UD-Q4_K_S keeps DFlash2 at two, and UD-IQ2_XXS keeps DFlash2 at eight on an RTX 3090, each a lead of 4 % or less. UD-IQ3_XXS at eight on an RTX 5070 Ti takes DFlash2, 8 % ahead, over an NVFP4 KV cache and chunks of 256 tokens, where the choice preferred MTP over k8v4: the lead a newcomer needs counts there too, now for MTP. None of these four was served. Eleven plans change their context: ten are longer, one shorter (the 9B's NVFP4 on an RTX 4070 Ti, 62,720 tokens to 52,736).
+
+**What the step exam shows.** With DBlaze's tokens a round, Qwen4 UD-IQ1_S at one request on an RTX 3060 loses 5.3 % (4.8 were allowed): its rounds are priced 20 % short with MTP and 10 % short with DFlash2. That is an error of the price which the old drafter hid. The exam allows 5.4 % now.
+
+**What would reverse it.** A measured share of thinking, tool calls or agent turns that puts another drafter first.
