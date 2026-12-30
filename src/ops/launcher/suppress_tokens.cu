@@ -29,14 +29,14 @@ __global__ void suppress_tokens_kernel(__nv_bfloat16* logits, std::int64_t rows,
 
 } // namespace
 
-void suppress_tokens(Tensor& logits, std::span<const TokenId> tokens, cudaStream_t stream) {
+void suppress_tokens(Tensor& logits, std::span<const std::int32_t> tokens, cudaStream_t stream) {
     if (tokens.empty()) { return; }
     if (logits.dtype != DType::BF16 || logits.data == nullptr || !logits.is_contiguous() ||
         logits.ne[0] <= 0 || logits.ne[1] <= 0 || logits.ne[2] != 1 || logits.ne[3] != 1) {
         throw std::invalid_argument("suppress_tokens: logits must be contiguous BF16 [rows,B]");
     }
     if (std::any_of(tokens.begin(), tokens.end(),
-                    [&](TokenId id) { return id < 0 || id >= logits.ne[0]; })) {
+                    [&](std::int32_t id) { return id < 0 || id >= logits.ne[0]; })) {
         throw std::invalid_argument("suppress_tokens: a token outside the logits' rows");
     }
     for (std::size_t first = 0; first < tokens.size(); first += kIdsPerCall) {

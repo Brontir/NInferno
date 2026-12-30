@@ -34,7 +34,7 @@ void check(bool ok, const std::string& what) {
 
 // Gemma 4's vocabulary and the two markers its 12B lists.
 constexpr int kRows = 262144;
-const std::vector<TokenId> kListed{258883, 258882};
+const std::vector<std::int32_t> kListed{258883, 258882};
 // The best tokens that are not listed.
 constexpr int kFirst = 7919, kSecond = 200003;
 
@@ -43,7 +43,7 @@ std::vector<std::uint16_t> column_bits() {
     for (int v = 0; v < kRows; ++v) {
         out[v] = f32_to_bf16(static_cast<float>(v * 7 % 64) / 8.0F - 24.0F);
     }
-    for (const TokenId id : kListed) { out[id] = f32_to_bf16(90.0F); }
+    for (const std::int32_t id : kListed) { out[id] = f32_to_bf16(90.0F); }
     out[kFirst]  = f32_to_bf16(6.0F);
     out[kSecond] = f32_to_bf16(2.0F);
     return out;
@@ -58,10 +58,10 @@ std::vector<std::uint16_t> repeated(int columns) {
 
 void rows_written() {
     const std::uint16_t banned = f32_to_bf16(-1.0e20F);
-    std::vector<TokenId> many;
+    std::vector<std::int32_t> many;
     for (int i = 0; i < 37; ++i) { many.push_back(i * 7001 + 3); }
     many.push_back(kRows - 1);
-    for (const auto& listed : {std::vector<TokenId>{}, kListed, many}) {
+    for (const auto& listed : {std::vector<std::int32_t>{}, kListed, many}) {
         for (const int columns : {1, 5, 32, 64}) {
             auto want = repeated(columns);
             GuardedDeviceBuffer device(want.size() * 2);
@@ -70,7 +70,7 @@ void rows_written() {
             ops::suppress_tokens(logits, listed, nullptr);
             cuda_synchronize();
             for (int c = 0; c < columns; ++c) {
-                for (const TokenId id : listed) {
+                for (const std::int32_t id : listed) {
                     want[static_cast<std::size_t>(c) * kRows + id] = banned;
                 }
             }
@@ -82,10 +82,10 @@ void rows_written() {
     }
     DeviceBuffer small(64);
     Tensor logits(small.p, DType::BF16, {32, 1});
-    for (const TokenId outside : {-1, 32}) {
+    for (const std::int32_t outside : {-1, 32}) {
         bool refused = false;
         try {
-            ops::suppress_tokens(logits, std::vector<TokenId>{1, outside}, nullptr);
+            ops::suppress_tokens(logits, std::vector<std::int32_t>{1, outside}, nullptr);
         } catch (const std::invalid_argument&) { refused = true; }
         check(refused, "token " + std::to_string(outside) + " of 32 rows was taken");
     }

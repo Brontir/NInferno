@@ -1,10 +1,10 @@
 #pragma once
 
 #include "core/tensor.h"
-#include "ninferno/types.h"
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
 #include <span>
 
 namespace ninferno::ops {
@@ -22,6 +22,6 @@ inline constexpr float kSuppressedLogit = -1.0e20F;
  * It comes after the head and its soft cap and before whatever reads the logits. Launches nothing
  * for no tokens.
  */
-void suppress_tokens(Tensor& logits, std::span<const TokenId> tokens, cudaStream_t stream);
+void suppress_tokens(Tensor& logits, std::span<const std::int32_t> tokens, cudaStream_t stream);
 
 } // namespace ninferno::ops

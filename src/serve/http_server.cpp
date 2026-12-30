@@ -419,6 +419,11 @@ HealthReply HttpServer::health_reply() const {
         body["running_requests"]           = stats.running_requests;
         body["waiting_requests"]           = stats.waiting_requests;
         body["materializing_requests"]     = stats.materializing_requests;
+        // What a probe misses while the answer is "ok": a hang from its first seconds, and the
+        // failures the Engine went on from.
+        body["seconds_without_progress"] =
+            static_cast<double>(without_progress_ms_.load()) / 1000.0;
+        body["engine_resets"] = stats.engine_resets;
     }
     return HealthReply{.status           = std::string_view(status) == "ok" ? 200 : 503,
                        .body             = body.dump(),
@@ -713,6 +718,7 @@ void HttpServer::register_routes() {
             service_ != nullptr ? service_->runtime_stats() : ninferno::RuntimeStats{};
         res.set_content(
             make_prometheus_metrics(stats, active_requests_.load(), model_metadata_,
+                                    static_cast<double>(without_progress_ms_.load()) / 1000.0,
                                     ServerProcess{request_jsonl_.server_instance_id(),
                                                   request_jsonl_.server_started_unix_us()}),
             "text/plain; version=0.0.4");
@@ -903,6 +909,7 @@ void HttpServer::run_supervisor() {
         const Clock::time_point now      = Clock::now();
         const ninferno::RuntimeStats stats = service_->runtime_stats();
         const bool stalled               = monitor.update(stats, now);
+        without_progress_ms_.store(monitor.without_progress().count());
         // A kept thread silent past its ttl-ms falls to the private weight (cache_hint.h), on the
         // releaser's thread: the release waits for the executor between rounds, and a round that
         // hangs must not stop this one (#408). A turn still running under the keep publishes its

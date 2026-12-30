@@ -7,7 +7,6 @@
 #include "core/weight.h"
 #include "core/weight_view.h"
 #include "ninferno/ops/sampling.h"
-#include "ninferno/types.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -102,9 +101,9 @@ struct HeadReading {
     std::int32_t suppressed_count = 0;
 
     // False for more tokens than fit: such a reading takes the whole head.
-    [[nodiscard]] bool suppress(std::span<const TokenId> tokens) {
+    [[nodiscard]] bool suppress(std::span<const std::int32_t> tokens) {
         if (tokens.size() > static_cast<std::size_t>(kPrunedHeadSuppressed)) { return false; }
-        for (const TokenId token : tokens) { suppressed[suppressed_count++] = token; }
+        for (const std::int32_t token : tokens) { suppressed[suppressed_count++] = token; }
         return true;
     }
 };
