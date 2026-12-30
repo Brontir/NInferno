@@ -2802,7 +2802,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         check(cudaMemcpy(got_expert.data(), expert_of.p, expert_of.bytes, cudaMemcpyDeviceToHost),
               "expert_of");
         check(cudaMemcpy(got_stats.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
-        std::vector<const std::uint8_t*> got_tables(6 * experts);
+        std::vector<const std::uint8_t*> got_tables(entries);
         check(cudaMemcpy(got_tables.data(), clock_tables.p, clock_tables.bytes,
                          cudaMemcpyDeviceToHost),
               "clock tables");
