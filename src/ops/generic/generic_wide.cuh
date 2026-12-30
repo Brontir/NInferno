@@ -378,14 +378,19 @@ __global__ void __launch_bounds__(kWideThreads, 1)
         // The lanes load a run of four K steps, or a step, while the MMAs before it run; the loads
         // lie between products, where a lane waits for the tensor unit anyway. Where they lie
         // decides the speed: a warp has six barriers for all it loads, so a wait is for the latest
-        // load on its barrier, and one asked for just before a wait costs a trip to the L2. The
-        // loop holds two runs, so that a codec knows in each which half of a word is its own.
+        // load on its barrier, and one asked for just before a wait costs a trip to the L2.
         //   32 and 64 tokens leave registers for the activation of eight steps: a run asks for all
         //   of the next one behind its first products, and none of it is younger than a third of a
         //   run. 96 leave them for two: a step asks for the one after the next, the last step for
         //   none.
         constexpr bool kRunAhead = Columns <= 64;
         constexpr int kHeld      = kRunAhead ? 8 : 2;
+        // The loop's body holds a superblock's four runs, so that a codec knows in each which half
+        // of a word is its own. Where it held two, gone through twice, the compiler asked which
+        // pass it was at every step (a branch a step in IQ3_S, 250 copies of registers in Q2_K on
+        // sm_120). The codecs without kAllRuns keep that at 64 columns and fewer: there the four
+        // runs let it sink the loads to their uses, and the calls took up to 10 % longer.
+        constexpr int kPairsOfRuns = !kRunAhead || C::kAllRuns ? 2 : 1;
 
         // The weights: of rows q and q + 8 of either sixteen, the codes of two runs.
         unsigned block[kSixteens][2]; // in the weight
@@ -444,7 +449,7 @@ __global__ void __launch_bounds__(kWideThreads, 1)
                                                   static_cast<unsigned>(grid.superblocks) +
                                               s + 1);
             }
-#pragma unroll 1
+#pragma unroll(kPairsOfRuns)
             for (int u0 = 0; u0 < 4; u0 += 2) {
 #pragma unroll
                 for (int r = 0; r < 2; ++r) {
