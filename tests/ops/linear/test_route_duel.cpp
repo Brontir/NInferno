@@ -518,14 +518,14 @@ void check_ring(const std::filesystem::path& directory) {
     if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
     const auto listed = [&](const Problem& q, int tokens) {
         return std::ranges::any_of(
-            relative_candidates_query(board, q, tokens, 1),
+            relative_candidates_query(board, q, tokens, std::nullopt, 1, false, 0),
             [](const RelativeCandidate& c) { return c.route.family == Family::RingMma; });
     };
     for (int t = kRingMinTokens; t <= 32; ++t) {
         const auto answer = *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
         check(listed(p, t), "the ranking has the ring tile among its routes");
         check(answer.evidence.source != "ring-verify-rule" ||
-                  relative_abstain_query(board, p, t, 1) != RelativeAbstain::None,
+                  relative_abstain_query(board, p, t, 1, false, 0) != RelativeAbstain::None,
               "and has the call where it trusts its order");
         const auto routes = menu(t);
         check(!routes.empty() && routes.front() == answer.route,
