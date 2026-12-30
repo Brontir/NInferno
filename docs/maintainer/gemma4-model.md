@@ -273,7 +273,8 @@ context.
 Two readings of the published sources were ambiguous and are settled by an FP32 reference of the
 drafter run on the target's own residual stream, whose acceptance was highest with these choices:
 
-- The drafter embeds with the target's table as stored, pre-scaled by `sqrt(H)`.
+- The drafter embeds with the target's rows scaled by `sqrt(H)`: as stored where the conversion folded
+  the scale into the table, scaled after the gather where a GGUF's table is kept as published.
 - The sliding layers are causal inside the block; the full layer sees the whole block.
 
 The engine's round-by-round acceptance length matches that reference.
