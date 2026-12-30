@@ -326,7 +326,8 @@ with every request held, each option at its own served table; DECISIONS 117, 308
 every option is priced at every load. At one stream it is the model's own MTP unless a separate
 drafter leads it by more than 4.5 %, the error of that price between two drafters
 (`spec::kDrafterTie`); at more it is the drafter of one stream unless another leads it by as much
-over the loads. What the choice weighs beside memory and context has that lead taken off already.
+over the loads. Beside memory, context and the codec's error a lead inside those 4.5 % counts
+as none and a longer one whole.
 Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
 decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is

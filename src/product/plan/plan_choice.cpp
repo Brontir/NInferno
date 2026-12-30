@@ -294,10 +294,15 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         const std::size_t alone =
             leader(one_request, built_in != 0 ? built_in : out.default_drafter);
         out.default_drafter = leader(out.load_price, alone);
-        // What the choice weighs beside memory and context: the lead another needs is off its
-        // price.
+        // What the choice weighs beside memory, context and the codec's error: a lead inside the
+        // price's error over the drafter in service counts as none. A longer one counts whole, and
+        // that drafter's own is never made longer: the error of a price buys no rougher codec.
+        const double in_service = *out.load_price[alone - 1];
         for (std::size_t i = 1; i <= out.weighed.size(); ++i) {
-            if (i != alone) { *out.weighed[i - 1] /= spec::kDrafterTie; }
+            double& price = *out.weighed[i - 1];
+            if (i != alone && price >= in_service && price <= in_service * spec::kDrafterTie) {
+                price = std::nextafter(in_service, 0.0); // the drafter in service first of equals
+            }
         }
     }
     return out;

@@ -92,8 +92,8 @@ struct DrafterAxis {
     bool by_load = false;
     // Each option's load_price at `concurrency` (nullopt: not priced), beside `options`.
     std::vector<std::optional<double>> load_price;
-    // The same as the choice weighs them (ModelFacts::drafter_load_price): the price of an option
-    // that does not serve a single request is taken down by spec::kDrafterTie.
+    // The same as the choice weighs them (ModelFacts::drafter_load_price): an option that
+    // leads the drafter of a single request by no more than spec::kDrafterTie counts as level.
     std::vector<std::optional<double>> weighed;
 };
 

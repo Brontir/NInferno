@@ -279,12 +279,11 @@ struct ModelFacts {
     std::vector<DrafterOption> drafters;
     std::size_t default_drafter = 0;
     // Each drafter's price over the loads the server runs, beside `drafters` (product DrafterAxis,
-    // DECISIONS 117, 308), that of a drafter not in service less spec::kDrafterTie; empty where
-    // they are not all priced. Where it is given,
-    // the worth decides plain decode against drafting (it prices their memory), and among the
-    // drafters that beat plain decode this price decides: the worth prices a drafter at the task's
-    // streams alone, while the server runs every load up to them. The default drafter is the one
-    // it ranks first.
+    // DECISIONS 117, 308), a lead over the drafter in service within spec::kDrafterTie counted as
+    // none; empty where they are not all priced. Where it is given, the worth decides plain decode
+    // against drafting (it prices their memory), and among the drafters that beat plain decode this
+    // price decides: the worth prices a drafter at the task's streams alone, while the server runs
+    // every load up to them. The default drafter is the one it ranks first.
     std::vector<double> drafter_load_price;
     // Board estimates only: the synthetic generation reference uses the measured pair, without
     // either board callback or moe_route_unqueried (#930).
