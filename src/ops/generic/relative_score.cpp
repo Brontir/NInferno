@@ -246,13 +246,13 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     case Family::RingMma: {
         const auto codec = format_facts(p.qtype).codec;
         if (!codec || !ring_supports(p.qtype) || !ring_k(p.k)) return std::nullopt;
-        const int pass         = std::min(tokens, ring_pass_tokens(r.schedule));
-        const RingCodec shape  = ring_codec(*codec);
-        const RingWork work    = ring_work(*codec);
-        const RingTile tile    = ring_schedule_tile(shape, r.schedule,
-                                                    ring_columns(r.schedule, pass), p.k, cc);
-        const RingGrid grid    = ring_grid(shape, work, tile, static_cast<int>(call_weight_rows(p)),
-                                           p.k, ring_board(d));
+        const int pass        = std::min(tokens, ring_pass_tokens(r.schedule));
+        const RingCodec shape = ring_codec(*codec);
+        const RingWork work   = ring_work(*codec);
+        const RingTile tile =
+            ring_schedule_tile(shape, r.schedule, ring_columns(r.schedule, pass), p.k, cc);
+        const RingGrid grid =
+            ring_grid(shape, work, tile, static_cast<int>(call_weight_rows(p)), p.k, ring_board(d));
         if (grid.ctas <= 0) return std::nullopt;
         ring        = 1;
         ring_planes = tile.planes;
@@ -299,10 +299,9 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     // head of 248320 x 5120 values in Q4_G64 takes twice the time on an RTX 4070 Ti SUPER with
     // seven CTAs an SM (1.8 pieces a bank) as with four, the DRAM 39 % busy for 74 %. CTAs of one
     // row tile and different tokens read one piece.
-    const double resident =
-        ring != 0 ? ring_held
-        : card    ? ra::resident_ctas(*card, call, route_name(r)).value_or(0)
-                  : 0;
+    const double resident = ring != 0 ? ring_held
+                            : card    ? ra::resident_ctas(*card, call, route_name(r)).value_or(0)
+                                      : 0;
     const double pieces   = std::min(sm * resident / copies, std::ceil(n / rows) * cluster);
     const double open     = card && card->banks > 0 ? pieces / card->banks : 0;
     // Rounding at one explicit boundary keeps fitting and native comparisons identical.

@@ -45,8 +45,9 @@ inline constexpr std::string_view kOwnKernel = "own";
 
 // The routes a duel of one call times: first the one the generic path takes without a duel, then
 // the ranking's first ones and the evidence walk's. `gap`: the score of the ranking's second route
-// over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has to beat `routes[0]`, or the own kernel of the weight's shape where that one
-// runs the call (DuelCall::own). Without another kernel to beat it there is nothing to time.
+// over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has
+// to beat `routes[0]`, or the own kernel of the weight's shape where that one runs the call
+// (DuelCall::own). Without another kernel to beat it there is nothing to time.
 struct DuelMenu {
     std::vector<Route> routes;
     float gap = 0;
@@ -177,7 +178,7 @@ struct DuelBid {
     double timing_us = 0;     // what its duel takes
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
-    bool own         = false; // DuelCall::own: no score says where the call's own kernel lies
+    bool own           = false; // DuelCall::own: no score says where the call's own kernel lies
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a

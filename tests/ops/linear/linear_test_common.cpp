@@ -475,10 +475,10 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
         // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule or
         // the ranking gives it: its outputs are the sums of what that tile's quantizer makes of the
         // activation.
-        const auto taken = ops::detail::generic::select_route(
-            {weight.qtype, invocation.policy, shape.n, shape.k,
-             ops::detail::generic::Epilogue::Store},
-            weight, invocation.t, false);
+        const auto taken =
+            ops::detail::generic::select_route({weight.qtype, invocation.policy, shape.n, shape.k,
+                                                ops::detail::generic::Epilogue::Store},
+                                               weight, invocation.t, false);
         const bool int8_ring = weight.qtype == QType::NVFP4 &&
                                taken.family == ops::detail::generic::Family::RingMma &&
                                taken.schedule != ops::detail::generic::kRingExact;

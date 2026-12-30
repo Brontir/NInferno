@@ -418,10 +418,9 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        const double share = bids[i].own
-                                 ? kOwnGain
-                                 : kGain * std::exp(-kGainRate * bids[i].gap) +
-                                       kLagGain * bids[i].lag;
+        const double share =
+            bids[i].own ? kOwnGain
+                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
         return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };

@@ -522,8 +522,7 @@ void check_ring(const std::filesystem::path& directory) {
             [](const RelativeCandidate& c) { return c.route.family == Family::RingMma; });
     };
     for (int t = kRingMinTokens; t <= 32; ++t) {
-        const auto answer =
-            *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+        const auto answer = *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
         check(listed(p, t), "the ranking has the ring tile among its routes");
         check(answer.evidence.source != "ring-verify-rule" ||
                   relative_abstain_query(board, p, t, 1) != RelativeAbstain::None,
