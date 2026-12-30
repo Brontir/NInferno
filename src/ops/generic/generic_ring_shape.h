@@ -122,6 +122,25 @@ static_assert(ring_next_pass(kRingExact, 48) == 48 && ring_next_pass(kRingExact,
               ring_last_pass(kRingExact, 96) == 32 && ring_last_pass(kRingA8, 130) == 2 &&
               ring_next_pass(kRingA8, 65) == 64);
 
+// The passes of a 16-bit call that one launch quantizes, each into planes of its own, as the tiles
+// read them one by one: a prompt has a pass every 32 tokens, and a launch before each took a fifth
+// of the tiles' time beside them (RTX 4090, Qwen3.6 35B Q4_K_M, 23 thousand tokens: 217 ms and
+// 964). More passes ask for more workspace than their launches still cost.
+inline constexpr int kRingBatchPasses = 8;
+
+// Those of the next launch, of a call with `tokens` to go: whole passes before the call's last one,
+// or that one alone.
+[[nodiscard]] constexpr int ring_batch_passes(int schedule, int tokens) noexcept {
+    if (ring_planes_of(schedule) == 1 || tokens <= ring_pass_tokens(schedule)) return 1;
+    const int each   = ring_next_pass(schedule, tokens);
+    const int passes = (tokens - ring_last_pass(schedule, tokens)) / each;
+    return passes < kRingBatchPasses ? passes : kRingBatchPasses;
+}
+
+static_assert(ring_batch_passes(kRingExact, 48) == 1 && ring_batch_passes(kRingExact, 49) == 1 &&
+              ring_batch_passes(kRingExact, 96) == 2 && ring_batch_passes(kRingExact, 512) == 8 &&
+              ring_batch_passes(kRingA8, 512) == 1);
+
 // The bytes of a column's scales and of its BF16 group sums a stage (generic_ring_quantize.cuh
 // Activation): a sum is two BF16 in both schedules.
 [[nodiscard]] constexpr int ring_scale_bytes(int planes) noexcept { return planes == 1 ? 32 : 2; }

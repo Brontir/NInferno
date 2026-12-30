@@ -24,7 +24,9 @@ void launch_ring_codec(Epilogue epilogue, const GemmArgs& args, const RingLaunch
 void launch_ring_quantizer(const GemmArgs& a, const RingLaunch& l,
                            const ring::ActivationLayout& layout, const ring::Activation& x,
                            cudaStream_t stream) {
-    const auto parts = static_cast<int>(ring_planes(l, a.k).parts / sizeof(uint4));
+    const int each = l.tile.columns / l.tile.planes;
+    const auto parts =
+        static_cast<int>(ring_planes(l, a.k, (a.tokens + each - 1) / each).parts / sizeof(uint4));
     const auto q =
         ring::quantizer(l.tile.planes, a.ldx, a.k, a.tokens, parts, layout, device_class().sms);
     CUDA_CHECK(pdl::launch_dependent({dim3(q.ctas), dim3(q.threads), 0, stream}, q.kernel,
@@ -35,10 +37,11 @@ void launch_ring_quantizer(const GemmArgs& a, const RingLaunch& l,
 void launch_ring(int schedule, WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
                  WorkspaceArena* workspace, cudaStream_t stream) {
     for (int first = 0, tokens = 0; first < args.tokens; first += tokens) {
-        tokens              = ring_next_pass(schedule, args.tokens - first);
+        const int left = args.tokens - first, pass_tokens = ring_next_pass(schedule, left);
+        tokens              = pass_tokens * ring_batch_passes(schedule, left);
         const GemmArgs pass = token_slice(args, first, tokens);
         const RingLaunch launch =
-            ring_launch(schedule, codec, args.k, args.rows, epilogue, pass.tokens);
+            ring_launch(schedule, codec, args.k, args.rows, epilogue, pass_tokens);
         switch (codec) {
 #define NINFERNO_RING_CASE(CODEC, TYPE, ROW_BYTES, MINS, TABLE_BYTES, GROUP, DECODE)               \
     case WeightCodec::CODEC:                                                                       \

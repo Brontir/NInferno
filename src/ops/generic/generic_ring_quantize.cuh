@@ -301,8 +301,8 @@ __device__ __forceinline__ void put_wide_sum(int group, int sum, int mins, std::
     of[mins + group] = bf16_bits(rest);
 }
 
-// 16 bits: the same. The threads of a pair of blocks exchange words, so that each writes whole
-// chunks.
+// 16 bits: the same, of a pass of the tile or of several, whose planes follow one another. The
+// threads of a pair of blocks exchange words, so that each writes whole chunks.
 template <int Threads = kRingQuantizeThreads>
 __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv_bfloat16* x,
                                                                       int ldx, int k, int tokens,
@@ -320,10 +320,12 @@ __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv
     for (int i = task; i < parts; i += gridDim.x * Threads) out.parts[i] = missing_words();
     const auto q    = quantize_wide_block<32>(in);
     const int stage = b >> 3, block = b & 7;
-    if (own && block == 0) {
-        out.scales[static_cast<std::size_t>(stage) * (columns / 2) + token] =
-            __int_as_float(q.scale);
-    }
+    // The token's pass and its place there. The codes of a pass follow those of the one before it
+    // column by column, the scales and the sums stage by stage.
+    const int each = columns / 2, pass = token / each, mine_of = token - pass * each;
+    const auto stage_of = static_cast<std::size_t>(pass) * static_cast<unsigned>(k / kRingStageK) +
+                          static_cast<unsigned>(stage);
+    if (own && block == 0) out.scales[stage_of * each + mine_of] = __int_as_float(q.scale);
     const BlockPlace at = place_of(layout.pair, block);
 #pragma unroll
     for (int plane = 0; plane < 2; ++plane) {
@@ -343,8 +345,7 @@ __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv
             if (own) to[i] = make_uint4(first.x, first.y, second.x, second.y);
         }
         if (!own) continue;
-        auto* of =
-            out.sums + (static_cast<std::size_t>(stage) * columns + column) * 2 * layout.mins;
+        auto* of = out.sums + (stage_of * columns + 2 * mine_of + plane) * 2 * layout.mins;
         group_sums(q.sums[plane], block, layout.mins,
                    [&](int group, int sum) { put_wide_sum(group, sum, layout.mins, of); });
     }

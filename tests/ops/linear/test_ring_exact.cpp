@@ -510,6 +510,29 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     }
 }
 
+// Calls of many passes, whose activation one launch quantizes for several (ring_batch_passes): the
+// reference's bytes too, so those of the calls of one pass. Of each kind of the last pass and of
+// the passes before it: a batch cut short, whole ones, one pass between two launches.
+void check_long_calls(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
+                      int tokens, int turn, std::mt19937& rng) {
+    const int n = packed.weight.n, k = packed.weight.k;
+    DeviceBuffer payload(packed.payload.size());
+    payload.copy_from_host(packed.payload.data(), payload.bytes);
+    Sample s{.label  = name + " [" + std::to_string(n) + "," + std::to_string(k) + "]",
+             .packed = &packed,
+             .weight = packed.device_weight(payload.p),
+             .k      = k,
+             .tokens = tokens,
+             .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
+             .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
+    s.x.copy_from_host(x.data(), s.x.bytes);
+    for (const int t : {64, 96, 128, 305, 500, tokens}) {
+        check_call(s, static_cast<Op>(turn % 3), pick(rng, 0, tokens - t), t, cut_of(turn, rng),
+                   rng);
+        ++turn;
+    }
+}
+
 // The CTAs of every tile of the codec, of all schedules: an SM holds the registers and the shared
 // memory of as many as a full grid gives it. One left over would start as another ends.
 void check_resident(const std::string& name, const qw::PackedWeight& packed) {
@@ -622,6 +645,12 @@ int main() {
             const qw::PackedWeight w = weight_of(q, n, k, rng());
             const Bits x             = activation(rng, kTokens, k, k);
             check_weight(name, w, x, kTokens, turn++, all, rng);
+        }
+        {
+            constexpr int kLong = 1024, kLongK = 3 * kStage;
+            const Bits x = activation(rng, kLong, kLongK, kLongK);
+            check_long_calls(name, weight_of(q, 2 * pick(rng, 20, 60), kLongK, rng()), x, kLong,
+                             turn, rng);
         }
         // The largest sums: every value the same but for its sign, which is one over all of K, over
         // whole superblocks or a value's own. An output just below the 2^21 it may reach; the
