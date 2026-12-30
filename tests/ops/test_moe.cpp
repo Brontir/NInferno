@@ -2965,24 +2965,33 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     return failures;
 }
 
+// A weight's descriptor over an address nothing reads.
+Weight stand_in_weight(QType q, std::int32_t n, std::int32_t k) {
+    void* const payload = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
+    if (q == QType::BF16) {
+        Weight w;
+        w.qtype  = q;
+        w.layout = QuantLayout::Contiguous;
+        w.qdata = w.payload = payload;
+        w.payload_bytes     = static_cast<std::size_t>(n) * k * 2;
+        w.n = w.shape[0] = w.padded_shape[0] = n;
+        w.k = w.shape[1] = w.padded_shape[1] = k;
+        w.ndim                               = 2;
+        return w;
+    }
+    qw::PatternedWeightOptions options;
+    options.descriptor_only = true;
+    return qw::make_patterned_weight(q, n, k, 7U, options).device_weight(payload);
+}
+
 // Where a prompt's shared expert runs under the invariant profile (shared_in_ring_passes): behind
 // the experts if a matrix of its gate and up is one of the exact ring's, whichever of the two holds
 // it where they have two formats.
 int check_shared_order() {
     if (filtering()) return 0;
-    alignas(16) static const std::uint8_t stand_in[32] = {};
-    const auto matrix                                  = [](QType q, std::int32_t n) {
-        Weight w;
-        w.qtype  = q;
-        w.n      = n;
-        w.k      = 2048;
-        w.ndim   = 2;
-        w.qdata  = stand_in;
-        w.layout = default_weight_layout(q);
-        return w;
-    };
-    int failures  = 0;
-    const auto is = [&](const char* what, const ops::MoeWeights& w, std::int32_t tokens,
+    const auto matrix = [](QType q, std::int32_t n) { return stand_in_weight(q, n, 2048); };
+    int failures      = 0;
+    const auto is     = [&](const char* what, const ops::MoeWeights& w, std::int32_t tokens,
                         bool want) {
         if (ops::detail::moe::shared_in_ring_passes(w, tokens) != want) {
             std::cerr << "shared expert, " << what << ", " << tokens << " tokens: expected "
