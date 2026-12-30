@@ -87,14 +87,16 @@ std::optional<generic::Route> selected_route(const CardRates& card, const Device
 
 // The route the dispatch gives a call on the card's board, asked of its own rules: the ring tile's
 // where it takes the matrix (ring_k) and the call (ring_dispatched), else under the exact profile
-// the register MMA's one schedule, else the selector's.
-std::optional<generic::Route>
-dispatched_route(const CardRates& card, const generic::Problem& problem, std::int32_t tokens) {
+// the register MMA's one schedule, else the selector's. Under that profile the grouped kernels of a
+// bank of experts (`expert`) run that schedule whatever the ring takes (ops/moe invariant_plan).
+std::optional<generic::Route> dispatched_route(const CardRates& card,
+                                               const generic::Problem& problem, std::int32_t tokens,
+                                               bool expert) {
     const auto device = board_of(card);
     const ScopedDeviceClass board(device);
     const bool exact = card.activations == ActivationMode::Exact;
     const ops::ScopedInvariantRoutes profile(exact);
-    for (int schedule = 0; schedule < generic::kRingSchedules; ++schedule) {
+    for (int schedule = 0; schedule < generic::kRingSchedules && !(exact && expert); ++schedule) {
         if (generic::ring_supports(problem.qtype) && generic::ring_k(problem.k) &&
             generic::ring_dispatched(schedule, problem, tokens)) {
             return generic::Route{generic::Family::RingMma, static_cast<std::uint8_t>(schedule)};
@@ -144,7 +146,7 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
         const bool chosen     = card.activations != ActivationMode::Exact;
         const double cheapest = chosen ? cheapest_ns(*board, call, policy, settings) : 0.0;
         const generic::Problem problem{format, policy, call.n, call.k, call.epilogue};
-        if (const auto route = dispatched_route(card, problem, rows)) {
+        if (const auto route = dispatched_route(card, problem, rows, group.expert)) {
             if (const auto ns = ra::price_ns(*board, call, generic::route_name(*route), settings)) {
                 return cheapest > 0 ? std::min(*ns, cheapest) : *ns;
             }
