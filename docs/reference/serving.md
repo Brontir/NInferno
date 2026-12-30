@@ -2394,10 +2394,13 @@ or a shared prefix at the end of a message.
 
 Every round checks each request's final hidden state (the prompt's last position after prefill, each
 decode step's, and each verified column of a speculative round) for a NaN or an infinity. The check
-rides on the round's own synchronization.
+rides on the round's own synchronization. A state of the prompt that the context cache is to keep is
+checked the same way, at the last position read, also when the request ends while its prompt is read.
 
 - A request whose state is not finite fails alone with HTTP 500 and code `numerical_failure`. The
   batch's other requests go on.
+- The context cache keeps nothing of a prompt from the failure on, so the same prompt sent again is
+  computed again from the last state before it.
 - The message names the model, its architecture, its weight formats and the GPU class. A failure
   that repeats on the same prompt points at a kernel route of those weight formats on that GPU
   class, or at a damaged artifact.

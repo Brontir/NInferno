@@ -635,7 +635,8 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         // image the lane borrowed, or a cursor inside an image's tokens (whose features a later
         // turn could not resume) keeps the abort path.
         if (request.lifecycle == Lifecycle::Prefilling) {
-            if (!request.prefill || request.prefill->pending_capture_offer != 0 ||
+            if (!request.prefill || !request.prefill->finite ||
+                request.prefill->pending_capture_offer != 0 ||
                 (state.state.fork_pending && state.state.borrows_read()) || !state.kv) {
                 return out;
             }
@@ -674,9 +675,14 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
                              ? state.mtp_kv_valid + 1U < frontier || !state.tail_hidden_valid
                              : is_masked_draft_backend(speculative_backend) &&
                                    state.dflash_context_frontier < frontier;
-        // As abort: the lane's last launches may still be queued.
+        // As abort: the lane's last launches may still be queued. Nobody has looked at the hidden
+        // of a prompt read in part or of forced tokens: behind a NaN the lane keeps the abort path.
         try {
-            device.synchronize();
+            if (state.tail_hidden_valid) {
+                if (!stands_finite(state)) { return out; }
+            } else {
+                device.synchronize();
+            }
         } catch (...) { return out; }
     } else if (request.lifecycle != Lifecycle::Finishable) {
         return out;
