@@ -12674,7 +12674,7 @@ Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained
 
 **What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
 
-**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+**Found on the way.** On Qwen4 the state kept behind a generated answer was not the one plain decoding leaves: [299](#299-a-qwen4-turn-that-ends-inside-its-accepted-drafts-commits-its-round-again-3012-rtx-3090).
 
 ## 297. A prompt runs the publisher's 16-bit attention matrices on int8 where that was measured to pay: Muse Glimmer 1.5 NVFP4 reads prompts 18 to 21 % faster on an RTX 4090, 34 to 42 % on an RTX 5090 (30.12, a real model on two boards)
 
@@ -12718,6 +12718,55 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 **Left.** Qwen3.8 and Qwen4 NVFP4 are other families with other loaders: nothing changed there. The family's name is the text config's `model_type`, so an NVFP4 file of Muse Glimmer 1.0 with the same marks would take the rule by this measurement of 1.5; none was run. Boards other than these two take int8 by the same rows, and none was timed. `--activations int8` remains refused by the dense family.
 
 **What would reverse it.** A longer or stricter test (tool calls, long contexts) that int8 prompts fail and 16-bit ones pass, or a board where they are slower.
+
+## 299. A Qwen4 turn that ends inside its accepted drafts commits its round again (30.12, RTX 3090)
+
+**Question.** Under `--activations exact` a follow-up on Qwen4 had other log-probabilities, and once another text, when the answer before it had been drafted two or three deep (#2238). Is a wide verify rounded otherwise, or does something of a rejected draft stay?
+
+**Neither.** Every part of the state was compared byte by byte with plain decoding's at the same token, before each round: keys, values and pooled index keys, both GatedDeltaNet states, the n-gram table's convolution and token history, the index tails, 122 tensors. With drafts as they come, all replaced by right ones and all by wrong ones, one to three deep, nothing differs. What differs is the state a request leaves when its stop token has accepted drafts behind it. The device commits Qwen4's own state inside the round, by the drafts it accepted. The host then finds the stop token and keeps fewer. It gave the GatedDeltaNet fold and the last hidden its own count, not that state: the histories and all ten tails stood some tokens past the answer's end, and the next turn went on from them. Fast activations have the same path.
+
+**Decision.** The round goes on committing by the device's count, which is right for every round but a request's last. It keeps each slot as it found it, in the kernel that moves the slots anyway, and where the host keeps fewer tokens the round's tail commits again from there, up to the last one kept. The commit cannot simply wait for the host: the MTP block writes its tail into the same slot later in the round.
+
+**Measured.** Qwen4 35B-A3B UD-IQ3_XXS, the state a follow-up resumes from, two conversations, stop tokens at ten places each: with right drafts one, two and three deep 11, 14 and 17 of 20 differ before, none after; with DFlash2 15 of 31 before, none after. Qwen3.8 27B, Qwen3.5 9B and Gemma 4 12B, checked the same way, never had it. One request: 363.6 tokens a second before and after, the same 3,832 rounds in two pairs. Eight requests: 119.0 and 119.2 tokens a second each, one pair. The kept slots take 2.6 MB.
+
+`ninferno_qwen4_exact_calls_test` holds it on a small model: 24 of 64 turns end inside what their last round accepted, 23 follow-ups were wrong, none is now.
+
+**Not needed elsewhere.** Mamba2 and the GatedDeltaNet fold after the host's count, and rows of keys past an answer's end are never read.
+## 300. A waiting request counts as a claim to the beginning it shares, and Claude Code's checks get a cache mark (30.12, RTX 3090)
+
+**Question.** Two ideas of other engines. Requests that begin alike wait for the first one's snapshot instead of reading the prompt each (Infernix, 33 to 64 % sooner). A cache mark before the line `</transcript>` for the request by which Claude Code's auto mode has each action checked (a report to Strata, 5.85 to 1.37 s a check).
+
+**What we had.** Prompts are read one after another, so requests that begin alike wait already, and the end of the system prompt is captured. But once the shared places had filled, that prompt had no claim to one: nobody else was known to ask for it. The second request read all of it, and only then had two asked. A check read its whole transcript again, for no mark stands where the next one goes on.
+
+**Decision.** A capture is told which requests wait, as many as there are lanes. One that begins with the candidate gives it the standing of a client's own mark. `ninferno-serve` puts a mark before a closing `</transcript>` block of the last User turn, where an opening one stands before it and one of the four marks is free. A weaker mark, an automatic one, did not hold: after four checks earlier marks, each used once, had all the places, and the checks read more and more again.
+
+**Measured.** Four requests at once, 4,000 tokens of system prompt alike and a question of their own, 48 tokens of answer, until all are done. The first groups after a start found room before and have not changed; those after them:
+
+| | before | after |
+|---|---:|---:|
+| Qwen3.5 9B Q4_K_M, groups 5 to 8 | 1.42 to 1.48 s | 0.84 to 0.91 s |
+| Gemma 4 12B Q4_K_M, groups 6 to 8 | 2.18 to 2.27 s | 1.26 to 1.35 s |
+| Qwen4 35B-A3B UD-IQ3_XXS, groups 4 to 8 | 1.53 to 1.57 s | 0.99 to 1.04 s |
+
+Checks of 12,000 tokens beside the turns of a conversation on the 9B: 4,665 tokens read and 784 ms a check before (ten checks), 363 tokens and 109 ms after (sixteen). The conversation's own turns reuse as much as before. The checks were written after the installed client's code, not recorded from it.
+
+**Left.** Requests alike inside one User message have no common boundary to capture and read it each, as before.
+## 301. A stream sends the arguments of a long tool call while the model writes them (30.12, RTX 3090)
+
+**Question.** A call was sent once it was complete, so a file of 5,000 bytes was silence and then all of it. Can its arguments be sent as they are written, though the parser reads the output whole on purpose? A value may hold the syntax's own tags, and a file cut at the wrong one must never be written as if it were whole.
+
+**Decision.** The parser stays the only judge. Beside it `WrittenToolCall` gives out what every reading that makes a call of the output agrees on: a value's text up to the first tag that might end it, and that tag only where the next parameter follows. The stream's end sends the rest. Where the output is no call after all, or was cut, the sent part stays unfinished JSON; it is never closed. Calls under 512 bytes come whole: they are complete a moment later, and prose that quotes a call is short.
+
+Only Qwen's syntax, in Chat Completions and Messages. A Responses stream has to match the Item it stores, and an unfinished call is none.
+
+**Measured.** Qwen3.5 9B Q4_K_M, a Python file of 4,967 bytes by one call: the tool's name after 0.30 s and the text in 146 parts, no two more than 0.05 s apart, of 1.76 s in all. Before, everything came at the end. The arguments equal those without a stream, in both protocols. With the output limit inside the file the part sent is no JSON and the turn ends with `length` or `max_tokens`.
+
+`ninferno_tool_call_parser_test` holds the promise on 20,000 random calls whose values are full of the syntax's tags, fed in pieces of any size: every call the parser reads begins with what was sent. A value closed at its first closing tag fails it.
+
+**Found on the way.** That test never ended: the parser itself hung on a value that begins with `<` and is not closed, and with it the server (#2242).
+
+**Where it differs from the answer without a stream.** A parameter written twice counts with its last value, and a call quoted in a long text can be begun and not finished. Both leave unfinished JSON, and what the parser reads, the right call or the text, follows it whole.
+**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
 
 ## 302. A dense decoder's call inside a prompt runs its last layer past the keys for one token: prompts up to 4.6 % faster (30.12, four files on an RTX 4090, one of them on an RTX 5090)
 

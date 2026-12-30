@@ -443,6 +443,26 @@ std::string OpenAIChatStream::content_delta(const std::string& text) {
     return stream_event(Json{{"content", text}}, nullptr, live_timings_json());
 }
 
+std::vector<std::string> OpenAIChatStream::tool_call_delta(const ninferno::ToolCallDelta& delta) {
+    if (!started_ || finished_) {
+        throw std::logic_error("invalid OpenAI Chat tool-call delta state");
+    }
+    Json call{{"index", 0}, {"function", Json{{"arguments", delta.arguments}}}};
+    if (!delta.name.empty()) {
+        const std::vector<std::string>& custom = identity_.custom_tools;
+        if (std::find(custom.begin(), custom.end(), delta.name) != custom.end()) { return {}; }
+        call_.id                 = new_openai_chat_tool_call_id();
+        call_.name               = delta.name;
+        call["id"]               = call_.id;
+        call["type"]             = "function";
+        call["function"]["name"] = delta.name;
+    }
+    if (!call_.sent()) { return {}; }
+    call_.arguments += delta.arguments;
+    return {stream_event(Json{{"tool_calls", Json::array({std::move(call)})}}, nullptr,
+                         live_timings_json())};
+}
+
 std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outcome) {
     if (!started_ || finished_) {
         throw std::logic_error("invalid OpenAI Chat stream finish state");
@@ -468,10 +488,16 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     }
 
     if (!outcome.tool_calls.empty()) {
-        const std::vector<ToolCall> calls = materialize_tool_calls(outcome.tool_calls);
+        Json calls = tool_calls_json(materialize_tool_calls(outcome.tool_calls), true,
+                                     identity_.custom_tools);
+        if (const std::optional<std::string> rest = call_.rest(outcome.tool_calls);
+            call_.sent() && rest) {
+            calls[0] = Json{{"index", 0}, {"function", Json{{"arguments", *rest}}}};
+        } else if (call_.sent()) {
+            for (Json& call : calls) { call["index"] = call["index"].get<int>() + 1; }
+        }
         events.push_back(
-            stream_event(Json{{"tool_calls", tool_calls_json(calls, true, identity_.custom_tools)}},
-                         nullptr, output_timings));
+            stream_event(Json{{"tool_calls", std::move(calls)}}, nullptr, output_timings));
     }
     // The terminal event carries the final timings unless the usage chunk that follows does.
     const char* reason = chat_finish_reason(outcome);

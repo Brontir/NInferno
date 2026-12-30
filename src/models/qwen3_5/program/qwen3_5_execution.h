@@ -93,6 +93,9 @@ public:
     void mtp_decode_batch(execution::MtpBatchContext& state, std::int32_t batch_size,
                           std::uint32_t k, execution::MtpCausalAttentionEnvelopes envelopes,
                           DecodeGraphExecutable* executable) const override;
+    void recommit_round(execution::ExecutionCore& core, const PagedKVCache& text_cache,
+                        const PagedKVCache* mtp_cache, const execution::VerifiedRows& rows,
+                        const Tensor& last) const override;
     void append_prefill_context(execution::PrefillContext& state, const Tensor& features,
                                 const Tensor& positions) const override;
     void dflash_append_context(execution::DFlashAppendContext& state, const Tensor& features,

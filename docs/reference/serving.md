@@ -1072,6 +1072,13 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   arguments when the tool requires none, and a tool's name written twice (`run.run`) is that tool.
   What the model addresses to `commentary` (text for the user between calls) and to `user` is one
   answer, a paragraph for each message.
+- **A long tool call as it is written.** In Chat Completions and Messages streams a Qwen XML call
+  longer than 512 bytes comes in parts: the tool's name, then its arguments up to the first tag that
+  might end the value being written. The last value's end and further calls come with the end of the
+  output, which alone decides whether it was a call. A call the output limit cut, or markup that
+  turns out to be no call, leaves the part that was sent as unfinished JSON: do not run it. Where
+  the output holds another call after all, that one follows whole. Without a stream, for a custom
+  tool, for the other call syntaxes and in Responses the call comes whole, as before.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 
@@ -1436,6 +1443,10 @@ leading Items). Sibling sessions reuse that head without a client marker. The ca
 the four marker slots: when a request also carries the most explicit breakpoints, the oldest
 explicit one is dropped, as for the last-content candidate. `prompt_cache_options.mode: "explicit"`
 never adds it. `--no-auto-system-shared-prefix` turns it off for both protocols.
+
+Requests sent at once that begin alike (an agent's subtasks) read the shared beginning once: the
+others wait while the first one is read, and a full cache then makes room for that beginning as it
+does for a client's own marker.
 
 ## 8. OpenAI Responses Core
 
@@ -1898,6 +1909,10 @@ and Anthropic SSE.
 - Request-level `cache_control` targets the last cacheable block. It merges with an explicit
   breakpoint at the same target and TTL, conflicts at the same target with a different TTL, and
   needs an available fifth slot when four different explicit targets already exist.
+- **Claude Code's auto mode** has each action checked by a request of its own, whose transcript grows
+  in front of a closing `</transcript>` block. That block gets a breakpoint before it when the last
+  User turn holds a `<transcript>` block as well and one of the four slots is free, so the next check
+  reads the new action and the instructions only. The prompt is unchanged.
 - TTL must be `5m` or `1h`. It is a protocol hint, not a wall-clock residency guarantee.
 - NInferno maps representable boundaries to exact prompt frontiers and ignores a legal but
   unrepresentable advisory boundary without changing the prompt. Reuse still requires exact rendered

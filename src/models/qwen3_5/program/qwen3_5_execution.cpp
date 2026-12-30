@@ -316,6 +316,22 @@ void Qwen35Execution::append_prefill_context(execution::PrefillContext& state,
     execution::append_prefill_context(state, features, positions);
 }
 
+void Qwen35Execution::recommit_round(execution::ExecutionCore& core, const PagedKVCache& text_cache,
+                                     const PagedKVCache* mtp_cache,
+                                     const execution::VerifiedRows& rows,
+                                     const Tensor& last) const {
+    if (!parameters_.qwen4) { return; }
+    execution::TextContext card(core.device, parameters_, core.work, {}, core.state_images.linear(),
+                                core.io, core.prefill_hidden, core.prefill_chunk, 0, {},
+                                &text_cache, mtp_cache);
+    card.bind_qwen4_state(core.qwen4_state);
+    card.qwen4_recommit_round(rows.ids, rows.cache_positions, rows.rope_positions,
+                              rows.valid_columns, rows.text_kv_table_rows,
+                              rows.mtp_kv_table_rows.data != nullptr ? &rows.mtp_kv_table_rows
+                                                                     : nullptr,
+                              rows.state_destination_slots, last);
+}
+
 void Qwen35Execution::dflash_append_context(
     execution::DFlashAppendContext& state, const Tensor& features, const Tensor& positions,
     const Tensor& commit_counts, const Tensor& lanes, const Tensor& table_rows,

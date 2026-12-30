@@ -1735,6 +1735,39 @@ int test_stream_response() {
             !parse_sse(tool_events[1])["choices"][0]["delta"].contains("role"),
         "stream encoder owns stable OpenAI tool-call shape; a call-only turn carries the role");
 
+    // A call that was sent in parts while the model wrote it: one id, and the rest at the end. One
+    // the output limit cut off stays unfinished, as the length says.
+    for (const bool cut : {false, true}) {
+        OpenAIChatStream written(identity(), false);
+        (void)written.start();
+        std::vector<std::string> events =
+            written.tool_call_delta({"Edit", R"({"file_path":"/tmp)"});
+        for (std::string& event : written.tool_call_delta({"", "/pro"})) {
+            events.push_back(std::move(event));
+        }
+        GenerationOutcome end = tool_outcome;
+        if (cut) {
+            end.tool_calls.clear();
+            end.finish_reason = ninferno::FinishReason::OutputLimit;
+        }
+        for (std::string& event : written.finish(end)) { events.push_back(std::move(event)); }
+        std::string ids, arguments, reason;
+        for (const std::string& event : events) {
+            if (event.starts_with("data: [DONE]")) { continue; }
+            const Json choice = parse_sse(event)["choices"][0];
+            if (choice["finish_reason"].is_string()) { reason = choice["finish_reason"]; }
+            if (!choice["delta"].contains("tool_calls")) { continue; }
+            const Json& call = choice["delta"]["tool_calls"][0];
+            failures += check(call["index"] == 0, "a written call changed its index");
+            ids += call.contains("id") ? "id " : "";
+            arguments += call["function"]["arguments"].get<std::string>();
+        }
+        failures += check(ids == "id " && reason == (cut ? "length" : "tool_calls") &&
+                              arguments == (cut ? R"({"file_path":"/tmp/pro)"
+                                                : tool_outcome.tool_calls[0].arguments_json),
+                          "a call sent in parts: " + arguments + ", " + reason);
+    }
+
     OpenAIChatStream cut_stream(identity(), false);
     (void)cut_stream.start();
     tool_outcome.finish_reason                = ninferno::FinishReason::OutputLimit;

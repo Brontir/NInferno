@@ -179,6 +179,20 @@ public:
         return {};
     }
 
+    // The host kept fewer tokens of a row than the device had accepted: its request ended inside
+    // them. What the family advances by the accepted count inside the round then stands behind row
+    // b's column last[b] (device I32 [B]), its last kept one. In the round's tail, before anything
+    // reads the state. The default advances nothing there: folds run with the host's counts.
+    virtual void recommit_round(execution::ExecutionCore& core, const PagedKVCache& text_cache,
+                                const PagedKVCache* mtp_cache, const execution::VerifiedRows& rows,
+                                const Tensor& last) const {
+        (void)core;
+        (void)text_cache;
+        (void)mtp_cache;
+        (void)rows;
+        (void)last;
+    }
+
     // How many rows a sequence may execute past the frontier its request commits and leave no
     // trace a later row of that sequence reads: a key past a row's position is never visible to
     // it, and a ring holds that many rows beyond its window before one overwrites a visible key.

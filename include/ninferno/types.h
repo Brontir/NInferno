@@ -987,6 +987,14 @@ struct GeneratedToolCall {
     std::string arguments_json;
 };
 
+// A part of the output's first tool call while the model still writes it: the next bytes of its
+// arguments_json, and its name with the first of them. GenerationResult::tool_calls alone says
+// whether it became a call: the output may be cut short, or turn out to be text.
+struct ToolCallDelta {
+    std::string name;
+    std::string arguments;
+};
+
 // Terminal interpretation of model-origin tool-call markup. Parameter schemas guide JSON
 // normalization but do not validate the call; only a structure/identity failure can return a
 // complete marker region to ordinary content.
@@ -1440,6 +1448,9 @@ public:
     // that asked for them (SamplingOverrides::logprobs). They come before the text those tokens
     // produce, which a stop string or a tool call may hold back or drop.
     virtual void logprobs(std::vector<GeneratedLogprob> /*entries*/) {}
+
+    // Sent for a call that is long in the writing, in a syntax that can tell (Qwen's).
+    virtual void tool_call(ToolCallDelta /*delta*/) {}
 };
 
 enum class OutputConsumerMode : std::uint8_t {
