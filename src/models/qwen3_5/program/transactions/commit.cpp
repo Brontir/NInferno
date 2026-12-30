@@ -761,6 +761,7 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         }
         if (state_store->role(state.state.read) == StateImageRole::ActiveMutable) {
             state_store->freeze(state.state.read, state.text_kv_valid);
+            state_store->trim_rings(state.state.read);
         } else if (state_store->role(state.state.read) != StateImageRole::CheckpointImmutable) {
             return out;
         }
@@ -854,15 +855,15 @@ ReleaseResult ProgramImpl::release_continuation(ContinuationHandle&& continuatio
     return out;
 }
 
-bool ProgramImpl::can_release_shared_prefix_state(std::uint32_t index,
-                                                  SharedPrefixSlotRole expected_role) const {
+bool ProgramImpl::can_release_unused_prefix(std::uint32_t index,
+                                            SharedPrefixSlotRole expected_role) const {
     if (index >= shared_prefix_capacity || !state_store || !text_kv_addresses ||
         shared_prefix_slots[index].role != expected_role) {
         return false;
     }
     const SharedPrefixState& shared = shared_prefix_states[index];
-    if (shared.active_references != 0 || !shared.kv || !shared.identity ||
-        !state_store->valid(shared.state) || !text_kv_addresses->can_release(shared.kv->text) ||
+    if (!shared.kv || !shared.identity || !state_store->valid(shared.state) ||
+        !text_kv_addresses->can_release(shared.kv->text) ||
         (shared.kv->backend &&
          (!backend_kv_addresses || !backend_kv_addresses->can_release(*shared.kv->backend)))) {
         return false;
@@ -871,6 +872,12 @@ bool ProgramImpl::can_release_shared_prefix_state(std::uint32_t index,
     return state_references != 0 &&
            (state_references != 1 ||
             state_store->can_release_after_checkpoint_references(shared.state, 1));
+}
+
+bool ProgramImpl::can_release_shared_prefix_state(std::uint32_t index,
+                                                  SharedPrefixSlotRole expected_role) const {
+    return can_release_unused_prefix(index, expected_role) &&
+           shared_prefix_states[index].active_references == 0;
 }
 
 detail::PhysicalResources

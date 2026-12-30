@@ -532,9 +532,7 @@ void PressurePlanningSessionImpl::find_joint_images() {
             program->state_store->source_pins(state) != 0) {
             continue;
         }
-        const StateReplicaResidency residency = program->state_store->residency(state);
-        holding.held.device.state_slots = residency != StateReplicaResidency::HostOnly ? 1U : 0U;
-        holding.held.host.state_slots   = residency != StateReplicaResidency::DeviceOnly ? 1U : 0U;
+        holding.held = program->state_resources(state);
         joint_holdings.push_back(std::move(holding));
     }
 }
@@ -845,9 +843,12 @@ PressurePlanningSessionImpl::additional_relief(std::uint32_t candidate_index,
         update_relief(0, eviction.effect.removed.device.active_lanes,
                       eviction.effect.added.device.active_lanes, prior.removed.device.active_lanes,
                       prior.added.device.active_lanes);
-        update_relief(1, eviction.effect.removed.device.state_slots,
-                      eviction.effect.added.device.state_slots, prior.removed.device.state_slots,
-                      prior.added.device.state_slots);
+        update_relief(1, eviction.effect.removed.device.images.count,
+                      eviction.effect.added.device.images.count, prior.removed.device.images.count,
+                      prior.added.device.images.count);
+        update_relief(6, eviction.effect.removed.device.images.ring_pages,
+                      eviction.effect.added.device.images.ring_pages,
+                      prior.removed.device.images.ring_pages, prior.added.device.images.ring_pages);
         update_relief(2, eviction.effect.removed.device.main_kv_pages,
                       eviction.effect.added.device.main_kv_pages,
                       prior.removed.device.main_kv_pages, prior.added.device.main_kv_pages);
@@ -963,16 +964,18 @@ runtime::PressureTargetGuidance PressurePlanningSessionImpl::guidance_choices(
         residual_q20 = saturating_add(residual_q20, normalized(value, limit));
     };
     append_residual(residual.device.active_lanes, capacity.device.active_lanes);
-    append_residual(residual.device.state_slots, capacity.device.state_slots);
+    append_residual(residual.device.images.count, capacity.device.images.count);
+    append_residual(residual.device.images.ring_pages, capacity.device.images.ring_pages);
     append_residual(residual.device.main_kv_pages, capacity.device.main_kv_pages);
     append_residual(residual.device.backend_kv_pages, capacity.device.backend_kv_pages);
     append_residual(residual.host.state_slots, capacity.host.state_slots);
     append_residual(residual.host.kv_bytes, capacity.host.kv_bytes);
 
-    const std::array<std::uint64_t, 6> residual_values{
-        residual.device.active_lanes,  residual.device.state_slots,
-        residual.device.main_kv_pages, residual.device.backend_kv_pages,
-        residual.host.state_slots,     residual.host.kv_bytes,
+    const std::array<std::uint64_t, 7> residual_values{
+        residual.device.active_lanes,      residual.device.images.count,
+        residual.device.main_kv_pages,     residual.device.backend_kv_pages,
+        residual.host.state_slots,         residual.host.kv_bytes,
+        residual.device.images.ring_pages,
     };
     std::uint32_t remaining_steps = 0;
     for (std::size_t index = 0; index < residual_values.size(); ++index) {

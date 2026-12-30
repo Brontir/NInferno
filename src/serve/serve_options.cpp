@@ -45,7 +45,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--kv-auto-headroom-mib N] "
            "[--max-concurrency N] "
            "[--max-pending-requests N] [--pending-timeout-ms N] "
-           "[--prefill-chunk N] [--kv-lease-window N] [--log-stats-interval-ms N] "
+           "[--prefill-chunk N] [--kv-lease-window N] [--ring-pages N] [--log-stats-interval-ms N] "
            "[--drain-timeout-ms N] "
            "[--health-stall-ms N] [--device N|pci:BUSID|GPU-UUID] "
            "[--context-cost-presets FILE] "
@@ -188,8 +188,9 @@ std::string serve_usage_text(const char* argv0) {
            "it decodes, releasing idle cached context when the pool is short; when one still "
            "cannot grow, the request admitted last leaves its lane and resumes from its text "
            "once another has finished (a request that cannot: media, penalties, a constraint, "
-           "waits while others run, and ends with its output limit only "
-           "when every running request waits) (default 4096; 0 reserves the whole output)\n"
+           "waits while others run; when every running request waits, the "
+           "one admitted last ends early, reported as device_memory) (default 4096; 0 reserves the "
+           "whole output)\n"
            "       --host-table places a model's host table (Qwen4's engram): auto (pinned host "
            "memory the GPU reads in place; where this machine cannot pin it now, its file on "
            "the disk, read a call at a time through a RAM row cache), device, host or disk "
@@ -421,6 +422,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.prefill_chunk_explicit = true;
         } else if (arg == "--kv-lease-window") {
             options.kv_lease_window = count("--kv-lease-window");
+        } else if (arg == "--ring-pages") {
+            options.ring_pages = count("--ring-pages");
         } else if (arg == "--context-cost-presets") {
             options.context_cost_presets = require_value("--context-cost-presets");
             if (options.context_cost_presets.empty()) {

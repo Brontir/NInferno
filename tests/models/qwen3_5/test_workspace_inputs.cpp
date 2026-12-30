@@ -920,6 +920,7 @@ void unread_members(const std::string& name, const detail::WorkspaceInputs& view
     unchanged("ngram_draft_tokens", [](P& p) { p.ngram_draft_tokens += 6; });
     unchanged("ngram_min_match", [](P& p) { p.ngram_min_match += 2; });
     unchanged("kv_lease_window", [](P& p) { p.kv_lease_window += 128; });
+    unchanged("ring_pages", [](P& p) { p.ring_pages = 5; });
     unchanged("decode_pacing", [](P& p) { p.decode_pacing.steps = 4; });
     unchanged("use_cuda_graph", [](P& p) { p.use_cuda_graph = !p.use_cuda_graph; });
     unchanged("device", [](P& p) { p.device += 1; });

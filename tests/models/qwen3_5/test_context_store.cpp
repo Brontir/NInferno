@@ -67,7 +67,7 @@ void test_state_store(ninferno::DeviceContext& device) {
     store::StateImageStore images(
         physical, &host, static_cast<std::uint32_t>(physical.slot_count()) + host.capacity());
 
-    const auto source = images.reserve_reset(device.stream);
+    const auto source = images.reserve_reset(0, device.stream);
     expect(source.has_value(), "state source allocation");
     const std::int32_t original_slot = images.physical_slot(*source);
     images.freeze(*source);
@@ -76,7 +76,7 @@ void test_state_store(ninferno::DeviceContext& device) {
                images.role(*source) == store::StateImageRole::ActiveMutable,
            "private Move preserves the logical image and physical slot");
     images.freeze(*source);
-    const auto destination = images.reserve_destination();
+    const auto destination = images.reserve_destination(0);
     expect(destination.has_value(), "state destination reservation");
     const store::StateImageSelectors selectors = images.begin_fork(*source, *destination);
     expect(selectors.source >= 0 && selectors.destination >= 0 &&
@@ -85,7 +85,7 @@ void test_state_store(ninferno::DeviceContext& device) {
     expect(images.can_release_source_after_fork_abort(*source, *destination, 0) &&
                images.can_release_destination_after_fork_abort(*source, *destination, 0),
            "fork release preflight accounts for its source and destination pins");
-    const auto concurrent_destination = images.reserve_destination();
+    const auto concurrent_destination = images.reserve_destination(0);
     expect(concurrent_destination.has_value(), "concurrent fork destination reservation");
     (void)images.begin_fork(*source, *concurrent_destination);
     expect(!images.can_release_source_after_fork_abort(*source, *destination, 0),
@@ -124,11 +124,11 @@ void test_state_store(ninferno::DeviceContext& device) {
            "rotated state image ownership closes after release");
     expect(!images.valid(*source), "released state generation becomes stale");
 
-    const auto reused = images.reserve_reset(device.stream);
+    const auto reused = images.reserve_reset(0, device.stream);
     expect(reused.has_value() && *reused != *source, "state descriptor reuse advances generation");
     expect(images.release(*reused), "reused state image releases");
 
-    const auto host_source = images.reserve_reset(device.stream);
+    const auto host_source = images.reserve_reset(0, device.stream);
     expect(host_source.has_value(), "Host state source allocation");
     device.synchronize();
     images.freeze(*host_source);
@@ -151,8 +151,8 @@ void test_state_store(ninferno::DeviceContext& device) {
     const auto fork_one = images.reserve_logical_destination();
     const auto fork_two = images.reserve_logical_destination();
     expect(fork_one && fork_two, "concurrent Host State forks reserve logical destinations");
-    auto h2d_one = images.begin_host_fork(*host_source, *fork_one, device.transfer_stream);
-    auto h2d_two = images.begin_host_fork(*host_source, *fork_two, device.transfer_stream);
+    auto h2d_one = images.begin_host_fork(*host_source, *fork_one, 0, device.transfer_stream);
+    auto h2d_two = images.begin_host_fork(*host_source, *fork_two, 0, device.transfer_stream);
     expect(h2d_one && h2d_two && images.source_pins(*host_source) == 2,
            "immutable Host State source supports multiple fork pins");
     CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
@@ -167,11 +167,12 @@ void test_state_store(ninferno::DeviceContext& device) {
            "State Host/Device replica ownership closes without leaked slots");
 
     // A request that finds no free Device image takes the one of the checkpoint used longest ago.
-    const auto first  = images.reserve_reset(device.stream);
-    const auto second = images.reserve_reset(device.stream);
-    const auto third  = images.reserve_reset(device.stream);
-    const auto reader = images.reserve_destination();
-    expect(first && second && third && reader && images.device_free() == 0, "a full Device pool");
+    const auto first  = images.reserve_reset(0, device.stream);
+    const auto second = images.reserve_reset(0, device.stream);
+    const auto third  = images.reserve_reset(0, device.stream);
+    const auto reader = images.reserve_destination(0);
+    expect(first && second && third && reader && images.device_free().count == 0,
+           "a full Device pool");
     device.synchronize();
     expect(images.movable_checkpoints().empty(), "a running sequence keeps its own image");
     for (const auto& state : {first, second, third}) { images.freeze(*state); }
@@ -192,12 +193,13 @@ void test_state_store(ninferno::DeviceContext& device) {
     CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
     images.publish_transfer(std::move(*moved), false);
     expect(images.residency(*second) == store::StateReplicaResidency::HostOnly &&
-               images.checkpoint_references(*second) == 2 && images.device_free() == 1,
+               images.checkpoint_references(*second) == 2 && images.device_free().count == 1,
            "a moved checkpoint lives on Host for all its owners and its Device image is free");
     images.release_checkpoint_reference(*second);
     images.release_checkpoint_reference(*second);
     expect(images.release(*first) && images.release(*second) && images.release(*third) &&
-               images.release(*reader) && images.device_occupied() == 0 && host.occupied() == 0,
+               images.release(*reader) && images.device_occupied().count == 0 &&
+               host.occupied() == 0,
            "a moved checkpoint closes without leaked slots");
 }
 
@@ -241,7 +243,7 @@ void test_copy_ahead(ninferno::DeviceContext& device) {
         device.synchronize();
     };
     const auto checkpoint = [&](unsigned char value) {
-        const auto image = images.reserve_reset(device.stream);
+        const auto image = images.reserve_reset(0, device.stream);
         if (!image) { throw std::runtime_error("no StateImage left for the test"); }
         fill(*image, value);
         images.freeze(*image);
@@ -261,7 +263,7 @@ void test_copy_ahead(ninferno::DeviceContext& device) {
     };
     // Whether the image on Host is `value`: read back through the free Device image.
     const auto on_host = [&](store::StateImageHandle image, unsigned char value) {
-        auto transfer = images.begin_host_to_device(image, copies);
+        auto transfer = images.begin_host_to_device(image, 0, copies);
         if (!transfer) { return false; }
         CUDA_CHECK(cudaStreamSynchronize(copies));
         images.publish_transfer(std::move(*transfer), true);
@@ -283,7 +285,7 @@ void test_copy_ahead(ninferno::DeviceContext& device) {
            "a checkpoint with a copy is on Device alone to every plan");
     // What is written here now would be on Host if the move copied the image again.
     fill(a, 0x99);
-    expect(move_to_host(a) && host.occupied() == 1 && images.device_free() == 1,
+    expect(move_to_host(a) && host.occupied() == 1 && images.device_free().count == 1,
            "the move takes a Host slot and frees the Device image");
     expect(on_host(a, 0x11), "the move takes the copy that was made ahead");
 
@@ -346,8 +348,94 @@ void test_copy_ahead(ninferno::DeviceContext& device) {
     expect(!images.has_copy_ahead(e), "an image that is thawed has no copy");
     images.freeze(e);
     expect(images.release(e) && images.release(f) && host.occupied() == 0 &&
-               images.device_occupied() == 0 && images.occupied() == 0,
+               images.device_occupied().count == 0 && images.occupied() == 0,
            "no slot is lost");
+}
+
+// Images that share a pool of ring pages: whatever takes, copies or gives an image takes and gives
+// its pages with it, and at the end none is missing.
+void test_shared_rings(ninferno::DeviceContext& device) {
+    constexpr std::uint32_t kWhole = 4, kPool = 6;
+    const q36::StateImageSpec spec{
+        .linear = {.layers = 0, .slot_count = 3},
+        .hidden = 8,
+        .rings  = {{.layers       = 2,
+                    .capacity     = kWhole * 64,
+                    .kv_heads     = 2,
+                    .head_dim     = 8,
+                    .window       = 190,
+                    .table_blocks = 32,
+                    .pool_pages   = kPool}},
+    };
+    ninferno::LayoutBuilder builder;
+    const q36::StateImageDeviceLayout layout = q36::plan_state_image_device_pool(builder, spec);
+    ninferno::DeviceArena arena(builder.finish(256));
+    q36::StateImageDevicePool physical({arena.base(), arena.capacity()}, layout);
+    physical.write_tables_on(device.stream);
+    q36::HostStatePool host(layout.host, 1);
+    store::StateImageStore images(physical, &host, 4);
+    using Images     = store::DeviceImages;
+    const auto freed = [&] { return images.device_free(); };
+    const auto pages = [&](store::StateImageHandle image) {
+        return images.device_images(image).ring_pages;
+    };
+    expect(images.shares_rings() && images.device_capacity() == Images{3, kPool} &&
+               images.image_for(2) == Images{1, 2} && images.image_for(90) == Images{1, kWhole},
+           "an image has the pages of its positions, a whole ring at most");
+
+    // A sequence grows, and is refused what the pool has not, which changes nothing.
+    const auto first  = images.reserve_reset(2, device.stream);
+    const auto second = images.reserve_reset(3, device.stream);
+    expect(first && second && freed() == Images{1, 1}, "two sequences and their pages");
+    expect(!images.reserve_destination(2) && freed() == Images{1, 1},
+           "a free slot without the pages is no image");
+    expect(!images.resize_rings(*first, 4) && pages(*first) == 2 &&
+               images.resize_rings(*first, 3) && pages(*first) == 3 && freed() == Images{1, 0},
+           "a ring grows by what the pool has");
+    expect(images.release(*second) && freed() == Images{2, 3} && images.resize_rings(*first, 90) &&
+               pages(*first) == kWhole && freed() == Images{2, 2},
+           "to a whole ring once another has gone");
+
+    // A capture at position 100, two pages: the checkpoint keeps them, the sequence goes on with as
+    // many as it had. Given up, everything is back.
+    images.freeze(*first);
+    const auto destination = images.reserve_destination(2);
+    expect(destination && freed() == Images{1, 0}, "a capture takes the checkpoint's pages");
+    (void)images.begin_fork(*first, *destination);
+    expect(pages(*first) == 2 && pages(*destination) == kWhole && freed() == Images{1, 0},
+           "the sequence takes its later pages along");
+    images.abort_fork(*first, *destination);
+    expect(pages(*first) == kWhole && pages(*destination) == 2, "a fork given up hands them back");
+    (void)images.begin_fork(*first, *destination);
+    images.commit_fork(*first, *destination);
+    expect(images.movable_checkpoints() == std::vector{*first} && pages(*first) == 2,
+           "the checkpoint can move with its two pages");
+
+    // It moves to Host for a lease that is short of pages, and a request resumes from it there.
+    device.synchronize();
+    auto moved = images.begin_device_to_host(*first, device.transfer_stream);
+    expect(moved.has_value(), "a checkpoint of a shared pool moves");
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    images.publish_transfer(std::move(*moved), false);
+    expect(freed() == Images{2, 2} && images.device_images(*first) == Images{},
+           "its image and its pages are free");
+    expect(!images.begin_host_to_device(*first, 3, device.transfer_stream) &&
+               freed() == Images{2, 2},
+           "a restore without the pages takes nothing");
+    auto restored = images.begin_host_to_device(*first, 2, device.transfer_stream);
+    expect(restored.has_value() && freed() == Images{1, 0}, "a restore takes the request's pages");
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    images.publish_transfer(std::move(*restored), false);
+    expect(pages(*first) == 2, "and keeps them");
+
+    // An answer's end: the endpoint gives back what its positions do not reach.
+    images.freeze(*destination, 150);
+    images.trim_rings(*destination);
+    expect(pages(*destination) == 3 && freed() == Images{1, 1}, "an endpoint keeps its positions'");
+    expect(images.release(*first) && images.release(*destination) &&
+               images.device_occupied() == Images{} && physical.ring_pool_held() == 0 &&
+               host.occupied() == 0,
+           "no image and no page is missing");
 }
 
 // Two conversations hold the pages of one Host extent. What only one of them held goes when it
@@ -959,11 +1047,24 @@ void test_capture_placement() {
         Row{0, 0, 3, 3, true, true, true, "recycled Device checkpoint stays on Device"},
     };
     for (const Row& row : rows) {
-        expect(store::capture_prefers_device(row.free_images, row.movable, row.idle_lanes,
-                                             row.waiting, row.host_tier,
+        const std::vector<std::uint32_t> movable(row.movable, 0U);
+        expect(store::capture_prefers_device({.count = 1}, {.count = row.free_images}, movable,
+                                             row.idle_lanes, row.waiting, row.host_tier,
                                              row.recycles) == row.device,
                row.what);
     }
+
+    // Images that share a pool of ring pages: what is short may be the pages.
+    const std::vector<std::uint32_t> held{2, 1, 5};
+    expect(store::checkpoints_to_move({1, 4}, {2, 4}, held) == 0 &&
+               store::checkpoints_to_move({1, 4}, {0, 3}, held) == 1 &&
+               store::checkpoints_to_move({1, 4}, {2, 1}, held) == 2 &&
+               store::checkpoints_to_move({1, 9}, {2, 0}, held) == 3,
+           "checkpoints move for an image, and until their ring pages are enough");
+    expect(store::capture_prefers_device({1, 4}, {3, 0}, held, 0, 0, true, false) &&
+               !store::capture_prefers_device({1, 9}, {3, 0}, held, 0, 0, true, false) &&
+               !store::capture_prefers_device({1, 5}, {3, 0}, held, 2, 1, true, false),
+           "a checkpoint stays on the Device where its ring pages and the next request's do");
 
     // Running requests keep checkpoints for as long as there is place: whatever they keep, every
     // idle lane finds an image, on the Device or by a move to Host.
@@ -998,8 +1099,9 @@ struct ImagePool {
 
     // An image for a request, or for the sequence that goes on after a capture.
     bool take_image() {
-        const auto movable        = static_cast<std::uint32_t>(checkpoints.size());
-        const std::uint32_t moves = store::checkpoints_to_move(1, free_images(), movable);
+        const std::vector<std::uint32_t> movable(checkpoints.size(), 0U);
+        const std::uint32_t moves =
+            store::checkpoints_to_move({.count = 1}, {.count = free_images()}, movable);
         checkpoints.erase(checkpoints.begin(), checkpoints.begin() + moves);
         copied_out += static_cast<int>(moves);
         return free_images() != 0;
@@ -1014,8 +1116,9 @@ struct ImagePool {
 
     // Whether the checkpoint stays on the Device.
     bool capture(int id, std::uint32_t waiting) {
-        const auto movable = static_cast<std::uint32_t>(checkpoints.size());
-        if (!store::capture_prefers_device(free_images(), movable, lanes - running, waiting,
+        const std::vector<std::uint32_t> movable(checkpoints.size(), 0U);
+        if (!store::capture_prefers_device({.count = 1}, {.count = free_images()}, movable,
+                                           lanes - running, waiting,
                                            /*host_tier=*/true, /*recycles=*/false)) {
             ++copied_out;
             return false;
@@ -1094,6 +1197,7 @@ int main() {
         ninferno::DeviceContext device(0);
         test_state_store(device);
         test_copy_ahead(device);
+        test_shared_rings(device);
         test_unreferenced_host_pages(device);
         test_kv_store(device);
         device.synchronize();

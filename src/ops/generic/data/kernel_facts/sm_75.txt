@@ -3301,7 +3301,7 @@ gemma4 attention 128 1 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 1 128 2 32 1 0 0 206 0 0 0
 gemma4 attention 128 1 128 2 32 1 1 0 212 0 0 0
 gemma4 attention 128 1 128 4 32 0 0 0 198 0 0 0
-gemma4 attention 128 1 128 4 32 0 0 1 211 0 0 128
+gemma4 attention 128 1 128 4 32 0 0 1 212 0 0 128
 gemma4 attention 128 1 128 4 32 0 1 0 202 0 0 0
 gemma4 attention 128 1 128 4 32 0 1 1 232 0 0 128
 gemma4 attention 128 1 128 4 32 1 0 0 196 0 0 0

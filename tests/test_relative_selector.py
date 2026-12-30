@@ -351,7 +351,8 @@ class RelativeSelector(unittest.TestCase):
         self.assertNotIn("ggml_mmq", self.ranked(partial))
 
     def test_fallback_keeps_the_evidence_walk(self):
-        # Each abstention names its one reason, and the answer is Evidence's to the field.
+        # Each abstention names its one reason, and the answer is Evidence's to the field, but for
+        # the duel's menu: that route alone, for a shape's own kernel to be timed against.
         # The fit states its own scope (fit_tokens): one call past a format's widest race, and
         # every format its races do not hold.
         formats = [dict(format="q2k"), dict(format="nvfp4", policy="a16"),
@@ -388,6 +389,8 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
+                self.assertEqual(relative.pop("duel", []),
+                                 [] if reason == "profile" else [relative["executed"]])
                 self.assertEqual(relative.pop("route_policy"), "relative")
                 self.assertEqual(release.pop("route_policy"), "evidence")
                 self.assertEqual(release, relative)

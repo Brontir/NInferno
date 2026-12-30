@@ -732,13 +732,14 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     // Device states, concurrency and prefill chunk.
     const auto planned_at = [&](std::uint32_t max_context, std::uint32_t cached,
                                 std::uint32_t concurrency, std::uint32_t chunk,
-                                const KvCapacityPolicy& kv) {
+                                std::uint32_t ring_pages, const KvCapacityPolicy& kv) {
         EngineOptions planned                     = resolved;
         planned.kv_capacity                      = kv;
         planned.max_context                      = max_context;
         planned.context_cache.device_state_slots = cached;
         planned.max_concurrency                  = concurrency;
         planned.prefill_chunk                    = chunk;
+        planned.ring_pages                        = ring_pages;
         return planned;
     };
     // An automatic Host tier is fitted to what the host can pin before anything is planned over it
@@ -829,7 +830,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         return models::qwen3_5::make_sequence_planner(
             execution, device,
             planned_at(rung.max_context, rung.cached_states, ladder.concurrency, rung.prefill_chunk,
-                       ladder.kv),
+                       rung.ring_pages, ladder.kv),
             held);
     };
     const auto pages_in = [](const Ladder& ladder, const PlanRung& rung,
@@ -843,7 +844,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
 
     // Every rung cost computed once, by the shape it plans (the ladders share their rungs).
     struct CostKey {
-        std::uint32_t context, pages, states, chunk, concurrency;
+        std::uint32_t context, pages, states, chunk, ring_pages, concurrency;
         bool kv_explicit, held;
         auto operator<=>(const CostKey&) const = default;
     };
@@ -861,9 +862,13 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const auto rung_cost = [&](const Ladder& ladder, const PlanRung& rung, bool graphs_held,
                                bool with_pin, bool top,
                                bool with_held) -> std::optional<PlanRungCost> {
-        const CostKey key{rung.max_context,   rung.kv_pages,
-                          rung.cached_states, rung.prefill_chunk,
-                          ladder.concurrency, ladder.kv.mode == KvCapacityMode::Explicit,
+        const CostKey key{rung.max_context,
+                          rung.kv_pages,
+                          rung.cached_states,
+                          rung.prefill_chunk,
+                          rung.ring_pages,
+                          ladder.concurrency,
+                          ladder.kv.mode == KvCapacityMode::Explicit,
                           graphs_held};
         auto found = rung_costs.find(key);
         if (found == rung_costs.end()) {
@@ -951,7 +956,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
     const PlanAxes axes =
         plan_axes(unfitted, context.native, host_states_configured, class_reserve,
                   warm_up_allowance, loaded.routed_experts, loaded.experts_per_token,
-                  artifact_model_type(unfitted.artifact_path));
+                  artifact_model_type(unfitted.artifact_path), execution.traits().ring_pages);
     if (axes.round_tokens != round_tokens || axes.kv_automatic != kv_automatic ||
         axes.states_pinned != configured_states || axes.states_minimum != states_minimum ||
         plan_margins(axes).allowance != (automatic_fit ? warm_up_allowance : 0)) {
@@ -988,6 +993,7 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
         resolved               = unfitted;
         resolved.max_context   = rung.max_context;
         resolved.prefill_chunk = rung.prefill_chunk;
+        resolved.ring_pages    = rung.ring_pages;
         context.tokens         = rung.max_context;
     };
     // The longest context a concurrency's automatic ladder (every axis but the chunk automatic)
@@ -1105,6 +1111,8 @@ ConstructedModel construct_or_plan(const EngineOptions& options, DeviceContext& 
             .kv_tokens            = rung.kv_pages * kAutomaticContextGrain,
             .cached_device_states = rung.cached_states,
             .prefill_chunk        = rung.prefill_chunk,
+            .ring_tokens          = rung.ring_pages * kAutomaticContextGrain,
+            .whole_ring_tokens    = execution.traits().ring_pages * kAutomaticContextGrain,
             // A survival rung keeps the axis it stepped ("survival chunk").
             .step     = rung.survival && rung.step != PlanStep::Survival
                             ? "survival " + std::string(plan_step_name(rung.step))

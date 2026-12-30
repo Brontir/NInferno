@@ -297,7 +297,7 @@ ProgramImpl::inspect_admission(const PreparedPromptData& prompt, const RequestBa
         shared_source != nullptr ? ContractAccess::epoch(*shared_source) : 0;
     plan->impl_->planning_revision    = resource_revision_;
     detail::CheckpointMovePlan& moves = plan->impl_->checkpoint_moves;
-    moves.movable     = static_cast<std::uint32_t>(movable_checkpoints(*plan->impl_).size());
+    moves.movable                     = ring_pages_of(movable_checkpoints(*plan->impl_));
     moves.peak_before = plan->impl_->demand.physical_peak_additional;
     plan_checkpoint_moves(plan->impl_->demand, moves);
     plan->impl_->needs_transfer            = plan->impl_->needs_transfer || moves.planned() != 0;
@@ -1418,7 +1418,9 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
                 detail::PhysicalResources transferred;
                 const auto [device_resident, host_resident] =
                     final_state_placement(candidate.state);
-                if (device_resident) { transferred.device.state_slots = 1; }
+                if (device_resident) {
+                    transferred.device.images = state_store->device_images(candidate.state);
+                }
                 if (host_resident) { transferred.host.state_slots = 1; }
                 if (transferred == detail::PhysicalResources{}) { return std::nullopt; }
                 projection.active_entitlement_delta.added =
@@ -1537,8 +1539,11 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
                 return;
             }
             const auto [device_resident, host_resident] = final_state_placement(state);
-            projection.source_release_added.device.state_slots += device_resident ? 1U : 0U;
-            projection.source_release_added.host.state_slots += host_resident ? 1U : 0U;
+            detail::PhysicalResources released;
+            if (device_resident) { released.device.images = state_store->device_images(state); }
+            if (host_resident) { released.host.state_slots = 1; }
+            projection.source_release_added =
+                checked_resource_sum(projection.source_release_added, released);
         };
         if (source.rewrite_state) { append_source_state_release(*source.rewrite_state); }
         for (auto anchor = source.long_anchors.begin(); anchor != source.long_anchors.end();
@@ -1712,7 +1717,7 @@ std::optional<detail::PressureTargetProjection> ProgramImpl::evaluate_pressure_t
             continue;
         }
         detail::PhysicalResources released;
-        if (selected_state.device) { released.device.state_slots = 1; }
+        if (selected_state.device) { released.device.images = state_store->device_images(state); }
         if (selected_state.host) { released.host.state_slots = 1; }
         projection.unique_object_delta.removed =
             checked_resource_sum(projection.unique_object_delta.removed, released);
@@ -1997,17 +2002,19 @@ bool ProgramImpl::compose_pressure_candidate(
         details.state_fork_required           = false;
         if (residency == StateReplicaResidency::DeviceOnly ||
             residency == StateReplicaResidency::Both) {
-            if (details.demand.reservation_added.device.state_slots == 0 ||
-                details.demand.physical_peak_additional.device.state_slots == 0) {
+            const detail::PhysicalResources moved{
+                .device = {.images = state_store->device_images(selected)}};
+            if (!moved.device.images.within(details.demand.reservation_added.device.images) ||
+                !moved.device.images.within(
+                    details.demand.physical_peak_additional.device.images)) {
                 return false;
             }
-            --details.demand.reservation_added.device.state_slots;
-            --details.demand.physical_peak_additional.device.state_slots;
-            if (details.demand.reservation_credit.device.state_slots ==
-                std::numeric_limits<std::uint32_t>::max()) {
-                throw std::overflow_error("source StateImage Move credit overflow");
-            }
-            ++details.demand.reservation_credit.device.state_slots;
+            details.demand.reservation_added =
+                checked_resource_difference(details.demand.reservation_added, moved);
+            details.demand.physical_peak_additional =
+                checked_resource_difference(details.demand.physical_peak_additional, moved);
+            details.demand.reservation_credit =
+                checked_resource_sum(details.demand.reservation_credit, moved);
 
             if (is_masked_draft_backend(speculative_backend)) {
                 const auto copy = std::find_if(
@@ -2124,7 +2131,7 @@ bool ProgramImpl::compose_pressure_candidate(
         checked_resource_sum(details.demand.reservation_added, added);
     details.checkpoint_moves.peak_before = details.demand.physical_peak_additional;
     details.checkpoint_moves.movable =
-        static_cast<std::uint32_t>(movable_checkpoints(details, /*before_pressure=*/true).size());
+        ring_pages_of(movable_checkpoints(details, /*before_pressure=*/true));
     plan_checkpoint_moves(details.demand, details.checkpoint_moves,
                           projection->unique_object_delta);
     details.demand.final_removed =
@@ -2380,7 +2387,7 @@ detail::PhysicalResources ProgramImpl::admission_capacity() const noexcept {
         .device =
             {
                 .active_lanes     = max_concurrency,
-                .state_slots      = static_cast<std::uint32_t>(state_images->slot_count()),
+                .images           = state_store->device_capacity(),
                 .main_kv_pages    = decoder->text_kv.page_pool().capacity_pages(),
                 .backend_kv_pages = backend != nullptr ? backend->page_pool().capacity_pages() : 0U,
             },
@@ -2439,7 +2446,7 @@ bool ProgramImpl::isolated_request_feasible(const RequestBasePlan& base) const n
     const auto fits                          = [](detail::PhysicalResources value,
                          detail::PhysicalResources limit) noexcept {
         return value.device.active_lanes <= limit.device.active_lanes &&
-               value.device.state_slots <= limit.device.state_slots &&
+               value.device.images.within(limit.device.images) &&
                value.device.main_kv_pages <= limit.device.main_kv_pages &&
                value.device.backend_kv_pages <= limit.device.backend_kv_pages &&
                value.host.state_slots <= limit.host.state_slots &&
@@ -2462,10 +2469,10 @@ bool ProgramImpl::persistent_backfill_safe(
     const auto held = [&](detail::PhysicalResources resources,
                           const detail::PhysicalResources& optional) {
         if (host_state_images != nullptr) {
-            resources = checked_resource_sum(
-                checked_resource_difference(
-                    resources, {.device = {.state_slots = optional.device.state_slots}}),
-                {.host = {.state_slots = optional.device.state_slots}});
+            resources =
+                checked_resource_sum(checked_resource_difference(
+                                         resources, {.device = {.images = optional.device.images}}),
+                                     {.host = {.state_slots = optional.device.images.count}});
         }
         return resources;
     };
@@ -2492,7 +2499,7 @@ bool ProgramImpl::persistent_backfill_safe(
     const auto fits                          = [](detail::PhysicalResources value,
                          detail::PhysicalResources limit) noexcept {
         return value.device.active_lanes <= limit.device.active_lanes &&
-               value.device.state_slots <= limit.device.state_slots &&
+               value.device.images.within(limit.device.images) &&
                value.device.main_kv_pages <= limit.device.main_kv_pages &&
                value.device.backend_kv_pages <= limit.device.backend_kv_pages &&
                value.host.state_slots <= limit.host.state_slots &&
@@ -2507,7 +2514,8 @@ qwen3_5::PhysicalUsageSnapshot ProgramImpl::physical_usage() const noexcept {
     const detail::PhysicalResources usage = physical_occupancy();
     return qwen3_5::PhysicalUsageSnapshot{
         .resource_revision       = resource_revision_,
-        .device_state_slots      = usage.device.state_slots,
+        .device_state_slots      = usage.device.images.count,
+        .device_ring_pages       = usage.device.images.ring_pages,
         .host_state_slots        = usage.host.state_slots,
         .device_main_kv_pages    = usage.device.main_kv_pages,
         .device_backend_kv_pages = usage.device.backend_kv_pages,

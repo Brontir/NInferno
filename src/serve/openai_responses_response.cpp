@@ -23,6 +23,7 @@ std::string response_status(ninferno::FinishReason reason) {
     switch (reason) {
     case ninferno::FinishReason::OutputLimit:
     case ninferno::FinishReason::ContextCapacity:
+    case ninferno::FinishReason::DeviceMemory:
     case ninferno::FinishReason::Repetition:
         return "incomplete";
     case ninferno::FinishReason::Cancelled:
@@ -265,8 +266,10 @@ BuiltOpenAIResponse build_response(const std::string& id, std::int64_t created_a
     response["completed_at"] = status == "completed" ? Json(unix_time_now()) : Json(nullptr);
     response["error"]        = nullptr;
     response["output"]       = built.output_items;
-    response["incomplete_details"] =
-        status == "incomplete" ? Json{{"reason", "max_output_tokens"}} : Json(nullptr);
+    response["incomplete_details"] = status != "incomplete" ? Json(nullptr)
+                                     : outcome.finish_reason == ninferno::FinishReason::DeviceMemory
+                                         ? Json{{"reason", "device_memory"}}
+                                         : Json{{"reason", "max_output_tokens"}};
     const int observed_cached = std::max(runtime.cached_input_tokens,
                                          static_cast<int>(outcome.metrics.prefix_cache_hit_tokens));
     const int cached_tokens   = std::clamp(observed_cached, 0, outcome.prompt_tokens);

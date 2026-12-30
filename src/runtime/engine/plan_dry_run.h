@@ -84,6 +84,10 @@ struct PlanAxes {
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
     std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
+    // PlanLadderInputs': none without a KV lease.
+    std::uint32_t whole_ring_pages  = 0;
+    std::uint32_t ring_pages_pinned = 0;
+    bool dense                      = false;
 };
 
 // The widest decode round a request asks for, the axes' round_tokens: the deepest launch window
@@ -134,12 +138,12 @@ struct HostTierSpec {
 // The axes of `options` (normalized: normalize_engine_options) for a model of `native_context`.
 // `experts`, `experts_per_token`: the model's routed experts and how many a token selects (0:
 // dense), for the widest automatic chunk (plan_ladder.h plan_widest_chunk); `model_type`, the
-// family's (plan_family_widens).
+// family's (plan_family_widens); `ring_pages`: a whole sliding ring's (ModelTraits::ring_pages).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
                                  std::uint64_t warm_up, std::uint32_t experts = 0,
                                  std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type     = {});
+                                 std::string_view model_type = {}, std::uint32_t ring_pages = 0);
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
@@ -324,7 +328,8 @@ struct PlanModelFacts {
     std::uint32_t full_value_dim      = 0;
     // Sliding-window layers (a ring of window + the widest ring call - 1 rows per sequence, at
     // most max_context: the chunk, or where the family's rings are short
-    // min(chunk, StateShape::ring_call) and never under a decode round).
+    // min(chunk, StateShape::ring_call) and never under a decode round; Gemma 4's in whole pages,
+    // with a few spare ones for all the lanes, ring_pages).
     std::uint32_t sliding_layers         = 0;
     std::uint32_t sliding_kv_heads_total = 0;
     std::uint32_t sliding_key_dim        = 0;
