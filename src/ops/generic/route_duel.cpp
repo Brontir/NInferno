@@ -225,6 +225,10 @@ std::optional<Route> ring_of(const Problem& problem, const Weight& weight, std::
     return runs ? std::optional(ring) : std::nullopt;
 }
 
+bool takes_duels(const Ask& ask) {
+    return ask.policy == RoutePolicy::Relative && ask.profile == Profile::Speed;
+}
+
 bool followed(const std::optional<Route>& route) { return route && followed_by_companion(*route); }
 
 } // namespace
@@ -246,7 +250,13 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     const auto ruled = ring_verify_answer(ask, problem, weight);
     if (followed(ruled)) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
-    if (ranked.empty()) return menu;
+    // The ranking abstains (no race of this architecture, format or width): the call has the
+    // route it runs without a duel, which a shape's own kernel is still to be timed against.
+    if (ranked.empty()) {
+        if (takes_duels(ask) && supports(weight))
+            menu.routes.push_back(ruled ? *ruled : evidence_route(ask, problem, weight));
+        return menu;
+    }
     // Where the rule gives the ring tile the call and the ranking has no score of it, another
     // kernel can still be the faster one to eight tokens (a matrix of 1024 rows on an RTX 5070 Ti,
     // Q3_K on an RTX 3090). Past them none was.
@@ -821,10 +831,6 @@ std::optional<Route> winner_of(const Ask& ask, const Problem& problem, const Wei
     if (!duel || !duel->route) return std::nullopt;
     const auto menu = duel_menu(ask, problem, weight).routes;
     return std::ranges::find(menu, *duel->route) == menu.end() ? std::nullopt : duel->route;
-}
-
-bool takes_duels(const Ask& ask) {
-    return ask.policy == RoutePolicy::Relative && ask.profile == Profile::Speed;
 }
 
 } // namespace

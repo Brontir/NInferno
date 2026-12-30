@@ -357,16 +357,14 @@ DuelReport hold_duels(std::span<const RecordedCall> calls, const DuelLimits& lim
         rounds_us[g.width] += g.launches * call_us(g.call->problem, device_class());
         const ScopedRoundLanes lanes(g.lanes);
         g.menu = duel_menu(resolve_ask(g.width, false), g.call->problem, g.call->weights.front());
-        // Without another kernel to beat the call's there is no duel, and none of a call its
-        // rounds gave the tile.
-        if (g.menu.routes.size() <= (g.own() ? 0U : 1U) ||
-            given_tile(resolve_ask(g.width, false), g.call->problem, g.call->weights.front(),
-                       g.own()))
+        // No duel of a call its rounds gave the tile.
+        if (g.menu.routes.empty() || given_tile(resolve_ask(g.width, false), g.call->problem,
+                                                g.call->weights.front(), g.own()))
             continue;
         if (const auto known = answering_duel(g.key())) {
             ++report.known;
             report.known_changed += g.moved_by(*known);
-        } else {
+        } else if (g.own() || g.menu.routes.size() > 1) { // another kernel to beat the call's
             bids.push_back(bid_of(g, device_class()));
             groups.push_back(std::move(g));
         }

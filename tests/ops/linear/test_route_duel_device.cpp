@@ -335,8 +335,16 @@ int main() {
     const TempDir directory("ninferno-route-duel");
     start(directory.path(), "1.0");
     if (duel_menu_query(device, problem, kTokens, 1, false, 0).routes.size() < 2) {
-        std::cout << "the ranking scores nothing on this board: no duel to test\n";
-        return 77;
+        // The routes have no order to try; a shape's own kernel still duels the walk's.
+        std::cout << "the ranking scores nothing on this board: only the duels of own kernels\n";
+        cudaStream_t own_stream = nullptr;
+        cuda_check(cudaStreamCreate(&own_stream), "stream");
+        check_own_workspace();
+        check_line();
+        check_own(own_stream);
+        cuda_check(cudaStreamDestroy(own_stream), "destroy stream");
+        if (failures == 0) std::cout << "route duel on a device: ok\n";
+        return failures == 0 ? 0 : 1;
     }
     const auto selected = [&] {
         return *route_answer_query(device, problem.qtype, problem.policy, problem.epilogue,
