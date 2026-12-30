@@ -21,9 +21,9 @@ staged_prefill_unit_end(std::uint32_t cursor, std::uint32_t prompt_tokens,
 }
 
 // What one prefill call may leave of a prompt past the first capture frontier it runs over: so many
-// captures, and so many columns up to its end. Gemma 4's rings hold
-// that many rows past any frontier, for one lane at a time (StateImageDevicePool::widen_rings), and
-// the Program keeps a state for each stop (PrefillAheadLayout).
+// captures, and so many columns up to its end. Gemma 4's rings hold that many rows past any
+// frontier, for one lane at a time (StateImageDevicePool::widen_rings), and the Program keeps a
+// state for each stop (PrefillAheadLayout).
 inline constexpr std::uint32_t kPassedCaptures = 2;
 inline constexpr std::uint32_t kPassedColumns  = 255;
 
