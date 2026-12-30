@@ -1280,6 +1280,10 @@ void ProgramImpl::abort_materialization_transfers(
         if (transaction.transfer_submitted) {
             context_completion_.synchronize();
             record_materialization_transfer_observations(transaction);
+        } else if (transaction.state_restore || !transaction.text_restores.empty() ||
+                   !transaction.backend_restores.empty()) {
+            // A call failed between the first copy and the batch's event.
+            (void)cudaStreamSynchronize(device.transfer_stream);
         }
         if (transaction.state_restore) {
             state_store->abort_transfer(std::move(*transaction.state_restore));
