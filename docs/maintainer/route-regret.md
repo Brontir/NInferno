@@ -232,7 +232,9 @@ The duels are held before the served graphs are captured:
   the route that beats it gets the call (`registered_decision` in
   `src/ops/generic/registered_claim.h`, which every such op asks). Without a duel it keeps the
   calls of up to four tokens; from five on the ring tile has them, and what the tile's rule
-  leaves goes to the ranking, unless the shape's kernel won the duel. On a board without a BF16
+  leaves goes to the ranking, unless the shape's kernel won the duel. Where the ranking has no
+  word on the call (a build without a fit, as sm_70), the kernel is timed against the one route
+  the evidence walk gives. On a board without a BF16
   MMA (Turing) there is nothing to time: past one token these kernels take 2 to 5 times the
   best route's time there, and the generic path has their decode and verify calls outright.
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
@@ -243,7 +245,8 @@ The duels are held before the served graphs are captured:
   width that few rounds run is not worth the time of a start. Three seconds are the bound.
 - *How.* A row is four launches of a route, on another layer's weights each time (twelve of a
   weight under 8 MiB, one of a model's head), [as a round launches
-  it](#a-launch-as-a-round-runs-it). Two turns time a row of every route, two more those within
+  it](#a-launch-as-a-round-runs-it), and is launched once untimed: a graph's first launch copies
+  it to the device. Two turns time a row of every route, two more those within
   5 % of the best and the route the call takes without a duel, each turn with another route
   first.
 - *Who wins.* The route with the least time, if it gains at least 2 % on the one the call takes
