@@ -4,6 +4,7 @@
 #include "core/per_device.h"
 #include "models/common/verify_head.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "core/paged_kv_cache.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
 
@@ -397,8 +398,15 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
                 ? std::max<std::uint64_t>(std::min<std::uint64_t>(widest, model.state.ring_call),
                                           round)
                 : widest;
-        const std::uint64_t rows = model.window + ring_call - 1;
-        out.rings = sequences * rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
+        std::uint64_t rows = sequences * (model.window + ring_call - 1);
+        if (model.state.family == models::StateFamily::Gemma4) { // its rings lie in pages
+            const auto pages = models::qwen3_5::detail::ring_pages(
+                static_cast<std::uint32_t>(model.window), static_cast<std::uint32_t>(ring_call),
+                static_cast<std::uint32_t>(chunk), static_cast<std::uint32_t>(rung.max_context));
+            rows = sequences * pages.capacity +
+                   std::uint64_t{pages.spare_pages} * static_cast<std::uint64_t>(kPagedKVPageSize);
+        }
+        out.rings = rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
     }
     out.workspace = plan_workspace_estimate(model, rung, options, concurrency, nullptr,
                                             &out.workspace_basis);

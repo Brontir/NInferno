@@ -4,6 +4,7 @@
 #include "core/device.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <optional>
@@ -122,6 +123,11 @@ StateImageHostLayout plan_host_state_image(const StateImageSpec& spec) {
             ring.capacity > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())) {
             throw std::invalid_argument("StateImage ring geometry is invalid");
         }
+        if (ring.paged() ? ring.capacity % kPagedKVPageSize != 0 || ring.window == 0 ||
+                               ring.window > ring.capacity
+                         : ring.spare_pages != 0) {
+            throw std::invalid_argument("StateImage ring pages are invalid");
+        }
     }
     if (spec.dflash_local && (spec.dflash_local->layers == 0 || spec.dflash_local->kv_heads <= 0 ||
                               spec.dflash_local->head_dim <= 0)) {
@@ -226,24 +232,66 @@ std::vector<RowRun> live_rows(const KvRingSpec& spec, std::optional<std::uint64_
             RowRun{.first = 0, .count = start + count - capacity}};
 }
 
-// Copies the runs of one slot's ring plane [inner, capacity, kv_heads] (contiguous, as the Host
-// image holds it): one copy for the whole plane, else a 2D copy a run (its rows of every head).
-void copy_ring_rows(void* destination, const void* source, const Tensor& plane,
-                    std::uint32_t capacity, const std::vector<RowRun>& runs, cudaMemcpyKind kind,
-                    cudaStream_t stream) {
-    if (runs.size() == 1 && runs.front().first == 0 && runs.front().count == capacity) {
-        CUDA_CHECK(cudaMemcpyAsync(destination, source, plane.bytes(), kind, stream));
+// One slot's rows of a ring plane: `row` bytes a row, the capacity rows of a head side by side, the
+// next head `pitch` bytes on.
+struct SlotRows {
+    std::byte* data   = nullptr;
+    std::size_t row   = 0;
+    std::size_t pitch = 0;
+    std::size_t heads = 0;
+};
+
+SlotRows slot_rows(const KvRingSpec& spec, const Tensor& plane, std::int32_t slot) {
+    const std::size_t row = static_cast<std::size_t>(plane.ne[0]) * dtype_size(plane.dtype);
+    const auto heads      = static_cast<std::size_t>(spec.kv_heads);
+    const std::size_t own = row * spec.capacity;
+    auto* const base      = static_cast<std::byte*>(plane.data);
+    if (spec.paged()) {
+        return {base + static_cast<std::size_t>(slot) * own, row,
+                row * static_cast<std::size_t>(plane.ne[1]) * static_cast<std::size_t>(plane.ne[2]),
+                heads};
+    }
+    return {base + static_cast<std::size_t>(slot) * own * heads, row, own, heads};
+}
+
+// Copies the runs of rows of every head from one storage of a slot to another: one copy for a whole
+// slot whose heads lie side by side in both, else a 2D copy a run.
+void copy_ring_rows(const SlotRows& to, const SlotRows& from, std::uint32_t capacity,
+                    const std::vector<RowRun>& runs, cudaMemcpyKind kind, cudaStream_t stream) {
+    const std::size_t head = from.row * capacity;
+    if (runs.size() == 1 && runs.front().first == 0 && runs.front().count == capacity &&
+        to.pitch == head && from.pitch == head) {
+        CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, head * from.heads, kind, stream));
         return;
     }
-    const auto heads        = static_cast<std::size_t>(plane.ne[2]);
-    const std::size_t row   = plane.bytes() / (static_cast<std::size_t>(capacity) * heads);
-    const std::size_t pitch = row * capacity;
-    auto* const out         = static_cast<std::byte*>(destination);
-    const auto* const in    = static_cast<const std::byte*>(source);
     for (const RowRun& run : runs) {
-        CUDA_CHECK(cudaMemcpy2DAsync(out + run.first * row, pitch, in + run.first * row, pitch,
-                                     run.count * row, heads, kind, stream));
+        const std::size_t at = run.first * from.row;
+        CUDA_CHECK(cudaMemcpy2DAsync(to.data + at, to.pitch, from.data + at, from.pitch,
+                                     run.count * from.row, from.heads, kind, stream));
     }
+}
+
+// The same rows of a plane in a Host image, whose heads lie side by side.
+SlotRows host_rows(const SlotRows& like, std::byte* data, std::uint32_t capacity) {
+    return {data, like.row, like.row * capacity, like.heads};
+}
+
+// A ring plane of the Host image, layer after layer, in RingGroup::planes' order.
+struct HostPlane {
+    std::size_t offset      = 0;
+    std::size_t layer_bytes = 0;
+
+    [[nodiscard]] std::size_t at(std::size_t layer) const { return offset + layer * layer_bytes; }
+};
+
+std::vector<HostPlane> host_planes(const KvRingHostLayout& host, const KvRingSpec& spec) {
+    std::vector<HostPlane> out{{host.k.offset, host.layer_bytes},
+                               {host.v.offset, host.layer_bytes}};
+    if (spec.fp8) {
+        out.push_back({host.k_scale.offset, host.scale_layer_bytes});
+        out.push_back({host.v_scale.offset, host.scale_layer_bytes});
+    }
+    return out;
 }
 
 void validate_slot(std::int32_t slot, std::int32_t slot_count, const char* label) {
@@ -274,22 +322,38 @@ StateImageDeviceLayout plan_state_image_device_pool(LayoutBuilder& builder,
     for (const KvRingSpec& ring : spec.rings) {
         KvRingDeviceLayout& group = out.rings.emplace_back();
         group.spec                = ring;
+        const auto add_plane      = [&](DType dtype, std::int32_t width, const char* label) {
+            if (!ring.paged()) {
+                return builder.add_tensor(dtype,
+                                               {width, static_cast<std::int32_t>(ring.capacity),
+                                           ring.kv_heads, spec.linear.slot_count},
+                                               kStateImageAlignment, label);
+            }
+            const std::uint64_t pages =
+                static_cast<std::uint64_t>(spec.linear.slot_count) * ring.pages() +
+                ring.spare_pages;
+            if (pages > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) /
+                            kPagedKVPageSize) {
+                throw std::overflow_error("StateImage ring pages exceed int32 rows");
+            }
+            return builder.add_tensor(
+                dtype, {width, kPagedKVPageSize, static_cast<std::int32_t>(pages), ring.kv_heads},
+                kStateImageAlignment, label);
+        };
         for (std::uint32_t layer = 0; layer < ring.layers; ++layer) {
             for (auto* plane : {&group.k, &group.v}) {
-                plane->push_back(
-                    builder.add_tensor(ring.fp8 ? ops::kGemma4RowDtype : DType::BF16,
-                                       {ring.head_dim, static_cast<std::int32_t>(ring.capacity),
-                                        ring.kv_heads, spec.linear.slot_count},
-                                       kStateImageAlignment, "StateImage ring plane"));
+                plane->push_back(add_plane(ring.fp8 ? ops::kGemma4RowDtype : DType::BF16,
+                                           ring.head_dim, "StateImage ring plane"));
             }
             if (!ring.fp8) { continue; }
             for (auto* plane : {&group.k_scale, &group.v_scale}) {
-                plane->push_back(builder.add_tensor(
-                    DType::FP32,
-                    {1, static_cast<std::int32_t>(ring.capacity), ring.kv_heads,
-                     spec.linear.slot_count},
-                    kStateImageAlignment, "StateImage ring scale plane"));
+                plane->push_back(add_plane(DType::FP32, 1, "StateImage ring scale plane"));
             }
+        }
+        if (ring.paged()) {
+            group.table = builder.add_tensor(
+                DType::I32, {static_cast<std::int32_t>(ring.table_blocks), spec.linear.slot_count},
+                kStateImageAlignment, "StateImage ring table");
         }
     }
 
@@ -524,10 +588,31 @@ StateImageDevicePool::StateImageDevicePool(DeviceSpan backing, const StateImageD
                 bound.v_scale.push_back(group.v_scale[layer].bind(backing));
             }
             for (const Tensor* plane : bound.planes(layer)) {
-                if (plane->ne[3] != slot_count_) {
+                const bool fits =
+                    group.spec.paged()
+                        ? plane->ne[1] == kPagedKVPageSize && plane->ne[3] == group.spec.kv_heads &&
+                              static_cast<std::uint32_t>(plane->ne[2]) ==
+                                  static_cast<std::uint32_t>(slot_count_) * group.spec.pages() +
+                                      group.spec.spare_pages
+                        : plane->ne[3] == slot_count_;
+                if (!fits) {
                     throw std::invalid_argument("StateImage ring slots do not match the pool");
                 }
             }
+        }
+        if (group.table.has_value() != group.spec.paged()) {
+            throw std::invalid_argument("StateImage ring table does not match its rings");
+        }
+        if (group.table) {
+            bound.table = group.table->bind(backing);
+            std::vector<std::int32_t> table;
+            table.reserve(static_cast<std::size_t>(slot_count_) * group.spec.table_blocks);
+            for (std::int32_t slot = 0; slot < slot_count_; ++slot) {
+                const auto row = places_of(bound, slot, 0, group.spec.table_blocks);
+                table.insert(table.end(), row.begin(), row.end());
+            }
+            CUDA_CHECK(cudaMemcpy(bound.table.data, table.data(), bound.table.bytes(),
+                                  cudaMemcpyHostToDevice));
         }
     }
     if (layout.history) {
@@ -582,21 +667,174 @@ StateImageDevicePool::RingPlanes StateImageDevicePool::ring_planes(std::size_t g
     return out;
 }
 
+const Tensor& StateImageDevicePool::ring_table(std::size_t group) const {
+    return rings_.at(group).table;
+}
+
+std::uint32_t StateImageDevicePool::ring_rows(std::size_t group, std::int32_t slot) const {
+    const KvRingSpec& spec = rings_.at(group).spec;
+    return spec.paged() && wide_.slot == slot ? wide_.rows : spec.capacity;
+}
+
+std::int32_t StateImageDevicePool::RingGroup::page_of(std::int32_t slot,
+                                                      std::uint32_t block) const {
+    return slot * static_cast<std::int32_t>(spec.pages()) +
+           static_cast<std::int32_t>(block % spec.pages());
+}
+
+void StateImageDevicePool::RingGroup::bind(std::int32_t slot, std::uint32_t first,
+                                           const std::vector<std::int32_t>& pages,
+                                           cudaStream_t stream) const {
+    if (pages.empty()) { return; }
+    auto* const row =
+        static_cast<std::int32_t*>(table.data) + static_cast<std::size_t>(slot) * spec.table_blocks;
+    CUDA_CHECK(cudaMemcpyAsync(row + first, pages.data(), pages.size() * sizeof(std::int32_t),
+                               cudaMemcpyHostToDevice, stream));
+}
+
+std::vector<std::int32_t> StateImageDevicePool::places_of(const RingGroup& ring, std::int32_t slot,
+                                                          std::uint32_t first,
+                                                          std::uint32_t count) const {
+    std::vector<std::int32_t> out(count);
+    for (std::uint32_t i = 0; i < count; ++i) { out[i] = ring.page_of(slot, first + i); }
+    return out;
+}
+
+std::int32_t StateImageDevicePool::wide_page(const RingGroup& ring, std::int32_t slot,
+                                             std::uint32_t at) const {
+    const std::uint32_t own = ring.spec.pages();
+    return at < own
+               ? ring.page_of(slot, at)
+               : slot_count_ * static_cast<std::int32_t>(own) + static_cast<std::int32_t>(at - own);
+}
+
+void StateImageDevicePool::bind_wide(std::int32_t slot, bool in_place, cudaStream_t stream) const {
+    const RingGroup& ring           = rings_.front();
+    const auto blocks               = static_cast<std::uint32_t>(wide_.at.size());
+    std::vector<std::int32_t> pages = places_of(ring, slot, wide_.first_block, blocks);
+    for (std::uint32_t i = 0; i < blocks && !in_place; ++i) {
+        pages[i] = wide_page(ring, slot, wide_.at[i]);
+    }
+    ring.bind(slot, wide_.first_block, pages, stream);
+}
+
+void StateImageDevicePool::widen_rings(std::int32_t slot, std::uint64_t first, std::uint64_t end,
+                                       cudaStream_t stream) {
+    validate_slot(slot, slot_count(), "StateImage wide ring slot is out of range");
+    release_wide_rings(stream);
+    for (const RingGroup& ring : rings_) {
+        const KvRingSpec& spec = ring.spec;
+        if (!spec.paged() || first >= end) { continue; }
+        const std::uint64_t oldest = first >= spec.window ? first - spec.window + 1 : 0;
+        const std::uint64_t rows   = end - oldest;
+        if (rows <= spec.capacity) { continue; }
+        if (rings_.size() != 1) { throw std::logic_error("only one group of rings widens"); }
+        // From the block that takes the place of the oldest one read.
+        const auto oldest_block = static_cast<std::uint32_t>(oldest / kPagedKVPageSize);
+        const auto last         = static_cast<std::uint32_t>((end - 1) / kPagedKVPageSize);
+        if (rows > spec.capacity + std::uint64_t{spec.spare_pages} * kPagedKVPageSize ||
+            last >= spec.table_blocks) {
+            throw std::logic_error("a prefill call past a capture needs more pages than are spare");
+        }
+        wide_ = {.slot        = slot,
+                 .first_block = oldest_block + spec.pages(),
+                 .rows        = static_cast<std::uint32_t>(rows)};
+        for (std::uint32_t block = wide_.first_block; block <= last; ++block) {
+            // So many rows touch a page more only where the last one ends before the row at which
+            // the oldest is read.
+            const std::uint32_t index = block - wide_.first_block;
+            wide_.at.push_back(index < spec.spare_pages ? spec.pages() + index
+                                                        : oldest_block % spec.pages());
+        }
+        bind_wide(slot, false, stream);
+    }
+}
+
+std::size_t StateImageDevicePool::ring_page_bytes() const {
+    if (rings_.empty() || !rings_.front().spec.paged()) { return 0; }
+    const Tensor& plane = rings_.front().k.front();
+    return plane.bytes() / static_cast<std::size_t>(plane.ne[2]);
+}
+
+void StateImageDevicePool::narrow_rings(std::int32_t slot, std::uint64_t frontier,
+                                        DeviceSpan scratch, cudaStream_t stream) {
+    if (wide_.slot != slot || slot < 0) { return; }
+    const RingGroup& ring   = rings_.front();
+    const std::uint32_t own = ring.spec.pages();
+    // Page `from` of every plane to page `to`, and the other way round.
+    const auto move = [&](std::int32_t from, std::int32_t to, bool swap) {
+        if (swap && scratch.bytes < ring_page_bytes()) {
+            throw std::logic_error("StateImage ring pages need room to change places");
+        }
+        for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
+            for (const Tensor* plane : ring.planes(layer)) {
+                const auto heads       = static_cast<std::size_t>(plane->ne[3]);
+                const std::size_t page = plane->bytes() / (plane->ne[2] * heads);
+                const std::size_t pool = page * static_cast<std::size_t>(plane->ne[2]);
+                auto* const base       = static_cast<std::byte*>(plane->data);
+                const SlotRows a{base + from * page, page, pool, heads};
+                const SlotRows b{base + to * page, page, pool, heads};
+                const SlotRows kept{static_cast<std::byte*>(scratch.data), page, page, heads};
+                const std::vector<RowRun> whole{{.first = 0, .count = 1}};
+                if (swap) { copy_ring_rows(kept, b, 1, whole, cudaMemcpyDeviceToDevice, stream); }
+                copy_ring_rows(b, a, 1, whole, cudaMemcpyDeviceToDevice, stream);
+                if (swap) { copy_ring_rows(a, kept, 1, whole, cudaMemcpyDeviceToDevice, stream); }
+            }
+        }
+    };
+    // A block goes to its place once it holds a row below the frontier: the one it takes the place
+    // of, a ring's worth before, is then behind the window. From the last on, so that the one that
+    // lies in another's place has left it where it goes too.
+    bool left = false;
+    for (std::size_t i = wide_.at.size(); i-- > 0;) {
+        const std::uint32_t block = wide_.first_block + static_cast<std::uint32_t>(i);
+        if (std::uint64_t{block} * kPagedKVPageSize >= frontier) {
+            left = true;
+            continue;
+        }
+        const std::uint32_t place = block % own;
+        if (wide_.at[i] == place) { continue; }
+        const auto other = std::find(wide_.at.begin(), wide_.at.end(), place);
+        move(wide_page(ring, slot, wide_.at[i]), wide_page(ring, slot, place),
+             other != wide_.at.end());
+        if (other != wide_.at.end()) { *other = wide_.at[i]; }
+        wide_.at[i] = place;
+    }
+    bind_wide(slot, !left, stream);
+    if (!left) { wide_ = {}; }
+}
+
+void StateImageDevicePool::release_wide_rings(cudaStream_t stream) {
+    if (wide_.slot < 0) { return; }
+    bind_wide(wide_.slot, true, stream);
+    wide_ = {};
+}
+
 void StateImageDevicePool::copy_rings(std::int32_t source, std::int32_t destination,
                                       cudaStream_t stream) {
     validate_slot(source, slot_count(), "StateImage ring copy source is out of range");
     validate_slot(destination, slot_count(), "StateImage ring copy destination is out of range");
     if (source == destination) { return; }
     for (const RingGroup& ring : rings_) {
+        const std::vector<RowRun> whole = live_rows(ring.spec, std::nullopt);
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
             for (const Tensor* plane : ring.planes(layer)) {
-                const Tensor from = plane->slice(3, source, 1);
-                const Tensor to   = plane->slice(3, destination, 1);
-                CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, to.bytes(), cudaMemcpyDeviceToDevice,
-                                           stream));
+                copy_ring_rows(slot_rows(ring.spec, *plane, destination),
+                               slot_rows(ring.spec, *plane, source), ring.spec.capacity, whole,
+                               cudaMemcpyDeviceToDevice, stream);
             }
         }
     }
+    if (wide_.slot == destination) { release_wide_rings(stream); }
+}
+
+void StateImageDevicePool::pass_wide_rings(std::int32_t source, std::int32_t destination,
+                                           cudaStream_t stream) {
+    if (wide_.slot != source || source < 0) { return; }
+    // The destination has the source's own pages as they are; the spare ones are its from now on.
+    bind_wide(destination, false, stream);
+    bind_wide(source, true, stream);
+    wide_.slot = destination;
 }
 
 Tensor StateImageDevicePool::continuation_hidden_slot(std::int32_t slot) const {
@@ -622,8 +860,9 @@ void StateImageDevicePool::fill_slot(std::int32_t slot, unsigned char value, cud
     for (const RingGroup& ring : rings_) {
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
             for (const Tensor* plane : ring.planes(layer)) {
-                const Tensor part = plane->slice(3, slot, 1);
-                CUDA_CHECK(cudaMemsetAsync(part.data, value, part.bytes(), stream));
+                const SlotRows part = slot_rows(ring.spec, *plane, slot);
+                CUDA_CHECK(cudaMemset2DAsync(part.data, part.pitch, value,
+                                             part.row * ring.spec.capacity, part.heads, stream));
             }
         }
     }
@@ -747,22 +986,15 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
         const KvRingHostLayout& host = host_layout_.rings[group];
         const std::vector<RowRun> runs = live_rows(ring.spec, frontier);
         const std::uint32_t capacity   = ring.spec.capacity;
+        const std::vector<HostPlane> planes = host_planes(host, ring.spec);
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
-            const Tensor k = ring.k[layer].slice(3, source, 1);
-            const Tensor v = ring.v[layer].slice(3, source, 1);
-            copy_ring_rows(byte_offset(destination.data, host.k.offset + layer * host.layer_bytes),
-                           k.data, k, capacity, runs, cudaMemcpyDeviceToHost, stream);
-            copy_ring_rows(byte_offset(destination.data, host.v.offset + layer * host.layer_bytes),
-                           v.data, v, capacity, runs, cudaMemcpyDeviceToHost, stream);
-            if (!ring.spec.fp8) { continue; }
-            const Tensor k_scale = ring.k_scale[layer].slice(3, source, 1);
-            const Tensor v_scale = ring.v_scale[layer].slice(3, source, 1);
-            copy_ring_rows(
-                byte_offset(destination.data, host.k_scale.offset + layer * host.scale_layer_bytes),
-                k_scale.data, k_scale, capacity, runs, cudaMemcpyDeviceToHost, stream);
-            copy_ring_rows(
-                byte_offset(destination.data, host.v_scale.offset + layer * host.scale_layer_bytes),
-                v_scale.data, v_scale, capacity, runs, cudaMemcpyDeviceToHost, stream);
+            const std::vector<const Tensor*> own = ring.planes(layer);
+            for (std::size_t i = 0; i < own.size(); ++i) {
+                const SlotRows from = slot_rows(ring.spec, *own[i], source);
+                auto* const to      = byte_offset(destination.data, planes[i].at(layer));
+                copy_ring_rows(host_rows(from, to, capacity), from, capacity, runs,
+                               cudaMemcpyDeviceToHost, stream);
+            }
         }
     }
 }
@@ -813,24 +1045,17 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
         const KvRingHostLayout& host = host_layout_.rings[group];
         const std::vector<RowRun> runs = live_rows(ring.spec, frontier);
         const std::uint32_t capacity   = ring.spec.capacity;
+        const std::vector<HostPlane> planes = host_planes(host, ring.spec);
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
-            const Tensor k = ring.k[layer].slice(3, destination, 1);
-            const Tensor v = ring.v[layer].slice(3, destination, 1);
-            copy_ring_rows(k.data, byte_offset(source.data, host.k.offset + layer * host.layer_bytes),
-                           k, capacity, runs, cudaMemcpyHostToDevice, stream);
-            copy_ring_rows(v.data, byte_offset(source.data, host.v.offset + layer * host.layer_bytes),
-                           v, capacity, runs, cudaMemcpyHostToDevice, stream);
-            if (!ring.spec.fp8) { continue; }
-            const Tensor k_scale = ring.k_scale[layer].slice(3, destination, 1);
-            const Tensor v_scale = ring.v_scale[layer].slice(3, destination, 1);
-            copy_ring_rows(
-                k_scale.data,
-                byte_offset(source.data, host.k_scale.offset + layer * host.scale_layer_bytes),
-                k_scale, capacity, runs, cudaMemcpyHostToDevice, stream);
-            copy_ring_rows(
-                v_scale.data,
-                byte_offset(source.data, host.v_scale.offset + layer * host.scale_layer_bytes),
-                v_scale, capacity, runs, cudaMemcpyHostToDevice, stream);
+            const std::vector<const Tensor*> own = ring.planes(layer);
+            for (std::size_t i = 0; i < own.size(); ++i) {
+                const SlotRows to = slot_rows(ring.spec, *own[i], destination);
+                // (read only: the runs are copied from it)
+                auto* const from =
+                    const_cast<std::byte*>(byte_offset(source.data, planes[i].at(layer)));
+                copy_ring_rows(to, host_rows(to, from, capacity), capacity, runs,
+                               cudaMemcpyHostToDevice, stream);
+            }
         }
     }
 }

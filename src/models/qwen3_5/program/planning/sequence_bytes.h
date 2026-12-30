@@ -157,4 +157,16 @@ void plan_graph_allowance(SequencePlanImpl& plan, bool graph_memory_held);
 [[nodiscard]] std::uint32_t ring_widest_call(std::uint32_t ring_call,
                                              const SequencePlanImpl& plan) noexcept;
 
+// Rings kept in pages (KvRingSpec::table_blocks): a slot's rows, whole pages of them, and the pages
+// spare for all the slots, which hold what a prefill call reads and leaves past a capture
+// (joined_prefill_call) where a slot's own cannot.
+struct RingPages {
+    std::uint32_t capacity    = 0;
+    std::uint32_t spare_pages = 0;
+};
+
+// `widest_call`: ring_widest_call's; `chunk`: the prefill chunk.
+[[nodiscard]] RingPages ring_pages(std::uint32_t window, std::uint32_t widest_call,
+                                   std::uint32_t chunk, std::uint32_t context);
+
 } // namespace ninferno::models::qwen3_5::detail

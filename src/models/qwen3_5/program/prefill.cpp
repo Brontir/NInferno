@@ -1282,7 +1282,13 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         const StateImageSelectors selectors = state_selectors(sequence);
         if (sequence.state.fork_pending) {
             state_images->copy_rings(selectors.source, selectors.destination, device.stream);
+            state_images->pass_wide_rings(selectors.source, selectors.destination, device.stream);
             settle_state_fork(sequence);
+        }
+        if (const std::size_t page = state_images->ring_page_bytes()) {
+            auto scope           = work.scope();
+            const DeviceSpan own = work.alloc_bytes(page);
+            state_images->narrow_rings(selectors.destination, stop, own, device.stream);
         }
         if (prefill_ahead->recurrent) {
             state_images->linear().copy_slot_from(*prefill_ahead->recurrent, slot,
@@ -1316,6 +1322,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     };
     try {
         if (staged.ahead) { return take_stop(); }
+        // A request that ended before it had taken its stops leaves its rings on the spare pages.
+        if (std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
+                return other.prefill && other.prefill->ahead;
+            })) {
+            state_images->release_wide_rings(device.stream);
+        }
         if (staged.next_capture < staged.capture_groups.size() &&
             staged.capture_groups[staged.next_capture].frontier == staged.cursor) {
             if (staged.cursor != staged.base ||

@@ -582,8 +582,23 @@ private:
     [[nodiscard]] std::vector<ops::Gemma4KvLayer> sequence_bindings(program::PrefillContext& state,
                                                                     std::int32_t slot,
                                                                     Tensor& rows) const {
-        return program::ring_decoder_sequence_bindings(
-            state, slot, rows, [&](const auto&... args) { return bindings(args...); });
+        return held_by(
+            state, slot,
+            program::ring_decoder_sequence_bindings(
+                state, slot, rows, [&](const auto&... args) { return bindings(args...); }));
+    }
+
+    // The bindings of image `slot`, whose rings may keep more than their own rows while a call
+    // has run past a capture (StateImageDevicePool::widen_rings).
+    [[nodiscard]] static std::vector<ops::Gemma4KvLayer>
+    held_by(const program::PrefillContext& state, std::int32_t slot,
+            std::vector<ops::Gemma4KvLayer> layers) {
+        for (ops::Gemma4KvLayer& layer : layers) {
+            if (layer.ring_rows == 0) { continue; }
+            layer.ring_rows =
+                static_cast<std::int32_t>(state.execution.state_images.ring_rows(0, slot));
+        }
+        return layers;
     }
 
     // The same sequence as `count` batch rows, for a call that goes on with some of its tokens
@@ -597,9 +612,11 @@ private:
         CUDA_CHECK(cudaMemcpyAsync(rows.data, host.data(), rows.bytes(), cudaMemcpyHostToDevice,
                                    core.device.stream));
         const Tensor row_table = state.text_kv.layer_view(0).block_table;
-        return bindings(state.text_cache, core.state_images,
-                        Tensor(row_table.data, DType::I32, {row_table.ne[0], 1}),
-                        rows.slice(1, 0, 1).view({count}), rows.slice(1, 1, 1).view({count}));
+        return held_by(state, slot,
+                       bindings(state.text_cache, core.state_images,
+                                Tensor(row_table.data, DType::I32, {row_table.ne[0], 1}),
+                                rows.slice(1, 0, 1).view({count}),
+                                rows.slice(1, 1, 1).view({count})));
     }
 
     // Drafts `extent` tokens for one sequence into the prefill proposal: the first step reads the
@@ -865,6 +882,10 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
     if (state.state_source_slot != state.state_destination_slot) {
         // A fork's first write: the destination takes the source's rings, then runs in place.
         core.state_images.copy_rings(state.state_source_slot, state.state_destination_slot, s);
+    }
+    if (!state.passed_frontiers.empty()) {
+        core.state_images.widen_rings(state.state_destination_slot, state.passed_frontiers.front(),
+                                      std::uint64_t{base} + len, s);
     }
     auto [device_ids, positions] = program::upload_prefill_text(core, ids, call);
     Tensor rows       = core.work.alloc(DType::I32, {2});

@@ -800,14 +800,19 @@ int run_move(std::uint32_t seed) {
 // soft tokens, one call that sees all of itself, against the same call over a ring with room for it
 // (the outputs alone: the two rings differ in size). The calls of heads of 256 over FP8 rows go
 // both ways, as on a board of one SM, in items of 64 rows, and as on one of 4,096, in items of 16.
+// The same over a ring of pages (Gemma4KvLayer::ring_rows), scattered in a pool; and then decode
+// calls over what each storage was left, their rows written past its turn.
 int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool block,
                   std::uint32_t seed) {
     constexpr int kImages = 3, kImage = 1, kStep = 256;
     std::mt19937 rng(seed);
     const std::size_t column_kv = static_cast<std::size_t>(g.Hkv) * g.D;
     const std::size_t column_q  = static_cast<std::size_t>(g.Hq) * g.D;
-    Row row{context, random_bits((context + tokens) * column_kv, rng),
-            random_bits((context + tokens) * column_kv, rng), random_bits(tokens * column_q, rng)};
+    const std::vector<int> steps_after{1, 6, 16};
+    const int after = 23; // the tokens of those calls
+    Row row{context, random_bits((context + tokens + after) * column_kv, rng),
+            random_bits((context + tokens + after) * column_kv, rng),
+            random_bits((tokens + after) * column_q, rng)};
 
     struct Rows { // k, v, then their scales
         std::vector<GuardedDeviceBuffer> buffers;
@@ -842,33 +847,64 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
         return out;
     };
     auto dimage = upload(std::vector<int>{kImage});
-    std::vector<int> positions(tokens);
+    std::vector<int> positions(tokens + after);
     std::iota(positions.begin(), positions.end(), context);
     auto dq = upload(row.q), dp = upload(positions);
-    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, tokens});
-    const Tensor p(dp.data(), DType::I32, {tokens});
-    WorkspaceArena workspace(256);
-    const auto run = [&](bool apart, std::vector<std::vector<std::uint8_t>>& planes,
+    const Tensor q(dq.data(), DType::BF16, {g.D, g.Hq, tokens + after});
+    const Tensor p(dp.data(), DType::I32, {tokens + after});
+    WorkspaceArena workspace(std::size_t(64) << 20);
+    // The ring of pages: 65 rows beside the window, in any order among the pool's.
+    const int pages = (g.window + 64 + 63) / 64, pool = pages * kImages + 2;
+    std::vector<int> shuffled(pool);
+    std::iota(shuffled.begin(), shuffled.end(), 0);
+    std::shuffle(shuffled.begin(), shuffled.end(), rng);
+    const int blocks = (context + tokens + after + 63) / 64;
+    std::vector<int> tables(static_cast<std::size_t>(blocks) * kImages);
+    for (int i = 0; i < kImages; ++i) {
+        for (int b = 0; b < blocks; ++b) {
+            tables[i * blocks + b] = shuffled[i * pages + b % pages];
+        }
+    }
+    auto dtables = upload(tables);
+    enum class Kind { Ring, Apart, Pages };
+    const auto run = [&](Kind kind, std::vector<std::vector<std::uint8_t>>& planes,
                          std::vector<std::uint16_t>& output) {
+        const bool apart  = kind != Kind::Ring;
         const int step    = block && !apart ? tokens : kStep; // the widest call the ring holds
         Rows ring         = storage(g.window + step - 1, kImages);
+        if (kind == Kind::Pages) {
+            ring                  = storage(64 * pool, 1);
+            const auto head_major = [&](const Tensor& plane) {
+                return Tensor(plane.data, plane.dtype, {g.D, 64, pool, g.Hkv});
+            };
+            ring.layer.k = head_major(ring.layer.k);
+            ring.layer.v = head_major(ring.layer.v);
+            for (Tensor* scale : {&ring.layer.k_scale, &ring.layer.v_scale}) {
+                if (scale->data != nullptr) { *scale = scale->view({64, pool, g.Hkv}); }
+            }
+            ring.layer.block_tables = Tensor(dtables.data(), DType::I32, {blocks, kImages});
+            ring.layer.ring_rows    = 64 * pages;
+        }
         ring.layer.rows   = Tensor(dimage.data(), DType::I32, {1});
+        bool causal       = false; // the calls after a block are
         const auto attend = [&](int first, int count, const ops::Gemma4KvLayer* call_rows,
                                 Tensor out) {
             ops::gemma4_attention(
                 q.slice(2, first, count), p.slice(0, first, count), ring.layer, 1.0F,
-                {static_cast<std::uint32_t>(context + tokens), count, true}, workspace, out,
-                nullptr, block ? ops::Gemma4AttentionMask::Block : ops::Gemma4AttentionMask::Causal,
+                {static_cast<std::uint32_t>(context + first + count), count, true}, workspace, out,
+                nullptr,
+                block && !causal ? ops::Gemma4AttentionMask::Block
+                                 : ops::Gemma4AttentionMask::Causal,
                 nullptr, nullptr, call_rows);
         };
-        GuardedDeviceBuffer out(tokens * column_q * 2);
-        Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens});
+        GuardedDeviceBuffer out((tokens + after) * column_q * 2);
+        Tensor o(out.data(), DType::BF16, {g.D, g.Hq, tokens + after});
         fill(g, row, 0, context, kStep, ring.layer);
         if (apart) {
             Rows own = storage(tokens + context % 3, 1);
             fill(g, row, context, context + tokens, tokens, own.layer);
-            attend(0, tokens, &own.layer, o);
-            ops::gemma4_kv_copy(own.layer, ring.layer, p, nullptr);
+            attend(0, tokens, &own.layer, o.slice(2, 0, tokens));
+            ops::gemma4_kv_copy(own.layer, ring.layer, p.slice(0, 0, tokens), nullptr);
             cuda_synchronize();
         } else {
             const int steps = (tokens + step - 1) / step;
@@ -879,10 +915,21 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
                 at += n;
             }
         }
-        output       = download<std::uint16_t>(out, tokens * column_q);
-        int failures = out.verify_guards("call rows out");
+        int failures = 0;
         for (const GuardedDeviceBuffer& buffer : ring.buffers) {
             planes.push_back(download<std::uint8_t>(buffer, buffer.bytes()));
+        }
+        int at = tokens;
+        for (const int n : steps_after) {
+            fill(g, row, context + at, context + at + n, n, ring.layer);
+            const auto mask = std::exchange(causal, true);
+            attend(at, n, nullptr, o.slice(2, at, n));
+            causal = mask;
+            at += n;
+        }
+        output = download<std::uint16_t>(out, (tokens + after) * column_q);
+        failures += out.verify_guards("call rows out");
+        for (const GuardedDeviceBuffer& buffer : ring.buffers) {
             failures += buffer.verify_guards("call rows planes");
         }
         return failures;
@@ -896,19 +943,23 @@ int run_call_rows(const Geometry& g, int context, int tokens, bool codes, bool b
     int failures = 0;
     for (const int slots : both ? std::vector<int>{1, 4096} : std::vector<int>{0}) {
         ops::detail::gemma4_prompt_set_slots(slots);
-        for (const bool apart : {false, true}) {
+        for (const Kind kind : {Kind::Ring, Kind::Apart, Kind::Pages}) {
             std::vector<std::vector<std::uint8_t>> planes;
             std::vector<std::uint16_t> output;
-            failures += run(apart, planes, output);
+            failures += run(kind, planes, output);
             if (first.empty()) {
                 first        = std::move(output);
                 first_planes = std::move(planes);
                 continue;
             }
-            const std::string which = label + (apart ? ", its rows apart" : "") +
+            const std::string which = label +
+                                      (kind == Kind::Apart   ? ", its rows apart"
+                                       : kind == Kind::Pages ? ", over pages"
+                                                             : "") +
                                       (both ? ", on " + std::to_string(slots) + " SMs" : "");
             failures += compare(which, output, first);
-            if (!block && planes != first_planes) {
+            // (the pages' order is their own: the calls after read what they hold)
+            if (!block && kind != Kind::Pages && planes != first_planes) {
                 std::cerr << which << ": the lane's planes differ\n";
                 ++failures;
             }
