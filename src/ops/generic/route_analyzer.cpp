@@ -1648,7 +1648,37 @@ std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, co
 }
 
 std::optional<double> price(const Card& c, const Call& call, std::string_view route,
-                            const Settings& s, bool issue = false, bool finite_launch = false) {
+                            const Settings& s, bool issue = false, bool finite_launch = false);
+
+// ---- the staged tile of BF16 weights (generic_staged.cuh) ----
+
+// The tokens a staged route takes in a pass, 0 for another family's.
+int staged_tokens_of(std::string_view route) {
+    const auto r = detail::generic::parse_route(route);
+    return r && r->family == detail::generic::Family::StagedMma
+               ? detail::generic::staged_schedule_info(r->schedule).tokens
+               : 0;
+}
+
+// A pass reads the weight once for all its tokens, and at BF16's bytes that is its time: raced on
+// eight boards, matrices of 256 MB and more take 0 to 4 % longer over 64 tokens than over 32, at
+// 1.08 to 1.18 times the memory's time. So does the register MMA over the 32 tokens of its
+// four-tile strip, whose price a pass takes. Past them that strip reads the weight again, and the
+// staged tile does not: an output head of a round of 48 rows was priced at twice its time (#2254).
+std::optional<double> price_staged(const Card& c, const Call& call, int tokens, const Settings& s) {
+    constexpr int kStrip = 32;
+    std::optional<double> pass;
+    for (const std::string_view strip : {"rmma.m1.n4.w1x8", "rmma.m1.n4.w1x4"}) {
+        Call one   = call;
+        one.tokens = std::min(call.tokens, kStrip);
+        if (const auto t = price(c, one, strip, s); t && (!pass || *t < *pass)) { pass = t; }
+    }
+    if (!pass) return std::nullopt;
+    return *pass * ((std::max(call.tokens, 1) + tokens - 1) / tokens);
+}
+
+std::optional<double> price(const Card& c, const Call& call, std::string_view route,
+                            const Settings& s, bool issue, bool finite_launch) {
     const FormatRow* fr = format_row(call.qtype);
     if (fr == nullptr) return std::nullopt;
     const double n = call.n, k = call.k, T = std::max<double>(call.tokens, 1.0);
@@ -1656,6 +1686,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
     const Epilogue ep = call.epilogue;
     const double bits = fr->bits, sets = ep == Epilogue::SwiGlu ? 2.0 : 1.0;
     if (ik % format_k(call.qtype) != 0) return std::nullopt;
+    if (const int tokens = staged_tokens_of(route)) return price_staged(c, call, tokens, s);
     if (const auto m = parse_rmma(route)) {
         const auto codec = codec_of(call.qtype);
         if (!codec || ik % detail::generic::k_multiple(*codec) != 0) return std::nullopt;
