@@ -287,7 +287,7 @@ struct SpeculativeOptions {
     std::vector<SureChains> sure_chains;
     // Each request's result keeps its rounds of chains that stopped themselves
     // (SpeculativeStats::chains): for the tune, which replays them at other floors.
-    bool keep_chains = false;
+    bool keep_chains           = false;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the

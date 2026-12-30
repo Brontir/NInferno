@@ -1087,7 +1087,8 @@ std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfi
         if (over == priced->second.end() || over->second <= 0 || mix.empty()) {
             return std::nullopt;
         }
-        return std::clamp(std::pow(over->second * tokens_of(mix) / 0.7, 0.4), 0.05, 0.95);
+        return std::clamp(std::pow(over->second * tokens_of(mix) / 0.7, 0.4), kLeastChainFloor,
+                          kMostChainFloor);
     }
     return std::nullopt;
 }

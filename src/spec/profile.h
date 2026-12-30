@@ -484,8 +484,13 @@ struct ColumnsServed {
 //     (c x E / 0.7)^0.4,
 //
 // flat around it: a floor 0.15 off costs at most 1 % of the time. E is the mix's, as
-// priced_side_drafts has it. nullopt where the draft is not priced, or nothing is known of the
+// priced_side_drafts has it. That was found where a draft costs a twentieth of a round. Where it
+// costs a quarter the law reaches its end: RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS, forty questions, a
+// floor of 0.95 2.9 % slower than chains that never stop. So a tune that kept its chains
+// (Profile::chains) says it itself: of the floors they were cut at, the one of the least time by
+// this card's prices. nullopt where the draft is not priced, or nothing is known of the
 // chain's rounds.
+inline constexpr double kLeastChainFloor = 0.05, kMostChainFloor = 0.95; // the law's ends
 [[nodiscard]] std::optional<double>
 priced_chain_floor(const Profile& profile, const SpecConfig& config, std::int32_t streams);
 
