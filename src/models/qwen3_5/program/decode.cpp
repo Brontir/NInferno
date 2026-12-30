@@ -1220,8 +1220,8 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
                                                  capacity - sequence.execution_frontier - 1});
         mtp_host_ingress->anchors[row]        = sequence.ledger.back();
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
-        mtp_host_ingress->remaining_budgets[row] = checked_i32(
-            part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
+        mtp_host_ingress->remaining_budgets[row] =
+            checked_i32(part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
         // The row's columns go to the likeliest places of its drafter's chain, its copy's and
         // beside them (choose_draft_columns). A row with a token mask (the mask rows follow its
         // chain) or a drafter that weighs no other tokens verifies a chain alone, the drafter's

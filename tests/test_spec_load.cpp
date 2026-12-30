@@ -206,7 +206,7 @@ int main() {
                "the chains recorded choose the floor");
         p.stopped_price["mtp:3"] = {{0.9}, {0.95}, {1.0}};
         expect(near(floor("mtp:3"), 0.2, 1e-9), "short rounds as dear as long ones: no stop");
-        p.stopped_price["mtp:3"] = {{0.5}, {0.8}, {1.0}};
+        p.stopped_price["mtp:3"]     = {{0.5}, {0.8}, {1.0}};
         const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
         expect(near(code.over, 0.75, 1e-9) && near(code.yield, 0.8, 1e-6), "a section's own");
         expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
