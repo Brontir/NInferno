@@ -859,6 +859,7 @@ public:
     const std::uint32_t copy_min_match;
     const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
     const std::vector<SureChains> sure_chains;            // SpeculativeOptions::sure_chains
+    const bool keep_chains;                               // SpeculativeOptions::keep_chains
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit

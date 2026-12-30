@@ -22,6 +22,7 @@
 // much as plain decode of what they emit (seconds per round / plain seconds per token).
 
 #include "ninferno/types.h"
+#include "spec/chain_cuts.h"
 #include "spec/config.h"
 #include "spec/engine_support.h"
 #include "spec/proposal_rows.h"
@@ -197,6 +198,9 @@ struct Profile {
     ProposalRows proposal_rows;
     std::string created;
     std::string settings; // engine settings the tune ran with (context, chunk, KV codec)
+    // What its MTP drafter's chains give where they stop themselves, by section of the corpus: its
+    // text at each floor ("chains"). Empty: no MTP drafter, or a tune before it was recorded.
+    std::map<std::string, std::vector<ChainCut>> chains;
     double tune_seconds = 0;
     Choice overall, thinking, non_thinking;
     // Absent when the tune did not know the serving Engine, or it runs every chosen configuration.
@@ -231,6 +235,11 @@ struct Profile {
     // then that of the round a server runs (columns_served), in the measurements, the scales below
     // and all that is chosen by them. Not written to a profile file.
     bool draft_columns = false;
+    // Whether the chains of a launch of one row stop themselves (EngineSupport::stops_chains): one
+    // request's round, its tokens and its time, is then that of the chains at the floor this card
+    // gives them, where the tune kept them (`chains`; columns_served). Not written to a profile
+    // file.
+    bool stops_chains = false;
     // What the requests decoded together do to a round's price (#303), by configuration label and
     // number of streams: R_1(k) / R_C(k), a round over a plain step at one request over the same at
     // C (spec::StepPrices::round_cost), for the depths 1..k of each choice, served, portable and
@@ -409,6 +418,12 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // over the mix of the measured sections, or for the tokens of one of them (`section`, a
 // measurement of a depth of `config`). 1 and 1 where its rounds verify their chains
 // (Profile::draft_columns, drafts_beside_chains).
+//
+// One request of an MTP drafter whose chains stop themselves (Profile::stops_chains) has no round of
+// the whole chain: its rounds are as long as the drafter was sure, at the floor priced here
+// (priced_chain_floor). `yield` is then what they bring over the chain of `config`, by section
+// (Profile::chains), and `over` the price of each length (Profile::stopped_price, with the side
+// drafts of that length) over the share of the rounds that have it.
 struct ColumnsServed {
     double over  = 1.0; // the round's time
     double yield = 1.0; // its tokens
@@ -434,9 +449,6 @@ struct ColumnsServed {
 // rounds. A configuration not priced with its proposal head is read as with the other.
 [[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
                                               std::int32_t streams);
-
-// The drafts a chain that stops itself goes to at most (product::kDeepestSureChain).
-inline constexpr std::int32_t kMostStoppedDrafts = 9;
 
 // The tokens that `sides` side drafts add to a round whose chain stopped itself:
 //

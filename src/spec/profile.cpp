@@ -427,6 +427,14 @@ Json to_json(const Profile& p) {
                                 {"best_speedup", d.best_speedup},
                                 {"acceptance", d.acceptance}});
     }
+    Json chains = Json::object();
+    for (const auto& [family, cuts] : p.chains) {
+        Json& rows = chains[family] = Json::array();
+        for (const ChainCut& cut : cuts) {
+            rows.push_back(
+                {{"floor", cut.floor}, {"accepted", cut.accepted}, {"rounds", cut.rounds}});
+        }
+    }
     Json measurements = Json::array();
     for (const auto& m : p.measurements) {
         Json& j = measurements.emplace_back(Json{{"config", m.config.label()},
@@ -463,6 +471,7 @@ Json to_json(const Profile& p) {
              {"drafters", drafters},
              {"skipped", p.skipped},
              {"measurements", measurements}};
+    if (!chains.empty()) { out["chains"] = std::move(chains); }
     if (!p.proposal_rows.empty()) {
         Json rows = Json::object();
         for (const auto& [mode, n] : p.proposal_rows.rows) { rows[mode] = n; }
@@ -550,6 +559,21 @@ Profile profile_from_json(const Json& doc) {
         x.graph_kernels = m.value("graph_kernels", std::int64_t{0});
         x.graph_rounds  = m.value("graph_rounds", std::int64_t{0});
         p.measurements.push_back(std::move(x));
+    }
+    for (const auto& [family, rows] : doc.value("chains", Json::object()).items()) {
+        for (const auto& row : rows) {
+            ChainCut cut{.floor    = row.at("floor").get<double>(),
+                         .accepted = row.at("accepted").get<std::int64_t>()};
+            const Json& rounds = row.at("rounds");
+            if (rounds.size() != cut.rounds.size()) {
+                throw std::runtime_error("spec profile: chains of " + family +
+                                         " with another count of lengths");
+            }
+            for (std::size_t i = 0; i < cut.rounds.size(); ++i) {
+                cut.rounds[i] = rounds[i].get<std::int64_t>();
+            }
+            p.chains[family].push_back(cut);
+        }
     }
     p.skipped = doc.value("skipped", std::vector<std::string>{});
     p.served   = served_from(doc);
@@ -779,6 +803,7 @@ namespace {
 // to break.
 struct ChainRounds {
     double weight, chain, breaks;
+    std::string family{}; // the section, where they are one's
 };
 
 // The tokens a round of a measured chain yields: from the drafts accepted, not from the rounds
@@ -819,6 +844,7 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
             const double weight = section_weight(key.second);
             if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
             out.push_back(chain_rounds(chain_tokens(m), nearest.k, config, weight));
+            out.back().family = key.second;
         }
         return out;
     }
@@ -948,8 +974,61 @@ std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfi
     return std::nullopt;
 }
 
+namespace {
+
+// One request's rounds whose chains stop themselves against those of the whole chain of `asked`,
+// over the sections `of` (columns_served); nullopt where the tune kept no such chains of one of
+// them, or nothing prices their lengths.
+std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecConfig& asked,
+                                            const std::vector<ChainRounds>& of) {
+    const auto floor = priced_chain_floor(profile, asked, 1);
+    if (!floor || of.empty()) { return std::nullopt; }
+    SpecConfig config = asked;
+    auto priced       = profile.stopped_price.find(config.label());
+    if (priced == profile.stopped_price.end()) {
+        config.proposal_head = !config.proposal_head;
+        priced               = profile.stopped_price.find(config.label());
+    }
+    if (priced == profile.stopped_price.end()) { return std::nullopt; }
+    double whole = 0, rounds = 0, time = 0; // of the sections' tokens, by weight
+    for (const ChainRounds& s : of) {
+        const auto kept = profile.chains.find(s.family);
+        const auto at   = kept == profile.chains.end() ? std::nullopt
+                                                       : chains_at(kept->second, *floor);
+        if (!at) { return std::nullopt; }
+        double tokens = at->tokens, over = 0;
+        for (std::size_t i = 0; i < at->share.size(); ++i) {
+            if (at->share[i] <= 0) { continue; }
+            if (i >= priced->second.size()) { return std::nullopt; }
+            const std::vector<double>& round = priced->second[i];
+            const auto drafts                = static_cast<std::int32_t>(i) + 1;
+            const std::int32_t sides =
+                profile.draft_columns ? stopped_side_drafts(profile, asked, drafts) : 0;
+            over += at->share[i] * round.at(static_cast<std::size_t>(sides));
+            tokens += at->share[i] * stopped_side_tokens(sides);
+        }
+        whole += s.weight / s.chain;
+        rounds += s.weight / tokens;
+        time += s.weight / tokens * over;
+    }
+    return ColumnsServed{.over = time / rounds, .yield = whole / rounds};
+}
+
+} // namespace
+
 ColumnsServed columns_served(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
                              const Measurement* section) {
+    if (profile.stops_chains && streams == 1 && asked.mode == Mode::Mtp &&
+        !profile.chains.empty()) {
+        // A section's own only where the mix has them all: the scales are the mix's.
+        if (const auto mix = stopped_chains(profile, asked, sections_of(profile, asked))) {
+            if (section == nullptr) { return *mix; }
+            ChainRounds own =
+                chain_rounds(chain_tokens(*section), section->config.k, asked, 1.0);
+            own.family = section->family;
+            if (const auto served = stopped_chains(profile, asked, {own})) { return *served; }
+        }
+    }
     if (!profile.draft_columns || !drafts_beside_chains(asked.mode)) { return {}; }
     SpecConfig config                  = asked;
     const auto* prices                 = column_prices(profile, config, streams);

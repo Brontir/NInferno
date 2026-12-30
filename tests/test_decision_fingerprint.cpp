@@ -216,6 +216,7 @@ int options_reach_their_section() {
         {"speculative.side_drafts",
          [](EngineOptions& o) { o.speculative.side_drafts = {{5, 1, 10}}; }},
         {"speculative.stop_chains", [](EngineOptions& o) { o.speculative.stop_chains = false; }},
+        {"speculative.keep_chains", [](EngineOptions& o) { o.speculative.keep_chains = true; }},
         {"speculative.sure_chains",
          [](EngineOptions& o) { o.speculative.sure_chains = {{1, 5, 0.7F}}; }},
         {"speculative.sure_chains",

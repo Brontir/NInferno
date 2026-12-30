@@ -133,6 +133,73 @@ int main() {
         expect(cheap && *cheap < 0.4 && !floor_of("mtp:3", 1),
                "a cheap draft goes on sooner; none where the rounds' tokens are not known");
     }
+    // A request's rounds replayed at other floors: every cut decodes the same five tokens.
+    {
+        const std::vector<ninferno::ChainRound> text{{2, {0.9F, 0.8F, 0.5F}}, {1, {0.9F}}};
+        const auto cuts = sp::chain_cuts(text, 3);
+        const auto at   = [&](double floor) {
+            for (const sp::ChainCut& c : cuts) {
+                if (c.floor == floor) { return c; }
+            }
+            return sp::ChainCut{};
+        };
+        const auto lengths = [](const sp::ChainCut& c) {
+            return std::vector<std::int64_t>(c.rounds.begin(), c.rounds.begin() + 3);
+        };
+        using Lengths = std::vector<std::int64_t>;
+        expect(cuts.size() == sp::kChainFloors.size() && at(0.2).accepted == 3 &&
+                   lengths(at(0.2)) == Lengths{1, 0, 1},
+               "at the lowest floor the rounds are the recorded ones");
+        expect(at(0.8).accepted == 3 && lengths(at(0.8)) == Lengths{1, 1, 0},
+               "a chain cut after two drafts skips the one that broke");
+        expect(at(0.95).accepted == 2 && lengths(at(0.95)) == Lengths{3, 0, 0},
+               "a shorter chain starts inside a recorded round");
+        const std::vector<ninferno::ChainRound> broke{{0, {0.5F, 0.9F, 0.9F}}};
+        const auto on = sp::chain_cuts(broke, 3);
+        expect(lengths(on[2]) == Lengths{0, 0, 1} && lengths(on[3]) == Lengths{0, 1, 0} &&
+                   lengths(on[4]) == Lengths{1, 0, 0},
+               "a chain that broke goes on by its own chances");
+        expect(sp::chain_cuts({}, 3).empty() && !sp::chains_at({}, 0.5), "no rounds, no cuts");
+        const auto between = sp::chains_at(cuts, 0.85);
+        expect(between && near(between->tokens, 0.5 * (2.5 + 5.0 / 3.0), 1e-9) &&
+                   near(between->share[0], 0.75, 1e-9) && near(between->share[1], 0.25, 1e-9),
+               "between two floors, by the shares");
+        std::vector<sp::ChainCut> twice = cuts;
+        sp::add_cuts(twice, cuts);
+        expect(twice[0].accepted == 6 && twice[0].rounds[2] == 2, "two requests are summed");
+    }
+    // One request's round where chains stop themselves: the tokens of the chains and the mean price
+    // of their lengths, against the whole chain's 2.5 tokens.
+    {
+        sp::Profile p;
+        const auto mtp3 = sp::SpecConfig::parse("mtp:3");
+        sp::ChainCut cut{.floor = 0.5, .accepted = 200};
+        cut.rounds[0] = cut.rounds[2] = 50;
+        for (const char* family : sp::kFamilies) {
+            sp::Measurement m;
+            m.config   = mtp3;
+            m.family   = family;
+            m.rounds   = 100;
+            m.drafted  = 300;
+            m.accepted = 150;
+            p.measurements.push_back(m);
+            p.chains[family] = {cut};
+        }
+        p.next_draft    = {{"mtp:3", {{1, 0.1}, {2, 0.1}}}};
+        p.stopped_price = {{"mtp:3", {{0.5}, {0.8}, {1.0}}}};
+        const auto one  = [&] { return sp::columns_served(p, mtp3, 1); };
+        expect(one().over == 1 && one().yield == 1, "an engine whose chains do not stop themselves");
+        p.stops_chains = true;
+        expect(near(one().over, 0.75, 1e-9) && near(one().yield, 1.2, 1e-6),
+               "three tokens in three quarters of the time");
+        const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
+        expect(near(code.over, 0.75, 1e-9) && near(code.yield, 1.2, 1e-6), "a section's own");
+        expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
+        expect(sp::profile_from_json(sp::profile_to_json(p)).chains == p.chains,
+               "a profile keeps them");
+        p.chains.erase("code");
+        expect(one().yield == 1, "a section without them: the whole chain for all");
+    }
     // The side drafts of a chain that stopped itself: the count whose tokens are worth most more
     // than their time, a round of the whole chain being worth its own E tokens.
     {
