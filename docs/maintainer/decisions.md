@@ -12679,9 +12679,9 @@ The RTX 2080 Ti at eight does not start on master. Three chats run at a time the
 
 The drafted round is longer than the plain step it replaces, 23 ms for 20, and a prompt waits for its end. In the chats all eight outgrow twelve pages, and a new one waits until there are pages. It is taken for answers that end in about half the time.
 
-**The way back.** `--spec none` answers plainly as before: first tokens 115 ms (median 73) in the questions and 267 (130) in the chats, a whole answer after 5.3 and 22.2 s, one server; its context is 32,768 tokens, not 55,104. Between the two, `--ring-pages 15 --max-context 16384` keeps the drafts and gives a request two more pages for half the context: the questions 165 ms (92), so no sooner, the chats 395 (272), a whole answer after 2.3 and 12.8 s, two servers.
+**The way back.** `--spec none` answers plainly as before, with whole rings: first tokens 116 ms (median 73) in the questions and 267 (131) in the chats, 386 and 360 tokens a second together, one server, and 57,536 tokens of context for master's 55,104. Between the two, `--ring-pages 15 --max-context 16384` keeps the drafts and gives a request two more pages for half the context: the questions 165 ms (92), so no sooner, the chats 395 (272), a whole answer after 2.3 and 12.8 s, two servers.
 
-26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K. `--spec none` does not bring that context back: its plan was 42,432 tokens at a chunk of 128 and is 32,768 at 512, for the choice now reaches the context it aims at without the narrowest chunk (`--prefill-chunk 128` gives 50,496).
+26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K.
 
 **What would reverse it.** A served group of short requests where the first token matters more than the answers' pace: then rings before context, which `--ring-pages` gives a server today. The kernels read any table, so a smaller page or a shared page of a prefix needs no new one.
 
