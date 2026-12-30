@@ -1170,6 +1170,10 @@ and the grammar opens there ([reasoning output](#reasoning-output)). Whitespace 
 whitespace until `max_tokens`; a pretty-printed object with four-space indents fits it to depth 15,
 and deeper indents are written shorter. Nesting depth is not bounded.
 
+A schema may lead through 256 types and references inside one another (a recursive type counts once),
+and a property name of an object that admits other keys may have 256 bytes. A request beyond either
+answers HTTP 400.
+
 Twenty strict tools, each with length bounds of its own, compile in 0.9 to 1.5 s to 34-54 MB on the
 248k (Qwen3.5) and 262k (Gemma 4) vocabularies, and a token mask along a call costs under 1 ms, in
 every syntax (`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a
@@ -2394,10 +2398,13 @@ or a shared prefix at the end of a message.
 
 Every round checks each request's final hidden state (the prompt's last position after prefill, each
 decode step's, and each verified column of a speculative round) for a NaN or an infinity. The check
-rides on the round's own synchronization.
+rides on the round's own synchronization. A state of the prompt that the context cache is to keep is
+checked the same way, at the last position read, also when the request ends while its prompt is read.
 
 - A request whose state is not finite fails alone with HTTP 500 and code `numerical_failure`. The
   batch's other requests go on.
+- The context cache keeps nothing of a prompt from the failure on, so the same prompt sent again is
+  computed again from the last state before it.
 - The message names the model, its architecture, its weight formats and the GPU class. A failure
   that repeats on the same prompt points at a kernel route of those weight formats on that GPU
   class, or at a damaged artifact.

@@ -20,11 +20,24 @@ WeightUseId Bindings::use(WeightId id, std::string_view input) const {
 WeightId Bindings::parameter(std::string name, artifact::Shape shape,
                              std::vector<std::string> inputs, std::optional<QType> exact_format,
                              artifact::Residency residency) {
+    auto reference = binder.parameter(name, std::move(shape), residency, exact_format);
+    return add(std::move(name), std::move(reference), inputs);
+}
+
+WeightId Bindings::leading_rows(std::string name, artifact::Shape shape, std::uint64_t rows,
+                                std::vector<std::string> inputs,
+                                std::optional<QType> exact_format) {
+    auto reference = binder.leading_rows(name, std::move(shape), rows, exact_format);
+    return add(std::move(name), std::move(reference), inputs);
+}
+
+WeightId Bindings::add(std::string name, artifact::ParameterReference reference,
+                       const std::vector<std::string>& inputs) {
     if (parameters_.contains(name)) {
         throw artifact::ArtifactError(name + ": duplicate model parameter declaration");
     }
     PendingWeight pending;
-    pending.reference = binder.parameter(name, std::move(shape), residency, exact_format);
+    pending.reference = std::move(reference);
     for (const auto& input : inputs) {
         const auto use = read_weight_use(binder, name, input);
         WeightUse result;

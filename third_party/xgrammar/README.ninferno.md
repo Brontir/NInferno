@@ -114,3 +114,12 @@ only repetitions with equal bounds, so each `maxLength` of a schema cost its own
 2 s of a compile on a 248k vocabulary, and a strict tool with five of them passed the 10 s limit.
 What stays per pair of bounds is the count itself and the elements of a `minLength` (up to 127).
 When updating, re-apply it and run `ninferno_structured_output_test` (`length_bounds_contract`).
+
+Local change: three limits on what a client's definition nests, marked "NInferno local change", where
+upstream calls itself once a level and a request of 60 KB ended the process (8 MiB of stack; 1 MiB
+took 4 KB): `cpp/json_schema_converter.cc`, `GenerateFromSpec`, 256 types and references inside one
+another (a reference counts where it is first followed, so a recursive type is one level), and
+`ParseObject`, 256 bytes of a property name in an object that admits other keys, whose pattern nests
+once a byte; `cpp/fsm_builder.cc`, `ParseRegexToIR`, 200 groups and quantifiers (a deeper pattern
+takes upstream's fallback, whose parser stops at its own limit). When updating, re-apply them and run
+`ninferno_structured_output_test` (`deep_definitions_contract`).
