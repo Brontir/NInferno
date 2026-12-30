@@ -2964,47 +2964,6 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     return failures;
 }
 
-// The columns of a prompt's experts on the register MMA go by the slots an expert has, where their
-// weights are light enough to be read twice (moe.cpp rmma_columns): a layer of 256 experts, eight
-// a token.
-int check_prefill_columns() {
-    if (filtering()) return 0;
-    alignas(16) static const std::uint8_t stand_in[32] = {};
-    const auto bank = [](QType q, std::int32_t n, std::int32_t k) {
-        Weight w;
-        w.qtype         = q;
-        w.n             = n;
-        w.k             = k;
-        w.ndim          = 2;
-        w.qdata         = stand_in;
-        w.layout        = default_weight_layout(q);
-        w.payload_bytes = static_cast<std::size_t>(
-            q == QType::BF16 ? 2.0 * n * k : 0.4 * n * k); // the i-quants', and more
-        return w;
-    };
-    int failures = 0;
-    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
-        ops::MoeWeights w;
-        w.router        = bank(QType::BF16, 256, 2048);
-        w.gate_up       = bank(q, 256 * 2 * 512, 2048);
-        w.down          = bank(q, 256 * 2048, 512);
-        w.expert_policy = ops::LinearPolicy::A16Only; // the register MMA
-        ops::MoeConfig config;
-        config.top_k = 8;
-        for (const auto [tokens, columns] :
-             {std::pair{64, 16}, std::pair{384, 16}, std::pair{1024, 32}, std::pair{2048, 64}}) {
-            const auto plan = ops::detail::moe::select_plan(w, config, tokens, true);
-            const int want  = q == QType::BF16 ? 64 : columns;
-            if (plan.volta_hmma || (plan.job_columns == want && !plan.w4a8())) { continue; }
-            std::cerr << "prefill columns, " << qname(q) << ", " << tokens
-                      << " tokens: " << ops::detail::moe::plan_name(plan) << " of "
-                      << plan.job_columns << " slots, expected " << want << '\n';
-            ++failures;
-        }
-    }
-    return failures;
-}
-
 int check_bank_refusals() {
     if (filtering()) return 0;
     namespace moe = ops::detail::moe;
@@ -3157,6 +3116,47 @@ int check_bank_refusals() {
     }
     if (failures == 0) {
         std::cout << "bank refusals: each bank names the first check that keeps it off R8 or W4A8\n";
+    }
+    return failures;
+}
+
+// The columns of a prompt's experts on the register MMA go by the slots an expert has, where their
+// weights are light enough to be read twice (moe.cpp rmma_columns): a layer of 256 experts, eight
+// a token.
+int check_prefill_columns() {
+    if (filtering()) return 0;
+    alignas(16) static const std::uint8_t stand_in[32] = {};
+    const auto bank = [](QType q, std::int32_t n, std::int32_t k) {
+        Weight w;
+        w.qtype         = q;
+        w.n             = n;
+        w.k             = k;
+        w.ndim          = 2;
+        w.qdata         = stand_in;
+        w.layout        = default_weight_layout(q);
+        w.payload_bytes = static_cast<std::size_t>(
+            q == QType::BF16 ? 2.0 * n * k : 0.4 * n * k); // the i-quants', and more
+        return w;
+    };
+    int failures = 0;
+    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
+        ops::MoeWeights w;
+        w.router        = bank(QType::BF16, 256, 2048);
+        w.gate_up       = bank(q, 256 * 2 * 512, 2048);
+        w.down          = bank(q, 256 * 2048, 512);
+        w.expert_policy = ops::LinearPolicy::A16Only; // the register MMA
+        ops::MoeConfig config;
+        config.top_k = 8;
+        for (const auto [tokens, columns] :
+             {std::pair{64, 16}, std::pair{384, 16}, std::pair{1024, 32}, std::pair{2048, 64}}) {
+            const auto plan = ops::detail::moe::select_plan(w, config, tokens, true);
+            const int want  = q == QType::BF16 ? 64 : columns;
+            if (plan.volta_hmma || (plan.job_columns == want && !plan.w4a8())) { continue; }
+            std::cerr << "prefill columns, " << qname(q) << ", " << tokens
+                      << " tokens: " << ops::detail::moe::plan_name(plan) << " of "
+                      << plan.job_columns << " slots, expected " << want << '\n';
+            ++failures;
+        }
     }
     return failures;
 }
@@ -4043,8 +4043,8 @@ int main(int argc, char** argv) {
                 failures += check_r8_k_limit(12288, false);
                 failures += check_r8_wide_jobs();
                 failures += check_expert_policy();
-                failures += check_bank_refusals();
                 failures += check_prefill_columns();
+                failures += check_bank_refusals();
             }
             // IQ2 down. A packed IQ2 gate/up and the streaming register MMA
             // down stage. Full jobs, tail jobs and expert bias.
