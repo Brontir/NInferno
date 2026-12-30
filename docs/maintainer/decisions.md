@@ -13621,4 +13621,6 @@ SUPER, ten greedy answers of 160 tokens: the same texts with every expert on the
 | `--expert-offload 6000` | 96.5 % | 177 | 347 |
 | `--expert-offload 3000` | 84.1 % | 120 | 156 |
 
+A file of one format keeps its speed: Gemma 4 26B UD-IQ3_XXS with a cache of 4,000 MiB on the same board, two starts of each server in both orders, 102.2 and 102.0 tok/s before, 101.5 and 101.9 after, the same texts.
+
 **What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
