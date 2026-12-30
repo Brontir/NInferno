@@ -271,7 +271,11 @@ int main() {
                     one->matrices + sp::kLaunches * one->launches + sp::kRowWork * one->row_work +
                         sp::kExpertRow * one->expert_row + sp::kRecurrentRow * one->recurrent_row),
                "a MoE's plain step in seconds");
-        expect(!prices.terms(config("mtp:3"), {}, 1, 1), "no price of a MoE's side drafts");
+        const auto deep   = prices.terms(config("mtp:5")),
+                   beside = prices.terms(config("mtp:3"), {}, 1, 2);
+        expect(beside && near(beside->experts, deep->experts) &&
+                   near(beside->expert_row, deep->expert_row) && beside->matrices < deep->matrices,
+               "side drafts of a MoE read experts as as many drafts more do, without their steps");
         sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
             return g.expert ? 0.0 : toy_ns(g, rows);
         });

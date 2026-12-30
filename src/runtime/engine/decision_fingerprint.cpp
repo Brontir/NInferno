@@ -3,6 +3,7 @@
 #include "core/arch_registry.h"
 #include "core/sha256.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <utility>
@@ -132,11 +133,16 @@ std::string side_drafts_text(const std::vector<SideDrafts>& side_drafts) {
     return joined(items);
 }
 
-// Chains that stop themselves as "rows: depth @ floor" ("1:5@<the floor>").
+// Chains that stop themselves as "rows: depth @ floor / side drafts by length" ("1:3@<the
+// floor>/2.1.0").
 std::string sure_chains_text(const std::vector<SureChains>& chains) {
     std::vector<std::string> items;
     for (const SureChains& entry : chains) {
-        items.push_back(number(entry.rows) + ":" + number(entry.most) + "@" + bits(entry.floor));
+        std::string item = number(entry.rows) + ":" + number(entry.most) + "@" + bits(entry.floor);
+        for (std::size_t k = 0; k < std::min<std::size_t>(entry.most, entry.sides.size()); ++k) {
+            item += (k == 0 ? "/" : ".") + number(entry.sides[k]);
+        }
+        items.push_back(std::move(item));
     }
     return joined(items);
 }

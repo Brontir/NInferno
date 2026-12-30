@@ -412,8 +412,7 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
                                            std::int32_t streams, std::int32_t sides) const {
     const PassFacts& target = impl_->facts.target;
     const bool drafts       = config.enabled();
-    if (streams < 1 || sides < 0 || (drafts && config.k < 1) ||
-        (sides > 0 && (!drafts || target.experts > 0))) {
+    if (streams < 1 || sides < 0 || (drafts && config.k < 1) || (sides > 0 && !drafts)) {
         return std::nullopt;
     }
     const std::int64_t rows =

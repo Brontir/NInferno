@@ -249,7 +249,7 @@ struct Profile {
     // What side drafts do to a round's price (SpeculativeOptions::side_draft_tokens), by
     // configuration label (MTP's) and number of streams, 1..kPricedStreams: entry m - 1 is the
     // round whose every row verifies m more columns over the round of the chains alone, for m from
-    // 1 on as far as 15 drafts a row and the price go (not for a MoE). Priced with joint_scale. Not
+    // 1 on as far as 15 drafts a row and the price go. Priced with joint_scale. Not
     // written to a profile file; empty where nobody priced it (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
     // The price of one draft more a row (Profile::side_price's peer for a longer chain): the round
@@ -257,6 +257,11 @@ struct Profile {
     // streams. Priced with joint_scale. Not written to a profile file; empty where nobody priced
     // it.
     std::map<std::string, std::map<std::int32_t, double>> next_draft;
+    // What a round takes whose chain stopped itself (SpeculativeOptions::sure_chains), one request,
+    // over the round of the whole chain, by its label (MTP's): entry [k - 1][m] is the round of k
+    // drafts and m side drafts beside them, for k to kMostStoppedDrafts and k + m to 15. Priced
+    // with joint_scale. Not written to a profile file; empty where nobody priced it.
+    std::map<std::string, std::vector<std::vector<double>>> stopped_price;
     // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
     // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
     // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
@@ -429,6 +434,30 @@ struct ColumnsServed {
 // rounds. A configuration not priced with its proposal head is read as with the other.
 [[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
                                               std::int32_t streams);
+
+// The drafts a chain that stops itself goes to at most (product::kDeepestSureChain).
+inline constexpr std::int32_t kMostStoppedDrafts = 9;
+
+// The tokens that `sides` side drafts add to a round whose chain stopped itself:
+//
+//     0.63 sides / (sides + 2.5).
+//
+// One curve for a chain of any length: it stopped at the place where its drafter was in doubt, and
+// how many drafts stand before that place says nothing of it. Fitted on 16,900 rounds of forty
+// questions whose drafters' choices were recorded, chains to nine drafts replayed at the floors
+// 0.4, 0.6 and 0.78: Gemma 4 26B and 12B and Qwen4 35B, each on an RTX 4090 and an RTX 5090. It
+// says each length's gain within 0.04 of a token (rms) on the rounds it was fitted on and on those
+// of a model or a board left out alike. mended_share is the law of chains as deep as their launch,
+// which break anywhere.
+[[nodiscard]] double stopped_side_tokens(std::int32_t sides) noexcept;
+
+// The side drafts beside a chain of `config` that stopped itself after `drafts` drafts, one
+// request: the count m whose tokens (stopped_side_tokens) are worth most more than the time they
+// take, at the rate of the whole chain's rounds, E tokens in the time of one
+// (Profile::stopped_price; E as priced_chain_floor has it). 0 where they are not priced, or nothing
+// is known of the chain's rounds.
+[[nodiscard]] std::int32_t stopped_side_drafts(const Profile& profile, const SpecConfig& config,
+                                               std::int32_t drafts);
 
 // The least chance a chain of `config` should hold at for its drafter to go on by a draft, in a
 // launch of `streams` rows whose chains stop themselves (SpeculativeOptions::sure_chains). A round

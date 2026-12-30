@@ -2,6 +2,7 @@
 
 #include "ninferno/option_enums.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -217,11 +218,14 @@ struct SideDrafts {
 };
 
 // How far the chains of a launch go (SpeculativeOptions::sure_chains): in a launch of `rows` rows a
-// chain drafts on, to `most` drafts, while the chance that it holds so far is at least `floor`.
+// chain drafts on, to `most` drafts, while the chance that it holds so far is at least `floor`. One
+// that ended after k drafts verifies sides[k - 1] side drafts beside them where their number is
+// automatic (SpeculativeOptions::side_draft_tokens).
 struct SureChains {
     std::uint32_t rows = 0;
     std::uint32_t most = 0;
     float floor        = 0.0F;
+    std::array<std::uint8_t, 15> sides{};
 
     friend bool operator==(const SureChains&, const SureChains&) = default;
 };
@@ -260,10 +264,11 @@ struct SpeculativeOptions {
     // token is the side draft, the round goes on from it and yields one more token. Verified as
     // every draft is: greedy output is unchanged but for near ties. side_draft_tokens columns a
     // row, as many of them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what
-    // `side_drafts` says of the launch's depth and rows (the products fill it from the round's
-    // price; nothing said: none), and none where the family runs none or under --activations exact.
-    // In an engine with side drafts any column a row's chain leaves free in a launch holds one. A
-    // row with a token mask or a depth of its own (ExecutionOptions::speculation) has none.
+    // `side_drafts` says of the launch's depth and rows, or sure_chains of a chain that stopped
+    // itself (the products fill both from the round's price; nothing said: none), and none where
+    // the family runs none or under --activations exact. In an engine with side drafts any column a
+    // row's chain leaves free in a launch holds one. A row with a token mask or a depth of its own
+    // (ExecutionOptions::speculation) has none.
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;
     std::vector<SideDrafts> side_drafts;

@@ -2167,13 +2167,21 @@ int main() {
                           "only the rows an entry names stop their chains");
         ninferno::SpeculativeOptions filled = stopping;
         filled.side_draft_tokens            = ninferno::SpeculativeOptions::kSideDraftsAuto;
-        filled.sure_chains[0].most          = 9;
-        failures += check(plan::side_draft_columns(filled, 1, 1) == 6 &&
-                              plan::side_draft_columns(filled, 5, 1) == 2 &&
-                              plan::side_draft_columns(filled, 7, 1) == 0 &&
-                              plan::side_draft_columns(filled, 9, 1) == 0 &&
-                              plan::side_draft_columns(filled, 2, 2) == 0,
-                          "side drafts fill the verify of a chain that stopped itself");
+        filled.sure_chains[0] = {.rows = 1, .most = 9, .floor = 0.7F, .sides = {2, 0, 1}};
+        filled.side_drafts    = {{.draft_tokens = 2, .rows = 1, .columns = 4},
+                                 {.draft_tokens = 2, .rows = 2, .columns = 3},
+                                 {.draft_tokens = 11, .rows = 1, .columns = 9}};
+        failures += check(plan::side_draft_columns(filled, 1, 1) == 2 &&
+                              plan::side_draft_columns(filled, 2, 1) == 0 &&
+                              plan::side_draft_columns(filled, 3, 1) == 1 &&
+                              plan::side_draft_columns(filled, 9, 1) == 0,
+                          "a chain that stopped itself has the side drafts of its own length");
+        failures += check(plan::side_draft_columns(filled, 2, 2) == 3 &&
+                              plan::side_draft_columns(filled, 11, 1) == 4,
+                          "a chain as deep as its launch has those of the launch, to 15 drafts");
+        filled.side_draft_tokens = 3;
+        failures += check(plan::side_draft_columns(filled, 1, 1) == 3,
+                          "a number that was asked for goes before the price's");
         failures += check(ninferno::product::snap_load_to_captured(stopping, 4) &&
                               stopping.sure_chains.empty() &&
                               plan::launch_window_shapes(stopping, 4).size() == 1,

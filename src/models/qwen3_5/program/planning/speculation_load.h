@@ -98,14 +98,10 @@ namespace ninferno::models::qwen3_5::detail {
     return nullptr;
 }
 
-// The columns a verify's narrow kernels take: one more changes the tiles of most of its calls.
-inline constexpr std::uint32_t kNarrowColumns = 8;
-
 // The side drafts of a row in a launch of `rows` rows whose chains are `draft_tokens` deep
-// (SpeculativeOptions::side_draft_tokens): as many as asked and fit beside its chain, or what the
-// first entry of side_drafts for them says, and beside a chain that stopped itself at least what
-// fills the verify to kNarrowColumns: it stopped where the drafter was in doubt, which is where its
-// next choices are worth a column.
+// (SpeculativeOptions::side_draft_tokens): as many as asked and fit beside its chain; else what the
+// launch's entry of sure_chains says of a chain that ended there, or the first entry of side_drafts
+// for one as deep as its launch.
 [[nodiscard]] inline std::uint32_t side_draft_columns(const SpeculativeOptions& options,
                                                       std::uint32_t draft_tokens,
                                                       std::uint32_t rows) noexcept {
@@ -113,16 +109,17 @@ inline constexpr std::uint32_t kNarrowColumns = 8;
     if (!drafts_beside_chains(options.backend) || draft_tokens >= most) { return 0; }
     std::uint32_t asked = options.side_draft_tokens;
     if (asked == SpeculativeOptions::kSideDraftsAuto) {
-        asked = 0;
-        for (const SideDrafts& entry : options.side_drafts) {
-            if (entry.draft_tokens == draft_tokens && entry.rows == rows) {
-                asked = entry.columns;
-                break;
+        asked                  = 0;
+        const SureChains* sure = sure_chains_of(options.sure_chains, rows);
+        if (sure != nullptr && draft_tokens >= 1 && draft_tokens <= sure->most) {
+            asked = sure->sides.at(draft_tokens - 1U);
+        } else {
+            for (const SideDrafts& entry : options.side_drafts) {
+                if (entry.draft_tokens == draft_tokens && entry.rows == rows) {
+                    asked = entry.columns;
+                    break;
+                }
             }
-        }
-        const std::uint32_t chain = draft_tokens + 1U;
-        if (sure_chains_of(options.sure_chains, rows) != nullptr && chain < kNarrowColumns) {
-            asked = std::max(asked, kNarrowColumns - chain);
         }
     }
     return std::min(asked, most - draft_tokens);

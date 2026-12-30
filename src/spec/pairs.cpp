@@ -277,6 +277,26 @@ std::vector<double> side_prices(const StepPrices& prices, const SpecConfig& conf
     return over;
 }
 
+// An entry of Profile::stopped_price: empty where a round has no price.
+std::vector<std::vector<double>> stopped_prices(const StepPrices& prices, const SpecConfig& config,
+                                                const ProposalRows& rows) {
+    std::vector<std::vector<double>> out;
+    const auto whole = prices.round(config, rows);
+    if (!whole) { return out; }
+    SpecConfig chain = config;
+    for (chain.k = 1; chain.k <= kMostStoppedDrafts; ++chain.k) {
+        std::vector<double> over;
+        for (std::int32_t sides = 0; chain.k + sides <= kMostRowDrafts; ++sides) {
+            const auto round = prices.round(chain, rows, 1, sides);
+            if (!round) { break; }
+            over.push_back(*round / *whole);
+        }
+        if (over.empty()) { break; }
+        out.push_back(std::move(over));
+    }
+    return out;
+}
+
 // Every configuration `tune` measured, priced by `prices`. `head_rows`: the proposal head of the
 // artifact that runs (nullptr: none known, the tune's own for a "+head" configuration and the full
 // head for any other, as spec-tune drafts).
@@ -382,6 +402,7 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
     p.round_price_one.clear();
     p.side_price.clear();
     p.next_draft.clear();
+    p.stopped_price.clear();
     p.plain_step_scale.clear();
     const auto one_step = prices.plain();
     if (!one_step) { return; }
@@ -443,6 +464,9 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
                     const auto own  = prices.round(config, rows, streams);
                     const auto next = prices.round(longer, rows, streams);
                     if (own && next) { p.next_draft[label][streams] = *next / *own - 1.0; }
+                }
+                if (auto stopped = stopped_prices(prices, config, rows); !stopped.empty()) {
+                    p.stopped_price[label] = std::move(stopped);
                 }
             }
             p.round_price_one[label] = *one;
@@ -882,6 +906,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         profile.round_price_one.clear();
         profile.side_price.clear();
         profile.next_draft.clear();
+        profile.stopped_price.clear();
         profile.plain_step_scale.clear();
         set_unpriced_load(profile);
         return;
@@ -892,6 +917,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.round_price_one  = std::move(runnable.round_price_one);
     profile.side_price       = std::move(runnable.side_price);
     profile.next_draft       = std::move(runnable.next_draft);
+    profile.stopped_price    = std::move(runnable.stopped_price);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
     profile.load_basis       = "facts";
 }

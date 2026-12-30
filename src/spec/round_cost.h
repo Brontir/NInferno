@@ -233,11 +233,8 @@ public:
     // nothing, else a round, the drafter's output head read over the rows `head_rows` names for its
     // mode (the full head where none, or where its facts list no head matrix to scale); `sides`
     // columns more beside every chain (side drafts, SpeculativeOptions::side_draft_tokens). nullopt
-    // where the facts have no drafter of its mode, its verify takes more than kMostPricedRows rows,
-    // or, with `sides`, for a MoE: a further column decodes experts of its own, and the facts price
-    // their bytes and not that decode nor the kernels a wider call takes (Gemma 4 26B-A4B's fifth
-    // column took 19 % of a round on an RTX 3090 and its seventh 7 on an RTX 5090, where its bytes
-    // say 4.7 and 3.4).
+    // where the facts have no drafter of its mode, or its verify takes more than kMostPricedRows
+    // rows.
     [[nodiscard]] std::optional<StepTerms> terms(const SpecConfig& config,
                                                  const ProposalRows& head_rows = {},
                                                  std::int32_t streams          = 1,
