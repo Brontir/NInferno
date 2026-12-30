@@ -12591,3 +12591,59 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 **Found on the way.** The Session's drafter read a GGUF table's rows without the factor `sqrt(H)`, which only a converted table holds. With it the 26B's drafter went from 2.80 to 3.27 tokens a round without thinking and from 3.29 to 3.95 with it. The 31B's did not move on these questions.
 
 **What would reverse it.** A drafter with a candidate selector (DFlash2) for Gemma 4, or one that keeps up on prose. A server that holds two drafters and picks by request could take the gain on mathematics with thinking; an Engine loads one.
+
+## 294. Gemma 4's requests share the pages of their sliding rings: eight on 12 GB draft with 32K of context instead of answering plainly (#2229) (30.12, two boards)
+
+**Decision.** The sliding layers' rings of Gemma 4 without shared keys (12B, 26B, 31B) lie in pages of 64 tokens, read through a block table as the full layers' keys are, and the pages come out of one pool for all requests and cached states. An image has the pages of its text, 17 at most (1,088 rows: the window of 1,024, a call of 65 columns). A pool has 17 for every image wherever the context is 32,768 tokens or more. Below that the plan ladder takes a dense model's chunk to 512 and then the pages a request has from 17 to twelve, one at a time, before it shortens the context, and to five at 8,192 tokens.
+
+**Why pages.** Before, every lane and every cached state had `1,023 + min(chunk, 256)` rows for itself, 203 MiB on the 12B in FP8 rows, whether its request had 300 tokens or 30,000. Eight of them left an RTX 4070 Ti 1,024 tokens of context beside a drafter, so eight requests were served plainly. Weighed against pages (plan of the 12B on 12 GB at eight requests): rings of 5, 9 and 17 pages, six to twelve times the preemptions in a simulation; fewer whole rings than lanes, 16K of context and two requests always waiting (first tokens 3 to 18 times later, and less speed in all in 7 of the 15 starts it would change); four-bit values in the rings, 11K and a new path in every attention kernel.
+
+**One owner.** `DeviceImages` counts a state image and its ring pages together in every resource vector, and `StateImageStore` alone takes and returns either. A plan that has an image has its pages in the same value.
+
+**Growth.** Under the KV lease a request starts on its prompt's pages and room for 64 tokens, and takes a page at a time. Without a page: checkpoints move to the Host, then cached context goes, then the request admitted last leaves its lane and resumes from its text. The pool holds one whole ring at least, so the oldest request always reaches its end. One that cannot resume (media, penalties, a constraint) reserves the rings of its whole answer when it is admitted.
+
+**Copies.** The pages of an image lie anywhere in the pool, so one copy goes over all the layers of a plane (`copy_ring_rows`): a call for each page, layer and plane were 2,720 of them, 5 ms of each prompt that takes a checkpoint. A capture's fork copies the checkpoint's pages alone; the later ones change hands.
+
+**Measured: whole rings.** 12B NVFP4 on the RTX 4070 Ti, servers of master and of this change in turn, the mean of two each. Every image can have its 17 pages here, and the plans are the same but for the rings' bytes.
+
+| requests at once | tokens a second, one request | all | first token, ms |
+|---|---|---|---|
+| 1, forty questions of 256 tokens | 196.3 -> 195.9 | 178.1 -> 177.8 | 41 -> 40 |
+| 4, the same | 153.6 -> 153.9 | 543.9 -> 540.7 | 94 -> 98 |
+| 4, 24 chats of 1,300 tokens | 103.1 -> 102.8 | 401.2 -> 400.3 | 176 -> 171 |
+
+The answers are the same at one request. At four they part as two servers of one build do. On an RTX 4070 Ti SUPER prompts of 1K to 32K tokens take 0.5 to 1.3 % less time, those of chats that go on 0.7 % less at four requests and 0.2 % more at eight.
+
+**Measured: shared rings.** The same model and board at eight requests, two servers each (one each for the long texts). Before: plain decode, 55,104 tokens of context. Now: MTP, 32,768 tokens, chunk 512, 13 pages a request (104 in all, six whole rings).
+
+| | tokens a second, one request | all | first token, mean, ms | median |
+|---|---|---|---|---|
+| forty questions of 256 tokens | 49.3 -> 116.0 | 386 -> 813 | 117 -> 152 | 74 -> 84 |
+| 24 chats of 1,300 tokens | 45.7 -> 80.6 | 359 -> 535 | 321 -> 476 | 160 -> 365 |
+| 12 texts of 8,000 tokens | 19.2 -> 33.4 | 32 -> 42 | 13,012 -> 10,465 | 15,955 -> 13,088 |
+
+The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 13 to 14 preemptions instead of 9 and a first token after 795 ms.
+
+**A preemption.** Two answers of 1,000 tokens on a pool of one whole ring, RTX 4070 Ti and 4070 Ti SUPER. The later one leaves its lane; the older one's chunk then takes 21 to 22 ms where 19 to 20 are usual (17 to 21 for 15 to 16 on the SUPER). The later one goes on 46 to 51 ms after the older one has ended: its image comes back from the Host and one token is read. What it pays is the wait, 4 to 5 s here, for a ring that the older one holds.
+
+**Plans.** 520 plans, 13 artifacts on ten boards at one to eight requests: the 320 of other families are the same, and of the 200 of Gemma 4 the chosen rung moved in eleven: each was below 32,768 tokens, or would have been with its drafter.
+
+| plan | before (whole rings in pages) | now |
+|---|---|---|
+| 12B NVFP4, RTX 4070 Ti, 8 | 17,088 tokens | 32,768, 15 pages a request |
+| 12B NVFP4, RTX 3060, 8 | plain, 34,176 | MTP, 21,184, 12 pages |
+| 12B NVFP4, RTX 2080 Ti, 4 | 1,024, survival | 16,384, 12 pages |
+| 12B NVFP4, RTX 2080 Ti, 8 | does not fit | 8,192, 6 pages |
+| 12B QAT Q4_0, RTX 4060, 4 | 1,088, survival | 17,856, 12 pages |
+| 12B QAT Q4_0, RTX 4060, 8 | does not fit | 8,192, 5 pages |
+| 12B Q4_K_M, RTX 4060, 2 | 21,184 | 32,768, 12 pages |
+| 12B Q4_K_M, RTX 4060, 4 | does not fit | 8,192, 8 pages |
+| 12B Q4_K_M, RTX 4060, 8 | does not fit | 8,192, survival, 5 pages |
+| 26B UD-IQ2_XXS, RTX 2080 Ti, 2 | 30,016, chunk 512 | 32,768, chunk 1024, 12 pages |
+| 26B UD-IQ2_XXS, RTX 2080 Ti, 8 | plain, 4,608, survival | MTP, 6,272, survival, 5 pages |
+
+**What it costs.** The first token comes later at eight requests on that board. The drafted round is longer than the plain step it replaces, 23 ms for 20, and a prompt waits for its end: 10 ms at the median of the questions. In the chats all eight outgrow twelve pages, and a new one waits until there are pages: 0.2 s at the median. With 15 pages a request and 16,384 tokens (`--ring-pages 15 --max-context 16384`, one server) that median is 290 ms. Every answer still ends sooner: a chat's 1,000 tokens after 12.9 s instead of 22.2.
+
+26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K; `--spec none` still does.
+
+**What would reverse it.** A served group of short requests where the first token matters more than the answers' pace: then rings before context, which `--ring-pages` gives a server today. The kernels read any table, so a smaller page or a shared page of a prefix needs no new one.

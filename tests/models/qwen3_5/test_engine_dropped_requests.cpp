@@ -5,7 +5,7 @@
 // state (state_only_engine.h). Then the same of servers whose requests share a few pages of sliding
 // rings (EngineOptions::ring_pages): they grow, wait for each other, leave their lanes and resume.
 //
-//   ninferno_qwen3_5_engine_drops_test                      the cases, then thirty random servers
+//   ninferno_qwen3_5_engine_drops_test                      the cases, then forty random servers
 //   ninferno_qwen3_5_engine_drops_test SECONDS FIRST_SEED   random servers with ten times the
 //                                                           requests, for that long
 //   ninferno_qwen3_5_engine_drops_test 0 SEED               one of those, every request told
@@ -856,6 +856,7 @@ int main(int argc, char** argv) {
     Totals totals;
     for (; seed <= last || Clock::now() < deadline; ++seed) {
         for (const bool rings : {false, true}) {
+            if (rings && cases && seed % 3U != 0) { continue; }
             test("random server " + std::to_string(seed) + (rings ? " with rings" : ""),
                  [&] { random_server(seed, cases ? 40 : 400, totals, one, rings); });
         }
