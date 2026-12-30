@@ -13098,6 +13098,8 @@ Conversion revision 14: only Inkling 2 artifacts from a GGUF whose first layer's
 
 ## 308. One request judges its drafter on the whole mix, and a drafter changes places only with a lead past the price's error (30.12, served on four boards, plans for ten)
 
+**On hold.** Not in force. The plans this section counted were made without the files' own facts and are taken out. By price Qwen4's DFlash2 stands up to 8 % better against its MTP than servers show (RTX 3090, 4070 Ti SUPER and 4090, one request). That is repaired first; the rule is chosen after it. The served numbers below stand.
+
 **Question.** From two requests on the drafters are ranked over the whole mix (117). At one request a start took the profile's choice for its thinking flag, judged on the corpus's thinking section alone, and ran it for every request. DBlaze's own record would have moved Qwen4 on ten boards that way (305). What should decide one request?
 
 **Rule.** The same price as at more requests: the gain over the whole mix. The model's own drafter, its MTP, serves unless a separate one leads it by more than 4.5 %. From two requests on the drafter of one request serves unless another leads it by as much over the loads the start runs. DBlaze's own record (RTX 3090) replaces the `answers_for` of 305: DFlash2 is priced from it on every board, and the RTX 5090's record, made with RadixArk's drafter, answers for MTP alone.
@@ -13117,7 +13119,7 @@ Conversion revision 14: only Inkling 2 artifacts from a GGUF whose first layer's
 | Qwen3.5 9B Q4_K_M, RTX 3090 | MTP | -1.7 % | -28.0 | -9.6 | -11.5 % | -18.1 | -2.8 |
 | Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | MTP | -2.4 % | -27.0 | -5.5 | -2.5 % | -16.2 | -5.9 |
 
-14 of 16 are right. The two misses are Qwen4 at four requests, where the price saw a lead of about 1 %. No margin as wide as the price's error can see that, and the margin was not moved to fit. The bare price without a margin would have taken both, and lost 4.2 % with Qwen4 at one request on the RTX 4070 Ti SUPER. Each cell is one start of each drafter but the one marked.
+The column "serves" is what the rule took by plans that are withdrawn, so no count of right choices is given. The served differences do not depend on it: both drafters were forced. Each cell is one start of each drafter but the one marked.
 
 **What it costs a server that thinks.** The mix gives thinking one part in twenty, and a default start thinks. The same 52 chats with thinking on in all, one request:
 
@@ -13131,8 +13133,8 @@ Qwen4 is right with thinking on as well. The 9B is not: DFlash would be faster t
 
 **117 is bounded, not contradicted.** It found DFlash faster at one request for the 9B on the RTX 3090 (330 against 312 tok/s). Its workload, `short_chat_20req`, run again, two starts each: 417 against 389, still 7 %. Its answers are cut at 512 tokens, up to 384 of them thinking, so it says what a thinking server decodes in ordinary chats. MTP has gained 9.5 % there from side drafts, longer chains and copies (355 without them) and DFlash more. The other way go tool calls and agent turns, which 117 did not measure. A thinking 9B at one request gives up 3 to 7 % of its chats' speed for 28 % on tool calls (an answer without thinking there) and 10 % on agent turns. What share of real text is thinking nobody has measured, and no weight is changed before that (#2269).
 
-**Plans.** Ten files on ten boards at 1, 2, 4 and 8 requests, 277 of the 400 with a start, master before (1e049ad59) against this change: 40 change their drafter or its depth. At one request the 9B and the 4B go from DFlash to MTP, on the nine boards that ran DFlash for the Q4_K_M files and on seven for the 9B's NVFP4 (there at two requests too on the RTX 5070 Ti), and so does Qwen3.6 35B UD-IQ3_XXS on the RTX 4090 and 4070 Ti SUPER; other boards ran MTP for it already. Qwen4 stays but on the Quadro GV100: DFlash2 for the NVFP4 file, one MTP draft less for UD-IQ3_XXS. The 27B changes in four plans. On the Quadro GV100 UD-IQ3_XXS goes to MTP at one request and UD-Q4_K_S keeps DFlash2 at two, and UD-IQ2_XXS keeps DFlash2 at eight on an RTX 3090, each a lead of 4 % or less. UD-IQ3_XXS at eight on an RTX 5070 Ti takes DFlash2, 8 % ahead, over an NVFP4 KV cache and chunks of 256 tokens, where the choice preferred MTP over k8v4: the lead a newcomer needs counts there too, now for MTP. None of these four was served. Eleven plans change their context: ten are longer, one shorter (the 9B's NVFP4 on an RTX 4070 Ti, 62,720 tokens to 52,736).
+**Plans.** To be made again, online, from the files' own facts.
 
-**What the step exam shows.** With DBlaze's tokens a round, Qwen4 UD-IQ1_S at one request on an RTX 3060 loses 5.3 % (4.8 were allowed): its rounds are priced 20 % short with MTP and 10 % short with DFlash2. That is an error of the price which the old drafter hid. The exam allows 5.4 % now.
+**What the step exam showed.** Qwen4 UD-IQ1_S on an RTX 3060, priced 20 % short with MTP: the steps were timed in December and are out of date. On master 1e049ad59 a round of three MTP drafts takes 14.48 ms for 17.19, one of five DFlash2 drafts 16.55 for 17.90, against prices of 13.84 and 16.16. The limits raised for it go back when the cell's rows are replaced.
 
 **What would reverse it.** A measured share of thinking, tool calls or agent turns that puts another drafter first.
