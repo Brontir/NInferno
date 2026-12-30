@@ -97,7 +97,7 @@ __global__ __launch_bounds__(Iq3DownTile::kThreads, 5) void iq3xxs_down(GemmArgs
         const int c = 2 * quad + (e & 1);
         if (c >= count) continue;
         const int offset  = e >= 2 ? 8 : 0;
-        const float value = acc[0][0][0][e] + moe_bias(a, row + offset);
+        const float value = acc[0][0][0][e] + moe_bias(a, moe_bias_row<Relocated>(a, expert, row + offset));
         static_cast<__nv_bfloat16*>(
             a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + local + offset] =
             __float2bfloat16_rn(value);

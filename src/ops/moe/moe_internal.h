@@ -195,7 +195,8 @@ struct GemmArgs {
     // at expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
     // (scale plane) instead of the bank, each plane's row l at local row l * row_step (+ up_offset)
     // of its base, with the bank's row bytes per plane; the entries of a plane the bank lacks are
-    // not read. table_experts is E. An NVFP4 bank's divisors stay the bank's (moe_expert_planes).
+    // not read. table_experts is E. An NVFP4 bank's divisors and the experts' biases stay the bank's
+    // (moe_expert_planes, moe_bias_row).
     // Null: every expert in the bank. Last in the struct, so the fields above
     // keep master's parameter offsets and the plain kernels master's code (#1571).
     const std::uint8_t* const* expert_codes = nullptr;
@@ -952,6 +953,18 @@ __device__ __forceinline__ auto moe_expert_planes(const GemmArgs& a, int expert)
         return w;
     } else {
         return MoeBankPlanes{};
+    }
+}
+
+// Where the bias of a row stands (GemmArgs::bias): a relocated expert's rows count from 0 of its own
+// planes, and the biases stay the bank's.
+template <bool kRelocated>
+__device__ __forceinline__ std::int64_t moe_bias_row(const GemmArgs& a, int expert,
+                                                     std::int64_t row) {
+    if constexpr (kRelocated) {
+        return static_cast<std::int64_t>(expert) * a.expert_rows + row;
+    } else {
+        return row;
     }
 }
 #endif

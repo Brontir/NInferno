@@ -93,8 +93,8 @@ __global__ __launch_bounds__(Q20Gate::kThreads,
         gate += part[p][0][e][i];
         up += part[p][1][e][i];
     }
-    gate += moe_bias(a, row(l, 0));
-    up += moe_bias(a, row(l, 1));
+    gate += moe_bias(a, moe_bias_row<Relocated>(a, expert, row(l, 0)));
+    up += moe_bias(a, moe_bias_row<Relocated>(a, expert, row(l, 1)));
     static_cast<__nv_bfloat16*>(a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + l] =
         __float2bfloat16_rn(moe_activation(a, gate, up));
 }
@@ -174,7 +174,7 @@ __global__ __launch_bounds__(Q20Down::kThreads, 5) void q20_down_kernel(GemmArgs
         if (c < count) {
             static_cast<__nv_bfloat16*>(
                 a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + l] =
-                __float2bfloat16_rn(acc[0][0][0][e] + moe_bias(a, base + l));
+                __float2bfloat16_rn(acc[0][0][0][e] + moe_bias(a, moe_bias_row<Relocated>(a, expert, base + l)));
         }
     }
 }
