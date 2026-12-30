@@ -21,8 +21,10 @@
 // DFlash2) as embedded when the target carries their component, and writes
 // <target>.speculation.json (spec/manifest.h) with the drafters and the published profiles.
 
+#include "artifact/schema.h"
 #include "convert/convert.h"
 #include "convert/fetch.h"
+#include "core/hub_revision.h"
 #include "ninferno/types.h"
 #include "spec/registry.h"
 
@@ -258,6 +260,11 @@ fetch_companions(DrafterPlan& plan, const AttachOptions& options);
 // is given for a component the artifact lacks, so the manifest records the failure and
 // drafters_incomplete() has the next run retry it, instead of the artifact merely lacking it.
 void carry_failures(DrafterPlan& plan, const std::vector<PlannedDrafter>& failed);
+
+// The hub commit an artifact's component was converted from, by its provenance's "sources" (the
+// path of the snapshot read); empty for a component the target's own files hold, or a local source.
+[[nodiscard]] HubRevision built_from(const artifact::Json& provenance,
+                                     const std::string& component);
 
 DrafterPlan attach_drafters(DrafterPlan plan, const std::filesystem::path& target_artifact,
                             const AttachOptions& options);
