@@ -493,6 +493,10 @@ class JSONSchemaConverter {
   };
   int32_t BuildTrieBody(const TrieNode& node, const std::string& rule_name);
 
+  // NInferno local change (see README.ninferno.md): the types and references that GenerateFromSpec
+  // is inside of.
+  int generate_depth_ = 0;
+
   // Reused grammar expression ids
   std::optional<int32_t> empty_expr_id_;
   std::unordered_map<std::string, int32_t> byte_string_expr_ids_;

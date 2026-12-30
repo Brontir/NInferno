@@ -1170,6 +1170,10 @@ and the grammar opens there ([reasoning output](#reasoning-output)). Whitespace 
 whitespace until `max_tokens`; a pretty-printed object with four-space indents fits it to depth 15,
 and deeper indents are written shorter. Nesting depth is not bounded.
 
+A schema may lead through 256 types and references inside one another (a recursive type counts once),
+and a property name of an object that admits other keys may have 256 bytes. A request beyond either
+answers HTTP 400.
+
 Twenty strict tools, each with length bounds of its own, compile in 0.9 to 1.5 s to 34-54 MB on the
 248k (Qwen3.5) and 262k (Gemma 4) vocabularies, and a token mask along a call costs under 1 ms, in
 every syntax (`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a

@@ -9,6 +9,10 @@
 
 #include <nlohmann/json.hpp>
 
+#if defined(__GLIBC__)
+#    include <pthread.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <mutex>
@@ -1659,11 +1663,129 @@ void encoded_reference_contract(const ConstraintCompiler& compiler) {
     }
 }
 
+// Definitions that nest as deep as their bytes allow, on the 1 MiB of stack a thread has on
+// Windows: each is compiled or refused, and the process goes on. References and allOf nest nothing
+// in the JSON, so no limit on the document's own depth meets them.
+void deep_definitions_contract() {
+#if defined(__GLIBC__)
+    constexpr std::size_t kStackBytes = std::size_t{1} << 20U;
+    pthread_attr_t before;
+    pthread_getattr_default_np(&before);
+    pthread_attr_t small = before;
+    std::size_t bytes    = 0;
+    pthread_attr_getstacksize(&before, &bytes);
+    pthread_attr_setstacksize(&small, std::min(bytes, kStackBytes));
+    pthread_setattr_default_np(&small);
+#endif
+    const ConstraintCompiler compiler(vocabulary()); // its threads have that stack too
+    // `count` definitions, each `link` of the next one.
+    const auto chain = [](std::size_t count, const auto& link) {
+        Json schema = {{"$ref", "#/$defs/0"}, {"$defs", Json::object()}};
+        for (std::size_t i = 0; i < count; ++i) {
+            schema["$defs"][std::to_string(i)] =
+                link(Json{{"$ref", "#/$defs/" + std::to_string(i + 1)}});
+        }
+        schema["$defs"][std::to_string(count)] = {{"type", "null"}};
+        return schema_spec(schema);
+    };
+    const auto same  = [](Json next) { return next; };
+    const auto all   = [](Json next) { return Json{{"allOf", Json::array({std::move(next)})}}; };
+    const auto any   = [](Json next) { return Json{{"anyOf", Json::array({std::move(next)})}}; };
+    const auto array = [](Json next) {
+        return Json{{"type", "array"}, {"items", std::move(next)}};
+    };
+    const auto object = [](Json next) {
+        return Json{{"type", "object"}, {"properties", {{"a", std::move(next)}}}};
+    };
+    const auto chains = [&](std::size_t shallow, std::size_t deep, const auto& link,
+                            const std::string& name) {
+        check(expect_error(compiler, chain(shallow, link)) == "accepted",
+              std::to_string(shallow) + " chained references of " + name);
+        check(expect_error(compiler, chain(deep, link)) == "invalid_schema",
+              std::to_string(deep) + " chained references of " + name);
+    };
+    chains(200, 7000, same, "nothing else");
+    chains(100, 5000, all, "allOf");
+    chains(100, 4500, any, "anyOf");
+    chains(100, 4000, array, "arrays");
+    chains(100, 3000, object, "objects");
+    // One type that holds itself is a single level.
+    check(expect_error(compiler, schema_spec(Json::parse(
+                                     R"({"$defs":{"T":{"type":"object","properties":{"left":
+        {"$ref":"#/$defs/T"},"right":{"$ref":"#/$defs/T"}}}},"$ref":"#/$defs/T"})"))) == "accepted",
+          "a recursive type");
+
+    // The other keys an object admits are spelled around the names it has, byte by byte.
+    const auto named = [&](std::size_t bytes, bool open) {
+        return expect_error(
+            compiler, schema_spec({{"type", "object"},
+                                   {"properties", {{std::string(bytes, 'n'), {{"type", "null"}}}}},
+                                   {"additionalProperties", open}}));
+    };
+    check(named(250, true) == "accepted", "a property name of 250 bytes");
+    check(named(1000, true) == "invalid_schema", "one of 1,000 bytes beside other keys");
+    check(named(200000, true) == "invalid_schema", "one of 200,000 bytes beside other keys");
+    check(named(4000, false) == "accepted", "one of 4,000 bytes alone");
+
+    const auto repeated = [](std::string_view text, std::size_t count) {
+        std::string out;
+        for (std::size_t i = 0; i < count; ++i) { out += text; }
+        return out;
+    };
+
+    // A pattern too deep for an automaton is written out as rules, as far as those nest.
+    struct Pattern {
+        std::string text;
+        bool accepted;
+    };
+
+    for (const auto& [text, accepted] :
+         {Pattern{repeated("(", 150) + "a" + repeated(")", 150), true},
+          Pattern{repeated("(", 900) + "a" + repeated(")", 900), true},
+          Pattern{repeated("(", 60000) + "a" + repeated(")", 60000), false},
+          Pattern{repeated("(b|", 60000) + "a" + repeated(")", 60000), false},
+          Pattern{repeated("(", 40000) + "a" + repeated(")*", 40000), false}}) {
+        const std::string label =
+            "a pattern of " + std::to_string(text.size()) + " bytes, " + text.substr(0, 6) + "...";
+        OutputConstraintSpec regex;
+        regex.kind       = OutputConstraintKind::Regex;
+        regex.definition = text;
+        check((expect_error(compiler, regex) == "accepted") == accepted, "regex: " + label);
+        check((expect_error(compiler, schema_spec({{"type", "string"}, {"pattern", text}})) ==
+               "accepted") == accepted,
+              "string: " + label);
+        check((expect_error(compiler,
+                            schema_spec({{"type", "object"},
+                                         {"patternProperties", {{text, {{"type", "null"}}}}}})) ==
+               "accepted") == accepted,
+              "key: " + label);
+    }
+    // Quantifiers of a quantifier nest too, without a bracket.
+    for (const char* quantifier : {"*", "{1}"}) {
+        (void)expect_error(compiler, schema_spec({{"type", "string"},
+                                                  {"pattern", "a" + repeated(quantifier, 5000)}}));
+    }
+    // A client's grammar whose rules name one another in a row nests nothing.
+    OutputConstraintSpec rules;
+    rules.kind       = OutputConstraintKind::Grammar;
+    rules.definition = "root ::= r0\n";
+    for (int i = 0; i < 13000; ++i) {
+        rules.definition += "r" + std::to_string(i) + "::=r" + std::to_string(i + 1) + "\n";
+    }
+    rules.definition += "r13000::=\"a\"\n";
+    check(expect_error(compiler, rules) == "accepted", "13,000 rules in a row");
+#if defined(__GLIBC__)
+    pthread_setattr_default_np(&before);
+    pthread_attr_destroy(&before);
+#endif
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
     counted_string_lookahead_contract();
     length_bounds_contract();
+    deep_definitions_contract();
     encoded_reference_contract(compiler);
     tool_parameters_contract();
     integer_digit_bound_contract(compiler);
