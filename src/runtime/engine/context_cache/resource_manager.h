@@ -4266,10 +4266,10 @@ private:
         std::optional<SessionIndexEntry> previous;
         if (entry.state == SessionIndexState::Occupied) {
             if (entry.publication_order > publication_order) { return false; }
-            if (entry.publication_order == publication_order) {
-                if (entry.slot != slot || entry.owner_id != owner_id) {
-                    throw std::logic_error("equal publication order names two continuations");
-                }
+            // One request publishes twice where it left its lane for want of pages and resumed from
+            // another checkpoint than its own: what it published last is the conversation.
+            if (entry.publication_order == publication_order && entry.slot == slot &&
+                entry.owner_id == owner_id) {
                 entry.revision = revision;
                 return true;
             }
