@@ -13624,3 +13624,16 @@ SUPER, ten greedy answers of 160 tokens: the same texts with every expert on the
 A file of one format keeps its speed: Gemma 4 26B UD-IQ3_XXS with a cache of 4,000 MiB on the same board, two starts of each server in both orders, 102.2 and 102.0 tok/s before, 101.5 and 101.9 after, the same texts.
 
 **What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
+
+## 324. Nemotron-H and Inkling 2 offload their experts too, and the families take the offload from one place (31.12; #1593)
+
+**Question.** NVIDIA-Nemotron-3.5-Lightning-30B-A3B UD-IQ3_XXS needs 17.5 GiB of Device memory and a card of 16 GB has 15.5 free: the start failed, though a Qwen4 or Gemma 4 mixture of that size starts under
+`--expert-offload auto`. Two loaders put the routed experts in Device memory and nowhere else.
+
+**Decision.** Nemotron-H runs the program of Mistral 5 Nano, which knew the offload; its loader binds the experts where the offload wants them now. Inkling 2's does as well, and its program sends the cache its rounds and
+reports its counters. What each family wrote for itself is one header (`models/common/expert_offload.h`): the options, where a routed layer's banks are bound, and the cache with its refusal of NVFP4 banks. `--expert-cpu`
+stays off for Inkling 2, whose activation the CPU pool does not compute. A separate MTP drafter keeps its own experts on the GPU.
+
+@@TABLE@@
+
+**What would reverse it.** Nothing measured.
