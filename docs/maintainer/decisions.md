@@ -12591,3 +12591,74 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 **Found on the way.** The Session's drafter read a GGUF table's rows without the factor `sqrt(H)`, which only a converted table holds. With it the 26B's drafter went from 2.80 to 3.27 tokens a round without thinking and from 3.29 to 3.95 with it. The 31B's did not move on these questions.
 
 **What would reverse it.** A drafter with a candidate selector (DFlash2) for Gemma 4, or one that keeps up on prose. A server that holds two drafters and picks by request could take the gain on mathematics with thinking; an Engine loads one.
+
+## 296. Nothing of a prompt is kept behind a NaN, and a schema nests as deep as a thread's stack holds (30.12, RTX 3090)
+
+**Question.** Five faults were found in other engines this autumn. Does ours have them: a request closed while its prompt is read and sent again, a NaN in a state the context cache keeps, padding columns of a shared round behind a short row's KV pages, a very deep tool schema on a small stack, an end-of-text token inside the thinking of Qwen4?
+
+**Decision.** Two were ours and are mended.
+
+- **A NaN in a prompt outlived its request.** The hidden state was checked at the prompt's end, after the checkpoints inside the prompt had been published. The request failed, and the same prompt sent again went on from a checkpoint with the NaN in it and failed too, for as long as the cache kept it. The hidden of the last token read is now checked where a capture is offered and where a request ends half read. A NaN in a key, a value or a recurrent state goes into every token after it, so that one hidden stands for all in front of it.
+- **A schema could end the server.** The grammar compiler calls itself once for every reference it follows, every group of a pattern and every byte of a property name beside which other keys are allowed. The limits: 256 types and references inside one another, 200 groups and quantifiers in an automaton (a deeper pattern is written out as rules, which had a limit), 256 bytes of such a name. Beyond them the request answers 400. The Windows programs reserve the 8 MiB of stack that Linux gives a thread, instead of 1.
+
+**Measured.** The state-only engine, a NaN at token 100, 400 or 700 of a prompt with checkpoints at 320 and 512: 60 checks failed before, each a prompt sent again that failed for the first one's NaN, none after. The check waits where the capture waited already. Milliseconds to an answer of one token, the mean of three servers of each build in turn, each the median of seven new prompts:
+
+| | about 80 tokens | 650 | 3,120 | 9,480 | third turn |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.5 9B Q4_K_M | 28.3 -> 28.3 | 105.9 -> 105.6 | 488.9 -> 488.3 | 1,471.8 -> 1,470.5 | 70.1 -> 70.0 |
+| Gemma 4 12B Q4_K_M | 33.2 -> 33.3 | 147.5 -> 147.1 | 695.2 -> 693.8 | 2,095.5 -> 2,093.1 | 100.1 -> 99.9 |
+
+Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained references (bare, in `allOf`, `anyOf` or arrays), at 600 through objects, at a property name of 1,000 bytes beside other keys, at a pattern of 3,000 groups. With 8 MiB a name of 60,000 bytes and a pattern of 60,000 groups still ended it. After: every one is answered, the too deep ones with 400, and `ninferno_structured_output_test` passes with 512 KiB.
+
+**Not ours.**
+
+- **Closed while its prompt is read.** The lane is kept at the tokens it has read, once the device is done with them. Second turns closed at 2 to 90 % of their prompt and sent again (exact activations), six on the 9B and four each on Gemma 4 12B and Qwen4 35B, reuse 5,677 to 18,006 tokens. All but one answer word for word as a server without the cache. That one, on Qwen4, has the same log-probabilities whether the turn was closed or not: its difference comes from the first turn's answer, below.
+- **Padding columns.** A short row's padding repeats its last real place, and only its real columns write. The target's and the drafter's pages were compared before and after every shared round of four requests with copies, outputs ending around a page's edge, on the 9B, Gemma 4 12B and Qwen4 35B: 39 to 87 padded rows a run, 5 to 34 of them wider than the pages of their output, and no write outside a row's columns. With both guards taken out the same comparison finds 6,912 to 22,760 a run. The comparison is not kept: `verify_untouched` of the causal attention test guards the write itself.
+- **`<|endoftext|>` in thinking.** The model's `generation_config.json` names it beside `<|im_end|>` as an end of the text, so stopping there is what the reference engines do. Its template writes it nowhere. 200 questions with thinking, UD-IQ3_XXS, the model's own sampling, 7,000 tokens at most: none stopped without content, 140 stopped with an answer and 60 met the limit inside one, 1.17 million tokens in all. Nothing was changed.
+
+**What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
+
+**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+
+## 297. A prompt runs the publisher's 16-bit attention matrices on int8 where that was measured to pay: Muse Glimmer 1.5 NVFP4 reads prompts 18 to 21 % faster on an RTX 4090, 34 to 42 % on an RTX 5090 (30.12, a real model on two boards)
+
+**Question.** Meta's NVFP4 file of Muse Glimmer 1.5 marks the five attention matrices of a layer for 16-bit activations (W4A16) and the three of its MLP for four. `--activations fast` kept to the mark, so the attention ran on the register MMA in prompts as well. The mark says what the publisher validated, not what eight bits cost. Is it worth it?
+
+**Decision (the owner's).** In a prompt's calls the attention's matrices take int8 activations. The rule is about the measurement (`models/common/prompt_activations.h`): a row holds, for one board and one family, the mean KL divergence from the exact mode at 16 and at 8 bits and the share of a prompt's time 8 save. Int8 is taken where every row of the family loses less than it gains, at the price the configuration choice puts on accuracy (`kAccuracyWeight`: 0.001 is worth 2.5 % of the time). A family without a row keeps the publisher's 16 bits. The start log says which holds, and by what numbers.
+
+What stays: the rounds, on the recorded 16 bits; the MLP on its four or eight; the output head; `--activations exact`, 16 everywhere. Scoring at a round's width (`--step-tokens`) runs as the rounds do.
+
+**Accuracy.** Mean KL divergence from the exact mode, 250,718 tokens in four texts (encyclopedia, novels, Chinese, source code):
+
+| | 16 bits | int8 | top-1 agreement |
+|---|---:|---:|---:|
+| RTX 4090 | 0.00103 | 0.00123 | 98.88 -> 98.71 % |
+| RTX 5090 | 0.01684 | 0.01724 | 94.96 -> 94.99 % |
+
+It grew in each of the four texts, by 0.00017 to 0.00026 on the RTX 4090 and by 0.00010 to 0.00067 on the RTX 5090. The RTX 5090's own level comes from the MLP, which it multiplies by 4-bit activations, as the file allows. At the rule's price the loss is 0.5 and 1.0 % of the time, against 17 and 29 % saved at 8K. After an int8 prompt the tokens scored sixteen a call, at a round's activations, lie at 0.00078 for 0.00075 and 0.00118 for 0.00116 (15,277 tokens).
+
+**Speed.** Time to the first token, ms, automatic starts, two servers each in turn (A B B A):
+
+| | RTX 4090 | RTX 5090 |
+|---|---:|---:|
+| prompt of 1,090 tokens | 541 -> 458 | 199 -> 148 |
+| 8,155 | 3,817 -> 3,161 | 1,379 -> 975 |
+| 32,229 | 15,720 -> 13,120 | 6,021 -> 4,417 |
+
+The digests of 48 greedy tokens after each of the nine prompts are the same on both sides.
+
+**Rounds.** Their matrices keep their activations, but they read a prompt's keys that differ in the last bits, so 27 (RTX 4090) and 38 (RTX 5090) of forty greedy answers are other texts. Forty questions of 256 tokens, two servers each in turn, tokens a second a request, and 240 other wordings at one request:
+
+| | RTX 4090 | RTX 5090 |
+|---|---:|---:|
+| 1 request | 197.7 -> 199.3 (+0.8 %) | 294.3 -> 290.8 (-1.2 %) |
+| 4 requests | 118.4 -> 119.7 (+1.1 %) | 187.0 -> 187.0 |
+| tokens a round, 240 wordings | -0.8 % (standard error 0.55) | 0.0 % (0.65) |
+
+The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, code -4 % there and +1.6 % (1.3) over the 84 wordings of code. In one binary with the rule off and on a round takes 14.71 to 14.84 ms and 14.73 to 14.77 there, 21.46 and 21.53 on the RTX 4090. The latter is 3.5 ms an answer whatever its length, less than the 10 ms these prompts of some fifty tokens gain.
+
+**The same bytes at any cut.** The log-probabilities of 699 tokens are the same bytes in prompt calls of 128 and of 2,048 tokens on both boards, as they were at 16 bits, and the plan without the weights gives the workspace of the start to the byte.
+
+**Left.** Qwen3.8 and Qwen4 NVFP4 are other families with other loaders: nothing changed there. The family's name is the text config's `model_type`, so an NVFP4 file of Muse Glimmer 1.0 with the same marks would take the rule by this measurement of 1.5; none was run. Boards other than these two take int8 by the same rows, and none was timed. `--activations int8` remains refused by the dense family.
+
+**What would reverse it.** A longer or stricter test (tool calls, long contexts) that int8 prompts fail and 16-bit ones pass, or a board where they are slower.

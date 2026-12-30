@@ -94,7 +94,9 @@ parse_kv_cache_storage(std::string_view text) noexcept {
 //   to BF16 logit ties). A model whose kernels have no 16-bit route refuses to load under Exact
 //   rather than run another one.
 // - Fast: each weight's recorded policy with the width-dependent routes: wide calls may encode
-//   activations in four (NVFP4) or eight bits, so the answer can depend on the load.
+//   activations in four (NVFP4) or eight bits, so the answer can depend on the load. A dense
+//   model's prompts take eight bits on attention matrices recorded for sixteen where that was
+//   measured to pay (models/common/prompt_activations.h).
 enum class ActivationMode : std::uint8_t {
     Fast,
     Exact,
@@ -2164,6 +2166,10 @@ struct LoadSummary {
     // A speculative drafter's load notes (the dense decoder's DFlash feature projection: split by
     // tap, or whole and why); empty without one.
     std::string drafter;
+    // What a prompt's calls do with the attention matrices the publisher marked for 16-bit
+    // activations, and by which measurement (models/common/prompt_activations.h); empty without
+    // such matrices and under --activations exact.
+    std::string prompt_activations;
     // Steps an ordinary decode round runs, and the machine fact that default follows: the
     // process's CPU bandwidth quota (0: none). Both enter the decision fingerprint.
     std::uint32_t decode_steps_per_round = 1;
