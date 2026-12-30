@@ -1009,9 +1009,25 @@ std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfi
 
 namespace {
 
+// The most drafts a chain of `cuts` has.
+std::int32_t longest_of(const std::vector<ChainCut>& cuts) {
+    std::int32_t longest = 0;
+    for (const ChainCut& cut : cuts) {
+        for (std::size_t i = 0; i < cut.rounds.size(); ++i) {
+            if (cut.rounds[i] > 0) { longest = std::max(longest, static_cast<std::int32_t>(i) + 1); }
+        }
+    }
+    return longest;
+}
+
 // One request's rounds whose chains stop themselves against those of the whole chain of `asked`,
 // over the sections `of` (columns_served); nullopt where the tune kept no such chains of one of
 // them, or nothing prices their lengths.
+//
+// The chains were one more run of the tune, and half its prompts are sampled: another text, whose
+// rounds yield more or fewer tokens than those of the runs they are held against (two boards' runs
+// of Qwen4 35B by 13 % on prose). So what a floor costs is read inside that run, its rounds at the
+// floor over those of its whole chains, and the whole chains yield what the fixed depth did.
 std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecConfig& asked,
                                             const std::vector<ChainRounds>& of) {
     const auto floor = priced_chain_floor(profile, asked, 1);
@@ -1023,13 +1039,23 @@ std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecCo
         priced               = profile.stopped_price.find(config.label());
     }
     if (priced == profile.stopped_price.end()) { return std::nullopt; }
+    std::int32_t longest = 0;
+    for (const auto& [family, cuts] : profile.chains) {
+        longest = std::max(longest, longest_of(cuts));
+    }
+    SpecConfig deepest = config;
+    deepest.k          = longest;
+    std::map<std::string, double> deep; // by section, what a round of the whole chain yields
+    for (const ChainRounds& s : sections_of(profile, deepest)) { deep[s.family] = s.chain; }
     double whole = 0, rounds = 0, time = 0, drafted = 0; // of the sections' tokens, by weight
     for (const ChainRounds& s : of) {
         const auto kept = profile.chains.find(s.family);
         const auto at =
             kept == profile.chains.end() ? std::nullopt : chains_at(kept->second, *floor);
-        if (!at) { return std::nullopt; }
-        double tokens = at->tokens, over = 0, length = 0;
+        const auto fixed = deep.find(s.family);
+        if (!at || fixed == deep.end()) { return std::nullopt; }
+        const double unstopped = chains_at(kept->second, kept->second.front().floor)->tokens;
+        double tokens = fixed->second * at->tokens / unstopped, over = 0, length = 0;
         for (std::size_t i = 0; i < at->share.size(); ++i) {
             if (at->share[i] <= 0) { continue; }
             if (i >= priced->second.size()) { return std::nullopt; }

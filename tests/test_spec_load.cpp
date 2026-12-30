@@ -169,12 +169,14 @@ int main() {
         sp::add_cuts(twice, cuts);
         expect(twice[0].accepted == 6 && twice[0].rounds[2] == 2, "two requests are summed");
     }
-    // One request's round where chains stop themselves: the tokens of the chains and the mean price
-    // of their lengths, against the whole chain's 2.5 tokens.
+    // One request's round where chains stop themselves: what the floor leaves of the whole chain's
+    // tokens and the mean price of their lengths. The chains' own text yields 4 tokens a round
+    // whole, where the fixed depth's yielded 2.5: only the share is taken, 3.2 of 4.
     {
         sp::Profile p;
         const auto mtp3 = sp::SpecConfig::parse("mtp:3");
-        sp::ChainCut cut{.floor = 0.5, .accepted = 200};
+        sp::ChainCut uncut{.floor = 0.2, .accepted = 300}, cut{.floor = 0.5, .accepted = 220};
+        uncut.rounds[2] = 100;
         cut.rounds[0] = cut.rounds[2] = 50;
         for (const char* family : sp::kFamilies) {
             sp::Measurement m;
@@ -184,7 +186,7 @@ int main() {
             m.drafted  = 300;
             m.accepted = 150;
             p.measurements.push_back(m);
-            p.chains[family] = {cut};
+            p.chains[family] = {uncut, cut};
         }
         p.next_draft    = {{"mtp:3", {{1, 0.1}, {2, 0.1}}}};
         p.stopped_price = {{"mtp:3", {{0.5}, {0.8}, {1.0}}}};
@@ -193,10 +195,10 @@ int main() {
                "an engine whose chains do not stop themselves");
         p.stops_chains = true;
         expect(near(one().over, 0.75, 1e-9) && near(one().drafts, 2.0, 1e-9) &&
-                   near(one().yield, 1.2, 1e-6),
-               "three tokens in three quarters of the time");
+                   near(one().yield, 0.8, 1e-6),
+               "four fifths of the tokens in three quarters of the time");
         const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
-        expect(near(code.over, 0.75, 1e-9) && near(code.yield, 1.2, 1e-6), "a section's own");
+        expect(near(code.over, 0.75, 1e-9) && near(code.yield, 0.8, 1e-6), "a section's own");
         expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
         expect(sp::profile_from_json(sp::to_json(p)).chains == p.chains, "a profile keeps them");
         p.chains.erase("code");
