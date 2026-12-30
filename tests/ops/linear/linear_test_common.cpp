@@ -472,22 +472,28 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
                                                               invocation.t))
                 ? ActivationCompute::A8
                 : activation_compute;
-        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule or
-        // the ranking gives it: its outputs are the sums of what that tile's quantizer makes of the
-        // activation.
-        const auto taken =
-            ops::detail::generic::select_route({weight.qtype, invocation.policy, shape.n, shape.k,
-                                                ops::detail::generic::Epilogue::Store},
-                                               weight, invocation.t, false);
-        const bool int8_ring = weight.qtype == QType::NVFP4 &&
-                               taken.family == ops::detail::generic::Family::RingMma &&
-                               taken.schedule != ops::detail::generic::kRingExact;
         GuardedOutput output(checked_elements(shape.n, invocation.t, "guarded output"));
         Tensor input(device_activation.p, DType::BF16, {shape.k, invocation.t});
         Tensor destination(output.data(), DType::BF16, {shape.n, invocation.t});
         const std::size_t capacity = ops::linear_workspace_capacity_bytes(
             weight.qtype, shape.n, shape.k, invocation.policy, invocation.t, invocation.t);
         DeviceArena workspace(std::max<std::size_t>(capacity, 256));
+        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule or
+        // the ranking gives it: its outputs are the sums of what that tile's quantizer makes of the
+        // activation. The tile needs workspace, so the question names the call's.
+        ops::detail::generic::CallLayout layout{
+            .ldx = shape.k, .tokens = invocation.t, .rows = shape.n};
+        if (invocation.call_form != CallForm::A16Convenience) {
+            layout.workspace_free = workspace.capacity();
+        }
+        const auto taken = ops::detail::generic::launch_answer(
+                               {weight.qtype, invocation.policy, shape.n, shape.k,
+                                ops::detail::generic::Epilogue::Store},
+                               weight, false, layout)
+                               .executed;
+        const bool int8_ring = weight.qtype == QType::NVFP4 &&
+                               taken.family == ops::detail::generic::Family::RingMma &&
+                               taken.schedule != ops::detail::generic::kRingExact;
         std::unique_ptr<DeviceContext> graph_context;
         DecodeGraphDefinition graph_definition;
         DecodeGraphExecutable graph;
