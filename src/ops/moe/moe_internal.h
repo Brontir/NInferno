@@ -825,7 +825,7 @@ struct StageArgs {
     const std::uint8_t* arena_end        = nullptr;
     std::uint8_t* staging                = nullptr;
     std::size_t slot_bytes               = 0;
-    std::size_t at[kExpertPlanes]        = {}; // each plane's offset in a slot
+    std::size_t at[kExpertPlanes]                        = {}; // each plane's offset in a slot
     std::int64_t chunks[kExpertPlanes]   = {}; // each plane's 16-byte chunks an expert
     std::int64_t chunks_per_expert       = 0;
     // CPU experts (MoeWeights::cpu_mailbox; ops/host_moe): the misses past the PCIe share go to

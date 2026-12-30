@@ -140,7 +140,8 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     stats_memory_.emplace(stats_.bytes);
     stats_host_ = static_cast<unsigned long long*>(stats_memory_->data());
     std::memset(stats_host_, 0, stats_.bytes);
-    call_tables_ = DeviceBuffer(ops::kExpertPlanes * static_cast<std::size_t>(widest) * sizeof(void*));
+    call_tables_ =
+        DeviceBuffer(ops::kExpertPlanes * static_cast<std::size_t>(widest) * sizeof(void*));
     // CPU experts (`cpu_asked`, ops/host_moe): of a staged call's misses the PCIe share
     // (kExpertPcieShare256 of 256) is copied, the rest computed by the pool (a worker a
     // physical core, at most 6), once a call has kExpertCpuMinMisses misses.
@@ -378,8 +379,7 @@ void ExpertCache::fill_slot(const Layer& l, int expert, int slot) const {
     for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
         const std::size_t bytes = l.slot.plane[q];
         if (bytes == 0) { continue; }
-        CUDA_CHECK(
-            cudaMemcpy(dst + l.slot.at[q], l.bank[q] + e * bytes, bytes, cudaMemcpyDefault));
+        CUDA_CHECK(cudaMemcpy(dst + l.slot.at[q], l.bank[q] + e * bytes, bytes, cudaMemcpyDefault));
     }
 }
 

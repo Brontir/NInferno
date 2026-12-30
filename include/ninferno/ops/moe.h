@@ -182,9 +182,9 @@ struct MoeWeights {
     /// assignments first copies the planes of each routed expert whose code-plane entry lies
     /// outside [held_begin, held_end) (the cache's VRAM) into a slot of `staging` at a copy
     /// kernel's full PCIe rate, writes the call's own tables into `call_tables` (kExpertPlanes * E
-    /// entries: 3E gate/up, 3E down, 3E up) and runs the expert stages on those. A miss beyond `staging`'s slots of
-    /// moe_expert_slot's bytes (and the device cache's) is read in place. All are
-    /// device memory the caller owns; the result is the same.
+    /// entries: 3E gate/up, 3E down, 3E up) and runs the expert stages on those. A miss beyond
+    /// `staging`'s slots of moe_expert_slot's bytes (and the device cache's) is read in place. All
+    /// are device memory the caller owns; the result is the same.
     const std::uint8_t* held_begin   = nullptr;
     const std::uint8_t* held_end     = nullptr;
     std::uint8_t* staging            = nullptr;
@@ -239,6 +239,7 @@ struct MoeWeights {
 /// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
                                                                 std::int32_t experts);
+
 /// A staged or cached expert of a layer: one expert's bytes in each of its planes
 /// (moe_expert_plane_bytes of the layer's banks) and where each starts, on a 256-byte boundary.
 struct MoeExpertSlot {
