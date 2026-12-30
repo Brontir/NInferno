@@ -557,7 +557,7 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    const Cut whole = cut_of(0, rng);
+    const Cut whole    = cut_of(0, rng);
     const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
     std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
     for (const int t : widths) {
