@@ -172,10 +172,13 @@ detail::PhysicalResources checked_resource_sum(detail::PhysicalResources left,
     return detail::PhysicalResources{
         .device =
             {
-                .active_lanes  = add_u32(left.device.active_lanes, right.device.active_lanes,
-                                         "Qwen3.5 active-lane resource sum overflow"),
-                .state_slots   = add_u32(left.device.state_slots, right.device.state_slots,
-                                         "Qwen3.5 StateImage resource sum overflow"),
+                .active_lanes = add_u32(left.device.active_lanes, right.device.active_lanes,
+                                        "Qwen3.5 active-lane resource sum overflow"),
+                .images       = detail::DeviceImages::both(
+                    left.device.images, right.device.images,
+                    [&](std::uint32_t a, std::uint32_t b) {
+                        return add_u32(a, b, "Qwen3.5 StateImage resource sum overflow");
+                    }),
                 .main_kv_pages = add_u32(left.device.main_kv_pages, right.device.main_kv_pages,
                                          "Qwen3.5 Main KV resource sum overflow"),
                 .backend_kv_pages =
@@ -194,7 +197,7 @@ detail::PhysicalResources checked_resource_sum(detail::PhysicalResources left,
 detail::PhysicalResources checked_resource_difference(detail::PhysicalResources value,
                                                       detail::PhysicalResources removed) {
     if (removed.device.active_lanes > value.device.active_lanes ||
-        removed.device.state_slots > value.device.state_slots ||
+        !removed.device.images.within(value.device.images) ||
         removed.device.main_kv_pages > value.device.main_kv_pages ||
         removed.device.backend_kv_pages > value.device.backend_kv_pages ||
         removed.host.state_slots > value.host.state_slots ||
@@ -204,8 +207,9 @@ detail::PhysicalResources checked_resource_difference(detail::PhysicalResources 
     return detail::PhysicalResources{
         .device =
             {
-                .active_lanes     = value.device.active_lanes - removed.device.active_lanes,
-                .state_slots      = value.device.state_slots - removed.device.state_slots,
+                .active_lanes = value.device.active_lanes - removed.device.active_lanes,
+                .images = detail::DeviceImages::both(value.device.images, removed.device.images,
+                                                     std::minus{}),
                 .main_kv_pages    = value.device.main_kv_pages - removed.device.main_kv_pages,
                 .backend_kv_pages = value.device.backend_kv_pages - removed.device.backend_kv_pages,
             },
@@ -227,7 +231,8 @@ detail::PhysicalResources positive_resource_difference(detail::PhysicalResources
             {
                 .active_lanes =
                     positive_u32(value.device.active_lanes, removed.device.active_lanes),
-                .state_slots = positive_u32(value.device.state_slots, removed.device.state_slots),
+                .images = detail::DeviceImages::both(value.device.images, removed.device.images,
+                                                     positive_u32),
                 .main_kv_pages =
                     positive_u32(value.device.main_kv_pages, removed.device.main_kv_pages),
                 .backend_kv_pages =

@@ -355,7 +355,7 @@ struct Gemma4PromptWalk {
         Gemma4PromptRow row;
         row.own  = !Shape::Cuts && key >= own_from;
         row.seen = key >= seen_lo && key <= seen_hi;
-        if (table != nullptr) {
+        if (table != nullptr && (Step || !row.own)) {
             // The table may end with the call's keys; a prompt's tiles do not cross a page.
             row.at = plane + static_cast<unsigned>(
                                  gemma4_kv_page_slot(table, Step ? min(key, seen_hi) : key));

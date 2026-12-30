@@ -61,17 +61,21 @@ void dump_tensor(const Tensor& tensor, std::int32_t t, long long p0, std::int32_
 // window + tokens - 1 rows, so a call's writes would overwrite keys inside its first query's
 // window. The binding says it, not
 // the allocator's convention (#1266): a ring sized for the whole chunk (KV sharing) never
-// splits, and the planner and the pass cannot disagree. A paged or full binding holds no ring.
+// splits, and the planner and the pass cannot disagree. Pages are a ring where their table names
+// them again (Gemma4KvLayer::ring_rows). A full binding holds no ring.
 bool ring_short(const ops::Gemma4KvLayer& binding, std::int32_t tokens) {
-    if (binding.window <= 0 || binding.block_tables.data != nullptr) return false;
-    return binding.k.ne[1] < static_cast<std::int64_t>(binding.window) + tokens - 1;
+    if (binding.window <= 0) return false;
+    if (binding.block_tables.data != nullptr && binding.ring_rows == 0) return false;
+    const std::int32_t rows =
+        binding.block_tables.data != nullptr ? binding.ring_rows : binding.k.ne[1];
+    return rows < static_cast<std::int64_t>(binding.window) + tokens - 1;
 }
 
 // Slot storage in the workspace for the keys and values of a call of `tokens` columns that `ring`
 // is too short for (target_op_bytes counts it).
 ops::Gemma4KvLayer call_storage(DeviceArena& work, const ops::Gemma4KvLayer& ring,
                                 std::int32_t tokens) {
-    const std::int32_t heads = ring.k.ne[2];
+    const std::int32_t heads = ring.block_tables.data != nullptr ? ring.k.ne[3] : ring.k.ne[2];
     ops::Gemma4KvLayer rows{.k      = work.alloc(ring.k.dtype, {ring.k.ne[0], tokens, heads}),
                             .v      = work.alloc(ring.k.dtype, {ring.k.ne[0], tokens, heads}),
                             .window = ring.window};
@@ -398,7 +402,13 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, Kv
             // workspace until the layer has attended: in the ring they would overwrite keys its
             // first queries still see. Only a model whose layers read no other layer's ring has
             // rings so short (Config::short_rings: a reader finds the source's last rows alone).
-            const bool apart = batch == 1 && c_.short_rings() && ring_short(kv.layers[i], t);
+            // Pages take a call straight as long as it ends within their rows: nothing is
+            // overwritten yet.
+            const bool turns =
+                kv.layers[i].ring_rows == 0 ||
+                envelope.max_visible_keys > static_cast<std::uint32_t>(kv.layers[i].ring_rows);
+            const bool apart =
+                batch == 1 && c_.short_rings() && turns && ring_short(kv.layers[i], t);
             // The attention checks the ring against its envelope: this call's own width, where the
             // ring does not hold the widest one.
             const ops::Gemma4AttentionEnvelope promise{

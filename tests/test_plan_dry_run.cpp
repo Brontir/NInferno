@@ -18,6 +18,7 @@
 #include "product/plan/plan_speculation.h"
 #include "runtime/engine/family_registry.h"
 #include "runtime/engine/kv_capacity.h"
+#include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "runtime/engine/plan_dry_run.h"
 #include "runtime/engine/plan_moe_routes.h"
 #include "runtime/engine/quant_rule.h"
@@ -500,6 +501,37 @@ void test_seams() {
         o.max_context           = 32768;
         check(!own && rt::plan_axes(o, 262144, true, 0, 0).context_capped,
               "an automatic context's cap is one below the model's own");
+    }
+    // #2229: the sliding rings are an axis under a KV lease and where the family can share them;
+    // --ring-pages pins it there alone, and the rung's rings are the pool the layout makes.
+    {
+        rt::PlanModelFacts gemma = gemma31b(15 * kGiB);
+        gemma.state.ring_call    = ninferno::models::kGemma4RingCallTokens;
+        const std::uint32_t whole =
+            ninferno::models::qwen3_5::detail::shared_ring_pages(gemma.state);
+        EngineOptions o = serve_like(32768, 8);
+        const auto axes = [&](std::uint32_t lease, std::uint32_t pinned, std::uint32_t pages) {
+            o.kv_lease_window    = lease;
+            o.ring_pages         = pinned;
+            const rt::PlanAxes a = rt::plan_axes(o, 262144, true, 0, 0, 0, 0, {}, pages);
+            return std::pair(a.whole_ring_pages, a.ring_pages_pinned);
+        };
+        check(whole == 17 && axes(4096, 0, whole) == std::pair(17U, 0U) &&
+                  axes(0, 0, whole) == std::pair(0U, 0U) &&
+                  axes(0, 5, whole) == std::pair(0U, 5U) && axes(4096, 5, 0) == std::pair(0U, 0U),
+              "the rings are an axis under a lease, of a family that shares them");
+        const auto rings = [&](std::uint32_t pages, std::uint32_t lanes) {
+            const rt::PlanRung rung{.max_context   = 8192,
+                                    .kv_pages      = 128,
+                                    .cached_states = 0,
+                                    .prefill_chunk = 1024,
+                                    .ring_pages    = pages};
+            return rt::plan_rung_estimate(gemma, rung, o, lanes).rings;
+        };
+        const std::uint64_t page = rings(0, 2) - rings(16, 2); // of two lanes'
+        check(rings(0, 8) - rings(5, 8) == 48 * page && rings(1, 8) == rings(2, 8) &&
+                  rings(17, 8) == rings(0, 8),
+              "eight requests share a page count each, and one whole ring at least");
     }
     // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
     // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;

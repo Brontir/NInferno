@@ -4,6 +4,7 @@
 #include "core/per_device.h"
 #include "models/common/verify_head.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "core/paged_kv_cache.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
 
@@ -122,7 +123,7 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                    bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
                    std::uint32_t experts, std::uint32_t experts_per_token,
-                   std::string_view model_type) {
+                   std::string_view model_type, std::uint32_t ring_pages) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -146,6 +147,9 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.class_reserve      = class_reserve;
     axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
+    axes.whole_ring_pages   = options.kv_lease_window != 0 ? ring_pages : 0U;
+    axes.ring_pages_pinned  = ring_pages != 0 ? options.ring_pages : 0U;
+    axes.dense              = experts == 0;
     return axes;
 }
 
@@ -186,7 +190,11 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         // One stream at a time: a wider automatic chunk stalls no other stream's decode (#1483).
         .widest_chunk = !chunk_pinned && concurrency == 1 ? axes.widest_chunk : 0U,
         // The served ladder alone: the advice's name the longest context, at the narrowest chunk.
-        .narrowed_from = pins ? axes.narrowed_from : 0U,
+        .narrowed_from     = pins ? axes.narrowed_from : 0U,
+        .whole_ring_pages  = axes.whole_ring_pages,
+        .ring_pages_pinned = axes.ring_pages_pinned,
+        .dense             = axes.dense,
+        .drafts            = axes.round_tokens > 1,
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
@@ -397,8 +405,18 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
                 ? std::max<std::uint64_t>(std::min<std::uint64_t>(widest, model.state.ring_call),
                                           round)
                 : widest;
-        const std::uint64_t rows = model.window + ring_call - 1;
-        out.rings = sequences * rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
+        std::uint64_t rows = sequences * (model.window + ring_call - 1);
+        if (model.state.family == models::StateFamily::Gemma4) { // its rings lie in pages
+            const auto pages = models::qwen3_5::detail::ring_pages(
+                static_cast<std::uint32_t>(model.window), static_cast<std::uint32_t>(ring_call),
+                static_cast<std::uint32_t>(chunk), static_cast<std::uint32_t>(rung.max_context));
+            rows = std::uint64_t{models::qwen3_5::detail::ring_pool_pages(
+                       pages.capacity, model.state.ring_call != 0 ? rung.ring_pages : 0U,
+                       static_cast<std::uint32_t>(sequences))} *
+                       static_cast<std::uint64_t>(kPagedKVPageSize) +
+                   std::uint64_t{pages.spare_pages} * static_cast<std::uint64_t>(kPagedKVPageSize);
+        }
+        out.rings = rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
     }
     out.workspace = plan_workspace_estimate(model, rung, options, concurrency, nullptr,
                                             &out.workspace_basis);
@@ -591,6 +609,7 @@ PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
     planned.max_concurrency                  = concurrency;
     planned.prefill_chunk                    = rung.prefill_chunk;
     planned.context_cache.device_state_slots = rung.cached_states;
+    planned.ring_pages                       = rung.ring_pages;
     planned.speculative = detail::resolve_windows(planned, copy_rounds, side_drafts);
     const detail::SequencePlanningInputs inputs =
         detail::sequence_planning_inputs(planned, copy_rounds, 0, false, side_drafts);
@@ -1310,7 +1329,8 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const DeviceClass card = plan_device_class(device);
     out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
                                        plan_warm_up_allowance(card, model.experts != 0), model.experts,
-                                       model.experts_used, model.model_type);
+                                       model.experts_used, model.model_type,
+                                       models::qwen3_5::detail::shared_ring_pages(model.state));
     out.margins            = plan_margins(out.axes);
 
     const GraphCard graphs{card.compute_capability(), card.sms};

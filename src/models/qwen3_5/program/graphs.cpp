@@ -164,9 +164,12 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     }
     nvtx::ScopedRange prepare_range(nvtx::Name::CudaGraphPrepare, nvtx::Category::Graph);
 
+    // Every row runs, on no more ring pages than there are for each.
+    const std::uint32_t ring_share = state_store->device_capacity().ring_pages / max_concurrency;
     std::array<StateImageHandle, kMaximumConcurrency> capture_states{};
     for (std::uint32_t row = 0; row < max_concurrency; ++row) {
-        std::optional<StateImageHandle> state = state_store->reserve_reset(device.stream);
+        std::optional<StateImageHandle> state =
+            state_store->reserve_reset(ring_share, device.stream);
         if (!state) { throw std::bad_alloc(); }
         capture_states[row] = *state;
     }

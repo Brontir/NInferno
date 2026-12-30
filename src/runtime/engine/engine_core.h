@@ -1714,6 +1714,9 @@ private:
 
     void ensure_base_plan(const std::shared_ptr<Request>& request) {
         if (!request->base_plan) {
+            if constexpr (kPreemptible) {
+                request->options.execution.resumable = resumable(*request);
+            }
             request->base_plan.emplace(
                 instance_.program->plan_request(request->prompt, request->options.execution));
         }
@@ -2200,14 +2203,17 @@ private:
         publish_runtime_stats();
     }
 
-    // KV lease (EngineOptions::kv_lease_window): a decoding sequence whose lease its pools could not
-    // extend first gets cached context released for it, and grows again. When one is still short,
-    // the request admitted last that can resume from its text leaves its lane and its pages go to
-    // the others (vLLM's recompute preemption: the older requests keep running). Where none can,
-    // one still short waits, its pages kept and no request admitted meanwhile, while any other
-    // request can run: those finish and free pages. Only when every running request is short does
-    // one, the one furthest into its answer, have its remaining budget bounded to what its lease
-    // covers, so it ends with its output limit instead of a launch past its pages.
+    // KV lease (EngineOptions::kv_lease_window): a decoding sequence whose lease its pools could
+    // not extend first gets what no running request reads: checkpoints move to Host, cached context
+    // is released, then what cached conversations hold only together, then checkpoints of the
+    // running requests, its own last. When one is still short, the request admitted last that can
+    // resume from its text leaves its lane and its pages go to the others (vLLM's recompute
+    // preemption: the older requests keep running). Where none can, one still short waits, its
+    // pages kept and no request admitted meanwhile, while any other request can run: those finish
+    // and free pages. Only when every running request is short and none can resume does the one
+    // admitted last have its remaining budget bounded to what its lease covers, so it ends there
+    // (FinishReason::DeviceMemory) instead of a launch past its pages. So the oldest request always
+    // reaches its end, and one alone does: every pool holds a whole request.
     void apply_device_kv_lease_settlements() {
         // Room kept for a forced thinking-control span (a few tokens of the chat template).
         constexpr std::uint32_t kControlReserveTokens = 16;
@@ -2222,20 +2228,29 @@ private:
             if (request == nullptr) { continue; }
             request->lease_parked = false;
             if (!request->is_decode_ready() || !request->sequence || !request->budget) {
-                // A prefill or a control span runs on pages it already holds.
-                progress = progress || request->is_prefilling() || request->is_control_ready();
+                // A prefill or a control span runs on pages it already holds, a finished answer
+                // gives its pages back.
+                progress = true;
                 continue;
             }
-            if (const auto shortfall =
-                    instance_.program->device_kv_lease_shortfall(*request->sequence)) {
+            if (auto shortfall = instance_.program->device_kv_lease_shortfall(*request->sequence)) {
                 if (!transaction) {
-                    (void)resources_.reclaim_device_kv_for_lease(
-                        *instance_.program, shortfall->full.main, shortfall->full.backend,
-                        shortfall->minimum.main, shortfall->minimum.backend);
+                    // Of ring pages a checkpoint gives its own without going itself.
+                    if (shortfall->full.ring != 0 &&
+                        instance_.program->move_checkpoints_for_rings(shortfall->full.ring)) {
+                        shortfall =
+                            instance_.program->device_kv_lease_shortfall(*request->sequence);
+                    }
+                    if (shortfall) {
+                        (void)resources_.reclaim_device_kv_for_lease(
+                            *instance_.program, shortfall->full, shortfall->minimum);
+                        give_way_for_lease(*request->sequence);
+                    }
                 }
                 if (transaction || !instance_.program->resume_device_kv_lease(*request->sequence)) {
                     short_lane[lane] = true;
-                    if (!victim || request->generated.size() > slots_[*victim]->generated.size()) {
+                    if (!victim ||
+                        request->publication_order > slots_[*victim]->publication_order) {
                         victim = lane;
                     }
                     continue;
@@ -2278,10 +2293,7 @@ private:
             }
             if (!request->lease_shortfall_reported) {
                 request->lease_shortfall_reported = true;
-                std::fprintf(stderr,
-                             "[engine] KV lease of lane %u cannot grow and every running request "
-                             "waits on pages: the answer ends at its output limit\n",
-                             lane);
+                report_lease_cut(lane);
             }
             if (const std::optional<std::uint32_t> limit =
                     instance_.program->device_kv_lease_settlement_tokens(*request->sequence,
@@ -2289,6 +2301,47 @@ private:
                 request->budget->cap_remaining(*limit);
             }
         }
+    }
+
+    // Takes from cached context what the sequence's smallest step still lacks, one owner at a time.
+    void give_way_for_lease(const SequenceHandle& sequence) {
+        for (;;) {
+            const auto shortfall = instance_.program->device_kv_lease_shortfall(sequence);
+            if (!shortfall) { return; }
+            const auto& lacking = shortfall->minimum;
+            if (lacking.main == 0 && lacking.backend == 0 && lacking.ring == 0) { return; }
+            // A Host image that an owner gave up takes a checkpoint.
+            if (lacking.ring != 0 && instance_.program->move_checkpoints_for_rings(lacking.ring)) {
+                continue;
+            }
+            if (!resources_.give_way_for_lease(*instance_.program, sequence, lacking)) { return; }
+        }
+    }
+
+    // An answer ends for want of pages. Only other running requests may hold those: anything else
+    // is a fault of this engine, and the line names it.
+    void report_lease_cut(std::uint32_t lane) {
+        const auto& cut       = slots_[lane];
+        const auto shortfall  = instance_.program->device_kv_lease_shortfall(*cut->sequence);
+        const auto lacking    = shortfall ? shortfall->minimum : decltype(shortfall->minimum){};
+        const auto idle       = instance_.program->idle_device_kv_pages();
+        std::uint32_t running = 0;
+        bool oldest           = true;
+        for (std::uint32_t other = 0; other < max_concurrency_; ++other) {
+            if (slots_[other] == nullptr) { continue; }
+            ++running;
+            oldest = oldest && slots_[other]->publication_order >= cut->publication_order;
+        }
+        const bool fault = oldest || (lacking.main != 0 && idle.main != 0) ||
+                           (lacking.backend != 0 && idle.backend != 0) ||
+                           (lacking.ring != 0 && idle.ring != 0);
+        std::fprintf(stderr,
+                     "[engine] %sthe answer of lane %u ends after %zu tokens for want of device "
+                     "memory: it lacks %u KV pages, %u of the drafter and %u of the sliding rings; "
+                     "%u running requests hold them, and cached context %u, %u and %u\n",
+                     fault ? "ERROR, please report: " : "", lane, cut->generated.size(),
+                     lacking.main, lacking.backend, lacking.ring, running, idle.main, idle.backend,
+                     idle.ring);
     }
 
     // A request resumable from text: its prompt has no media and nothing it generated shapes its

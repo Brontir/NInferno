@@ -25,7 +25,8 @@ The Generation-purpose NInferno Engine runs with a fixed configuration of:
 - `max_concurrency=1..8`, fixed at startup;
 - one bounded FIFO waiting queue;
 - an activated request is preempted only by the KV lease (`kv_lease_window`): when a lease
-  cannot grow, the request admitted last leaves its lane and resumes from its text;
+  cannot grow, of KV pages or of pages of the sliding rings, the request admitted last leaves its
+  lane and resumes from its text;
 - each decode round forms one compact batch of all decode-ready requests.
 
 Text, Vision, prefix reuse, MTP, DFlash/DFlash2, CLI, and HTTP serving all go through the public `ninferno::Engine` path.

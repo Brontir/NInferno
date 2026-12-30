@@ -1087,7 +1087,8 @@ int test_tool_call_presentation() {
     const std::pair<ninferno::FinishReason, const char*> cuts[] = {
         {ninferno::FinishReason::OutputLimit, "max_tokens"},
         {ninferno::FinishReason::Repetition, "max_tokens"},
-        {ninferno::FinishReason::ContextCapacity, "model_context_window_exceeded"}};
+        {ninferno::FinishReason::ContextCapacity, "model_context_window_exceeded"},
+        {ninferno::FinishReason::DeviceMemory, "model_context_window_exceeded"}};
     for (const auto& [reason, expected] : cuts) {
         outcome.finish_reason = reason;
         const Json cut        = Json::parse(make_anthropic_messages_response(identity, outcome));

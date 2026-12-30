@@ -689,7 +689,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
         // Where a row lies: its slot there, as rows from the start of the KV head's plane.
         const auto slot_of = [&](int row) {
-            if (table != nullptr) {
+            if (table != nullptr && (Partial || row < own_from)) {
                 return TilePages ? row + (row < first ? slot0 : tail)
                                                          : detail::gemma4_kv_page_slot(table, k0 + row);
             }

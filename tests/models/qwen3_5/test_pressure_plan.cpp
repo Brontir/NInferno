@@ -173,7 +173,7 @@ Evaluation evaluate(const Memory& memory, std::span<const Outcome> outcomes) {
     const auto short_of = [](std::uint32_t used, std::uint32_t needed, std::uint32_t capacity) {
         return used + needed > capacity ? used + needed - capacity : 0U;
     };
-    out.residual.device.state_slots =
+    out.residual.device.images.count =
         short_of(left(image_held), memory.needed_images, memory.image_capacity);
     out.residual.device.main_kv_pages =
         short_of(left(page_held) - moved, memory.needed_pages, memory.page_capacity);
@@ -652,8 +652,8 @@ private:
         std::sort(lost.begin(), lost.end());
         lost.erase(std::unique(lost.begin(), lost.end()), lost.end());
         for (const std::uint32_t image : lost) {
-            out.device.state_slots += std::find(kept.begin(), kept.end(), image) == kept.end() &&
-                                      std::popcount(image_holders_[image]) == 1;
+            out.device.images.count += std::find(kept.begin(), kept.end(), image) == kept.end() &&
+                                       std::popcount(image_holders_[image]) == 1;
         }
         for (std::size_t page = retained_pages(owner, outcome); page < owner.pages.size(); ++page) {
             out.device.main_kv_pages += std::popcount(page_holders_[owner.pages[page]]) == 1;
@@ -819,7 +819,7 @@ private:
         for (std::size_t owner = 0; owner < choices.size(); ++owner) {
             const PressureDecision* decision = now(owner);
             if (decision == nullptr) { continue; }
-            images += decision->effect.removed.device.state_slots;
+            images += decision->effect.removed.device.images.count;
             pages += decision->effect.removed.device.main_kv_pages;
             evicted |= Owners{decision->evicts_continuation} << owner;
         }
@@ -849,7 +849,7 @@ private:
             return needed > free ? needed - free : 0U;
         };
         PhysicalResources out;
-        out.device.state_slots =
+        out.device.images.count =
             short_of(memory_->images + memory_->needed_images, memory_->image_capacity + images);
         out.device.main_kv_pages =
             short_of(memory_->pages + memory_->needed_pages, memory_->page_capacity + pages);
@@ -875,9 +875,10 @@ private:
                 const auto& all                = decisions_[owner].front().effect.removed.device;
                 const auto& done               = before != nullptr ? before->effect.removed.device
                                                                    : qd::PhysicalDeviceResources{};
-                relief[0]                      = std::max<std::uint64_t>(
-                    relief[0],
-                    all.state_slots > done.state_slots ? all.state_slots - done.state_slots : 0U);
+                relief[0] =
+                    std::max<std::uint64_t>(relief[0], all.images.count > done.images.count
+                                                           ? all.images.count - done.images.count
+                                                           : 0U);
                 relief[1] =
                     std::max<std::uint64_t>(relief[1], all.main_kv_pages > done.main_kv_pages
                                                            ? all.main_kv_pages - done.main_kv_pages
@@ -915,7 +916,7 @@ private:
                 most == 0 ? std::numeric_limits<std::uint32_t>::max()
                           : static_cast<std::uint32_t>(1U + (value - 1U) / most));
         };
-        append(residual.device.state_slots, memory_->image_capacity, relief[0]);
+        append(residual.device.images.count, memory_->image_capacity, relief[0]);
         append(residual.device.main_kv_pages, memory_->page_capacity, relief[1]);
         out.owner_outcomes             = guided_owners_;
         out.checkpoint_losses          = guided_losses_;
@@ -1214,7 +1215,7 @@ void test_drop_beside_moves() {
         out.id = 7;
         out.dropped_checkpoints.assign(dropped.begin(), dropped.end());
         out.checkpoint_drops                    = static_cast<std::uint32_t>(dropped.size());
-        out.effect.removed.device.state_slots   = 1;
+        out.effect.removed.device.images.count  = 1;
         out.effect.removed.device.main_kv_pages = dropped.front().kind == kEndpoint ? 2 : 0;
         out.checkpoint_drop_effect              = out.effect;
         return std::optional(out);
@@ -1238,7 +1239,7 @@ void test_drop_beside_moves() {
                                                        .kind       = qd::PressureKVDecisionKind::DemoteToHost}};
         moving.effect.removed.device.main_kv_pages = pages;
         PhysicalResources residual;
-        residual.device.state_slots = 1;
+        residual.device.images.count = 1;
         return qd::private_pressure_successors(summary, residual, &moving, drop_option, no_replicas,
                                                changes);
     };

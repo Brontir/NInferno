@@ -1,5 +1,6 @@
 #pragma once
 
+#include "models/qwen3_5/program/planning/resource_projection.h"
 #include "models/qwen3_5/state/state_image.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <exception>
 #include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -116,28 +118,41 @@ private:
 // wait twice before its first token, for its own image and for its capture's: 4 of the 11.4 ms of a
 // short prompt (Qwen3.5 4B, 25 MiB an image, RTX 5070 Ti).
 
-// Checkpoints that move to Host for `wanted` Device images, of `movable` ones in the order above.
-// Fewer than it lacks: an admission waits for one of the running requests.
-[[nodiscard]] constexpr std::uint32_t checkpoints_to_move(std::uint32_t wanted,
-                                                          std::uint32_t free_device_images,
-                                                          std::uint32_t movable) noexcept {
-    return wanted > free_device_images ? std::min(wanted - free_device_images, movable) : 0U;
+// Checkpoints that move to Host for `wanted` Device images and their ring pages, of `movable` ones
+// in the order above, each with the pages it holds. Fewer than it takes: an admission waits for one
+// of the running requests.
+[[nodiscard]] constexpr std::uint32_t
+checkpoints_to_move(DeviceImages wanted, DeviceImages free,
+                    std::span<const std::uint32_t> movable) noexcept {
+    std::uint32_t moves = 0;
+    while (!wanted.within(free) && moves < movable.size()) {
+        ++free.count;
+        free.ring_pages += movable[moves++];
+    }
+    return moves;
 }
 
 // Whether a prompt-frontier capture keeps its checkpoint on Device (a Device-to-Device fork) or
-// snapshots it to Host. `movable`: the other checkpoints that can move. The requests already
-// waiting take their images next, one for each idle lane at most. If the order reaches the
-// checkpoint in hand for what they and the sequence need, it goes to Host now, not a moment later.
-// Without a Host tier, or when the sequence takes over the image of the checkpoint this one
-// replaces, the fork is the only placement.
-[[nodiscard]] constexpr bool capture_prefers_device(std::uint32_t free_device_images,
-                                                    std::uint32_t movable, std::uint32_t idle_lanes,
+// snapshots it to Host. `checkpoint`: its image; `movable`: the other checkpoints that can move.
+// The requests already waiting take their images next, one for each idle lane at most, and are
+// taken to need the pages this one holds. If the order reaches the checkpoint in hand for what they
+// and the sequence need, it goes to Host now, not a moment later. Without a Host tier, or when the
+// sequence takes over the image of the checkpoint this one replaces, the fork is the only
+// placement.
+[[nodiscard]] constexpr bool capture_prefers_device(DeviceImages checkpoint, DeviceImages free,
+                                                    std::span<const std::uint32_t> movable,
+                                                    std::uint32_t idle_lanes,
                                                     std::uint32_t waiting_admissions,
                                                     bool host_tier,
                                                     bool recycles_device_checkpoint) noexcept {
     if (recycles_device_checkpoint || !host_tier) { return true; }
-    const std::uint32_t wanted = 1U + std::min(idle_lanes, waiting_admissions);
-    return checkpoints_to_move(wanted, free_device_images, movable + 1U) <= movable;
+    const std::uint32_t images = 1U + std::min(idle_lanes, waiting_admissions);
+    const DeviceImages wanted{.count = images, .ring_pages = images * checkpoint.ring_pages};
+    for (const std::uint32_t pages : movable) {
+        ++free.count;
+        free.ring_pages += pages;
+    }
+    return wanted.within(free);
 }
 
 // Whether a running request may keep one more checkpoint. `kept`: the images of those that only a
@@ -189,30 +204,72 @@ public:
         return capacity() - free_object_count_;
     }
 
-    [[nodiscard]] std::uint32_t device_occupied() const noexcept {
-        return static_cast<std::uint32_t>(free_device_slots_.size()) - free_device_count_;
+    [[nodiscard]] DeviceImages device_occupied() const noexcept {
+        return {.count = static_cast<std::uint32_t>(free_device_slots_.size()) - free_device_count_,
+                .ring_pages = device_->ring_pool_held()};
     }
 
-    [[nodiscard]] std::uint32_t device_capacity() const noexcept {
-        return static_cast<std::uint32_t>(free_device_slots_.size());
+    [[nodiscard]] DeviceImages device_capacity() const noexcept {
+        return {.count      = static_cast<std::uint32_t>(free_device_slots_.size()),
+                .ring_pages = device_->ring_pool_pages()};
     }
 
-    [[nodiscard]] std::uint32_t device_free() const noexcept { return free_device_count_; }
+    [[nodiscard]] DeviceImages device_free() const noexcept {
+        return DeviceImages::both(device_capacity(), device_occupied(),
+                                  [](std::uint32_t all, std::uint32_t held) { return all - held; });
+    }
+
+    // The image of a sequence with `kv_pages` pages of positions.
+    [[nodiscard]] DeviceImages image_for(std::uint32_t kv_pages) const noexcept {
+        return {.count = 1, .ring_pages = device_->ring_pages_for(kv_pages)};
+    }
+
+    // Whether the pool has fewer ring pages than its images can hold: a sequence then takes them as
+    // its text grows. Where it has them all, an image has what its request reserves from the start.
+    [[nodiscard]] bool shares_rings() const noexcept {
+        const DeviceImages whole = image_for(std::numeric_limits<std::uint32_t>::max());
+        return device_capacity().ring_pages <
+               std::uint64_t{whole.ring_pages} * device_capacity().count;
+    }
+
+    // What an image holds on Device: itself and its ring pages, or nothing.
+    [[nodiscard]] DeviceImages device_images(StateImageHandle handle) const {
+        const Object& object = require(handle);
+        if (!object.device_slot) { return {}; }
+        return {.count = 1, .ring_pages = device_->ring_pages(*object.device_slot)};
+    }
+
+    // And on Host.
+    [[nodiscard]] std::uint32_t host_images(StateImageHandle handle) const {
+        return require(handle).host_slot ? 1U : 0U;
+    }
+
+    // Sizes the rings of an image on Device for `kv_pages` pages of positions. False, and nothing
+    // changed, where the pool has not the pages.
+    [[nodiscard]] bool resize_rings(StateImageHandle handle, std::uint32_t kv_pages) {
+        const Object& object = require(handle);
+        if (!object.device_slot || has_pending_replica(object)) {
+            throw std::logic_error("StateImage rings are sized on Device, with no copy under way");
+        }
+        return device_->resize_rings(*object.device_slot, device_->ring_pages_for(kv_pages));
+    }
 
     [[nodiscard]] std::uint32_t host_occupied() const noexcept {
         return host_ == nullptr ? 0U : host_->occupied();
     }
 
-    [[nodiscard]] std::optional<StateImageHandle> reserve_destination() noexcept {
-        return allocate(StateImageRole::ReservedDestination, true);
+    // `kv_pages`: the pages of positions the image's rings are for (image_for).
+    [[nodiscard]] std::optional<StateImageHandle> reserve_destination(std::uint32_t kv_pages) {
+        return allocate(StateImageRole::ReservedDestination, kv_pages);
     }
 
-    [[nodiscard]] std::optional<StateImageHandle> reserve_logical_destination() noexcept {
-        return allocate(StateImageRole::ReservedDestination, false);
+    [[nodiscard]] std::optional<StateImageHandle> reserve_logical_destination() {
+        return allocate(StateImageRole::ReservedDestination, std::nullopt);
     }
 
-    [[nodiscard]] std::optional<StateImageHandle> reserve_reset(cudaStream_t stream) {
-        std::optional<StateImageHandle> handle = allocate(StateImageRole::ActiveMutable, true);
+    [[nodiscard]] std::optional<StateImageHandle> reserve_reset(std::uint32_t kv_pages,
+                                                                cudaStream_t stream) {
+        std::optional<StateImageHandle> handle = allocate(StateImageRole::ActiveMutable, kv_pages);
         if (!handle) { return std::nullopt; }
         try {
             Object& object = require(*handle);
@@ -323,8 +380,12 @@ public:
     // copies. Whoever references a checkpoint keeps it: it moves to Host. Empty without a Host
     // tier.
     [[nodiscard]] std::vector<StateImageHandle> movable_checkpoints() const {
+        return host_ == nullptr ? std::vector<StateImageHandle>{} : device_checkpoints();
+    }
+
+    // The checkpoints whose Device image could go now, those used longest ago first.
+    [[nodiscard]] std::vector<StateImageHandle> device_checkpoints() const {
         std::vector<StateImageHandle> out;
-        if (host_ == nullptr) { return out; }
         for (std::uint32_t index = 0; index < objects_.size(); ++index) {
             if (can_leave_device(objects_[index])) {
                 out.push_back(StateImageHandle(this, index, objects_[index].generation));
@@ -380,9 +441,11 @@ public:
         source_object.device_slot.reset();
     }
 
-    // `frontier`: the positions the checkpoint holds (0 .. frontier - 1), so its Host transfers move
-    // only the rows of its rings a later call reads (StateImageDevicePool::copy_to_host); omitted,
-    // every row.
+    // `frontier`: the positions the checkpoint holds (0 .. frontier - 1), so its Host transfers
+    // move only the rows of its rings a later call reads (StateImageDevicePool::copy_to_host);
+    // omitted, every row. The rings keep their pages: a sequence that goes on in another image
+    // takes those past the frontier along (begin_fork), and one that ends gives them back
+    // (trim_rings).
     void freeze(StateImageHandle handle, std::optional<std::uint64_t> frontier = std::nullopt) {
         Object& object = require(handle);
         if (object.role != StateImageRole::ActiveMutable || !object.device_slot ||
@@ -393,6 +456,14 @@ public:
         object.frontier      = frontier;
         object.role          = StateImageRole::CheckpointImmutable;
         object.last_use      = ++last_use_;
+    }
+
+    // A checkpoint keeps the ring pages of its positions only.
+    void trim_rings(StateImageHandle handle) {
+        const Object& object = require(handle);
+        if (!object.frontier || !resize_rings(handle, paged_positions(*object.frontier))) {
+            throw std::logic_error("StateImage rings are not those of a checkpoint");
+        }
     }
 
     void thaw(StateImageHandle handle) {
@@ -438,6 +509,7 @@ public:
         object.content_epoch         = content_epoch;
         object.checkpoint_references = 1;
         object.role                  = StateImageRole::CheckpointImmutable;
+        if (object.frontier) { trim_rings(handle); }
     }
 
     [[nodiscard]] StateImageSelectors begin_fork(StateImageHandle source,
@@ -456,6 +528,11 @@ public:
         destination_object.destination_pinned = true;
         destination_object.role               = StateImageRole::ActiveMutable;
         destination_object.content_epoch      = source_object.content_epoch;
+        // A capture's: the sequence goes on with the pages past the checkpoint, and what the call
+        // that ran past it has left there.
+        destination_object.took_rings = device_->ring_pages(*source_object.device_slot) >
+                                        device_->ring_pages(*destination_object.device_slot);
+        device_->hand_over_rings(*source_object.device_slot, *destination_object.device_slot);
         return {.source      = *source_object.device_slot,
                 .destination = *destination_object.device_slot};
     }
@@ -471,6 +548,7 @@ public:
         }
         --source_object.source_pins;
         destination_object.destination_pinned = false;
+        destination_object.took_rings         = false;
     }
 
     void abort_fork(StateImageHandle source, StateImageHandle destination) {
@@ -483,6 +561,9 @@ public:
         destination_object.destination_pinned = false;
         destination_object.role               = StateImageRole::ReservedDestination;
         destination_object.content_epoch      = 0;
+        if (std::exchange(destination_object.took_rings, false)) {
+            device_->hand_over_rings(*destination_object.device_slot, *source_object.device_slot);
+        }
     }
 
     [[nodiscard]] bool can_abort_fork(StateImageHandle source,
@@ -603,15 +684,16 @@ public:
         return transfer;
     }
 
+    // `kv_pages`: of the sequence that goes on in the image, no fewer than the checkpoint's.
     [[nodiscard]] std::optional<StateImageTransfer>
-    begin_host_to_device(StateImageHandle source, cudaStream_t stream) {
+    begin_host_to_device(StateImageHandle source, std::uint32_t kv_pages, cudaStream_t stream) {
         Object& object = require(source);
         if (host_ == nullptr || object.role != StateImageRole::CheckpointImmutable ||
             !object.host_slot || object.device_slot || has_pending_replica(object) ||
             object.source_pins == std::numeric_limits<std::uint32_t>::max()) {
             return std::nullopt;
         }
-        const std::optional<std::int32_t> target = take_device_slot();
+        const std::optional<std::int32_t> target = take_device_slot(kv_pages);
         if (!target) { return std::nullopt; }
         const std::uint64_t transfer = next_transfer();
         object.pending_device_slot   = *target;
@@ -635,6 +717,7 @@ public:
 
     [[nodiscard]] std::optional<StateImageTransfer> begin_host_fork(StateImageHandle source,
                                                                     StateImageHandle destination,
+                                                                    std::uint32_t kv_pages,
                                                                     cudaStream_t stream) {
         Object& source_object      = require(source);
         Object& destination_object = require(destination);
@@ -647,7 +730,7 @@ public:
             destination_object.destination_pinned) {
             return std::nullopt;
         }
-        const std::optional<std::int32_t> target = take_device_slot();
+        const std::optional<std::int32_t> target = take_device_slot(kv_pages);
         if (!target) { return std::nullopt; }
         const std::uint64_t transfer           = next_transfer();
         destination_object.pending_device_slot = *target;
@@ -751,10 +834,13 @@ public:
     // slot like any other. reserve_device_to_host then gives it the slot the copy lies in. The copy
     // of an image that is written again or given up is forgotten. One at a time.
     //
-    // The checkpoint to copy now: the one used longest ago, where no Device image is free, it has
-    // no Host replica and is not copied yet. None while a copy runs.
+    // The checkpoint to copy now: the one used longest ago, where no Device image is free, or not
+    // the pages of a whole ring, it has no Host replica and is not copied yet. None while a copy
+    // runs.
     [[nodiscard]] std::optional<StateImageHandle> next_copy_ahead() const noexcept {
-        if (host_ == nullptr || !host_->has_spare() || free_device_count_ != 0 || copying_ahead()) {
+        const bool room =
+            image_for(std::numeric_limits<std::uint32_t>::max()).within(device_free());
+        if (host_ == nullptr || !host_->has_spare() || room || copying_ahead()) {
             return std::nullopt;
         }
         const Object* first = nullptr;
@@ -866,6 +952,7 @@ private:
         std::uint32_t source_pins           = 0;
         bool destination_pinned             = false;
         bool pending_host_copied            = false; // ahead: there is nothing to enqueue
+        bool took_rings                     = false; // a fork's: pages of its source (begin_fork)
         StateImageRole role                 = StateImageRole::Free;
     };
 
@@ -900,22 +987,35 @@ private:
                !object.destination_pinned && !has_pending_replica(object);
     }
 
+    [[nodiscard]] static std::uint32_t paged_positions(std::uint64_t positions) noexcept {
+        return paged_kv_pages(static_cast<std::uint32_t>(positions));
+    }
+
+    // `kv_pages`: with a Device image, whose rings are for as many pages of positions.
     [[nodiscard]] std::optional<StateImageHandle> allocate(StateImageRole role,
-                                                           bool with_device) noexcept {
-        if (free_object_count_ == 0 || role == StateImageRole::Free ||
-            (with_device && free_device_count_ == 0)) {
-            return std::nullopt;
+                                                           std::optional<std::uint32_t> kv_pages) {
+        if (free_object_count_ == 0 || role == StateImageRole::Free) { return std::nullopt; }
+        std::optional<std::int32_t> slot;
+        if (kv_pages) {
+            slot = take_device_slot(*kv_pages);
+            if (!slot) { return std::nullopt; }
         }
         const std::uint32_t index = free_objects_[--free_object_count_];
         Object& object            = objects_[index];
         object                    = Object{.generation = object.generation, .role = role};
-        if (with_device) { object.device_slot = free_device_slots_[--free_device_count_]; }
+        object.device_slot        = slot;
         return StateImageHandle(this, index, object.generation);
     }
 
-    [[nodiscard]] std::optional<std::int32_t> take_device_slot() noexcept {
+    // A Device slot and the ring pages for `kv_pages` pages of positions, both or none.
+    [[nodiscard]] std::optional<std::int32_t> take_device_slot(std::uint32_t kv_pages) {
         if (free_device_count_ == 0) { return std::nullopt; }
-        return free_device_slots_[--free_device_count_];
+        const std::int32_t slot = free_device_slots_[free_device_count_ - 1U];
+        if (!device_->resize_rings(slot, device_->ring_pages_for(kv_pages))) {
+            return std::nullopt;
+        }
+        --free_device_count_;
+        return slot;
     }
 
     void return_device_slot(std::int32_t slot) noexcept {
@@ -935,6 +1035,7 @@ private:
                 std::abort();
             }
         }
+        device_->drop_rings(slot);
         free_device_slots_[free_device_count_++] = slot;
     }
 

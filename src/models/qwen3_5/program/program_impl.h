@@ -215,7 +215,8 @@ struct CaptureReplacements {
 // The checkpoints that move to Host for an admission or a capture (ProgramImpl::
 // plan_checkpoint_moves).
 struct CheckpointMovePlan {
-    std::uint32_t movable = 0;     // how many can: ProgramImpl::movable_checkpoints
+    // The ring pages of each that can, in the order they go: ProgramImpl::movable_checkpoints.
+    std::vector<std::uint32_t> movable;
     PhysicalResources peak_before; // PhysicalDemand::physical_peak_additional without the moves
     // The copies of those that do: one requirement, or none.
     std::vector<runtime::ContextTransferRequirement> transfers;
@@ -254,6 +255,9 @@ struct RequestBasePlanImpl {
     RequestSpeculationPlan speculation;
     std::uint32_t text_kv_page_entitlement    = 0;
     std::uint32_t backend_kv_page_entitlement = 0;
+    // The pages of positions the image's rings are for: what the request reserves, or the prompt's
+    // and a first page where the images share their ring pages (StateImageStore::shares_rings).
+    std::uint32_t ring_page_entitlement = 0;
     std::shared_ptr<const qwen3_5::VisionControlPlan> vision_control_plan;
     std::optional<qwen3_5::RewriteCheckpointSpec> rewrite_checkpoint;
     std::vector<CaptureGroup> capture_groups;
@@ -322,6 +326,9 @@ struct AdmissionCandidateImpl : ResourceCandidateState {
     RequestSpeculationPlan speculation;
     std::uint32_t text_kv_page_entitlement    = 0;
     std::uint32_t backend_kv_page_entitlement = 0;
+    // The pages of positions the image's rings are for: what the request reserves, or the prompt's
+    // and a first page where the images share their ring pages (StateImageStore::shares_rings).
+    std::uint32_t ring_page_entitlement = 0;
     runtime::LaneId destination{};
     std::uint64_t destination_epoch = 0;
     runtime::PrefillWork root_rebuild_work;
@@ -791,10 +798,19 @@ public:
     [[nodiscard]] std::optional<qwen3_5::DeviceKVLeaseShortfall>
     device_kv_lease_shortfall(SequenceHandle sequence) const noexcept;
     [[nodiscard]] bool resume_device_kv_lease(SequenceHandle sequence) noexcept;
+    [[nodiscard]] bool move_checkpoints_for_rings(std::uint32_t pages);
     [[nodiscard]] qwen3_5::DeviceKVPages
     retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept;
     [[nodiscard]] qwen3_5::DeviceKVPages
     retained_device_kv_pages(const SharedPrefixHandle& shared) const noexcept;
+    [[nodiscard]] bool gives_way(const ContinuationHandle& continuation,
+                                 const qwen3_5::DeviceKVPages& lacking) const noexcept;
+    [[nodiscard]] bool gives_way(const SharedPrefixHandle& shared,
+                                 const qwen3_5::DeviceKVPages& lacking) const noexcept;
+    void forget_source(const ContinuationHandle& continuation) noexcept;
+    void forget_source(const SharedPrefixHandle& shared) noexcept;
+    [[nodiscard]] bool drop_running_checkpoint(SequenceHandle needing);
+    [[nodiscard]] qwen3_5::DeviceKVPages idle_device_kv_pages() const noexcept;
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
@@ -1238,6 +1254,7 @@ private:
         bool replacement_removed           = false;
         bool prepared                      = false;
         std::uint64_t recycled_state_epoch = 0;
+        DeviceImages recycled_images; // what the recycled checkpoint held
         bool transfer_enqueue_pending      = false;
         bool transfer_submitted            = false;
         std::uint8_t transfer_timer_mask   = 0;
@@ -1365,7 +1382,12 @@ private:
     // for the Device StateImages it still lacks, `movable` at most; their number.
     [[nodiscard]] std::pair<detail::PhysicalResources, std::uint32_t>
     peak_with_moves(const detail::CheckpointMovePlan& plan, const detail::PhysicalDelta& pressure,
-                    std::uint32_t movable) const;
+                    std::span<const std::uint32_t> movable) const;
+    // What an image holds, on Device and on Host.
+    [[nodiscard]] detail::PhysicalResources state_resources(StateImageHandle state) const;
+    // The ring pages of images on Device, in their order.
+    [[nodiscard]] std::vector<std::uint32_t>
+    ring_pages_of(std::span<const StateImageHandle> states) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
     void end_copy_ahead(); // copy_checkpoint_ahead's last copy has completed
@@ -1559,10 +1581,19 @@ private:
         std::span<const qwen3_5::detail::PressureDecision> shared_pressure_options,
         std::vector<HostKVPageReplicaRelease>* released_host_pages) const;
     void refresh_state_views(SequenceState& sequence);
-    void reserve_state_entitlement(SequenceState& sequence, std::uint32_t slots);
+    // `kv_pages`: what the images' rings are for (RequestBasePlanImpl::ring_page_entitlement).
+    void reserve_state_entitlement(SequenceState& sequence, std::uint32_t slots,
+                                   std::uint32_t kv_pages);
     void settle_state_fork(SequenceState& sequence);
     [[nodiscard]] detail::PhysicalResources
     release_checkpoint_reference(StateImageHandle checkpoint) noexcept;
+    // Whether the prefix could be released if no running sequence held it in use.
+    [[nodiscard]] bool can_release_unused_prefix(std::uint32_t index,
+                                                 SharedPrefixSlotRole expected_role) const;
+    // Whether an owner of these states and pages gives way for `lacking` (gives_way).
+    [[nodiscard]] bool owner_gives_way(const SequenceKVBundle& kv,
+                                       std::span<const StateImageHandle> states,
+                                       const qwen3_5::DeviceKVPages& lacking) const;
     [[nodiscard]] bool can_release_shared_prefix_state(std::uint32_t index,
                                                        SharedPrefixSlotRole expected_role) const;
     [[nodiscard]] detail::PhysicalResources
@@ -1709,6 +1740,13 @@ private:
     [[nodiscard]] std::uint32_t kv_lease_cushion_pages() const noexcept {
         const auto page = static_cast<std::uint32_t>(kPagedKVPageSize);
         return (2U * draft_window + 2U + page - 1U) / page + 1U;
+    }
+
+    // The same of the sliding rings where the images share a pool of their pages: no backend runs
+    // ahead there, so what two rounds may write past a frontier.
+    [[nodiscard]] std::uint32_t ring_lease_pages(std::uint32_t tokens) const noexcept {
+        return paged_kv_pages(tokens) +
+               paged_kv_pages(static_cast<std::uint32_t>(2U * draft_window + 2U));
     }
     void trim_sequence_kv(SequenceState& sequence, std::uint32_t main_tokens,
                           std::uint32_t backend_tokens = 0);

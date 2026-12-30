@@ -253,6 +253,21 @@ void ProgramImpl::retire_continuation_slot(std::uint32_t index) noexcept {
     if (++slot.generation == 0) { ++slot.generation; }
 }
 
+detail::PhysicalResources ProgramImpl::state_resources(StateImageHandle state) const {
+    return {.device = {.images = state_store->device_images(state)},
+            .host   = {.state_slots = state_store->host_images(state)}};
+}
+
+std::vector<std::uint32_t>
+ProgramImpl::ring_pages_of(std::span<const StateImageHandle> states) const {
+    std::vector<std::uint32_t> out;
+    out.reserve(states.size());
+    for (const StateImageHandle state : states) {
+        out.push_back(state_store->device_images(state).ring_pages);
+    }
+    return out;
+}
+
 detail::PhysicalResources
 ProgramImpl::sequence_exclusive_state_resources(const SequenceState& sequence) const {
     if (!state_store) {
@@ -269,16 +284,8 @@ ProgramImpl::sequence_exclusive_state_resources(const SequenceState& sequence) c
         for (std::uint32_t index = 0; index < state_count; ++index) {
             if (states[index] == handle) { return; }
         }
-        states[state_count++]                 = handle;
-        const StateReplicaResidency residency = state_store->residency(handle);
-        if (residency == StateReplicaResidency::DeviceOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++out.device.state_slots;
-        }
-        if (residency == StateReplicaResidency::HostOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++out.host.state_slots;
-        }
+        states[state_count++] = handle;
+        out                   = checked_resource_sum(out, state_resources(handle));
     };
     const bool has_read_state  = sequence.state.read.valid();
     const bool has_write_state = sequence.state.write.valid();
@@ -312,16 +319,7 @@ ProgramImpl::sequence_exclusive_state_resources(const SequenceState& sequence) c
         for (std::size_t prior = 0; !seen && prior < anchor_index; ++prior) {
             if (sequence.long_anchors[prior].state == handle) { seen = true; }
         }
-        if (seen) { continue; }
-        const StateReplicaResidency residency = state_store->residency(handle);
-        if (residency == StateReplicaResidency::DeviceOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++out.device.state_slots;
-        }
-        if (residency == StateReplicaResidency::HostOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++out.host.state_slots;
-        }
+        if (!seen) { out = checked_resource_sum(out, state_resources(handle)); }
     }
     return out;
 }
@@ -387,11 +385,7 @@ ProgramImpl::checkpoint_exclusive_resources(const SequenceState& sequence) const
     detail::PhysicalResources out;
     const auto count = [&](StateImageHandle state) {
         if (!state_exclusive_to_sequence(sequence, state)) { return; }
-        const StateReplicaResidency residency = state_store->residency(state);
-        out.device.state_slots += residency == StateReplicaResidency::DeviceOnly ||
-                                  residency == StateReplicaResidency::Both;
-        out.host.state_slots += residency == StateReplicaResidency::HostOnly ||
-                                residency == StateReplicaResidency::Both;
+        out = checked_resource_sum(out, state_resources(state));
     };
     if (sequence.rewrite_state) { count(*sequence.rewrite_state); }
     for (auto anchor = sequence.long_anchors.begin(); anchor != sequence.long_anchors.end();
@@ -424,16 +418,8 @@ ProgramImpl::owner_exclusive_resources(const SharedPrefixState& shared) const {
         if (state_store->checkpoint_references(shared.state) == 0) {
             throw std::logic_error("shared prefix StateImage has no checkpoint reference");
         }
-        const StateReplicaResidency residency = state_store->residency(shared.state);
         if (state_store->checkpoint_references(shared.state) == 1) {
-            if (residency == StateReplicaResidency::DeviceOnly ||
-                residency == StateReplicaResidency::Both) {
-                ++out.device.state_slots;
-            }
-            if (residency == StateReplicaResidency::HostOnly ||
-                residency == StateReplicaResidency::Both) {
-                ++out.host.state_slots;
-            }
+            out = state_resources(shared.state);
         }
         const auto add_kv = [&](const KVAddressSpaceStore& addresses,
                                 const LogicalKVPageStore& pages, KVAddressSpaceHandle address,
@@ -475,8 +461,8 @@ detail::PhysicalResources ProgramImpl::physical_occupancy() const noexcept {
         if (request.lifecycle != Lifecycle::Empty) { ++out.device.active_lanes; }
     }
     if (state_store) {
-        out.device.state_slots = state_store->device_occupied();
-        out.host.state_slots   = state_store->host_occupied();
+        out.device.images    = state_store->device_occupied();
+        out.host.state_slots = state_store->host_occupied();
     }
     if (text_kv_pages) {
         const DeviceKVPagePool& pool = text_kv_pages->physical_pool();
@@ -598,17 +584,21 @@ std::uint32_t ProgramImpl::kept_checkpoints(const SequenceState& capturing,
 // A move takes a Host slot, and pressure may be what frees it.
 std::pair<detail::PhysicalResources, std::uint32_t>
 ProgramImpl::peak_with_moves(const detail::CheckpointMovePlan& plan,
-                             const detail::PhysicalDelta& pressure, std::uint32_t movable) const {
+                             const detail::PhysicalDelta& pressure,
+                             std::span<const std::uint32_t> movable) const {
     detail::PhysicalDelta delta = pressure;
     const auto peak             = [&] {
         return positive_resource_difference(checked_resource_sum(plan.peak_before, delta.added),
                                                         delta.removed);
     };
     const std::uint32_t moves =
-        state_store
-            ? checkpoints_to_move(peak().device.state_slots, state_store->device_free(), movable)
-            : 0U;
-    delta.removed.device.state_slots += moves;
+        state_store ? checkpoints_to_move(peak().device.images, state_store->device_free(), movable)
+                    : 0U;
+    const auto moved = movable.first(moves);
+    delta.removed    = checked_resource_sum(
+        delta.removed,
+        {.device = {.images = {.count      = moves,
+                                  .ring_pages = std::accumulate(moved.begin(), moved.end(), 0U)}}});
     delta.added.host.state_slots += moves;
     return {peak(), moves};
 }
@@ -650,8 +640,10 @@ ProgramImpl::guided_materialization_deficit(const ResourceCandidateState& admiss
     // A checkpoint that pressure takes off the Device leaves an image free, and there is one fewer
     // to move; the composed candidate counts them one by one.
     const detail::CheckpointMovePlan& moves = admission.checkpoint_moves;
-    const std::uint32_t movable =
-        moves.movable - std::min(moves.movable, pressure.removed.device.state_slots);
+    const std::span<const std::uint32_t> movable =
+        std::span(moves.movable)
+            .subspan(
+                std::min<std::size_t>(moves.movable.size(), pressure.removed.device.images.count));
     const detail::PhysicalResources required =
         checked_resource_sum(physical_occupancy(), peak_with_moves(moves, pressure, movable).first);
     return positive_resource_difference(required, admission_capacity());
@@ -668,8 +660,10 @@ bool ProgramImpl::physical_peak_fits(detail::PhysicalResources peak) const noexc
     };
     return fits_u32(occupied.device.active_lanes, peak.device.active_lanes,
                     limits.device.active_lanes) &&
-           fits_u32(occupied.device.state_slots, peak.device.state_slots,
-                    limits.device.state_slots) &&
+           fits_u32(occupied.device.images.count, peak.device.images.count,
+                    limits.device.images.count) &&
+           fits_u32(occupied.device.images.ring_pages, peak.device.images.ring_pages,
+                    limits.device.images.ring_pages) &&
            fits_u32(occupied.device.main_kv_pages, peak.device.main_kv_pages,
                     limits.device.main_kv_pages) &&
            fits_u32(occupied.device.backend_kv_pages, peak.device.backend_kv_pages,
@@ -788,7 +782,7 @@ bool ProgramImpl::device_slot_spare_for_optional_state() const noexcept {
         if (requests[lane].lifecycle != Lifecycle::Empty &&
             active_continuations[lane] < continuation_capacity) {
             held += checkpoint_exclusive_resources(continuation_states[active_continuations[lane]])
-                        .device.state_slots;
+                        .device.images.count;
         }
     }
     return held <= state_images->slot_count();
@@ -1334,8 +1328,9 @@ void ProgramImpl::refresh_state_views(SequenceState& sequence) {
     }
 }
 
-void ProgramImpl::reserve_state_entitlement(SequenceState& sequence, std::uint32_t slots) {
-    const std::uint32_t owned = sequence_exclusive_state_resources(sequence).device.state_slots;
+void ProgramImpl::reserve_state_entitlement(SequenceState& sequence, std::uint32_t slots,
+                                            std::uint32_t kv_pages) {
+    const std::uint32_t owned = sequence_exclusive_state_resources(sequence).device.images.count;
     if (slots == 0 || owned > slots) {
         throw std::logic_error("sequence StateImage entitlement is inconsistent");
     }
@@ -1343,10 +1338,10 @@ void ProgramImpl::reserve_state_entitlement(SequenceState& sequence, std::uint32
     if (slots - owned != 1 || sequence.reserved_state) {
         throw std::logic_error("sequence StateImage reservation is not a single destination");
     }
-    std::optional<StateImageHandle> reserved = state_store->reserve_destination();
+    std::optional<StateImageHandle> reserved = state_store->reserve_destination(kv_pages);
     if (!reserved) { throw std::bad_alloc(); }
     sequence.reserved_state = *reserved;
-    if (sequence_exclusive_state_resources(sequence).device.state_slots != slots) {
+    if (sequence_exclusive_state_resources(sequence).device.images.count != slots) {
         throw std::logic_error("sequence StateImage entitlement did not materialize exactly");
     }
 }
@@ -1701,6 +1696,7 @@ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_
     const std::uint32_t text_pages = text_kv_addresses->entitlement(sequence.kv->text);
     const std::uint32_t backend_pages =
         sequence.kv->backend ? backend_kv_addresses->entitlement(*sequence.kv->backend) : 0U;
+    const std::uint32_t ring_pages = state_store->device_images(sequence.state.write).ring_pages;
     // The most the sequence can use: every frontier up to its ceiling, and the drafts a round may
     // still verify past it. A lease holding that needs no cushion beyond it.
     const std::uint32_t backend_ceiling = static_cast<std::uint32_t>(std::min<std::uint64_t>(
@@ -1710,16 +1706,25 @@ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_
     const bool backend_thin = sequence.kv->backend.has_value() && backend_tokens != 0 &&
                               backend_pages < reach &&
                               paged_kv_pages(backend_tokens) + cushion > backend_pages;
-    if (!main_thin && !backend_thin) { return; }
+    const auto ring_pages_for = [&](std::uint32_t tokens) {
+        return state_store->image_for(ring_lease_pages(tokens)).ring_pages;
+    };
+    const std::uint32_t ring_reach = ring_pages_for(request.lease_ceiling);
+    const bool ring_thin           = ring_pages < std::min(ring_reach, ring_pages_for(main_tokens));
+    if (!main_thin && !backend_thin && !ring_thin) { return; }
 
     const auto target = [reach](std::uint32_t pool, std::uint32_t held, std::uint32_t wanted) {
         return std::min(pool, std::max(held, std::min(reach, wanted)));
     };
+    const auto page    = static_cast<std::uint32_t>(kPagedKVPageSize);
     const auto targets = [&](std::uint32_t extra_tokens) {
         qwen3_5::DeviceKVPages out;
-        out.main = target(
-            text_kv_pages->physical_pool().capacity_pages(), text_pages,
-            paged_kv_pages(std::min(request.lease_ceiling, main_tokens + extra_tokens)) + cushion);
+        out.main = main_thin || backend_thin
+                       ? target(text_kv_pages->physical_pool().capacity_pages(), text_pages,
+                                paged_kv_pages(
+                                    std::min(request.lease_ceiling, main_tokens + extra_tokens)) +
+                                    cushion)
+                       : text_pages;
         if (sequence.kv->backend) {
             out.backend =
                 backend_thin
@@ -1729,6 +1734,9 @@ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_
                               cushion)
                     : backend_pages;
         }
+        // A page of positions at a time: what one lane does not need yet, another may.
+        out.ring =
+            ring_thin ? std::min(ring_reach, ring_pages_for(main_tokens + page)) : ring_pages;
         return out;
     };
     const auto grow = [&](qwen3_5::DeviceKVPages wanted) {
@@ -1736,13 +1744,20 @@ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_
             (backend_thin && wanted.backend <= backend_pages)) {
             return false;
         }
-        resize_sequence_kv_entitlement(sequence, wanted.main, wanted.backend);
+        if (!state_store->resize_rings(sequence.state.write, wanted.ring)) {
+            throw std::bad_alloc();
+        }
+        try {
+            resize_sequence_kv_entitlement(sequence, wanted.main, wanted.backend);
+        } catch (...) {
+            (void)state_store->resize_rings(sequence.state.write, ring_pages);
+            throw;
+        }
         return true;
     };
     // A full window first; a pool that cannot spare one may still spare two page groups or one.
     // While an admission is in flight its planned pages stay its own: the lease settles as one the
     // pools cannot extend, and resumes once the admission has reserved them.
-    const auto page                  = static_cast<std::uint32_t>(kPagedKVPageSize);
     const bool admission_in_flight   = has_context_transaction();
     bool space_limited               = admission_in_flight;
     for (const std::uint32_t extra_tokens : {std::max(kv_lease_window, prefill_chunk), 2U * page,
@@ -1767,7 +1782,10 @@ void ProgramImpl::ensure_sequence_kv_lease(SequenceState& sequence, std::uint32_
                                                    draft_window - 1ULL))
                                : request.lease_ceiling);
     }
-    if (text_pages >= unleased_main && backend_pages >= unleased_backend) { return; }
+    if (text_pages >= unleased_main && backend_pages >= unleased_backend &&
+        ring_pages >= state_store->image_for(unleased_main).ring_pages) {
+        return;
+    }
     // The pools cannot extend it: the sequence settles where its lease still covers a launch
     // (device_kv_lease_settlement_tokens), unless the engine frees cached context first.
     request.lease_settled        = true;
@@ -1795,6 +1813,11 @@ ProgramImpl::device_kv_lease_settlement_tokens(SequenceHandle sequence,
         const std::uint32_t backend =
             covered_tokens(backend_kv_addresses->entitlement(*state.kv->backend));
         covered = std::min(covered, backend > draft_window ? backend - draft_window : 0U);
+    }
+    // A ring that is not whole holds the positions up to its pages' end.
+    const std::uint32_t ring = state_store->device_images(state.state.write).ring_pages;
+    if (ring < state_store->image_for(paged_kv_pages(capacity)).ring_pages) {
+        covered = std::min(covered, covered_tokens(ring));
     }
     const std::uint32_t frontier = state.execution_frontier;
     const std::uint32_t slack    = covered > frontier + step ? covered - frontier - step : 0U;
@@ -1826,13 +1849,18 @@ ProgramImpl::device_kv_lease_shortfall(SequenceHandle sequence) const noexcept {
         out.full.backend    = missing(request.lease_full_target.backend, held, free);
         out.minimum.backend = missing(request.lease_minimum_target.backend, held, free);
     }
+    const std::uint32_t ring_held = state_store->device_images(state.state.write).ring_pages;
+    const std::uint32_t ring_free = state_store->device_free().ring_pages;
+    out.full.ring                 = missing(request.lease_full_target.ring, ring_held, ring_free);
+    out.minimum.ring = missing(request.lease_minimum_target.ring, ring_held, ring_free);
     return out;
 }
 
 bool ProgramImpl::resume_device_kv_lease(SequenceHandle sequence) noexcept {
     const std::optional<qwen3_5::DeviceKVLeaseShortfall> shortfall =
         device_kv_lease_shortfall(sequence);
-    if (!shortfall || shortfall->minimum.main != 0 || shortfall->minimum.backend != 0) {
+    if (!shortfall || shortfall->minimum.main != 0 || shortfall->minimum.backend != 0 ||
+        shortfall->minimum.ring != 0) {
         return false;
     }
     RequestControl& request      = requests[ContractAccess::lane(sequence).value];
@@ -1843,13 +1871,188 @@ bool ProgramImpl::resume_device_kv_lease(SequenceHandle sequence) noexcept {
     return true;
 }
 
+bool ProgramImpl::move_checkpoints_for_rings(std::uint32_t pages) {
+    if (!state_store || has_context_transaction()) { return false; }
+    const std::uint32_t wanted = state_store->device_free().ring_pages + pages;
+    std::vector<CheckpointMove> moves;
+    order_transfers();
+    std::uint32_t freed = state_store->device_free().ring_pages;
+    for (const StateImageHandle state : state_store->movable_checkpoints()) {
+        if (freed >= wanted) { break; }
+        const std::uint32_t held = state_store->device_images(state).ring_pages;
+        CheckpointMove move{.state = state, .transfer = std::nullopt};
+        if (state_store->host_images(state) == 0) {
+            std::optional<StateImageTransfer> transfer =
+                state_store->begin_device_to_host(state, device.transfer_stream);
+            if (!transfer) { continue; } // no room there: only those with a copy on Host go
+            move.transfer.emplace(std::move(*transfer));
+        }
+        moves.push_back(std::move(move));
+        freed += held;
+    }
+    if (moves.empty()) { return false; }
+    CUDA_CHECK(cudaStreamSynchronize(device.transfer_stream));
+    if (state_store->copying_ahead()) { end_copy_ahead(); }
+    publish_checkpoint_moves(moves);
+    advance_resource_revision();
+    return true;
+}
+
+bool ProgramImpl::owner_gives_way(const SequenceKVBundle& kv,
+                                  std::span<const StateImageHandle> states,
+                                  const qwen3_5::DeviceKVPages& lacking) const {
+    const auto idle_pages = [](const KVAddressSpaceStore& addresses,
+                               const LogicalKVPageStore& pages, KVAddressSpaceHandle address) {
+        for (std::uint32_t page = 0; page < addresses.mapped_pages(address); ++page) {
+            if (pages.idle_on_device(addresses.logical_page(address, page))) { return true; }
+        }
+        return false;
+    };
+    if (lacking.main != 0 && idle_pages(*text_kv_addresses, *text_kv_pages, kv.text)) {
+        return true;
+    }
+    if (lacking.backend != 0 && kv.backend &&
+        idle_pages(*backend_kv_addresses, *backend_kv_pages, *kv.backend)) {
+        return true;
+    }
+    if (lacking.ring == 0) { return false; }
+    const auto holds_ring = [&](StateImageHandle state) {
+        return state_store->device_images(state).ring_pages != 0;
+    };
+    const std::vector<StateImageHandle> movable = state_store->movable_checkpoints();
+    const bool moves = std::any_of(movable.begin(), movable.end(), holds_ring);
+    return std::any_of(states.begin(), states.end(), [&](StateImageHandle state) {
+        return holds_ring(state) || (moves && state_store->host_images(state) != 0);
+    });
+}
+
+bool ProgramImpl::gives_way(const ContinuationHandle& continuation,
+                            const qwen3_5::DeviceKVPages& lacking) const noexcept {
+    if (!valid_continuation(continuation)) { return false; }
+    const std::uint32_t index = ContractAccess::index(continuation);
+    try {
+        // A branch that has not made its own copy yet pins the state it reads: an owner that alone
+        // holds it is not releasable then.
+        if (!can_release_continuation_slot_strict(index)) { return false; }
+        const SequenceState& owner = continuation_states[index];
+        std::vector<StateImageHandle> states;
+        if (owner.endpoint_valid) { states.push_back(owner.state.read); }
+        if (owner.rewrite_state) { states.push_back(*owner.rewrite_state); }
+        for (const LongAnchorCheckpoint& anchor : owner.long_anchors) {
+            states.push_back(anchor.state);
+        }
+        return owner_gives_way(*owner.kv, states, lacking);
+    } catch (...) { return false; }
+}
+
+bool ProgramImpl::gives_way(const SharedPrefixHandle& shared,
+                            const qwen3_5::DeviceKVPages& lacking) const noexcept {
+    if (!valid_shared_prefix(shared)) { return false; }
+    const std::uint32_t index = ContractAccess::index(shared);
+    try {
+        if (!can_release_unused_prefix(index, SharedPrefixSlotRole::Catalogued)) { return false; }
+        const SharedPrefixState& owner = shared_prefix_states[index];
+        return owner_gives_way(*owner.kv, {&owner.state, 1}, lacking);
+    } catch (...) { return false; }
+}
+
+void ProgramImpl::forget_source(const ContinuationHandle& continuation) noexcept {
+    const std::uint32_t index = ContractAccess::index(continuation);
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        SequenceState& sequence = continuation_states[active_continuations[lane]];
+        if (sequence.branched_from == index) { sequence.branched_from.reset(); }
+    }
+    advance_resource_revision();
+}
+
+void ProgramImpl::forget_source(const SharedPrefixHandle& shared) noexcept {
+    const std::uint32_t index = ContractAccess::index(shared);
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        std::erase(continuation_states[active_continuations[lane]].shared_prefix_references, index);
+    }
+    shared_prefix_states[index].active_references = 0;
+    advance_resource_revision();
+}
+
+bool ProgramImpl::drop_running_checkpoint(SequenceHandle needing) {
+    if (!state_store || has_context_transaction() || !valid_sequence(needing)) { return false; }
+    std::vector<SequenceState*> running;
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        running.push_back(&continuation_states[active_continuations[lane]]);
+    }
+    const SequenceState& own = active_sequence(ContractAccess::lane(needing).value);
+    std::optional<StateImageHandle> dropped;
+    for (const StateImageHandle state : state_store->device_checkpoints()) {
+        std::uint32_t held = 0;
+        for (const SequenceState* const sequence : running) {
+            held += owned_checkpoint_references(*sequence, state);
+        }
+        if (held == 0 || held != state_store->checkpoint_references(state) ||
+            state_store->device_images(state).ring_pages == 0) {
+            continue;
+        }
+        const bool others = owned_checkpoint_references(own, state) == 0;
+        if (others || !dropped) { dropped = state; }
+        if (others) { break; }
+    }
+    if (!dropped) { return false; }
+    for (SequenceState* const sequence : running) {
+        if (sequence->rewrite_state == *dropped) {
+            state_store->release_checkpoint_reference(*dropped);
+            sequence->rewrite_state.reset();
+            sequence->rewrite_checkpoint        = {};
+            sequence->rewrite_checkpoint_hidden = {};
+        }
+        std::erase_if(sequence->long_anchors, [&](const LongAnchorCheckpoint& anchor) {
+            if (anchor.state != *dropped) { return false; }
+            state_store->release_checkpoint_reference(anchor.state);
+            return true;
+        });
+    }
+    if (!state_store->release(*dropped)) {
+        throw std::logic_error("a dropped checkpoint of a running sequence remained pinned");
+    }
+    advance_resource_revision();
+    return true;
+}
+
+qwen3_5::DeviceKVPages ProgramImpl::idle_device_kv_pages() const noexcept {
+    qwen3_5::DeviceKVPages out{.main = text_kv_pages->idle_device_pages()};
+    if (backend_kv_pages) { out.backend = backend_kv_pages->idle_device_pages(); }
+    if (!state_store) { return out; }
+    std::vector<StateImageHandle> running;
+    const auto count = [&](StateImageHandle state) {
+        if (state_store->valid(state) &&
+            std::find(running.begin(), running.end(), state) == running.end()) {
+            running.push_back(state);
+        }
+    };
+    for (std::uint32_t lane = 0; lane < max_concurrency; ++lane) {
+        if (active_continuations[lane] >= continuation_capacity) { continue; }
+        const SequenceState& sequence = continuation_states[active_continuations[lane]];
+        count(sequence.state.write);
+        if (sequence.state.fork_pending) { count(sequence.state.read); }
+        if (sequence.reserved_state) { count(*sequence.reserved_state); }
+    }
+    out.ring = state_store->device_occupied().ring_pages;
+    for (const StateImageHandle state : running) {
+        out.ring -= state_store->device_images(state).ring_pages;
+    }
+    return out;
+}
+
 qwen3_5::DeviceKVPages
 ProgramImpl::retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept {
     if (!valid_continuation(continuation)) { return {}; }
     try {
         const detail::PhysicalResources owned =
             owner_exclusive_resources(continuation_states[ContractAccess::index(continuation)]);
-        return {.main = owned.device.main_kv_pages, .backend = owned.device.backend_kv_pages};
+        return {.main    = owned.device.main_kv_pages,
+                .backend = owned.device.backend_kv_pages,
+                .ring    = owned.device.images.ring_pages};
     } catch (...) { return {}; }
 }
 
@@ -1859,7 +2062,9 @@ ProgramImpl::retained_device_kv_pages(const SharedPrefixHandle& shared) const no
     try {
         const detail::PhysicalResources owned =
             owner_exclusive_resources(shared_prefix_states[ContractAccess::index(shared)]);
-        return {.main = owned.device.main_kv_pages, .backend = owned.device.backend_kv_pages};
+        return {.main    = owned.device.main_kv_pages,
+                .backend = owned.device.backend_kv_pages,
+                .ring    = owned.device.images.ring_pages};
     } catch (...) { return {}; }
 }
 
