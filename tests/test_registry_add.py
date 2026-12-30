@@ -382,7 +382,7 @@ class ShippedPairs(unittest.TestCase):
     def test_no_chain_yields_more_by_stopping(self):
         path = Path(__file__).resolve().parents[1] / "src/spec/data/drafter_registry.json"
         for pair in json.loads(path.read_text(encoding="utf-8"))["pairs"]:
-            self.assertEqual(registry_add.impossible_chains(pair["tune"]), [],
+            self.assertEqual(registry_add.impossible_chains(pair["tune"])[0], [],
                              f"{pair['target_repo']} on {pair.get('lab_board')}")
 
 
@@ -390,18 +390,20 @@ class PairTest(unittest.TestCase):
     """--pair: a lab measurement of one target and its drafters as the registry's pair."""
 
     def test_a_chain_that_yields_more_by_stopping_is_refused(self):
-        # Qwen4 35B on an RTX 5090, prose: 1,000 rounds of five drafts yield 2.05 tokens, the
-        # chains' own run 2.31 a round though they stop at a confidence of 0.2.
-        def tune(accepted: int) -> dict:
+        def tune(whole: int, stopped: int) -> dict:
+            cut = lambda floor, accepted, rounds: {"floor": floor, "accepted": accepted, "rounds": rounds}
             return {"measurements": [{"config": "mtp:5+head", "family": "prose", "tokens": 2050,
                                       "rounds": 1000}],
-                    "chains": {"prose": [{"floor": 0.2, "accepted": accepted,
-                                          "rounds": [100, 100, 100, 100, 600, 0, 0, 0, 0]}]}}
+                    "chains": {"prose": [cut(0.2, whole, [100, 100, 100, 100, 600, 0, 0, 0, 0]),
+                                         cut(0.5, stopped, [400, 200, 100, 100, 200, 0, 0, 0, 0])]}}
 
-        self.assertEqual(registry_add.impossible_chains(tune(1100)), [])  # within the noise
-        self.assertEqual(len(registry_add.impossible_chains(tune(1310))), 1)
+        self.assertEqual(registry_add.impossible_chains(tune(1050, 1100)), ([], []))  # the noise
+        self.assertEqual([len(x) for x in registry_add.impossible_chains(tune(1050, 1310))], [1, 0])
+        # Qwen4 35B on an RTX 5090: another text of the same seeds, 2.31 for 2.05, twice.
+        easier = tune(1310, 1200)
+        self.assertEqual([len(x) for x in registry_add.impossible_chains(easier)], [0, 1])
         with self.assertRaises(SystemExit):
-            registry_add.pair_of({**self.tune, **tune(1310)}, {"engine": "e"}, "r", "q", ["0" * 64])
+            registry_add.pair_of({**self.tune, **tune(1050, 1310)}, {"engine": "e"}, "r", "q", ["0" * 64])
 
     tune = {"key": {"engine": "ninferno-spec-1", "gpu": "ad104:60sm"},
             "measurements": [{"config": "plain"}, {"config": "dflash:7"}]}

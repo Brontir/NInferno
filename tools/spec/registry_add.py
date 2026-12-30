@@ -465,30 +465,37 @@ def accepted_spread(mean: float, k: int) -> float:
     return math.sqrt(max(0.0, sum(i * i * x for i, x in enumerate(of)) - mean * mean))
 
 
-def impossible_chains(tune: dict) -> list[str]:
+def impossible_chains(tune: dict) -> tuple[list[str], list[str]]:
     """The sections where a tune says that chains which stop themselves yield more tokens a round
-    than the whole chain of their depth, by more than three standard errors of the two runs' rounds:
-    a stopped chain is the beginning of the whole one, so the two runs wrote other texts."""
+    than whole ones, by more than three standard errors: a stopped chain is the beginning of the
+    whole one. First those where they do in their own run, which no text explains; then those where
+    they do against the run of the fixed depth, which wrote another text (half the prompts are
+    sampled, and a run of the same seeds writes the same text again): a price reads the share a
+    floor leaves inside the run (spec/profile.cpp stopped_chains), so that is worth a note."""
     longest = max((i + 1 for cuts in (tune.get("chains") or {}).values() for cut in cuts
                    for i, n in enumerate(cut["rounds"]) if n), default=0)
     whole = {m["family"]: m for m in tune.get("measurements", [])
              if m["config"].split("+")[0] == f"mtp:{longest}" and m.get("rounds")}
-    found = []
+
+    def more(stopped: float, n: int, fixed: float, rounds: int) -> bool:
+        return stopped - fixed > 3 * math.hypot(accepted_spread(fixed - 1, longest) / math.sqrt(rounds),
+                                                accepted_spread(stopped - 1, longest) / math.sqrt(n))
+
+    own, other = [], []
     for family, cuts in (tune.get("chains") or {}).items():
-        if family not in whole:
-            continue
-        rounds = whole[family]["rounds"]
-        fixed = whole[family]["tokens"] / rounds
-        for cut in cuts:
-            n = sum(cut["rounds"])
-            stopped = 1 + cut["accepted"] / n if n else 0.0
-            error = math.hypot(accepted_spread(fixed - 1, longest) / math.sqrt(rounds),
-                               accepted_spread(stopped - 1, longest) / math.sqrt(n)) if n else 0.0
-            if stopped - fixed > 3 * error:
-                found.append(f"{family}: {stopped:.2f} tokens a round where chains stop at "
-                             f"{cut['floor']:g}, {fixed:.2f} with all {longest} drafts")
+        kept = [(cut["floor"], 1 + cut["accepted"] / sum(cut["rounds"]), sum(cut["rounds"]))
+                for cut in cuts if sum(cut["rounds"])]
+        for floor, stopped, n in kept[1:]:
+            if more(stopped, n, *kept[0][1:]):
+                own.append(f"{family}: {stopped:.2f} tokens a round where chains stop at {floor:g}, "
+                           f"{kept[0][1]:.2f} at {kept[0][0]:g}")
                 break
-    return found
+        if kept and family in whole:
+            fixed, rounds = whole[family]["tokens"] / whole[family]["rounds"], whole[family]["rounds"]
+            if more(kept[0][1], kept[0][2], fixed, rounds):
+                other.append(f"{family}: {kept[0][1]:.2f} tokens a round in the chains' run, "
+                             f"{fixed:.2f} at the fixed depth")
+    return own, other
 
 
 def pair_of(tune: dict, manifest: dict, target: str, quant: str, weights: list[str]) -> dict:
@@ -506,9 +513,13 @@ def pair_of(tune: dict, manifest: dict, target: str, quant: str, weights: list[s
     # one) says nothing of the pair: a start would take it for unmeasured anyway (pair_choice).
     if not any(m.get("config", "plain") != "plain" for m in tune.get("measurements", [])):
         raise SystemExit("the tune measured no drafter configuration: nothing to record")
-    if found := impossible_chains(tune):
-        raise SystemExit("chains that stop themselves cannot yield more than whole ones, the tune's "
-                         "runs wrote other texts; run it over more tokens (" + "; ".join(found) + ")")
+    impossible, apart = impossible_chains(tune)
+    if impossible:
+        raise SystemExit("chains that stop themselves cannot yield more than whole ones: "
+                         + "; ".join(impossible))
+    if apart:
+        print("the chains' run wrote an easier text than the fixed depth's: " + "; ".join(apart),
+              file=sys.stderr)
     engine = (manifest.get("target") or {}).get("engine") or manifest.get("engine", "")
     if not engine:
         raise SystemExit("the manifest names no engine family")
