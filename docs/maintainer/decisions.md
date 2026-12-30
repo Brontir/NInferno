@@ -12117,6 +12117,11 @@ On a board with early starts a narrow call's CTA asks for its whole slice of wei
 
 **Quality.** Mean KL divergence of a prompt from the exact mode over FP8 keys, 261,161 tokens: 0.0834 before, 0.0827 now; at sixteen tokens a call 0.0534 and 0.0536. Nearly all of it is the experts' 4-bit activations: `--activations int8` gives 0.0137 and reads the longest prompt at 18,050 tok/s (`exact` over INT8 keys: 0.0114).
 
+**What did not hold** (30.12). In a real prompt a mix of 4096 columns takes an RTX 5090 195 us in down, 30 in the reduce kernel after it and 236 in up; bytes over the read rate would be 90 and 180. Two trials went after the difference, each with its forecast written first:
+
+- *Down in tiles of 64 columns*, which read the weights half as often. The first form spilled 296 bytes a thread and took a mix from 430 to 529 us (forecast -7 %). One without a spill, with two buffers of staged columns, took it to 454 (forecast -12 %), and to 714 from 630 on an RTX 4090. Its 1024 CTAs are 7 waves on 170 SMs, the last nearly empty. At 512 to 2048 columns the RTX 5090 gained 3 to 6 %, and the RTX 4090 lost 6 % at 2048.
+- *Up in as many runs of tiles as the SMs take side by side*, five for four on 170 SMs, no kernel changed (commit c3569dbaf, never pushed). With BF16 weights a mix of 4096 columns took 3.3 % less on the RTX 5090, about 1 % of a prompt by estimate. With Q8_0 it took 2.2 % more there, and an RTX 3090 lost 3 to 6 % with BF16 at 1300, 2880 and 3328 columns. A limit that kept the gains alone would have been drawn after the results.
+
 **What would reverse it.** A checkpoint whose residual does not survive one rounding to BF16; the test holds the tiles to an oracle that rounds as they do.
 
 ## 282. Muse Glimmer's DFlash2 rounds verify side drafts and copies (29.12, one board)
