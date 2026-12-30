@@ -815,8 +815,8 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
-    // Where the companion of a graph stops, in units of its window: before a gap that is larger than
-    // what is left behind it, and no sooner.
+    // Where the companion of a graph stops, in units of its window: before a gap that is larger
+    // than what is left behind it, and no sooner.
     const std::vector<WalkReads> layers{{0, 5, 0}, {5, 10, 1}, {10, 15, 2}};
     expect(walk_reach(layers, 1) == 3, "to a round's last followed call");
     for (const double head : {8., 40.}) { // a model's head, then eight small calls of a drafter
