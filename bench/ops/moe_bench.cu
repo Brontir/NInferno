@@ -364,7 +364,8 @@ int main(int argc, char** argv) {
         if (halves) {
             up = make_matrix(parse_format(a["up-format"]), static_cast<std::uint64_t>(E) * F, H, 4);
         }
-        auto gate_up = make_matrix(q, static_cast<std::uint64_t>(E) * (halves ? 1 : gate_up_rows) * F, H, 2);
+        auto gate_up =
+            make_matrix(q, static_cast<std::uint64_t>(E) * (halves ? 1 : gate_up_rows) * F, H, 2);
         auto down    = make_matrix(qd, static_cast<std::uint64_t>(E) * H, F, 3);
         ops::MoeWeights w;
         w.router  = router.weight;
@@ -628,11 +629,10 @@ int main(int argc, char** argv) {
                 std::printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%.2f,%.2f,%.1f,%.2f,%.2f,"
                             "%016llx\n",
                             (halves ? a["format"] + "+" + a["up-format"] : a["format"]).c_str(),
-                            down_format.c_str(), graph ? 1 : 0, E, K, H, F, t,
-                            prefill ? 1 : 0, plans[i].router_schedule,
-                            moe::plan_name(plans[i]).c_str(), plans[i].job_columns, us, beside,
-                            touched * expert_bytes / (us * 1e3), figure(samples[i][1]).first,
-                            figure(samples[i][2]).first,
+                            down_format.c_str(), graph ? 1 : 0, E, K, H, F, t, prefill ? 1 : 0,
+                            plans[i].router_schedule, moe::plan_name(plans[i]).c_str(),
+                            plans[i].job_columns, us, beside, touched * expert_bytes / (us * 1e3),
+                            figure(samples[i][1]).first, figure(samples[i][2]).first,
                             static_cast<unsigned long long>(digest(host)));
             }
             std::fflush(stdout);
