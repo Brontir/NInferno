@@ -266,6 +266,23 @@ void select(Profile& profile, const SelectOptions& options) {
             rejected_modes.insert(d.mode);
         }
     }
+    // Where one request's chains stop themselves (Profile::stops_chains), every depth of its drafter
+    // decodes one request in the same rounds, and the depth is what two requests and more draft:
+    // `m`'s seconds and tokens with chains as deep as its configuration, by which a depth is chosen
+    // and a round's floor is set (such chains are not the watchdog's to judge).
+    Profile whole;
+    if (profile.stops_chains && !profile.chains.empty()) {
+        whole              = profile;
+        whole.stops_chains = false;
+    }
+    const auto whole_chains = [&](Measurement m) {
+        if (whole.chains.empty() || m.config.mode != Mode::Mtp) { return m; }
+        const ColumnsServed stopped = columns_served(profile, m.config, 1, &m);
+        const ColumnsServed deep    = columns_served(whole, m.config, 1, &m);
+        m.seconds *= deep.over / stopped.over;
+        m.tokens = std::llround(double(m.tokens) * deep.yield / stopped.yield);
+        return m;
+    };
     const auto usable = [&](const std::string& label) {
         if (label == "plain") { return true; }
         return !rejected_modes.contains(mode_name(SpecConfig::parse(label).mode));
@@ -305,6 +322,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 SpecConfig config;
                 double cost = 0, round_cost = 0, rounds = 0, drafted = 0, accepted = 0;
                 double one_cost = 0; // at one request (cost: at the served load's mean)
+                double whole_cost = 0; // cost with chains as deep as config (whole_chains)
             };
             std::vector<Candidate> candidates;
             for (const auto& label : labels) {
@@ -323,8 +341,10 @@ void select(Profile& profile, const SelectOptions& options) {
                     }
                     c.cost += weighted_cost(*m) / served;
                     c.one_cost += weighted_cost(*m);
+                    const Measurement deep = whole_chains(*m);
+                    c.whole_cost += weighted_cost(deep) / served;
                     if (m->rounds > 0) {
-                        c.round_cost += section_weight(f) * m->seconds / double(m->rounds);
+                        c.round_cost += section_weight(f) * deep.seconds / double(m->rounds);
                     }
                     c.rounds += double(m->rounds);
                     c.drafted += double(m->drafted);
@@ -342,6 +362,18 @@ void select(Profile& profile, const SelectOptions& options) {
                 }
             }
             if (chosen == nullptr) { return best; }
+            if (!whole.chains.empty()) {
+                // Its drafter won; from here on a depth costs what its whole chains do.
+                const SpecConfig drafter = chosen->config;
+                for (Candidate& c : candidates) {
+                    const bool pays = c.cost <= plain_cost / gain;
+                    c.cost          = c.whole_cost;
+                    if (pays && same_drafter(c.config, drafter) && c.cost < chosen->whole_cost) {
+                        chosen = &c;
+                    }
+                }
+                best_cost = chosen->whole_cost;
+            }
             if (within > 0) {
                 const Candidate* cheapest = chosen;
                 const double reach = std::min(best_cost / (1.0 - within), plain_cost / gain);
