@@ -2191,7 +2191,8 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
                                                                       : 0;
         return {groups * 32, bank.qhigh != nullptr ? groups * high : 0, groups * 2};
     }
-    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml, groupwise, MXFP4, NVFP4 or BF16 bank");
+    throw std::invalid_argument(
+        "moe_expert_plane_bytes: not a ggml, groupwise, MXFP4, NVFP4 or BF16 bank");
 }
 
 MoeExpertSlot moe_expert_slot(const MoeWeights& w, std::int32_t experts) {

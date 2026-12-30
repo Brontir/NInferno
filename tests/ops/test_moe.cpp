@@ -3823,17 +3823,17 @@ int main(int argc, char** argv) {
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
                 }
             }
-            // The expert offload's tables over such banks: an expert of whole 128-row scale tiles moves,
-            // its divisors stay the bank's. One that ends inside a tile is refused.
+            // The expert offload's tables over such banks: an expert of whole 128-row scale tiles
+            // moves, its divisors stay the bank's. One that ends inside a tile is refused.
             for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu}) {
                 Case c;
-                const bool situ       = activation == ops::MoeActivation::Situ;
-                c.label               = std::string("offload nvfp4 ") + (situ ? "situ" : "swiglu");
-                c.experts             = 16;
-                c.top_k               = 4;
-                c.hidden              = 256;
-                c.inter               = 128;
-                c.shared_inter        = 0;
+                const bool situ = activation == ops::MoeActivation::Situ;
+                c.label         = std::string("offload nvfp4 ") + (situ ? "situ" : "swiglu");
+                c.experts       = 16;
+                c.top_k         = 4;
+                c.hidden        = 256;
+                c.inter         = 128;
+                c.shared_inter  = 0;
                 c.gate_up = c.down    = QType::NVFP4;
                 c.split_divisors      = true;
                 c.config.top_k        = c.top_k;

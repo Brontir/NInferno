@@ -152,8 +152,8 @@ public:
                     model_.input(moe.router), model_.input(moe.shared_score), gate_up, down,
                     model_.input(moe.shared.gate), model_.input(moe.shared.up),
                     model_.input(moe.shared.down));
-                const bool by_width = ops::route_pins().moe == MoePath::Auto &&
-                                      ops::sparse_moe_wide_only(generic);
+                const bool by_width =
+                    ops::route_pins().moe == MoePath::Auto && ops::sparse_moe_wide_only(generic);
                 if (!by_width) { return fused; }
                 wide = std::move(fused);
             }
