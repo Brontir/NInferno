@@ -141,7 +141,7 @@ struct Weights {
 enum class ActivationProfile : std::uint8_t { Artifact, A16 };
 
 // Expert offload (models/common/expert_cache.h): the routed experts in mapped pinned host memory
-// and a Device cache of `cache_mib` (NemoChonk; as gemma4::ExpertOffloadLoad).
+// and a Device cache of `cache_mib` (as gemma4::ExpertOffloadLoad).
 struct ExpertOffloadLoad {
     bool mapped             = false;
     std::uint32_t cache_mib = 0;
