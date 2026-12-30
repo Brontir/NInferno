@@ -157,7 +157,7 @@ class G:
         self.values[name] = dequantize(data, qtype).astype(np.float32).reshape(shape)
         if self.scaled and name.endswith(".weight"):
             banks = shape[0] if len(shape) == 3 else 1
-            scale = np.ldexp(np.float32(1), -(1 + (np.arange(banks) + len(self.values)) % 3)).astype(np.float32)
+            scale = np.ldexp(np.float32(1), 1 + (np.arange(banks) + len(self.values)) % 3).astype(np.float32)
             self.writer.add_tensor(name[: -len(".weight")] + ".scale", scale)
             self.values[name] *= scale.reshape(banks, *[1] * (len(shape) - 1)) if banks > 1 else scale[0]
 

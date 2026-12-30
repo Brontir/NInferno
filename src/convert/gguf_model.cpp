@@ -750,8 +750,8 @@ public:
         return spec;
     }
 
-    [[nodiscard]] Spec whole(const TensorInfo& tensor) const {
-        return slice(tensor, 0, rows_of(tensor));
+    [[nodiscard]] Spec whole(const TensorInfo& tensor, bool scales = true) const {
+        return slice(tensor, 0, rows_of(tensor), scales);
     }
 
     // The whole tensor, its rows in stored order and not listed (Spec::identity_rows).
@@ -1753,7 +1753,9 @@ void map_gemma4(Mapper& m) {
         vector("pre_ffw_norm_2.weight", "pre_feedforward_layernorm_2.weight", hidden);
         vector("post_ffw_norm_1.weight", "post_feedforward_layernorm_1.weight", hidden);
         vector("post_ffw_norm_2.weight", "post_feedforward_layernorm_2.weight", hidden);
-        m.add(p + "router.proj.weight", {experts, hidden}, m.whole(m.need(s + "ffn_gate_inp.weight")));
+        // ffn_gate_inp.scale multiplies the router's input, not its matrix.
+        m.add(p + "router.proj.weight", {experts, hidden},
+              m.whole(m.need(s + "ffn_gate_inp.weight"), false));
         m.add(p + "router.scale", {hidden}, m.whole(m.need(s + "ffn_gate_inp.scale")));
         const auto ir     = m.per_layer("expert_feed_forward_length", i);
         const auto* fused = m.find(s + "ffn_gate_up_exps.weight");
