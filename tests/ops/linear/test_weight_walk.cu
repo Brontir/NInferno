@@ -815,6 +815,18 @@ void check_rule() {
     expect(shape(0x2684, 8, 128, 72)->blocks == 72, "RTX 4090");
     expect(shape(0x2b85, 12, 170, 96)->blocks == 95, "RTX 5090");
     expect(!shape(0x2204, 8, 82, 6), "RTX 3090: an L2 smaller than one call's weight");
+    // Where the companion of a graph stops, in units of its window: before a gap of other dense
+    // calls from which on they read more than is left to follow, and no sooner.
+    const std::vector<WalkReads> layers{{0, 5, 0}, {5, 10, 1}, {10, 15, 2}};
+    expect(walk_reach(layers, 50, 1) == 3, "to a round's last followed call");
+    for (const double head : {8., 40.}) { // a model's head, then sixteen small calls of a drafter
+        auto drafting = layers;
+        for (int i = 0; i < 16; ++i) drafting.push_back({15. + i, 16. + i, 2 + head + 1.5 * i});
+        expect(walk_reach(drafting, 26 + head, 1) == 3, "not across the head into the drafter");
+    }
+    expect(walk_reach(std::vector<WalkReads>{{0, 5, 0}, {5, 10, 3}, {10, 40, 3}}, 4, 1) == 3,
+           "over a gap to calls that are mostly followed");
+    expect(walk_reach({}, 1, 1) == 0, "a graph without a followed call");
     // A wide 16-bit tile of 256 threads writes no marks where its registers leave a companion no
     // room (generic_ring_shape.h ring_marks): past 64 columns in no build, to them on sm_120 where
     // the companion has something to give. One of 128 threads has all of its registers beside it.

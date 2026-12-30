@@ -1620,6 +1620,173 @@ std::string ToolCallOutputDecoder::feed(std::string_view text) {
     return visible;
 }
 
+bool WrittenToolCall::read_header(std::string_view region, const Contract& contract) {
+    std::size_t pos = 0;
+    // The tag at pos; nothing when it may still come.
+    const auto consume = [&](std::string_view tag) -> std::optional<bool> {
+        skip_format_whitespace(region, pos);
+        const std::string_view rest = region.substr(pos);
+        if (rest.size() < tag.size() && tag.starts_with(rest)) { return std::nullopt; }
+        if (!rest.starts_with(tag)) { return false; }
+        pos += tag.size();
+        return true;
+    };
+    if (!consume(kToolOpen)) { return false; }
+    const std::optional<bool> function = consume(kFunctionOpen);
+    if (!function) { return false; }
+    const std::size_t end = *function ? region.find('>', pos) : pos;
+    if (end == std::string_view::npos) { return false; }
+    tool_ = *function ? find_tool_contract(contract,
+                                           trim_format_whitespace(region.substr(pos, end - pos)))
+                      : nullptr;
+    // Without its types the call is read whole.
+    at_    = tool_ != nullptr && tool_->unambiguous ? At::Parameter : At::End;
+    pos_   = end + 1;
+    ready_ = "{";
+    return true;
+}
+
+bool WrittenToolCall::read_parameter(std::string_view region) {
+    std::size_t pos = pos_;
+    skip_format_whitespace(region, pos);
+    const std::string_view rest = region.substr(pos);
+    if (rest.size() < kParamOpen.size() && kParamOpen.starts_with(rest)) { return false; }
+    at_ = At::End;
+    if (!rest.starts_with(kParamOpen)) { return true; }
+    const std::size_t end = region.find('>', pos);
+    if (end == std::string_view::npos) {
+        at_ = At::Parameter;
+        return false;
+    }
+    pos += kParamOpen.size();
+    const std::string name(trim_format_whitespace(region.substr(pos, end - pos)));
+    // Of a parameter written twice the last value counts.
+    if (name.empty() || std::find(names_.begin(), names_.end(), name) != names_.end()) {
+        return true;
+    }
+    names_.push_back(name);
+    type_  = find_parameter_contract(*tool_, name);
+    at_    = At::Value;
+    pos_   = end + 1;
+    scan_  = pos_;
+    given_ = 0;
+    open_  = false;
+    return true;
+}
+
+bool WrittenToolCall::read_value(std::string_view region) {
+    static constexpr std::array<std::string_view, 6> kTags = {
+        kParamClose, kParamOpen, kFunctionClose, kFunctionOpen, kToolOpen, kToolClose};
+    for (;; ++scan_) {
+        scan_                        = std::min(region.find('<', scan_), region.size());
+        const std::string_view rest  = region.substr(scan_);
+        const std::string_view value = region.substr(pos_, scan_ - pos_);
+        const auto tag = std::find_if(kTags.begin(), kTags.end(), [&](std::string_view tag) {
+            return rest.starts_with(tag) || tag.starts_with(rest);
+        });
+        if (tag == kTags.end()) { continue; }
+        write_value(value, false);
+        if (rest.size() < tag->size()) { return false; }
+        std::size_t next = scan_ + tag->size();
+        skip_format_whitespace(region, next);
+        const std::string_view after = region.substr(next);
+        if (*tag == kParamClose && after.size() < kParamOpen.size() &&
+            kParamOpen.starts_with(after)) {
+            return false;
+        }
+        if (*tag == kParamClose && after.starts_with(kParamOpen)) {
+            write_value(value, true);
+            at_  = At::Parameter;
+            pos_ = next;
+        } else {
+            at_ = At::End;
+        }
+        return true;
+    }
+}
+
+void WrittenToolCall::write_name() {
+    if (any_) { ready_.push_back(','); }
+    any_ = true;
+    ready_ += encode_json_string(names_.back());
+    ready_.push_back(':');
+}
+
+// The value as normalize_raw_tool_call writes it: one that may be a string piece by piece, any
+// other once it is closed.
+void WrittenToolCall::write_value(std::string_view value, bool closed) {
+    const bool declared = type_ != nullptr && type_->policy == NormalizationPolicy::DeclaredTypes;
+    if (!declared || !admits_type(type_->types, SchemaType::String)) {
+        if (!closed) { return; }
+        const NormalizedParameter normalized = normalize_parameter(value, type_);
+        if (normalized.disposition == ParameterNormalization::Omitted) { return; }
+        write_name();
+        ready_ += normalized.json_value;
+        return;
+    }
+    // A line break at the value's end so far may be the one that frames it.
+    std::string_view text = value;
+    if (closed) {
+        text = remove_parameter_framing_newlines(value);
+    } else {
+        text.remove_prefix(text.starts_with("\r\n") ? 2U : text.starts_with('\n') ? 1U : 0U);
+        if (text.ends_with('\n')) { text.remove_suffix(1); }
+        if (text.ends_with('\r')) { text.remove_suffix(1); }
+        if (!open_ && (text.empty() ||
+                       (admits_type(type_->types, SchemaType::Null) &&
+                        std::string_view("null").starts_with(trim_format_whitespace(text))))) {
+            return;
+        }
+    }
+    if (!open_) {
+        write_name();
+        if (closed && is_declared_null(text, type_->types)) {
+            ready_ += "null";
+            return;
+        }
+        ready_.push_back('"');
+        open_ = true;
+    }
+    const std::string piece = encode_json_string(text.substr(given_));
+    ready_.append(piece, 1, piece.size() - 2U);
+    given_ = text.size();
+    if (closed) { ready_.push_back('"'); }
+}
+
+std::optional<ToolCallDelta> WrittenToolCall::advance(std::string_view region,
+                                                      const Contract& contract) {
+    for (bool more = true; more && at_ != At::End;) {
+        switch (at_) {
+        case At::Header:
+            more = read_header(region, contract);
+            break;
+        case At::Parameter:
+            more = read_parameter(region);
+            break;
+        case At::Value:
+            more = read_value(region);
+            break;
+        case At::End:
+            break;
+        }
+    }
+    // A short call comes whole a moment later, and prose that quotes one is short.
+    constexpr std::size_t kLongCallBytes = 512;
+    if (!any_ || ready_.empty() || region.size() < kLongCallBytes) { return std::nullopt; }
+    ToolCallDelta delta{.arguments = std::exchange(ready_, {})};
+    if (!named_) { delta.name = tool_->name; }
+    named_ = true;
+    return delta;
+}
+
+std::optional<ToolCallDelta> ToolCallOutputDecoder::take_written() {
+    if (!saw_tool_marker_ || bare_region_ || contract_->discarded ||
+        contract_->format != ToolCallFormat::QwenXml) {
+        return std::nullopt;
+    }
+    return written_.advance(tool_region_, *contract_);
+}
+
 // A bare call region is closed where its object ends: a complete call object becomes the call, the
 // text after it is streamed as usual (a second bare call stays text); an object that is no call
 // is text. While the object is open, nothing is published.

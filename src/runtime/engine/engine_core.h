@@ -717,6 +717,8 @@ private:
                         } else if (auto* logprobs =
                                        std::get_if<std::vector<GeneratedLogprob>>(&event)) {
                             sink->logprobs(std::move(*logprobs));
+                        } else if (auto* call = std::get_if<ToolCallDelta>(&event)) {
+                            sink->tool_call(std::move(*call));
                         } else {
                             sink->publish(std::move(std::get<OutputDelta>(event)));
                         }
@@ -853,6 +855,9 @@ private:
                                                                               : request->content;
                 full += delta.text;
                 if (streaming) { request->events.emplace_back(std::move(delta)); }
+            }
+            if (streaming && output.tool_call) {
+                request->events.emplace_back(std::move(*output.tool_call));
             }
         }
         if (streaming) { request->cv.notify_one(); }

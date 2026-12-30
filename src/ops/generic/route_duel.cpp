@@ -96,11 +96,6 @@ constexpr double kMostGain = 0.5;
 // models' rounds the best routes saved 0 to 3 % at one stream and 5 to 25 % at eight (RTX 3090,
 // 4090 and 5090).
 constexpr double kOwnGain = 0.05;
-// And this much more where the ring tile is timed with no rule behind it: it took 2.0 and 1.9 % off
-// the time of 78 calls of 2 to 4 tokens (an RTX 5090 and an RTX 5070 Ti, six formats, 26 shapes),
-// however far apart the ranking's first two were. Without it a call the ranking is sure of would
-// never meet the ring tile.
-constexpr double kRingGain = 0.02;
 // Calls of one width whose duels would save less than this share of its rounds together keep their
 // routes. A share of the rounds of all widths fell on few of them: where three and four sequences
 // had the companion's tile, the calls left out were those of one and two, whose rounds took 0.4 %
@@ -230,13 +225,13 @@ std::optional<Route> ring_of(const Problem& problem, const Weight& weight, std::
     return runs ? std::optional(ring) : std::nullopt;
 }
 
-// Whether a companion of this board's rounds follows the calls of `route`: the tile's int8 ones.
-bool followed(const std::optional<Route>& route) {
-    return route && route->family == Family::RingMma && route->schedule != kRingExact &&
-           beside_companion();
-}
+bool followed(const std::optional<Route>& route) { return route && followed_by_companion(*route); }
 
 } // namespace
+
+bool followed_by_companion(Route route) {
+    return route.family == Family::RingMma && route.schedule != kRingExact && beside_companion();
+}
 
 std::string_view duel_kernel_digest() {
     static const std::string identity =
@@ -247,15 +242,18 @@ std::string_view duel_kernel_digest() {
 
 DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight) {
     DuelMenu menu;
-    // Where the rule gives the ring tile the call, another kernel can still be the faster one to
-    // eight tokens (a matrix of 1024 rows on an RTX 5070 Ti, Q3_K on an RTX 3090). Past them none
-    // was, and none is beside a companion (rounds_tile).
-    const auto ruled = ring_verify_route(problem, weight, ask.tokens, ask.followed);
-    if (ruled && (ask.tokens > kRingContestedTokens || followed(ruled))) return menu;
+    // Beside a companion the rounds decide about the tile (rounds_tile).
+    const auto ruled = ring_verify_answer(ask, problem, weight);
+    if (followed(ruled)) return menu;
     auto ranked = relative_shortlist(ask, problem, weight);
     if (ranked.empty()) return menu;
-    // No score says how far the ring lies from the others.
-    if (ranked.size() > 1 && !ruled) menu.gap = ranked[1].score - ranked[0].score;
+    // Where the rule gives the ring tile the call and the ranking has no score of it, another
+    // kernel can still be the faster one to eight tokens (a matrix of 1024 rows on an RTX 5070 Ti,
+    // Q3_K on an RTX 3090). Past them none was.
+    const bool scored =
+        !ruled || std::ranges::find(ranked, *ruled, &RelativeCandidate::route) != ranked.end();
+    if (!scored && ask.tokens > kRingContestedTokens) return menu;
+    if (ranked.size() > 1 && scored) menu.gap = ranked[1].score - ranked[0].score;
     const Route walk = evidence_route(ask, problem, weight);
     const auto add   = [&](Route r) {
         if (std::ranges::find(menu.routes, r) == menu.routes.end()) menu.routes.push_back(r);
@@ -270,13 +268,7 @@ DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight)
     std::erase_if(ranked, [&](const RelativeCandidate& c) { return c.score - first > list.span; });
     for (const auto& c : ranked) add(c.route);
     add(walk);
-    // The ranking has no inputs of the ring tile: where no rule names it, nothing but a duel can,
-    // or the rounds beside a companion.
-    const auto ring = ring_of(problem, weight, ask.tokens);
-    const bool here = ring && ask.tokens >= kRingMinTokens && !followed(ring);
-    if (here) add(*ring);
     std::erase_if(menu.routes, [&](Route r) { return round_keeps_matrix(ask, walk, r); });
-    menu.unranked = !ruled && here && std::ranges::find(menu.routes, *ring) != menu.routes.end();
     return menu;
 }
 
@@ -426,10 +418,9 @@ std::vector<std::size_t> duel_order(std::span<const DuelBid> bids,
     std::vector<std::size_t> order(bids.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     const auto saved = [&](std::size_t i) {
-        const double share = bids[i].own
-                                 ? kOwnGain
-                                 : kGain * std::exp(-kGainRate * bids[i].gap) +
-                                       kLagGain * bids[i].lag + (bids[i].unranked ? kRingGain : 0);
+        const double share =
+            bids[i].own ? kOwnGain
+                        : kGain * std::exp(-kGainRate * bids[i].gap) + kLagGain * bids[i].lag;
         return bids[i].round_us * std::min(share, kMostGain);
     };
     const auto rate = [&](std::size_t i) { return saved(i) / std::max(bids[i].timing_us, 1.0); };

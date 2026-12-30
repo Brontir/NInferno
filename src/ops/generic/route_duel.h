@@ -44,16 +44,14 @@ namespace ninferno::ops::detail::generic {
 inline constexpr std::string_view kOwnKernel = "own";
 
 // The routes a duel of one call times: first the one the generic path takes without a duel, then
-// the ranking's first ones, the evidence walk's, and the ring tile where it can run the call.
-// `gap`: the score of the ranking's second route over its first; `lag`: that of `routes[0]` over
-// it, where the walk's route serves; `unranked`: the ring tile is among them with no rule behind
-// it. The winner has to beat `routes[0]`, or the own kernel of the weight's shape where that one
-// runs the call (DuelCall::own). Without another kernel to beat it there is nothing to time.
+// the ranking's first ones and the evidence walk's. `gap`: the score of the ranking's second route
+// over its first; `lag`: that of `routes[0]` over it, where the walk's route serves. The winner has
+// to beat `routes[0]`, or the own kernel of the weight's shape where that one runs the call
+// (DuelCall::own). Without another kernel to beat it there is nothing to time.
 struct DuelMenu {
     std::vector<Route> routes;
-    float gap     = 0;
-    float lag     = 0;
-    bool unranked = false;
+    float gap = 0;
+    float lag = 0;
 };
 
 [[nodiscard]] DuelMenu duel_menu(const Ask& ask, const Problem& problem, const Weight& weight);
@@ -180,8 +178,7 @@ struct DuelBid {
     double timing_us = 0;     // what its duel takes
     float gap        = 0;     // DuelMenu::gap
     float lag        = 0;     // DuelMenu::lag
-    bool unranked    = false; // DuelMenu::unranked: no score says where the ring tile lies
-    bool own         = false; // DuelCall::own: nor where the call's own kernel does
+    bool own           = false; // DuelCall::own: no score says where the call's own kernel lies
 };
 
 // The calls worth a duel, in the order the budget is spent in: the most time expected back for a
@@ -227,6 +224,9 @@ void set_route_duel(const DuelSetup& setup, const std::filesystem::path& directo
                     std::string_view driver);
 // Whether the round graphs of the calling thread's device run beside a companion, as told there.
 [[nodiscard]] bool beside_companion();
+// Whether that companion follows the calls of `route`: the ring tile's int8 ones. What such a call
+// is worth the rounds say (rounds_tile), no call timed alone.
+[[nodiscard]] bool followed_by_companion(Route route);
 // How its rounds give the tile: Off without a companion.
 [[nodiscard]] RoundTiles round_tiles();
 [[nodiscard]] std::optional<DuelResult> duel_result(const DuelCall& call);

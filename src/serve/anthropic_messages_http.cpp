@@ -194,6 +194,10 @@ void HttpServer::handle_messages(const httplib::Request& req, httplib::Response&
                     output.on_start = [&](const ninferno::GenerationStart& start) {
                         render_and_write(transport, [&] { return encoder->start(start); });
                     };
+                    output.on_tool_call = [&](const ninferno::ToolCallDelta& delta) {
+                        render_and_write(transport,
+                                         [&] { return encoder->tool_call_delta(delta); });
+                    };
                     output.on_reasoning = [&](const std::string& text) {
                         render_and_write(transport, [&] { return encoder->reasoning_delta(text); });
                     };

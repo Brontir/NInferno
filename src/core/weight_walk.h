@@ -127,7 +127,8 @@ public:
     // companion saves. Gemma 4 26B-A4B on an RTX 5090, a plain step of 1, 2, 4 and 8 sequences:
     // 2.79, 3.44, 4.19 and 5.41 ms without a companion, 2.69, 3.54, 4.55 and 5.58 with one that was
     // not told of the experts, 2.70, 3.27, 4.08 and 5.31 with one that was.
-    static void passes(cudaStream_t stream, std::uint64_t bytes) noexcept;
+    // `dense`: a dense call, whose bytes also say where the companion stops (walk_reach).
+    static void passes(cudaStream_t stream, std::uint64_t bytes, bool dense = false) noexcept;
     // What they have told so far; 0 outside such a capture.
     [[nodiscard]] static std::uint64_t passed(cudaStream_t stream) noexcept;
     // The SMs a companion holds at this point of the capture on `stream`, until the graph ends; 0

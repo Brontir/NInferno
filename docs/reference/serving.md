@@ -1072,6 +1072,13 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   arguments when the tool requires none, and a tool's name written twice (`run.run`) is that tool.
   What the model addresses to `commentary` (text for the user between calls) and to `user` is one
   answer, a paragraph for each message.
+- **A long tool call as it is written.** In Chat Completions and Messages streams a Qwen XML call
+  longer than 512 bytes comes in parts: the tool's name, then its arguments up to the first tag that
+  might end the value being written. The last value's end and further calls come with the end of the
+  output, which alone decides whether it was a call. A call the output limit cut, or markup that
+  turns out to be no call, leaves the part that was sent as unfinished JSON: do not run it. Where
+  the output holds another call after all, that one follows whole. Without a stream, for a custom
+  tool, for the other call syntaxes and in Responses the call comes whole, as before.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 
