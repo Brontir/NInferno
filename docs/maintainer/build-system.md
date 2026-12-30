@@ -79,6 +79,18 @@ cmake --build --preset decisions
 ctest --preset decisions
 ```
 
+The `converter` preset is such a tree with `ninferno-convert` in it (`NINFERNO_DECISIONS_CONVERTER`).
+It needs libcurl and OpenSSL besides, and builds and runs the converter's tests alone. Many of them
+compare its artifacts with gguf-py, numpy, torch and transformers and are skipped by a Python that
+lacks those (`tests/convert_native/requirements.txt`), so name one that has them. In the `converter`
+workflow a skipped test is a failure.
+
+```bash
+cmake --preset converter -DNINFERNO_CONVERT_PYTHON=<venv>/bin/python
+cmake --build --preset converter
+ctest --preset converter
+```
+
 Keep machine paths in the ignored `CMakeUserPresets.json`. For example, replacing the interpreter
 placeholder with the interpreter from the selected environment:
 

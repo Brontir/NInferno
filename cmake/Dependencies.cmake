@@ -6,6 +6,20 @@ add_library(ninferno::json INTERFACE IMPORTED GLOBAL)
 target_include_directories(ninferno::json INTERFACE
   ${PROJECT_SOURCE_DIR}/third_party)
 
+# libcurl for the converter's fetches (src/convert, built in every tree) and media acquisition,
+# which uses CURLOPT_PROTOCOLS_STR and CURLOPT_REDIR_PROTOCOLS_STR, introduced in libcurl 7.85 (not
+# merely the version of the maintainer environment). Looked up whatever NINFERNO_BUILD_PRODUCT_SUPPORT
+# says: a benchmarks-only tree (NINFERNO_BUILD_APPS=OFF) failed to generate on ninferno_convert's link.
+macro(ninferno_find_libcurl)
+  if(WIN32)
+    find_package(CURL 7.85 REQUIRED)
+    add_library(PkgConfig::LIBCURL INTERFACE IMPORTED GLOBAL)
+    target_link_libraries(PkgConfig::LIBCURL INTERFACE CURL::libcurl)
+  else()
+    pkg_check_modules(LIBCURL REQUIRED IMPORTED_TARGET libcurl>=7.85)
+  endif()
+endmacro()
+
 # A decisions-only tree (NINFERNO_DECISIONS_ONLY, CMakeLists.txt) has no CUDA language and no
 # toolkit: of the toolkit it reads one header, cuda_occupancy.h (src/core/kernel_occupancy.cpp, a
 # header-only occupancy calculator with no CUDA include of its own), found by path. The header is
@@ -58,6 +72,10 @@ if(NINFERNO_DECISIONS_ONLY)
   endif()
   message(STATUS "Decisions only: cuda_occupancy.h from ${NINFERNO_CUDA_OCCUPANCY_INCLUDE_DIR} "
                  "(${ninferno_cudart_version})")
+  if(NINFERNO_DECISIONS_CONVERTER)
+    find_package(PkgConfig REQUIRED)
+    ninferno_find_libcurl()
+  endif()
   return()
 endif()
 
@@ -102,17 +120,7 @@ add_subdirectory(third_party/llama-jinja EXCLUDE_FROM_ALL)
 # Grammar compiler and token-mask matcher for constrained decoding (structured output).
 add_subdirectory(third_party/xgrammar EXCLUDE_FROM_ALL)
 
-# libcurl for the converter's fetches (src/convert, built in every tree) and media acquisition,
-# which uses CURLOPT_PROTOCOLS_STR and CURLOPT_REDIR_PROTOCOLS_STR, introduced in libcurl 7.85 (not
-# merely the version of the maintainer environment). Looked up whatever NINFERNO_BUILD_PRODUCT_SUPPORT
-# says: a benchmarks-only tree (NINFERNO_BUILD_APPS=OFF) failed to generate on ninferno_convert's link.
-if(WIN32)
-  find_package(CURL 7.85 REQUIRED)
-  add_library(PkgConfig::LIBCURL INTERFACE IMPORTED GLOBAL)
-  target_link_libraries(PkgConfig::LIBCURL INTERFACE CURL::libcurl)
-else()
-  pkg_check_modules(LIBCURL REQUIRED IMPORTED_TARGET libcurl>=7.85)
-endif()
+ninferno_find_libcurl()
 
 if(NINFERNO_BUILD_PRODUCT_SUPPORT)
   add_library(ninferno::httplib INTERFACE IMPORTED GLOBAL)

@@ -45,6 +45,7 @@ add_library(ninferno_core_host STATIC
   weight_view.cpp
   ggml_frag.cpp
   ggml_block_layout.cpp
+  host_memory.cpp
   sha256.cpp
   tensor.cpp
   kernel_occupancy.cpp
@@ -84,7 +85,6 @@ add_library(ninferno_core STATIC
   gdn_replay_records.cpp
   cyclic_kv_cache.cpp
   host_kv_arena.cpp
-  host_memory.cpp
   host_pages.cpp
   paged_kv_cache.cpp
   linear_attention_state.cpp

@@ -4233,6 +4233,27 @@ int test_thinking_budget_control(const Frontend& frontend) {
                       "total capacity did not take priority at the thinking boundary");
     (void)limit_session.commit_preview();
 
+    // An answer that the device's memory cut has no room for the control any more: the thinking
+    // goes on to its end.
+    auto cut_prompt      = thinking_prompt(frontend);
+    auto cut_session     = frontend.make_output_session(cut_prompt, {}, {},
+                                                        ninferno::ThinkingControlOptions{.budget = 1});
+    const auto at_budget = cut_session.preview_model(std::array<ninferno::TokenId, 1>{0}, 2,
+                                                     ninferno::FinishReason::DeviceMemory);
+    failures += check(!at_budget.finished() &&
+                          at_budget.continuation == ninferno::runtime::ContinuationAction::Decode,
+                      "a cut answer was asked for a control it has no room for");
+    (void)cut_session.commit_preview();
+    failures += check(cut_session.pending_control_tokens().empty() &&
+                          cut_session.model_token_budget_remaining(1) == 1,
+                      "a cut answer cannot think on to its end");
+    failures += check(cut_session
+                              .preview_model(std::array<ninferno::TokenId, 1>{0}, 1,
+                                             ninferno::FinishReason::DeviceMemory)
+                              .finish_reason == ninferno::FinishReason::DeviceMemory,
+                      "a cut answer does not say what ended it");
+    (void)cut_session.commit_preview();
+
     auto raw_prompt = thinking_prompt(frontend);
     auto raw_session =
         frontend.make_output_session(raw_prompt, {}, ninferno::OutputOptions{.raw = true},

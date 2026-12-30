@@ -35,12 +35,22 @@
         "BUILD_TESTING": "ON",
         "NINFERNO_BUILD_BENCHMARKS": "OFF"
       }
+    },
+    {
+      "name": "converter",
+      "displayName": "ninferno-convert and its tests (no CUDA compiler)",
+      "inherits": "decisions",
+      "binaryDir": "${sourceDir}/build-converter",
+      "cacheVariables": {
+        "NINFERNO_DECISIONS_CONVERTER": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "release", "configurePreset": "release" },
     { "name": "dev", "configurePreset": "dev" },
-    { "name": "decisions", "configurePreset": "decisions" }
+    { "name": "decisions", "configurePreset": "decisions" },
+    { "name": "converter", "configurePreset": "converter", "targets": ["ninferno_converter_suite"] }
   ],
   "testPresets": [
     {
@@ -53,6 +63,12 @@
       "configurePreset": "decisions",
       "output": { "outputOnFailure": true },
       "filter": { "include": { "label": "host" } }
+    },
+    {
+      "name": "converter",
+      "configurePreset": "converter",
+      "output": { "outputOnFailure": true },
+      "filter": { "include": { "name": "^ninferno_convert_" } }
     }
   ]
 }

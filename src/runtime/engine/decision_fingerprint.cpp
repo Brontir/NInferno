@@ -418,6 +418,8 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
         out["prefill_chunk_narrowed_from"] = number(o.prefill_chunk_narrowed_from);
     }
     out["kv_lease_window"]           = number(o.kv_lease_window);
+    // Only where the rings are not whole: every other start's fingerprint stays as it was.
+    if (o.ring_pages != 0) { out["ring_pages"] = number(o.ring_pages); }
     out["kv_cache"]                  = std::string(kv_cache_storage_name(o.kv_cache));
     out["kv_cache_automatic"]        = flag(o.kv_cache_automatic);
     out["sliding_kv_cache"]          = std::string(kv_cache_storage_name(o.sliding_kv_cache));
@@ -548,6 +550,8 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
     out["prefill_chunk"]        = number(memory.prefill_chunk);
     out["kv_tokens"]            = number(memory.kv_capacity);
     out["cached_device_states"] = number(memory.cached_device_states);
+    // Only where the rings are not whole, as in the options.
+    if (plan.chosen.ring_tokens != 0) { out["ring_tokens"] = number(plan.chosen.ring_tokens); }
     return out;
 }
 

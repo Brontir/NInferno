@@ -308,6 +308,7 @@ struct FakeSharedPrefixHandle {
 struct FakeDeviceKVPages {
     std::uint32_t main    = 0;
     std::uint32_t backend = 0;
+    std::uint32_t ring    = 0;
 };
 
 struct FakeSequenceHandle {
@@ -1247,6 +1248,30 @@ public:
         return found != shared_pages.end() ? found->second
                                            : FakeDeviceKVPages{.main = retained_main_pages};
     }
+
+    // Whether an owner holds pages together with another one (give_way_for_lease).
+    [[nodiscard]] bool gives_way(const FakeContinuationHandle&,
+                                 const FakeDeviceKVPages&) const noexcept {
+        return private_gives_way;
+    }
+
+    [[nodiscard]] bool gives_way(const FakeSharedPrefixHandle&,
+                                 const FakeDeviceKVPages&) const noexcept {
+        return shared_gives_way;
+    }
+
+    void forget_source(const FakeContinuationHandle&) noexcept { ++forgotten_sources; }
+
+    void forget_source(const FakeSharedPrefixHandle&) noexcept { ++forgotten_sources; }
+
+    [[nodiscard]] bool drop_running_checkpoint(FakeSequenceHandle) noexcept {
+        if (running_checkpoints == 0) { return false; }
+        --running_checkpoints;
+        return true;
+    }
+
+    bool private_gives_way = true, shared_gives_way = true;
+    std::uint32_t forgotten_sources = 0, running_checkpoints = 0;
 
     [[nodiscard]] FakeReleaseResult
     release_shared_prefix(FakeSharedPrefixHandle&& shared) noexcept {
@@ -4756,7 +4781,8 @@ void test_lease_reclaim_releases_idle_shared_prefix_after_private() {
         FakeManager manager = make_manager(1, 3, 1);
         FakeProgram program;
         seed_idle_shared_and_private(manager, program);
-        require(manager.reclaim_device_kv_for_lease(program, 1, 0, 1, 0) == 1 &&
+        require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{1, 0},
+                                                    FakeDeviceKVPages{1, 0}) == 1 &&
                     program.released_continuations.size() == 1 &&
                     program.released_shared_prefixes.empty(),
                 "a lease short by one page did not stop at the private continuation");
@@ -4767,7 +4793,8 @@ void test_lease_reclaim_releases_idle_shared_prefix_after_private() {
         seed_idle_shared_and_private(manager, program);
         RuntimeStats before;
         manager.populate_runtime_stats(program, before);
-        require(manager.reclaim_device_kv_for_lease(program, 2, 0, 2, 0) == 2 &&
+        require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{2, 0},
+                                                    FakeDeviceKVPages{2, 0}) == 2 &&
                     program.released_continuations.size() == 1 &&
                     program.released_shared_prefixes.size() == 1,
                 "a lease short by two pages did not release the idle shared prefix after the "
@@ -4779,7 +4806,8 @@ void test_lease_reclaim_releases_idle_shared_prefix_after_private() {
                 after.pressure_shared_owners_evicted == before.pressure_shared_owners_evicted + 1,
             "lease reclaim did not count the evicted private and shared owners");
         // Nothing evictable is left.
-        require(manager.reclaim_device_kv_for_lease(program, 1, 0, 1, 0) == 0,
+        require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{1, 0},
+                                                    FakeDeviceKVPages{1, 0}) == 0,
                 "lease reclaim released an owner after the catalog was empty");
     }
     { // A shared prefix a retained private entry aliases frees no pages: it is not released.
@@ -4787,7 +4815,8 @@ void test_lease_reclaim_releases_idle_shared_prefix_after_private() {
         FakeProgram program;
         seed_idle_shared_and_private(manager, program);
         program.shared_pages[1] = {};
-        require(manager.reclaim_device_kv_for_lease(program, 2, 0, 2, 0) == 1 &&
+        require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{2, 0},
+                                                    FakeDeviceKVPages{2, 0}) == 1 &&
                     program.released_shared_prefixes.empty(),
                 "lease reclaim released a shared prefix that frees no pages");
     }
@@ -4804,9 +4833,42 @@ void test_lease_reclaim_keeps_shared_prefix_with_active_edge() {
     manager.populate_runtime_stats(program, stats);
     require(stats.shared_active_references == 1,
             "the running request did not hold the shared prefix");
-    (void)manager.reclaim_device_kv_for_lease(program, 8, 8, 8, 8);
+    (void)manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{8, 8},
+                                              FakeDeviceKVPages{8, 8});
     require(program.released_shared_prefixes.empty(),
             "lease reclaim released a shared prefix with an active edge");
+    (void)finish_active(manager, program, holder);
+}
+
+// Owners that free nothing alone go one at a time, idle ones first, then the one a running request
+// started from, then a checkpoint of the running requests; a page of KV asks for none of those.
+void test_lease_owners_give_way_together() {
+    FakeManager manager = make_manager(2, 3, 1);
+    FakeProgram program;
+    seed_idle_shared_and_private(manager, program);
+    program.report_shared_source_summary = true;
+    const ActiveRequest holder           = start_active(manager, program, 91, make_base(91), 2);
+    program.running_checkpoints          = 1;
+    const FakeDeviceKVPages ring{.ring = 1}, main{.main = 1};
+    const auto references = [&] {
+        RuntimeStats stats;
+        manager.populate_runtime_stats(program, stats);
+        return stats.shared_active_references;
+    };
+    require(references() == 1, "the running request did not hold the shared prefix");
+    require(manager.give_way_for_lease(program, holder.sequence, ring) &&
+                program.released_continuations.size() == 1 &&
+                program.released_shared_prefixes.empty() && program.forgotten_sources == 0,
+            "the idle conversation did not go first");
+    require(manager.give_way_for_lease(program, holder.sequence, ring) &&
+                program.released_shared_prefixes.size() == 1 && program.forgotten_sources == 1 &&
+                references() == 0 && program.running_checkpoints == 1,
+            "the prefix in use did not go next, or its holder still counts it");
+    require(!manager.give_way_for_lease(program, holder.sequence, main) &&
+                manager.give_way_for_lease(program, holder.sequence, ring) &&
+                program.running_checkpoints == 0 &&
+                !manager.give_way_for_lease(program, holder.sequence, ring),
+            "a checkpoint of the running requests did not go last");
     (void)finish_active(manager, program, holder);
 }
 
@@ -4816,12 +4878,14 @@ void test_lease_reclaim_shared_tier_only_for_minimum() {
     FakeProgram program;
     seed_idle_shared_and_private(manager, program);
     // Full is two pages short, the minimum none: the private entry goes, the shared prefix stays.
-    require(manager.reclaim_device_kv_for_lease(program, 2, 0, 0, 0) == 1 &&
+    require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{2, 0},
+                                                FakeDeviceKVPages{0, 0}) == 1 &&
                 program.released_continuations.size() == 1 &&
                 program.released_shared_prefixes.empty(),
             "the shared tier ran for pages only the optional window wanted");
     // The minimum short as well: now the shared prefix goes.
-    require(manager.reclaim_device_kv_for_lease(program, 2, 0, 1, 0) == 1 &&
+    require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{2, 0},
+                                                FakeDeviceKVPages{1, 0}) == 1 &&
                 program.released_shared_prefixes.size() == 1,
             "the shared tier did not run for the minimum");
 }
@@ -4851,7 +4915,8 @@ void test_lease_reclaim_shared_order_and_backend_pool() {
         for (std::uint32_t id = 1; id <= 3; ++id) {
             program.shared_pages[id] = FakeDeviceKVPages{.main = 1};
         }
-        require(manager.reclaim_device_kv_for_lease(program, 3, 0, 3, 0) == 3 &&
+        require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{3, 0},
+                                                    FakeDeviceKVPages{3, 0}) == 3 &&
                     program.released_shared_prefixes == std::vector<std::uint32_t>({2, 1, 3}),
                 "shared prefixes were not released cheapest rebuild first, then fewest hits");
     }
@@ -4863,7 +4928,8 @@ void test_lease_reclaim_shared_order_and_backend_pool() {
         program.retained_main_pages = 0;
         program.shared_pages[1]     = FakeDeviceKVPages{.main = 1};
         program.shared_pages[2]     = FakeDeviceKVPages{.backend = 1};
-        require(manager.reclaim_device_kv_for_lease(program, 0, 1, 0, 1) == 1 &&
+        require(manager.reclaim_device_kv_for_lease(program, FakeDeviceKVPages{0, 1},
+                                                    FakeDeviceKVPages{0, 1}) == 1 &&
                     program.released_shared_prefixes == std::vector<std::uint32_t>({2}),
                 "a backend-short lease did not release the prefix that holds backend pages");
     }
@@ -5867,6 +5933,7 @@ int main() {
              test_lease_reclaim_keeps_shared_prefix_with_active_edge);
     run_test("lease reclaim shared tier only for the minimum",
              test_lease_reclaim_shared_tier_only_for_minimum);
+    run_test("owners of lease pages give way together", test_lease_owners_give_way_together);
     run_test("lease reclaim shared order and backend pool",
              test_lease_reclaim_shared_order_and_backend_pool);
     run_test("observed shared independent domains",

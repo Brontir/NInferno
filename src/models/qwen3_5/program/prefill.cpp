@@ -218,7 +218,8 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
     request.lease_full_target    = {};
     request.lease_minimum_target = {};
     try {
-        const std::uint32_t state_slots = request_plan.demand.active_entitlement.device.state_slots;
+        const std::uint32_t state_slots =
+            request_plan.demand.active_entitlement.device.images.count;
         const bool preserving_source =
             (transaction.has_source || transaction.has_shared_source) &&
             transaction.source_mode == runtime::PrivateSourceMode::Retain;
@@ -614,7 +615,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                 runtime_support::restored_prefill_exact(sequence.prefill_exact_frontier, base);
             sequence.ledger.resize(base);
             sequence.prefix_digests.truncate(base);
-            reserve_state_entitlement(sequence, state_slots);
+            reserve_state_entitlement(sequence, state_slots, request_plan.ring_page_entitlement);
             refresh_state_views(sequence);
         } else if (is_inner_checkpoint_restore(request_plan.reuse)) {
             sequence.tail_hidden_valid = resumed_tail(sequence);
@@ -667,10 +668,15 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
                                            request_plan.backend_kv_page_entitlement);
             sequence.ledger.resize(base);
             sequence.prefix_digests.truncate(base);
-            reserve_state_entitlement(sequence, state_slots);
+            reserve_state_entitlement(sequence, state_slots, request_plan.ring_page_entitlement);
             refresh_state_views(sequence);
         } else {
             throw std::logic_error("request plan has an invalid prefix reuse path");
+        }
+
+        // An image the sequence took over has the pages of the checkpoint it held.
+        if (!state_store->resize_rings(sequence.state.write, request_plan.ring_page_entitlement)) {
+            throw std::logic_error("the request's planned ring pages are gone");
         }
 
         sequence.endpoint_valid = false;
@@ -1332,8 +1338,10 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         const StateImageSelectors selectors = state_selectors(sequence);
         if (sequence.state.fork_pending) {
             state_images->copy_rings(selectors.source, selectors.destination, device.stream);
+            state_images->pass_wide_rings(selectors.source, selectors.destination);
             settle_state_fork(sequence);
         }
+        state_images->narrow_rings(selectors.destination, stop);
         if (prefill_ahead->recurrent) {
             state_images->linear().copy_slot_from(*prefill_ahead->recurrent, slot,
                                                   selectors.destination, device.stream);
@@ -1363,6 +1371,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
     };
     try {
         if (staged.ahead) { return take_stop(); }
+        // A request that ended before it had taken its stops leaves its rings on lent pages.
+        if (std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
+                return other.prefill && other.prefill->ahead;
+            })) {
+            state_images->release_wide_rings();
+        }
         if (staged.next_capture < staged.capture_groups.size() &&
             staged.capture_groups[staged.next_capture].frontier == staged.cursor) {
             if (staged.cursor != staged.base ||

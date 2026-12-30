@@ -898,6 +898,14 @@ struct OwnContext {
     // The longest request the start that serves it takes under an automatic context: its plan's
     // context, the whole pool where its streams share one (0: not told).
     std::uint32_t longest = 0;
+    // The pages of the sliding rings the start's plan leaves a request (PlanRung::ring_pages; 0:
+    // whole rings, or none).
+    std::uint32_t ring_pages = 0;
+
+    // What one request may take, whichever way the start holds it.
+    [[nodiscard]] std::uint32_t reach() const noexcept {
+        return std::max({tokens, longest, pool_contexts > 0 ? pool_context : 0U, survival});
+    }
 
     [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
         return tokens >= context || (pool_contexts > 0 && pool_context >= context);

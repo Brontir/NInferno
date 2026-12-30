@@ -1,3 +1,11 @@
+add_executable(ninferno-convert convert/main.cpp)
+ninferno_internal_includes(ninferno-convert)
+target_link_libraries(ninferno-convert PRIVATE ninferno_convert)
+target_compile_definitions(ninferno-convert PRIVATE NINFERNO_VERSION_STRING="${NINFERNO_VERSION_STRING}")
+if(NINFERNO_DECISIONS_ONLY)
+  return() # the only app with no device code in it that such a tree builds (NINFERNO_DECISIONS_CONVERTER)
+endif()
+
 add_executable(ninferno
   cli/main.cpp
   cli/options.cpp
@@ -71,14 +79,9 @@ if(TARGET ninferno_connect)
   target_compile_definitions(ninferno-connect PRIVATE NINFERNO_VERSION_STRING="${NINFERNO_VERSION_STRING}")
 endif()
 
-add_executable(ninferno-convert convert/main.cpp)
-ninferno_internal_includes(ninferno-convert)
-target_link_libraries(ninferno-convert PRIVATE ninferno_convert)
-
 # The programs a user runs answer --version with the version a release names (CMakeLists.txt);
 # the family CLIs and the inspector above are maintainer tools.
-foreach(program ninferno ninferno-ui ninferno-serve ninferno-perplexity ninferno-dispatch
-        ninferno-convert)
+foreach(program ninferno ninferno-ui ninferno-serve ninferno-perplexity ninferno-dispatch)
   target_compile_definitions(${program} PRIVATE NINFERNO_VERSION_STRING="${NINFERNO_VERSION_STRING}")
 endforeach()
 

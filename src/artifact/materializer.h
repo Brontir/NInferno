@@ -2,7 +2,6 @@
 
 #include "artifact/schema.h"
 #include "core/arena.h"
-#include "core/device.h"
 #include "core/host_memory.h"
 #include "core/weight_view.h"
 #include "ninferno/types.h"
@@ -14,6 +13,11 @@
 #include <span>
 #include <string>
 #include <vector>
+
+namespace ninferno {
+struct DeviceContext; // core/device.h: not here, so that the converter builds without CUDA's
+                      // headers
+}
 
 namespace ninferno::artifact {
 

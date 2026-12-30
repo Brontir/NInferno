@@ -3,6 +3,7 @@
 #include "artifact/framing.h"
 #include "artifact/reader.h"
 #include "core/cuda_error.h"
+#include "core/device.h"
 #include "core/host_memory.h"
 #include "core/host_pages.h"
 #include "core/debug_poison.h"

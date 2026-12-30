@@ -756,6 +756,31 @@ void check_own(const std::filesystem::path& directory) {
     check(!taken(), "nothing takes it while the duel is off");
 }
 
+// A call the ranking has no word on: its menu is the one route it runs without a duel, which a
+// shape's own kernel is timed against. On a build without a fit that is every call.
+void check_unranked() {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::AllowA8, 2816, 2112, Epilogue::Store};
+    int unranked = 0;
+    for (int t = 1; t <= kRingMaxColumns; ++t) {
+        const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+        if (relative_abstain_query(board, p, t, 1, false, 0) == RelativeAbstain::None) continue;
+        if (!relative_candidates_query(board, p, t, std::size_t{1} << 30, 1, false, 0).empty())
+            continue; // a board the fit is not carried to: the ranking still fills the menu
+        const auto answer = *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+        const auto menu   = duel_menu_query(board, p, t, 1, false, 0).routes;
+        check(menu.size() == 1 && menu.front() == answer.route,
+              "a call no ranking orders is timed with the route it takes without a duel");
+        ++unranked;
+    }
+    check(unranked == kRingMaxColumns || relative_fit_status() != "unsupported",
+          "a build without a fit ranks no call");
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Evidence);
+    check(duel_menu_query(board, p, 4, 1, false, 0).routes.empty(),
+          "under a policy that holds no duels there is no menu");
+}
+
 // Two engines of one process: each device is set up by itself. An engine that starts on a second
 // card, without a companion or without any timing, takes neither the tile nor a winner from the
 // first, whose graphs captured later go by them still.
@@ -963,6 +988,7 @@ int main(int argc, char** argv) {
     check_rounds(directory);
     std::filesystem::remove_all(directory);
     check_own(directory);
+    check_unranked();
     std::filesystem::remove_all(directory);
     check_two_devices(directory);
     std::filesystem::remove_all(directory);

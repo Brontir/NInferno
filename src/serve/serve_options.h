@@ -125,6 +125,7 @@ struct ServeOptions {
     // What the choice narrowed it from (EngineOptions).
     std::uint32_t prefill_chunk_narrowed_from = 0;
     std::uint32_t kv_lease_window      = 4096; // EngineOptions::kv_lease_window (--kv-lease-window)
+    std::uint32_t ring_pages           = 0;    // EngineOptions::ring_pages (--ring-pages)
     std::filesystem::path context_cost_presets;
     std::uint32_t log_stats_interval_ms    = 5000; // 0 disables periodic Engine throughput logs
     // SIGTERM/SIGINT drain: /health and new requests answer 503 while requests in flight finish,

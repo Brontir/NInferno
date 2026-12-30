@@ -102,13 +102,19 @@ callers that only take an argmax (verify, greedy acceptance) use the uncapped he
 
 The target keeps `[D, capacity, kv_heads]` K and V planes per layer, in BF16 or one-byte rows, in two pools:
 
-- a sliding layer keeps a ring of `window + 256` slots: the first query of a call reaches
-  `window - 1` keys back, so the ring holds every key any query of a call of up to 256 columns can
-  see. A wider prefill call writes its keys and values into the workspace, one place for all lanes
-  and layers; the attention reads them there and the window before them in the ring, and
-  `gemma4_kv_copy` then takes the call's last rows into the ring. A model
-  whose layers read another layer's keys (E2B, E4B) keeps `window + prefill_chunk` slots instead,
-  for a reader would miss the rows of the call its source no longer holds;
+- a sliding layer keeps a ring of `window + 64` slots, 17 pages of 64 rows read through a block
+  table (the session target: `window + 65` slots in one plane): the first query of a call reaches
+  `window - 1` keys back, so the ring holds every key any query of a call of up to 65 columns can
+  see. The pages come out of one pool for all the state images (`StateImageStore`), and an image has
+  those of its positions, up to 17: a checkpoint of 300 tokens keeps five. On a tight card the pool
+  has fewer than 17 for each request (the plan ladder's rings axis, DECISIONS 294); requests then
+  take pages as they grow, and leave their lane when there are none, as under a short KV pool. A
+  call that runs over a capture of the prompt leaves up to 255 columns past it; three pages beside
+  the pool, lent to one lane at a time, hold them. A wider prefill call writes its keys and values into the
+  workspace, one place for all lanes and layers; the attention reads them there and the window
+  before them in the ring, and `gemma4_kv_copy` then takes the call's last rows into the ring. A
+  model whose layers read another layer's keys (E2B, E4B) keeps `window + prefill_chunk` slots
+  instead, for a reader would miss the rows of the call its source no longer holds;
 - a full layer keeps a plane of `max_context` slots.
 
 Three kernels read them. A decode or verify call (up to 16 tokens) and a prompt's call have their

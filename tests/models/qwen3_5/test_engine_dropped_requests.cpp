@@ -2,15 +2,18 @@
 // back into the queue for want of KV, beside others that go on, or failed by a NaN. What they leave
 // in the context cache has one owner and lives as long as it does, holds nothing a NaN has touched,
 // the other answers are whole, and a prompt sent again goes on from what was read of it. The whole
-// engine over a model that is nothing but its state (state_only_engine.h).
+// engine over a model that is nothing but its state (state_only_engine.h). Then the same of servers
+// whose requests share a few pages of sliding rings (EngineOptions::ring_pages): they grow, wait
+// for each other, leave their lanes and resume.
 //
-//   ninferno_qwen3_5_engine_drops_test                      the cases, then thirty random servers
+//   ninferno_qwen3_5_engine_drops_test                      the cases, then forty random servers
 //   ninferno_qwen3_5_engine_drops_test SECONDS FIRST_SEED   random servers with ten times the
 //                                                           requests, for that long
 //   ninferno_qwen3_5_engine_drops_test 0 SEED               one of those, every request told
 
 #include "models/qwen3_5/program/program_impl.h"
 #include "state_only_engine.h"
+#include "structured/output_constraint.h"
 
 #include <algorithm>
 #include <chrono>
@@ -122,6 +125,15 @@ void check_images(const detail::ProgramImpl& program) {
         }
     }
     if (images.size() != store.occupied()) { throw std::logic_error("nobody holds an image"); }
+    detail::DeviceImages held;
+    for (const auto& [index, image] : images) {
+        held = detail::DeviceImages::both(held, store.device_images(image.handle), std::plus{});
+    }
+    if (held != store.device_occupied()) {
+        throw std::logic_error(
+            "the pool counts " + std::to_string(store.device_occupied().ring_pages) +
+            " ring pages taken, the images hold " + std::to_string(held.ring_pages));
+    }
 }
 
 void watch(Served& engine) {
@@ -642,6 +654,148 @@ void prefix_replaced_with_its_conversation(std::uint32_t states, std::uint32_t h
     }
 }
 
+// ---- Eight people share the ring pages of `pages` each, at least one whole ring, on lanes for
+// all. Their answers outgrow the pool: every one is whole all the same, and at the end one text
+// alone has the pages of a whole ring. Some requests cannot leave their lane.
+constexpr std::uint32_t kRingWindow = 320; // six pages with a call of 65 tokens
+
+void rings_run_short(std::uint32_t pages, std::uint32_t states, bool host) {
+    const std::string where = std::to_string(pages) + " ring pages a request, " +
+                              std::to_string(states) + " kept images" +
+                              (host ? " and a Host tier" : "");
+    ninferno::EngineOptions options                 = engine_options(8, states);
+    options.ring_pages                              = pages;
+    options.kv_lease_window                         = 4096;
+    options.max_pending_requests                    = 32;
+    options.context_cache.max_private_continuations = 16;
+    options.context_cache.max_shared_prefixes       = 4;
+    if (host) {
+        options.context_cache.host_state_slots       = 16;
+        options.context_cache.host_kv_capacity_bytes = std::size_t{64} << 20U;
+    }
+    Served engine(options, 8, kRingWindow);
+    std::uint32_t most = 0, whole = 0;
+    engine.model().in_decode = [&] {
+        watch(engine);
+        const auto& store  = *qwen::ProgramTestAccess::inspect(engine.program()).state_store;
+        const auto held    = store.device_occupied();
+        const auto ceiling = store.device_capacity();
+        most               = std::max(most, held.ring_pages);
+        whole              = ceiling.ring_pages;
+        if (!held.within(ceiling)) { engine.model().texts.wrong("more ring pages than there are"); }
+    };
+    engine.model().after_call = [&](std::uint32_t, std::uint32_t, std::size_t) { watch(engine); };
+
+    const ninferno::structured::ConstraintCompiler compiler(grammar_vocabulary(), {});
+    ninferno::OutputConstraintSpec spec;
+    spec.kind       = ninferno::OutputConstraintKind::Regex;
+    spec.definition = "[a-z]{250}";
+    rt::ResolvedRequestOptions penalised, constrained;
+    penalised.execution.sampling.presence_penalty = 0.001F; // too little to turn an answer
+    constrained.constraint.compiled =
+        std::make_shared<const ninferno::OutputConstraint>(compiler.compile(spec), &compiler);
+
+    struct Asked {
+        std::vector<TokenId> prompt;
+        std::uint32_t tokens;
+        Served::Core::Submission request;
+    };
+
+    std::vector<Asked> asked;
+    for (std::uint32_t person = 0; person < 20; ++person) {
+        const std::uint32_t kind = person % 5U;
+        auto text = kind == 1 ? prompt(person, 700, {320}) : prompt(person, 10 + 17 * kind);
+        auto ids  = text.token_ids;
+        const std::uint32_t tokens = kind == 3 ? 250U : 200U + 20U * (person % 9U);
+        asked.push_back({std::move(ids), tokens,
+                         engine.submit(std::move(text), tokens, true,
+                                       kind == 2   ? penalised
+                                       : kind == 3 ? constrained
+                                                   : rt::ResolvedRequestOptions{})});
+    }
+    for (std::size_t person = 0; person < asked.size(); ++person) {
+        const std::vector<TokenId> got =
+            asked[person].request.wait(nullptr, {}).generated_token_ids;
+        require(got == expected(asked[person].prompt, asked[person].tokens),
+                where + ": person " + std::to_string(person) + " has a wrong answer of " +
+                    std::to_string(got.size()) + " tokens");
+        require_no_fault(engine, where);
+    }
+    // A request whose pages others need is admitted again.
+    const ninferno::RuntimeStats stats = engine.stats();
+    require(stats.root_selections + stats.private_endpoint_selections +
+                    stats.private_long_anchor_selections + stats.shared_stable_prefix_selections >
+                asked.size(),
+            where + ": no request left its lane");
+    require(whole == std::max(6U, pages * (8U + states)) && most + 2U >= whole,
+            where + ": " + std::to_string(most) + " of " + std::to_string(whole) +
+                " pages were taken at most");
+    const auto alone = prompt(100, 1000);
+    const auto ids   = alone.token_ids;
+    require(engine.run(alone, 100).generated_token_ids == expected(ids, 100),
+            where + ": a long text after them has a wrong answer");
+    require_no_fault(engine, where + ", at the end");
+}
+
+// ---- One person alone on a server with a small ring pool, `others` before them. The checkpoints
+// of their own prompt hold pages that the answer needs, and the Host has no room for those, or none
+// at all: they are given up, and the answer is whole.
+void alone_on_a_small_pool(std::uint32_t lanes, std::uint32_t states, std::uint32_t host,
+                           std::uint32_t pages, std::uint32_t others) {
+    ninferno::EngineOptions options = engine_options(lanes, states);
+    options.max_context             = 2560;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2560U * lanes);
+    options.ring_pages              = pages;
+    options.kv_lease_window         = 4096;
+    options.context_cache.max_private_continuations.reset();
+    options.context_cache.max_shared_prefixes.reset();
+    options.context_cache.max_long_anchors_per_continuation.reset();
+    options.context_cache.host_state_slots       = host;
+    options.context_cache.host_kv_capacity_bytes = host == 0 ? 0 : std::size_t{256} << 20U;
+    Served engine(options, 8, 1024);
+    for (std::uint32_t person = 0; person < others; ++person) {
+        (void)engine.run(prompt(10 + person, 900, {448, 832}), 4);
+    }
+    for (const std::uint32_t length : {300U, 600U, 900U, 1000U}) {
+        const auto text = length < 500   ? prompt(length, length, {256})
+                          : length < 850 ? prompt(length, length, {256, 512})
+                                         : prompt(length, length, {448, 832});
+        const auto ids  = text.token_ids;
+        const auto got  = engine.run(text, 1200).generated_token_ids;
+        require(got == expected(ids, 1200),
+                std::to_string(lanes) + " lanes, " + std::to_string(states) + " kept images, " +
+                    std::to_string(host) + " on the Host, " + std::to_string(pages) +
+                    " ring pages, " + std::to_string(others) +
+                    " others: " + std::to_string(got.size()) +
+                    " tokens of 1,200 after a prompt of " + std::to_string(length));
+        require_no_fault(engine, "alone on a small pool");
+    }
+}
+
+// What a streamed request was shown, against what its result says.
+struct Shown final : ninferno::OutputSink {
+    std::string text;
+    std::uint32_t starts = 0, prompt = 0, tokens = 0;
+    bool back = false; // a count went back or past its end
+
+    void start(ninferno::GenerationStart start) override {
+        ++starts;
+        prompt = start.prompt.prompt_tokens;
+    }
+
+    void progress(ninferno::PromptProgress at) override {
+        back = back || at.processed_prompt_tokens > at.total_prompt_tokens ||
+               at.total_prompt_tokens != prompt;
+    }
+
+    void timing(ninferno::GenerationTimingObservation at) override {
+        back   = back || at.generated_tokens < tokens;
+        tokens = at.generated_tokens;
+    }
+
+    void publish(ninferno::OutputDelta delta) override { text += delta.text; }
+};
+
 // ---- Random people on random servers.
 struct Random {
     std::uint64_t x;
@@ -735,24 +889,28 @@ qwen::PreparedPromptData render(Random& random, const Chat& chat) {
     return out;
 }
 
-// A request closed after so many calls of a prompt, so many rounds, or in the round that finds a
-// lane between two images for the so many-th time: behind a capture, or before its first call.
+// A request closed after so many calls of a prompt, so many rounds, so many steps the engine takes
+// into the Program, or in the round that finds a lane between two images for the so many-th time:
+// behind a capture, or before its first call.
 struct Drop {
-    enum When { Calls, Rounds, Forks, Transactions } when = Calls; // the last: as one opens
+    enum When { Calls, Rounds, Forks, Steps, Transactions } when = Calls; // the last: as one opens
 
     std::uint32_t left = 0;
     std::optional<Served::Core::Submission> request;
 };
 
 struct Totals {
-    std::uint64_t servers = 0, requests = 0, dropped = 0, captures = 0;
+    std::uint64_t servers = 0, requests = 0, dropped = 0, captures = 0, cut = 0;
 };
 
-void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals, bool loud) {
+void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals, bool loud,
+                   bool rings) {
     Random random{seed * 0x9E3779B97F4A7C15ULL};
-    const auto lanes                = random.of({1U, 2U, 2U, 3U});
+    const auto lanes = rings ? random.of({1U, 2U, 3U, 4U, 8U}) : random.of({1U, 2U, 2U, 3U});
     ninferno::EngineOptions options = engine_options(lanes, random.of({1U, 2U, 2U, 3U, 4U, 6U}));
-    options.max_context             = random.of({2048U, 4096U, 8192U});
+    // Short texts and long answers, which outgrow a pool of rings.
+    const bool grows                = rings && random.chance(75);
+    options.max_context             = grows ? 2048U : random.of({2048U, 4096U, 8192U});
     options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(
         options.max_context + 64U * random.from(0, options.max_context / 64U * (lanes - 1U)));
     options.prefill_chunk                  = random.of({128U, 256U, 1024U, 4096U});
@@ -776,9 +934,20 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
     Drafting drafting;
     if (kind <= 20) { drafting = {SpeculativeBackend::DFlash, true}; }
     if (kind > 80) { drafting = {SpeculativeBackend::Mtp, true}; }
+    if (rings) {
+        drafting                = {};
+        options.kv_lease_window = random.of({256U, 4096U});
+        options.ring_pages      = random.of({1U, 1U, 2U, 3U, 5U, 12U});
+    }
     drafting.serve(options);
-    const rt::ResolvedRequestOptions request = drafting.ask();
-    Served engine(options);
+    rt::ResolvedRequestOptions request = drafting.ask();
+    if (rings && random.chance(20)) { request.execution.sampling.presence_penalty = 0.001F; }
+    // A request that can resume from its text is never cut, whatever the others hold.
+    const bool resumes = request.execution.sampling.presence_penalty == 0.0F;
+    Served engine(options, 8,
+                  !rings  ? 0U
+                  : grows ? random.of({kRingWindow, 448U, 1024U, 1024U})
+                          : random.of({64U, 127U, 128U, kRingWindow, 321U, 1024U}));
     ++totals.servers;
 
     std::mutex mutex;
@@ -801,6 +970,7 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
 
     bool open = false;
     engine.before_steps([&] {
+        step(Drop::Steps);
         if (std::exchange(open, engine.program().has_context_transaction()) || !open) { return; }
         leave_work_on_free_images(engine, std::chrono::microseconds(200));
         const std::lock_guard lock(mutex);
@@ -808,8 +978,9 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
         std::erase_if(drops, [](const Drop& drop) { return drop.when == Drop::Transactions; });
     });
 
-    const std::vector<TokenId> systems[] = {random.words(20, options.max_context / 4U),
-                                            random.words(20, options.max_context / 4U)};
+    const std::uint32_t most_words       = grows ? 60U : options.max_context / 4U;
+    const std::vector<TokenId> systems[] = {random.words(20, most_words),
+                                            random.words(20, most_words)};
     std::uint32_t named                  = 0;
     const auto new_chat                  = [&] {
         Chat chat{.name       = "chat " + std::to_string(++named),
@@ -823,7 +994,7 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
     // Goes on with the chat in one of the ways people do, and says which.
     const auto go_on = [&](Chat& chat) -> std::string {
         const std::uint32_t way = random.from(1, 100);
-        const bool long_words   = random.chance(30);
+        const bool long_words   = !grows && random.chance(30);
         const auto question     = [&] { return random.words(1, long_words ? 900 : 200); };
         if (way <= 60) {
             std::vector<TokenId> said{'a', 'n', 's', ':'};
@@ -850,6 +1021,8 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
         std::size_t chat;
         std::vector<TokenId> prompt;
         std::uint32_t tokens;
+        std::string stop;
+        bool streamed;
         Served::Core::Submission request;
     };
 
@@ -861,7 +1034,9 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
         for (std::uint32_t i = random.from(1, lanes + 1U); i > 0; --i) {
             const std::size_t who = random.from(0, static_cast<std::uint32_t>(chats.size()) - 1U);
             const std::string how = go_on(chats[who]);
-            const auto tokens     = random.chance(80) ? random.from(1, 12) : random.from(13, 90);
+            const auto tokens     = grows ? random.of({15U, 65U, 130U, 300U, 500U, 700U})
+                                    : random.chance(80) ? random.from(1, 12)
+                                                        : random.from(13, 90);
             if (chats[who].text.size() + tokens + 12U > options.max_context) {
                 chats[who] = new_chat();
             }
@@ -877,28 +1052,67 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
             ++totals.requests;
             if (leaves) {
                 ++totals.dropped;
-                Drop drop{
-                    .when = random.of({Drop::Calls, Drop::Rounds, Drop::Forks, Drop::Transactions}),
-                    .left = random.from(0, 4)};
+                Drop drop{.when = random.of({Drop::Calls, Drop::Rounds, Drop::Forks,
+                                             Drop::Transactions, Drop::Steps})};
+                drop.left = random.from(0, drop.when == Drop::Steps ? 400 : 4);
                 const std::lock_guard lock(mutex);
                 drop.request.emplace(engine.submit(std::move(data), tokens, true, request));
                 drops.push_back(std::move(drop));
             } else {
-                auto submission = engine.submit(std::move(data), tokens, true, request);
-                asked.push_back({who, std::move(ids), tokens, std::move(submission)});
+                rt::ResolvedRequestOptions own = request;
+                std::string stop;
+                if (tokens > 4 && random.chance(30)) { // two letters that the answer comes to
+                    const std::vector<TokenId> whole = expected(ids, tokens);
+                    const std::uint32_t place        = random.from(1, tokens - 3U);
+                    stop = {static_cast<char>(whole[place]), static_cast<char>(whole[place + 1U])};
+                    own.stop.strings.push_back({.text = stop});
+                }
+                const bool streamed = random.chance(50);
+                auto submission     = engine.submit(std::move(data), tokens, true, own, streamed);
+                asked.push_back({who, std::move(ids), tokens, std::move(stop), streamed,
+                                 std::move(submission)});
             }
         }
         const std::string where = "step " + std::to_string(at);
         for (Asked& one : asked) {
-            const ninferno::GenerationResult result = one.request.wait(nullptr, {});
-            const std::vector<TokenId>& got         = result.generated_token_ids;
-            // Leases that cannot grow may end an answer before its limit, on a server that has
-            // them.
-            require(got == expected(one.prompt, got.size()) &&
-                        (got.size() == one.tokens ||
-                         (lanes > 1 && options.kv_lease_window != 0 && !got.empty())),
-                    where + ": a wrong answer of " + std::to_string(got.size()) + " tokens after " +
-                        std::to_string(result.reused_prompt_tokens) + " reused ones");
+            Shown shown;
+            const ninferno::GenerationResult result =
+                one.request.wait(one.streamed ? &shown : nullptr, {});
+            const std::vector<TokenId>& got = result.generated_token_ids;
+            const std::string said          = where + ": " + std::to_string(one.prompt.size()) +
+                                     " tokens in, " + std::to_string(one.tokens) + " asked, " +
+                                     std::to_string(got.size()) + " came after " +
+                                     std::to_string(result.reused_prompt_tokens) + " reused ones: ";
+            const std::vector<TokenId> whole = expected(one.prompt, one.tokens);
+            std::string text(whole.begin(), whole.end());
+            const std::size_t stop = one.stop.empty() ? std::string::npos : text.find(one.stop);
+            const bool stops       = stop != std::string::npos;
+            std::size_t want       = stops ? stop + 2U : one.tokens;
+            if (stops) { text.resize(stop); }
+            // Where every running request lacks pages and none can resume, the newest ends early,
+            // and says so.
+            const bool cut = got.size() < want;
+            if (cut) {
+                ++totals.cut;
+                require(!resumes && lanes > 1 && !got.empty() &&
+                            result.finish_reason == ninferno::FinishReason::DeviceMemory,
+                        said + "the answer is cut");
+                want = got.size();
+                text = std::string(got.begin(), got.end());
+            }
+            require(got.size() == want && std::equal(got.begin(), got.end(), whole.begin()),
+                    said + "wrong tokens");
+            require(result.content == text,
+                    said + "the content is '" + result.content + "' and not '" + text + "'");
+            require(cut || result.finish_reason == (stops ? ninferno::FinishReason::StopString
+                                                          : ninferno::FinishReason::OutputLimit),
+                    said + "a wrong finish reason");
+            require(result.prompt.prompt_tokens == one.prompt.size(),
+                    said + "a wrong prompt count");
+            require(!one.streamed || (shown.text == text && shown.starts == 1 &&
+                                      shown.prompt == one.prompt.size() && !shown.back &&
+                                      shown.tokens <= got.size()),
+                    said + "the stream showed something else");
             chats[one.chat].generated = got;
         }
         // Whoever was to be dropped and is not yet, now.
@@ -992,6 +1206,22 @@ int main(int argc, char** argv) {
                 test("an answer closed halfway", [&] { closed_in_its_answer(drafting); });
             }
         }
+        for (const bool host : {false, true}) {
+            for (const std::uint32_t states : {0U, 3U}) {
+                if (!host && states == 0) { continue; } // no place for a checkpoint at all
+                for (const std::uint32_t pages : {1U, 2U}) {
+                    test("ring pages run short", [&] { rings_run_short(pages, states, host); });
+                }
+            }
+        }
+        // Lanes, kept images, images on the Host, ring pages, others before.
+        const std::uint32_t pools[][5] = {{1, 1, 0, 1, 0},    {1, 1, 0, 17, 0},  {1, 1, 1, 2, 3},
+                                          {2, 0, 16, 12, 24}, {2, 2, 16, 8, 24}, {4, 0, 4, 5, 12},
+                                          {8, 2, 0, 1, 4}};
+        for (const auto& [lanes, states, host, pages, others] : pools) {
+            test("alone on a small pool",
+                 [&] { alone_on_a_small_pool(lanes, states, host, pages, others); });
+        }
         // Kept images, images on the host, shared prefixes, system prompts after the first.
         const std::uint32_t servers[][4] = {{1, 1, 1, 1}, {1, 1, 1, 2}, {1, 2, 2, 2}, {2, 1, 2, 2}};
         for (const auto& [states, host_states, prefixes, systems] : servers) {
@@ -1006,12 +1236,15 @@ int main(int argc, char** argv) {
     const auto last     = seed + (one ? 0U : 29U);
     const auto deadline = Clock::now() + std::chrono::seconds(seconds);
     Totals totals;
-    for (; seed <= last || Clock::now() < deadline; ++seed) {
-        test("random server " + std::to_string(seed),
-             [&] { random_server(seed, cases ? 40 : 400, totals, one); });
+    for (; cases || one ? seed <= last : Clock::now() < deadline; ++seed) {
+        for (const bool rings : {false, true}) {
+            if (rings && cases && seed % 3U != 0) { continue; }
+            test("random server " + std::to_string(seed) + (rings ? " with rings" : ""),
+                 [&] { random_server(seed, cases ? 40 : 400, totals, one, rings); });
+        }
     }
     std::cout << totals.servers << " random servers, " << totals.requests << " requests, "
               << totals.dropped << " of them to be dropped, " << totals.captures << " captures, "
-              << failed << " failures\n";
+              << totals.cut << " answers cut, " << failed << " failures\n";
     return failed == 0 ? 0 : 1;
 }

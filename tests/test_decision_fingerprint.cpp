@@ -173,6 +173,7 @@ int options_reach_their_section() {
         {"prefill_chunk_narrowed_from",
          [](EngineOptions& o) { o.prefill_chunk_narrowed_from = 1024; }},
         {"kv_lease_window", [](EngineOptions& o) { o.kv_lease_window = 4096; }},
+        {"ring_pages", [](EngineOptions& o) { o.ring_pages = 5; }},
         {"kv_cache", [](EngineOptions& o) { o.kv_cache = ninferno::KvCacheStorage::Int8Group64; }},
         {"kv_cache_automatic", [](EngineOptions& o) { o.kv_cache_automatic = true; }},
         {"sliding_kv_cache",
@@ -344,6 +345,7 @@ int plan_reaches_its_section() {
         {"prefill_chunk", [](MemorySummary& m) { m.prefill_chunk = 512; }},
         {"kv_tokens", [](MemorySummary& m) { m.kv_capacity = 8192; }},
         {"cached_device_states", [](MemorySummary& m) { m.cached_device_states = 3; }},
+        {"ring_tokens", [](MemorySummary& m) { m.plan.chosen.ring_tokens = 768; }},
     };
     int failures = each_field_reaches("plan", MemorySummary{}, collect, edits);
     // What the free memory measured itself never enters: two identical starts that found a few

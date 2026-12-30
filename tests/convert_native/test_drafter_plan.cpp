@@ -1826,6 +1826,24 @@ void base_model_of_fine_tunes() {
            similar_plan.matched_by + " " + similar_plan.base_model);
 }
 
+// A drafter built into the artifact is the one it was converted from (its provenance), whatever the
+// registry names by now: the snapshot's directory in the hub cache holds the repository and commit.
+void built_in_identity() {
+    const auto from = [](const std::string& path) {
+        const ninferno::artifact::Json provenance{{"sources", {{"dflash2", {{"path", path}}}}}};
+        return cv::built_from(provenance, "dflash2").id();
+    };
+    expect(from("/c/hub/models--org--A-Drafter/snapshots/abc123") == "org/A-Drafter@abc123",
+           "a snapshot of the hub cache names its repository and commit");
+    expect(from("/c/hub/models--org--A-Drafter/snapshots/abc123/draft.gguf") ==
+               "org/A-Drafter@abc123",
+           "a file of the snapshot too");
+    expect(from("/home/me/drafter").empty() && from("").empty(),
+           "a drafter from a local directory has no hub name");
+    expect(cv::built_from(ninferno::artifact::Json::object(), "dflash2").empty(),
+           "a component no source is recorded for has none");
+}
+
 } // namespace
 
 int main() {
@@ -1855,6 +1873,7 @@ int main() {
     named_placement();
     base_model_of_fine_tunes();
     drafter_without_ranking();
+    built_in_identity();
     if (failures == 0) { std::cout << "drafter plan: ok\n"; }
     return failures == 0 ? 0 : 1;
 }

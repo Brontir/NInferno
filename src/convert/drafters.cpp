@@ -1490,6 +1490,28 @@ std::string refused_id(const fs::path& target_artifact, const std::string& name)
 
 } // namespace
 
+HubRevision built_from(const artifact::Json& provenance, const std::string& component) {
+    const auto text = [&]() -> std::string {
+        const auto sources = provenance.find("sources");
+        if (sources == provenance.end() || !sources->is_object()) { return {}; }
+        const auto source = sources->find(component);
+        if (source == sources->end() || !source->is_object()) { return {}; }
+        const auto path = source->find("path");
+        return path != source->end() && path->is_string() ? path->get<std::string>()
+                                                          : std::string();
+    }();
+    // <hub>/models--org--name/snapshots/<commit>[/file]
+    std::string directory, snapshots;
+    for (const fs::path& part : fs::path(text)) {
+        const std::string name = part.string();
+        if (snapshots == "snapshots" && !hub_repo_of_directory(directory).empty()) {
+            return {hub_repo_of_directory(directory), name};
+        }
+        directory = std::exchange(snapshots, name);
+    }
+    return {};
+}
+
 DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                             const AttachOptions& options) {
     place_named_drafter(plan, options);
@@ -1550,6 +1572,24 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     d.checks.push_back("note component " + d.decl.component +
                                        " built into the artifact (geometry pinned at conversion)");
                     d.status = d.compatible ? "embedded" : "incompatible: " + d.reason;
+                    // The component is the drafter it was converted from, whatever the registry
+                    // names now: its measurements are looked up by that name.
+                    const HubRevision built =
+                        built_from(reader.directory().provenance, d.decl.component);
+                    const HubRevision declared{d.decl.repo, d.decl.revision};
+                    if (d.compatible && !built.empty() && !built.same_as(declared)) {
+                        const std::string why =
+                            "the artifact was converted with " + built.id() + ", " + declared.id() +
+                            " is taken when the model is converted again (a start with --drafter " +
+                            declared.id() + " does it)";
+                        if (d.required) {
+                            d.status = "not in the artifact: " + why;
+                        } else {
+                            d.decl.repo     = built.repo;
+                            d.decl.revision = built.revision;
+                            log_line(options.log, "drafter " + d.decl.name + ": " + why);
+                        }
+                    }
                 }
             } else if (d.status.empty()) {
                 d.status = "not in the artifact: convert the target with --components text,mtp," +

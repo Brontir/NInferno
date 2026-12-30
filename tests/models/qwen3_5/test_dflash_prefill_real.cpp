@@ -158,8 +158,8 @@ void run(const char* artifact, SpeculativeBackend backend) {
     qwen::detail::ProgramImpl program(*execution, *plan.impl_, device, {}, {}, {});
 
     auto& states      = *program.state_store;
-    const auto source = states.reserve_reset(device.stream);
-    const auto other  = states.reserve_reset(device.stream);
+    const auto source = states.reserve_reset(pages, device.stream);
+    const auto other  = states.reserve_reset(pages, device.stream);
     require(source && other, "fixture state allocation failed");
     const auto source_slot = states.physical_slot(*source);
     const auto other_slot  = states.physical_slot(*other);
@@ -233,7 +233,7 @@ void run(const char* artifact, SpeculativeBackend backend) {
     // A checkpoint freezes the source and forks subsequent execution into another physical slot.
     // Leave decode ingress pointing to the old slot, exactly as it did at request admission.
     states.freeze(*source);
-    const auto destination = states.reserve_destination();
+    const auto destination = states.reserve_destination(pages);
     require(destination.has_value(), "fixture fork destination allocation failed");
     const auto binding = states.begin_fork(*source, *destination);
     program.state_images->copy_dflash_local(binding.source, binding.destination, device.stream);

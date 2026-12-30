@@ -30,8 +30,9 @@ inline detail::PhysicalResources planning_resource_sum(detail::PhysicalResources
     return detail::PhysicalResources{
         .device =
             {
-                .active_lanes  = add_u32(left.device.active_lanes, right.device.active_lanes),
-                .state_slots   = add_u32(left.device.state_slots, right.device.state_slots),
+                .active_lanes = add_u32(left.device.active_lanes, right.device.active_lanes),
+                .images =
+                    detail::DeviceImages::both(left.device.images, right.device.images, add_u32),
                 .main_kv_pages = add_u32(left.device.main_kv_pages, right.device.main_kv_pages),
                 .backend_kv_pages =
                     add_u32(left.device.backend_kv_pages, right.device.backend_kv_pages),

@@ -85,9 +85,12 @@ struct Config {
 // The widest call a lane's short sliding rings hold (Config::short_rings): window + it - 1 rows.
 // With chunk-wide rings and a 2048-token chunk Gemma 4 31B's 50 sliding layers (16 KV heads x 256,
 // BF16) took 3071 rows = 2.34 GiB a lane, 18.7 of the 19.9 GiB its C = 8, 2,048-token plan needed
-// (#1252); at 256 columns a lane's ring is 1279 rows (0.98 GiB). A wider call's rows wait in the
+// (#1252); at 65 columns a lane's ring is 1088 rows (0.83 GiB). A wider call's rows wait in the
 // workspace, one place for all lanes and layers: 32 MiB for that model and chunk.
-inline constexpr std::uint32_t kRingCallTokens = 256;
+//
+// 65 is what 17 pages of 64 rows have beside a window of 1,024: the Engine keeps a lane's rings in
+// pages (KvRingSpec::table_blocks). A prompt's call over more columns keeps its rows apart.
+inline constexpr std::uint32_t kRingCallTokens = 65;
 
 [[nodiscard]] Config parse_config(const artifact::Json& text_config);
 
