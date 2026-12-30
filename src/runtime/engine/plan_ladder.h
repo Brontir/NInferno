@@ -27,10 +27,12 @@
 //             the model's own (DECISIONS 216);
 //   rings     the pages a request has in the sliding layers' ring pool (EngineOptions::ring_pages)
 //             step from a whole ring's down to kPlanRingPages, one at a time, where the context
-//             would go below kPlanUsefulContext: whole rings of idle lanes are worth less than
-//             that. A dense model's automatic chunk goes to kPlanEqualChunk before the first of
-//             them. Under a KV lease alone, which lets a request grow past its share and leave its
-//             lane;
+//             would go below kPlanUsefulContext beside a drafter, below kPlanSteppedContext
+//             without one: an answer of a thousand tokens has a whole ring, and one that outgrows
+//             its share leaves its lane, which only a drafter or a start at all makes up for.
+//             Before the context goes below kPlanUsefulContext a dense model's automatic chunk
+//             goes to kPlanEqualChunk, which reads prompts as fast.
+//             Under a KV lease alone, which lets a request grow past its share;
 //   context   the context steps down by g from N to F, the pool one context; at F the rings step on
 //             to kPlanFewestRingPages;
 //   chunk     a configured chunk wider than the floor quality's halves down to it, at F;
@@ -196,6 +198,7 @@ struct PlanLadderInputs {
     std::uint32_t whole_ring_pages  = 0;
     std::uint32_t ring_pages_pinned = 0;     // EngineOptions::ring_pages as asked (0: not)
     bool dense                      = false; // no routed experts: kPlanEqualChunk applies
+    bool drafts = false; // a drafter is served: kPlanUsefulContext for the rings
     // A class reserve applies beside the pool (plan_class_reserve above the base margin: WDDM, a
     // GPU sharing the host's memory). The survival range then starts with the floor quality
     // without it; without one that rung would repeat the one above.

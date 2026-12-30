@@ -841,18 +841,20 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
     // Shorter sliding rings buy context and a drafter (DECISIONS 294), not a wider KV codec or
     // prompt chunk: with the drafter it has, the choice is made again among the candidates that
-    // keep whole rings, then among those that keep kPlanRingPages, and stands if it reaches as far.
+    // keep whole rings, then kPlanRingPages, then a page less at a time while that is more than
+    // the first choice kept, and the first that reaches as far stands. Below kPlanRingPages at the
+    // chunk it has: a narrower one costs prompts more there than a page or two is worth.
     const auto pages = [](const choice::OwnContext& held) {
         return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
     };
-    for (const std::uint32_t floor :
-         {std::numeric_limits<std::uint32_t>::max(), runtime::kPlanRingPages}) {
-        if (!out.choice.chosen) { break; }
+    for (std::uint32_t floor = std::numeric_limits<std::uint32_t>::max(); out.choice.chosen;
+         floor               = std::min(floor - 1U, runtime::kPlanRingPages)) {
         const choice::Candidate first = out.choice.scored[*out.choice.chosen].candidate;
         const choice::OwnContext held = cached(first);
         if (pages(held) >= floor) { break; }
         choice::Pins same = p;
         if (!model.drafters.empty()) { same.drafter = first.drafter; }
+        if (floor < runtime::kPlanRingPages) { same.chunk = first.chunk; }
         choice::Choice again = choice::choose(
             model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
                 const choice::OwnContext v = cached(c);

@@ -654,6 +654,7 @@ int rings() {
     in.states_minimum                   = 0;
     const std::vector<PlanRung> without = rt::plan_ladder(in);
     in.whole_ring_pages                 = 17;
+    in.drafts                           = true;
     const std::vector<PlanRung> ladder  = rt::plan_ladder(in);
     std::vector<PlanRung>
         others; // the rungs that step no ring, as a plan without the axis has them
@@ -681,6 +682,16 @@ int rings() {
                       "they step a page at a time, to twelve before the context and to five at its "
                       "floor");
     failures += check(others == without, "the other axes step as without rings");
+
+    // Plain decode shortens its context to 16K before its rings.
+    in.drafts                         = false;
+    const std::vector<PlanRung> plain = rt::plan_ladder(in);
+    const auto first_step             = std::find_if(plain.begin(), plain.end(),
+                                                     [](const PlanRung& r) { return r.ring_pages != 0; });
+    failures += check(plain.size() == ladder.size() && first_step != plain.end() &&
+                          first_step->max_context == rt::kPlanSteppedContext,
+                      "without a drafter the rings are whole down to 16K of context");
+    in.drafts = true;
 
     // A dense model's chunk goes to 512 before the first of them, and nothing else moves.
     in.dense                          = true;

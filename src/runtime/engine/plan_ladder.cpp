@@ -241,7 +241,9 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
     // context of step s is N * g^s in whole pages.
     const auto grid = [&](std::uint32_t step) { return whole_pages(plan_scaled(ceiling, step)); };
     std::uint32_t context_step = 1;
-    const auto step_rings      = [&](std::uint32_t fewest) {
+    // Down to `fewest` pages, or, where the rings stay as they are yet, a dense model's chunk
+    // alone.
+    const auto step_rings = [&](std::uint32_t fewest, bool chunk_alone = false) {
         if (in.ring_pages_pinned != 0) { return; }
         const std::uint32_t from = rung.ring_pages != 0 ? rung.ring_pages : in.whole_ring_pages;
         // The pool is a whole ring at least: below that a smaller share frees nothing.
@@ -253,15 +255,21 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
             rung.step          = PlanStep::Chunk;
             push(rung);
         }
+        if (chunk_alone) { return; }
         for (std::uint32_t pages = from; pages > down_to;) {
             rung.ring_pages = --pages;
             rung.step       = PlanStep::Rings;
             push(rung);
         }
     };
+    // Shorter rings make room for a drafter, which is worth their preemptions. Where they would buy
+    // plain decode context alone, it steps to 16K first.
+    const std::uint32_t ring_context = in.drafts ? kPlanUsefulContext : kPlanSteppedContext;
     if (!context_pinned) {
         for (; grid(context_step) > floor; ++context_step) {
-            if (grid(context_step) < kPlanUsefulContext) { step_rings(kPlanRingPages); }
+            if (grid(context_step) < kPlanUsefulContext) {
+                step_rings(kPlanRingPages, grid(context_step) >= ring_context);
+            }
             rung.max_context = grid(context_step);
             rung.kv_pages    = pool_at(rung.max_context, false);
             rung.step        = PlanStep::Context;

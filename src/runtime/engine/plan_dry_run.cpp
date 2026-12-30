@@ -194,6 +194,7 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         .whole_ring_pages  = axes.whole_ring_pages,
         .ring_pages_pinned = axes.ring_pages_pinned,
         .dense             = axes.dense,
+        .drafts            = axes.round_tokens > 1,
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,

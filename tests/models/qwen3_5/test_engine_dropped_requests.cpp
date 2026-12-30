@@ -1199,7 +1199,7 @@ int main(int argc, char** argv) {
     const auto last     = seed + (one ? 0U : 29U);
     const auto deadline = Clock::now() + std::chrono::seconds(seconds);
     Totals totals;
-    for (; seed <= last || Clock::now() < deadline; ++seed) {
+    for (; cases || one ? seed <= last : Clock::now() < deadline; ++seed) {
         for (const bool rings : {false, true}) {
             if (rings && cases && seed % 3U != 0) { continue; }
             test("random server " + std::to_string(seed) + (rings ? " with rings" : ""),
