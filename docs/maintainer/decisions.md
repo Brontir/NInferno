@@ -12592,6 +12592,62 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 
 **What would reverse it.** A drafter with a candidate selector (DFlash2) for Gemma 4, or one that keeps up on prose. A server that holds two drafters and picks by request could take the gain on mathematics with thinking; an Engine loads one.
 
+## 295. The context a drafter leaves is weighed against what it gains (30.12, 720 plans of twelve boards, servers on an RTX 5070 Ti)
+
+**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 5070 Ti, four requests, nothing named by the user (#2232). The start serves MTP, though DFlash2 is the
+faster drafter there, and DFlash2 is passed over because over the K8V4 cache it leaves each request 24,576 tokens and the step asks 32,768. Is a step the
+right judge?
+
+**Cause.** An automatic start takes the first of its steps (32K, 16K, 8K) a drafter holds, and ranks only the drafters that hold it. A drafter that misses
+the step by a quarter is out like one that misses it by three quarters. The start for DFlash2 alone also holds the step, over an NVFP4 cache. It never came up:
+the rule widens the KV codec only where no drafter holds the step over the ones it weighs, and MTP did.
+
+**Decision.** Each drafter gets a start of its own beside plain decode, with the KV codec and the prompt chunk of [216](#216-a-requests-context-and-the-drafter-come-before-the-means-and-a-file-is-judged-by-the-start-it-gets-2512-1400-plans-of-ten-boards-18-starts-on-an-rtx-4070-ti-2812).
+The starts are then compared: what the drafter gains over the loads (117), less the KV codec's error, less what the request mix waits for context. Plain
+decode is compared with a drafter the same way. The wait, in ln of the mix's time, is the greater of two:
+
+- 6/26 x ln(32K / a). Six of the mix's 26 requests fill 32K (73). Where a stream has only `a` tokens they take turns in the pool.
+- ln(m / a), at two requests or more. `m` is what the mix's requests hold on average, weighed by their time. With less than that for each stream fewer
+  requests run than there are streams, and the short ones wait too.
+
+The KV codec of one drafter is not weighed against context, an asked `--max-context` is held as before, and so are a pinned pool and the rows of the
+quantization rule.
+
+**Is the wait right?** Against a simulated queue (two, four and eight streams that ask again at once, four pairs of request times, pools of 6K to 27K a
+stream): the turns alone are 0.24 off by the root mean square and up to 1.14 too low, both together 0.14 and 0.56. It stays too low under
+11K a stream: by up to 0.25 at 8K to 11K, by up to 0.56 at 6K. The bound of [188](#188-an-automatic-start-does-not-give-up-its-drafter-for-a-longer-own-context-2412-plans-of-ten-boards-servers-on-three)
+stays beside it: a drafter leaves one request 64K, or half of what plain decode has.
+
+**What moves.** Twelve boards, fifteen files, one, two, four and eight requests: two starts of 720, both the 27B UD-IQ3_XXS at four requests.
+
+| | before | after | the plan's tokens a second |
+|---|---|---|---:|
+| RTX 5070 Ti | MTP, K8V4, 149,248 tokens | DFlash2, NVFP4, 149,248 | +9 % |
+| RTX 4070 Ti SUPER | MTP, K8V4, 142,912 | DFlash2, NVFP4, 149,248 | +14 % |
+
+No start loses context. Both take a rougher cache: KLD 0.1043 for 0.1003. At eight requests on the RTX 5070 Ti DFlash2 gains 8 % and loses it to that
+error. With the first form of the wait, the turns alone, the RTX 4070 Ti SUPER would have given half its context at eight requests for no speed.
+
+**Served.** RTX 5070 Ti, the 27B UD-IQ3_XXS, default starts, forty questions of 256 tokens, the old rule and the new in the order A B B A, one cache of
+timed routes, both arms with a proposal head cut to its drafter's rows (#2233). Tokens a second of a request:
+
+| | the old rule | the new | the pool, old and new |
+|---|---:|---:|---|
+| four requests | 124.6, 123.5 (MTP) | 144.2, 144.3 (DFlash2) | 155,840 over K8V4, 162,752 over NVFP4 |
+| eight requests, which the rule leaves alone | 98.4, 98.1 (MTP) | 98.6, 98.4 (MTP) | 142,912 over K8V4 |
+
+The RTX 4070 Ti SUPER was not run.
+
+**The NVFP4 cache of the 27B stays an estimate.** The rule weighs a codec on a generation where two lab boards read it at the model's own attention shape.
+The 27B has 24 heads over 4, and Blackwell's rows were read at 16 over 4. Read at 24 over 4 on the RTX 5070 Ti (three runs, 8K to 64K tokens, what a
+further token takes): INT8 841 GB/s, NVFP4 857, K8V4 808, or 94, 96 and 90 % of the DRAM's rate, so the estimate stands. An RTX 5090 has not read that shape,
+and the row is not entered. The start does not rest on it: the codec comes in by 216, for the room.
+
+**What does not change.** The RTX 3060 with this file at two requests keeps plain decode with 16,384 tokens for each. Three starts of the grid still
+serve a drafter from a shared pool of less than 8K a request, as before: Gemma 4 26B UD-IQ2_XXS at eight requests on the RTX 3060, 4070 and 4070 Ti.
+
+**What would reverse it.** A served mix in which a drafter chosen here answers later than the one with more context.
+
 ## 296. Nothing of a prompt is kept behind a NaN, and a schema nests as deep as a thread's stack holds (30.12, RTX 3090)
 
 **Question.** Five faults were found in other engines this autumn. Does ours have them: a request closed while its prompt is read and sent again, a NaN in a state the context cache keeps, padding columns of a shared round behind a short row's KV pages, a very deep tool schema on a small stack, an end-of-text token inside the thinking of Qwen4?
@@ -12676,7 +12732,6 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 `ninferno_qwen4_exact_calls_test` holds it on a small model: 24 of 64 turns end inside what their last round accepted, 23 follow-ups were wrong, none is now.
 
 **Not needed elsewhere.** Mamba2 and the GatedDeltaNet fold after the host's count, and rows of keys past an answer's end are never read.
-
 ## 300. A waiting request counts as a claim to the beginning it shares, and Claude Code's checks get a cache mark (30.12, RTX 3090)
 
 **Question.** Two ideas of other engines. Requests that begin alike wait for the first one's snapshot instead of reading the prompt each (Infernix, 33 to 64 % sooner). A cache mark before the line `</transcript>` for the request by which Claude Code's auto mode has each action checked (a report to Strata, 5.85 to 1.37 s a check).
