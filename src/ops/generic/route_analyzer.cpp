@@ -622,13 +622,13 @@ constexpr double kRowMerge   = 1.35; // a row's other pieces read at one opening
 constexpr double kRowPageBytes = 8192.0; // the consecutive bytes that lie in one open DRAM row
 constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or its spills may fill
 
-// Whether the law was scored on the call's weights (the engine's own formats, and ggml's blocks:
-// 560,000 raced calls of them and the exact experts of a mixture, DECISIONS 317) and on its kernel
-// (sm_70 has other ones).
+// Whether the law was scored on the call's weights (the engine's own formats, and ggml's blocks
+// where the snapshot has their chain: 560,000 raced calls and the exact experts of a mixture,
+// DECISIONS 317) and on its kernel (sm_70 has other ones).
 bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
-    const bool format = q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 ||
-                        q == QType::Q6_G64_FP16 || q == QType::BF16 || is_ggml_block(q);
-    return format && c.cc >= 75 && r.loop && r.loop->stream && !emulated(r);
+    if (c.cc < 75 || !r.loop || !r.loop->stream || emulated(r)) return false;
+    return q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16 ||
+           q == QType::BF16 || (is_ggml_block(q) && r.loop->stream->chain);
 }
 
 // The loads of a K trip that wait for the DRAM one after another: a lone warp's trip beside its
@@ -636,8 +636,7 @@ bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
 // each half trip, whatever waits the loop has beside them (RTX 4070 Ti SUPER 2.0-2.1; the RTX 5070
 // Ti's Q4 2.4 at six waits); BF16 has a third on sm_120a (3.0). There Q5 and Q6 load their planes
 // in turn, too: 5.4. The kernels of ggml's blocks read more planes, in as many ways as there are
-// blocks and generations: theirs is read off their code (kernel_facts weight_chain), where the
-// snapshot has it.
+// blocks and generations: theirs is read off their code (kernel_facts weight_chain).
 double loads_in_line(const Card& c, QType q, const kf::StreamCounts& stream) {
     const double waits = stream.waits;
     if (is_ggml_block(q) && stream.chain) return *stream.chain / 100.0;
