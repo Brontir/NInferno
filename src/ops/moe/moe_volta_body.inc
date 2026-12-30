@@ -217,7 +217,7 @@ for (int i = 0; i < 8; ++i) {
             if constexpr (St == Stage::Half) {
                 const __nv_bfloat16 stored = __float2bfloat16_rn(__half2float(
                     out_h[static_cast<std::int64_t>(col0 + slot) * a.ldo + (lr ^ (sw * 3))]));
-                value = __bfloat162float(moe_half(a, v0, &stored));
+                value                      = __bfloat162float(moe_half(a, v0, &stored));
             }
             out_h[static_cast<std::int64_t>(col0 + slot) * a.ldo + (lr ^ (sw * 3))] =
                 __float2half_rn(
