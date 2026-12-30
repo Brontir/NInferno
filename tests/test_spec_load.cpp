@@ -197,6 +197,16 @@ int main() {
         expect(near(one().over, 0.75, 1e-9) && near(one().drafts, 2.0, 1e-9) &&
                    near(one().yield, 0.8, 1e-6),
                "four fifths of the tokens in three quarters of the time");
+        // The floor is the one of the least time among those the chains were cut at, not the law's:
+        // whole chains take 1 of the time a token, cut ones 0.75 / 0.8.
+        const auto floor = [&](const char* of) {
+            return sp::priced_chain_floor(p, sp::SpecConfig::parse(of), 1).value_or(0);
+        };
+        expect(near(floor("mtp:3"), 0.5, 1e-9) && near(floor("mtp:3+head"), 0.5, 1e-9),
+               "the chains recorded choose the floor");
+        p.stopped_price["mtp:3"] = {{0.9}, {0.95}, {1.0}};
+        expect(near(floor("mtp:3"), 0.2, 1e-9), "short rounds as dear as long ones: no stop");
+        p.stopped_price["mtp:3"] = {{0.5}, {0.8}, {1.0}};
         const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
         expect(near(code.over, 0.75, 1e-9) && near(code.yield, 0.8, 1e-6), "a section's own");
         expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
