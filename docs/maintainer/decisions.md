@@ -13301,7 +13301,7 @@ Prompts under `exact` on the RTX 5070 Ti, the median of nine, ms:
 **The price.** It had asked for eight-row tiles all along, but of the wrong kernel. It took an expert bank for a dense matrix, which under `exact` runs on the ring's 16-bit tile; the grouped kernels run the register MMA. On the RTX 5070 Ti the
 experts of 32 rows are priced 11.2 ms now and were 7.2; nsys has 11.6. The step exam holds 16 exact cells of Qwen3.6 there: with the old price it fails (6.1 % off within a group, 4.6 allowed), with the new one the group stands at 4.3.
 
-*Open.* On the RTX 4090 the exact rounds of Gemma 4 26B are priced too long, by up to 34 % (five drafts at eight requests; 20 % in the level). Its down bank is Q5_1, and the route analyzer prices the grouped register MMA of the four ggml formats
+*Open.* On the RTX 4090 the exact rounds of Gemma 4 26B are priced too long, by up to 34 % (five drafts at eight requests; 21 % in the level). Its down bank is Q5_1, and the route analyzer prices the grouped register MMA of the four ggml formats
 with one scale per 32 values 1.12 to 1.83 times as long as it takes on that board and the RTX 5070 Ti (#1310, item 1). The exam prints these cells under that issue and does not judge them; once the price holds its limits with them, it fails until they stand
 among the others.
 
