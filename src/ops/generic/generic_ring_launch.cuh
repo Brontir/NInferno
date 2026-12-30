@@ -349,8 +349,8 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
-    const bool wide    = l.tile.planes == 2;
-    const bool signals = (l.direct || wide) && p.parts <= workspace->page().signal_bytes;
+    const bool signals =
+        ring_sets_back(l.tile, l.direct) && p.parts <= workspace->page().signal_bytes;
     auto* const held   = static_cast<uint4*>(workspace->page().signals);
     if (l.direct && signals) {
         const ring::Activation own{.parts = held};
@@ -367,7 +367,7 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
     x.scales             = static_cast<float*>(allocate(all.scales));
     x.sums               = static_cast<std::uint16_t*>(allocate(all.sums));
     x.parts              = signals ? held : static_cast<uint4*>(allocate(all.parts));
-    l.direct             = l.direct && wide;
+    l.direct             = l.direct && l.tile.planes == 2;
     if (l.direct) {
         CUDA_CHECK(cudaMemsetAsync(x.parts, 0xff, all.parts, stream));
     } else {

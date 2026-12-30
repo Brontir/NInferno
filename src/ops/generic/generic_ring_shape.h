@@ -224,6 +224,15 @@ inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, t
     }
 }
 
+// Whether the tile sets back the memory it reads other CTAs' sums from (generic_ring.cuh, "Who
+// quantizes"), which then nobody has to set before it: one that quantizes its activation itself
+// (`direct`), and a 16-bit one of the columns a long call's passes have. The wider ones, which only
+// end a call, have no register left for it: on Blackwell IQ2_S's of 96 columns kept 16 words of its
+// loop in the frame.
+[[nodiscard]] constexpr bool ring_sets_back(const RingTile& tile, bool direct) noexcept {
+    return direct || (tile.planes == 2 && tile.columns <= kRingMaxColumns);
+}
+
 // The bytes of a pass's activation in the workspace, a launch before the tile's: its codes, scales
 // and group sums (generic_ring_quantize.cuh Activation). None of a 16-bit tile that quantizes its
 // own.
