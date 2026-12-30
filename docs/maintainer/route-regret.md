@@ -755,22 +755,26 @@ smaller projection in a captured graph. When the measured order flips, time the
 actual round before promoting either schedule.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
-SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
-10,176 groups from six development GPUs, which predates per-row identities and is known by
-its bytes, and one archive a board under `races/`. Each JSON object has an integer `arch`,
+SHA-256 digests head `src/ops/generic/relative_model.inc`: one archive a board under `races/` and
+`rounds/`, all of one build's kernels; under `earlier/` those of the fit before; and the frozen
+`train.jsonl.gz` of 10,176 groups from six development GPUs, which predates per-row identities and
+is known by its bytes. The archives under `held/` are a board no fit has seen. Each JSON object has an integer `arch`,
 an execution `query` and a `times_us` object keyed by route. For the byte comparison, use
 Linux x86-64 Release host builds of each architecture with LightGBM 4.7.0 and NumPy, and
 name the archives in the order of the header.
 
 ```sh
+data=tools/bench/data/relative
 python3 tools/bench/fit_relative_selector.py \
-  --races tools/bench/data/relative/train.jsonl.gz \
-  $(printf -- '--races %s ' tools/bench/data/relative/races/*.jsonl.gz) \
+  $(printf -- '--races %s ' $data/races/*.jsonl.gz) \
+  $(printf -- '--rounds %s ' $data/rounds/*.jsonl.gz) \
+  --earlier $data/train.jsonl.gz \
+  $(printf -- '--earlier %s ' $data/earlier/races/*.jsonl.gz) \
+  $(printf -- '--earlier-rounds %s ' $data/earlier/rounds/*.jsonl.gz) \
   --host 75=build-75/tests/ninferno_route_analyzer_host \
   --host 86=build-86/tests/ninferno_route_analyzer_host \
   --host 89=build-89/tests/ninferno_route_analyzer_host \
   --host 120=build-120a/tests/ninferno_route_analyzer_host \
-  $(printf -- '--rounds %s ' tools/bench/data/relative/rounds/*.jsonl.gz) \
   --out reproduced.inc
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
@@ -808,8 +812,9 @@ calls of the shape where the census row carries `widths`. A model without them i
 and its rounds count every raced width alike. This is the figure to quote for a model the
 fit has not met; the regret on the fit's own races is not. The stored fit's tables are in
 [DECISIONS 122](decisions.md).
-`--test tools/bench/data/relative/holdout.jsonl.gz` fits the given races and scores the
-holdout's boards that none of them holds, by board.
+`--test tools/bench/data/relative/held/races/89-ad106-2805.jsonl.gz` fits the given races and scores
+the RTX 4060 Ti, a board none of them holds. `--test tools/bench/data/relative/holdout.jsonl.gz` does
+so for the holdout's boards, by board.
 
 The widths come from the served model itself: one server run a load, each with
 `NINFERNO_PROJECTION_RECORD` and `NINFERNO_GRAPH_RECORD`, then
