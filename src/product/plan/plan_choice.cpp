@@ -736,6 +736,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         held.pool_contexts = contexts;
         held.pool_context  = contexts == 0 ? 0 : context;
         held.chunk         = rung->rung.prefill_chunk;
+        held.ring_pages    = rung->rung.ring_pages;
         return held;
     };
     const auto own = [&](const choice::Candidate& c) -> choice::OwnContext {
@@ -768,7 +769,10 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         if (tokens != 0) {
             choice::OwnContext held(tokens);
             // The start's own plan, under its automatic context: what one request may take.
-            if (rung != nullptr) { held.longest = rung->rung.max_context; }
+            if (rung != nullptr) {
+                held.longest    = rung->rung.max_context;
+                held.ring_pages = rung->rung.ring_pages;
+            }
             return held;
         }
         choice::OwnContext kept = pool_kept(c);
@@ -777,7 +781,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits && rung != nullptr) {
             kept.survival = rung->rung.max_context;
             // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
-            kept.chunk = rung->rung.prefill_chunk;
+            kept.chunk      = rung->rung.prefill_chunk;
+            kept.ring_pages = rung->rung.ring_pages;
         }
         return kept;
     };
@@ -834,6 +839,32 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         return out;
     }
     out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
+    // Shorter sliding rings buy context and a drafter (DECISIONS 294), not a wider KV codec or
+    // prompt chunk: with the drafter it has, the choice is made again among the candidates that
+    // keep whole rings, then among those that keep kPlanRingPages, and stands if it reaches as far.
+    const auto pages = [](const choice::OwnContext& held) {
+        return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
+    };
+    for (const std::uint32_t floor :
+         {std::numeric_limits<std::uint32_t>::max(), runtime::kPlanRingPages}) {
+        if (!out.choice.chosen) { break; }
+        const choice::Candidate first = out.choice.scored[*out.choice.chosen].candidate;
+        const choice::OwnContext held = cached(first);
+        if (pages(held) >= floor) { break; }
+        choice::Pins same = p;
+        if (!model.drafters.empty()) { same.drafter = first.drafter; }
+        choice::Choice again = choice::choose(
+            model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
+                const choice::OwnContext v = cached(c);
+                return pages(v) >= floor ? v : choice::OwnContext{};
+            });
+        if (!again.chosen) { continue; }
+        const choice::OwnContext v = cached(again.scored[*again.chosen].candidate);
+        if (pages(v) >= floor && v.reach() >= held.reach()) {
+            out.choice = std::move(again);
+            break;
+        }
+    }
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
     out.drafter_load_price    = axis.load_price;

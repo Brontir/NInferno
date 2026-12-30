@@ -241,9 +241,12 @@ std::vector<PlanRung> chunk_ladder(const PlanLadderInputs& in) {
     // context of step s is N * g^s in whole pages.
     const auto grid = [&](std::uint32_t step) { return whole_pages(plan_scaled(ceiling, step)); };
     std::uint32_t context_step = 1;
-    const auto step_rings      = [&](std::uint32_t down_to) {
+    const auto step_rings      = [&](std::uint32_t fewest) {
         if (in.ring_pages_pinned != 0) { return; }
         const std::uint32_t from = rung.ring_pages != 0 ? rung.ring_pages : in.whole_ring_pages;
+        // The pool is a whole ring at least: below that a smaller share frees nothing.
+        const std::uint32_t images  = std::max(in.concurrency, 1U) + rung.cached_states;
+        const std::uint32_t down_to = std::max(fewest, in.whole_ring_pages / images);
         if (from > down_to && in.dense && !in.chunk_pinned &&
             rung.prefill_chunk > kPlanEqualChunk) {
             rung.prefill_chunk = kPlanEqualChunk;
