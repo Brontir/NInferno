@@ -13657,7 +13657,7 @@ The integer pipe, which decodes a codebook, was tried as the bound before the co
 
 **Served with the lookups.** The 27B's two starts are timed again against the old build; the figures stand in the pull request.
 
-**The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. It also still names the cheapest route that caps a dispatched one's price.
+**The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. A fit with the queue law's prices in those four places was grown too and is not taken: with a board left out it loses more, 6.90 % for 6.25, and it gains 0.01 points with a shape left out (0.96 for 0.97) and 0.04 on the RTX 4060 Ti (0.68 for 0.72). It also still names the cheapest route that caps a dispatched one's price.
 
 **What it costs.** A column more in the snapshots of all eight architectures. No kernel changed, so the digest that ties the stored ranking and a start's timings to their kernels leaves the column out: nobody's timings are taken again. The snapshots of the Windows builds were not read again; without the column their blocks keep the round law's price until they are (the release script stops on such a snapshot).
 
