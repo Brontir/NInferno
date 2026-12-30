@@ -118,8 +118,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
     std::vector<LayerIds> ids(c.layers);
     // Under the expert offload the routed experts live in host memory, those of the last
     // offload.file_layers routed layers in the file (#1574).
-    const auto routed_layers =
-        static_cast<std::uint32_t>(std::ranges::count(c.blocks, Block::Moe));
+    const auto routed_layers = static_cast<std::uint32_t>(std::ranges::count(c.blocks, Block::Moe));
     const std::uint32_t first_file =
         offload.file_layers < routed_layers ? routed_layers - offload.file_layers : 0U;
     std::uint32_t routed_index = 0;
