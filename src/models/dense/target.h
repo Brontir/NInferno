@@ -45,23 +45,6 @@ struct KvBindings {
     bool last_output = false;
 };
 
-// A prompt's call, by who reads its outputs (KvBindings::last_output).
-struct PromptCall {
-    bool scores          = false; // every output is scored
-    bool ends_prompt     = false; // the first token is drawn behind it
-    bool ends_capture    = false; // a checkpoint keeps its last output
-    bool passes_captures = false; // checkpoints keep outputs inside it
-    bool taps_last_layer = false; // a drafter reads the last layer's output of every token
-};
-
-// Whether nothing but the call's last output is read, and that only by a request that is closed
-// behind it and goes on from there. A call that ends the prompt or a capture is computed whole too,
-// so that a first token follows from the kernels of its call's width.
-[[nodiscard]] constexpr bool reads_last_output_alone(const PromptCall& call) noexcept {
-    return !call.scores && !call.ends_prompt && !call.ends_capture && !call.passes_captures &&
-           !call.taps_last_layer;
-}
-
 // The forward pass over caches it does not own: the Program's paged pool and state-image rings,
 // or a Target's own planes. It holds only the model; every call carves its activations from the
 // arena it is given.

@@ -16,6 +16,7 @@
 #include "models/dense/session.h"
 #include "models/dense/target.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
 #include <cmath>
