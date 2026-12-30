@@ -7,7 +7,9 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring_shape.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/generic/route_authorities.h"
+#include "ops/linear/linear_registry.h"
 #include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 
@@ -478,20 +480,23 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
         const std::size_t capacity = ops::linear_workspace_capacity_bytes(
             weight.qtype, shape.n, shape.k, invocation.policy, invocation.t, invocation.t);
         DeviceArena workspace(std::max<std::size_t>(capacity, 256));
-        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule or
-        // the ranking gives it: its outputs are the sums of what that tile's quantizer makes of the
-        // activation. The tile needs workspace, so the question names the call's.
+        // An NVFP4 call that the shape's own kernels leave to the generic path and that may take int8
+        // activations takes the ring tile where its rule or the ranking gives it: its outputs are
+        // the sums of what that tile's quantizer makes of the activation. The tile needs workspace,
+        // so the question names the call's.
         ops::detail::generic::CallLayout layout{
             .ldx = shape.k, .tokens = invocation.t, .rows = shape.n};
         if (invocation.call_form != CallForm::A16Convenience) {
             layout.workspace_free = workspace.capacity();
         }
-        const auto taken =
-            ops::detail::generic::launch_answer({weight.qtype, invocation.policy, shape.n, shape.k,
-                                                 ops::detail::generic::Epilogue::Store},
-                                                weight, false, layout)
-                .executed;
+        const auto decision = ops::detail::linear_decision(weight, invocation.policy, invocation.t);
+        const auto taken    = ops::detail::generic::launch_answer(
+                               {weight.qtype, decision.policy, shape.n, shape.k,
+                                ops::detail::generic::Epilogue::Store},
+                               weight, false, layout)
+                               .executed;
         const bool int8_ring = weight.qtype == QType::NVFP4 &&
+                               decision.claim != ops::detail::generic::RegisteredClaim::Owned &&
                                taken.family == ops::detail::generic::Family::RingMma &&
                                taken.schedule != ops::detail::generic::kRingExact;
         std::unique_ptr<DeviceContext> graph_context;
