@@ -12976,3 +12976,23 @@ Closed: less the price, agent turns gain 1 to 4 % and prose loses 1.6 to 3 %. Wh
 from the target's rows of the tokens it missed. That would take most of the price a round away. What a rebuild costs, and keeping those rows, is not known.
 
 **What would reverse it.** A record of DBlaze's own acceptance under RadixArk's on some kind of text.
+
+## 306. A GGUF's `<name>.scale` multiplies the weight beside it in every encoding (30.12, RTX 4060 Ti and 4070 Ti)
+
+**Question.** Inkling 2 Mini answered nonsense at UD-IQ2_XXS and UD-IQ3_XXS and correctly at UD-Q4_K_M, on every board and with every build since it was taken in (#2260). What do the two files hold that we do not read?
+
+**Cause.** They are requantized from an NVFP4 checkpoint. NVFP4 keeps one more scale a matrix, or one an expert, in `<name>.scale`. The requantized experts of 20 layers left it there: their blocks hold values about 20,000 times too large, to be multiplied by some 4e-5 (llama.cpp multiplies by the scale wherever the file has one). The converter read `.scale` beside NVFP4 weights alone and dropped it beside all others. The note of tensors it did not convert named them ("blk.0.* (2)"), as it did where they had been read, so it told nobody anything.
+
+**Decision.** The scale belongs to the values, whatever encodes them. Values read as numbers are multiplied. A block kept as published carries it in its own binary16 scales (d, and dmin or m), rounded once: of 1.5 million blocks looked at in the two files the smallest product is 9e-5, above binary16's subnormal numbers, so none keeps fewer than eleven bits. A product past binary16's range stops the conversion. Three names mean something else. Gemma 4's `ffn_gate_inp.scale` multiplies the router's input, and its `ffn_down_exps.scale`, beside encodings other than NVFP4, is the router's gains. Qwen4's `per_layer_token_embd.scale` is a parameter of its own, applied where the table is read. Their mappings say so and take them as what they are.
+
+The note of tensors not converted counts a scale as read with its matrix. What it still lists was left out.
+
+Conversion revision 14: only Inkling 2 artifacts from a GGUF whose first layer's experts are not NVFP4 are made again, at the next start.
+
+**Checked.** `ninferno_convert_gguf_synthetic_test` writes a scale beside each of the fourteen block formats and compares the kept words with the file's own values times the scale, and beside a bank of experts against the same weights as safetensors. Both files answer on real boards.
+
+**Void with it.** Every speed, acceptance and quality number of the two files before this day, on the performance pages too: a drafter against nonsense accepts little.
+
+**Not taken.** A plane of divisors for these formats, as NVFP4 experts have: it would keep the scale exact at the price of a load a block in every kernel, for a rounding of 2^-12.
+
+**What would reverse it.** A file whose `.scale` beside a weight means something else, as Gemma's does: its mapping has to say so.
