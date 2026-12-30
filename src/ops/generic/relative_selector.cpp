@@ -316,10 +316,8 @@ std::vector<Route> relative_fit_candidates(const Ask& ask, const Problem& p, con
     const auto* device = describable(ask, p, w).device;
     if (!device) return {};
     std::vector<Route> routes;
-    // The ring is raced for the next fit: the stored one has no inputs for it, so none ranks it.
     admitted(p, w, ask.tokens, nvfp4_wide_k_warps(ask, p, w).value_or(0), [&](Route r) {
-        if (r.family == Family::RingMma || relative_inputs(*device, p, ask.tokens, r))
-            routes.push_back(r);
+        if (relative_inputs(*device, p, ask.tokens, r)) routes.push_back(r);
     });
     return routes;
 }
