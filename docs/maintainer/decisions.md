@@ -13569,6 +13569,76 @@ between two launches and leaves what a shorter call leaves.
 
 **What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
 
+## 317. A call of ggml's blocks is priced by the queues too, and the latencies its warps wait for one after another are read off the kernel (30.12, 62,000 raced calls on nine boards)
+
+**Question.** A decode step is priced from its matrices. The register MMA had two laws for that: the queue law of 193 for the engine's own Q4, Q5, Q6 and BF16, and the round law for the other formats. The round law lets a kernel's waits for memory follow one another. Q5_1 has 16 of them a trip, so its calls came out up to 1.8 times as long as they take, and with them the exact rounds of a mixture whose bank is Q5_1 (34 %, decision 311). The blocks of two and three bits came out 30 to 40 % too short on an RTX 2080 Ti. Which law should price ggml's blocks, and from what?
+
+**Decision.** The queue law. It prices a step; no route is ordered by it. It needs one number of a kernel: how many latencies of the DRAM a warp waits for one after another in a trip when it is alone on its SM. For the engine's own formats that is two, with exceptions read off lone warps. ggml's blocks have as many answers as there are blocks and generations, so the kernel facts carry the number now (`wldg_chain`, schema 6). `weight_chain` walks a trip with its stall clocks and scoreboards. A load costs the DRAM's latency where it is the first of the weight at its 128-byte line, and the L1's otherwise; activations come from the cache. Of Q5_1's 16 waits on an RTX 40, eight are for activations and four read a block that was fetched just before: four are left. No constant of it was fitted to a format or a board.
+
+**Lone warps.** A tile so small that a warp has an SM to itself, four rows of warps, the means over 17 to 18 formats, in latencies:
+
+| | measured | walked | waits in the code |
+|---|---:|---:|---:|
+| RTX 20 | 4.8 | 5.3 | 7.7 |
+| RTX 30 | 2.7 | 2.9 | 6.2 |
+| RTX 40 | 3.0 | 2.9 | 6.2 |
+| RTX 50 | 2.4 | 3.6 | 7.4 |
+
+A format alone is off by about one latency. The walk is an upper bound: a register written anew counts as a new line, though a plane of a few bytes stays in one for several trips, and on an RTX 50 that is most of the difference. Lines of 256 bytes changed nothing there; planes followed from trip to trip were better on the RTX 50 and worse on the three others. A rule for one generation would be a fit, so there is none.
+
+**Raced calls.** The fastest register MMA of each call of 18 blocks, matrices of 1 MB and more, its price against its time: how far all of them are off together, and how far they scatter around that.
+
+| | 1 to 8 tokens: round law | queue law | 9 to 32 tokens: round law | queue law |
+|---|---:|---:|---:|---:|
+| RTX 2080 Ti | -20 %, 26 % | -9 %, 15 % | -27 %, 25 % | -11 %, 15 % |
+| RTX 3060 | -8, 29 | -9, 11 | -23, 24 | -15, 12 |
+| RTX 3090 | -9, 30 | -11, 10 | -21, 28 | -13, 11 |
+| RTX 4060 Ti | -2, 16 | -7, 9 | -5, 22 | -9, 10 |
+| RTX 4070 Ti | +2, 25 | -11, 10 | -3, 29 | -13, 11 |
+| RTX 4070 Ti SUPER | -7, 21 | -13, 10 | -13, 24 | -16, 12 |
+| RTX 4090 | -2, 26 | -15, 12 | -9, 32 | -18, 14 |
+| RTX 5070 Ti | +11, 22 | 0, 11 | +3, 27 | -6, 12 |
+| RTX 5090 | +11, 25 | 0, 16 | -5, 32 | -13, 17 |
+| all, 62,178 calls | -3, 27 | -8, 13 | -12, 29 | -13, 14 |
+
+The engine's own formats stand 6 to 8 % too low under the same law.
+
+**The step exam**, bounds untouched, in builds for sm_75, 86, 89 and 120a:
+
+| | before | now |
+|---|---:|---:|
+| 1,262 cells, off within a group | 3.00 % | 2.90 % |
+| off in their level | 5.85 % | 5.73 % |
+| a board left out, 240 choices lose, mean and at worst | 0.26 %, 3.6 % | 0.21 %, 3.4 % |
+| exact rounds of Gemma 4 26B UD-Q4_K_XL, RTX 4090, level (24 cells) | +23 % | +6 % |
+| exact rounds of Qwen3.6 35B UD-IQ3_XXS, RTX 5070 Ti, level (16 cells) | +9 % | +16 % |
+
+Gemma's cells stood apart under #1310 and are judged with the others again. The last row is the walk's fault on the RTX 50: that model's gate and up experts are IQ2_S, walked at 3.9 latencies there and measured at 2.9.
+
+A common factor on the law was tried, because it stands about a tenth too low on the raced calls: at 1.05 nothing improves, from 1.10 on the exam fails.
+
+**Plans.** Twenty models on nine boards at 1, 2, 4 and 8 requests, in the default and the exact mode, 1,440 starts: the depth at that count moves in 46, the side drafts alone in 35.
+
+**Served.** Forty chat questions, greedy, a server an arm, in the order before, now, now, before; tokens a second a request:
+
+| | requests | drafts before, now | before | now | |
+|---|---:|---|---:|---:|---:|
+| RTX 2080 Ti, Qwen3.5 9B Q4_K_M | 4 | 3, 1 | 120.0, 121.5 | 121.3, 121.5 | +0.5 % |
+| | 8 | 1, 3 | 81.7, 81.8 | 86.3, 85.8 | +5.3 % |
+| RTX 3090, Qwen3.5 9B Q4_K_M | 2 | 5, 4 | 292.4, 291.3 | 297.1, 295.9 | +1.6 % |
+| RTX 3090, Gemma 4 26B Q4_K_XL | 4 | the side drafts | 199.0, 199.6 | 200.0, 198.2 | -0.1 % |
+| | 8 | 3, 4 | 143.4, 142.0 | 141.8, 141.1 | -0.9 % |
+| RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS | 1 | DFlash2 7, MTP 3 | 81.2, 81.0 | 79.2, 79.3 | **-2.3 %** |
+| | 2 | MTP 3, MTP 1 | 55.9, 55.9 | 51.5, 51.2 | **-8 %** |
+
+**The 27B on the RTX 2080 Ti loses, and the rows beside the priced one are why.** A call of eight rows takes 1.37 times one of four there, in the races and in the served rounds alike. The queue law says 1.59, the round law said 1.13. Eight rows stand 10 % too low, as everything does on that board. Four rows stand 22 % too low, because they run on R8 and `ggml_vec`: on an RTX 2080 Ti those two and `ggml_mmq` are priced 18 to 34 % too low for the blocks with a codebook (IQ1 to IQ3; R8 up to four rows) and 3 to 17 % for the others. That was so before; two errors of one size hid each other. The time of the integer pipe, which decodes a codebook, was tried as the missing bound: it mends R8 at one row (-28 to -10 %), changes nothing in `ggml_vec` and `ggml_mmq`, and with it the exam fails.
+
+**The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. It also still names the cheapest route that caps a dispatched one's price.
+
+**What it costs.** A column more in the snapshots of all eight architectures. No kernel changed, so the digest that ties the stored ranking and a start's timings to their kernels leaves the column out: nobody's timings are taken again. The snapshots of the Windows builds were not read again; without the column their blocks keep the round law's price until they are (the release script stops on such a snapshot).
+
+**What would reverse it.** A board or a block whose steps the exam finds farther off under this law than under the old one.
+
 ## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
 
 **Question.** gpt-oss 20B (GGUF, MXFP4) starts with DFlash at three drafts on the RTX 5090. Forty-eight sampled chats at eight requests ran at 1,322 tok/s with it and at 1,455 without. The price of a round is
