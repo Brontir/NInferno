@@ -279,6 +279,9 @@ void check_exact(const Model& model, DeviceContext& device, const Drafters& d, b
 //     two passes that agree on everything but that last rounding can differ by two.
 //   * All of them together lose less than 0.01 nats a token, one percent of perplexity: many
 //     tokens that stand just inside the first bar do not pass.
+// Of 75 tokens (26B NVFP4, RTX 4090, 30.12, MTP and DFlash alike) the one emitted stood ahead of
+// the best other one by, in steps: 33 and more 56, 17 to 32 5, 9 to 16 7, 5 to 8 3, 3 and 4 2,
+// 1 and 2 1; and one stood two behind. The mean loss was 0.0033 nats.
 void check_depth_one(const Model& model, DeviceContext& device,
                      const std::vector<std::int32_t>& stream, bool dflash) {
     const auto name = label(dflash, 1);
