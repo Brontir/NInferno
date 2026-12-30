@@ -3,6 +3,7 @@
 
 #include "artifact/reader.h"
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <optional>
@@ -49,6 +50,18 @@ struct LayerIds {
 };
 
 } // namespace
+
+std::vector<const Projection*> attention_projections(const Layer& layer) {
+    std::vector<const Projection*> out{&layer.output};
+    if (layer.attention_gate) { out.push_back(&*layer.attention_gate); }
+    if (layer.qkv) {
+        out.push_back(&*layer.qkv);
+        if (layer.value.weight.n != 0) { out.push_back(&layer.value); }
+    } else {
+        out.insert(out.end(), {&layer.query, &layer.key, &layer.value});
+    }
+    return out;
+}
 
 std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
                                    ActivationProfile profile) {
@@ -274,6 +287,13 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
         }
+    }
+    if (profile == ActivationProfile::Artifact &&
+        std::any_of(w.layers.begin(), w.layers.end(), [](const Layer& layer) {
+            return std::ranges::any_of(attention_projections(layer),
+                                       [](const Projection* p) { return marked_16(*p); });
+        })) {
+        model->prompt_int8_ = prompt_int8_rule(c.source_model_type, QType::NVFP4);
     }
     return model;
 }
