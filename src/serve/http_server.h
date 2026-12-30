@@ -203,6 +203,7 @@ private:
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> draining_{false};
     std::atomic<bool> stalled_{false};
+    std::atomic<std::int64_t> without_progress_ms_{0}; // ExecutorStallMonitor::without_progress
     std::atomic<bool> engine_failed_{false};
     std::atomic<bool> supervisor_stopping_{false};
     std::thread supervisor_thread_;

@@ -744,14 +744,20 @@ std::map<std::string, std::string> run_board(const NamedBoard& b, const std::vec
     // The MoE route query substitutes the board's class itself (moe_route_query): asked with no
     // substitute in place, as the configuration choice asks it.
     const auto& moe_routes                         = rt::plan_moe_route_query();
-    const std::vector<const Subject*> moe          = {&all[kGemmaMoe], &all[kQwenMoe]};
-    const std::vector<rt::PlanExpertLayers> layers = {
+    const std::vector<const Subject*> moe    = {&all[kGemmaMoe], &all[kQwenMoe], &all[kQwenMoe]};
+    std::vector<rt::PlanExpertLayers> layers = {
         routed(QType::GGML_Q4_K, QType::Q8_G32_FP16, 2816, 704, 30),
-        routed(QType::GGML_Q4_K, QType::GGML_Q6_K, 2048, 512, 40)};
+        routed(QType::GGML_Q4_K, QType::GGML_Q6_K, 2048, 512, 40),
+        routed(QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, 2048, 512, 24)};
+    // The last with its gates and its ups in two formats.
+    layers[2].up_format = artifact::format_name(QType::GGML_IQ2_XS);
+    layers[2].up_layout = artifact::layout_name(default_weight_layout(QType::GGML_IQ2_XS));
     for (std::size_t i = 0; i < moe.size(); ++i) {
         for (const std::uint32_t tokens : {1U, 4U, 512U}) {
             for (const ActivationMode mode : {ActivationMode::Fast, ActivationMode::Exact}) {
-                const std::string what = moe[i]->name + " MoE route at " + std::to_string(tokens) +
+                const std::string what = moe[i]->name + " MoE route" +
+                                         (layers[i].up_format.empty() ? "" : " of two formats") +
+                                         " at " + std::to_string(tokens) +
                                          (mode == ActivationMode::Exact ? " exact" : " fast");
                 guarded(what, [&] {
                     const auto route = moe_routes(b.device, moe[i]->facts, layers[i], tokens, mode);

@@ -3,6 +3,7 @@
 #include "artifact/materializer.h"
 
 #include "core/format_facts.h"
+#include "runtime/contract/expert_offload.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -35,6 +36,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
     for (auto* w : layers) {
+        if (w->up.qdata != nullptr) {
+            throw std::invalid_argument(std::string(runtime::kExpertsOfTwoFormats));
+        }
         const bool remote = backing != nullptr && backing->remote_place(w->gate_up.qdata) &&
                             backing->remote_place(w->down.qdata);
         if (!remote && (!host_memory(w->gate_up.qdata) || !host_memory(w->down.qdata))) {

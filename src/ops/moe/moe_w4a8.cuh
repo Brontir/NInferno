@@ -381,6 +381,9 @@ void moe_w4a8_launch_codec(Stage stage, const GemmArgs& args, const MoeW4a8Activ
     case Stage::Up:
         moe_w4a8_launch_stage<C, Stage::Up>(args, act, grid, stream);
         return;
+    case Stage::Half:
+        moe_w4a8_launch_stage<C, Stage::Half>(args, act, grid, stream);
+        return;
     case Stage::Down:
         moe_w4a8_launch_stage<C, Stage::Down>(args, act, grid, stream);
         return;
