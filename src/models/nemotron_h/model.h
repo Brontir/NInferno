@@ -7,6 +7,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "models/common/expert_offload.h"
 #include "models/nemotron_h/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -18,7 +19,6 @@
 
 namespace ninferno::models {
 struct ArtifactBacking; // models/common/loading.h
-class ExpertCache;      // models/common/expert_cache.h
 } // namespace ninferno::models
 
 namespace ninferno::artifact {
@@ -139,17 +139,6 @@ struct Weights {
 };
 
 enum class ActivationProfile : std::uint8_t { Artifact, A16 };
-
-// Expert offload (models/common/expert_cache.h): the routed experts in mapped pinned host memory
-// and a Device cache of `cache_mib` (as gemma4::ExpertOffloadLoad).
-struct ExpertOffloadLoad {
-    bool mapped             = false;
-    std::uint32_t cache_mib = 0;
-    bool cpu                = false;
-    // The last file_layers routed layers (the MTP head's last) stay in the artifact's file: the
-    // host could not pin them (LoadOptions::expert_file_layers, #1574).
-    std::uint32_t file_layers = 0;
-};
 
 class Model {
 public:

@@ -47,10 +47,7 @@ FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
                                             ? models::gemma4::ActivationProfile::A16Full
                                             : models::gemma4::ActivationProfile::Artifact,
                                         options.enable_vision,
-                                        {.mapped    = options.expert_offload != ExpertOffload::Off,
-                                         .cache_mib = options.expert_cache_mib,
-                                         .cpu       = options.expert_cpu,
-                                         .file_layers = options.expert_file_layers});
+                                        models::expert_offload_load(options));
         if (options.speculative.backend == SpeculativeBackend::Mtp) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(

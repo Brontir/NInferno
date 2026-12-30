@@ -23,6 +23,7 @@ inline constexpr std::array kExpertOffloadFamilies{
     ExpertOffloadFamily{"gemma4_text", "Gemma 4 MoE"},
     ExpertOffloadFamily{"nemochonk", "Mistral 5 Nano"},
     ExpertOffloadFamily{"nemotron_h", "Nemotron-H"},
+    ExpertOffloadFamily{"inkling2_text", "Inkling 2"},
 };
 
 [[nodiscard]] constexpr bool expert_offload_family(std::string_view model_type) noexcept {

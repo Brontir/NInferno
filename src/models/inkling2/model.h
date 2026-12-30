@@ -6,6 +6,7 @@
 
 #include "core/device.h"
 #include "core/tensor.h"
+#include "models/common/expert_offload.h"
 #include "models/inkling2/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -63,7 +64,9 @@ struct Weights {
 
 class Model {
 public:
-    static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device);
+    // `offload`: the routed experts in host memory and their Device cache.
+    static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device,
+                                       const ExpertOffloadLoad& offload = {});
     // The model an artifact's directory describes, without its payload or a device (the plan
     // without the weights, #615): the parameters load binds and prepares, each a view of its
     // object at an address that is never read (loading::Demands::describe), so what the start's
@@ -76,6 +79,11 @@ public:
 
     [[nodiscard]] const Weights& weights() const noexcept { return weights_; }
 
+    // The expert offload's cache; null without it.
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
+
+    [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
+
     // Device bytes the prepared parameters occupy, the upload's time and its host-to-device bytes.
     [[nodiscard]] std::uint64_t device_bytes() const noexcept;
     [[nodiscard]] double upload_seconds() const noexcept;
@@ -84,10 +92,13 @@ public:
 private:
     Model() = default;
     // load and describe: `device` null binds without the payload.
-    static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device);
+    static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device,
+                                        const ExpertOffloadLoad& offload);
     Config config_;
     Weights weights_;
     std::unique_ptr<ArtifactBacking> backing_;
+    ExpertOffloadLoad offload_;
+    std::unique_ptr<ExpertCache> expert_cache_; // reads the backing: freed before it
 };
 
 } // namespace ninferno::models::inkling2

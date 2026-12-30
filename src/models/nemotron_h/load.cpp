@@ -1,6 +1,6 @@
 #include "models/common/loading.h"
 #include "models/nemotron_h/load_moe.h"
-#include "models/common/expert_cache.h"
+#include "models/common/expert_offload.h"
 #include "models/nemotron_h/model.h"
 
 #include "artifact/reader.h"
@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdio>
 #include <exception>
 #include <optional>
 #include <stdexcept>
@@ -119,8 +118,6 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
     // Under the expert offload the routed experts live in host memory, those of the last
     // offload.file_layers routed layers in the file (#1574).
     const auto routed_layers = static_cast<std::uint32_t>(std::ranges::count(c.blocks, Block::Moe));
-    const std::uint32_t first_file =
-        offload.file_layers < routed_layers ? routed_layers - offload.file_layers : 0U;
     std::uint32_t routed_index = 0;
     for (std::int32_t i = 0; i < c.layers; ++i) {
         const std::string p  = "text/layers/" + std::to_string(i) + "/";
@@ -145,9 +142,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             l.output = demands.matrix(p + "attention/output", {h, qr}, p + "attention/context");
             break;
         case Block::Moe: {
-            const auto at    = !offload.mapped                ? artifact::Residency::Device
-                               : routed_index++ >= first_file ? artifact::Residency::Remote
-                                                              : artifact::Residency::Mapped;
+            const auto at    = offload.residency(routed_index++, routed_layers);
             l.router         = demands.matrix(p + "mlp/router", {e, h}, in);
             l.selection_bias = demands.direct(p + "mlp/selection_bias", {e}, QType::FP32);
             for (std::uint64_t x = 0; x < e; ++x) {
@@ -219,21 +214,14 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         }
     }
     model->offload_ = offload;
-    if (offload.mapped && device != nullptr) {
+    if (device != nullptr) {
         std::vector<ops::MoeWeights*> offloaded;
         for (auto& layer : w.layers) {
-            if (!layer.moe) { continue; }
-            if (layer.moe->gate_up.weight_divisors != nullptr ||
-                layer.moe->down.weight_divisors != nullptr) {
-                throw std::invalid_argument("--expert-offload: NVFP4 expert banks are not "
-                                            "offloaded yet: drop it, or use a GGUF");
-            }
-            offloaded.push_back(&*layer.moe);
+            if (layer.moe) { offloaded.push_back(&*layer.moe); }
         }
-        model->expert_cache_ = std::make_unique<ExpertCache>(
-            std::move(offloaded), std::size_t{offload.cache_mib} << 20, offload.cpu,
-            &backing.materialized, true, c.moe.op.relu2_clamp);
-        std::fprintf(stderr, "expert cache | %s\n", model->expert_cache_->describe().c_str());
+        model->expert_cache_ =
+            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+                              {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
     return model;
 }
