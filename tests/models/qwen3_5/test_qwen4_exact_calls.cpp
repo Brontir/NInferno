@@ -447,7 +447,7 @@ void same_weights(const fs::path& one, const fs::path& apart) {
     Model random;
     const auto tokens = random_tokens(random, 600);
     const auto run    = [&](const fs::path& artifact, ninferno::ActivationMode mode) {
-        auto options        = exact(artifact, 1, ninferno::KvCacheStorage::BFloat16);
+        auto options        = exact(artifact, 1, ninferno::KvCacheStorage::Int8Group64);
         options.activations = mode;
         options.purpose     = ninferno::EnginePurpose::CausalScoring;
         ninferno::Engine engine(options);
