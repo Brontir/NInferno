@@ -656,17 +656,17 @@ int main() {
             // The same where the server chose the drafter's mode first (subject_of_mode): the
             // head's measurements are the profile's still.
             {
-                namespace pr = ninferno::product;
-                sp::Profile both   = p;
-                both.measurements  = measured({{"mtp:3", 0.5}, {"dflash:7", 0.45}});
+                namespace pr                 = ninferno::product;
+                sp::Profile both             = p;
+                both.measurements            = measured({{"mtp:3", 0.5}, {"dflash:7", 0.45}});
                 both.joint_scale["dflash:7"] = {{2, 0.7}};
                 const auto drafted = pr::subject_of_mode(subject_of(both), sp::Mode::DFlash);
                 const auto beside  = pr::served_head_fallback(drafted, false, sp::Mode::DFlash);
-                failures += check(
-                    beside && engine_label(*beside) == "2:3,3:0" && beside->load_basis == "facts",
-                    "the head's table where the drafter's mode was chosen: " +
-                        (beside ? engine_label(*beside) + "/" + beside->load_basis
-                                : std::string("none")));
+                failures += check(beside && engine_label(*beside) == "2:3,3:0" &&
+                                      beside->load_basis == "facts",
+                                  "the head's table where the drafter's mode was chosen: " +
+                                      (beside ? engine_label(*beside) + "/" + beside->load_basis
+                                              : std::string("none")));
             }
             // The profile's own table measured (a class table where its DFlash choice is not
             // priced, #1321): it bounds the profile's choices, and the facts still price the head,
