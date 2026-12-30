@@ -19,6 +19,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_cost.h"
@@ -824,6 +825,18 @@ SegmentedProjectionWeights shared_halves(const MoeWeights& w) {
     return {{slice(w.shared_gate_up), slice(w.shared_up)}};
 }
 
+// Whether the shared expert of a call runs as passes of the exact ring (Family::RingMma), of a
+// prompt under the invariant profile.
+bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
+    const Weight& m           = w.shared_gate_up;
+    const LinearPolicy policy = shared_projection_policy(w, m);
+    return invariant_routes_active() && tokens > generic::ring_pass_tokens(generic::kRingExact) &&
+           generic::ring_dispatched(generic::kRingExact,
+                                    {m.qtype, policy, m.n, m.k, generic::Epilogue::SwiGlu},
+                                    tokens) &&
+           generic::ring_refusal(generic::kRingExact, m, policy) == generic::ScheduleRefusal::None;
+}
+
 // The workspace the shared expert's projections take on the generic path (where they run, whatever
 // the Linear tables own: a Q8 shape with its own kernels has no A8 there), under whatever policy
 // they run: an A8 one's activation planes, and under any policy what its A16 route reads too (on
@@ -1557,11 +1570,14 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // The shared expert runs on the branch (on the stream: RTX 4090, Qwen3.6-35B-A3B -6..-10 %,
     // Nemotron -3 %), with its routes' workspace in a region of its own. One of a weight stored
     // in another column order stays on the stream: its gathered activation takes workspace no
-    // capacity bound covers here.
+    // capacity bound covers here. So does one in passes of the exact ring. A tile of that takes
+    // 100 KiB of an SM's memory from its L1, and an SM keeps the split until it is empty: a down
+    // stage that starts beside such a tile runs to its end with the smaller L1 (RTX 4090,
+    // Qwen3.6-35B-A3B Q4_K_M, a chunk's Q5_K down stage: 2.38 ms, 2.06 behind another kernel).
     SharedBranch* branch = nullptr;
     std::optional<WorkspaceArena> branch_arena;
-    if (g.shared && w.shared_gate_up.k_order == nullptr && w.shared_down.k_order == nullptr &&
-        (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
+    if (g.shared && !shared_in_ring_passes(w, t) && w.shared_gate_up.k_order == nullptr &&
+        w.shared_down.k_order == nullptr && (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
         // Under any policy (an A16 expert's Volta copy as an A8 one's planes); a route that takes
         // no workspace at this T reads none.
         if (const std::size_t bytes = shared_planes_bytes(w, t, t); bytes > 0) {
