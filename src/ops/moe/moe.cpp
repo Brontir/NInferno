@@ -2163,13 +2163,14 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     }
     if (is_ggml_block(bank.qtype)) {
         const auto blocks = k / ggml_block_values(bank.qtype);
+        // In fragment order too a format of whole blocks (Q4_K, Q5_K) is one plane.
+        const auto p = ggml_plane_bytes(bank.qtype);
         if (bank.layout == QuantLayout::GgmlBlocks ||
-            (bank.layout == QuantLayout::GgmlFrag && bank.qhigh == nullptr &&
-             bank.scales == nullptr)) {
+            (bank.layout == QuantLayout::GgmlFrag &&
+             (p.code == 0 || (bank.qhigh == nullptr && bank.scales == nullptr)))) {
             return {rows * blocks * ggml_block_bytes(bank.qtype), 0, 0};
         }
         if (bank.layout == QuantLayout::GgmlPlanes || bank.layout == QuantLayout::GgmlFrag) {
-            const auto p = ggml_plane_bytes(bank.qtype);
             return {rows * blocks * p.code, bank.qhigh != nullptr ? rows * blocks * p.high : 0,
                     bank.scales != nullptr ? rows * blocks * p.scale : 0};
         }
