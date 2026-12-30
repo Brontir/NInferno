@@ -13628,6 +13628,10 @@ The start's log gives both figures: `the head mtp:3+head in 6 contexts pays (1.6
 | 4 | 431 -> 501 | +16 % | 46.3 -> 46.7 | -0.9 % |
 | 8 | 663 -> 683 | +3 % | 41.9 -> 42.1 | -0.5 % |
 
+RTX 4070 Ti, UD-IQ2_XXS, priced 1.60 against 1.53: chats +16, +18, +5 and -0.5 % at 1, 2, 4 and 8 clients, the mix +3.9, +9.6, +4.7 and -2.3 %.
+
+RTX 2080 Ti, UD-IQ2_XXS, a server for four, priced 1.30 against 1.28: chats +5, -1 and -3 % at 1, 2 and 4 clients. There the two are even, as priced. RTX 3060, UD-IQ2_XXS, 1.40 against 1.38: +18, +5 and -5 % at 1, 2 and 8.
+
 The rule weighs the loads alike, and at eight clients alone it looks wrong: there both drafters run at depth 3, and DFlash2's smaller pool lets a long request wait. On the six boards the eight clients' mix takes 0.4 to 2.5 %
 longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A reading at one load does not judge it.
 
