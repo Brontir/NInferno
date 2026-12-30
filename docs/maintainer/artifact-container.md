@@ -494,6 +494,8 @@ Its parameters remain in the root bindings, using the already defined names `pro
 The converter's default head lays its rows out nested: each drafter named in `drafter_rows` finds exactly the shortlist of its own
 size (the ranked IDs and the forced specials it would keep alone) as the head's leading rows, so one head and one ID table serve
 drafters asking different row counts (MTP's prefix of DFlash's rows), each reading only its own rows.
+A start loads only the rows of the drafter it runs, and their IDs (`Binder::leading_rows`); a head in a layout that is read whole
+(row- or block-scaled FP8, NVFP4) is loaded whole. DFlash2 reads every row, whatever `drafter_rows` says.
 The row count of full is taken from the Text vocab_size; indexed requires an explicit token ID mapping. The main output head is always provided by
 Text's own bindings. When proposal is omitted, the existing backend uses the target's full output representation, per its code.
 

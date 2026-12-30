@@ -656,6 +656,9 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
             logger_->info("activations | the publisher validated {} matrices", widths);
         }
     }
+    if (const auto& note = service.load_summary().prompt_activations; !note.empty()) {
+        logger_->info("activations | {}", note);
+    }
     // An explicit context with an automatic KV capacity (several slots, no --kv-capacity): every
     // slot's full context when it fits, else the most that does.
     if (const auto shortfall = render_kv_shortfall(memory, engine.max_concurrency)) {

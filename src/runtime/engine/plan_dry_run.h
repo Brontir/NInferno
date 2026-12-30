@@ -401,6 +401,16 @@ struct PlanModelFacts {
     bool proposal_serves_mtp     = false;
     bool proposal_serves_dflash  = false;
     bool proposal_serves_dflash2 = false;
+    // What MTP and DFlash load of them where each reads its own leading rows alone (0: all).
+    std::uint64_t proposal_mtp_bytes    = 0;
+    std::uint64_t proposal_dflash_bytes = 0;
+
+    [[nodiscard]] std::uint64_t proposal_loaded(SpeculativeBackend backend) const noexcept {
+        const std::uint64_t own = backend == SpeculativeBackend::Mtp      ? proposal_mtp_bytes
+                                  : backend == SpeculativeBackend::DFlash ? proposal_dflash_bytes
+                                                                          : 0;
+        return own != 0 ? own : proposal_bytes;
+    }
 
     [[nodiscard]] bool proposal_serves(SpeculativeBackend backend) const noexcept {
         return backend == SpeculativeBackend::Mtp       ? proposal_serves_mtp

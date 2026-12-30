@@ -12649,3 +12649,130 @@ The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 1
 26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K. `--spec none` does not bring that back: its plan was 42,432 tokens at a chunk of 128 and is 32,768 at 512, for the choice now reaches the context it aims at without the narrowest chunk (`--prefill-chunk 128` gives 50,496).
 
 **What would reverse it.** A served group of short requests where the first token matters more than the answers' pace: then rings before context, which `--ring-pages` gives a server today. The kernels read any table, so a smaller page or a shared page of a prefix needs no new one.
+
+## 295. The context a drafter leaves is weighed against what it gains (30.12, 720 plans of twelve boards, servers on an RTX 5070 Ti)
+
+**Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 5070 Ti, four requests, nothing named by the user (#2232). The start serves MTP, though DFlash2 is the
+faster drafter there, and DFlash2 is passed over because over the K8V4 cache it leaves each request 24,576 tokens and the step asks 32,768. Is a step the
+right judge?
+
+**Cause.** An automatic start takes the first of its steps (32K, 16K, 8K) a drafter holds, and ranks only the drafters that hold it. A drafter that misses
+the step by a quarter is out like one that misses it by three quarters. The start for DFlash2 alone also holds the step, over an NVFP4 cache. It never came up:
+the rule widens the KV codec only where no drafter holds the step over the ones it weighs, and MTP did.
+
+**Decision.** Each drafter gets a start of its own beside plain decode, with the KV codec and the prompt chunk of [216](#216-a-requests-context-and-the-drafter-come-before-the-means-and-a-file-is-judged-by-the-start-it-gets-2512-1400-plans-of-ten-boards-18-starts-on-an-rtx-4070-ti-2812).
+The starts are then compared: what the drafter gains over the loads (117), less the KV codec's error, less what the request mix waits for context. Plain
+decode is compared with a drafter the same way. The wait, in ln of the mix's time, is the greater of two:
+
+- 6/26 x ln(32K / a). Six of the mix's 26 requests fill 32K (73). Where a stream has only `a` tokens they take turns in the pool.
+- ln(m / a), at two requests or more. `m` is what the mix's requests hold on average, weighed by their time. With less than that for each stream fewer
+  requests run than there are streams, and the short ones wait too.
+
+The KV codec of one drafter is not weighed against context, an asked `--max-context` is held as before, and so are a pinned pool and the rows of the
+quantization rule.
+
+**Is the wait right?** Against a simulated queue (two, four and eight streams that ask again at once, four pairs of request times, pools of 6K to 27K a
+stream): the turns alone are 0.24 off by the root mean square and up to 1.14 too low, both together 0.14 and 0.56. It stays too low under
+11K a stream: by up to 0.25 at 8K to 11K, by up to 0.56 at 6K. The bound of [188](#188-an-automatic-start-does-not-give-up-its-drafter-for-a-longer-own-context-2412-plans-of-ten-boards-servers-on-three)
+stays beside it: a drafter leaves one request 64K, or half of what plain decode has.
+
+**What moves.** Twelve boards, fifteen files, one, two, four and eight requests: two starts of 720, both the 27B UD-IQ3_XXS at four requests.
+
+| | before | after | the plan's tokens a second |
+|---|---|---|---:|
+| RTX 5070 Ti | MTP, K8V4, 149,248 tokens | DFlash2, NVFP4, 149,248 | +9 % |
+| RTX 4070 Ti SUPER | MTP, K8V4, 142,912 | DFlash2, NVFP4, 149,248 | +14 % |
+
+No start loses context. Both take a rougher cache: KLD 0.1043 for 0.1003. At eight requests on the RTX 5070 Ti DFlash2 gains 8 % and loses it to that
+error. With the first form of the wait, the turns alone, the RTX 4070 Ti SUPER would have given half its context at eight requests for no speed.
+
+**Served.** RTX 5070 Ti, the 27B UD-IQ3_XXS, default starts, forty questions of 256 tokens, the old rule and the new in the order A B B A, one cache of
+timed routes, both arms with a proposal head cut to its drafter's rows (#2233). Tokens a second of a request:
+
+| | the old rule | the new | the pool, old and new |
+|---|---:|---:|---|
+| four requests | 124.6, 123.5 (MTP) | 144.2, 144.3 (DFlash2) | 155,840 over K8V4, 162,752 over NVFP4 |
+| eight requests, which the rule leaves alone | 98.4, 98.1 (MTP) | 98.6, 98.4 (MTP) | 142,912 over K8V4 |
+
+The RTX 4070 Ti SUPER was not run.
+
+**The NVFP4 cache of the 27B stays an estimate.** The rule weighs a codec on a generation where two lab boards read it at the model's own attention shape.
+The 27B has 24 heads over 4, and Blackwell's rows were read at 16 over 4. Read at 24 over 4 on the RTX 5070 Ti (three runs, 8K to 64K tokens, what a
+further token takes): INT8 841 GB/s, NVFP4 857, K8V4 808, or 94, 96 and 90 % of the DRAM's rate, so the estimate stands. An RTX 5090 has not read that shape,
+and the row is not entered. The start does not rest on it: the codec comes in by 216, for the room.
+
+**What does not change.** The RTX 3060 with this file at two requests keeps plain decode with 16,384 tokens for each. Three starts of the grid still
+serve a drafter from a shared pool of less than 8K a request, as before: Gemma 4 26B UD-IQ2_XXS at eight requests on the RTX 3060, 4070 and 4070 Ti.
+
+**What would reverse it.** A served mix in which a drafter chosen here answers later than the one with more context.
+
+## 296. Nothing of a prompt is kept behind a NaN, and a schema nests as deep as a thread's stack holds (30.12, RTX 3090)
+
+**Question.** Five faults were found in other engines this autumn. Does ours have them: a request closed while its prompt is read and sent again, a NaN in a state the context cache keeps, padding columns of a shared round behind a short row's KV pages, a very deep tool schema on a small stack, an end-of-text token inside the thinking of Qwen4?
+
+**Decision.** Two were ours and are mended.
+
+- **A NaN in a prompt outlived its request.** The hidden state was checked at the prompt's end, after the checkpoints inside the prompt had been published. The request failed, and the same prompt sent again went on from a checkpoint with the NaN in it and failed too, for as long as the cache kept it. The hidden of the last token read is now checked where a capture is offered and where a request ends half read. A NaN in a key, a value or a recurrent state goes into every token after it, so that one hidden stands for all in front of it.
+- **A schema could end the server.** The grammar compiler calls itself once for every reference it follows, every group of a pattern and every byte of a property name beside which other keys are allowed. The limits: 256 types and references inside one another, 200 groups and quantifiers in an automaton (a deeper pattern is written out as rules, which had a limit), 256 bytes of such a name. Beyond them the request answers 400. The Windows programs reserve the 8 MiB of stack that Linux gives a thread, instead of 1.
+
+**Measured.** The state-only engine, a NaN at token 100, 400 or 700 of a prompt with checkpoints at 320 and 512: 60 checks failed before, each a prompt sent again that failed for the first one's NaN, none after. The check waits where the capture waited already. Milliseconds to an answer of one token, the mean of three servers of each build in turn, each the median of seven new prompts:
+
+| | about 80 tokens | 650 | 3,120 | 9,480 | third turn |
+|---|---:|---:|---:|---:|---:|
+| Qwen3.5 9B Q4_K_M | 28.3 -> 28.3 | 105.9 -> 105.6 | 488.9 -> 488.3 | 1,471.8 -> 1,470.5 | 70.1 -> 70.0 |
+| Gemma 4 12B Q4_K_M | 33.2 -> 33.3 | 147.5 -> 147.1 | 695.2 -> 693.8 | 2,095.5 -> 2,093.1 | 100.1 -> 99.9 |
+
+Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained references (bare, in `allOf`, `anyOf` or arrays), at 600 through objects, at a property name of 1,000 bytes beside other keys, at a pattern of 3,000 groups. With 8 MiB a name of 60,000 bytes and a pattern of 60,000 groups still ended it. After: every one is answered, the too deep ones with 400, and `ninferno_structured_output_test` passes with 512 KiB.
+
+**Not ours.**
+
+- **Closed while its prompt is read.** The lane is kept at the tokens it has read, once the device is done with them. Second turns closed at 2 to 90 % of their prompt and sent again (exact activations), six on the 9B and four each on Gemma 4 12B and Qwen4 35B, reuse 5,677 to 18,006 tokens. All but one answer word for word as a server without the cache. That one, on Qwen4, has the same log-probabilities whether the turn was closed or not: its difference comes from the first turn's answer, below.
+- **Padding columns.** A short row's padding repeats its last real place, and only its real columns write. The target's and the drafter's pages were compared before and after every shared round of four requests with copies, outputs ending around a page's edge, on the 9B, Gemma 4 12B and Qwen4 35B: 39 to 87 padded rows a run, 5 to 34 of them wider than the pages of their output, and no write outside a row's columns. With both guards taken out the same comparison finds 6,912 to 22,760 a run. The comparison is not kept: `verify_untouched` of the causal attention test guards the write itself.
+- **`<|endoftext|>` in thinking.** The model's `generation_config.json` names it beside `<|im_end|>` as an end of the text, so stopping there is what the reference engines do. Its template writes it nowhere. 200 questions with thinking, UD-IQ3_XXS, the model's own sampling, 7,000 tokens at most: none stopped without content, 140 stopped with an answer and 60 met the limit inside one, 1.17 million tokens in all. Nothing was changed.
+
+**What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
+
+**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+
+## 297. A prompt runs the publisher's 16-bit attention matrices on int8 where that was measured to pay: Muse Glimmer 1.5 NVFP4 reads prompts 18 to 21 % faster on an RTX 4090, 34 to 42 % on an RTX 5090 (30.12, a real model on two boards)
+
+**Question.** Meta's NVFP4 file of Muse Glimmer 1.5 marks the five attention matrices of a layer for 16-bit activations (W4A16) and the three of its MLP for four. `--activations fast` kept to the mark, so the attention ran on the register MMA in prompts as well. The mark says what the publisher validated, not what eight bits cost. Is it worth it?
+
+**Decision (the owner's).** In a prompt's calls the attention's matrices take int8 activations. The rule is about the measurement (`models/common/prompt_activations.h`): a row holds, for one board and one family, the mean KL divergence from the exact mode at 16 and at 8 bits and the share of a prompt's time 8 save. Int8 is taken where every row of the family loses less than it gains, at the price the configuration choice puts on accuracy (`kAccuracyWeight`: 0.001 is worth 2.5 % of the time). A family without a row keeps the publisher's 16 bits. The start log says which holds, and by what numbers.
+
+What stays: the rounds, on the recorded 16 bits; the MLP on its four or eight; the output head; `--activations exact`, 16 everywhere. Scoring at a round's width (`--step-tokens`) runs as the rounds do.
+
+**Accuracy.** Mean KL divergence from the exact mode, 250,718 tokens in four texts (encyclopedia, novels, Chinese, source code):
+
+| | 16 bits | int8 | top-1 agreement |
+|---|---:|---:|---:|
+| RTX 4090 | 0.00103 | 0.00123 | 98.88 -> 98.71 % |
+| RTX 5090 | 0.01684 | 0.01724 | 94.96 -> 94.99 % |
+
+It grew in each of the four texts, by 0.00017 to 0.00026 on the RTX 4090 and by 0.00010 to 0.00067 on the RTX 5090. The RTX 5090's own level comes from the MLP, which it multiplies by 4-bit activations, as the file allows. At the rule's price the loss is 0.5 and 1.0 % of the time, against 17 and 29 % saved at 8K. After an int8 prompt the tokens scored sixteen a call, at a round's activations, lie at 0.00078 for 0.00075 and 0.00118 for 0.00116 (15,277 tokens).
+
+**Speed.** Time to the first token, ms, automatic starts, two servers each in turn (A B B A):
+
+| | RTX 4090 | RTX 5090 |
+|---|---:|---:|
+| prompt of 1,090 tokens | 541 -> 458 | 199 -> 148 |
+| 8,155 | 3,817 -> 3,161 | 1,379 -> 975 |
+| 32,229 | 15,720 -> 13,120 | 6,021 -> 4,417 |
+
+The digests of 48 greedy tokens after each of the nine prompts are the same on both sides.
+
+**Rounds.** Their matrices keep their activations, but they read a prompt's keys that differ in the last bits, so 27 (RTX 4090) and 38 (RTX 5090) of forty greedy answers are other texts. Forty questions of 256 tokens, two servers each in turn, tokens a second a request, and 240 other wordings at one request:
+
+| | RTX 4090 | RTX 5090 |
+|---|---:|---:|
+| 1 request | 197.7 -> 199.3 (+0.8 %) | 294.3 -> 290.8 (-1.2 %) |
+| 4 requests | 118.4 -> 119.7 (+1.1 %) | 187.0 -> 187.0 |
+| tokens a round, 240 wordings | -0.8 % (standard error 0.55) | 0.0 % (0.65) |
+
+The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, code -4 % there and +1.6 % (1.3) over the 84 wordings of code. In one binary with the rule off and on a round takes 14.71 to 14.84 ms and 14.73 to 14.77 there, 21.46 and 21.53 on the RTX 4090. The latter is 3.5 ms an answer whatever its length, less than the 10 ms these prompts of some fifty tokens gain.
+
+**The same bytes at any cut.** The log-probabilities of 699 tokens are the same bytes in prompt calls of 128 and of 2,048 tokens on both boards, as they were at 16 bits, and the plan without the weights gives the workspace of the start to the byte.
+
+**Left.** Qwen3.8 and Qwen4 NVFP4 are other families with other loaders: nothing changed there. The family's name is the text config's `model_type`, so an NVFP4 file of Muse Glimmer 1.0 with the same marks would take the rule by this measurement of 1.5; none was run. Boards other than these two take int8 by the same rows, and none was timed. `--activations int8` remains refused by the dense family.
+
+**What would reverse it.** A longer or stricter test (tool calls, long contexts) that int8 prompts fail and 16-bit ones pass, or a board where they are slower.

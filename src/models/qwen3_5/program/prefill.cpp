@@ -1113,6 +1113,21 @@ void ProgramImpl::append_ahead_context(const SequenceState& sequence, std::uint3
     work.reset();
 }
 
+// Waits for the device and tells whether the hidden of the sequence's last token is finite. A NaN
+// in a key, a value or a recurrent state goes into everything computed after it, so with that
+// hidden all that the sequence holds is.
+bool ProgramImpl::stands_finite(const SequenceState& sequence) {
+    const Tensor& tail = sequence.tail_hidden;
+    if (!sequence.tail_hidden_valid || tail.data == nullptr) {
+        throw std::logic_error("a sequence has no hidden of its last token to check");
+    }
+    numeric_status.clear();
+    numeric_status.check(NumericStatus::Launch::Prefill, tail.view({tail.ne[0], 1, 1}), nullptr,
+                         device.stream);
+    device.synchronize();
+    return !numeric_status.faulted(NumericStatus::Launch::Prefill, 0);
+}
+
 runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                                                         RequestControl& request,
                                                         std::uint32_t chunk,
@@ -1190,7 +1205,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         timing.end_wait();
         masks.collect_faults();
         begin.token = host_tokens[0];
-        begin.fault = numeric_status.faulted(NumericStatus::Launch::Prefill, 0) ? 1U : 0U;
+        begin.fault = numeric_status.faulted(NumericStatus::Launch::Prefill, 0)
+                          ? runtime::kRowFaultNonFinite
+                          : std::uint8_t{0};
         if (wants_logprobs) { begin.logprobs = *host_token_logprobs; }
         return begin;
     };
@@ -1201,7 +1218,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         const std::uint32_t prompt_tokens = staged.prompt_tokens;
 
         host_tokens[0] = begin.token;
-        prefill_fault  = begin.fault;
+        prefill_fault  = staged.finite ? begin.fault : runtime::kRowFaultNonFinite;
         if (begin.logprobs) { *host_token_logprobs = *begin.logprobs; }
         if (!license_tokens(std::span<TokenId>(host_tokens, 1)) && prefill_fault == 0U) {
             prefill_fault = runtime::kRowFaultTokenDomain;
@@ -1262,8 +1279,12 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             .timing                  = timing.finish(),
         };
     };
-    // The sequence stands at the next capture's frontier, and the device is done with it.
+    // The sequence stands at the next capture's frontier. The device is done with it, and has told
+    // whether it may be kept (inspect_capture).
     const auto offer_capture = [&] {
+        timing.begin_wait();
+        staged.finite = staged.finite && stands_finite(sequence);
+        timing.end_wait();
         staged.elapsed_seconds += std::chrono::duration<double>(Clock::now() - started).count();
         if (++next_capture_offer_id_ == 0) { ++next_capture_offer_id_; }
         staged.pending_capture_offer = next_capture_offer_id_;
@@ -1317,9 +1338,6 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             staged.capture_groups[staged.next_capture].frontier != stop) {
             throw std::logic_error("a prefill's stop inside the prompt is no capture's");
         }
-        timing.begin_wait();
-        device.synchronize();
-        timing.end_wait();
         return offer_capture();
     };
     try {
@@ -1569,10 +1587,6 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                     if (result.finalized) {
                         ahead.begin = read_begin(prefill_ahead->hidden.slice(
                             1, static_cast<std::int32_t>(ahead.count) - 1, 1));
-                    } else {
-                        timing.begin_wait();
-                        device.synchronize();
-                        timing.end_wait();
                     }
                     staged.ahead = ahead;
                     return offer_capture();

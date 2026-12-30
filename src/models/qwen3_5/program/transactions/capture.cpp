@@ -57,10 +57,12 @@ ProgramImpl::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle
     const RequestControl::Prefill& prefill = *requests[lane].prefill;
     const CaptureGroup& group              = prefill.capture_groups[prefill.next_capture];
     if (!group.identity) { throw std::logic_error("capture identity backing is missing"); }
+    // Behind a NaN nothing is kept: every prompt that went on from it would fail as this one will.
     const bool publish_private =
-        group.rewrite.has_value() ||
-        (group.long_anchor && context_cache.max_long_anchors_per_continuation.value_or(0) != 0);
-    const bool publish_shared = group.shared && permit_shared_publication &&
+        prefill.finite &&
+        (group.rewrite.has_value() ||
+         (group.long_anchor && context_cache.max_long_anchors_per_continuation.value_or(0) != 0));
+    const bool publish_shared = prefill.finite && group.shared && permit_shared_publication &&
                                 exact_shared == nullptr && shared_prefix_capacity != 0;
 
     CaptureAssessment assessment;

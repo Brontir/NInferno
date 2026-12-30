@@ -79,6 +79,40 @@ void materialization(DeviceContext& device) {
     require(code[0] == std::byte{0x52}, "native row pointer addressed a different row");
 }
 
+// Binder::leading_rows: the first of the two rows alone is on the device, every plane of it as in
+// the file; asked for whole as well, the object is there whole.
+void leading_rows(DeviceContext& device) {
+    Fixture fixture;
+    fixture.write(true);
+    const Reader reader(fixture.entry);
+    const ObjectHandle parent = reader.find("q5");
+    for (const bool whole : {false, true}) {
+        Binder binder(reader);
+        const auto first = binder.leading_rows("matrix", {2, 130}, 1);
+        if (whole) { (void)binder.parameter("row", {1, 130}); }
+        const auto backing = materialize(reader, std::move(binder).finish(), device);
+        const auto cut     = *weight_row_prefix(reader.geometry(parent), 1);
+        require(first.shape == Shape{1, 130} &&
+                    backing.stats().device_capacity_bytes == (whole ? 528 : cut.bytes) &&
+                    backing.stats().h2d_bytes ==
+                        (whole ? 528 : cut.code_bytes + cut.high_bytes + cut.scale_bytes),
+                "leading rows took another part of the object");
+        const auto weight = native_weight(bind_view(first, backing));
+        require(weight.n == 1 && weight.k == 130, "leading rows lost their shape");
+        const auto& stored = reader.geometry(parent);
+        const auto same    = [&](const void* plane, std::uint64_t offset, std::uint64_t bytes) {
+            std::vector<std::byte> got(bytes);
+            CUDA_CHECK(cudaMemcpy(got.data(), plane, bytes, cudaMemcpyDeviceToHost));
+            return std::equal(got.begin(), got.end(),
+                                 fixture.payload.begin() + static_cast<std::ptrdiff_t>(256 + offset));
+        };
+        require(same(weight.qdata, 0, stored.code_bytes_per_row) &&
+                    same(weight.qhigh, stored.high_offset, stored.high_bytes_per_row) &&
+                    same(weight.scales, stored.scale_offset, stored.scale_bytes_per_row),
+                "a plane of the leading rows differs from the file's");
+    }
+}
+
 // Upload::Beside: the objects have their places at once, their bytes after finish_upload.
 void upload_beside(DeviceContext& device) {
     Fixture fixture;
@@ -557,6 +591,7 @@ int main(int argc, char** argv) {
                 "expected [--debug-poison BYTE] [--artifact|--writer-fixture PATH]");
         }
         materialization(device);
+        leading_rows(device);
         failure_and_host_only(device);
         upload_beside(device);
         mapped_residency(device);

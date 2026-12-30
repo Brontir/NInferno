@@ -335,6 +335,14 @@ PlannedSpeculation plan_model(const PlanSourceFacts& facts, const DryRunInputs& 
         at.model.proposal_serves_mtp     = proposal.rows.of("mtp") != 0;
         at.model.proposal_serves_dflash  = proposal.rows.of("dflash") != 0;
         at.model.proposal_serves_dflash2 = proposal.rows.of("dflash2") != 0;
+        // Each row and its id take the same bytes: a drafter's own rows their share.
+        std::uint64_t rows = 0;
+        for (const auto& [mode, asked] : proposal.rows.rows) { rows = std::max(rows, asked); }
+        const auto share = [&](std::string_view mode) {
+            return rows != 0 ? proposal.bytes / rows * proposal.rows.of(mode) : 0;
+        };
+        at.model.proposal_mtp_bytes    = share("mtp");
+        at.model.proposal_dflash_bytes = share("dflash");
     }
     at.model.drafter_geometry = inputs.drafter_geometry;
     return plan_with_speculation(at, inputs.device, inputs.options, inputs.subject, inputs.ask,

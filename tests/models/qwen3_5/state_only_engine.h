@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -59,6 +60,9 @@ namespace rt     = ninferno::runtime;
 
 using Text = std::uint64_t; // the hash of a text, 0 of none
 
+// What a NaN leaves of a text: whatever goes on from it is one too, and its hidden is NaN.
+constexpr Text kNotANumber = ~Text{0};
+
 constexpr std::int32_t kHidden  = 16; // four bits of the hash a value, all of them finite
 constexpr std::int32_t kTokens  = 260;
 constexpr TokenId kStop         = 256;
@@ -68,21 +72,24 @@ constexpr std::uint32_t kWindow = 48; // of the drafter's sliding layer
 class Texts {
 public:
     [[nodiscard]] Text after(Text before, TokenId token) {
+        if (before == kNotANumber) { return kNotANumber; }
         std::uint64_t x = before + 0x9E3779B97F4A7C15ULL * (static_cast<std::uint64_t>(token) + 1U);
         x ^= x >> 30U;
         x *= 0xBF58476D1CE4E5B9ULL;
         x ^= x >> 27U;
         x *= 0x94D049BB133111EBULL;
         x ^= x >> 31U;
-        const Text text = x == 0 ? 1 : x;
+        const Text text = x == 0 || x == kNotANumber ? 1 : x;
         const std::lock_guard lock(mutex_);
         before_.emplace(text, before);
         return text;
     }
 
-    // Rows [0, count) are the texts of one prompt, one token longer each, and end with `text`.
+    // Rows [0, count) are the texts of one prompt, one token longer each, and end with `text`. What
+    // a NaN has left of them is the engine's to find.
     void expect(std::span<const Text> rows, std::size_t count, Text text,
                 const std::string& where) {
+        if (text == kNotANumber) { return; }
         const std::lock_guard lock(mutex_);
         Text at = text;
         for (std::size_t row = count; row-- > 0;) {
@@ -140,13 +147,20 @@ inline void write(void* to, const void* from, std::size_t bytes, cudaStream_t st
 }
 
 // A hidden column: 1 and four bits of the text below it.
+constexpr std::uint16_t kNanBits = 0x7FC0U;
+
 inline void to_hidden(Text text, std::uint16_t* column) {
+    if (text == kNotANumber) {
+        std::fill_n(column, kHidden, kNanBits);
+        return;
+    }
     for (std::int32_t i = 0; i < kHidden; ++i) {
         column[i] = static_cast<std::uint16_t>(0x3F80U | ((text >> (4 * i)) & 15U));
     }
 }
 
 inline Text of_hidden(const std::uint16_t* column) {
+    if (column[0] == kNanBits) { return kNotANumber; }
     Text text = 0;
     for (std::int32_t i = 0; i < kHidden; ++i) { text |= Text{column[i] & 15U} << (4 * i); }
     return text;
@@ -272,6 +286,9 @@ public:
     // end, and the captures it ran past.
     std::function<void(std::uint32_t, std::uint32_t, std::size_t)> after_call;
     std::function<void()> in_decode; // called in every decode round, on the engine's thread
+    // The next prefill call over this place computes a NaN there, once.
+    mutable std::atomic<std::uint32_t> nan_at{kNowhere};
+    static constexpr std::uint32_t kNowhere = ~std::uint32_t{0};
     mutable Texts texts;
     mutable std::size_t contexts = 0; // appends of the drafter's context
 
@@ -339,7 +356,11 @@ public:
         std::vector<Text> prefixes(call.len);
         std::vector<std::uint16_t> hidden(std::size_t{call.len} * kHidden);
         for (std::uint32_t i = 0; i < call.len; ++i) {
-            prefixes[i] = text = texts.after(text, ids[call.base + i]);
+            text = texts.after(text, ids[call.base + i]);
+            if (std::uint32_t at = call.base + i; nan_at.compare_exchange_strong(at, kNowhere)) {
+                text = kNotANumber;
+            }
+            prefixes[i] = text;
             to_hidden(text, hidden.data() + std::size_t{i} * kHidden);
         }
         rows.put(call.base, prefixes);
