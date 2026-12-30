@@ -1,11 +1,20 @@
 #include "models/common/expert_offload.h"
 
+#include "artifact/binder.h"
+#include "artifact/materializer.h"
+
 #include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace ninferno::models {
+
+artifact::Residency ExpertOffloadLoad::residency(std::uint32_t index, std::uint32_t layers) const {
+    if (!mapped) { return artifact::Residency::Device; }
+    return index + file_layers >= layers ? artifact::Residency::Remote
+                                         : artifact::Residency::Mapped;
+}
 
 std::unique_ptr<ExpertCache> make_expert_cache(std::vector<ops::MoeWeights*> layers,
                                                const ExpertOffloadLoad& offload,

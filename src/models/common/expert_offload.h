@@ -1,7 +1,6 @@
 #pragma once
 // The expert offload as a family's loader takes it: what the options ask, where each routed
 // layer's banks are bound, and the Device cache over them (models/common/expert_cache.h).
-#include "artifact/materializer.h"
 #include "models/common/expert_cache.h"
 #include "models/load_options.h"
 #include "ninferno/types.h"
@@ -10,6 +9,11 @@
 #include <memory>
 #include <string_view>
 #include <vector>
+
+namespace ninferno::artifact {
+enum class Residency; // artifact/binder.h
+class MaterializedArtifact;
+} // namespace ninferno::artifact
 
 namespace ninferno::models {
 
@@ -24,11 +28,7 @@ struct ExpertOffloadLoad {
     std::uint32_t file_layers = 0;
 
     // Where the banks of routed layer `index` of `layers` are bound.
-    [[nodiscard]] artifact::Residency residency(std::uint32_t index, std::uint32_t layers) const {
-        if (!mapped) { return artifact::Residency::Device; }
-        return index + file_layers >= layers ? artifact::Residency::Remote
-                                             : artifact::Residency::Mapped;
-    }
+    [[nodiscard]] artifact::Residency residency(std::uint32_t index, std::uint32_t layers) const;
 
     // The options an execution reports back (LoadOptions).
     void write(LoadOptions& out) const {
