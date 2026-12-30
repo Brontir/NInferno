@@ -223,8 +223,8 @@ void dropped_behind_a_capture(std::uint32_t states, std::uint32_t prefixes, Chec
 
 // ---- The page is closed just as the cache has taken on its `nth` transaction for the prompt and
 // has done none of it (#2246). The cache is full of other people's conversations, so a checkpoint
-// has to make room for itself first. It does while nobody else waits, for a prompt that was asked
-// before. False: there was no nth.
+// has to make room for itself first, which it does for a prompt that was asked before. False: there
+// was no nth.
 bool closed_as_a_transaction_opens(std::uint32_t nth, std::uint32_t states,
                                    std::uint32_t host_states, std::uint32_t prefixes) {
     const std::string where = "transaction " + std::to_string(nth) + ", " + std::to_string(states) +
