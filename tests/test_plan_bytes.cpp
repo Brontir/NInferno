@@ -2013,7 +2013,7 @@ void test_windows_fit_the_frame(const std::vector<Subject>& all) {
                     const ninferno::DeviceSpan nowhere{
                         reinterpret_cast<void*>(std::uintptr_t{1} << 40U),
                         plan->device_reservation_bytes};
-                    const m::RoundState io(nowhere, plan->persistent.round);
+                    const m::qwen3_5::RoundState io(nowhere, plan->persistent.round);
                     for (std::size_t w = 0; w < plan->launch_windows.size(); ++w) {
                         const auto& shape = plan->launch_window_shapes[w];
                         const auto drafts = plan->launch_windows[w];
