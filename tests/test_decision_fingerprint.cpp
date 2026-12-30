@@ -343,6 +343,7 @@ int plan_reaches_its_section() {
         {"prefill_chunk", [](MemorySummary& m) { m.prefill_chunk = 512; }},
         {"kv_tokens", [](MemorySummary& m) { m.kv_capacity = 8192; }},
         {"cached_device_states", [](MemorySummary& m) { m.cached_device_states = 3; }},
+        {"ring_tokens", [](MemorySummary& m) { m.plan.chosen.ring_tokens = 768; }},
     };
     int failures = each_field_reaches("plan", MemorySummary{}, collect, edits);
     // What the free memory measured itself never enters: two identical starts that found a few

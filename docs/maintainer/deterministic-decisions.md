@@ -358,9 +358,15 @@ Host tier, none with one. From the top:
    keeps the StateImages, so a Device state is worth less than a step of context). Before the pool
    where N is asked for each lane, by `--max-context` or an automatic context's cap, not the model's
    own: the pool so holds every lane's context the longest (DECISIONS 216);
-5. **context:** the context steps down by g from N to F, the pool one context;
-6. **chunk:** a configured chunk wider than 1024 halves down to it, at F;
-7. **survival,** below the floor quality and admitted without the class reserve: with a class
+5. **rings,** on a model whose requests can share the pages of their sliding rings (Gemma 4 without
+   shared keys, under `--kv-lease-window`), once the context would go below 32,768 tokens
+   (`kPlanUsefulContext`, the one the choice of quantization aims at): a dense model's automatic
+   chunk goes to 512, which reads prompts as fast; then the pages a request has step from a whole
+   ring's 17 down to twelve, one at a time (DECISIONS 294);
+6. **context:** the context steps down by g from N to F, the pool one context; at F the ring pages
+   step on to five;
+7. **chunk:** a configured chunk wider than 1024 halves down to it, at F;
+8. **survival,** below the floor quality and admitted without the class reserve: with a class
    reserve, first the floor quality itself (the same content for less memory); then the chunk
    halves down to 128, the remaining cached states go (down to 1 without a Host tier), and, with an
    automatic context, the context steps on by g below F to min(N, 1024) and no shorter (a 64-token
@@ -565,7 +571,8 @@ The quantization stays the rule above until a measured KLD curve over the quanti
 ### The fingerprint
 
 The plan section records `rung`, `rungs` and the rung's `max_context`, `prefill_chunk`, `kv_tokens`
-and `cached_device_states`. The rung the selection picked before the warm-up (`rung_selected`) and
+and `cached_device_states`, and `ring_tokens` where the requests share their sliding rings. The rung
+the selection picked before the warm-up (`rung_selected`) and
 the tier it was admitted at (`rung_reserve`) are the warm-up's measurement, recorded in the observed
 section: they move `nm1` only, so a warm-up move that ends on the same rung keeps `nf1`. The free
 memory itself is not recorded: two starts whose free memory picks the same rung have the same `nf1`.

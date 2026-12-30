@@ -91,7 +91,7 @@ inline constexpr std::uint32_t kPlanFloorQualityChunk = 1024;
 inline constexpr std::uint32_t kPlanRingPages       = 12;
 inline constexpr std::uint32_t kPlanFewestRingPages = 5;
 // The narrowest chunk that reads a dense model's prompts as fast as the floor quality's (within 1
-// %, kPlanWidestAutomaticChunk's measurement). Its workspace is 28 ring pages less on Gemma 4 12B,
+// %, kPlanWidestAutomaticChunk's measurement). Its workspace is 11 ring pages less on Gemma 4 12B,
 // of the 136 that eight whole rings take.
 inline constexpr std::uint32_t kPlanEqualChunk = 512;
 // The widest automatic prefill chunk (#1483): the top rungs prefill plan_widest_chunk tokens per

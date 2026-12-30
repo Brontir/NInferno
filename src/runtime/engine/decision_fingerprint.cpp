@@ -544,6 +544,8 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
     out["prefill_chunk"]        = number(memory.prefill_chunk);
     out["kv_tokens"]            = number(memory.kv_capacity);
     out["cached_device_states"] = number(memory.cached_device_states);
+    // Only where the rings are not whole, as in the options.
+    if (plan.chosen.ring_tokens != 0) { out["ring_tokens"] = number(plan.chosen.ring_tokens); }
     return out;
 }
 

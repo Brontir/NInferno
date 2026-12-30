@@ -148,7 +148,7 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
     axes.whole_ring_pages   = options.kv_lease_window != 0 ? ring_pages : 0U;
-    axes.ring_pages_pinned  = options.ring_pages;
+    axes.ring_pages_pinned  = ring_pages != 0 ? options.ring_pages : 0U;
     axes.dense              = experts == 0;
     return axes;
 }
