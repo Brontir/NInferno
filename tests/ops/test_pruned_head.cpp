@@ -91,6 +91,7 @@ struct Reading {
     int lane_columns = 1;
     std::vector<int> ids;
     float softcap = 0.0F;
+    std::vector<TokenId> suppressed;
 };
 
 Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
@@ -109,13 +110,14 @@ Bits pruned_logits(const Head& head, const Bits& hidden, const Reading& reading,
         lanes.copy_from_host(reading.lanes.data(),
                              reading.lanes.size() * sizeof(ops::SamplingConfig));
     }
-    const ops::HeadReading read{.token_domain = kDomain,
-                                .configs      = reading.lanes.empty()
-                                                    ? nullptr
-                                                    : static_cast<const ops::SamplingConfig*>(lanes.p),
-                                .lane_columns = reading.lane_columns,
-                                .ids          = static_cast<const std::int32_t*>(device_ids.p),
-                                .softcap      = reading.softcap};
+    ops::HeadReading read{.token_domain = kDomain,
+                          .configs      = reading.lanes.empty()
+                                              ? nullptr
+                                              : static_cast<const ops::SamplingConfig*>(lanes.p),
+                          .lane_columns = reading.lane_columns,
+                          .ids          = static_cast<const std::int32_t*>(device_ids.p),
+                          .softcap      = reading.softcap};
+    if (!read.suppress(reading.suppressed)) { return {}; }
     // The rounds to sit out are the bound's: a case starts with none.
     if (fresh) {
         cuda_check(cudaMemsetAsync(head.bound.scratch.data, 0, 2 * sizeof(std::int32_t), nullptr),
@@ -453,6 +455,71 @@ int softcaps() {
     return failures;
 }
 
+// The rows suppress_tokens() will overwrite, here the best of every column: what is best without
+// them is computed, and would not be had they set the bars.
+int suppressed_rows(const Head& head) {
+    int failures = 0, lost = 0;
+    for (const int columns : {1, 4, 8}) {
+        const Bits hidden = near_rows(head, columns, 300 + columns);
+        Bits full         = full_logits(head, hidden);
+        std::vector<TokenId> listed;
+        for (int t = 0; t < columns; ++t) {
+            std::vector<float> logits(kDomain);
+            for (int r = 0; r < kDomain; ++r) {
+                logits[r] = bf16_to_f32(full[static_cast<std::size_t>(t) * kRows + r]);
+            }
+            const TokenId best = best_rows(logits, 1)[0];
+            if (std::find(listed.begin(), listed.end(), best) == listed.end()) {
+                listed.push_back(best);
+            }
+        }
+        const auto overwrite = [&](Bits& logits) {
+            for (int t = 0; t < columns; ++t) {
+                for (const TokenId r : listed) {
+                    logits[static_cast<std::size_t>(t) * kRows + r] = f32_to_bf16(-1.0e20F);
+                }
+            }
+        };
+        overwrite(full);
+        const auto left_out = [&](const std::vector<TokenId>& told, int count) {
+            Bits pruned = pruned_logits(head, hidden,
+                                        {.lanes = std::vector<ops::SamplingConfig>(
+                                             columns, lane(count == 1 ? 0.0F : 1.0F, count)),
+                                         .suppressed = told});
+            overwrite(pruned);
+            int wrong = 0;
+            for (int t = 0; t < columns; ++t) {
+                const auto at = static_cast<std::size_t>(t) * kRows;
+                std::vector<float> logits(kDomain);
+                for (int r = 0; r < kDomain; ++r) { logits[r] = bf16_to_f32(full[at + r]); }
+                for (const int r : best_rows(logits, count)) {
+                    wrong += pruned[at + r] != full[at + r];
+                }
+            }
+            return wrong;
+        };
+        for (const int count : {1, 20, 64}) {
+            const int wrong = left_out(listed, count);
+            if (wrong != 0) {
+                std::cerr << "suppressed rows, " << columns << " columns, best " << count << ": "
+                          << wrong << " left out\n";
+                ++failures;
+            }
+        }
+        lost += left_out({}, 1);
+    }
+    if (lost == 0) {
+        std::cerr << "suppressed rows: a bar they set left nothing out, so this says nothing\n";
+        ++failures;
+    }
+    if (!pruned_logits(head, near_rows(head, 1, 9), {.suppressed = std::vector<TokenId>(9)})
+             .empty()) {
+        std::cerr << "more suppressed rows than a reading holds were taken\n";
+        ++failures;
+    }
+    return failures;
+}
+
 // Penalties and biases move the best rows; a round's own drafts count from their column on.
 int adjusted(const Head& head) {
     constexpr int kLanes = 4, kColumns = 4;
@@ -646,6 +713,7 @@ int main() {
         failures += tight(seed, 0.9F, true);
     }
     failures += softcaps();
+    failures += suppressed_rows(head);
     failures += adjusted(head);
     failures += sampled(head);
     failures += rests(head);

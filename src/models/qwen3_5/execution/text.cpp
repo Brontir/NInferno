@@ -44,6 +44,7 @@
 #include "ninferno/ops/sigmoid_mul.h"
 #include "ninferno/ops/silu_mul.h"
 #include "ninferno/ops/softmax_attention.h"
+#include "ninferno/ops/suppress_tokens.h"
 #include "runtime/contract/timing.h"
 
 #include <cuda_runtime.h>
@@ -737,6 +738,10 @@ void TextContext::proposal_argmax(const Tensor& hidden, Tensor& logits, Tensor& 
         project(row, mtp_->output_head, drafted, work_, ctx_.stream);
     }
     const std::int32_t* ids = ranked ? proposal_head_ids_ : nullptr;
+    // A ranked head may still draft one of these: the verify refuses it.
+    if (!ranked) {
+        ops::suppress_tokens(drafted, parameters_.model.resources().suppressed_tokens, ctx_.stream);
+    }
     const std::int32_t rows = ids != nullptr ? proposal_head_n_ : public_rows;
     if (choices != nullptr) {
         ops::draft_choices(drafted, rows, ids, proposal_tokens, *choices, work_, ctx_.stream);
@@ -964,13 +969,16 @@ void TextContext::target_verify_batch_impl(const Tensor& ids, const Tensor& cach
             dimension(parameters_.model.resources().public_token_count);
         // The tokens below and the acceptance are all that reads these logits.
         const auto project_read = [&](const Tensor& input) {
-            const ops::HeadReading reading{.token_domain = public_tokens,
-                                           .configs      = sampling,
-                                           .lane_columns = width,
-                                           .ids = static_cast<const std::int32_t*>(flat_ids.data)};
-            if (!parameters_.verify_head->project(input, flat_logits, reading, work_, stream)) {
+            ops::HeadReading reading{.token_domain = public_tokens,
+                                     .configs      = sampling,
+                                     .lane_columns = width,
+                                     .ids = static_cast<const std::int32_t*>(flat_ids.data)};
+            if (!reading.suppress(parameters_.model.resources().suppressed_tokens) ||
+                !parameters_.verify_head->project(input, flat_logits, reading, work_, stream)) {
                 project(input, *lm_head_, flat_logits, work_, stream);
             }
+            ops::suppress_tokens(flat_logits, parameters_.model.resources().suppressed_tokens,
+                                 stream);
         };
         if (config_.qwen4) {
             // The round reads each sequence's PLE state at its source slot along the draft chain
@@ -2397,6 +2405,7 @@ TextContext::prefill_impl(std::span<const int> ids, const TextPrefill* text_pref
                 Tensor last_xf = xh.slice(1, len - 1, 1);
                 Tensor logits  = matrix_window(io_.logits, 1);
                 project(last_xf, *lm_head_, logits, work_, s);
+                ops::suppress_tokens(logits, parameters_.model.resources().suppressed_tokens, s);
                 // Set io_.pos to the bonus token's absolute position (base + T) before picking so
                 // the sampler RNG is keyed by it (prefill purpose keeps it distinct from the first
                 // decode step, which reuses the same io_.pos).

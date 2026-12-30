@@ -13,6 +13,7 @@
 #include "models/nemotron_h/model.h"
 #include "ninferno/ops/dsa.h"
 #include "ninferno/ops/gemma4_attention.h"
+#include "ninferno/types.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -105,9 +106,10 @@ public:
                  const ops::Gemma4KvLayer& kv, std::int32_t batch,
                  ops::Gemma4AttentionEnvelope envelope, Tensor& out) const;
 
-    // logits [vocab, B] and the argmax tokens [B] (over the first public_tokens rows) of u [H, B].
+    // logits [vocab, B] and the argmax tokens [B] (over the first public_tokens rows, less the
+    // suppressed ones) of u [H, B].
     void propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor& tokens,
-                 std::int32_t public_tokens) const;
+                 std::int32_t public_tokens, std::span<const TokenId> suppressed) const;
 
 private:
     const Model& target_;

@@ -144,6 +144,13 @@ if(TARGET ninferno-perplexity AND TARGET ninferno-serve)
     SKIP_RETURN_CODE 77 TIMEOUT 7200 RUN_SERIAL TRUE)
 endif()
 
+# The tokens a checkpoint holds back (suppress_tokens), set to those the model likes best, on the
+# artifact NINFERNO_TEST_SUPPRESS_ARTIFACT names: none comes back, with and without drafts.
+ninferno_add_test(ninferno_suppress_tokens_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_suppress_tokens_real.cpp"
+  LIBRARIES ninferno_engine)
+set_tests_properties(ninferno_suppress_tokens_real_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # The validation protocol of user measurements (docs/maintainer/validation-protocol.md): the size
 # cap, JSON only, known schema versions and keys, the build held to the release manifest, the
 # switch-factor and KLD runs, and every file under docs/performance/user-runs/, no GPU.

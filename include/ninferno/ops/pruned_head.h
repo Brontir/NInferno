@@ -7,9 +7,11 @@
 #include "core/weight.h"
 #include "core/weight_view.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/types.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ninferno::ops {
 
@@ -28,6 +30,8 @@ namespace ninferno::ops {
 
 // The widest call, in columns: as far as it was timed.
 inline constexpr std::int32_t kPrunedHeadColumns = 32;
+// The most tokens HeadReading::suppress takes.
+inline constexpr std::int32_t kPrunedHeadSuppressed = 8;
 
 // What the op keeps on the device beside a head, in one allocation: the copy, above every row's
 // |e| the roundings that grow with |h|, and its scratch. One call at a time.
@@ -92,6 +96,17 @@ struct HeadReading {
     // logit_softcap(softcap) comes before the reading (0: none). It is monotone, but it may make
     // one value of two.
     float softcap = 0.0F;
+    // The rows suppress_tokens() overwrites before the reading. None of them may set a bar: it
+    // would lie above rows that are read.
+    std::int32_t suppressed[kPrunedHeadSuppressed]{};
+    std::int32_t suppressed_count = 0;
+
+    // False for more tokens than fit: such a reading takes the whole head.
+    [[nodiscard]] bool suppress(std::span<const TokenId> tokens) {
+        if (tokens.size() > static_cast<std::size_t>(kPrunedHeadSuppressed)) { return false; }
+        for (const TokenId token : tokens) { suppressed[suppressed_count++] = token; }
+        return true;
+    }
 };
 
 /**

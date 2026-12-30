@@ -28,6 +28,9 @@ struct ModelTraits {
     std::int32_t hidden        = 0; // the target's residual width (prefill and carry hidden)
     std::int32_t output_rows   = 0; // rows of the output head's logits
     std::int32_t public_tokens = 0; // ids a request may carry or sample
+    // Of these the ones the checkpoint says are never generated (generation_config.json's
+    // suppress_tokens): every round takes them out of its logits (ops/suppress_tokens.h).
+    std::vector<TokenId> suppressed_tokens;
     std::size_t weight_bytes   = 0; // device bytes the loaded weights occupy
     // Rows of one DFlash context feature column (target taps x hidden); 0 without a drafter.
     std::int32_t draft_feature_rows = 0;
