@@ -333,6 +333,27 @@ int test_closing_tags_inside_a_value() {
 }
 
 // Values the model did not close, where the next tag at the start of a line can only be the call's.
+// A value that begins with < right after its tag and has no </parameter> (#2242: the search for its
+// end never left that <, on the engine's thread).
+int test_unclosed_value_begins_with_a_bracket() {
+    const auto contract    = contract_for("write", Json{{"text", Json{{"type", "string"}}}});
+    const std::string head = "<tool_call>\n<function=write>\n<parameter=text>";
+    int failures           = 0;
+    for (const std::string& cut :
+         {std::string("<"), std::string("<b>hello"), std::string("<b>\n<i>x")}) {
+        const auto parsed = fi::parse_qwen_tool_call_output(head + cut, 64, contract);
+        failures += check(!parsed.is_tool_call_response && parsed.content == head + cut,
+                          "a call cut inside its value was taken: " + cut);
+    }
+    const auto ended = fi::parse_qwen_tool_call_output(
+        head + "<b>hello</b>\n</function>\n</tool_call>", 64, contract);
+    failures += check(ended.tool_calls.size() == 1 &&
+                          Json::parse(ended.tool_calls.front().arguments_json) ==
+                              Json{{"text", "<b>hello</b>"}},
+                      "a value that begins with < was lost with its closing tag");
+    return failures;
+}
+
 int test_values_without_closing_tags() {
     const auto contract = contract_for("write", Json{{"path", Json{{"type", "string"}}},
                                                      {"content", Json{{"type", "string"}}},
@@ -1483,6 +1504,7 @@ int main() {
     failures += test_string_values_preserve_embedded_tool_markup();
     failures += test_closing_tags_inside_a_value();
     failures += test_values_without_closing_tags();
+    failures += test_unclosed_value_begins_with_a_bracket();
     failures += test_remark_between_calls();
     failures += test_quoted_parameter_close_stays_in_value();
     failures += test_quoted_marker_before_real_call();

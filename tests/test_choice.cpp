@@ -2976,6 +2976,78 @@ void automatic_steps_keep_the_drafter(const json& fixture) {
           "the record keeps the row's rule");
 }
 
+// The context a drafter leaves is weighed against what it gains (DECISIONS 295), so a drafter that
+// misses a step by little is not out for it, and one that leaves little is not in for its speed.
+void a_drafters_context_has_a_price(const json& fixture) {
+    Bench b                    = nine_b(fixture, "RTX 4090");
+    b.model.drafters           = {{"mtp:4", "mtp", 1.9, 0, "measured"},
+                                  {"dflash2:7", "dflash2", 2.1, 0, "measured"}};
+    b.model.default_drafter    = 1;
+    b.model.drafter_load_price = {1.8, 2.0};
+    const auto allowed         = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    ch::Task four;
+    four.contexts    = {32768, 16384, 8192};
+    four.concurrency = 4;
+    // Plain decode and MTP hold the first step; DFlash2 `each` of its own.
+    const auto beside = [&](const ch::Task& task, std::uint32_t each) {
+        return ch::choose(b.model, b.card, b.quants[0], allowed, {}, task,
+                          [=](const ch::Candidate& c) {
+                              ch::OwnContext holds(c.drafter == 2 ? each : 40000);
+                              holds.longest = 4 * holds.tokens;
+                              return holds;
+                          });
+    };
+    const ch::Choice near = beside(four, 32000);
+    check(near.chosen && chosen(near).candidate.drafter == 2 && near.context == 16384,
+          "32,000 tokens for 32,768: the drafter that gains 11 % more: " + near.why);
+    check(near.why.find("weighed against mtp:4 over KV ") != std::string::npos &&
+              near.why.find("x0.90 as fast") != std::string::npos,
+          "the reason names the other start: " + near.why);
+    // 68,000 tokens in the pool: enough for a long request (DECISIONS 188), half of what MTP has.
+    const ch::Choice far = beside(four, 17000);
+    check(far.chosen && chosen(far).candidate.drafter == 1 && far.context == 32768 &&
+              far.drafter_by_context_out == std::vector<std::size_t>{2} &&
+              far.drafter_by_load_out.empty(),
+          "half of the context: the slower drafter: " + far.why);
+    bool said = false;
+    for (const ch::Alternative& a : ch::explain(far)) {
+        if (a.axis == ch::Axis::Drafter && a.scored->candidate.drafter == 2) {
+            said = said || a.why_code == "less_context";
+        }
+    }
+    check(said, "DFlash2 explained: less context");
+    // More context never loses a drafter its start.
+    int turns = 0;
+    bool last = false;
+    for (std::uint32_t each = 8192; each <= 40960; each += 1024) {
+        const ch::Choice c = beside(four, each);
+        const bool drafts  = c.chosen && chosen(c).candidate.drafter == 2;
+        turns += drafts != last;
+        last = drafts;
+    }
+    check(turns == 1 && last, "one turn from 8K to 40K: " + std::to_string(turns));
+    // An asked context is held, whatever a drafter gains without it.
+    ch::Task asked             = four;
+    asked.contexts             = {32768};
+    const ch::Choice explicit_ = beside(asked, 32000);
+    check(explicit_.chosen && chosen(explicit_).candidate.drafter == 1 &&
+              explicit_.context == 32768,
+          "an asked context: the drafter that holds it");
+    // Two requests: plain decode has 16K for each, a drafter only a pool they would share, short of
+    // 8K for each.
+    ch::Task two    = four;
+    two.concurrency = 2;
+    const auto pool =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, two, [](const ch::Candidate& c) {
+            ch::OwnContext holds(c.drafter == 0 ? 16384 : 0);
+            holds.longest  = c.drafter == 0 ? 32768 : 0;
+            holds.survival = c.drafter == 0 ? 0 : 14000;
+            return holds;
+        });
+    check(pool.chosen && chosen(pool).candidate.drafter == 0 && pool.context == 16384,
+          "no start under 8K a request for a drafter's sake: " + pool.why);
+}
+
 // A request's context before the means (DECISIONS 216): a step the rule's own candidates do not
 // hold for each request is reached by a rougher KV codec or a narrower prompt chunk, on every step,
 // the more exact of the two where either does.
@@ -5680,6 +5752,7 @@ int main() {
     prices_r8_issue();
     weighs_the_drafters(fixture);
     automatic_steps_keep_the_drafter(fixture);
+    a_drafters_context_has_a_price(fixture);
     a_request_comes_before_the_means(fixture);
     an_moe_keeps_its_prompts(fixture);
     drafter_order_does_not_decide(fixture);
