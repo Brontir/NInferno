@@ -62,16 +62,17 @@ static_assert(kMaximumConcurrency <= ops::kMamba2FoldMaxRows,
 class NemotronExecution final : public ModelExecution {
 public:
     NemotronExecution(const Model& model, const MtpWeights* mtp, DeviceContext& device,
-                      std::int32_t public_tokens, ActivationMode activations,
-                      EnginePurpose purpose)
+                      std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                      ActivationMode activations, EnginePurpose purpose)
         : model_(model), c_(model.config()), pass_(model, device), mtp_(mtp),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
-          traits_{.hidden        = c_.hidden_size,
-                  .output_rows   = c_.vocab_size,
-                  .public_tokens = public_tokens,
-                  .weight_bytes  = model.device_bytes(),
-                  .max_positions = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds   = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH)} {
+          traits_{.hidden            = c_.hidden_size,
+                  .output_rows       = c_.vocab_size,
+                  .public_tokens     = public_tokens,
+                  .suppressed_tokens = std::move(suppressed_tokens),
+                  .weight_bytes      = model.device_bytes(),
+                  .max_positions     = static_cast<std::uint64_t>(c_.max_positions),
+                  .copy_rounds = qwen3_5::detail::family_copy_rounds(StateFamily::NemotronH)} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
             throw std::invalid_argument("nemotron_h public token domain exceeds the embedding rows");
         }
@@ -326,7 +327,8 @@ private:
         const Tensor drafts  = core.io.mtp->draft_tokens;
         Tensor logits        = core.io.logits.slice(1, 0, 1);
         Tensor first         = drafts.slice(0, 0, 1);
-        mtp_pass_->propose(core.work, u, logits, first, traits_.public_tokens);
+        mtp_pass_->propose(core.work, u, logits, first, traits_.public_tokens,
+                           traits_.suppressed_tokens);
         if (extent == 1) { return; }
         Tensor positions = core.work.alloc(DType::I32, {1});
         ops::set_i32_scalar(positions, position, s);
@@ -345,7 +347,8 @@ private:
                                {.max_visible_keys = static_cast<std::uint32_t>(position + step),
                                 .max_tokens       = 1},
                                next);
-            mtp_pass_->propose(core.work, next, logits, draft, traits_.public_tokens);
+            mtp_pass_->propose(core.work, next, logits, draft, traits_.public_tokens,
+                               traits_.suppressed_tokens);
             carry = next;
             ops::increment_i32_scalar(positions, s);
         }
@@ -402,7 +405,7 @@ private:
                 CUDA_CHECK(cudaMemcpyAsync(fb.target_hidden.data, normed.data,
                                            fb.target_hidden.bytes(), cudaMemcpyDeviceToDevice, s));
             }
-            program::mtp_verify_accept(fb, frame.sampling, H, columns, traits_.public_tokens,
+            program::mtp_verify_accept(fb, frame.sampling, traits_, columns,
                                        static_cast<std::int32_t>(state.text_cache.max_context()),
                                        state.continuation_hidden_store, core.work, s,
                                        [this](auto& work, const Tensor& hidden, Tensor& logits) {
@@ -432,7 +435,7 @@ private:
                                                     current, s);
             Tensor draft0 = fb.next_drafts.slice(1, 0, 1).view({b});
             mtp_pass_->propose(core.work, current, fb.proposal_logits, draft0,
-                               traits_.public_tokens);
+                               traits_.public_tokens, traits_.suppressed_tokens);
             for (std::uint32_t step = 0; step + 1 < k; ++step) {
                 const auto i          = static_cast<std::int32_t>(step);
                 const Tensor previous = fb.next_drafts.slice(1, i, 1).view({b});
@@ -445,7 +448,7 @@ private:
                     {.max_visible_keys = envelopes.ar[step].max_visible_keys, .max_tokens = 1},
                     spare);
                 mtp_pass_->propose(core.work, spare, fb.proposal_logits, next,
-                                   traits_.public_tokens);
+                                   traits_.public_tokens, traits_.suppressed_tokens);
                 std::swap(current, spare);
             }
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
@@ -722,10 +725,10 @@ WorkspacePlan workspace_plan(const Model& model, const MtpWeights* mtp, std::int
 
 std::unique_ptr<const ModelExecution>
 make_program_execution(const Model& model, const MtpWeights* mtp, DeviceContext& device,
-                       std::int32_t public_tokens, ActivationMode activations,
-                       EnginePurpose purpose) {
-    return std::make_unique<const NemotronExecution>(model, mtp, device, public_tokens,
-                                                     activations, purpose);
+                       std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                       ActivationMode activations, EnginePurpose purpose) {
+    return std::make_unique<const NemotronExecution>(
+        model, mtp, device, public_tokens, std::move(suppressed_tokens), activations, purpose);
 }
 
 } // namespace ninferno::models::nemotron_h

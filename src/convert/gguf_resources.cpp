@@ -651,6 +651,10 @@ RebuiltResources frontend_resources(const GgufFile& file, bool texts) {
     }
     generation["eos_token_id"] = stops.size() == 1 ? stops[0] : stops;
     if (pad) { generation["pad_token_id"] = *pad; }
+    // The tokens the model may never generate (Gemma 4 12B's audio markers).
+    if (const auto listed = file.array<int>("tokenizer.ggml.suppress_tokens"); !listed.empty()) {
+        generation["suppress_tokens"] = listed;
+    }
     for (const auto& [key, field] : {std::pair{"general.sampling.top_k", "top_k"},
                                      std::pair{"general.sampling.top_p", "top_p"},
                                      std::pair{"general.sampling.min_p", "min_p"},

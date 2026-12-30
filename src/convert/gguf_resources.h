@@ -12,8 +12,8 @@
 //                              merges from the piece scores, byte fallback, U+2581 space prefix)
 //   tokenizer_config.json   <- added tokens (CONTROL -> special, USER_DEFINED -> not), and the
 //                              bos/eos/pad/unk token strings
-//   generation_config.json  <- tokenizer.ggml.{bos,eos,eot,eom,padding}_token_id and
-//                              general.sampling.*
+//   generation_config.json  <- tokenizer.ggml.{bos,eos,eot,eom,padding}_token_id,
+//                              tokenizer.ggml.suppress_tokens and general.sampling.*
 //
 // What llama.cpp's converter did not keep cannot come back: it marks an added token CONTROL when
 // it looks special ("<|...|>") even if the Hugging Face tokenizer called it not special, and it
