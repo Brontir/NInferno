@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": 459,
-  "published": "2026-12-29",
+  "version": 460,
+  "published": "2026-12-30",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
     "mtp": {
@@ -14559,6 +14559,9 @@
       "drafters": {
         "dflash2": "RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
       },
+      "answers_for": {
+        "dflash2": "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B@4f54d2e66098c7875f8a507e6e45e29dc35318e8"
+      },
       "lab_board": "0x2204",
       "round_facts": {
         "target": {
@@ -23512,6 +23515,9 @@
       },
       "drafters": {
         "dflash2": "RadixArk/Qwen4-35B-A3B-Dflash2@cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+      },
+      "answers_for": {
+        "dflash2": "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B@4f54d2e66098c7875f8a507e6e45e29dc35318e8"
       },
       "lab_board": "0x2B85",
       "round_facts": {

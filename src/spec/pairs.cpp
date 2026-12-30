@@ -137,6 +137,7 @@ nlohmann::json pair_json(const MeasuredPair& pair) {
              {"engine", pair.engine},       {"target_bits", pair.target_bits},
              {"generation", pair.generation}, {"tune", to_json(pair.tune)}};
     if (!pair.drafters.empty()) { out["drafters"] = pair.drafters; }
+    if (!pair.answers_for.empty()) { out["answers_for"] = pair.answers_for; }
     if (pair.round_facts) { out["round_facts"] = round_facts_json(*pair.round_facts); }
     if (pair.lab_board != 0) {
         char id[16];
@@ -157,6 +158,9 @@ MeasuredPair parse_pair(const nlohmann::json& doc) {
         out.tune        = profile_from_json(doc.at("tune"));
         if (const auto it = doc.find("drafters"); it != doc.end()) {
             out.drafters = it->get<std::map<std::string, std::string>>();
+        }
+        if (const auto it = doc.find("answers_for"); it != doc.end()) {
+            out.answers_for = it->get<std::map<std::string, std::string>>();
         }
         if (const auto it = doc.find("round_facts"); it != doc.end()) {
             out.round_facts = parse_round_facts(*it);
@@ -1162,6 +1166,19 @@ struct PairQuery {
     std::set<Mode> modes;
 };
 
+// Whether the pair's record of `kind` is one of the drafter `id` (repo@revision): it was measured
+// with it, or answers for it (MeasuredPair::answers_for). nullopt: the pair names no drafter of the
+// kind (built into the target, or not recorded).
+std::optional<bool> records_drafter(const MeasuredPair& pair, const std::string& kind,
+                                    std::string_view id) {
+    const auto measured = pair.drafters.find(kind);
+    if (measured == pair.drafters.end()) { return std::nullopt; }
+    const HubRevision asked = HubRevision::parse(id);
+    if (HubRevision::parse(measured->second).same_as(asked)) { return true; }
+    const auto stands = pair.answers_for.find(kind);
+    return stands != pair.answers_for.end() && HubRevision::parse(stands->second).same_as(asked);
+}
+
 // A pair's measurements over the drafters the query's target carries only: nullopt where another
 // engine measured it, or other drafters only.
 std::optional<MeasuredPair> carried_of(const MeasuredPair& pair, const PairQuery& query) {
@@ -1170,11 +1187,7 @@ std::optional<MeasuredPair> carried_of(const MeasuredPair& pair, const PairQuery
     // A kind measured with another drafter than the one attached: not measured for it.
     std::set<Mode> carried = query.modes;
     for (const auto& [kind, id] : query.attached) {
-        const auto measured = p.drafters.find(kind);
-        if (measured == p.drafters.end() ||
-            HubRevision::parse(measured->second).same_as(HubRevision::parse(id))) {
-            continue;
-        }
+        if (records_drafter(p, kind, id).value_or(true)) { continue; }
         if (const auto mode = drafter_kind_mode(kind)) { carried.erase(*mode); }
     }
     std::erase_if(p.tune.measurements, [&](const Measurement& m) {
@@ -1318,9 +1331,8 @@ std::optional<RoundFacts> group_facts(const std::vector<const MeasuredPair*>& gr
     const auto attached = query.attached.find(kind);
     if (!facts || attached == query.attached.end()) { return facts; }
     for (const auto* pair : group) {
-        const auto drafted = pair->drafters.find(kind);
-        if (pair->round_facts && drafted != pair->drafters.end() &&
-            HubRevision::parse(drafted->second).same_as(HubRevision::parse(attached->second))) {
+        if (pair->round_facts &&
+            records_drafter(*pair, kind, attached->second).value_or(false)) {
             return facts_beside(*facts, *pair->round_facts);
         }
     }

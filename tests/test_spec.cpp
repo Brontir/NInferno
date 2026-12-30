@@ -981,7 +981,7 @@ int test_select_published() {
 // The source identity (artifact/source_identity.h): a digest of what an artifact was converted
 // from and how, the same for every conversion of the same sources, moved by each part.
 // Qwen4-35B-A3B: its own engine name (the Qwen 3.6 MoE geometry it shares must not take that
-// model's drafters), its MTP block and the RadixArk DFlash2 drafter, both served.
+// model's drafters), its MTP block and the DBlaze-FT DFlash2 drafter, both served.
 int test_qwen4_entry() {
     int failures = 0;
     failures += check(engine_for_architecture("Qwen4MoeForConditionalGeneration") == "qwen4" &&
@@ -997,11 +997,11 @@ int test_qwen4_entry() {
     if (model == nullptr) { return failures; }
     bool dflash2 = false, mtp = false;
     for (const auto& d : model->drafters) {
-        dflash2 = dflash2 || (d.kind == "dflash2" && d.repo == "RadixArk/Qwen4-35B-A3B-Dflash2" &&
+        dflash2 = dflash2 || (d.kind == "dflash2" && d.repo == "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B" &&
                               d.component == "dflash2");
         mtp     = mtp || (d.kind == "mtp" && d.component == "mtp");
     }
-    failures += check(dflash2 && mtp, "Qwen4 drafters: mtp and the RadixArk DFlash2");
+    failures += check(dflash2 && mtp, "Qwen4 drafters: mtp and the DBlaze-FT DFlash2");
     failures += check(registry.supported("dflash2", "qwen4") && registry.supported("mtp", "qwen4"),
                       "the qwen4 engine serves both");
     const Geometry shape{2048, 40, 248320};
