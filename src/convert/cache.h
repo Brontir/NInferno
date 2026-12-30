@@ -62,7 +62,9 @@ namespace ninferno::convert {
 //    GGUF whose first experts are not NVFP4 are converted again.
 // 15: experts whose gates and ups have two formats are stored as two banks (a matrix each before,
 //    which no start could read): only artifacts from a GGUF with such a layer are converted again.
-inline constexpr int kCacheRevision = 15;
+// 16: generation_config.json keeps a GGUF's suppress_tokens: only artifacts of Gemma 4 12B, the one
+//    model whose files have the key, from a GGUF are converted again.
+inline constexpr int kCacheRevision = 16;
 
 // The epoch of the cached conversions: the newest revision whose artifacts an older release would
 // misread. An older release serves an artifact stamped at or above its own revision as it is, so

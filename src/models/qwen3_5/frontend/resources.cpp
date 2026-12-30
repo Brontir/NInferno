@@ -4,6 +4,10 @@
 #include "text/kept_build.h"
 #include "text/tokenizer_ids.h"
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <utility>
@@ -21,6 +25,27 @@ shared_tokenizer(const frontend::TokenizerResources& files) {
 }
 
 } // namespace
+
+std::vector<TokenId> suppressed_tokens(std::string_view generation_config_json,
+                                       std::int32_t public_tokens) {
+    std::vector<TokenId> out;
+    const auto config = nlohmann::json::parse(generation_config_json, nullptr, false);
+    auto listed =
+        config.is_object() ? config.value("suppress_tokens", nlohmann::json()) : nlohmann::json();
+    if (const char* also = std::getenv("NINFERNO_DEBUG_SUPPRESS_TOKENS"); also != nullptr) {
+        listed = nlohmann::json::parse(also, nullptr, false);
+    }
+    if (!listed.is_array()) { return out; }
+    for (const auto& id : listed) {
+        if (!id.is_number_integer()) { continue; }
+        const auto token = id.get<std::int64_t>();
+        if (token >= 0 && token < public_tokens &&
+            std::find(out.begin(), out.end(), token) == out.end()) {
+            out.push_back(static_cast<TokenId>(token));
+        }
+    }
+    return out;
+}
 
 void attach_qwen3_5_tokenizer(FrontendResources& resources) {
     resources.tokenizer = shared_tokenizer(
