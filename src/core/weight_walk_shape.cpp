@@ -22,13 +22,11 @@ std::optional<WeightWalkShape> weight_walk_rule(const DeviceClass& board) noexce
                            .trial = 96};
 }
 
-std::size_t walk_reach(std::span<const WalkReads> calls, double window) noexcept {
-    // Beside the companion the other kernels of a gap run some 5 % longer, and it saves some 8 % of
-    // the time of what it reads ahead.
-    constexpr double kGapForTail = 1.5;
+std::size_t walk_reach(std::span<const WalkReads> calls, double dense, double window) noexcept {
     for (std::size_t i = 1; i < calls.size(); ++i) {
-        const double gap = calls[i].others - calls[i - 1].others;
-        if (gap > 2 * window && gap > kGapForTail * (calls.back().after - calls[i].before)) {
+        const double held = calls[i - 1].dense;
+        if (calls[i].dense - held > 2 * window &&
+            dense - held > calls.back().after - calls[i].before) {
             return i;
         }
     }
