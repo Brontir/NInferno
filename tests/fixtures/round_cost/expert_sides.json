@@ -1,0 +1,7 @@
+{"note": "The experts each column of a verify call adds to those the columns before it read (DECISIONS 303), one request: `chain` columns of the pending token and its drafts, the rest side drafts, the mean over the layers and over `calls` calls. Forty questions of 64 tokens on an RTX 4070 Ti SUPER, a fixed chain, the ids of a call's assignments read back from the server's own eager rounds. Of a layer's `experts`, a token routes to `used`. A chain may give a column of its own to a side draft (choose_draft_columns), so its last ones are now and then one.",
+"rows": [
+{"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ3_XXS", "experts": 128, "used": 8, "chain": 4, "calls": 24390, "added": [8.00, 4.50, 3.54, 2.91, 1.60, 1.23, 1.15, 0.99]},
+{"model": "unsloth/gemma-4-26B-A4B-it-GGUF UD-IQ3_XXS", "experts": 128, "used": 8, "chain": 2, "calls": 39150, "added": [8.00, 4.48, 2.43, 1.79, 1.50, 1.29, 1.14, 0.98]},
+{"model": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-IQ3_XXS", "experts": 256, "used": 8, "chain": 4, "calls": 34727, "added": [8.00, 4.76, 3.91, 3.20, 2.40, 1.81]},
+{"model": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-IQ3_XXS", "experts": 256, "used": 8, "chain": 4, "calls": 33948, "added": [8.00, 4.70, 3.92, 3.26, 2.39, 1.80, 1.59, 1.48]},
+{"model": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF UD-IQ3_XXS", "experts": 256, "used": 8, "chain": 2, "calls": 53505, "added": [8.00, 4.81, 3.16, 2.29, 1.95, 1.65, 1.47, 1.32]}]}

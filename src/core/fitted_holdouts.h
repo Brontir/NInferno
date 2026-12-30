@@ -590,6 +590,15 @@ inline constexpr Holdout h_moe_spread = Holdout::checked(
     "distinct experts read / the law's, rms over the calls' means", "9.8 %",
     "tests/test_spec_step_exam.cpp");
 
+// The experts a side draft reads: a share of a row of its chain, one for every model.
+inline constexpr Holdout h_moe_sides = Holdout::checked(
+    "the experts that verify calls of one request select, one to six side drafts beside chains of "
+    "one and three drafts, Gemma 4 26B and Qwen3.6 35B "
+    "(tests/fixtures/round_cost/expert_sides.json)",
+    "each model in turn left out of the fit",
+    "distinct experts over the chain's alone / the law's, rms over the calls' means", "4.9 %",
+    "tests/test_spec_step_exam.cpp");
+
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},
     {kRoundCost, "kLaunches", h_launches},
@@ -598,6 +607,7 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kRoundCost, "kRecurrentRow", h_step},
     {kMoeSpread, "kMoePopularity", h_moe_spread},
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
+    {kMoeSpread, "kMoeSideRow", h_moe_sides},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {

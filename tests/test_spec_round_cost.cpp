@@ -273,9 +273,10 @@ int main() {
                "a MoE's plain step in seconds");
         const auto deep   = prices.terms(config("mtp:5")),
                    beside = prices.terms(config("mtp:3"), {}, 1, 2);
-        expect(beside && near(beside->experts, deep->experts) &&
-                   near(beside->expert_row, deep->expert_row) && beside->matrices < deep->matrices,
-               "side drafts of a MoE read experts as as many drafts more do, without their steps");
+        expect(beside && near(beside->expert_row, deep->expert_row) &&
+                   beside->experts > prices.terms(config("mtp:3"))->experts &&
+                   beside->experts < deep->experts,
+               "a side draft decodes as a draft more does and reads fewer experts");
         sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
             return g.expert ? 0.0 : toy_ns(g, rows);
         });

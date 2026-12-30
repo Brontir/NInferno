@@ -155,7 +155,9 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                 chain.k          = static_cast<std::int32_t>(k) + 1;
                 for (std::size_t m = 0; m < stopped->second[k].size(); ++m) {
                     double& over = stopped->second[k][m];
-                    over         = (over * round + missed(chain, double(k + 1 + m))) / whole;
+                    over         = (over * round +
+                            missed(chain, moe_chain_rows(double(k + 1 + m), double(m)))) /
+                           whole;
                 }
             }
         }

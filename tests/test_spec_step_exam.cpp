@@ -51,6 +51,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <string>
@@ -853,6 +854,73 @@ void exam_spread(bool full) {
 
 } // namespace
 
+// The experts side drafts add to a call (tests/fixtures/round_cost/expert_sides.json), over those
+// of its chain, against moe_chain_rows.
+void exam_side_rows() {
+    struct Cell {
+        std::string model;
+        double pick = 0, chain = 0, sides = 0, over = 0;
+    };
+
+    std::vector<Cell> cells;
+    std::set<std::string> models;
+    const auto routed = fixture("expert_sides.json");
+    for (const auto& row : routed.at("rows")) {
+        const auto added = row.at("added").get<std::vector<double>>();
+        const auto chain = row.at("chain").get<std::size_t>();
+        const double own =
+            std::accumulate(added.begin(), added.begin() + std::ptrdiff_t(chain), 0.0);
+        double read = own;
+        for (std::size_t at = chain; at < added.size(); ++at) {
+            read += added[at];
+            cells.push_back({.model = row.at("model").get<std::string>(),
+                             .pick = row.at("used").get<double>() / row.at("experts").get<double>(),
+                             .chain = double(chain),
+                             .sides = double(at + 1 - chain),
+                             .over  = read / own});
+        }
+        models.insert(row.at("model").get<std::string>());
+    }
+    // As moe_chain_rows with `share` for kMoeSideRow; `out`: without the calls of that model.
+    const auto off = [&](double share, const std::string& only, const std::string& out) {
+        double sum = 0, n = 0;
+        for (const Cell& c : cells) {
+            if ((!only.empty() && c.model != only) || c.model == out) { continue; }
+            const double priced = sp::moe_call_spread(c.pick, c.chain + share * c.sides) /
+                                  sp::moe_call_spread(c.pick, c.chain);
+            sum += std::pow(std::log(c.over / priced), 2);
+            n += 1;
+        }
+        return 100 * std::sqrt(sum / n);
+    };
+    const auto fit = [&](const std::string& out) {
+        double best = 1;
+        for (double share = 0.05; share < 1.2; share += 0.005) {
+            if (off(share, "", out) < off(best, "", out)) { best = share; }
+        }
+        return best;
+    };
+    const double shipped = off(sp::kMoeSideRow, "", ""), best = fit("");
+    double unseen = 0;
+    for (const auto& model : models) {
+        const double out = off(fit(model), model, "");
+        unseen += out * out *
+                  double(std::ranges::count(cells, model, [](const Cell& c) { return c.model; }));
+    }
+    unseen = std::sqrt(unseen / double(cells.size()));
+    std::printf("the experts side drafts add, %zu calls of %zu models: %.1f %% off, %.1f %% at a "
+                "refit (kMoeSideRow %.2f), %.1f %% for a model left out of it, %.1f %% where each "
+                "is a row of the chain\n",
+                cells.size(), models.size(), shipped, off(best, "", ""), best, unseen,
+                off(1, "", ""));
+    expect(shipped - off(best, "", "") < kRefitGain,
+           "kMoeSideRow of spec/moe_spread.h is not these calls' fit");
+    const double recorded = std::atof(std::string(ninferno::fitted::h_moe_sides.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of the experts a side draft reads states another error "
+           "(h_moe_sides, core/fitted_holdouts.h)");
+}
+
 // The small kernels beside the matrices, off profiles of plain steps: what is left of a step less
 // its matrices and what the constants a and r price, in empty graph nodes a matrix.
 void exam_launches(bool full) {
@@ -1112,6 +1180,7 @@ int main(int argc, char** argv) {
     report("a start", starts(), kStartMeanLoss, kStartWorstLoss, full);
     exam_launches(full);
     exam_spread(full);
+    exam_side_rows();
     exam_activations();
     exam_widths();
     exam_formats();

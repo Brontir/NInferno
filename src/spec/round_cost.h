@@ -141,7 +141,7 @@ struct RoundFacts {
 [[nodiscard]] double moe_read_fraction(const PassFacts& pass, std::int32_t rows) noexcept;
 // The same over `streams` requests of `rows` rows each, decoded together (#303): the rows of one
 // request route alike, different requests' less so.
-[[nodiscard]] double moe_read_fraction(const PassFacts& pass, std::int32_t rows,
+[[nodiscard]] double moe_read_fraction(const PassFacts& pass, double rows,
                                        std::int32_t streams) noexcept;
 
 // The law's constants. b is the profiles' (the median of their boards and models). The others are

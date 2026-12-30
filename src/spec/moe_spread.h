@@ -45,6 +45,18 @@ inline constexpr double kMoeRowPower   = 0.77;
     return (1 - unread) / pick;
 }
 
+// A side draft stands at the place of a draft of its chain, and routes much as that one does: it
+// reads as many new experts as this share of a row of the chain. Fitted on the experts that verify
+// calls selected beside chains of one and three drafts in Gemma 4 26B and Qwen3.6 35B
+// (tests/fixtures/round_cost/expert_sides.json, tests/test_spec_step_exam.cpp).
+inline constexpr double kMoeSideRow = 0.53;
+
+// The rows of the chain that read as many experts as `rows` of a request, `sides` of them side
+// drafts.
+[[nodiscard]] inline double moe_chain_rows(double rows, double sides) noexcept {
+    return rows - (1 - kMoeSideRow) * sides;
+}
+
 // The rows a tile of an expert's grouped kernel takes at most.
 inline constexpr std::int32_t kMoeTileRows = 8;
 
