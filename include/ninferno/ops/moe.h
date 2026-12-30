@@ -214,10 +214,10 @@ struct MoeWeights {
     void* fetch_box                  = nullptr;
     const std::uint8_t* fetch_bounce = nullptr;
     unsigned* fetch_state            = nullptr;
-    /// A gated bank whose gate and up rows have two formats (a GGUF mixed tensor by tensor: unsloth's
-    /// Qwen4 IQ1 and IQ2 files): gate_up then holds the gate rows alone, [E * F, K], and this one the
-    /// up rows, likewise. The first stage runs as two launches. Formats of GGUF tensors only; no
-    /// expert biases and no relocation.
+    /// A gated bank whose gate and up rows have two formats (a GGUF mixed tensor by tensor:
+    /// unsloth's Qwen4 IQ1 and IQ2 files): gate_up then holds the gate rows alone, [E * F, K], and
+    /// this one the up rows, likewise. The first stage runs as two launches. Formats of GGUF
+    /// tensors only; no expert biases and no relocation.
     Weight up;
 };
 

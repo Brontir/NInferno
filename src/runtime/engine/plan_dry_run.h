@@ -261,9 +261,9 @@ struct PlanLinear {
 // gguf_expert_policy); A16Only where either bank, or any object of a bank, is known A16 (#796);
 // else Unknown where a bank records none, or the recipe or the weights' bytes
 // decide (a GGUF NVFP4 bank with an activation divisor, Gemma 4's MXFP4 experts). A layer whose
-// banks are not read whole (a format not parsed, a bank missing) is one kind with empty formats (and
-// Unknown policy): the query is not asked for it, and its bytes are priced as an unknown route. A
-// layer whose gates and ups have two formats names the second in up_format (else empty).
+// banks are not read whole (a format not parsed, a bank missing) is one kind with empty formats
+// (and Unknown policy): the query is not asked for it, and its bytes are priced as an unknown
+// route. A layer whose gates and ups have two formats names the second in up_format (else empty).
 enum class PlanExpertPolicy : std::uint8_t { Unknown, A16Only, AllowA8, AllowA4 };
 
 struct PlanExpertLayers {

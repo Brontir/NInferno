@@ -524,8 +524,8 @@ bool reference_token(const Case& c, const Layer& l, const std::vector<double>& x
             }
             if (c.up) {
                 const int row = e * F + i;
-                mid[i]        = round_bf16(
-                    act_halves(c.config, dot(l.gate_up, row, xe), dot(l.up, row, xe)));
+                mid[i] =
+                    round_bf16(act_halves(c.config, dot(l.gate_up, row, xe), dot(l.up, row, xe)));
                 continue;
             }
             const int gr = e * 2 * F + (interleaved ? 2 * i : i);
@@ -3313,12 +3313,14 @@ int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
 // pairs are those of unsloth's Qwen4 35B files of 28 December 2026 and wider ones a GGUF may mix.
 int check_halves() {
     int failures = 0;
+
     struct Pair {
         const char* name;
         QType gate, up, down;
         ops::MoeActivation activation = ops::MoeActivation::SwiGlu;
         bool frag                     = false;
     };
+
     const std::vector<Pair> pairs{
         {"iq2_xxs+iq2_xs", QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS, QType::GGML_IQ2_XS},
         {"iq2_s+iq3_s", QType::GGML_IQ2_S, QType::GGML_IQ3_S, QType::GGML_IQ3_XXS},
@@ -3338,17 +3340,17 @@ int check_halves() {
     std::uint32_t seed = 900U;
     for (const Pair& p : pairs) {
         Case c;
-        c.label   = std::string("two formats ") + p.name + " E64 k8";
-        c.experts = 64;
-        c.top_k   = 8;
-        c.hidden  = 1024;
-        c.inter   = 512;
-        c.shared_inter   = p.activation == ops::MoeActivation::SwiGlu ? 512 : 0;
-        c.gate_up        = p.gate;
-        c.up             = p.up;
-        c.down           = p.down;
-        c.frag_experts   = p.frag;
-        c.config.top_k   = 8;
+        c.label             = std::string("two formats ") + p.name + " E64 k8";
+        c.experts           = 64;
+        c.top_k             = 8;
+        c.hidden            = 1024;
+        c.inter             = 512;
+        c.shared_inter      = p.activation == ops::MoeActivation::SwiGlu ? 512 : 0;
+        c.gate_up           = p.gate;
+        c.up                = p.up;
+        c.down              = p.down;
+        c.frag_experts      = p.frag;
+        c.config.top_k      = 8;
         c.config.activation = p.activation;
         if (p.activation == ops::MoeActivation::ClampedSwiGlu) { c.config.limit = 7.0F; }
         if (p.activation == ops::MoeActivation::Situ) {
@@ -3356,8 +3358,8 @@ int check_halves() {
             c.config.limit = 0.75F;
         }
         c.router_bias = c.selection_bias = c.expert_scale = c.expert_bias = false;
-        c.shared_gate = c.shared_inter > 0;
-        c.epilogue    = ops::MoeEpilogue::AddResidual;
+        c.shared_gate                                                     = c.shared_inter > 0;
+        c.epilogue = ops::MoeEpilogue::AddResidual;
         // Decode and verify widths, the streaming ones and a prompt's, A16 then A8.
         failures += check_case(c, ++seed, {1, 2, 5, 8, 17, 40, 70});
         failures += check_invariant_profile(c, ++seed);

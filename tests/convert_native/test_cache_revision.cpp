@@ -136,7 +136,8 @@ void experts_apart(const std::filesystem::path& dir) {
     };
     const std::string gate = R"("text/layers/3/moe/experts/0/gate")";
     const std::string bank = gate + R"(, "text/layers/3/moe/experts/0/up")";
-    check(!cache_current(made("apart", 14, gate)), "experts a matrix at a time are converted again");
+    check(!cache_current(made("apart", 14, gate)),
+          "experts a matrix at a time are converted again");
     check(cache_current(made("bank", 14, bank)), "experts in one bank are current");
     check(cache_current(made("hf", 14, gate, false)), "so are a checkpoint's");
     check(cache_current(made("now", kCacheRevision, gate)), "and those of this revision");

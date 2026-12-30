@@ -670,9 +670,9 @@ bool w4a8_frag_admits(QType qtype) { return ggml_frag_w4a8(qtype); }
 // the A16 register MMA too.
 } // namespace
 MoePlan with_w4a8(MoePlan p, const MoeWeights& w, bool on) {
-    const BankRefusal gate    = w4a8_bank_refusal(w, w.gate_up);
-    const BankRefusal gate_up = halves(w) && gate == BankRefusal::None ? w4a8_bank_refusal(w, w.up)
-                                                                       : gate;
+    const BankRefusal gate = w4a8_bank_refusal(w, w.gate_up);
+    const BankRefusal gate_up =
+        halves(w) && gate == BankRefusal::None ? w4a8_bank_refusal(w, w.up) : gate;
     const BankRefusal down    = w4a8_bank_refusal(w, w.down);
     const bool a4             = gate_up == BankRefusal::Nvfp4A4 || down == BankRefusal::Nvfp4A4;
     p.w4a8_gate_up            = on && !a4 && gate_up == BankRefusal::None;
@@ -703,8 +703,8 @@ bool volta_hmma_admitted(const MoeWeights& w, const Geometry& g) {
         return layout && moe_volta_hmma_codec(codec) &&
                bank.k % moe_volta_hmma_k_multiple(codec) == 0;
     };
-    return admits(w.gate_up) && (!halves(w) || admits(w.up)) && admits(w.down) && g.input % 4 == 0 && g.hidden % 4 == 0 &&
-           g.inter % 4 == 0;
+    return admits(w.gate_up) && (!halves(w) || admits(w.up)) && admits(w.down) &&
+           g.input % 4 == 0 && g.hidden % 4 == 0 && g.inter % 4 == 0;
 }
 
 // The call-level predicate: the band edge on top of the layer's admission. The workspace bound and
@@ -1003,7 +1003,8 @@ bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t token
 }
 
 double expert_bytes_per_weight(const MoeWeights& w) {
-    const double up_bytes = halves(w) ? bank_bytes(w.up) : 0, up = halves(w) ? bank_values(w.up) : 0;
+    const double up_bytes = halves(w) ? bank_bytes(w.up) : 0,
+                 up       = halves(w) ? bank_values(w.up) : 0;
     return (bank_bytes(w.gate_up) + up_bytes + bank_bytes(w.down)) /
            (bank_values(w.gate_up) + up + bank_values(w.down));
 }
@@ -1809,10 +1810,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // Two banks of two formats (MoeWeights::up): the gate's half, then the up's into its output.
     for (const Weight* half : {&w.gate_up, halves(w) ? &w.up : nullptr}) {
         if (half == nullptr) { break; }
-        const Weight& bank = *half;
-        const bool second  = half == &w.up;
+        const Weight& bank     = *half;
+        const bool second      = half == &w.up;
         GemmArgs args     = grouped;
-        args.w            = weight_args(bank);
+        args.w                 = weight_args(bank);
         args.expert_codes      = gate_up_table;
         args.table_experts     = g.experts;
         args.x                 = gate_up_x;
@@ -1820,13 +1821,13 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         args.packed_token = static_cast<const int*>(ws.packed_token.data);
         args.rows         = g.inter;
         const bool gated  = c.activation != MoeActivation::Relu2;
-        args.expert_rows  = gated && !halves(w) ? 2 * g.inter : g.inter;
+        args.expert_rows       = gated && !halves(w) ? 2 * g.inter : g.inter;
         const bool interleaved = gated && c.gate_up_layout == MoeGateUpLayout::Interleaved;
         args.row_step     = interleaved ? 2 : 1;
         args.up_offset    = interleaved ? 1 : g.inter; // GateUp's second set (Up has one)
         args.bias         = w.gate_up_bias.data;
         args.bias_bf16    = w.gate_up_bias.dtype == DType::BF16;
-        args.activation   = static_cast<int>(c.activation) + (second ? kUpHalf : 0);
+        args.activation        = static_cast<int>(c.activation) + (second ? kUpHalf : 0);
         args.relu2_clamp       = c.activation == MoeActivation::Relu2 ? c.relu2_clamp : 0.0F;
         args.alpha        = c.alpha;
         args.limit        = c.limit;
@@ -1842,15 +1843,16 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xh        = ws.x_h.data;
             args.ldxh      = g.input;
             args.sub_tiles = p.job_columns / kVoltaHmmaSlots;
-            launch_moe_volta_hmma(generic::codec_of(bank), is_frag(bank), first, args,
-                                  dim3(blocks(g.inter, kVoltaHmmaRows),
-                                       static_cast<unsigned>(jobs * args.sub_tiles)),
-                                  stream);
+            launch_moe_volta_hmma(
+                generic::codec_of(bank), is_frag(bank), first, args,
+                dim3(blocks(g.inter, kVoltaHmmaRows), static_cast<unsigned>(jobs * args.sub_tiles)),
+                stream);
         } else if (p.w4a8_gate_up) {
             const auto xq  = w4a8_buffers(ws.x_codes, ws.x_scales, ws.x_sums);
             const bool mx  = mx8_banks(w);
             const int rows = moe_w4a8_tile_rows(p.job_columns);
-            const dim3 grid(blocks(g.inter, first == Stage::GateUp ? rows / 2 : rows), static_cast<unsigned>(jobs));
+            const dim3 grid(blocks(g.inter, first == Stage::GateUp ? rows / 2 : rows),
+                            static_cast<unsigned>(jobs));
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, bank);
@@ -1864,8 +1866,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                 if (!second) {
                     launch_moe_w4a8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 }
-                launch_w4a8(generic::codec_of(bank), is_frag(bank), first, args,
-                            xq.view(), grid, stream);
+                launch_w4a8(generic::codec_of(bank), is_frag(bank), first, args, xq.view(), grid,
+                            stream);
             }
         } else if (p.gate_up_r8 >= 0) {
             args.x_codes   = static_cast<const std::int8_t*>(ws.x_codes.data);
@@ -1875,14 +1877,12 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.x_group   = r8_x_group(bank);
             args.r8_lanes  = r8_lanes(bank);
             const int rows = r8_schedule_info(p.gate_up_r8).rows_per_cta() * (32 / args.r8_lanes);
-            launch_r8_gemm(generic::codec_of(bank), is_frag(bank), first, p.gate_up_r8,
-                           r8_slots, args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)),
-                           stream);
+            launch_r8_gemm(generic::codec_of(bank), is_frag(bank), first, p.gate_up_r8, r8_slots,
+                           args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)), stream);
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = sub_tiles(p.gate_up_schedule);
-            launch_gemm(generic::codec_of(bank), is_frag(bank), first,
-                        p.gate_up_schedule, args,
+            launch_gemm(generic::codec_of(bank), is_frag(bank), first, p.gate_up_schedule, args,
                         dim3(blocks(g.inter, s.rows_per_cta()),
                              static_cast<unsigned>(jobs * args.sub_tiles)),
                         stream);
@@ -2100,10 +2100,10 @@ void record_plan(const MoeWeights& w, const MoeConfig& c, std::int32_t t, bool p
                (b.layout == QuantLayout::GgmlFrag ? ".frag" : "");
     };
     const std::int32_t pad = w.gate_up.k - w.router.k;
-    file << bank(w.gate_up) << (halves(w) ? "+" + bank(w.up) : std::string()) << ' '
-         << bank(w.down) << " E" << w.router.n << " k" << c.top_k << " H"
-         << w.router.k << (pad != 0 ? " pad" + std::to_string(pad) : std::string()) << " F"
-         << w.down.k << " p" << static_cast<int>(w.expert_policy) << " T=" << t
+    file << bank(w.gate_up) << (halves(w) ? "+" + bank(w.up) : std::string()) << ' ' << bank(w.down)
+         << " E" << w.router.n << " k" << c.top_k << " H" << w.router.k
+         << (pad != 0 ? " pad" + std::to_string(pad) : std::string()) << " F" << w.down.k << " p"
+         << static_cast<int>(w.expert_policy) << " T=" << t
          << (invariant ? " invariant "
              : prefill ? " prefill "
                        : " speed ")
@@ -2121,7 +2121,8 @@ std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::i
     if (experts <= 0) return 0;
     return static_cast<std::uint64_t>(
         detail::moe::expected_experts_touched(experts, c.top_k, tokens) / experts *
-        (detail::moe::bank_bytes(w.gate_up) + (w.up.qdata != nullptr ? detail::moe::bank_bytes(w.up) : 0.0) +
+        (detail::moe::bank_bytes(w.gate_up) +
+         (w.up.qdata != nullptr ? detail::moe::bank_bytes(w.up) : 0.0) +
          detail::moe::bank_bytes(w.down)));
 }
 
