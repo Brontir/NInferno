@@ -12867,6 +12867,6 @@ A round of 48 rows was priced 30 % above one of 32; served rounds are 12 % longe
 
 The RTX 3090 has the same bounds in both arms: its rows show the scatter.
 
-**The bounds stay.** Without them Gemma 4 12B Q4_K_M loses 12.7 % at two requests on an RTX 2080 Ti and 5.7 % at eight on an RTX 3060. They are one depth for all requests of a round, though: over nine boards mathematics gains 3 to 15 % from more drafts at six to eight requests and prose loses 2 to 4 %. A depth of each request's own under load is the next step.
+**The bounds stay.** Without them Gemma 4 12B Q4_K_M loses 12.7 % at two requests on an RTX 2080 Ti and 5.7 % at eight on an RTX 3060. They are one depth for all requests of a round, though: over nine boards mathematics gains 3 to 15 % from more drafts at six to eight requests and prose loses 2 to 4 %. A depth of each request's own was priced before (#2225): 1 to 4 % at eight requests, since the verify is a rectangle.
 
 **Still without a price.** `w4a8.*` of the minor formats and `tiled.*`, 1 to 3 % of the raced calls; the cheapest priced route stands in for them.
