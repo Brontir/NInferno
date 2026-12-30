@@ -132,7 +132,7 @@ touch is only the tail, and it changes only in `qwen4_qsa_commit`. That commit r
 by what the device accepted. When the request ends inside those tokens (a stop token with accepted
 drafts behind it), the host keeps fewer, and the round's tail commits again from the slot as the round
 found it (`qwen4_recommit_round`: the PLE histories, the trunk's tails and the MTP block's,
-[decision 297](decisions.md)). A prefix-cache snapshot carries
+[decision 299](decisions.md)). A prefix-cache snapshot carries
 the tail with it (as the GDN and conv states); a restored sequence rewrites the pool its next round
 completes.
 

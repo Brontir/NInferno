@@ -12619,6 +12619,7 @@ Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained
 **What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
 
 **Found on the way.** On Qwen4 the state kept behind a generated answer was not the one plain decoding leaves: [297](#297-a-qwen4-turn-that-ends-inside-its-accepted-drafts-commits-its-round-again-3012-rtx-3090).
+**Found on the way.** On Qwen4 the state kept behind a generated answer was not the one plain decoding leaves: [299](#299-a-qwen4-turn-that-ends-inside-its-accepted-drafts-commits-its-round-again-3012-rtx-3090).
 
 ## 297. A prompt runs the publisher's 16-bit attention matrices on int8 where that was measured to pay: Muse Glimmer 1.5 NVFP4 reads prompts 18 to 21 % faster on an RTX 4090, 34 to 42 % on an RTX 5090 (30.12, a real model on two boards)
 
