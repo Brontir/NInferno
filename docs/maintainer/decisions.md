@@ -12831,3 +12831,26 @@ Only Qwen's syntax, in Chat Completions and Messages. A Responses stream has to 
 
 **Where it differs from the answer without a stream.** A parameter written twice counts with its last value, and a call quoted in a long text can be begun and not finished. Both leave unfinished JSON, and what the parser reads, the right call or the text, follows it whole.
 **Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+
+## 304. A staged tile has a price: the output head of a round past 32 rows costs one read of its weight, not two (30.12, eight boards, served pairs on five)
+
+**Question.** Under load the start bounds the drafts of a round (`load bounds`): each depth is weighed by the price of its joint round. On an RTX 4090 Gemma 4 26B-A4B NVFP4 ran three drafts at eight requests, 187.7 tok/s a request, and 198.4 with the bounds off. Why was five too dear?
+
+**Cause.** The bounds stood at 32 rows on every board with a BF16 head. Past them the ranking gives the head to a `staged.*` route, and `route_analyzer::price_ns` knew no such route. `kernel_ns` then took the cheapest it knew: the register MMA, in two passes.
+
+| 262144 x 2816 in BF16 | priced | raced |
+|---|---:|---:|
+| RTX 4090, 32 rows | 1756 us | 1666 us |
+| RTX 4090, 48 rows | 3514 us | 1673 us |
+
+A round of 48 rows was priced 30 % above one of 32; served rounds are 12 % longer.
+
+**Decision.** A staged tile takes the time of one pass of the register MMA's four-tile strip for each 64 tokens (`price_staged`). Both read the weight once, and at BF16's bytes that is their time: over eight boards 64 tokens take 0 to 4 % longer than 32 on matrices of 256 MB and more, at 1.08 to 1.18 times the memory's own time.
+
+**What moves.** Of the starts asked, only those of Gemma 4 NVFP4, whose head is BF16: 26B on the RTX 4090 `2:5,6:4,7:3` -> `2:5`; 12B on the RTX 4070 Ti SUPER the same, on the RTX 5070 Ti `7:3` -> `7:5`, on the RTX 4060 Ti `6:4` -> five. The RTX 3090 keeps its bounds, and rightly: without any it loses 7.2 % at eight requests. GGUF files, Qwen3.8 and Qwen4 keep theirs.
+
+**Served.** (served pairs follow)
+
+**The bounds stay.** Without them Gemma 4 12B Q4_K_M loses 12.7 % at two requests on an RTX 2080 Ti and 5.7 % at eight on an RTX 3060. They are one depth for all requests of a round, though: over nine boards mathematics gains 3 to 15 % from more drafts at six to eight requests and prose loses 2 to 4 %. A depth of each request's own under load is the next step.
+
+**Still without a price.** `w4a8.*` of the minor formats and `tiled.*`, 1 to 3 % of the raced calls; the cheapest priced route stands in for them.
