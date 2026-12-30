@@ -13872,18 +13872,27 @@ A file of one format keeps its speed: Gemma 4 26B UD-IQ3_XXS with a cache of 4,0
 
 **What would reverse it.** Nothing measured; a fourth bank an expert would make the count a list.
 
-## 324. Nemotron-H and Inkling 2 offload their experts too, and the families take the offload from one place (31.12; #1593)
+## 324. Every mixture of experts can keep them in system RAM, and the families take the offload from one place (31.12; #1593)
 
 **Question.** NVIDIA-Nemotron-3.5-Lightning-30B-A3B UD-IQ3_XXS needs 17.5 GiB of Device memory and a card of 16 GB has 15.5 free: the start failed, though a Qwen4 or Gemma 4 mixture of that size starts under
-`--expert-offload auto`. Two loaders put the routed experts in Device memory and nowhere else.
+`--expert-offload auto`. Nemotron-H, Inkling 2, Qwen 3.5 and 3.6 and gpt-oss put the routed experts in Device memory and nowhere else.
 
-**Decision.** Nemotron-H runs the program of Mistral 5 Nano, which knew the offload; its loader binds the experts where the offload wants them now. Inkling 2's does as well, and its program sends the cache its rounds and
-reports its counters. What each family wrote for itself is one header (`models/common/expert_offload.h`): the options, where a routed layer's banks are bound, and the cache with its refusal of NVFP4 banks. `--expert-cpu`
-stays off for Inkling 2, whose activation the CPU pool does not compute. A separate MTP drafter keeps its own experts on the GPU.
+**Decision.** Their loaders bind the experts where the offload wants them, and their programs send the cache its rounds and report its counters. What each family wrote for itself is one header
+(`models/common/expert_offload.h`): the options, where a routed layer's banks are bound, and the cache. gpt-oss's experts have biases: they stay the bank's, and a moved expert adds its own (`moe_bias_row`). `--expert-cpu` stays
+off for Gemma 4, Inkling 2 and gpt-oss, whose activations the CPU pool does not compute. A separate MTP drafter keeps its own experts on the GPU.
 
-**Served**, Nemotron-3.5-Lightning-30B-A3B, ten greedy answers, then four sampled chats, tok/s. RTX 5070 Ti, UD-IQ3_XXS: whole does not start; `--expert-offload auto` (11 GB of experts on the GPU, 90 % of the reads there)
-146 and 186, without speculation 118 and 112. RTX 5090, UD-Q4_K_XL without speculation: whole 460 and 891, with 8,000 MiB of experts on the GPU (69 % of the reads) 64 and 64, and the ten answers are the same word for word.
-Four chats gain nothing there: the time goes into fetching the missing experts over PCIe, and a token of four chats needs about as many as a token of one.
+**Served**, ten greedy answers of 160 tokens, then twelve sampled chats, four at once, tok/s. Where a file also runs whole, the ten answers are the same word for word.
+
+| | whole | experts offloaded |
+|---|---:|---:|
+| Nemotron 30B UD-IQ3_XXS, RTX 5070 Ti, MTP | does not start | `auto` (11 GB held): 146 and 186 |
+| Nemotron 30B UD-Q4_K_XL, RTX 5090, plain | 460 and 891 | 8,000 MiB: 64 and 64 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | does not start | `auto`: 239 and 273 with MTP, 217 and 349 plain |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4060 Ti, plain | 159 and 374 | 4,000 MiB: 109 and 171 |
+| Inkling 2 Mini UD-IQ3_XXS, RTX 5070 Ti, plain | 129 and 273 | 4,000 MiB: 60 and 73 |
+| gpt-oss 20B MXFP4, RTX 5070 Ti, plain | 275 and 547 | 6,000 MiB: 118 |
+
+Where few experts are held, four chats gain nothing: the time goes into fetching the missing ones over PCIe, and a token of four chats needs about as many as a token of one.
 
 **What would reverse it.** Nothing measured.
 
@@ -13897,6 +13906,37 @@ Four chats gain nothing there: the time goes into fetching the missing experts o
 The codes and the scales move as two planes. The scales lie in tiles of 128 rows, so an expert must be whole tiles; one that is not is refused at the start with that reason (Nemotron 3.5 30B in NVFP4: 1,856 rows). While experts are
 offloaded, Qwen's mixtures run the generic expert Op at every width, since the fused one reads its experts in Device memory. A job of a bank that does not move compiles from the same code as before.
 
-@@TABLE@@
+**Served** under `--expert-offload auto`, as in 324, tok/s; none of these starts whole on its card.
+
+| | one request | four |
+|---|---:|---:|
+| Qwen4 35B NVFP4, RTX 5070 Ti, MTP | 139 | 232 |
+| Gemma 4 26B NVFP4, RTX 4060 Ti, MTP | 124 | 205 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti, MTP | 239 | 273 |
 
 **What would reverse it.** Nothing measured.
+
+## 326. The experts' cache holds the same share of every layer, and leaves each lane its context (31.12, Qwen3.6 35B NVFP4 on an RTX 5070 Ti)
+
+**Question.** With its MTP head this model decoded 149 tokens a second at one request under `--expert-offload auto` and 217 without it. The price had promised 1.3 times the plain speed.
+
+**Cause.** The publisher left the MTP block's experts in 16 bits, 3.6 times the bytes of the others. The cache split its bytes evenly over the layers, so that block held 40 of its 256 experts and missed nearly every one: by nsys
+2.8 ms of copying in each of the three drafter passes of a round, where a whole plain step takes 4.6.
+
+**Decision.** *The same share of every layer's experts*, not the same bytes. A miss costs its expert's bytes and a slot takes them, so per byte only how often an expert is asked for counts, and that is about the same in every layer.
+At equal formats nothing changes.
+
+*A pool of a full request a lane.* The automatic size left the KV pool one context of the asked length for all lanes, and the pool rule then dropped the drafter for want of room. It leaves each lane 16,384 tokens now, the longest
+request of the rule's mix (or the asked context, where that is shorter). Here that is 530 MiB of 11,190.
+
+**Served**, ten greedy answers and four sampled chats at once, tok/s:
+
+| | one request | four |
+|---|---:|---:|
+| MTP, the same bytes a layer | 149 | 213 |
+| MTP, the same share | 239 | 273 |
+| plain | 217 | 349 |
+
+@@LAW@@
+
+**What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
