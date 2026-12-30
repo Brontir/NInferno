@@ -830,7 +830,7 @@ void test_planned_draft_head() {
     check(rows.q4, "of a Q6_K head, in Q4");
     // A table that stays in host memory is read by the row, by no pass whole (Qwen4's per-layer
     // token embeddings): the file with one keeps the rows of the file without.
-    pr::PlanSourceFacts with_table = facts;
+    pr::PlanSourceFacts with_table    = facts;
     with_table.model.host_table_bytes = 11520258048;
     with_table.model.weight_bytes += with_table.model.host_table_bytes;
     const pr::SpeculationSubject beside = subject_of(with_table);

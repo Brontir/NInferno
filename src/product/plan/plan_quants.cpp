@@ -261,8 +261,7 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
             read_bytes > 2 * m.head_bytes ? read_bytes - 2 * m.head_bytes : read_bytes);
         const double hidden     = static_cast<double>(m.hidden);
         const double projection =
-            2 * hidden * hidden *
-            m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
+            2 * hidden * hidden * m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
         mtp_bytes = trunk / static_cast<double>(facts.shape.num_hidden_layers) + projection;
     }
     // A MoE MTP layer's routed experts are read as its one row routes them (the converter's
