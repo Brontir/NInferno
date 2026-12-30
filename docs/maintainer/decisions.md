@@ -12751,7 +12751,6 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 Checks of 12,000 tokens beside the turns of a conversation on the 9B: 4,665 tokens read and 784 ms a check before (ten checks), 363 tokens and 109 ms after (sixteen). The conversation's own turns reuse as much as before. The checks were written after the installed client's code, not recorded from it.
 
 **Left.** Requests alike inside one User message have no common boundary to capture and read it each, as before.
-
 ## 301. A stream sends the arguments of a long tool call while the model writes them (30.12, RTX 3090)
 
 **Question.** A call was sent once it was complete, so a file of 5,000 bytes was silence and then all of it. Can its arguments be sent as they are written, though the parser reads the output whole on purpose? A value may hold the syntax's own tags, and a file cut at the wrong one must never be written as if it were whole.
