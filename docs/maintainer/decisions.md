@@ -13603,13 +13603,13 @@ A format alone is off by about one latency. The walk is an upper bound: a regist
 
 The engine's own formats stand 6 to 8 % too low under the same law.
 
-**The step exam**, bounds untouched, in builds for sm_75, 86, 89 and 120a:
+**The step exam**, bounds untouched (the build for sm_89):
 
 | | before | now |
 |---|---:|---:|
-| 1,262 cells, off within a group | 3.00 % | 2.90 % |
-| off in their level | 5.85 % | 5.73 % |
-| a board left out, 240 choices lose, mean and at worst | 0.26 %, 3.6 % | 0.21 %, 3.4 % |
+| 1,262 cells, off within a group | 3.00 % | 2.91 % |
+| off in their level | 5.85 % | 5.68 % |
+| a board left out, 240 choices lose, mean and at worst | 0.26 %, 3.6 % | 0.20 %, 3.0 % |
 | exact rounds of Gemma 4 26B UD-Q4_K_XL, RTX 4090, level (24 cells) | +23 % | +6 % |
 | exact rounds of Qwen3.6 35B UD-IQ3_XXS, RTX 5070 Ti, level (16 cells) | +9 % | +16 % |
 
@@ -13617,21 +13617,45 @@ Gemma's cells stood apart under #1310 and are judged with the others again. The 
 
 A common factor on the law was tried, because it stands about a tenth too low on the raced calls: at 1.05 nothing improves, from 1.10 on the exam fails.
 
-**Plans.** Twenty models on nine boards at 1, 2, 4 and 8 requests, in the default and the exact mode, 1,440 starts: the depth at that count moves in 46, the side drafts alone in 35.
+**Plans.** Twenty models on nine boards at 1, 2, 4 and 8 requests, in the default and the exact mode, 1,440 starts: the depth at that count moves in 44, the side drafts alone in 35 (with the lookups below).
 
 **Served.** Forty chat questions, greedy, a server an arm, in the order before, now, now, before; tokens a second a request:
 
-| | requests | drafts before, now | before | now | |
+| the queue law without the lookups below | requests | drafts before, now | before | now | |
 |---|---:|---|---:|---:|---:|
 | RTX 2080 Ti, Qwen3.5 9B Q4_K_M | 4 | 3, 1 | 120.0, 121.5 | 121.3, 121.5 | +0.5 % |
 | | 8 | 1, 3 | 81.7, 81.8 | 86.3, 85.8 | +5.3 % |
 | RTX 3090, Qwen3.5 9B Q4_K_M | 2 | 5, 4 | 292.4, 291.3 | 297.1, 295.9 | +1.6 % |
+| | 8 | 3, 2 | 204.9, 205.5 | 203.2, 203.5 | -0.9 % |
 | RTX 3090, Gemma 4 26B Q4_K_XL | 4 | the side drafts | 199.0, 199.6 | 200.0, 198.2 | -0.1 % |
 | | 8 | 3, 4 | 143.4, 142.0 | 141.8, 141.1 | -0.9 % |
 | RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS | 1 | DFlash2 7, MTP 3 | 81.2, 81.0 | 79.2, 79.3 | **-2.3 %** |
 | | 2 | MTP 3, MTP 1 | 55.9, 55.9 | 51.5, 51.2 | **-8 %** |
 
-**The 27B on the RTX 2080 Ti loses, and the rows beside the priced one are why.** A call of eight rows takes 1.37 times one of four there, in the races and in the served rounds alike. The queue law says 1.59, the round law said 1.13. Eight rows stand 10 % too low, as everything does on that board. Four rows stand 22 % too low, because they run on R8 and `ggml_vec`: on an RTX 2080 Ti those two and `ggml_mmq` are priced 18 to 34 % too low for the blocks with a codebook (IQ1 to IQ3; R8 up to four rows) and 3 to 17 % for the others. That was so before; two errors of one size hid each other. The time of the integer pipe, which decodes a codebook, was tried as the missing bound: it mends R8 at one row (-28 to -10 %), changes nothing in `ggml_vec` and `ggml_mmq`, and with it the exam fails (#2302).
+**A codebook's lookups.** The queue law alone lost the last two rows, and the fault was not in it. A call of eight rows takes 1.37 times one of four there, raced and served; the queue law beside the old neighbours said 1.58, the round law 1.13. Eight rows stood 10 % too low, as that board does. Four stood 22 % too low, because they run on `ggml_vec` and R8, and those two were priced 18 to 28 % too low for the blocks with a codebook (IQ1 to IQ3) at four rows and fewer. Two errors had hidden each other.
+
+`ggml_vec` keeps the codebook in shared memory, as R8 does below sm_80. Its price charged a lookup as if the 32 lanes never met; R8's charged nothing. The lanes read entries that have nothing to do with each other, several fall into one bank, and each row of a bank takes a wavefront of its own. Counters of calls of 17408 x 5120 at four rows on the RTX 2080 Ti:
+
+| | wavefronts a lookup: counted | computed | the load unit held, at 2 clocks a wavefront | issue | integer pipe |
+|---|---:|---:|---:|---:|---:|
+| IQ2_XXS, `ggml_vec` | 5.84 | 5.83 | 96 % | 31 % | 25 % |
+| IQ3_XXS, `ggml_vec` | 3.15 | 3.15 | 95 % | 32 % | 25 % |
+| IQ1_S, `ggml_vec` | 3.49 | 3.48 | 95 % | 28 % | 19 % |
+| IQ2_XXS, R8 | 5.84 | 5.83 | 96 % | 44 % | 37 % |
+| IQ3_XXS, R8 | 3.15 | 3.15 | 95 % | 44 % | 38 % |
+
+So the load unit holds these calls. The computed column follows from the size of the table, banks of 4 bytes and passes of 128 bytes; nothing is fitted. A step's price counts them now, in both kernels; the stored ranking keeps the price it was fitted on. Raced codebook calls of the RTX 2080 Ti, off in their level:
+
+| | 1 token | 2 to 4 | 5 and more |
+|---|---:|---:|---:|
+| `ggml_vec` | -18 to -2 % | -22 to -7 % | -27 to -17 % |
+| R8 | -28 to -26 | -22 to -13 | -7 to -3 |
+
+The other eight boards move by 4 points at most: a wavefront takes 1 clock there and 2 on Turing. The 27B's matrices come out 3 % too high at one row and 2 % at four; they were 14 and 22 % too low. Of the 1,440 starts two choose differently for it, and they are the two that lost: the 27B takes DFlash2 7 at one request and MTP 3 at two again.
+
+The integer pipe, which decodes a codebook, was tried as the bound before the counters were read: it changes nothing in `ggml_vec`, and with it the exam fails. `ggml_mmq` is still 33 % too low on these blocks at 9 to 16 rows there (#2302).
+
+**Served with the lookups.** The 27B's two starts are timed again against the old build; the figures stand in the pull request.
 
 **The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. It also still names the cheapest route that caps a dispatched one's price.
 
