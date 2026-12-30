@@ -196,8 +196,12 @@ INFLIGHT_FIELDS = ("ldg_peak", "ldg_peak_bytes")
 # (global_waits' rule; the ggml decoders' weight loads are plain LDG, and an activation load of a
 # trip shares its generation with the weights), and the static stall clocks from each such
 # generation's first load to its wait, summed (weight_wait_gaps): what of the DRAM latency the
-# warp's own schedule covers (#1291 step 3, the round law: a wait exposes max(0, L - gap)).
-STREAM_FIELDS = ("wldg_peak", "wldg_peak_bytes", "wglb_waits", "wglb_gap")
+# warp's own schedule covers (#1291 step 3, the round law: a wait exposes max(0, L - gap)). Last,
+# the DRAM latencies a lone warp waits for one after another in the iteration, in hundredths
+# (weight_chain; the queue law, #1310). The snapshots written before it lack that one
+# (STREAM_FIELDS_5).
+STREAM_FIELDS = ("wldg_peak", "wldg_peak_bytes", "wglb_waits", "wglb_gap", "wldg_chain")
+STREAM_FIELDS_5 = STREAM_FIELDS[:-1]
 # A second counted loop (#613 PR-10): the R8 decode kernels quantize the activation into shared
 # memory in a loop of their own before the dp4a loop, one 32-value block per thread and pass. Its
 # counts follow the pipe counts, prefixed pro_: the loops found (0 where the kernel reads a
@@ -832,6 +836,7 @@ class LoopCounts:
         self.waits = False
         self.inflight = False
         self.streamed = False
+        self.chained = False
         self.prologue = False
         self.producer = False
 
@@ -839,7 +844,8 @@ class LoopCounts:
         if not self.scheduled:
             return LOOP_COLUMNS
         if not self.pipes:
-            return COLUMNS + (STREAM_FIELDS if self.streamed else ())
+            return COLUMNS + (() if not self.streamed else
+                              STREAM_FIELDS if self.chained else STREAM_FIELDS_5)
         # The order of kernel_facts.py Family.schema_columns, from_row and the C++ header check
         # (kernel_facts.cpp); no family carries both the producer loop and the loads in flight.
         return (COLUMNS + PIPE_FIELDS + (WAIT_FIELDS if self.waits else ()) +
@@ -879,7 +885,7 @@ class LoopCounts:
         """This row's columns with (or without) the weight loads in flight after the schedule
         (STREAM_FIELDS, the register-MMA rows; no pipe counts with them), the counts unchanged."""
         assert not (streamed and self.pipes)
-        self.streamed = streamed
+        self.streamed = self.chained = streamed
         return self
 
     @classmethod
@@ -891,14 +897,15 @@ class LoopCounts:
         widths = (len(COLUMNS), len(LOOP_COLUMNS), piped, piped + len(WAIT_FIELDS),
                   piped + len(WAIT_FIELDS) + len(PRODUCER_FIELDS),
                   piped + len(WAIT_FIELDS) + len(INFLIGHT_FIELDS), piped + len(PROLOGUE_FIELDS),
-                  len(COLUMNS) + len(STREAM_FIELDS))
+                  len(COLUMNS) + len(STREAM_FIELDS), len(COLUMNS) + len(STREAM_FIELDS_5))
         assert len(set(widths)) == len(widths)
         if len(fields) not in widths:
             raise ValueError(f"{len(fields)} loop fields, {' or '.join(map(str, widths))} columns")
         c = cls()
         c.scheduled = len(fields) != len(LOOP_COLUMNS)
-        if len(fields) == len(COLUMNS) + len(STREAM_FIELDS):
+        if len(fields) in (len(COLUMNS) + len(STREAM_FIELDS), len(COLUMNS) + len(STREAM_FIELDS_5)):
             c.streamed = True
+            c.chained = len(fields) == len(COLUMNS) + len(STREAM_FIELDS)
             for name, value in zip(COLUMNS + STREAM_FIELDS, fields):
                 setattr(c, name, value if name == "mma_shape" else int(value))
             return c
@@ -967,6 +974,7 @@ def schedule_counts(body, control, iteration, outside):
     # so the generation's one wait exposes the weights' DRAM latency either way.
     out["wglb_waits"], out["wglb_gap"] = weight_wait_gaps(
         body, control, iteration, 2, lambda opcode: base_opcode(opcode) in GLOBAL_LOADS)
+    out["wldg_chain"] = weight_chain(body, control, iteration)
     for i in iteration:
         out["stall_sum"] += control[i].stall
         out["sb_waits"] += control[i].wait_mask != 0
@@ -1053,6 +1061,79 @@ def weight_wait_gaps(body, control, indices, walks, is_load):
                     pending[b] = (generation, clock)
             clock += c.stall
     return waits, gap
+
+
+# weight_chain's clocks: a load's from the DRAM (about 250 ns of a board at rest), one's that the L1
+# holds, and any other instruction's a scoreboard waits for.
+CHAIN_DRAM_CLOCKS, CHAIN_L1_CLOCKS, CHAIN_OTHER_CLOCKS = 640, 36, 20
+CHAIN_LINE_BYTES = 128
+LOAD_ADDRESS = re.compile(r"\[R(\d+)[^\]+]*(?:\+(0x[0-9a-f]+))?")
+
+
+def activation_loads(body, indices):
+    """The global loads of `indices` whose registers go into an MMA as they are: the activations.
+    (A decoder works on what it loads of the weight before it multiplies.)"""
+    found, twice = set(), indices + indices
+    for at, i in enumerate(indices):
+        if base_opcode(body[i][2]) not in GLOBAL_LOADS:
+            continue
+        loaded = written_registers(body[i][2], body[i][3])
+        for j in twice[at + 1:at + 1 + len(indices)]:
+            opcode, operands = body[j][2], body[j][3].split(",")
+            read = [int(n) for f in operands[1:] for n, _ in SASS_READ_REGISTER.findall(f)]
+            if base_opcode(opcode) in MMA_OPCODES:
+                if loaded & {f"R{n + k}" for n in read for k in (0, 1)}:
+                    found.add(i)
+                    break
+            elif loaded & {f"R{n}" for n in read}:
+                break
+            if loaded & written_registers(opcode, body[j][3]):
+                break
+    return found
+
+
+def weight_chain(body, control, indices, walks=10):
+    """The DRAM latencies that a warp alone on its SM waits for one after another in the iteration
+    `indices`, in hundredths: the clocks of a trip, with every instruction issued when the
+    scoreboards of its mask are back, past the stall clocks, over CHAIN_DRAM_CLOCKS. The iteration
+    is walked `walks` times and the last ones counted.
+
+    A load comes from the DRAM where it is the first of the weight at its line: the first at an
+    address register since that was written, for each 128 bytes of its offsets. The others of the
+    line come with it, and from the L1 later; so do the activations (activation_loads), which the
+    SM's other CTAs read too. An upper bound: a register written anew counts as a new line, though
+    a plane of few bytes stays in one for several trips.
+
+    Against lone warps on nine boards, the means over 17 to 18 ggml formats, w4x1: sm_75 5.3 for
+    4.8 measured, sm_86 2.9 for 2.7, sm_89 2.9 for 3.0, sm_120a 3.6 for 2.4; a format alone is off
+    by about one (DECISIONS 317)."""
+    if not indices:
+        return 0
+    cached = activation_loads(body, indices)
+    ready, lines, clock, marks = [0] * 6, {}, 0, []
+    for _ in range(walks):
+        for i in indices:
+            c, opcode, operands = control[i], body[i][2], body[i][3]
+            clock = max([clock] + [ready[b] for b in range(6) if (c.wait_mask >> b) & 1])
+            back = clock + CHAIN_OTHER_CLOCKS
+            written = written_registers(opcode, operands)
+            if base_opcode(opcode) in GLOBAL_LOADS:
+                back = clock + CHAIN_L1_CLOCKS
+                m = LOAD_ADDRESS.search(operands)
+                if i not in cached and m:
+                    line = (f"R{m.group(1)}", int(m.group(2) or "0", 16) // CHAIN_LINE_BYTES)
+                    back = max(back, lines.setdefault(line, clock + CHAIN_DRAM_CLOCKS))
+            for line in [x for x in lines if x[0] in written]:
+                del lines[line]
+            if c.write_barrier != NO_BARRIER:
+                ready[c.write_barrier] = max(ready[c.write_barrier], back)
+            if c.read_barrier != NO_BARRIER:
+                ready[c.read_barrier] = max(ready[c.read_barrier], clock + CHAIN_OTHER_CLOCKS)
+            clock += c.stall
+        marks.append(clock)
+    trip = (marks[-1] - marks[2]) / (walks - 3)
+    stalls = sum(control[i].stall for i in indices)
+    return max(0, round(100 * (trip - stalls) / CHAIN_DRAM_CLOCKS))
 
 
 SASS_READ_REGISTER = re.compile(r"\bR(\d+)(\.64)?\b")

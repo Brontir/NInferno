@@ -630,6 +630,13 @@ void old_columns_refused() {
     expect(!kf::snapshot_text_accepted(row(" 2 32 1")), "a schema 5 row short of its weight loads");
     expect(!kf::snapshot_text_accepted(row(" 2 32 1 40 7")),
            "a schema 5 row with a field past them");
+    // Schema 6 (#1310): a lone warp's chain of latencies after those.
+    const auto chained = [&](const std::string& extra) {
+        return "arch 89\nkernels 1\ncolumns " + resources + loop + schedule + stream +
+               " wldg_chain\nrmma Bf16Decoder 4 1 1 1 1 0 0 0 48 0 0 0" + values + extra + "\n";
+    };
+    expect(kf::snapshot_text_accepted(chained(" 2 32 1 40 210")), "a schema 6 row with its chain");
+    expect(!kf::snapshot_text_accepted(chained(" 2 32 1 40")), "a schema 6 row without its chain");
 }
 
 } // namespace
