@@ -94,7 +94,9 @@ parse_kv_cache_storage(std::string_view text) noexcept {
 //   to BF16 logit ties). A model whose kernels have no 16-bit route refuses to load under Exact
 //   rather than run another one.
 // - Fast: each weight's recorded policy with the width-dependent routes: wide calls may encode
-//   activations in four (NVFP4) or eight bits, so the answer can depend on the load.
+//   activations in four (NVFP4) or eight bits, so the answer can depend on the load. A dense
+//   model's prompts take eight bits on attention matrices recorded for sixteen where that was
+//   measured to pay (models/common/prompt_activations.h).
 enum class ActivationMode : std::uint8_t {
     Fast,
     Exact,
