@@ -13111,7 +13111,7 @@ Conversion revision 14: only Inkling 2 artifacts from a GGUF whose first layer's
 | Qwen4 NVFP4, RTX 5090 | MTP | -0.9 % | +14.8 | -3.7 | **+3.0 %** | +2.0 | +7.6 |
 | Qwen4 UD-IQ3_XXS, RTX 4090 | MTP | -4.8 % | +8.0 | -4.2 | 0.0 % | +1.5 | +16.5 |
 | the same, RTX 3090 | MTP | -3.2 % | +9.8 | -1.2 | -3.7 % | +21.2 | -2.5 |
-| Qwen4 UD-IQ2_XXS, RTX 4070 Ti SUPER | MTP | -4.2 % | +5.4 | +0.3 | **+3.0 %** (twice) | +5.3 | +4.4 |
+| Qwen4 UD-IQ2_XXS, RTX 4070 Ti SUPER | MTP | -4.2 % | +5.4 | +0.3 | **+3.0, +3.0, +2.4 %** (three starts) | +5.3 | +4.4 |
 | Qwen3.8 27B NVFP4, RTX 5090 | DFlash2 | +22.2 % | +34.0 | +25.0 | +18.7 % | +23.0 | +25.9 |
 | Qwen3.8 27B UD-Q4_K_S, RTX 3090 | DFlash2 | +15.9 % | +20.5 | +22.2 | +14.1 % | +16.1 | +16.7 |
 | Qwen3.5 9B Q4_K_M, RTX 3090 | MTP | -1.7 % | -28.0 | -9.6 | -11.5 % | -18.1 | -2.8 |
