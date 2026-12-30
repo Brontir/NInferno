@@ -267,6 +267,12 @@ add_test(NAME ninferno_diff_lint_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_diff_lint.py)
 set_tests_properties(ninferno_diff_lint_test PROPERTIES LABELS host)
 
+# tools/dev/kernel_code_diff.py: kernels matched across builds and compared by their code, on
+# planted listings, no GPU.
+add_test(NAME ninferno_kernel_code_diff_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_kernel_code_diff.py)
+set_tests_properties(ninferno_kernel_code_diff_test PROPERTIES LABELS host)
+
 # The release dispatcher's engine choice (apps/dispatch/engine_choice.h): the KV row codec keeps an
 # 86 engine off an sm_89 card (#991). No GPU.
 ninferno_add_test(ninferno_engine_choice_test LABELS host
