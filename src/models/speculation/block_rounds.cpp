@@ -29,6 +29,7 @@
 #include "ninferno/ops/sliding_window_attention.h"
 #include "ninferno/ops/softmax_attention.h"
 #include "ninferno/ops/speculative_round.h"
+#include "ninferno/ops/suppress_tokens.h"
 
 #include <algorithm>
 #include <array>
@@ -843,6 +844,7 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     normed        = normed.view({h, drafted});
     Tensor logits = work.alloc(DType::BF16, {shape_.logits, drafted});
     target_.draft_logits(work, normed, logits, s);
+    ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
     Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
     if (!dc.dflash2) {
         ops::argmax(logits, drafts, shape_.public_tokens, s);
@@ -1035,6 +1037,7 @@ BlockRounds::round(program::DFlashBatchContext& state, std::int32_t batch_size, 
             auto scope    = work.scope();
             Tensor logits = target_logits.view({target_logits.ne[0], columns});
             target_.verify_logits(work, target_hidden.view({shape_.hidden, columns}), logits, s);
+            ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
             Tensor argmax = target_tokens.view({columns});
             ops::argmax(logits, argmax, shape_.public_tokens, s);
         }

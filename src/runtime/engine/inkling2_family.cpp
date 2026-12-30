@@ -81,7 +81,9 @@ FamilyLoad load_inkling2(const EngineOptions& options, DeviceContext& device) {
     const std::int32_t vocabulary = attach_hf_text_frontend(
         out, loaded->text, options, static_cast<std::size_t>(config.vocab_size), "inkling2");
     out.execution = models::inkling2::make_program_execution(
-        model, loaded->drafter.get(), device, vocabulary, options.activations, options.purpose);
+        model, loaded->drafter.get(), device, vocabulary,
+        models::qwen3_5::suppressed_tokens(loaded->text.generation_config_json, vocabulary),
+        options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;
