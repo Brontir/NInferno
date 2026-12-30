@@ -81,7 +81,7 @@ public:
     PublishedOutput(PublishedOutput&& other) noexcept;
     PublishedOutput& operator=(PublishedOutput&& other) noexcept;
 
-    [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
+    [[nodiscard]] bool empty() const noexcept { return size_ == 0 && !tool_call; }
 
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
 
@@ -99,6 +99,9 @@ public:
 
     void clear() noexcept;
     void push_back(OutputDelta value);
+
+    // Follows the deltas.
+    std::optional<ToolCallDelta> tool_call;
 
 private:
     std::array<OutputDelta, 2> values_{};

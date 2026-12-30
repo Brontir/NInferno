@@ -28,6 +28,26 @@ std::string event(const char* type, Json payload) {
     return std::string("event: ") + type + "\ndata: " + payload.dump() + "\n\n";
 }
 
+std::string tool_use_start(int index, const std::string& id, const std::string& name) {
+    return event(
+        "content_block_start",
+        Json{{"type", "content_block_start"},
+             {"index", index},
+             {"content_block",
+              Json{{"type", "tool_use"}, {"id", id}, {"name", name}, {"input", Json::object()}}}});
+}
+
+std::string tool_use_input(int index, const std::string& partial_json) {
+    return event("content_block_delta", Json{{"type", "content_block_delta"},
+                                             {"index", index},
+                                             {"delta", Json{{"type", "input_json_delta"},
+                                                            {"partial_json", partial_json}}}});
+}
+
+std::string block_stop(int index) {
+    return event("content_block_stop", Json{{"type", "content_block_stop"}, {"index", index}});
+}
+
 std::vector<ToolCall> materialize_tool_calls(const GenerationOutcome& outcome) {
     return tool_calls_of(outcome.tool_calls,
                          [](std::size_t) { return random_identifier("toolu_"); });
@@ -355,6 +375,25 @@ std::vector<std::string> AnthropicMessagesStream::close_text() {
         event("content_block_stop", Json{{"type", "content_block_stop"}, {"index", text_index_}})};
 }
 
+std::vector<std::string>
+AnthropicMessagesStream::tool_call_delta(const ninferno::ToolCallDelta& delta) {
+    if (!started_ || finished_) {
+        throw std::logic_error("invalid Anthropic tool-call delta state");
+    }
+    std::vector<std::string> events;
+    if (!delta.name.empty()) {
+        append(events, close_thinking());
+        append(events, close_text());
+        call_.id    = random_identifier("toolu_");
+        call_.name  = delta.name;
+        call_index_ = next_index_++;
+        events.push_back(tool_use_start(call_index_, call_.id, delta.name));
+    }
+    call_.arguments += delta.arguments;
+    events.push_back(tool_use_input(call_index_, delta.arguments));
+    return events;
+}
+
 std::vector<std::string> AnthropicMessagesStream::finish(const GenerationOutcome& outcome) {
     if (!started_ || finished_) { throw std::logic_error("invalid Anthropic stream finish state"); }
     require_prefix(outcome.reasoning, reasoning_, "reasoning");
@@ -368,28 +407,25 @@ std::vector<std::string> AnthropicMessagesStream::finish(const GenerationOutcome
         }
         append(events, reasoning_delta(reasoning_suffix));
     }
+    std::vector<ToolCall> calls = materialize_tool_calls(outcome);
+    for (const ToolCall& call : calls) { (void)parse_tool_input(call); }
+    if (call_.sent()) {
+        if (const std::optional<std::string> rest = call_.rest(outcome.tool_calls)) {
+            events.push_back(tool_use_input(call_index_, *rest));
+            calls.erase(calls.begin());
+        }
+        events.push_back(block_stop(call_index_));
+    }
     const std::string content_suffix = outcome.text.substr(content_.size());
     if (!content_suffix.empty()) { append(events, content_delta(content_suffix)); }
     append(events, close_thinking());
     append(events, close_text());
 
-    for (const ToolCall& call : materialize_tool_calls(outcome)) {
-        (void)parse_tool_input(call);
+    for (const ToolCall& call : calls) {
         const int index = next_index_++;
-        events.push_back(
-            event("content_block_start", Json{{"type", "content_block_start"},
-                                              {"index", index},
-                                              {"content_block", Json{{"type", "tool_use"},
-                                                                     {"id", call.id},
-                                                                     {"name", call.name},
-                                                                     {"input", Json::object()}}}}));
-        events.push_back(event("content_block_delta",
-                               Json{{"type", "content_block_delta"},
-                                    {"index", index},
-                                    {"delta", Json{{"type", "input_json_delta"},
-                                                   {"partial_json", call.arguments_json}}}}));
-        events.push_back(
-            event("content_block_stop", Json{{"type", "content_block_stop"}, {"index", index}}));
+        events.push_back(tool_use_start(index, call.id, call.name));
+        events.push_back(tool_use_input(index, call.arguments_json));
+        events.push_back(block_stop(index));
     }
 
     const StopPresentation stop = stop_presentation(outcome);

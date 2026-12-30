@@ -12751,3 +12751,19 @@ The fall at one request on the RTX 5090 is the texts': 2,370 rounds for 2,348, c
 Checks of 12,000 tokens beside the turns of a conversation on the 9B: 4,665 tokens read and 784 ms a check before (ten checks), 363 tokens and 109 ms after (sixteen). The conversation's own turns reuse as much as before. The checks were written after the installed client's code, not recorded from it.
 
 **Left.** Requests alike inside one User message have no common boundary to capture and read it each, as before.
+## 301. A stream sends the arguments of a long tool call while the model writes them (30.12, RTX 3090)
+
+**Question.** A call was sent once it was complete, so a file of 5,000 bytes was silence and then all of it. Can its arguments be sent as they are written, though the parser reads the output whole on purpose? A value may hold the syntax's own tags, and a file cut at the wrong one must never be written as if it were whole.
+
+**Decision.** The parser stays the only judge. Beside it `WrittenToolCall` gives out what every reading that makes a call of the output agrees on: a value's text up to the first tag that might end it, and that tag only where the next parameter follows. The stream's end sends the rest. Where the output is no call after all, or was cut, the sent part stays unfinished JSON; it is never closed. Calls under 512 bytes come whole: they are complete a moment later, and prose that quotes a call is short.
+
+Only Qwen's syntax, in Chat Completions and Messages. A Responses stream has to match the Item it stores, and an unfinished call is none.
+
+**Measured.** Qwen3.5 9B Q4_K_M, a Python file of 4,967 bytes by one call: the tool's name after 0.30 s and the text in 146 parts, no two more than 0.05 s apart, of 1.76 s in all. Before, everything came at the end. The arguments equal those without a stream, in both protocols. With the output limit inside the file the part sent is no JSON and the turn ends with `length` or `max_tokens`.
+
+`ninferno_tool_call_parser_test` holds the promise on 20,000 random calls whose values are full of the syntax's tags, fed in pieces of any size: every call the parser reads begins with what was sent. A value closed at its first closing tag fails it.
+
+**Found on the way.** That test never ended: the parser itself hung on a value that begins with `<` and is not closed, and with it the server (#2242).
+
+**Where it differs from the answer without a stream.** A parameter written twice counts with its last value, and a call quoted in a long text can be begun and not finished. Both leave unfinished JSON, and what the parser reads, the right call or the text, follows it whole.
+**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
