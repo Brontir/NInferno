@@ -1406,7 +1406,12 @@ std::optional<double> price_ring(const Card& c, const Settings& s, const Call& c
     double ns = 0;
     for (int left = std::max(call.tokens, 1); left > 0;) {
         const int pass     = g::ring_next_pass(schedule, left);
-        const int together = g::ring_batch_passes(schedule, left);
+        const g::RingCodec shape = g::ring_codec(*codec);
+        const g::RingTile tile =
+            g::ring_schedule_tile(shape, schedule, g::ring_columns(schedule, pass), call.k, c.cc);
+        const int together =
+            g::ring_batch_passes(schedule, left, g::ring_pass_bytes(shape, tile, call.k, c.cc),
+                                 static_cast<std::size_t>(c.l2));
         ns +=
             together * price_ring_pass(c, s, *codec, rows, call.k, pass, bytes, schedule, together);
         left -= pass * together;

@@ -558,11 +558,15 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
     const Cut whole = cut_of(0, rng);
-    DeviceArena arena(generic::ring_workspace_bytes(generic::kRingExact,
-                                                    generic::codec_of(s.weight), k, n,
-                                                    generic::Epilogue::Store, tokens),
-                      generic::ring_signal_bytes());
-    for (const int t : {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens}) {
+    const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
+    std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
+    for (const int t : widths) {
+        bytes = std::max(bytes, generic::ring_workspace_bytes(generic::kRingExact,
+                                                              generic::codec_of(s.weight), k, n,
+                                                              generic::Epilogue::Store, t));
+    }
+    DeviceArena arena(bytes, generic::ring_signal_bytes());
+    for (const int t : widths) {
         check_call(s, Op::Store, pick(rng, 0, tokens - t), t, whole, rng, &arena);
     }
 }

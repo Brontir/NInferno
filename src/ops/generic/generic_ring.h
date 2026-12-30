@@ -90,6 +90,10 @@ struct RingPlanes {
 // Of `passes` passes, one after another in each plane but the parts: a 16-bit tile leaves them
 // missing again, so the next pass has them.
 [[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes = 1);
+// The passes of its tile one launch quantizes on the current device, of a call with `tokens` to go
+// (ring_batch_passes).
+[[nodiscard]] int ring_launch_passes(const RingLaunch& launch, std::int32_t k, int schedule,
+                                     std::int32_t tokens);
 // Their bytes for a call of any width.
 [[nodiscard]] std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k,
                                                std::int32_t rows, Epilogue epilogue,

@@ -177,6 +177,12 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes) {
                      static_cast<std::size_t>(tile.rows) * sizeof(float)};
 }
 
+int ring_launch_passes(const RingLaunch& launch, std::int32_t k, int schedule,
+                       std::int32_t tokens) {
+    return ring_batch_passes(schedule, tokens, ring_pass_bytes(launch.codec, launch.tile, k),
+                             class_l2_bytes(device_class()));
+}
+
 std::size_t ring_signal_bytes() {
     if (!ring_on_device()) return 0;
     const RingBoard board = ring_board(device_class());
@@ -205,9 +211,11 @@ std::size_t ring_signal_bytes() {
 
 std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                                  Epilogue epilogue, std::int32_t tokens) {
-    const auto pass_bytes = [&](std::int32_t pass, int passes) {
-        const RingPlanes p =
-            ring_planes(ring_launch(schedule, codec, k, rows, epilogue, pass), k, passes);
+    // With `left` tokens to go, as launch_ring launches them.
+    const auto pass_bytes = [&](std::int32_t left) {
+        const RingLaunch launch =
+            ring_launch(schedule, codec, k, rows, epilogue, ring_next_pass(schedule, left));
+        const RingPlanes p = ring_planes(launch, k, ring_launch_passes(launch, k, schedule, left));
         WorkspaceLayoutBuilder layout;
         for (const std::size_t bytes : {p.codes, p.scales, p.sums, p.parts}) {
             (void)layout.alloc_bytes(bytes, 256);
@@ -218,11 +226,8 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
     // The last may take more than they do, narrower or wider: its tile has 128 rows where a block
     // does not hold as many of the codec's beside a whole pass's activation (Q8_0, 32 and 24
     // tokens of 16 bits).
-    const std::size_t last = pass_bytes(ring_last_pass(schedule, tokens), 1);
-    return tokens > ring_pass_tokens(schedule)
-               ? std::max(last, pass_bytes(ring_next_pass(schedule, tokens),
-                                           ring_batch_passes(schedule, tokens)))
-               : last;
+    const std::size_t last = pass_bytes(ring_last_pass(schedule, tokens));
+    return tokens > ring_pass_tokens(schedule) ? std::max(last, pass_bytes(tokens)) : last;
 }
 
 std::size_t ring_capacity_bytes(const Problem& p, const Weight* weight, std::int32_t min_tokens,
