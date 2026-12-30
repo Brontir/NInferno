@@ -5249,8 +5249,8 @@
         {
           "name": "dflash2",
           "kind": "dflash2",
-          "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
-          "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7",
+          "repo": "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B",
+          "revision": "4f54d2e66098c7875f8a507e6e45e29dc35318e8",
           "component": "dflash2",
           "quant": "q8"
         }
