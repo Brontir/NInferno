@@ -140,6 +140,8 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
                          std::uint32_t concurrency) {
     DrafterAxis out;
     if (!subject.resolved || subject.resolved->profile.disabled) { return out; }
+    std::vector<std::optional<double>> one_request; // each option's price at one stream
+    std::size_t built_in = 0;                       // the model's own drafter (its MTP layers)
     const auto base = served_speculation(subject, ask.thinking, per_request_of(ask, &subject));
     const spec::Profile& profile = subject.resolved->profile;
     std::set<spec::Mode> modes;
@@ -256,30 +258,46 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         out.options.push_back(std::move(option));
         out.served.push_back(*served);
         // Priced by the profile that measured this mode, as the pool rule prices a drafter.
-        out.load_price.push_back(
-            load_price(drafter_priced_profile(one, mode), *served, concurrency));
+        const spec::Profile& priced = drafter_priced_profile(one, mode);
+        out.load_price.push_back(load_price(priced, *served, concurrency));
+        one_request.push_back(load_price(priced, *served, 1));
+        if (mode == spec::Mode::Mtp) { built_in = out.options.size(); }
         if (base && base->engine.backend != SpeculativeBackend::None && base->menu.mode == mode) {
             out.default_drafter = out.options.size();
         }
     }
     out.profile_drafter = out.default_drafter;
-    // A server of several streams runs every load up to them: the drafter it gains most with over
-    // those loads is its default (#1412, DECISIONS 117). RTX 3090, Qwen3.5-9B-MTP Q4_K_M, 32K x 8:
-    // the profile's dflash:7+head is best at one stream (330 tok/s against mtp:4's 312) and 8-13 %
-    // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. At
-    // one stream the profile's one-request choice stands (its measurement decides there).
-    const bool every_priced =
-        std::all_of(out.load_price.begin(), out.load_price.end(),
-                    [](const std::optional<double>& price) { return price.has_value(); });
-    if (concurrency >= 2 && out.default_drafter != 0 && out.load_price.size() >= 2 &&
-        every_priced) {
-        out.by_load = true;
-        double best = *out.load_price[out.default_drafter - 1];
-        for (std::size_t i = 0; i < out.load_price.size(); ++i) {
-            if (out.load_price[i] && *out.load_price[i] > best) {
-                best                = *out.load_price[i];
-                out.default_drafter = i + 1;
+    // One request is judged as several are, over the whole mix (DECISIONS 308): the profile's
+    // choice for the server's thinking flag rests on the thinking section alone, and a start
+    // without a choice per request runs it for every request. The model's own drafter serves unless
+    // a separate one leads it by more than the price of two drafters errs (spec::kDrafterTie); a
+    // server of several streams keeps the one of a single request unless another leads by as much
+    // over the loads it runs, 1, 2, 4, ... and `concurrency` (#1412, DECISIONS 117).
+    const auto every_priced = [](const std::vector<std::optional<double>>& prices) {
+        return std::all_of(prices.begin(), prices.end(),
+                           [](const std::optional<double>& price) { return price.has_value(); });
+    };
+    out.weighed = out.load_price;
+    if (out.default_drafter != 0 && out.load_price.size() >= 2 && every_priced(out.load_price) &&
+        every_priced(one_request)) {
+        out.by_load       = true;
+        const auto leader = [](const std::vector<std::optional<double>>& prices,
+                               std::size_t serving) {
+            std::size_t first = serving;
+            for (std::size_t i = 1; i <= prices.size(); ++i) {
+                const double needed =
+                    first == serving ? *prices[first - 1] * spec::kDrafterTie : *prices[first - 1];
+                if (i != serving && *prices[i - 1] > needed) { first = i; }
             }
+            return first;
+        };
+        const std::size_t alone =
+            leader(one_request, built_in != 0 ? built_in : out.default_drafter);
+        out.default_drafter = leader(out.load_price, alone);
+        // What the choice weighs beside memory and context: the lead another needs is off its
+        // price.
+        for (std::size_t i = 1; i <= out.weighed.size(); ++i) {
+            if (i != alone) { *out.weighed[i - 1] /= spec::kDrafterTie; }
         }
     }
     return out;
@@ -672,7 +690,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     model.drafters       = axis.options;
     model.default_drafter = axis.default_drafter;
     if (axis.by_load) {
-        for (const auto& price : axis.load_price) { model.drafter_load_price.push_back(*price); }
+        for (const auto& price : axis.weighed) { model.drafter_load_price.push_back(*price); }
     }
     const EngineOptions& o = inputs.options;
     if (pins.kv) { p.kv = o.kv_cache; }

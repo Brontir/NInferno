@@ -86,17 +86,20 @@ struct Allowed {
     double mean_loss, worst_loss; // of the choice at one count of requests
 };
 
+// The worst choice of "steady" and of a board left out is Qwen4 UD-IQ1_S at one request on an RTX
+// 3060, whose rounds with MTP are priced 20 % short and with DFlash2 10 %: 5.3 % since the record
+// of DBlaze-FT, whose DFlash2 rounds yield more than RadixArk's did (DECISIONS 308).
 constexpr Allowed kAllowed[] = {
     {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},         {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4}, {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
+    {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4}, {"steady", 4.1, 6.7, 27.0, 0.3, 5.4},
     {"start exact", 3.4, 7.3, 18.0, 0.48, 5.9},  {"start", 2.7, 8.1, 20.0, 0.35, 4.3},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
 // Of the choices where a depth's tokens are derived. Three of the five are Qwen3.5-9B's on an RTX
 // 2080 Ti, the worst at six requests, where one draft is taken for four (DECISIONS 246).
 constexpr double kDerivedMeanLoss = 3.7, kDerivedWorstLoss = 7.2;
-constexpr double kStartMeanLoss = 0.6, kStartWorstLoss = 4.9;    // of a start's choice
-constexpr double kUnseenMeanLoss = 0.35, kUnseenWorstLoss = 4.8; // on a board left out of the fit
+constexpr double kStartMeanLoss = 0.6, kStartWorstLoss = 5.2;    // of a start's choice
+constexpr double kUnseenMeanLoss = 0.35, kUnseenWorstLoss = 5.4; // on a board left out of the fit
 // Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
 constexpr double kLaunchesDrift = 0.05, kLaunchesNear = 0.25;
 
@@ -921,6 +924,45 @@ void exam_side_rows() {
            "(h_moe_sides, core/fitted_holdouts.h)");
 }
 
+// How far the price is off between the rounds of two drafters of one model on one board at one
+// count of requests: what a drafter's lead has to pass before it takes the other's place
+// (sp::kDrafterTie). Every depth of one against every depth of the other, a place weighing the
+// same.
+void exam_drafters(const std::vector<Cell>& all) {
+    std::map<std::tuple<std::string, std::uint32_t, std::string, std::int32_t>,
+             std::map<std::string, std::vector<const Cell*>>>
+        places;
+    for (const auto& c : all) {
+        if (c.config == "plain") { continue; }
+        places[{c.source, c.board, c.model, c.streams}][mode_of(c.config)].push_back(&c);
+    }
+    double squares = 0;
+    int counted    = 0;
+    for (const auto& [place, modes] : places) {
+        if (modes.size() < 2) { continue; }
+        for (auto a = modes.begin(); a != modes.end(); ++a) {
+            for (auto b = std::next(a); b != modes.end(); ++b) {
+                double here = 0;
+                for (const auto* x : a->second) {
+                    for (const auto* y : b->second) {
+                        const double e = std::log(x->priced() / y->priced() * (y->ms / x->ms));
+                        here += e * e;
+                    }
+                }
+                squares += here / double(a->second.size() * b->second.size());
+                ++counted;
+            }
+        }
+    }
+    const double off = 100 * std::sqrt(squares / std::max(1, counted));
+    std::printf(
+        "two drafters of one model: %d places, their rounds priced %.2f %% off against each "
+        "other\n",
+        counted, off);
+    expect(counted >= 60 && std::abs(off - 100 * (sp::kDrafterTie - 1)) < 0.5,
+           "the price between two drafters is off by another amount than kDrafterTie says");
+}
+
 // The small kernels beside the matrices, off profiles of plain steps: what is left of a step less
 // its matrices and what the constants a and r price, in empty graph nodes a matrix.
 void exam_launches(bool full) {
@@ -1178,6 +1220,7 @@ int main(int argc, char** argv) {
     report("a depth whose tokens are derived, the ranking at one count", derived, kDerivedMeanLoss,
            kDerivedWorstLoss, full);
     report("a start", starts(), kStartMeanLoss, kStartWorstLoss, full);
+    exam_drafters(all);
     exam_launches(full);
     exam_spread(full);
     exam_side_rows();

@@ -3448,7 +3448,8 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         } else if (priced_loads) {
             best->drafter_by_load_out.push_back(s.drafter);
         }
-        best->why += "; weighed against " + s.text + ", x" + fixed(std::exp(more), 2) + " as fast";
+        best->why +=
+            "; weighed against " + s.text + ", counted x" + fixed(std::exp(more), 2) + " as fast";
     }
     return std::move(*best);
 }

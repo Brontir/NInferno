@@ -120,6 +120,13 @@ struct MeasuredPair {
 // costs a start its graphs. Of 1, 2 and 3 % the least regret on the stands' sweeps (DECISIONS 188).
 inline constexpr double kDepthTie = 1.01;
 
+// By how much the price of one drafter must lead before it takes the place of the one that serves
+// (product drafter_axis). The price of a round errs by 4.5 % between two drafters of one model: the
+// root mean square of ln(priced ratio / ratio that ran) over the step exam's cells, 63 places
+// (board, model, count of requests) on nine boards, one number for all (DECISIONS 308;
+// tests/test_spec_step_exam.cpp holds it).
+inline constexpr double kDrafterTie = 1.045;
+
 // The load table of a profile priced for another card, from its joint verify's price
 // (Profile::joint_scale) and the gains of the choices the Engine runs (the served ones where the
 // profile has them; not the fit fallback, whose own profile derives its own table): at each count
