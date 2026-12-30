@@ -6,6 +6,7 @@ target_include_directories(ninferno_nemochonk_gdp_fold_test PRIVATE ${PROJECT_SO
 ninferno_add_test(ninferno_dense_session_real_test LABELS real gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_session_real.cpp"
   LIBRARIES ninferno_dense)
+target_include_directories(ninferno_dense_session_real_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_tests_properties(ninferno_dense_session_real_test PROPERTIES SKIP_RETURN_CODE 77)
 
 # The plan without the weights for the dense decoder, moe_decoder, NemotronH (#615 W3) and
