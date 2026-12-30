@@ -128,7 +128,11 @@ committed, exactly like the KV rows below the committed frontier: a round writes
 rows complete into their slots (beyond the frontier, as it appends its K/V rows there), the rows
 of that round read them, and a rejected row leaves a slot that no later read reaches before a
 later round completes that pool again and rewrites it. Persistent state that a rejection must not
-touch is only the tail, and it changes only in `qwen4_qsa_commit`. A prefix-cache snapshot carries
+touch is only the tail, and it changes only in `qwen4_qsa_commit`. That commit runs inside the round
+by what the device accepted. When the request ends inside those tokens (a stop token with accepted
+drafts behind it), the host keeps fewer, and the round's tail commits again from the slot as the round
+found it (`qwen4_recommit_round`: the PLE histories, the trunk's tails and the MTP block's,
+[decision 299](decisions.md)). A prefix-cache snapshot carries
 the tail with it (as the GDN and conv states); a restored sequence rewrites the pool its next round
 completes.
 

@@ -1784,10 +1784,14 @@ void TextContext::qwen4_mtp_forward(const Tensor& ids, const Tensor& hidden,
                         work_.alloc(DType::FP32, {streams, T})};
     Tensor mixed     = work_.alloc(DType::BF16, {h, T});
     Tensor block     = work_.alloc(DType::BF16, {h, T});
-    // A committing call keeps the indexer's raw keys until its tail commit below.
+    // A committing call keeps the indexer's raw keys until its tail commit below, a round's
+    // alignment until the round's end (qwen4_recommit_round).
     const bool qsa      = qwen4_qsa_available() && parameters_.qwen4_mtp->block.indexer.has_value();
     const bool commit   = qsa && q4_mtp_committed_ != nullptr;
-    q4_mtp_index_keys_  = commit ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T}) : Tensor{};
+    const bool aligns   = commit && q4_mtp_slots_ != nullptr && active_sequence_batch_ != 0;
+    q4_mtp_index_keys_  = aligns   ? q4_state().round_mtp_index_keys.slice(1, 0, T)
+                          : commit ? work_.alloc(DType::BF16, {ops::kQwen4QsaIndexDim, T})
+                                   : Tensor{};
     const auto mtp_rows = qwen4_qsa_rows(T, true);
     if (qsa && q4_mtp_slots_ != nullptr) {
         qwen4_state_load(q4_state(), static_cast<const std::int32_t*>(q4_mtp_slots_->data),
@@ -1847,16 +1851,56 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
                                      const Tensor& rope_positions, const Tensor& valid_columns,
                                      const Tensor& kv_table_rows, const Tensor& source_slots,
                                      const Tensor& destination_slots, const Tensor& accepted) {
+    // The whole slot (convolution and aux row) moves; the working tails and token history are the
+    // round's (loaded from the source by the verify call). A copy stays for qwen4_recommit_round.
+    qwen4_ple_move_slots(q4_state(), static_cast<const std::int32_t*>(source_slots.data),
+                         static_cast<const std::int32_t*>(destination_slots.data), ids.ne[1],
+                         ctx_.stream, /*keep=*/true);
+    qwen4_advance_round(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
+                        destination_slots, accepted);
+}
+
+void TextContext::qwen4_recommit_round(const Tensor& ids, const Tensor& cache_positions,
+                                       const Tensor& rope_positions, const Tensor& valid_columns,
+                                       const Tensor& kv_table_rows, const Tensor* mtp_kv_table_rows,
+                                       const Tensor& destination_slots, const Tensor& last) {
+    const std::int32_t width = ids.ne[0];
+    const std::int32_t batch = ids.ne[1];
+    cudaStream_t s           = ctx_.stream;
+    auto& state              = q4_state();
+    const auto* destination  = static_cast<const std::int32_t*>(destination_slots.data);
+    qwen4_return_slots(state, destination, batch, s);
+    qwen4_state_load(state, destination, kv_table_rows, batch, s);
+    qwen4_advance_round(ids, cache_positions, rope_positions, valid_columns, kv_table_rows,
+                        destination_slots, last);
+    if (mtp_kv_table_rows == nullptr || qwen4_indexer(true) == nullptr) { return; }
+    qwen4_state_load(state, destination, *mtp_kv_table_rows, batch, s, true);
+    ScopedPositions cache_binding(active_cache_positions_, cache_positions);
+    ScopedPositions rope_binding(active_rope_positions_, rope_positions);
+    ScopedValue<const Tensor*> kv_binding(active_backend_kv_table_rows_, mtp_kv_table_rows);
+    ScopedValue<const Tensor*> valid_binding(active_valid_columns_, &valid_columns);
+    ScopedValue<std::int32_t> batch_binding(active_sequence_batch_, batch);
+    ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
+    const std::int32_t columns              = width * batch;
+    const auto view                         = qwen4_qsa_rows(columns, true);
+    const auto axes                         = view.rows.rope_positions.ne[2];
+    const Tensor keys[1]                    = {state.round_mtp_index_keys.slice(1, 0, columns)
+                                                   .view({ops::kQwen4QsaIndexDim, width, batch})};
+    const ops::Qwen4QsaIndexCache caches[1] = {qwen4_qsa_cache(0, true, axes)};
+    ops::qwen4_qsa_commit(keys, caches, view.rows, last, s, ops::Qwen4QsaCount::Drafts);
+    qwen4_state_store(state, destination, *mtp_kv_table_rows, batch, axes, s, true);
+}
+
+void TextContext::qwen4_advance_round(const Tensor& ids, const Tensor& cache_positions,
+                                      const Tensor& rope_positions, const Tensor& valid_columns,
+                                      const Tensor& kv_table_rows, const Tensor& destination_slots,
+                                      const Tensor& last) {
     const std::int32_t width = ids.ne[0];
     const std::int32_t batch = ids.ne[1];
     cudaStream_t s           = ctx_.stream;
     auto& state              = q4_state();
     const auto columns       = width * batch;
-    const auto* source       = static_cast<const std::int32_t*>(source_slots.data);
     const auto* destination  = static_cast<const std::int32_t*>(destination_slots.data);
-    // The whole slot (convolution and aux row) moves; the working tails and token history are the
-    // round's (loaded from the source by the verify call).
-    qwen4_ple_move_slots(q4_state(), source, destination, batch, s);
     if (parameters_.qwen4->ple_layer >= 0) {
         ops::Qwen4PleConvState conv;
         conv.data = static_cast<float*>(state.conv_history.data);
@@ -1864,7 +1908,7 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
             static_cast<std::int64_t>(state.conv_history.ne[0]) * state.conv_history.ne[1];
         conv.slots = destination;
         ops::qwen4_ple_commit(conv, state.round_ple_inputs.slice(1, 0, columns), nullptr,
-                              static_cast<const std::int32_t*>(accepted.data), width, batch,
+                              static_cast<const std::int32_t*>(last.data), width, batch,
                               static_cast<const std::int32_t*>(ids.data),
                               static_cast<std::int32_t*>(state.token_history.data),
                               parameters_.qwen4->ple_hash.ngram - 1, s);
@@ -1878,7 +1922,7 @@ void TextContext::qwen4_commit_round(const Tensor& ids, const Tensor& cache_posi
         ScopedValue<std::int32_t> width_binding(active_sequence_width_, width);
         q4_index_keys_ =
             qwen4_round_index_keys(q4_state(), columns, dimension(config_.full_attention_layers));
-        qwen4_qsa_commit(columns, accepted.view({batch}), ops::Qwen4QsaCount::Drafts);
+        qwen4_qsa_commit(columns, last.view({batch}), ops::Qwen4QsaCount::Drafts);
         q4_index_keys_ = Tensor{};
     }
     qwen4_state_store(q4_state(), destination, kv_table_rows, batch,

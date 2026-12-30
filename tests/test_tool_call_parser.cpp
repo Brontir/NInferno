@@ -4,9 +4,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -333,6 +335,27 @@ int test_closing_tags_inside_a_value() {
 }
 
 // Values the model did not close, where the next tag at the start of a line can only be the call's.
+// A value that begins with < right after its tag and has no </parameter> (#2242: the search for its
+// end never left that <, on the engine's thread).
+int test_unclosed_value_begins_with_a_bracket() {
+    const auto contract    = contract_for("write", Json{{"text", Json{{"type", "string"}}}});
+    const std::string head = "<tool_call>\n<function=write>\n<parameter=text>";
+    int failures           = 0;
+    for (const std::string& cut :
+         {std::string("<"), std::string("<b>hello"), std::string("<b>\n<i>x")}) {
+        const auto parsed = fi::parse_qwen_tool_call_output(head + cut, 64, contract);
+        failures += check(!parsed.is_tool_call_response && parsed.content == head + cut,
+                          "a call cut inside its value was taken: " + cut);
+    }
+    const auto ended = fi::parse_qwen_tool_call_output(
+        head + "<b>hello</b>\n</function>\n</tool_call>", 64, contract);
+    failures += check(ended.tool_calls.size() == 1 &&
+                          Json::parse(ended.tool_calls.front().arguments_json) ==
+                              Json{{"text", "<b>hello</b>"}},
+                      "a value that begins with < was lost with its closing tag");
+    return failures;
+}
+
 int test_values_without_closing_tags() {
     const auto contract = contract_for("write", Json{{"path", Json{{"type", "string"}}},
                                                      {"content", Json{{"type", "string"}}},
@@ -1252,6 +1275,119 @@ int test_incremental_embedded_parameter_markup() {
     return failures;
 }
 
+// What is sent of a call while the model writes it holds however the output ends: whenever the
+// parser reads a call there, its arguments begin with what was sent. The values are full of the
+// syntax's own tags, and the text comes in pieces of any size.
+int test_written_call() {
+    int failures = 0;
+    const auto contract =
+        output_contract_for("write", Json{{"path", {{"type", "string"}}},
+                                          {"text", {{"type", "string"}}},
+                                          {"note", {{"type", Json::array({"string", "null"})}}},
+                                          {"mode", {{"type", "integer"}}}});
+    std::mt19937 random(7);
+    const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
+    const std::vector<std::string> pieces = {"a",
+                                             "\n",
+                                             "\r\n",
+                                             "\r",
+                                             " ",
+                                             "<",
+                                             "</",
+                                             "\"",
+                                             "\\",
+                                             "\xC3\xA9",
+                                             "\xD0\x96",
+                                             "\xE4\xB8\x96",
+                                             "\xF0\x9F\x99\x82",
+                                             "null",
+                                             "<b>",
+                                             "x < y",
+                                             "</parameter>",
+                                             "<parameter=mode>",
+                                             "<parameter=x>",
+                                             "</function>",
+                                             "<function=write>",
+                                             "<tool_call>",
+                                             "</tool_call>",
+                                             "</parameter>\n</function>",
+                                             "</parameter>\n<parameter=note>\n"};
+    std::size_t calls = 0, early = 0;
+    for (int round = 0; round < 20000; ++round) {
+        std::string text               = below(8) == 0 ? "" : "<tool_call>\n";
+        const bool plain               = below(2) == 0; // values without tags
+        std::vector<std::string> names = {"path", "text", "note", "mode", "other"};
+        std::shuffle(names.begin(), names.end(), random);
+        names.resize(1U + below(names.size()));
+        text += "<function=write>\n";
+        for (const std::string& name : names) {
+            std::string value = name == "mode" ? "42" : name == "path" ? "/a/b" : "";
+            for (std::size_t n = name == "mode" ? 0 : below(plain ? 200 : 40); n > 0; --n) {
+                value += pieces[below(plain ? 16 : pieces.size())];
+            }
+            text += "<parameter=" + name + ">\n" + value + "\n</parameter>\n";
+        }
+        text += "</function>\n</tool_call>";
+        // Cut off at a whole character, as the engine publishes them.
+        if (below(6) == 0) {
+            std::size_t size = below(text.size()) + 1U;
+            while (size < text.size() && (text[size] & 0xC0) == 0x80) { ++size; }
+            text.resize(size);
+        }
+        fi::ToolCallOutputDecoder decoder(contract, 64);
+        std::string name, sent;
+        for (std::size_t at = 0; at < text.size();) {
+            std::size_t size = below(4) == 0 ? 1U : 1U + below(30);
+            while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
+            (void)decoder.feed(std::string_view(text).substr(at, size));
+            at += size;
+            if (const auto delta = decoder.take_written()) {
+                failures += check(delta->name.empty() == !name.empty(), "a written call's name");
+                name += delta->name;
+                sent += delta->arguments;
+            }
+        }
+        const auto done = decoder.finish();
+        early += sent.empty() ? 0U : 1U;
+        // Of a parameter written twice the last value counts, which nobody can know before. A
+        // call read from a later opening tag, with the first one in the text, is another call.
+        if (done.tool_calls.empty() || done.diagnostics.repeated_parameters != 0 ||
+            done.content.starts_with('<')) {
+            continue;
+        }
+        ++calls;
+        if (!done.tool_calls.front().arguments_json.starts_with(sent)) {
+            ++failures;
+            std::cerr << "a call does not go on from what was sent of it: " << Json(text).dump()
+                      << "\n  sent " << sent << "\n  read "
+                      << done.tool_calls.front().arguments_json << '\n';
+            break;
+        }
+    }
+    failures +=
+        check(calls > 5000 && early > 3000,
+              "too few written calls: " + std::to_string(early) + " of " + std::to_string(calls));
+    // A long value is sent up to its last bytes, a short call only at its end.
+    const auto sent_of = [&](const std::string& text) {
+        fi::ToolCallOutputDecoder decoder(contract, 64);
+        std::string sent;
+        for (const char byte : text) {
+            (void)decoder.feed(std::string_view(&byte, 1));
+            if (const auto delta = decoder.take_written()) { sent += delta->arguments; }
+        }
+        return sent;
+    };
+    const std::string body(4000, 'x');
+    failures += check(sent_of(tool_call("write", {{"path", "/a"}, {"text", body}})) ==
+                          R"({"path":"/a","text":")" + body,
+                      "a long value was not sent as it was written");
+    failures += check(sent_of(tool_call("write", {{"path", "/a"}, {"text", "short"}})).empty(),
+                      "a short call was sent in parts");
+    failures += check(sent_of(tool_call("unknown", {{"text", body}})).empty(),
+                      "a call of an undeclared tool was sent in parts");
+    return failures;
+}
+
 } // namespace
 
 // ---- Strict tool calls: the grammar and the parser accept one language -------------------------
@@ -1475,6 +1611,7 @@ int test_bare_and_unclosed_qwen_calls() {
 int main() {
     int failures = 0;
     failures += test_strict_tool_grammar_matches_parser();
+    failures += test_written_call();
     failures += test_basic_legacy_parsing();
     failures += test_multiple_calls();
     failures += test_json_argument_body();
@@ -1483,6 +1620,7 @@ int main() {
     failures += test_string_values_preserve_embedded_tool_markup();
     failures += test_closing_tags_inside_a_value();
     failures += test_values_without_closing_tags();
+    failures += test_unclosed_value_begins_with_a_bracket();
     failures += test_remark_between_calls();
     failures += test_quoted_parameter_close_stays_in_value();
     failures += test_quoted_marker_before_real_call();

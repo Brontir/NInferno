@@ -202,6 +202,17 @@ struct TargetVerifyFrameView {
     Tensor chain_columns;
 };
 
+// A verify round's rows as its frame still holds them in the round's tail.
+struct VerifiedRows {
+    Tensor ids;
+    Tensor cache_positions;
+    Tensor rope_positions;
+    Tensor valid_columns;
+    Tensor text_kv_table_rows;
+    Tensor mtp_kv_table_rows; // empty: no MTP round
+    Tensor state_destination_slots;
+};
+
 void configure_text_card(TextContext& card, const ExecutionCore& execution,
                          const ops::SamplingConfig* sampling, std::int32_t state_source_slot,
                          std::int32_t state_destination_slot, std::uint32_t mtp_proposal_extent);

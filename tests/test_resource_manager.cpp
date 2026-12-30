@@ -4931,6 +4931,48 @@ void test_shared_fanout_keeps_owner_edges_live_across_summary_refresh() {
             "shared fanout did not release both logical owner edges");
 }
 
+// A full cache takes the system prompt of a running request in when another request waits that
+// begins with it, and not for one that begins otherwise: that would read all of it again.
+void test_a_waiting_request_gets_the_beginning_it_shares() {
+    constexpr std::uint64_t kScale = 100'000;
+    const FakeShortlistKey system{.digest = 70, .frontier = 64};
+    const auto reserved = [&](std::optional<std::uint32_t> waiting_digest) {
+        FakeManager manager = make_manager(1, 4, 2, true, kScale);
+        FakeProgram program;
+        for (const std::uint32_t id : {71U, 72U}) {
+            const ActiveRequest idle = start_active(manager, program, id, make_base(id), id);
+            (void)finish_active(manager, program, idle);
+        }
+        const ActiveRequest active        = start_active(manager, program, 73, make_base(73), 73);
+        program.required_pressure_actions = 1;
+        program.pressure_action_immediate_ns          = 0;
+        program.pressure_checkpoint_recovery_ns       = 1600 * kScale;
+        program.private_pressure_alternatives         = 0;
+        program.require_evictions                     = true;
+        program.pressure_target_immediate_ns_override = 0;
+        program.capture_assessment                    = FakeCaptureAssessment{
+                               .shortlist_key          = system,
+                               .shared_evidence        = ninferno::SharedCandidateEvidence::DefaultAutomatic,
+                               .protected_rebuild_work = PrefillWork{.tokens = 64},
+                               .publishes_shared       = true,
+                               .physically_feasible    = false,
+        };
+        std::vector<FakeRequestBasePlan> plans;
+        if (waiting_digest) {
+            plans.push_back(make_base(74));
+            plans.back().shared_digests[system.frontier] = *waiting_digest;
+        }
+        std::vector<const FakeRequestBasePlan*> waiting;
+        for (const FakeRequestBasePlan& plan : plans) { waiting.push_back(&plan); }
+        return manager.reserve_active_capture(program, active.lane, FakeCaptureOffer{.id = 70}, 0,
+                                              0, {}, waiting) ==
+               FakeManager::ActiveCaptureReserveResult::Reserved;
+    };
+    require(!reserved(std::nullopt), "a system prompt nobody has asked for moved an owner");
+    require(!reserved(99), "a request that begins otherwise was taken for one that waits for it");
+    require(reserved(70), "the request that waits reads the shared system prompt again");
+}
+
 void test_full_cache_private_capture_evicts_lower_value_owner() {
     constexpr std::uint64_t kScale = 100'000;
     FakeManager manager            = make_manager(1, 4, 0, true, kScale);
@@ -5707,6 +5749,8 @@ int main() {
              test_shared_capture_subtracts_private_transition_loss);
     run_test("private capture priced by the shared rule",
              test_private_capture_is_priced_by_the_shared_rule);
+    run_test("a waiting request gets the beginning it shares",
+             test_a_waiting_request_gets_the_beginning_it_shares);
     run_test("full cache private capture evicts a lower-value owner",
              test_full_cache_private_capture_evicts_lower_value_owner);
     run_test("capture looks at every owner", test_a_capture_looks_at_every_owner);
