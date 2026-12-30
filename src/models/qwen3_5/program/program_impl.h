@@ -1283,6 +1283,11 @@ private:
     void publish_pressure_host_releases(MaterializationTransaction::PressureWork& work);
     void publish_pressure_work(MaterializationTransaction::PressureWork& work) noexcept;
     void abort_pressure_work(MaterializationTransaction::PressureWork& work) noexcept;
+    // What is enqueued on device.transfer_stream from now on comes after all the compute stream was
+    // given. Every batch of copies there begins with it, with its timer or alone: what they read or
+    // write over may have work left, a capture, or the zeroed image of a prompt closed as it began,
+    // whose slot is free since and somebody else's (#2256).
+    void order_transfers();
     void start_context_transfer_timer(runtime::ContextResourceClass resource);
     void stop_context_transfer_timer(runtime::ContextResourceClass resource);
     [[nodiscard]] runtime::ContextTransferObservation context_transfer_observation(
