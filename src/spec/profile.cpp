@@ -266,10 +266,10 @@ void select(Profile& profile, const SelectOptions& options) {
             rejected_modes.insert(d.mode);
         }
     }
-    // Where one request's chains stop themselves (Profile::stops_chains), every depth of its drafter
-    // decodes one request in the same rounds, and the depth is what two requests and more draft:
-    // `m`'s seconds and tokens with chains as deep as its configuration, by which a depth is chosen
-    // and a round's floor is set (such chains are not the watchdog's to judge).
+    // Where one request's chains stop themselves (Profile::stops_chains), every depth of its
+    // drafter decodes one request in the same rounds, and the depth is what two requests and more
+    // draft: `m`'s seconds and tokens with chains as deep as its configuration, by which a depth is
+    // chosen and a round's floor is set (such chains are not the watchdog's to judge).
     Profile whole;
     if (profile.stops_chains && !profile.chains.empty()) {
         whole              = profile;
