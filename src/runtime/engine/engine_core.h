@@ -2764,6 +2764,7 @@ private:
                     if (const std::shared_ptr<Request> subject = std::move(admission_subject_)) {
                         (void)remove_pending_error(subject, failure.error);
                     }
+                    ++cumulative_stats_.engine_resets;
                     recover_after_transient_locked(
                         unavailable("a request in flight failed and the Engine was reset (" +
                                     failure.detail + "); retry the request"));

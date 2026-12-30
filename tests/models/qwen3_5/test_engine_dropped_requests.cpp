@@ -150,6 +150,8 @@ void require(bool right, const std::string& what) {
 void require_no_fault(Served& engine, const std::string& where) {
     const std::vector<std::string> faults = engine.model().texts.take_faults();
     require(faults.empty(), where + ": " + (faults.empty() ? "" : faults.front()));
+    // Those in flight are answered with it, and one that was to be dropped tells nobody.
+    require(engine.stats().engine_resets == 0, where + ": the Engine was reset by a failure");
 }
 
 // ---- A person sends a prompt and closes the page behind the checkpoint in it, while another
@@ -217,6 +219,55 @@ void dropped_behind_a_capture(std::uint32_t states, std::uint32_t prefixes, Chec
                 expected(prompt(1, 64).token_ids, kBeside),
             where + ": the answer beside it is not whole");
     require_no_fault(engine, where);
+}
+
+// ---- The page is closed just as the cache has taken on its `nth` transaction for the prompt and
+// has done none of it (#2246). The cache is full of other people's conversations, so a checkpoint
+// has to make room for itself first. It does while nobody else waits, for a prompt that was asked
+// before. False: there was no nth.
+bool closed_as_a_transaction_opens(std::uint32_t nth, std::uint32_t states,
+                                   std::uint32_t host_states, std::uint32_t prefixes) {
+    const std::string where = "transaction " + std::to_string(nth) + ", " + std::to_string(states) +
+                              " kept images, " + std::to_string(host_states) + " on the host, " +
+                              std::to_string(prefixes) + " shared prefixes";
+    ninferno::EngineOptions options                 = engine_options(2, states);
+    options.context_cache.host_state_slots          = host_states;
+    options.context_cache.host_kv_capacity_bytes    = host_states == 0 ? 0 : 64ULL << 20U;
+    options.context_cache.max_shared_prefixes       = prefixes;
+    options.context_cache.max_private_continuations = 9;
+    Served engine(options);
+    std::mutex mutex;
+    std::optional<Served::Core::Submission> leaving;
+    bool open            = false;
+    std::uint32_t opened = 0;
+    engine.before_steps([&] {
+        if (!std::exchange(open, engine.program().has_context_transaction()) && open) {
+            const std::lock_guard lock(mutex);
+            if (leaving && opened++ == nth) { leaving.reset(); }
+        }
+    });
+    constexpr std::uint32_t kBefore = 7, kAnswer = 4;
+    const auto question = [](std::uint32_t person) { return prompt(person, 1500, {320, 1024}); };
+    for (std::uint32_t i = 0; i < kBefore; ++i) { (void)engine.run(question(8U - i), kAnswer); }
+    {
+        const std::lock_guard lock(mutex);
+        leaving.emplace(engine.submit(question(2), kAnswer));
+    }
+    bool closed = false;
+    for (bool ended = false; !closed && !ended; std::this_thread::yield()) {
+        const ninferno::RuntimeStats now = engine.stats();
+        // An answer's first token comes with its prompt, the others by rounds.
+        ended = now.committed_decode_tokens >= (kBefore + 1ULL) * (kAnswer - 1U) &&
+                now.running_requests == 0;
+        const std::lock_guard lock(mutex);
+        closed = !leaving;
+        if (ended) { leaving.reset(); }
+    }
+    const auto ids = question(2).token_ids;
+    require(engine.run(question(2), kAnswer).generated_token_ids == expected(ids, kAnswer),
+            where + ": a wrong answer to the prompt sent again");
+    require_no_fault(engine, where);
+    return closed;
 }
 
 // ---- What a closed request leaves, by the server's drafter and by whether the request drafts. A
@@ -609,7 +660,7 @@ qwen::PreparedPromptData render(Random& random, const Chat& chat) {
 // A request closed after so many calls of a prompt, so many rounds, or in the round that finds a
 // lane between two images for the so many-th time: behind a capture, or before its first call.
 struct Drop {
-    enum When { Calls, Rounds, Forks } when = Calls;
+    enum When { Calls, Rounds, Forks, Transactions } when = Calls; // the last: as one opens
 
     std::uint32_t left = 0;
     std::optional<Served::Core::Submission> request;
@@ -669,6 +720,14 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
         step(Drop::Rounds);
         if (engine.program().has_unsettled_state_fork()) { step(Drop::Forks); }
     };
+
+    bool open = false;
+    engine.before_steps([&] {
+        if (std::exchange(open, engine.program().has_context_transaction()) || !open) { return; }
+        const std::lock_guard lock(mutex);
+        // Whose it is cannot be seen from here: all of them go.
+        std::erase_if(drops, [](const Drop& drop) { return drop.when == Drop::Transactions; });
+    });
 
     const std::vector<TokenId> systems[] = {random.words(20, options.max_context / 4U),
                                             random.words(20, options.max_context / 4U)};
@@ -739,8 +798,9 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
             ++totals.requests;
             if (leaves) {
                 ++totals.dropped;
-                Drop drop{.when = random.of({Drop::Calls, Drop::Rounds, Drop::Forks, Drop::Forks}),
-                          .left = random.from(0, 4)};
+                Drop drop{
+                    .when = random.of({Drop::Calls, Drop::Rounds, Drop::Forks, Drop::Transactions}),
+                    .left = random.from(0, 4)};
                 const std::lock_guard lock(mutex);
                 drop.request.emplace(engine.submit(std::move(data), tokens, true, request));
                 drops.push_back(std::move(drop));
@@ -807,6 +867,19 @@ int main(int argc, char** argv) {
                 for (const std::uint32_t prefixes : {1U, 2U, 7U}) {
                     test("a request dropped behind a capture",
                          [&] { dropped_behind_a_capture(states, prefixes, checkpoint); });
+                }
+            }
+        }
+        for (const std::uint32_t states : {1U, 2U, 3U}) {
+            for (const std::uint32_t host_states : {0U, 2U}) {
+                for (const std::uint32_t prefixes : {0U, 2U}) {
+                    test("a page closed as a transaction opens", [&] {
+                        std::uint32_t nth = 0;
+                        while (closed_as_a_transaction_opens(nth, states, host_states, prefixes)) {
+                            ++nth;
+                        }
+                        require(nth != 0, "the prompt had no transaction");
+                    });
                 }
             }
         }
