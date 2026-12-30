@@ -186,9 +186,6 @@ class RelativeSelector(unittest.TestCase):
         stood = yielded = rescheduled = 0
         for call, walk, answer, pair in zip(calls, walks, answers, pairs):
             routes = self.ranked(answer)
-            if walk["authority"] == RING:
-                self.assertEqual(answer["executed"], walk["executed"], call)
-                continue
             scores, held = answer["relative_scores"], walk["executed"]
             held_family, first_family = pair["relative_families"]
             changes = held_family != first_family

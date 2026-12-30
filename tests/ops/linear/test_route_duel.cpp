@@ -518,7 +518,7 @@ void check_ring(const std::filesystem::path& directory) {
     if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
     const auto listed = [&](const Problem& q, int tokens) {
         return std::ranges::any_of(
-            relative_candidates_query(board, q, tokens, std::nullopt, 1, false, 0),
+            relative_candidates_query(board, q, tokens, std::size_t{1} << 30, 1, false, 0),
             [](const RelativeCandidate& c) { return c.route.family == Family::RingMma; });
     };
     for (int t = kRingMinTokens; t <= 32; ++t) {
@@ -556,10 +556,10 @@ void check_ring(const std::filesystem::path& directory) {
     set_route_duel({.timing = TuneMode::On}, directory, "ring");
     const auto routes = menu(6);
     check(routes.front() == answer().route, "the route of the call without a duel comes first");
-    for (const Route winner : {ring, routes[routes.front() == ring ? 1 : 0]}) {
+    for (const Route winner : routes) {
         keep_duel_result({p, 6}, {winner, {}});
         check(answer().route == winner && answer().evidence.source == "duel",
-              "the winner takes the call, the tile's or from it");
+              "whichever wins takes the call, the tile or another");
     }
     set_route_duel({}, {}, "");
 }
