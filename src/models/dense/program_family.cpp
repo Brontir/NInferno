@@ -359,7 +359,7 @@ program::PrefillChunkResult DenseExecution::prefill_text_chunk(
         auto scope          = core.work.scope();
         const Tensor normed = pass_.forward(
             core.work, device_ids, positions, {.layers = layers}, session_context(core),
-            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded,
+            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Prompt,
             tap ? &*tap : nullptr);
         CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
                                    cudaMemcpyDeviceToDevice, s));

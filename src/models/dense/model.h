@@ -6,6 +6,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "models/common/prompt_activations.h"
 #include "models/dense/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -55,6 +56,10 @@ struct Layer {
     Tensor sinks;
 };
 
+// A layer's attention projections as they are stored: the packed plane, what stands apart from it,
+// and the output.
+[[nodiscard]] std::vector<const Projection*> attention_projections(const Layer& layer);
+
 struct Weights {
     Weight token_embedding; // the embedding multiplier is folded in at conversion
     Projection output_head; // the logit divisor is folded in at conversion
@@ -87,18 +92,32 @@ public:
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
     [[nodiscard]] const Weights& weights() const noexcept { return weights_; }
+    // What a prompt's calls do with the attention matrices the publisher marked for 16-bit
+    // activations (models/common/prompt_activations.h); nullopt: the model has none, or runs
+    // ActivationProfile::A16.
+    [[nodiscard]] std::optional<PromptInt8> prompt_int8() const noexcept { return prompt_int8_; }
+    // The policy a prompt's call gives an attention projection.
+    [[nodiscard]] ops::LinearPolicy prompt_policy(const Projection& p) const noexcept {
+        return prompt_int8_ == PromptInt8::Taken && marked_16(p) ? ops::LinearPolicy::AllowA8
+                                                                 : p.policy;
+    }
     [[nodiscard]] std::uint64_t device_bytes() const noexcept;
     [[nodiscard]] double upload_seconds() const noexcept;
     [[nodiscard]] std::uint64_t host_to_device_bytes() const noexcept;
 
 private:
     Model() = default;
+    // An NVFP4 matrix whose publisher marked it for 16-bit activations.
+    [[nodiscard]] static bool marked_16(const Projection& p) noexcept {
+        return p.weight.qtype == QType::NVFP4 && p.policy == ops::LinearPolicy::A16Only;
+    }
     // load and describe: `device` null binds without the payload.
     static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device,
                                         ActivationProfile profile);
     std::unique_ptr<ArtifactBacking> backing_;
     Config config_;
     Weights weights_;
+    std::optional<PromptInt8> prompt_int8_;
 };
 
 } // namespace ninferno::models::dense
