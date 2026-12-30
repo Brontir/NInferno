@@ -6,7 +6,7 @@ The calls of the fit raced again, every launch timed
 [as a model's round runs it](../../../../../../docs/maintainer/route-regret.md#a-launch-as-a-round-runs-it):
 with nothing of it left in the caches, behind the kernel that writes its activations.
 `fit_relative_selector.py --rounds` takes these times instead of those the same query has under
-[`../races/`](../README.md) or in `../../train.jsonl.gz`, which stay as they were raced.
+[`../races/`](../../README.md) or in `../../train.jsonl.gz`, which stay as they were raced.
 
 | Archive | Calls | SHA-256 |
 | --- | ---: | --- |
