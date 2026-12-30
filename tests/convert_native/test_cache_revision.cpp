@@ -143,6 +143,30 @@ void experts_apart(const std::filesystem::path& dir) {
     check(cache_current(made("now", kCacheRevision, gate)), "and those of this revision");
 }
 
+// Revision 16: Gemma 4 12B from a GGUF, made without its suppress_tokens.
+void gemma4_suppressed(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, int layers, int hidden,
+                          bool gguf) {
+        const auto path = dir / ("gemma-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": "gemma4_text", )"
+            << R"("num_hidden_layers": )" << layers << R"(, "hidden_size": )" << hidden << "}}}, "
+            << (gguf ? R"("gguf": {}, )" : "") << R"("methods": []})";
+        return path;
+    };
+    check(!cache_current(made("12b", 14, 48, 3840, true)),
+          "Gemma 4 12B from a GGUF, made without its suppressed tokens, is converted again");
+    check(cache_current(made("12b-hf", 14, 48, 3840, false)),
+          "one from a safetensors checkpoint has them and is current");
+    check(cache_current(made("31b", 14, 60, 5376, true)), "another Gemma 4 is current");
+    check(cache_current(made("now", kCacheRevision, 48, 3840, true)),
+          "one made at this revision is current");
+}
+
 std::string stamp_text(const std::filesystem::path& artifact) {
     std::ifstream in(artifact.string() + ".revision");
     std::string line;
@@ -332,6 +356,7 @@ int main() {
     using ninferno::convert::kCacheRevision;
     inkling2_scales(dir);
     experts_apart(dir);
+    gemma4_suppressed(dir);
     const auto text = artifact(dir, "text", 3, "text/output_head", "bf16");
     check(cache_current(text), "a text-only artifact at revision 3 is current");
     check(cached_revision(text) == kCacheRevision, "and is stamped the current revision");

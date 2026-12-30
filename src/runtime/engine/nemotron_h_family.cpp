@@ -82,7 +82,9 @@ FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) 
         loaded->mtp                                              ? &loaded->mtp->weights()
         : options.speculative.backend == SpeculativeBackend::Mtp ? model.embedded_mtp()
                                                                  : nullptr,
-        device, vocabulary, options.activations, options.purpose);
+        device, vocabulary,
+        models::qwen3_5::suppressed_tokens(loaded->text.generation_config_json, vocabulary),
+        options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;

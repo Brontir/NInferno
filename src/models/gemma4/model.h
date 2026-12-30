@@ -16,7 +16,9 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace ninferno::models {
 // Everything a loaded model's weights point into (models/common/loading.h): its materialized
@@ -101,6 +103,9 @@ public:
 
     [[nodiscard]] const DrafterWeights& weights() const noexcept { return weights_; }
 
+    // The rows of its head that score `tokens`: those of a restricted head's shortlist it has.
+    [[nodiscard]] std::vector<TokenId> head_rows(std::span<const TokenId> tokens) const;
+
     [[nodiscard]] std::uint64_t device_bytes() const noexcept;
 
 private:
@@ -108,6 +113,7 @@ private:
     std::unique_ptr<ArtifactBacking> backing_;
     DrafterConfig config_;
     DrafterWeights weights_;
+    std::vector<std::int32_t> shortlist_; // weights_.head_token_ids on the host
 };
 
 // z-lab's DFlash drafter: the one every target runs (models/speculation/dflash.h).

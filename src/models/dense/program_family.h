@@ -34,7 +34,8 @@ namespace ninferno::models::dense {
 [[nodiscard]] std::unique_ptr<const qwen3_5::detail::ModelExecution>
 make_program_execution(const Model& model, const speculation::DFlashDrafter* drafter,
                        DeviceContext& device, std::int32_t public_tokens,
-                       ActivationMode activations, EnginePurpose purpose);
+                       std::vector<TokenId> suppressed_tokens, ActivationMode activations,
+                       EnginePurpose purpose);
 
 // The shape of the persistent state the dense decoder `config` lays out
 // (models/qwen3_5/program/planning/sequence_bytes.h, plan_persistent_layout): with a DFlash
