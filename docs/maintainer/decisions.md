@@ -12618,4 +12618,18 @@ Schemas against a server whose threads have 1 MiB, before: gone at 3,000 chained
 
 **What this does not cover.** A checkpoint damaged after it was taken. A NaN in a key that sparse attention (Qwen4, NemoChonk) did not select for the last token. The keys of a drafter, whose NaN costs drafts and no answer.
 
-**Found on the way, open.** On Qwen4 the state kept behind a generated answer depends on the draft depth, under exact activations too. A follow-up of 19,266 tokens behind an answer of 44 has the bits of plain decoding after rounds of one draft, and others after two and three (0.4 nats the other way between the first two words at two, 0.025 off at three). Whether a wider verify only rounds otherwise there or leaves something behind is not known.
+**Found on the way.** On Qwen4 the state kept behind a generated answer was not the one plain decoding leaves: [297](#297-a-qwen4-turn-that-ends-inside-its-accepted-drafts-commits-its-round-again-3012-rtx-3090).
+
+## 297. A Qwen4 turn that ends inside its accepted drafts commits its round again (30.12, RTX 3090)
+
+**Question.** Under `--activations exact` a follow-up on Qwen4 had other log-probabilities, and once another text, when the answer before it had been drafted two or three deep (#2238). Is a wide verify rounded otherwise, or does something of a rejected draft stay?
+
+**Neither.** Every part of the state was compared byte by byte with plain decoding's at the same token, before each round: keys, values and pooled index keys, both GatedDeltaNet states, the n-gram table's convolution and token history, the index tails, 122 tensors. With drafts as they come, all replaced by right ones and all by wrong ones, one to three deep, nothing differs. What differs is the state a request leaves when its stop token has accepted drafts behind it. The device commits Qwen4's own state inside the round, by the drafts it accepted. The host then finds the stop token and keeps fewer. It gave the GatedDeltaNet fold and the last hidden its own count, not that state: the histories and all ten tails stood some tokens past the answer's end, and the next turn went on from them. Fast activations have the same path.
+
+**Decision.** The round goes on committing by the device's count, which is right for every round but a request's last. It keeps each slot as it found it, in the kernel that moves the slots anyway, and where the host keeps fewer tokens the round's tail commits again from there, up to the last one kept. The commit cannot simply wait for the host: the MTP block writes its tail into the same slot later in the round.
+
+**Measured.** Qwen4 35B-A3B UD-IQ3_XXS, the state a follow-up resumes from, two conversations, stop tokens at ten places each: with right drafts one, two and three deep 11, 14 and 17 of 20 differ before, none after; with DFlash2 15 of 31 before, none after. Qwen3.8 27B, Qwen3.5 9B and Gemma 4 12B, checked the same way, never had it. One request: 363.6 tokens a second before and after, the same 3,832 rounds in two pairs. Eight requests: 119.0 and 119.2 tokens a second each, one pair. The kept slots take 2.6 MB.
+
+`ninferno_qwen4_exact_calls_test` holds it on a small model: 24 of 64 turns end inside what their last round accepted, 23 follow-ups were wrong, none is now.
+
+**Not needed elsewhere.** Mamba2 and the GatedDeltaNet fold after the host's count, and rows of keys past an answer's end are never read.

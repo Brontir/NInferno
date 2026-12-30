@@ -207,10 +207,23 @@ public:
                             const Tensor& rope_positions, const Tensor& valid_columns,
                             const Tensor& kv_table_rows, const Tensor& source_slots,
                             const Tensor& destination_slots, const Tensor& accepted);
+    // The same again from what the round found, along rows 0 .. last[b] (device I32 [B]): the
+    // request ended inside the rows the device accepted. `mtp_kv_table_rows` (or null: no MTP
+    // round): the MTP block's tail too.
+    void qwen4_recommit_round(const Tensor& ids, const Tensor& cache_positions,
+                              const Tensor& rope_positions, const Tensor& valid_columns,
+                              const Tensor& kv_table_rows, const Tensor* mtp_kv_table_rows,
+                              const Tensor& destination_slots, const Tensor& last);
     void mtp_forward_ar_step(const Tensor& token, const Tensor& previous_hidden,
                              const Tensor& position, ops::CausalAttentionExecutionEnvelope envelope,
                              Tensor& mtp_hidden, Tensor& logits, Tensor& draft_token);
 private:
+    // Advances the PLE history and the trunk's QSA tails in `destination_slots` by a round's rows
+    // up to each sequence's `last`.
+    void qwen4_advance_round(const Tensor& ids, const Tensor& cache_positions,
+                             const Tensor& rope_positions, const Tensor& valid_columns,
+                             const Tensor& kv_table_rows, const Tensor& destination_slots,
+                             const Tensor& last);
     // The hidden a call hands on (prefill, decode and verify outputs, the MTP's input): the final
     // norm's H values, or Qwen4's whole residual (S*H, BF16).
     [[nodiscard]] std::int32_t carried_hidden() const {
