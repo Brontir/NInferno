@@ -245,7 +245,7 @@ void DFlashRound::block_pass() {
     Tensor pos(block_positions_.p, DType::I32, {b});
     Tensor x  = work_.alloc(DType::BF16, {hidden, b});
     Tensor hn = work_.alloc(DType::BF16, {hidden, b});
-    // The target's table as the drafter reads it (Gemma 4's is stored pre-scaled by sqrt(H);
+    // The target's table as the drafter reads it (Gemma 4's rows scaled by sqrt(H);
     // an embedding norm the target applies after the table is not part of it).
     target_.draft_embedding(ids, x);
     const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context_), b};

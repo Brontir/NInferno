@@ -12556,3 +12556,38 @@ Servers of one build lie up to 0.4 % apart at two requests, 1 to 2 % at three an
 So arms of one comparison share the cache of timed routes, or start with `--start-timing off`, and are compared by the time of a round beside tokens a second.
 
 **What would reverse it.** A served cell of Gemma 4 26B that loses 1 % by the priority, twice, in the paired protocol. RTX 40 boards above the 4060 Ti, RTX 50 and the generations before RTX 30 have not run it.
+
+## 293. ninferno-serve keeps Gemma 4's MTP assistant and does not run z-lab's DFlash drafters (30.12, two models on one board)
+
+**Question.** z-lab publishes a DFlash drafter of sixteen columns a block for Gemma 4 31B and one for 26B-A4B. The one-request Session runs them, the server does not. In September they led on code and on reasoning. Since then the assistant has gained side drafts and chains that stop where they become unlikely. Would the server be faster with DFlash today?
+
+**Decision.** No. At one request the best DFlash round we can predict is 6 to 7 % slower than the served assistant on ordinary questions, and 2 to 4 % faster where every question is answered with thinking, both as the mean of four kinds. The bar for the work was 5 %. Nothing was built into the server.
+
+**Measured.** RTX 4090, 31B Q4_K_M and 26B UD-Q4_K_XL, forty questions of 256 greedy tokens. "Ordinary" has 38 without thinking and two with it, "thinking" has it on in all. Tokens a round:
+
+| | thinking | code | mathematics | prose |
+|---|---:|---:|---:|---:|
+| 31B ordinary: MTP as served | 5.07 | 5.02 | 6.11 | 3.17 |
+| DFlash, 15 drafts | 4.93 | 4.22 | 5.64 | 2.38 |
+| DFlash with side drafts, 16 columns | 5.40 | 4.76 | 6.11 | 2.92 |
+| 31B thinking: MTP as served | 5.07 | 4.47 | 5.77 | 3.65 |
+| DFlash, 15 drafts | 4.93 | 4.09 | 6.37 | 3.18 |
+| DFlash with side drafts, 16 columns | 5.40 | 4.62 | 6.75 | 3.69 |
+| 26B ordinary: MTP as served | 4.41 | 4.44 | 5.74 | 2.85 |
+| DFlash, 15 drafts | 4.57 | 4.10 | 5.26 | 2.35 |
+| DFlash with side drafts, 12 columns | 4.73 | 4.38 | 5.45 | 2.82 |
+| 26B thinking: MTP as served | 4.41 | 4.03 | 5.72 | 3.39 |
+| DFlash, 15 drafts | 4.57 | 4.04 | 6.57 | 3.27 |
+| DFlash with side drafts, 12 columns | 4.73 | 4.32 | 6.45 | 3.61 |
+
+The rows with side drafts are computed: the drafter's sixteen best tokens of every place were recorded, and the columns went to the greatest products as in [156](#156-a-rounds-verify-columns-go-to-the-likeliest-places-of-its-draft-tree-and-a-dflash2-round-chooses-them-itself-2412-92000-rounds-recorded-on-five-models-servers-on-five-boards). The shared rounds have side drafts behind DFlash2 only.
+
+**The price of a round.** A Session's DFlash round takes 25.4 ms on the 31B (2.7 the draft, 21.4 the verify of sixteen columns, 0.9 the head) and 10.8 to 11.0 on the 26B (1.5, 8.3 to 8.5 and 0.9). The server's rounds with fifteen MTP drafts are 1.0 and 0.6 ms shorter than the Session's, so a served DFlash round is put at 24.3 and 10.1 to 10.3 ms, 9.3 to 9.4 with twelve columns. MTP's take 23.1 to 23.6 and 8.3 to 8.7 ms. Tokens a second against MTP, mean of the four kinds: 31B -5.7 % ordinary and +4.0 % thinking, 26B -6.9 % and +1.9 %; without side drafts -16 and -6, -21 and -11 %. Over all forty questions, the time added up, no case gains more than 1 %. Mathematics with thinking is the one clear gain, +15 and +10 %, prose the loss.
+
+**Memory.** At q8 the drafter takes 1.72 GB beside the 31B, the assistant 0.20. On 24 GB one request keeps 81,000 tokens of context instead of 120,000, before the drafter's own keys.
+
+**Why September said otherwise.** The corpus was easier: its reasoning prompts still give 7.24 tokens a round with the 31B's drafter, as then. The chat-like prompts that replaced them give 4.34.
+
+**Found on the way.** The Session's drafter read a GGUF table's rows without the factor `sqrt(H)`, which only a converted table holds. With it the 26B's drafter went from 2.80 to 3.27 tokens a round without thinking and from 3.29 to 3.95 with it. The 31B's did not move on these questions.
+
+**What would reverse it.** A drafter with a candidate selector (DFlash2) for Gemma 4, or one that keeps up on prose. A server that holds two drafters and picks by request could take the gain on mathematics with thinking; an Engine loads one.
