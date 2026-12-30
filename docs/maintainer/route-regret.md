@@ -777,6 +777,12 @@ python3 tools/bench/fit_relative_selector.py \
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
 
+A fit holds the races of one build's kernels. After a change of some of them the calls of the
+changed kernels are raced again, on every board, and `--earlier` and `--earlier-rounds` name the
+archives of the former fit: they fill in the calls the new races do not hold, and the header of
+the result says which archives these were. A time of an earlier build stays true of a kernel that
+did not change, and the ranking compares the routes of one race, which were timed together.
+
 The scope table of the result is the races' own: a format or width enters the fit by being
 raced, and `--max-tokens` leaves wider races out, of every format or of the one it names. A
 format needs races of the shapes its models have, under the policy they record. NVFP4 had
