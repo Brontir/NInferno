@@ -127,18 +127,21 @@ ProposalWeights bind_proposal(Bindings& b, const artifact::Proposal& proposal,
         (proposal.indexed && rows > public_tokens)) {
         throw artifact::ArtifactError("proposal rows exceed the output domain");
     }
-    ProposalWeights out;
-    out.rows       = static_cast<std::uint32_t>(rows);
-    out.draft_rows = out.rows;
-    // DFlash2's selector reads the whole indexed domain (load.cpp: selector_top_k): its rows stay.
+    // The loaded drafter's own rows, where the artifact names them: the leading ones, and only they
+    // are loaded. DFlash2's selector reads the whole indexed domain (load.cpp: selector_top_k): its
+    // rows stay.
+    auto asked = rows;
     if (const auto own = proposal.drafter_rows.find(options.speculative_component());
         own != proposal.drafter_rows.end() && options.speculative_component() != "dflash2") {
-        out.draft_rows = static_cast<std::uint32_t>(own->second); // schema: 0 < rows' own <= rows
+        asked = own->second; // schema: 0 < rows' own <= rows
     }
-    out.head = b.parameter("proposal/head", {rows, target.hidden_size},
-                           {std::string(options.speculative_component()) + "/final_hidden"});
+    ProposalWeights out;
+    out.head = b.leading_rows("proposal/head", {rows, target.hidden_size}, asked,
+                              {std::string(options.speculative_component()) + "/final_hidden"});
+    // All of them where the head's layout has none to cut; the ids follow the head.
+    out.rows = static_cast<std::uint32_t>(b.at(out.head).reference.shape.at(0));
     if (proposal.indexed) {
-        out.token_ids = b.direct("proposal/token_ids", {rows}, QType::INT32);
+        out.token_ids = b.leading_rows("proposal/token_ids", {rows}, out.rows, {}, QType::INT32);
         if (!read_ids) { return out; }
         out.global_token_ids =
             b.binder.values(b.at(*out.token_ids).reference.binding, QType::INT32).integers();

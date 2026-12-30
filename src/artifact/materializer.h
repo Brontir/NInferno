@@ -28,12 +28,14 @@ struct DevicePlacement {
     std::uint64_t offset    = 0;
     std::uint64_t bytes     = 0;
     std::uint64_t alignment = 256;
+    // The object's leading rows alone (Binder::leading_rows); 0: all of them.
+    std::uint64_t rows = 0;
     // Row-scaled FP8 objects whose rows follow `object`'s in one parent (Binder::join_rows).
     std::vector<ObjectHandle> joined;
 };
 
-// The geometry of the parent a placement makes: its object's, or with `joined` ones that of all
-// their rows with FP32 multipliers.
+// The geometry of the parent a placement makes: its object's, that of its leading `rows`, or with
+// `joined` ones that of all their rows with FP32 multipliers.
 [[nodiscard]] WeightGeometry device_geometry(const Reader& reader,
                                              const DevicePlacement& placement);
 
