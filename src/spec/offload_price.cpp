@@ -132,9 +132,9 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         const double drafted    = measured != drafted_of.end() && measured->second.second > 0
                                       ? measured->second.first / measured->second.second
                                       : double(config.k);
-        const double own = columns_served(p, config, 1).drafts;
-        const double r1 =
-            (one->second * plain + miss(config, 1, own > 0 ? own : drafted)) / (plain + miss(SpecConfig{}, 1, 0));
+        const double own        = columns_served(p, config, 1).drafts;
+        const double r1         = (one->second * plain + miss(config, 1, own > 0 ? own : drafted)) /
+                          (plain + miss(SpecConfig{}, 1, 0));
         // A draft more decodes experts too, whose misses are in both rounds' price.
         const auto next     = p.next_draft.find(label);
         const auto one_more = [&](std::int32_t streams, double round) {

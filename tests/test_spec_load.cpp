@@ -192,7 +192,8 @@ int main() {
         expect(one().over == 1 && one().yield == 1,
                "an engine whose chains do not stop themselves");
         p.stops_chains = true;
-        expect(near(one().over, 0.75, 1e-9) && near(one().drafts, 2.0, 1e-9) && near(one().yield, 1.2, 1e-6),
+        expect(near(one().over, 0.75, 1e-9) && near(one().drafts, 2.0, 1e-9) &&
+                   near(one().yield, 1.2, 1e-6),
                "three tokens in three quarters of the time");
         const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
         expect(near(code.over, 0.75, 1e-9) && near(code.yield, 1.2, 1e-6), "a section's own");

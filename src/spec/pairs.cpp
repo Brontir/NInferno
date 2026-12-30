@@ -973,9 +973,9 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
     if (facts && card.known()) {
         const StepPrices prices(*facts, card);
         if (const StepSeconds steps = priced_steps(all.tune, prices, rows); steps.known()) {
-            Profile p = chosen_at(all, steps, options, columns,
-                                  options.served && options.served->stops_chains &&
-                                      gpu->stop_chains);
+            Profile p =
+                chosen_at(all, steps, options, columns,
+                          options.served && options.served->stops_chains && gpu->stop_chains);
             price_joint(p, prices, rows, all.tune.proposal_rows);
             p.load       = facts_load(p);
             p.load_basis = "facts";
