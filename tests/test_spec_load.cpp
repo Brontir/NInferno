@@ -189,15 +189,15 @@ int main() {
         p.next_draft    = {{"mtp:3", {{1, 0.1}, {2, 0.1}}}};
         p.stopped_price = {{"mtp:3", {{0.5}, {0.8}, {1.0}}}};
         const auto one  = [&] { return sp::columns_served(p, mtp3, 1); };
-        expect(one().over == 1 && one().yield == 1, "an engine whose chains do not stop themselves");
+        expect(one().over == 1 && one().yield == 1,
+               "an engine whose chains do not stop themselves");
         p.stops_chains = true;
         expect(near(one().over, 0.75, 1e-9) && near(one().yield, 1.2, 1e-6),
                "three tokens in three quarters of the time");
         const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
         expect(near(code.over, 0.75, 1e-9) && near(code.yield, 1.2, 1e-6), "a section's own");
         expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
-        expect(sp::profile_from_json(sp::to_json(p)).chains == p.chains,
-               "a profile keeps them");
+        expect(sp::profile_from_json(sp::to_json(p)).chains == p.chains, "a profile keeps them");
         p.chains.erase("code");
         expect(one().yield == 1, "a section without them: the whole chain for all");
     }

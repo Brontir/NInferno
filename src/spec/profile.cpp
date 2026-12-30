@@ -993,8 +993,8 @@ std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecCo
     double whole = 0, rounds = 0, time = 0; // of the sections' tokens, by weight
     for (const ChainRounds& s : of) {
         const auto kept = profile.chains.find(s.family);
-        const auto at   = kept == profile.chains.end() ? std::nullopt
-                                                       : chains_at(kept->second, *floor);
+        const auto at =
+            kept == profile.chains.end() ? std::nullopt : chains_at(kept->second, *floor);
         if (!at) { return std::nullopt; }
         double tokens = at->tokens, over = 0;
         for (std::size_t i = 0; i < at->share.size(); ++i) {
@@ -1023,9 +1023,8 @@ ColumnsServed columns_served(const Profile& profile, const SpecConfig& asked, st
         // A section's own only where the mix has them all: the scales are the mix's.
         if (const auto mix = stopped_chains(profile, asked, sections_of(profile, asked))) {
             if (section == nullptr) { return *mix; }
-            ChainRounds own =
-                chain_rounds(chain_tokens(*section), section->config.k, asked, 1.0);
-            own.family = section->family;
+            ChainRounds own = chain_rounds(chain_tokens(*section), section->config.k, asked, 1.0);
+            own.family      = section->family;
             if (const auto served = stopped_chains(profile, asked, {own})) { return *served; }
         }
     }

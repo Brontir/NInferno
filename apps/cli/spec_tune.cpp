@@ -1055,12 +1055,14 @@ int run_spec_tune(int argc, char** argv) {
     // timed one after another, and the later ones would lose to the first by the fan.
     CoolRuns cool(board_heat(device));
     std::map<std::string, std::vector<TokenId>> reference;
+
     // Past the configurations, the deepest MTP one once more with its chains stopping themselves,
     // as the server runs one request (Profile::chains): its texts, not its times.
     struct Run {
         spec::SpecConfig config;
         std::uint32_t chains = 0; // the most drafts of one; 0: chains as deep as `config`
     };
+
     std::vector<Run> runs;
     for (const auto& config : configs) { runs.push_back({config}); }
     if (const spec::EngineSupport support = product::engine_support(artifact);
@@ -1072,8 +1074,8 @@ int run_spec_tune(int argc, char** argv) {
             }
         }
         if (deepest != nullptr) {
-            runs.push_back({*deepest, static_cast<std::uint32_t>(std::min(
-                                          spec::kMostStoppedDrafts, support.mtp_depth))});
+            runs.push_back({*deepest, static_cast<std::uint32_t>(
+                                          std::min(spec::kMostStoppedDrafts, support.mtp_depth))});
         }
     }
     for (const auto& [config, chains] : runs) {
@@ -1148,8 +1150,9 @@ int run_spec_tune(int argc, char** argv) {
                     // its watchdog or decoded plain steps is left out.
                     const auto& s = result.speculative;
                     if (chains != 0) {
-                        spec::add_cuts(profile.chains[family],
-                                       spec::chain_cuts(s.chains, static_cast<std::int32_t>(chains)));
+                        spec::add_cuts(
+                            profile.chains[family],
+                            spec::chain_cuts(s.chains, static_cast<std::int32_t>(chains)));
                     }
                     if (!s.watchdog_tripped && s.plain_steps == 0) {
                         m.graph_kernels +=
@@ -1182,11 +1185,11 @@ int run_spec_tune(int argc, char** argv) {
             if (m.prompts == 0) { continue; }
             const std::string label =
                 config.label() + (chains != 0 ? " chains to " + std::to_string(chains) : "");
-            std::fprintf(stderr, "spec-tune %-15s %-8s %7.1f tok/s  %5.2f tok/round  acc %.3f  "
-                                 "identical %lld/%lld\n",
-                         label.c_str(), family, m.tok_s(), m.tokens_per_round(),
-                         m.acceptance(), static_cast<long long>(m.identical),
-                         static_cast<long long>(m.compared));
+            std::fprintf(stderr,
+                         "spec-tune %-15s %-8s %7.1f tok/s  %5.2f tok/round  acc %.3f  "
+                         "identical %lld/%lld\n",
+                         label.c_str(), family, m.tok_s(), m.tokens_per_round(), m.acceptance(),
+                         static_cast<long long>(m.identical), static_cast<long long>(m.compared));
             if (chains == 0) { profile.measurements.push_back(m); }
         }
     }

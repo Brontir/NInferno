@@ -61,7 +61,7 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
                 .draft_columns = true,
                 .stops_chains  = true};
     }
-    if (model_type == "gemma4_text") { 
+    if (model_type == "gemma4_text") {
         return {.mtp_depth = 15, .draft_columns = true, .stops_chains = true};
     }
     // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the

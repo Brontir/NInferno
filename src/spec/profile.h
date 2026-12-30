@@ -419,8 +419,8 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // measurement of a depth of `config`). 1 and 1 where its rounds verify their chains
 // (Profile::draft_columns, drafts_beside_chains).
 //
-// One request of an MTP drafter whose chains stop themselves (Profile::stops_chains) has no round of
-// the whole chain: its rounds are as long as the drafter was sure, at the floor priced here
+// One request of an MTP drafter whose chains stop themselves (Profile::stops_chains) has no round
+// of the whole chain: its rounds are as long as the drafter was sure, at the floor priced here
 // (priced_chain_floor). `yield` is then what they bring over the chain of `config`, by section
 // (Profile::chains), and `over` the price of each length (Profile::stopped_price, with the side
 // drafts of that length) over the share of the rounds that have it.

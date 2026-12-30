@@ -698,9 +698,7 @@ MeasuredPair pooled(const std::vector<const MeasuredPair*>& pairs) {
         const Profile& tune = pairs[i]->tune;
         out.tune.measurements.insert(out.tune.measurements.end(), tune.measurements.begin(),
                                      tune.measurements.end());
-        for (const auto& [family, cuts] : tune.chains) {
-            add_cuts(out.tune.chains[family], cuts);
-        }
+        for (const auto& [family, cuts] : tune.chains) { add_cuts(out.tune.chains[family], cuts); }
         for (const auto& d : tune.drafters) {
             const auto known =
                 std::find_if(out.tune.drafters.begin(), out.tune.drafters.end(),

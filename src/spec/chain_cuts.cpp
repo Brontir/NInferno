@@ -9,7 +9,7 @@ namespace {
 // A token of a request's text as the recorded rounds saw it.
 struct Place {
     enum class Draft : std::uint8_t { None, Held, Broke } draft = Draft::None;
-    double chance = 1.0;
+    double chance                                               = 1.0;
     // The chances of the drafts that followed one that broke: its chain went on, not knowing.
     std::span<const float> after;
 };
@@ -43,7 +43,7 @@ std::vector<ChainCut> chain_cuts(std::span<const ChainRound> rounds, std::int32_
     for (const double floor : kChainFloors) {
         ChainCut cut{.floor = floor};
         for (std::size_t from = 0; from < places.size();) {
-            double chance    = 1.0;
+            double chance      = 1.0;
             std::size_t drafts = 0, held = 0;
             while (drafts < deepest && from + drafts < places.size()) {
                 const Place& place = places[from + drafts];
@@ -97,8 +97,8 @@ std::optional<ChainsAt> chains_at(const std::vector<ChainCut>& cuts, double floo
         return at;
     };
     if (cuts.empty()) { return std::nullopt; }
-    const auto above = std::find_if(cuts.begin(), cuts.end(),
-                                    [&](const ChainCut& c) { return c.floor >= floor; });
+    const auto above =
+        std::find_if(cuts.begin(), cuts.end(), [&](const ChainCut& c) { return c.floor >= floor; });
     if (above == cuts.end()) { return of(cuts.back()); }
     const auto high = of(*above);
     if (above == cuts.begin() || !high) { return high; }
