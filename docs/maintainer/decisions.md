@@ -12624,9 +12624,11 @@ The 12B's answers are the same at one request. At four they part as two servers 
 | 24 chats of 1,300 tokens | 45.7 -> 80.6 | 359 -> 535 | 321 -> 476 | 160 -> 365 |
 | 12 texts of 8,000 tokens | 19.2 -> 33.4 | 32 -> 42 | 13,012 -> 10,465 | 15,955 -> 13,088 |
 
-The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 13 to 14 preemptions instead of 9 and a first token after 795 ms.
+The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 13 to 14 preemptions instead of 8 and a first token after 795 ms.
 
 **A preemption.** Two answers of 1,000 tokens on a pool of one whole ring, RTX 4070 Ti and 4070 Ti SUPER. The later one leaves its lane; the older one's chunk then takes 21 to 22 ms where 19 to 20 are usual (17 to 21 for 15 to 16 on the SUPER). The later one goes on 46 to 51 ms after the older one has ended: its image comes back from the Host and one token is read. What it pays is the wait, 4 to 5 s here, for a ring that the older one holds.
+
+**An image.** 26B UD-IQ3_XXS with its vision tower, RTX 4070 Ti SUPER, `--activations exact`, one whole ring for six requests: a picture, a penalty, a schema and three plain texts at once. The answers are those of a server with 17 pages a request, byte for byte.
 
 **Plans.** 520 plans, 13 artifacts on ten boards at one to eight requests: the 320 of other families are the same, and of the 200 of Gemma 4 the chosen rung moved in eleven: each was below 32,768 tokens, or would have been with its drafter.
 
@@ -12654,9 +12656,9 @@ The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 1
 
 The drafted round is longer than the plain step it replaces, 23 ms for 20, and a prompt waits for its end. In the chats all eight outgrow twelve pages, and a new one waits until there are pages. It is taken for answers that end in about half the time.
 
-**The way back.** `--ring-pages 15 --max-context 16384` gives a request two more pages and half the context: chats 377 ms (median 280), questions 168 (103), a whole chat 12.5 s, one server.
+**The way back.** `--spec none` answers plainly as before: first tokens 115 ms (median 73) in the questions and 267 (130) in the chats, a whole answer after 5.3 and 22.2 s, one server; its context is 32,768 tokens, not 55,104. Between the two, `--ring-pages 15 --max-context 16384` keeps the drafts and gives a request two more pages for half the context: the questions 165 ms (92), so no sooner, the chats 395 (272), a whole answer after 2.3 and 12.8 s, two servers.
 
-26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K. `--spec none` does not bring that back: its plan was 42,432 tokens at a chunk of 128 and is 32,768 at 512, for the choice now reaches the context it aims at without the narrowest chunk (`--prefill-chunk 128` gives 50,496).
+26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K. `--spec none` does not bring that context back: its plan was 42,432 tokens at a chunk of 128 and is 32,768 at 512, for the choice now reaches the context it aims at without the narrowest chunk (`--prefill-chunk 128` gives 50,496).
 
 **What would reverse it.** A served group of short requests where the first token matters more than the answers' pace: then rings before context, which `--ring-pages` gives a server today. The kernels read any table, so a smaller page or a shared page of a prefix needs no new one.
 
