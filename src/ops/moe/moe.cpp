@@ -768,6 +768,13 @@ int w4a8_columns(const MoeWeights& w, double slots) {
     return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
 }
 
+// The same of the register MMA. Its tile of 16 slots is two of eight columns, which read the
+// weights of an expert of more slots twice: only weights that come faster than such a tile works
+// them off are worth it (kMoeStreamReadBytes: not FP8's, not BF16's).
+int rmma_columns(const MoeWeights& w, double slots) {
+    return expert_bytes_per_weight(w) <= kMoeStreamReadBytes ? wide_columns(slots) : kJobColumns;
+}
+
 // What moe_w4a8_ctas asks of the board for a stage of `bank`.
 void set_sm_memory(GemmArgs& args, const Weight& bank) {
     const generic::RingBoard board = generic::ring_board(device_class());
@@ -780,7 +787,7 @@ void set_sm_memory(GemmArgs& args, const Weight& bank) {
 // `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
 // register MMA takes as many columns as the jobs have slots, or eight.
 MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
-    plan.job_columns   = plan.w4a8() ? w4a8_columns(w, slots) : wide_columns(slots);
+    plan.job_columns   = plan.w4a8() ? w4a8_columns(w, slots) : rmma_columns(w, slots);
     const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
     if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
     if (!plan.w4a8_down) { plan.down_schedule = schedule; }
