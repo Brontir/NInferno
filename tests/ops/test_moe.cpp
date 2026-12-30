@@ -3125,25 +3125,12 @@ int check_bank_refusals() {
 // a token.
 int check_prefill_columns() {
     if (filtering()) return 0;
-    alignas(16) static const std::uint8_t stand_in[32] = {};
-    const auto bank = [](QType q, std::int32_t n, std::int32_t k) {
-        Weight w;
-        w.qtype         = q;
-        w.n             = n;
-        w.k             = k;
-        w.ndim          = 2;
-        w.qdata         = stand_in;
-        w.layout        = default_weight_layout(q);
-        w.payload_bytes = static_cast<std::size_t>(
-            q == QType::BF16 ? 2.0 * n * k : 0.4 * n * k); // the i-quants', and more
-        return w;
-    };
     int failures = 0;
     for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
         ops::MoeWeights w;
-        w.router        = bank(QType::BF16, 256, 2048);
-        w.gate_up       = bank(q, 256 * 2 * 512, 2048);
-        w.down          = bank(q, 256 * 2048, 512);
+        w.router        = stand_in_weight(QType::BF16, 256, 2048);
+        w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
+        w.down          = stand_in_weight(q, 256 * 2048, 512);
         w.expert_policy = ops::LinearPolicy::A16Only; // the register MMA
         ops::MoeConfig config;
         config.top_k = 8;
