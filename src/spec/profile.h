@@ -443,7 +443,7 @@ inline constexpr std::int32_t kMostStoppedDrafts = 9;
 //     0.63 sides / (sides + 2.5).
 //
 // One curve for a chain of any length: it stopped at the place where its drafter was in doubt, and
-// how many drafts stand before that place says nothing of it. Fitted on 16,900 rounds of forty
+// how many drafts stand before that place says nothing of it. Fitted on 16,822 rounds of forty
 // questions whose drafters' choices were recorded, chains to nine drafts replayed at the floors
 // 0.4, 0.6 and 0.78: Gemma 4 26B and 12B and Qwen4 35B, each on an RTX 4090 and an RTX 5090. It
 // says each length's gain within 0.04 of a token (rms) on the rounds it was fitted on and on those

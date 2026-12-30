@@ -11883,7 +11883,7 @@ Against the MTP of an automatic start, forty ordinary questions, one request, to
 
 Qwen3.5-9B on the RTX 4070 Ti Super stays where it was (231.5): its floor ends the chains where the fixed depth does.
 
-**Side drafts fill the verify.** A window as deep as its chain left them no column, and Gemma 4 26B lost by it: with fixed chains of five a prose answer had nine rounds mended by a side draft, with chains that stop one, at any floor. A chain stops where the drafter is in doubt, which is where its next choices are worth a column, and up to eight columns a verify runs on the same tiles. So where the family has side drafts the verify of a chain that stopped holds eight columns (`kNarrowColumns`). RTX 4090, one request, forty questions, tokens a second:
+**Side drafts fill the verify** (reversed by 303: they are priced). A window as deep as its chain left them no column, and Gemma 4 26B lost by it: with fixed chains of five a prose answer had nine rounds mended by a side draft, with chains that stop one, at any floor. A chain stops where the drafter is in doubt, which is where its next choices are worth a column, and up to eight columns a verify runs on the same tiles. So where the family has side drafts the verify of a chain that stopped holds eight columns (`kNarrowColumns`). RTX 4090, one request, forty questions, tokens a second:
 
 | model | fixed chains | stopping | stopping, filled |
 |---|---:|---:|---:|
@@ -12870,6 +12870,85 @@ The digests of 48 greedy tokens after each of the nine prompts of a cell are the
 **What would reverse it.** A drafter that taps the last layer (the rule then computes the call whole), or a reader of outputs inside a prompt that the rule does not name.
 
 **Blocks of 256 rows for FP8 experts, closed.** Another engine reads Qwen4 FP8 prompts 17 to 22 % faster since an expert's block takes 256 rows for 64. One expert layer of that model on an RTX 5090 (`ninferno_moe_bench --format fp8 --prefill`, 1,024 to 16,384 tokens) with such a schedule compiled in: gate/up 3.4 to 4.9 times the time of today's 64 rows, down 5 to 11 % more. Today's takes 0.74 ms at 1,024 tokens and 1.38 at 4,096, where that engine reports 0.96 and 1.58 after its change. The model's 33 GB of experts fit no consumer card whole, so no prompt of it was profiled.
+
+## 303. The side drafts of a chain that stopped itself are priced, a mixture of experts' too (30.12, 16,800 rounds of three models, servers on four boards; reverses a part of 274)
+
+**Question.** Gemma 4 26B UD-Q4_K_XL on a Quadro GV100, one request: side drafts cost 5 to 9 % (#2245). Where does the time go?
+
+**Cause.** Nobody asked for their price. [274](#274-one-request-drafts-on-while-its-chain-probably-holds-2-to-6--2912-five-boards-reverses-44)
+filled the verify of every chain that stopped itself to eight columns, on every board, because the tiles are as wide as that. A mixture of experts pays
+for a column by the experts it reads and not by its tile. On the GV100 the fill costs a chain of one draft 56 % of its round, one of three 34 %, and brings
+0.39 to 0.44 of a token. The law of a round (193) had no price for a mixture's side drafts at all: when it was refused one, the law
+knew the experts' bytes and not their decode. It has had both since.
+
+**What a side draft brings there.** The drafters' eight likeliest choices for every place were recorded over forty questions, chains drafted to nine (Qwen4 to
+five), and the rounds replayed as if the chain had stopped at a floor. Tokens a round over the chain alone, floor 0.6:
+
+| more columns | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| the mean of six recordings | 0.19 | 0.28 | 0.34 | 0.39 | 0.42 | 0.45 | 0.47 |
+| 0.63 m / (m + 2.5) | 0.18 | 0.28 | 0.34 | 0.39 | 0.42 | 0.44 | 0.46 |
+
+The length of the chain does not matter: it stopped at the place where its drafter was in doubt. Nor do the model, the board or the floor (0.4, 0.6 and
+0.78). The curve is within 0.04 of a token (rms) of the gain at each length. Fitted on the 26B alone it is 0.041 off on Qwen4 35B and the 12B, on Qwen4 alone 0.051 off
+on both Gemmas, on the RTX 4090's rounds 0.040 off on the RTX 5090's. 127's law of a chain as deep as its launch, which breaks anywhere, stays as it is.
+
+**Decision.** Beside a chain that stopped itself stand as many side drafts as are worth most more than the time they take, at the rate of the whole
+chain's rounds (`spec::stopped_side_drafts`), for each length its own number and by one law for every board and model. The fill to eight columns is gone.
+
+**The price of a side draft.** The first form of this priced it as one draft more of the chain. It then took too few: on the RTX 4090 the 26B UD-IQ3_XXS
+lost 1.2 % (570.4 to 563.8 tokens a second). A side draft stands at a place of the chain and routes much as the draft beside it does. The experts each column of a verify call adds to
+those before it, read back from the servers' own rounds:
+
+| column | 5 | 6 | 7 | 8 |
+|---|---:|---:|---:|---:|
+| Gemma 4 26B, drafts of the chain | 2.51 | 2.24 | 1.89 | 1.71 |
+| the same, side drafts | 1.60 | 1.23 | 1.15 | 0.99 |
+| Qwen3.6 35B, drafts of the chain | 3.02 | 2.73 | | |
+| the same, side drafts | 2.39 | 1.80 | 1.59 | 1.48 |
+
+So a side draft counts as 0.53 of a row where the law asks how many experts a call reads (`kMoeSideRow`), and as a whole one where it decodes them. Over 22 calls of the two models
+the law is 3.1 % off with it and 18.7 without, 4.9 for a model left out of the fit. The calls the spread was fitted on (193) and the step exam do not change.
+
+**What it chooses.** A dense model gets its full tiles as before, now by their price: the 12B fills to eight columns on most boards and to sixteen on
+an RTX 4070, 4070 Ti and 4090, and its chains of six drafts and more, which 274 gave one side draft or none, get them too. The 26B gets one or two:
+
+| Gemma 4 26B UD-Q4_K_XL | side drafts beside a chain of 1, 2, ... 9 |
+|---|---|
+| RTX 5090 | 1 1 1 1 2 2 2 2 2 |
+| RTX 4090 | 1 1 2 2 2 2 2 2 2 |
+| RTX 3090 | 1 1 1 1 1 1 1 1 1 |
+| Quadro GV100 | 1 1 0 1 2 1 0 2 2 |
+
+**What moves.** Twelve boards, twelve files, one, two, four and eight requests: of 576 plans 335 change the side drafts of launches of one row, and eight of
+them tell another speed by 1 to 2 %. No drafter, depth, load bound, chain floor, KV codec or context moves, and no launch of two rows or more.
+
+**Served.** Default starts, forty questions of 256 tokens, master and the change in turn (A B B A, twice), one cache of timed routes, tokens a second of a request:
+
+| one request | servers a side | before | after | |
+|---|---:|---:|---:|---:|
+| Quadro GV100, Gemma 4 26B UD-Q4_K_XL | 4 | 163.5 | 171.6 | +4.9 % |
+| RTX 3090, the same | 4 | 366.9 | 371.7 | +1.3 % |
+| RTX 4090, the same | 4 | 458.6 | 457.1 | -0.3 % |
+| RTX 5090, the same | 4 | 723.1 | 731.4 | +1.1 % |
+| RTX 4090, 26B UD-IQ3_XXS | 4 | 574.3 | 568.6 | -1.0 % |
+| RTX 3090, 26B UD-IQ3_XXS | 4 | 386.8 | 398.5 | +3.0 % |
+| RTX 3090, Gemma 4 12B Q4_K_M | 2 | 290.0 | 301.5 | +4.0 % |
+| RTX 4090, the same | 2 | 385.8 | 402.6 | +4.3 % |
+| RTX 5090, the same | 2 | 599.7 | 621.1 | +3.6 % |
+| Quadro GV100, the same | 2 | 147.2 | 151.4 | +2.9 % |
+
+The RTX 4090's -1.0 % is made by the first start of the eight, 582.6 where the other three before the change gave 571.2 to 571.9; against those it is -0.5 %.
+The 12B ran before the experts of a side draft were in the law, which a dense model does not read.
+
+At two and four requests only a launch with one row left changes. 26B UD-Q4_K_XL, two requests: RTX 5090 539.3 to 539.5. Four requests, on the form without the experts: RTX 4090 244.0 to 242.2
+(26B) and 319.9 to 320.7 (12B), RTX 3090 199.6 to 198.6 and 225.6 to 226.1.
+
+**What stays open.** The GV100's prices are of kernels it does not run: its Q8 matrices have kernels of their own that the law does not ask about (#2249). Its counts are to be
+looked at again when that is settled.
+
+**What would reverse it.** A model whose side drafts bring another number of tokens than the curve by more than a tenth of a token, or a served cell where the fill to
+eight wins by 1 %, twice.
 
 ## 304. A staged tile has a price: the output head of a round past 32 rows costs one read of its weight, not two (30.12, eight boards, served pairs on five)
 
