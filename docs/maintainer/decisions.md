@@ -13467,19 +13467,22 @@ of tiles of the exact ring, which take 100 KiB of an SM's shared memory each, an
 | now: a tile of the ring (100 KiB) | 122 | 2,380 | 2,347 |
 
 **The law.** An SM divides 128 KiB between shared memory and the L1. Decision 176 found on the RTX 50 that a kernel which begins on an SM before the one ahead has left it keeps that one's split. The third
-table of `tools/sm_split_probe.cu` asks it of two streams: a kernel with 2 KiB of shared memory a CTA reads 40 KiB again and again. Clocks a load in the median, and the kernel's time:
+table of `tools/sm_split_probe.cu` asks it of two streams: a kernel with 2 KiB of shared memory a CTA reads 40 KiB again and again, while another has CTAs on half of the SMs. Clocks a load in the median, the
+kernel's time from its first CTA to its last, and the share of its CTAs that begin before the other's first ends:
 
 | the split it asks for | on the other stream | RTX 3060 | RTX 4090 | RTX 5070 Ti |
 |---|---|---:|---:|---:|
-| none (the driver's) | nothing | 74, 394 us | 76, 266 us | 81, 285 us |
-| none | 96 KiB a CTA, over | 74, 393 | 76, 266 | 81, 285 |
-| none | 2 KiB a CTA, running | 74, 394 | 76, 279 | 81, 297 |
-| none | 96 KiB a CTA, running | 208, 900 | 261, 704 | 81, 511 |
-| 25 % shared | 96 KiB a CTA, running | 74, 394 | 76, 267 | 81, 327 |
-| 100 % shared | nothing | 208, 801 | 262, 668 | 333, 814 |
+| none (the driver's) | nothing | 74, 394 us | 76, 267 us | 81, 284 us |
+| none | 96 KiB a CTA, over | 74, 393 | 76, 267 | 81, 284 |
+| none | 96 KiB a CTA, running | 208, 901, 13.5 % | 261, 705, 13.5 % | 82, 514, 13.5 % |
+| none | 2 KiB a CTA that asks for all of the split, running | 208, 896, 22.9 % | 261, 701, 22.9 % | 82, 527, 22.9 % |
+| 25 % shared | 96 KiB a CTA, running | 74, 394, **none** | 76, 268, **none** | 81, 327, 12.5 % |
+| 25 % shared | 2 KiB a CTA that asks for all of the split, running | 74, 394, **none** | 76, 268, **none** | 81, 326, 12.5 % |
+| 100 % shared | nothing | 209, 802 | 262, 672 | 333, 814 |
 
-On the RTX 30 and 40 the kernel keeps the neighbour's split to its last CTA, long after the neighbour is over. On the RTX 50 28 % of its CTAs read past the L1, for 6 % alone. The clocks are read in the kernel:
-ncu runs kernels one after another and cannot show it.
+- On the RTX 30 and 40 the kernel keeps the neighbour's split to its last CTA, long after the neighbour is over. On the RTX 50 28 % of its CTAs read past the L1, for 6 % alone.
+- A kernel that asks for a split of its own has its L1, and waits for it: on the RTX 30 and 40 until the neighbour is over, on the RTX 50 on the SMs the neighbour holds.
+- The clocks are read in the kernel: ncu runs kernels one after another and cannot show it.
 
 **Decision.** Where the shared expert of a call runs as passes of the exact ring (`shared_in_ring_passes`: the invariant profile, a call of more than 48 tokens, a format the ring reads), it runs on the call's own stream
 behind the down stage. Everything else keeps its stream, rounds and `fast` too. The sums have no order there (decision 124), so the bytes stay.
@@ -13488,12 +13491,25 @@ behind the down stage. Everything else keeps its stream, rounds and `fast` too. 
 
 | | beside the experts | behind them | |
 |---|---:|---:|---:|
-| RTX 4090, Qwen3.6 35B UD-Q4_K_M | 6,782 | 6,898 | +1.7 % |
-| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS | 2,387 | 2,401 | +0.6 % |
-| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,560 | 3,576 | +0.4 % |
-| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,920 | 4,912 | -0.2 % |
+| RTX 4090, Qwen3.6 35B UD-Q4_K_M | 6,778 | 6,903 | +1.8 % |
+| RTX 3090, Qwen4 35B UD-IQ3_XXS | 3,552 | 3,572 | +0.6 % |
+| RTX 4060 Ti, Qwen3.6 35B UD-IQ3_XXS, before decision 311 | 2,387 | 2,401 | +0.6 % |
+| RTX 5070 Ti, Qwen3.6 35B UD-IQ3_XXS | 4,932 | 4,924 | -0.2 % |
 
-**What was tried first.** Nothing else was timed. The stages could ask for a split of their own, which the probe says would do on all three boards: that would keep the two streams side by side and help rounds, if they need it. #2285 has it,
-with the other places where a kernel of 100 KiB runs beside one of little shared memory.
+The gain is the RTX 40's, and there the large board's. On the RTX 50, where the probe has a quarter of the CTAs lose the L1 and not all, nothing is gained and nothing lost. With 316 the prompt of the question is at 6,903, where 3 December had 6,960. `fast` and rounds are as they were (decision 316's table).
 
-**What would reverse it.** The experts' stages asking for their split: then the shared expert can go back beside them.
+**The other repair, and why not** (#2285). The experts' stages, the shared gate and the ring's quantizer each ask for the split the driver would give them alone. It buys the L1 with the wait. In the
+default mode a few kernels are concerned: 1.6 % of a round's kernel time at eight requests lies in kernels of little shared memory that begin beside a split of 64 KiB and more, 6.8 % at one (RTX 4090). Qwen3.6
+35B under `fast`, two servers an arm, tokens a second:
+
+| | RTX 4090 UD-Q4_K_M, as it is | asking | RTX 3060 UD-IQ1_M, as it is | asking |
+|---|---:|---:|---:|---:|
+| 1 request | 529.7 | 528.5 | 238.1 | 237.6 |
+| 4 | 977 | 958 | 410.9 | 408.9 |
+| 8 | 1,267 | 1,264 | 517.8 | 518.3 |
+| a prompt of 23 thousand tokens | 19,711 | 19,708 | 3,983 | 3,973 |
+
+Nothing is won and up to 1.9 % lost. A long prompt under `exact` takes the same from either: 6,792 beside the experts, 6,931 beside them and asking, 6,912 behind them (RTX 4090). The order asks nothing of any
+kernel, so it is the order.
+
+**What would reverse it.** A shared expert under `exact` whose tiles leave an SM its L1.
