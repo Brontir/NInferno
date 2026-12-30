@@ -107,12 +107,14 @@ set_tests_properties(ninferno_convert_scales_test PROPERTIES SKIP_RETURN_CODE 77
 
 # Converted NVFP4 artifacts (fused and stacked planes) uploaded into a 0xFF-poisoned arena
 # must come back byte for byte, with the poison intact in the gaps (tests/artifact).
-add_test(NAME ninferno_artifact_poisoned_upload_test
-  COMMAND ${NINFERNO_CONVERT_PYTHON} -B "${PROJECT_SOURCE_DIR}/tests/artifact/poisoned_upload.py"
-    $<TARGET_FILE:ninferno-convert> $<TARGET_FILE:ninferno_artifact_materialization_test>
-    "${PROJECT_SOURCE_DIR}")
-ninferno_label_tests(ninferno_artifact_poisoned_upload_test LABELS gpu)
-set_tests_properties(ninferno_artifact_poisoned_upload_test PROPERTIES SKIP_RETURN_CODE 77)
+if(TARGET ninferno_artifact_materialization_test) # none where nothing loads on a device
+  add_test(NAME ninferno_artifact_poisoned_upload_test
+    COMMAND ${NINFERNO_CONVERT_PYTHON} -B "${PROJECT_SOURCE_DIR}/tests/artifact/poisoned_upload.py"
+      $<TARGET_FILE:ninferno-convert> $<TARGET_FILE:ninferno_artifact_materialization_test>
+      "${PROJECT_SOURCE_DIR}")
+  ninferno_label_tests(ninferno_artifact_poisoned_upload_test LABELS gpu)
+  set_tests_properties(ninferno_artifact_poisoned_upload_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # Quantized or not is decided by the tensors: recipe choice without --recipe against checkpoints
 # whose quantization_config disagrees with their headers, and per-site formats in a mixed one.

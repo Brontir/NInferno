@@ -1,0 +1,64 @@
+name: converter
+
+# ninferno-convert and its tests on a machine with no GPU and no CUDA compiler: a decisions-only tree
+# with the converter in it (the `converter` preset). Seventeen of the tests compare what it writes
+# with gguf-py, numpy, torch and transformers; here they have them, and a skipped test fails the job.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  # As in decisions.yml: a newer push replaces a PR's run, every master commit has its own.
+  group: converter-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CCACHE_MAXSIZE: 300M
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build ccache pkg-config \
+            libcurl4-openssl-dev libssl-dev
+      - name: Python packages
+        run: |
+          pip install --quiet --disable-pip-version-check \
+            --extra-index-url https://download.pytorch.org/whl/cpu -r tests/convert_native/requirements.txt
+      - name: CUDA 12.8 runtime headers (no compiler)
+        uses: ./.github/actions/cuda-runtime-headers
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: converter-ccache-${{ github.sha }}
+          restore-keys: converter-ccache-
+      - name: Configure
+        run: |
+          cmake --preset converter -DNINFERNO_CUDA_OCCUPANCY_INCLUDE_DIR="$CUDA_OCCUPANCY_DIR" \
+            -DNINFERNO_CONVERT_PYTHON="$(command -v python3)" -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ! grep -q '^CMAKE_CUDA_COMPILER' build-converter/CMakeCache.txt
+      - name: Build
+        run: |
+          cmake --build --preset converter
+          ccache -s
+      - name: Run the tests, none skipped
+        shell: bash # with pipefail
+        run: |
+          ctest --preset converter --no-tests=error --parallel "$(nproc)" | tee converter-tests.log
+          # A test without its packages exits 77, "(Skipped)" in ctest's summary; one names the
+          # half it left out in its own output.
+          ! grep -n -E '\(Skipped\)|halves skipped' converter-tests.log \
+            build-converter/Testing/Temporary/LastTest.log
