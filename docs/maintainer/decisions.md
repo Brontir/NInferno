@@ -12612,7 +12612,9 @@ The rows with side drafts are computed: the drafter's sixteen best tokens of eve
 | 4, the same | 153.6 -> 153.9 | 543.9 -> 540.7 | 94 -> 98 |
 | 4, 24 chats of 1,300 tokens | 103.1 -> 102.8 | 401.2 -> 400.3 | 176 -> 171 |
 
-The answers are the same at one request. At four they part as two servers of one build do. On an RTX 4070 Ti SUPER prompts of 1K to 32K tokens take 0.5 to 1.3 % less time, those of chats that go on 0.7 % less at four requests and 0.2 % more at eight.
+26B UD-IQ2_XXS at eight requests on the same board, whole rings too: 156.8 -> 157.0 tokens a second in the questions, 122.2 -> 123.1 in the chats, first tokens 87 -> 88 and 140 -> 139 ms.
+
+The 12B's answers are the same at one request. At four they part as two servers of one build do. On an RTX 4070 Ti SUPER prompts of 1K to 32K tokens take 0.5 to 1.3 % less time, those of chats that go on 0.7 % less at four requests and 0.2 % more at eight.
 
 **Measured: shared rings.** The same model and board at eight requests, two servers each (one each for the long texts). Before: plain decode, 55,104 tokens of context. Now: MTP, 32,768 tokens, chunk 512, 13 pages a request (104 in all, six whole rings).
 
@@ -12644,6 +12646,6 @@ The chunk of 512 is worth its rung: at 1024 there were twelve pages a request, 1
 
 **What it costs.** The first token comes later at eight requests on that board. The drafted round is longer than the plain step it replaces, 23 ms for 20, and a prompt waits for its end: 10 ms at the median of the questions. In the chats all eight outgrow twelve pages, and a new one waits until there are pages: 0.2 s at the median. With 15 pages a request and 16,384 tokens (`--ring-pages 15 --max-context 16384`, one server) that median is 290 ms. Every answer still ends sooner: a chat's 1,000 tokens after 12.9 s instead of 22.2.
 
-26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K; `--spec none` still does.
+26B UD-IQ2_XXS at eight requests on an RTX 2080 Ti stays below the floor of 8,192 tokens. One request alone at `--max-concurrency 8` has 32K of context on the RTX 4070 Ti where the plain server gave it 55K. `--spec none` does not bring that back: its plan was 42,432 tokens at a chunk of 128 and is 32,768 at 512, for the choice now reaches the context it aims at without the narrowest chunk (`--prefill-chunk 128` gives 50,496).
 
 **What would reverse it.** A served group of short requests where the first token matters more than the answers' pace: then rings before context, which `--ring-pages` gives a server today. The kernels read any table, so a smaller page or a shared page of a prefix needs no new one.
