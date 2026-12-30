@@ -13027,3 +13027,63 @@ Conversion revision 14: only Inkling 2 artifacts from a GGUF whose first layer's
 **Not taken.** A plane of divisors for these formats, as NVFP4 experts have: it would keep the scale exact at the price of a load a block in every kernel, for a rounding of 2^-12.
 
 **What would reverse it.** A file whose `.scale` beside a weight means something else, as Gemma's does: its mapping has to say so.
+
+## 307. A shape's own kernel is timed where no ranking knows the call: a Quadro GV100 answers 13 % faster at one request, 19 % at four (30.12, Gemma 4 26B UD-Q4_K_XL on four boards)
+
+**Question.** A Quadro GV100 runs the Q8 matrices of Gemma 4 26B UD-Q4_K_XL on the kernels its ops keep for those shapes, up to four times slower than a generic route (#2249).
+Every start of an RTX board times such a kernel against the ranking's routes (190). Why does none on the GV100?
+
+**Cause.** A duel begins with a menu, and the menu came from the ranking alone. The ranking is fitted on races of sm_75 and up. An sm_70 build has no fit, so it abstains on every call,
+the menu was empty, and the start had nothing to time. No clock, CUDA version or architecture gate is involved.
+
+**Decision.** Where the ranking abstains the menu is the route the call takes without a duel, the evidence walk's (`duel_menu`). A shape's own kernel is timed against it; a call that
+already runs that route has no rival and is not timed. No table, no architecture in the rule. The workspace of a registered shape covers a round's widths there as well.
+
+**A quiet board called busy.** With only that, two of three first starts of the GV100, alone on the machine, said that other work held the board and decided nothing. The first turn of
+nearly every duel was long: a filler's row 412 us and then 338, a kernel's 544 and then 482. The first launch of a CUDA graph copies it to the device inside its row, and every duel has
+new graphs. Each row is launched once untimed now (`RoundRace::row`): 336 and 333, 480 and 480. Three of three starts with an empty cache then decided.
+
+**What it finds.** 13 calls in 0.9 to 1.0 s, 8 or 9 of them moved; the next start reads them. Microseconds a launch:
+
+| Q8 matrix, tokens | own | the walk's route |
+|---|---:|---:|
+| 2816 x 2112, 8 | 44.2 | 33.2 |
+| 2816 x 2112, 16 | 67.3 | 37.5 |
+| 2816 x 4096, 8 | 61.3 | 42.9 |
+| 2816 x 4096, 16 | 95.1 | 46.9 |
+| 8192 x 2816, 8 | 98.2 | 58.5 |
+| 8192 x 2816, 16 | 168.2 | 69.3 |
+| 9216 x 2816, 16 | 183.7 | 71.1 |
+| 1024 x 8192, 1 | 24.1 | 52.0 |
+| 4096 x 1024, 1 | 15.7 | 39.5 |
+
+The last two show why it is a race and not a rule for the board: at one token the shapes' own kernels win by up to two and a half times.
+
+**Served.** Default starts, forty questions of 256 tokens, master and the change in turn (A B B A), one cache of timed routes, tokens a second of a request:
+
+| 26B UD-Q4_K_XL | requests | servers a side | before | after | |
+|---|---:|---:|---:|---:|---:|
+| Quadro GV100 | 1 | 4 | 163.9 | 185.4 | +13.1 % |
+| Quadro GV100 | 4 | 2 | 83.9 | 99.8 | +19.0 % |
+| RTX 3090 | 1 | 2 | 368.0 | 367.7 | -0.1 % |
+| RTX 3090 | 4 | 2 | 198.4 | 198.2 | -0.1 % |
+| RTX 4090 | 1 | 2 | 458.8 | 458.8 | 0 |
+| RTX 4090 | 4 | 2 | 242.4 | 243.1 | +0.3 % |
+| RTX 5090 | 1 | 2 | 723.9 | 723.5 | -0.1 % |
+| RTX 5090 | 4 | 2 | 406.1 | 404.9 | -0.3 % |
+
+The GV100's pairs and those of four requests ran before the untimed launch. On the RTX boards starts with an empty cache time as many calls in the same time with it (13, 11 and 9 calls;
+0.7, 1.2 and 0.4 s) and move two to four of them, as before. The plan's memory is the same to the byte.
+
+`ninferno_route_duel_device_test` runs the duel of an own kernel on such a board too; it used to skip there. On an RTX 4090 it failed since 298: the ranking gives its call the ring tile
+without a companion, the rule another route beside one, and the test held the second against the first. It knows both now.
+
+**Read that board's numbers with its clock.** Muse Glimmer 30B UD-Q4_K_XL, `--spec none`, one request, one server of master, answer after answer: 35.8 tokens a second begun at 62 C (1390 MHz
+on average), 33.2 as it warms, 29.6 to 30.3 at 78 C and about 930 MHz under the driver's thermal slowdown, -17 % with nothing changed. The GV100's servers above began at 70 C or less, in
+turn. The change does nothing for this file: 35.8 on both sides, no call timed.
+
+**What stays open.** `--activations exact` holds no duels, so the GV100 keeps the own kernels there. And with the side drafts of 303 on top it answers with 196 tokens a second, 201 without any. The
+law's price of the matrices is not at fault, it is of the kernels that now run: rounds of 1, 3, 4 and 5 drafts take 1.43 to 1.45 times what it says, one factor for all. The step is in the attention.
+A call with side drafts passes `places`, which the decode kernel of boards without a BF16 MMA does not take, so the general one runs: 1.35 to 2.05 ms a round for the first side draft (#2267).
+
+**What would reverse it.** A board without a fit where the walk's route wins the timing and loses the served pair by more than 1 %.
