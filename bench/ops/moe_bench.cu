@@ -4,7 +4,7 @@
 // kernels look faster) and random inputs with a random BF16 router, so routing spreads over the
 // experts roughly uniformly. Every sample flushes L2, then times one Op call with events.
 //
-// Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
+// Usage: ninferno_moe_bench --format F [--down-format F] [--up-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
 //                         [--plans auto|sweep|gate-up|down|widths|tiles] [--prefill] [--repeat 20]
@@ -17,7 +17,9 @@
 // q2_k q2_0 iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s iq1_s iq1_m and the 32-value q4_0 q4_1 q5_0
 // q5_1 iq4_nl.
 // --down-format gives the down bank its own format (a GGUF mixture keeps gate/up and down in
-// different blocks); default: --format. A ggml bank has random code bytes and FP16 scale words in
+// different blocks); default: --format. --up-format puts the up rows in a bank of their own
+// (MoeWeights::up: two launches), --format then being the gates'; the same format as the gates'
+// shows what the second launch costs. A ggml bank has random code bytes and FP16 scale words in
 // a small range.
 //
 // --frag 1 stores the expert banks of a format with a ggml_frag_v1 map (q4_0, q4_k, iq3_xxs,
@@ -354,12 +356,21 @@ int main(int argc, char** argv) {
         auto router  = make_matrix(QType::BF16, E, H, 1);
         // relu2 (NemotronH): a non-gated expert, gate_up holds its F up rows only.
         const int gate_up_rows = a["act"] == "relu2" ? 1 : 2;
-        auto gate_up = make_matrix(q, static_cast<std::uint64_t>(E) * gate_up_rows * F, H, 2);
+        const bool halves      = a.count("up-format") != 0;
+        if (halves && (gate_up_rows == 1 || stages)) {
+            throw std::invalid_argument("--up-format is for gated experts, without --stages");
+        }
+        DeviceMatrix up;
+        if (halves) {
+            up = make_matrix(parse_format(a["up-format"]), static_cast<std::uint64_t>(E) * F, H, 4);
+        }
+        auto gate_up = make_matrix(q, static_cast<std::uint64_t>(E) * (halves ? 1 : gate_up_rows) * F, H, 2);
         auto down    = make_matrix(qd, static_cast<std::uint64_t>(E) * H, F, 3);
         ops::MoeWeights w;
         w.router  = router.weight;
         w.gate_up = gate_up.weight;
         w.down    = down.weight;
+        if (halves) { w.up = up.weight; }
         if (a.count("a8") && a["a8"] == "1") w.expert_policy = ops::LinearPolicy::AllowA8;
         const int shared = a.count("shared") ? std::stoi(a["shared"]) : 0;
         DeviceMatrix shared_gate_up, shared_down, shared_gate;
@@ -375,7 +386,7 @@ int main(int argc, char** argv) {
             if (a.count("a8") && a["a8"] == "1") w.shared_policy = ops::LinearPolicy::AllowA8;
         }
         if (a.count("frag") && a["frag"] == "1") {
-            for (Weight* bank : {&w.gate_up, &w.down}) {
+            for (Weight* bank : {&w.gate_up, &w.up, &w.down}) {
                 if (ggml_frag_format(bank->qtype)) bank->layout = QuantLayout::GgmlFrag;
             }
         }
@@ -435,7 +446,9 @@ int main(int argc, char** argv) {
         if (a.count("ctas")) moe::set_w4a8_ctas(std::stoi(a["ctas"]));
 
         const double expert_bytes =
-            static_cast<double>(gate_up.weight.payload_bytes + down.weight.payload_bytes) / E;
+            static_cast<double>(gate_up.weight.payload_bytes + up.weight.payload_bytes +
+                                down.weight.payload_bytes) /
+            E;
         std::printf("format,down_format,graph,E,K,H,F,T,prefill,router,plan,job,median_us,"
                     "min_us,expert_weight_gbs,gate_up_us,down_us,out_digest\n");
         for (const int t : tokens) {
@@ -614,7 +627,8 @@ int main(int argc, char** argv) {
                 CUDA_CHECK(cudaStreamSynchronize(device.stream));
                 std::printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%.2f,%.2f,%.1f,%.2f,%.2f,"
                             "%016llx\n",
-                            a["format"].c_str(), down_format.c_str(), graph ? 1 : 0, E, K, H, F, t,
+                            (halves ? a["format"] + "+" + a["up-format"] : a["format"]).c_str(),
+                            down_format.c_str(), graph ? 1 : 0, E, K, H, F, t,
                             prefill ? 1 : 0, plans[i].router_schedule,
                             moe::plan_name(plans[i]).c_str(), plans[i].job_columns, us, beside,
                             touched * expert_bytes / (us * 1e3), figure(samples[i][1]).first,
