@@ -765,8 +765,6 @@ void ProgramImpl::enqueue_active_capture_transfers(ActiveCaptureTransaction& tra
         transaction.transfer_submitted) {
         throw std::logic_error("active capture transfer batch is not enqueueable");
     }
-    context_source_ready_.record(device.stream);
-    context_source_ready_.wait(device.transfer_stream);
     if (transaction.state_placement == qwen3_5::CaptureStatePlacement::HostSnapshot) {
         start_context_transfer_timer(runtime::ContextResourceClass::State);
         std::optional<StateImageTransfer> snapshot =
@@ -1197,8 +1195,6 @@ ProgramImpl::progress_active_capture_transaction(runtime::CancellationFlagView c
             runtime::ContextResourceClass::MainKV,
             runtime::ContextResourceClass::BackendKV,
         };
-        context_source_ready_.record(device.stream);
-        context_source_ready_.wait(device.transfer_stream);
         bool copies_submitted = false;
         try {
             copies_submitted = begin_checkpoint_moves(
