@@ -71,9 +71,10 @@ struct Prompt {
     std::vector<std::vector<char>> rows;
 };
 
-std::vector<char> bytes_of(const void* data, std::size_t bytes) {
+std::vector<char> bytes_of(const void* data, std::size_t bytes, DeviceContext& device) {
     std::vector<char> out(bytes);
-    CUDA_CHECK(cudaMemcpy(out.data(), data, bytes, cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpyAsync(out.data(), data, bytes, cudaMemcpyDeviceToHost, device.stream));
+    device.synchronize();
     return out;
 }
 
@@ -117,8 +118,8 @@ Prompt read_prompt(const Model& model, DeviceContext& device, std::span<const st
         Tensor pos = work.alloc(DType::I32, {t});
         std::vector<std::int32_t> places(static_cast<std::size_t>(t));
         std::iota(places.begin(), places.end(), base);
-        CUDA_CHECK(cudaMemcpy(ids.data, tokens.data() + base, ids.bytes(), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(pos.data, places.data(), pos.bytes(), cudaMemcpyHostToDevice));
+        copy_from_host(tokens.data() + base, ids, device.stream);
+        copy_from_host(places.data(), pos, device.stream);
         const bool last     = call + 1 == widths.size();
         const Tensor normed = pass.forward(
             work, ids, pos, {.layers = layers, .last_output = last_output && !last}, context,
@@ -127,10 +128,12 @@ Prompt read_prompt(const Model& model, DeviceContext& device, std::span<const st
         const std::int32_t columns = normed.ne[1];
         check(columns == (last_output && !last ? 1 : t), "a call returns the outputs it was asked");
         const Tensor read = last ? normed : normed.slice(1, columns - 1, 1);
-        out.outputs.push_back(bytes_of(read.data, read.bytes()));
+        out.outputs.push_back(bytes_of(read.data, read.bytes(), device));
         base += t;
     }
-    for (const auto& buffer : planes) { out.rows.push_back(bytes_of(buffer.p, buffer.bytes)); }
+    for (const auto& buffer : planes) {
+        out.rows.push_back(bytes_of(buffer.p, buffer.bytes, device));
+    }
     return out;
 }
 
