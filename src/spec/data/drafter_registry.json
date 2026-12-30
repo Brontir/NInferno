@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 460,
+  "version": 461,
   "published": "2026-12-30",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -14610,7 +14610,8 @@
               "k": 2048,
               "count": 40,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:Q6_K",
@@ -14648,9 +14649,18 @@
               "format": "gguf:Q8_0",
               "n": 512,
               "k": 2048,
-              "count": 100,
+              "count": 20,
               "head": false,
               "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 512,
+              "k": 2048,
+              "count": 80,
+              "head": false,
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -14658,7 +14668,8 @@
               "k": 512,
               "count": 40,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -14844,7 +14855,8 @@
                 "k": 2048,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "router"
               },
               {
                 "format": "gguf:Q4_K",
@@ -14866,9 +14878,18 @@
                 "format": "gguf:Q4_K",
                 "n": 512,
                 "k": 2048,
-                "count": 4,
+                "count": 2,
                 "head": false,
                 "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 512,
+                "k": 2048,
+                "count": 2,
+                "head": false,
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q4_K",
@@ -14876,7 +14897,8 @@
                 "k": 512,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q4_K",
@@ -15296,7 +15318,8 @@
               "k": 2880,
               "count": 24,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:Q8_0",
@@ -18102,15 +18125,25 @@
               "k": 2048,
               "count": 40,
               "head": false,
+              "expert": false,
+              "moe": "router"
+            },
+            {
+              "format": "gguf:Q6_K",
+              "n": 512,
+              "k": 2048,
+              "count": 18,
+              "head": false,
               "expert": false
             },
             {
               "format": "gguf:Q6_K",
               "n": 512,
               "k": 2048,
-              "count": 96,
+              "count": 78,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q6_K",
@@ -18118,7 +18151,8 @@
               "k": 512,
               "count": 39,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q6_K",
@@ -18148,9 +18182,18 @@
               "format": "gguf:Q8_0",
               "n": 512,
               "k": 2048,
-              "count": 4,
+              "count": 2,
               "head": false,
               "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 512,
+              "k": 2048,
+              "count": 2,
+              "head": false,
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -18158,7 +18201,8 @@
               "k": 512,
               "count": 1,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -18310,15 +18354,25 @@
                 "k": 2048,
                 "count": 1,
                 "head": false,
+                "expert": false,
+                "moe": "router"
+              },
+              {
+                "format": "gguf:Q6_K",
+                "n": 512,
+                "k": 2048,
+                "count": 2,
+                "head": false,
                 "expert": false
               },
               {
                 "format": "gguf:Q6_K",
                 "n": 512,
                 "k": 2048,
-                "count": 4,
+                "count": 2,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q6_K",
@@ -18326,7 +18380,8 @@
                 "k": 512,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q6_K",
@@ -21427,7 +21482,8 @@
               "k": 2048,
               "count": 40,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:IQ3_S",
@@ -21441,9 +21497,18 @@
               "format": "gguf:IQ3_S",
               "n": 512,
               "k": 2048,
-              "count": 90,
+              "count": 10,
               "head": false,
               "expert": false
+            },
+            {
+              "format": "gguf:IQ3_S",
+              "n": 512,
+              "k": 2048,
+              "count": 80,
+              "head": false,
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:IQ3_S",
@@ -21451,7 +21516,8 @@
               "k": 512,
               "count": 35,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:IQ3_S",
@@ -21491,7 +21557,8 @@
               "k": 512,
               "count": 5,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q4_K",
@@ -22039,7 +22106,8 @@
               "k": 2816,
               "count": 30,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:Q6_K",
@@ -22668,7 +22736,8 @@
               "k": 2688,
               "count": 23,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:Q8_0",
@@ -22684,7 +22753,8 @@
               "k": 3712,
               "count": 23,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -22700,7 +22770,8 @@
               "k": 2688,
               "count": 23,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -22776,7 +22847,8 @@
                 "k": 2688,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "router"
               },
               {
                 "format": "gguf:Q4_0",
@@ -22792,7 +22864,8 @@
                 "k": 3712,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q4_0",
@@ -22816,7 +22889,8 @@
                 "k": 2688,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q4_0",
@@ -23567,7 +23641,8 @@
               "k": 2048,
               "count": 40,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:Q6_K",
@@ -23605,9 +23680,18 @@
               "format": "gguf:Q8_0",
               "n": 512,
               "k": 2048,
-              "count": 100,
+              "count": 20,
               "head": false,
               "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 512,
+              "k": 2048,
+              "count": 80,
+              "head": false,
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -23615,7 +23699,8 @@
               "k": 512,
               "count": 40,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "shared"
             },
             {
               "format": "gguf:Q8_0",
@@ -23801,7 +23886,8 @@
                 "k": 2048,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "router"
               },
               {
                 "format": "gguf:Q4_K",
@@ -23823,9 +23909,18 @@
                 "format": "gguf:Q4_K",
                 "n": 512,
                 "k": 2048,
-                "count": 4,
+                "count": 2,
                 "head": false,
                 "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 512,
+                "k": 2048,
+                "count": 2,
+                "head": false,
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q4_K",
@@ -23833,7 +23928,8 @@
                 "k": 512,
                 "count": 1,
                 "head": false,
-                "expert": false
+                "expert": false,
+                "moe": "shared"
               },
               {
                 "format": "gguf:Q4_K",
@@ -26784,7 +26880,8 @@
               "k": 2816,
               "count": 30,
               "head": false,
-              "expert": false
+              "expert": false,
+              "moe": "router"
             },
             {
               "format": "gguf:Q4_0",

@@ -1603,9 +1603,18 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 namespace {
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
 
+// A GGUF matrix's part in a layer of routed experts. NemoChonk's shared expert follows its routed
+// ones (models/nemotron_h/pass_nemochonk.cu).
+spec::MoePart moe_part_of(const std::string& name, const std::string& model_type) {
+    if (model_type == "nemochonk") { return spec::MoePart::None; }
+    if (name.ends_with(".ffn_gate_inp.weight")) { return spec::MoePart::Router; }
+    return name.find("_shexp.") != std::string::npos ? spec::MoePart::Shared : spec::MoePart::None;
+}
+
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
 // its shape and format; a bank of routed experts ([k, n, experts]) apart.
-void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
+void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head,
+                 spec::MoePart moe = spec::MoePart::None) {
     const auto values = static_cast<double>(t.elements());
     (expert ? pass.expert_bytes : pass.bytes) += static_cast<double>(t.bytes);
     (expert ? pass.expert_params : pass.params) += values;
@@ -1619,10 +1628,11 @@ void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool exper
                                 .count  = static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
                                 .head   = head,
                                 .expert = expert,
-                                .a16    = head};
+                                .a16    = head,
+                                .moe    = moe};
     const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
         return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
-               g.expert == one.expert;
+               g.expert == one.expert && g.moe == one.moe;
     });
     if (same != pass.linears.end()) {
         same->count += one.count;
@@ -1717,7 +1727,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
             add_weights(table_read, t, false, true);
         } else if (!starts_with(t.name, "per_layer_token_embd.")) {
             add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
-                        false);
+                        false, moe_part_of(t.name, g.model_type));
         }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {
