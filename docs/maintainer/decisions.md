@@ -12641,7 +12641,8 @@ timed routes, both arms with a proposal head cut to its drafter's rows (#2233). 
 | four requests | 124.6, 123.5 (MTP) | 144.2, 144.3 (DFlash2) | 155,840 over K8V4, 162,752 over NVFP4 |
 | eight requests, which the rule leaves alone | 98.4, 98.1 (MTP) | 98.6, 98.4 (MTP) | 142,912 over K8V4 |
 
-The RTX 4070 Ti SUPER was not run.
+The RTX 4070 Ti SUPER at four requests, the same way: 106.8 and 106.0 (MTP, 155,840 tokens over K8V4) against 118.9 and 119.6 (DFlash2, 162,752 over
+NVFP4), +12 % for the +14 % planned.
 
 **The NVFP4 cache of the 27B stays an estimate.** The rule weighs a codec on a generation where two lab boards read it at the model's own attention shape.
 The 27B has 24 heads over 4, and Blackwell's rows were read at 16 over 4. Read at 24 over 4 on the RTX 5070 Ti (three runs, 8K to 64K tokens, what a
