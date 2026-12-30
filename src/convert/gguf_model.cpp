@@ -119,7 +119,7 @@ public:
         const bool scaled = std::any_of(s_.parts.begin(), s_.parts.end(), [](const Part& part) {
             return !part.weight_scales.empty();
         });
-        passthrough_ = same && !scaled && float_type(type) && s_.transform == Transform::None;
+        passthrough_      = same && !scaled && float_type(type) && s_.transform == Transform::None;
         dtype_       = passthrough_ ? dtype_of(type) : SourceDType::F32;
         std::set<std::string> names;
         std::string joined;
@@ -379,7 +379,7 @@ private:
             for (std::uint64_t b = 0; b < k / 32; ++b) {
                 const auto* block = src + 34 * b;
                 auto word = static_cast<std::uint16_t>(block[0] | (block[1] << 8));
-                word      = scaled_half(word, part, idx);
+                word              = scaled_half(word, part, idx);
                 if (word == 0x8000) { word = 0; } // -0 scales the same zeros
                 if ((word & 0x8000) || (word & 0x7C00) == 0x7C00) {
                     throw std::runtime_error(part.tensor->name + ": a Q8_0 block scale is " +
@@ -467,7 +467,8 @@ private:
                     std::copy(block, block + size, scaled.begin());
                     for (auto at = layout.d_begin; at < layout.halves_end; at += 2) {
                         const auto half = scaled_half(
-                            static_cast<std::uint16_t>(block[at] | (block[at + 1] << 8)), part, idx);
+                            static_cast<std::uint16_t>(block[at] | (block[at + 1] << 8)), part,
+                            idx);
                         scaled[at]     = static_cast<std::uint8_t>(half & 0xFF);
                         scaled[at + 1] = static_cast<std::uint8_t>(half >> 8);
                     }
