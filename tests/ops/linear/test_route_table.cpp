@@ -138,8 +138,16 @@ int analyzer_scope() {
                       "the analyzer does not answer Volta (its HMMA authority does)");
     const generic::Problem nvfp4_a4{ninferno::QType::NVFP4, ninferno::ops::LinearPolicy::AllowA4,
                                     5120, 5120, generic::Epilogue::Store};
-    failures += check(routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4).empty(),
-                      "the analyzer does not answer an A4 call (NVFP4 under AllowA4)");
+    generic::Problem nvfp4_a8 = nvfp4_a4;
+    nvfp4_a8.policy           = ninferno::ops::LinearPolicy::AllowA8;
+    const auto below_prefill  = routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4, 4);
+    failures += check(!below_prefill.empty() &&
+                          below_prefill == routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a8, 4),
+                      "below a prefill's widths the analyzer answers an A4 call as AllowA8's");
+    failures += check(routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4,
+                                generic::kPrefillBandMinTokens)
+                          .empty(),
+                      "from a prefill's widths on it leaves an A4 call to the measured bands");
     {
         const ninferno::ops::ScopedRoutePolicy legacy(ninferno::RoutePolicy::Legacy);
         failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
