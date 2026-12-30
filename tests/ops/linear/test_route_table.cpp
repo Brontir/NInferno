@@ -144,10 +144,9 @@ int analyzer_scope() {
     failures += check(!below_prefill.empty() &&
                           below_prefill == routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a8, 4),
                       "below a prefill's widths the analyzer answers an A4 call as AllowA8's");
-    failures += check(routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4,
-                                generic::kPrefillBandMinTokens)
-                          .empty(),
-                      "from a prefill's widths on it leaves an A4 call to the measured bands");
+    failures += check(
+        routes_on(0x2B85, 12, 0, 170, 96, false, nvfp4_a4, generic::kPrefillBandMinTokens).empty(),
+        "from a prefill's widths on it leaves an A4 call to the measured bands");
     {
         const ninferno::ops::ScopedRoutePolicy legacy(ninferno::RoutePolicy::Legacy);
         failures += check(routes_on(0x2204, 8, 6, 82, 6, false, q4k_store).empty(),
