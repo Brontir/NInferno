@@ -39,6 +39,13 @@ struct ExpertOffloadLoad {
     }
 };
 
+[[nodiscard]] inline ExpertOffloadLoad expert_offload_load(const LoadOptions& options) {
+    return {.mapped      = options.experts_mapped,
+            .cache_mib   = options.expert_cache_mib,
+            .cpu         = options.expert_cpu,
+            .file_layers = options.expert_file_layers};
+}
+
 [[nodiscard]] inline ExpertOffloadLoad expert_offload_load(const EngineOptions& options) {
     return {.mapped      = options.expert_offload != ExpertOffload::Off,
             .cache_mib   = options.expert_cache_mib,

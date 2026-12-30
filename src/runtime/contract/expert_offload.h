@@ -20,10 +20,12 @@ struct ExpertOffloadFamily {
 
 inline constexpr std::array kExpertOffloadFamilies{
     ExpertOffloadFamily{"qwen4_moe_text", "Qwen4"},
+    ExpertOffloadFamily{"qwen3_5_moe_text", "Qwen 3.5 MoE"},
     ExpertOffloadFamily{"gemma4_text", "Gemma 4 MoE"},
     ExpertOffloadFamily{"nemochonk", "Mistral 5 Nano"},
     ExpertOffloadFamily{"nemotron_h", "Nemotron-H"},
     ExpertOffloadFamily{"inkling2_text", "Inkling 2"},
+    ExpertOffloadFamily{"moe_decoder", "gpt-oss"},
 };
 
 [[nodiscard]] constexpr bool expert_offload_family(std::string_view model_type) noexcept {

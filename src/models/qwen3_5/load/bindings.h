@@ -1,6 +1,7 @@
 #pragma once
 
 #include "artifact/binder.h"
+#include "models/common/expert_offload.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/frontend/resources.h"
 #include "models/qwen3_5/qwen4_weights.h"
@@ -71,13 +72,15 @@ private:
                                       std::uint64_t intermediate, const std::string& prefix,
                                       bool draft = false);
 [[nodiscard]] BlockWeights bind_block(Bindings& bindings, const TextConfig& config,
-                                      const std::string& prefix, MixerKind mixer);
+                                      const std::string& prefix, MixerKind mixer,
+                                      artifact::Residency experts);
+// `mtp`: the load binds the MTP block too, whose experts are the last of the routed layers.
 [[nodiscard]] TextWeights bind_text(Bindings& bindings, const TextConfig& config,
-                                    const LoadOptions& options);
+                                    const LoadOptions& options, bool mtp);
 [[nodiscard]] VisionWeights bind_vision(Bindings& bindings, const VisionConfig& config,
                                         const TextConfig& target);
 [[nodiscard]] MtpWeights bind_mtp(Bindings& bindings, const TextConfig& config,
-                                  const TextWeights& target);
+                                  const TextWeights& target, const LoadOptions& options);
 [[nodiscard]] DraftWeights bind_draft(Bindings& bindings, const DraftConfig& config,
                                       const TextConfig& target, const TextWeights& weights,
                                       const std::string& component);

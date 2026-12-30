@@ -82,7 +82,8 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
             models::dense::Model::load(options.artifact_path, device,
                                        options.activations == ActivationMode::Exact
                                            ? models::dense::ActivationProfile::A16
-                                           : models::dense::ActivationProfile::Artifact);
+                                           : models::dense::ActivationProfile::Artifact,
+                                       models::expert_offload_load(options));
         if (dflash) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(
