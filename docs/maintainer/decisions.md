@@ -12849,7 +12849,23 @@ A round of 48 rows was priced 30 % above one of 32; served rounds are 12 % longe
 
 **What moves.** Of the starts asked, only those of Gemma 4 NVFP4, whose head is BF16: 26B on the RTX 4090 `2:5,6:4,7:3` -> `2:5`; 12B on the RTX 4070 Ti SUPER the same, on the RTX 5070 Ti `7:3` -> `7:5`, on the RTX 4060 Ti `6:4` -> five. The RTX 3090 keeps its bounds, and rightly: without any it loses 7.2 % at eight requests. GGUF files, Qwen3.8 and Qwen4 keep theirs.
 
-**Served.** (served pairs follow)
+**Served.** Servers in turns, A B B A, a cache of its own for each arm:
+
+| Board | Model | Requests | before, tok/s a request | after | |
+|---|---|---:|---:|---:|---:|
+| RTX 5070 Ti | Gemma 4 12B NVFP4 | 6 | 200.3 | 200.8 | +0.2 % |
+| RTX 5070 Ti | Gemma 4 12B NVFP4 | 8 | 179.6 | 181.1 | +0.8 % |
+| RTX 4090 | Gemma 4 26B-A4B NVFP4 | 6 | 217.9 | 217.4 | -0.2 % |
+| RTX 4090 | Gemma 4 26B-A4B NVFP4 | 8 | 187.4 | 195.1 | +4.1 % |
+| RTX 4070 Ti SUPER | Gemma 4 12B NVFP4 | 6 | 157.3 | 156.4 | -0.5 % |
+| RTX 4070 Ti SUPER | Gemma 4 12B NVFP4 | 8 | 139.3 | 141.9 | +1.8 % |
+| RTX 4060 Ti | Gemma 4 12B NVFP4 | 6 | 78.6 | 81.6 | +3.8 % |
+| RTX 4060 Ti | Gemma 4 12B NVFP4 | 8 | 74.4 | 75.2 | +1.1 % |
+| RTX 3090 | Gemma 4 12B NVFP4 | 4 | 145.3 | 144.2 | -0.8 % |
+| RTX 3090 | Gemma 4 12B NVFP4 | 6 | 126.4 | 126.9 | +0.4 % |
+| RTX 3090 | Gemma 4 12B NVFP4 | 8 | 111.3 | 111.8 | +0.4 % |
+
+The RTX 3090 has the same bounds in both arms: its rows show the scatter.
 
 **The bounds stay.** Without them Gemma 4 12B Q4_K_M loses 12.7 % at two requests on an RTX 2080 Ti and 5.7 % at eight on an RTX 3060. They are one depth for all requests of a round, though: over nine boards mathematics gains 3 to 15 % from more drafts at six to eight requests and prose loses 2 to 4 %. A depth of each request's own under load is the next step.
 
