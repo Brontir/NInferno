@@ -13712,6 +13712,6 @@ stays off for Inkling 2, whose activation the CPU pool does not compute. A separ
 
 **Served**, Nemotron-3.5-Lightning-30B-A3B, ten greedy answers, then four sampled chats, tok/s. RTX 5070 Ti, UD-IQ3_XXS: whole does not start; `--expert-offload auto` (11 GB of experts on the GPU, 90 % of the reads there)
 146 and 186, without speculation 118 and 112. RTX 5090, UD-Q4_K_XL without speculation: whole 460 and 891, with 8,000 MiB of experts on the GPU (69 % of the reads) 64 and 64, and the ten answers are the same word for word.
-Four chats gain nothing there: the time goes into fetching the missing experts over PCIe, and four chats miss four times as many.
+Four chats gain nothing there: the time goes into fetching the missing experts over PCIe, and a token of four chats needs about as many as a token of one.
 
 **What would reverse it.** Nothing measured.
