@@ -1297,6 +1297,9 @@ int test_written_call() {
                                              "\"",
                                              "\\",
                                              "\xC3\xA9",
+                                             "\xD0\x96",
+                                             "\xE4\xB8\x96",
+                                             "\xF0\x9F\x99\x82",
                                              "null",
                                              "<b>",
                                              "x < y",
@@ -1320,7 +1323,7 @@ int test_written_call() {
         for (const std::string& name : names) {
             std::string value = name == "mode" ? "42" : name == "path" ? "/a/b" : "";
             for (std::size_t n = name == "mode" ? 0 : below(plain ? 200 : 40); n > 0; --n) {
-                value += pieces[below(plain ? 13 : pieces.size())];
+                value += pieces[below(plain ? 16 : pieces.size())];
             }
             text += "<parameter=" + name + ">\n" + value + "\n</parameter>\n";
         }
@@ -1334,7 +1337,7 @@ int test_written_call() {
         fi::ToolCallOutputDecoder decoder(contract, 64);
         std::string name, sent;
         for (std::size_t at = 0; at < text.size();) {
-            std::size_t size = 1U + below(30);
+            std::size_t size = below(4) == 0 ? 1U : 1U + below(30);
             while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
             (void)decoder.feed(std::string_view(text).substr(at, size));
             at += size;

@@ -2786,6 +2786,58 @@ int test_none_ends_at_structural_tokens() {
     return failures;
 }
 
+// A call that is sent as it is written, from tokens of one byte each: every part is whole
+// characters, though the tokens cut them everywhere, and a stop string may hold some back.
+int test_written_call_in_whole_characters() {
+    const Frontend frontend = make_frontend(resources_with_opener(), false);
+    ninferno::PromptInput input;
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "hi"});
+    input.messages.push_back(std::move(message));
+    input.options.continuation    = ninferno::PromptContinuationMode::NewAssistantTurn;
+    input.options.enable_thinking = false;
+    input.options.tool_jsons.push_back(
+        R"({"type":"function","function":{"name":"write","parameters":{"type":"object",)"
+        R"("properties":{"text":{"type":"string"}},"required":["text"]}}})");
+    const auto prompt = frontend.prepare(std::move(input));
+    std::string value;
+    for (int i = 0; i < 40; ++i) {
+        value += "\xD0\x9F\xD1\x80\xD0\xB8 \xE4\xB8\x96\xE7\x95\x8C "
+                 "\xF0\x9F\x99\x82\xF0\x9F\x91\xA9 <b>\n";
+    }
+    const std::string text = "<tool_call>\n<function=write>\n<parameter=text>\n" + value +
+                             "\n</parameter>\n</function>\n</tool_call>";
+    int failures = 0;
+    for (const bool held : {false, true}) {
+        ninferno::StopPolicy stop;
+        // Begins as the value's words do, two characters and the first byte of a third.
+        if (held) { stop.strings = {{.text = "\xD0\x9F\xD1\x80\xD0\xB0"}}; }
+        for (const std::size_t round : {1U, 2U, 3U, 5U, 7U}) {
+            auto session = frontend.make_output_session(prompt, stop);
+            std::string sent;
+            for (std::size_t at = 0; at < text.size(); at += round) {
+                std::vector<ninferno::TokenId> tokens;
+                for (const char byte : text.substr(at, round)) {
+                    tokens.push_back(fixture_byte_token(static_cast<std::uint8_t>(byte)));
+                }
+                (void)session.preview_model(tokens, 1U << 20U, ninferno::FinishReason::OutputLimit);
+                const PublishedOutput output = session.commit_preview();
+                if (!output.tool_call) { continue; }
+                // Throws on a part of a character.
+                (void)ninferno::text::unicode_internal::utf8_codepoints(output.tool_call->arguments,
+                                                                        "a call's part");
+                sent += output.tool_call->arguments;
+            }
+            const std::string whole = nlohmann::json{{"text", value}}.dump();
+            // All but the closing quote and brace.
+            failures += check(sent == whole.substr(0, whole.size() - 2U),
+                              ("a call of whole characters was sent as: " + sent).c_str());
+        }
+    }
+    return failures;
+}
+
 // The Gemma 4 head-token path end to end: <|channel> is the special token of the reasoning opener
 // "<|channel>thought". Thinking off, a first <|channel> is markup where the answer begins and ends
 // the turn; thinking on, it opens the model's reasoning, and one after the reasoning ends the turn.
@@ -4723,6 +4775,7 @@ int main() {
     failures += test_disabled_tool_calls_keep_the_prompt();
     failures += test_disabled_tool_calls_ban_the_opener();
     failures += test_none_ends_at_structural_tokens();
+    failures += test_written_call_in_whole_characters();
     failures += test_none_drop_tools_keeps_the_contract();
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
