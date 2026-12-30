@@ -13240,7 +13240,7 @@ turn. The change does nothing for this file: 35.8 on both sides, no call timed.
 
 **What stays open.** `--activations exact` holds no duels, so the GV100 keeps the own kernels there. And with the side drafts of 303 on top it answers with 196 tokens a second, 201 without any. The
 law's price of the matrices is not at fault, it is of the kernels that now run: rounds of 1, 3, 4 and 5 drafts take 1.43 to 1.45 times what it says, one factor for all. The step is in the attention.
-A call with side drafts passes `places`, which the decode kernel of boards without a BF16 MMA does not take, so the general one runs: 1.35 to 2.05 ms a round for the first side draft (#2267).
+A call with side drafts passes `places`, which the decode kernel of boards without a BF16 MMA does not take, so the general one runs: 1.35 to 2.05 ms a round for the first side draft (#2267; 310 since).
 
 **What would reverse it.** A board without a fit where the walk's route wins the timing and loses the served pair by more than 1 %.
 
@@ -13323,6 +13323,48 @@ No group is slower than before, and none than the int8 kernel: a layer's other m
 - *A barrier of the warp at every step*, to hold the loads where the source has them: IQ4_NL no faster, and its SwiGLU up to 9 % slower.
 
 **What would reverse it.** Another compiler: which body suits a format is a matter of where ptxas puts its loads.
+
+## 310. Side drafts no longer take Gemma 4's attention off the decode kernel of boards without a BF16 MMA (30.12, Quadro GV100 and RTX 2080 Ti)
+
+**Question.** On the GV100 the first side draft costs a round of Gemma 4 26B 0.7 ms more than its column should (#2267, left open by 307). Why?
+
+**Cause.** One condition of the launch. A call with columns beside the chain passes their `places`, and the launch sent such a call to the general kernel: "the SIMT kernel knows no columns
+beside the chain". That one, `gemma4_volta_decode_kernel` for heads of 256 and 512 values, asks `gemma4_visible_keys` which keys a row sees, and that has known the places since side drafts exist.
+The split count was already the SIMT kernel's, so the general one ran on another's plan.
+
+**Decision.** Heads of 256 and 512 keep the SIMT kernel with side columns. The tiled kernel for heads of 64 and 128 decides by itself what a row sees and does not know places: with them it is not taken, as
+before. No kernel changed.
+
+**What it gives.** Default starts, forty questions of 256 tokens, one request, four servers a side in turn, tokens a second:
+
+| | before | after | |
+|---|---:|---:|---:|
+| Quadro GV100, 26B UD-Q4_K_XL | 174.4 | 181.3 | +3.9 % |
+| RTX 2080 Ti, 12B Q4_K_M | 154.3 | 154.2 | -0.1 % |
+
+nsys of the GV100's servers, three drafts and one beside them: the sliding layers' launch takes 57.5 us in the general kernel and 35.5 in the SIMT one, 25 times a round.
+
+**The bytes.** The op's test draws 108 calls of 3 to 16 columns with side drafts behind any place of the chain, over nine geometries: a side draft's keys and values move its own output and no other column's, and
+the call gives the same bytes over slots as over a ring of scattered pages. Places equal to the positions change nothing, with one exception that was there before: in a sliding layer whose rows take several
+groups, the later groups fold from another key on, and a tile no row sees may round the last bit another way. The comment in `side_decode.cu` said otherwise.
+
+**No rule for wide calls.** The op's bench has the general kernel ahead past eight rows of a KV head (five columns of these models), on the 2080 Ti by up to 27 % at six. Served, that rule gives the 2080 Ti 153.7 for
+153.3 and costs the GV100 1.5 % (181.3 to 178.5). The bench ranks the two kernels the other way round from a server on the GV100: #2272.
+
+**Side drafts, counted again** with 307 in the tree, one request:
+
+| tokens a second | automatic | none | one | two |
+|---|---:|---:|---:|---:|
+| Quadro GV100, 26B UD-Q4_K_XL | 202.6 | 201.7 | 202.1 | 198.2 |
+| RTX 2080 Ti, 12B Q4_K_M | 154.4 | 142.2 | 148.3 | 146.1 |
+
+Two servers each. The automatic count is the best of the four on both boards. Under 307 the GV100 had lost by it: 196 against 201 without any.
+
+**The depth-one test (#2231).** The real test of Gemma 4's rounds held a fast round to a fast plain step and failed where the int8 kernels of two widths disagree. Two tests take its place. Under `exact` a
+round of any depth emits plain decode's tokens, one by one, with no bar: MTP at depths 1 and 4, DFlash at 1 and 7. Under `fast` a token may stand at most two BF16 steps behind the one exact decode has
+first, which is what rounding the two logits twice can turn, and all of them lose under 0.01 nats each on average.
+
+**What would reverse it.** A board without a BF16 MMA where a served pair with side drafts loses more than 1 % to the general kernel.
 
 ## 312. What reading one request's output throws ends that request, not the Engine (30.12, nine syntaxes over a model without weights; Gemma 4 12B on an RTX 4070 Ti)
 
