@@ -176,10 +176,12 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
                                       "MTP decode autoregressive hidden");
         decode.next_hidden =
             add_tensor(builder, DType::BF16, {layout.spec.hidden, batch}, "MTP decode next hidden");
-        // A row's steps after its first are fewer than its columns.
-        decode.ar_positions      = i32(columns, "MTP decode autoregressive positions");
-        decode.ar_rope_positions = i32(columns, "MTP decode autoregressive rope positions");
-        decode.ar_valid_columns  = i32(columns, "MTP decode autoregressive valid columns");
+        // A row's steps after its first: a chain that stops itself may draft deeper than its launch
+        // window verifies, so the frame's columns do not bound them.
+        const auto steps         = batch * static_cast<std::int32_t>(kMtpDecodeMaximumDrafts - 1U);
+        decode.ar_positions      = i32(steps, "MTP decode autoregressive positions");
+        decode.ar_rope_positions = i32(steps, "MTP decode autoregressive rope positions");
+        decode.ar_valid_columns  = i32(steps, "MTP decode autoregressive valid columns");
     }
     if (is_masked_draft_backend(layout.spec.backend)) {
         DFlashPrefillStateLayout& prefill = layout.dflash_prefill.emplace();
