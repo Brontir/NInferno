@@ -935,19 +935,33 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
             Tensor selector_tensor;
             Tensor hidden;
             Tensor selected;
-            Tensor destinations;
+            execution::VerifiedRows rows;
             if (speculative_backend == SpeculativeBackend::Mtp && window.mtp) {
                 const qwen3_5::MtpDecodeState& frame = *window.mtp;
                 selector_tensor                = frame.current_extents.slice(0, 0, batch);
                 hidden                         = frame.target_hidden.slice(2, 0, batch);
                 selected     = frame.target_continuation_hidden.slice(1, 0, batch);
-                destinations = frame.state_destination_slots.slice(0, 0, batch);
+                const qwen3_5::MtpDecodeState fb = frame.rows(batch);
+                rows                             = {.ids                     = fb.verify_ids,
+                                                    .cache_positions         = fb.target_positions,
+                                                    .rope_positions          = fb.target_rope_positions,
+                                                    .valid_columns           = fb.target_valid_columns,
+                                                    .text_kv_table_rows      = fb.text_kv_table_rows,
+                                                    .mtp_kv_table_rows       = fb.mtp_kv_table_rows,
+                                                    .state_destination_slots = fb.state_destination_slots};
             } else if (is_masked_draft_backend(speculative_backend) && window.dflash) {
                 const qwen3_5::DFlashDecodeState& frame = *window.dflash;
                 selector_tensor                   = frame.proposal_extents.slice(0, 0, batch);
                 hidden                            = frame.target_hidden.slice(2, 0, batch);
                 selected     = frame.target_continuation_hidden.slice(1, 0, batch);
-                destinations = frame.state_destination_slots.slice(0, 0, batch);
+                rows         = {.ids                = frame.verify_ids.slice(1, 0, batch),
+                                .cache_positions    = frame.verify_positions.slice(1, 0, batch),
+                                .rope_positions     = frame.target_rope_positions.slice(1, 0, batch),
+                                .valid_columns      = frame.target_valid_columns.slice(0, 0, batch),
+                                .text_kv_table_rows = frame.text_kv_table_rows.slice(0, 0, batch),
+                                .mtp_kv_table_rows  = {},
+                                .state_destination_slots =
+                                    frame.state_destination_slots.slice(0, 0, batch)};
             } else {
                 throw std::logic_error("partial speculative commit has no target frame");
             }
@@ -956,8 +970,23 @@ runtime::ExecutionTiming ProgramImpl::resolve_speculative_pending(
                                        device.stream));
             ops::speculative_select_accepted_hidden(hidden, selector_tensor, selected,
                                                     device.stream);
-            ops::scatter(selected, destinations, state_images->continuation_hidden_store(),
-                         device.stream);
+            ops::scatter(selected, rows.state_destination_slots,
+                         state_images->continuation_hidden_store(), device.stream);
+            execution::ExecutionCore core{device,
+                                          model,
+                                          work,
+                                          *state_images,
+                                          replay_records ? &*replay_records : nullptr,
+                                          io,
+                                          prefill_hidden,
+                                          prefill_chunk,
+                                          capacity,
+                                          proposal_head,
+                                          draft_width,
+                                          &speculation_load,
+                                          qwen4_state.get()};
+            model.recommit_round(core, decoder->text_kv, decoder->mtp_cache(), rows,
+                                 selector_tensor);
         }
 
         if (is_masked_draft_backend(speculative_backend)) {
