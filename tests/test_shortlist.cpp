@@ -234,6 +234,7 @@ void hit(const DeviceClass& d, Call call, const std::string& route) {
 void selection(const Table& table, const DeviceClass& d) {
     fallback(d); // empty file
     const auto before = query(d, Evidence, {4, 4});
+    const auto ranked = query(d, Relative);
     // A non-default, admitted schedule proves the table actually changes the choice.
     const std::string pick =
         g::route_name(before.route) == "ggml_vec" ? "rmma.m1.n1.w1x4" : "ggml_vec";
@@ -262,10 +263,13 @@ void selection(const Table& table, const DeviceClass& d) {
     hit(d, {1, 1}, "ggml_vec");
     hit(d, {4, 4}, pick);
     check(query(d, Evidence, {4, 4}).route == before.route, "pick leaked into evidence");
+    // The ranking's own pick, or the walk's where it leaves the call (a lead within its margin).
+    const auto still = query(d, Relative);
+    check(still.route == ranked.route && still.evidence.source == ranked.evidence.source &&
+              ranked.evidence.source != "shortlist",
+          "pick leaked into relative");
     if (d.compute_capability() == 80 || g::relative_fit_status() != "active")
         fallback(d, {}, Relative);
-    else
-        check(query(d, Relative).evidence.source == "relative", "pick leaked into relative");
     for (int lanes : {0, 1, 2, 3}) fallback(d, {4, lanes});
     for (int t : {2, 3, 5}) fallback(d, {t, 1});
     fallback(d, {.prefill = true});

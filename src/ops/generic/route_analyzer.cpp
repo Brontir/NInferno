@@ -1949,9 +1949,12 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     const FormatRow* format = format_row(problem.qtype);
     if (format == nullptr || !format->ordered) return {};
     // The analyzer prices A16 calls (the exam grids'); an A4 call (NVFP4 under --activations a4)
-    // keeps its measured A4 bands and the rules.
-    if (detail::generic::compute_class(problem.qtype, problem.policy) !=
-        detail::generic::ComputeClass::A16)
+    // keeps its measured A4 bands and the rules. Those bands begin with a prefill's: below them no
+    // kernel of 4-bit activations takes a call (candidate_speed_width), and it is what AllowA8
+    // makes of it.
+    if (tokens >= detail::generic::kPrefillBandMinTokens &&
+        detail::generic::compute_class(problem.qtype, problem.policy) !=
+            detail::generic::ComputeClass::A16)
         return {};
     const DeviceClass* dp = nullptr;
     try {

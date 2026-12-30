@@ -325,7 +325,9 @@ struct WeightWalk::Impl {
     int held              = 0;        // the SMs it takes beside the captured graph
     std::vector<Followed> calls;      // of the capture
     std::vector<std::int32_t> tokens; // of each of them
+    std::vector<WalkReads> reads;     // and what it finds read
     float bytes = 0, others = 0;      // they read so far, and the kernels between them
+    double dense = 0;                 // of these the dense calls
     std::vector<std::weak_ptr<const Plan>> plans;
 
     // The companion's end in the capture, once: none without a call it follows.
@@ -540,7 +542,9 @@ void WeightWalk::begin(cudaStream_t stream) {
     impl_->captured = stream;
     impl_->calls.clear();
     impl_->tokens.clear();
+    impl_->reads.clear();
     impl_->bytes = impl_->others = 0;
+    impl_->dense                 = 0;
     impl_->ended                 = false;
     impl_->held                  = impl_->shape.blocks;
     Impl::following              = impl_.get();
@@ -552,6 +556,10 @@ void WeightWalk::close() {
 }
 
 std::shared_ptr<const WeightWalk::Plan> WeightWalk::plan(std::uint32_t kernels) {
+    const std::size_t reach =
+        walk_reach(impl_->reads, impl_->dense, static_cast<double>(impl_->shape.ahead_bytes));
+    impl_->calls.resize(reach);
+    impl_->tokens.resize(reach);
     std::shared_ptr<const Plan> plan;
     std::erase_if(impl_->plans, [](const auto& held) { return held.expired(); });
     for (const auto& held : impl_->plans) {
@@ -576,6 +584,7 @@ void WeightWalk::abandon() noexcept {
     impl_->captured = nullptr;
     impl_->calls.clear();
     impl_->tokens.clear();
+    impl_->reads.clear();
 }
 
 bool WeightWalk::follows(cudaStream_t stream) noexcept {
@@ -604,11 +613,14 @@ WalkMarks WeightWalk::marks(cudaStream_t stream, const WalkCall& call, bool room
     }
     walk->calls.push_back({call, before, walk->bytes, unit_bytes * call.shares, walk->others});
     walk->tokens.push_back(tokens);
+    walk->reads.push_back({before, walk->bytes, walk->dense});
     return {walk->words, static_cast<std::int32_t>(walk->calls.size()) - 1};
 }
 
-void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes) noexcept {
-    if (follows(stream)) { Impl::following->others += static_cast<float>(bytes); }
+void WeightWalk::passes(cudaStream_t stream, std::uint64_t bytes, bool dense) noexcept {
+    if (!follows(stream)) return;
+    Impl::following->others += static_cast<float>(bytes);
+    if (dense) Impl::following->dense += static_cast<double>(bytes);
 }
 
 std::uint64_t WeightWalk::passed(cudaStream_t stream) noexcept {

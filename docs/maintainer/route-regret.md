@@ -150,8 +150,9 @@ when the feature identity matches the build, so a change of the inputs needs a r
 stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
 snapshot's aggregate source tag are outside the identity. So are the ring tile's sources
-(`generic_ring*`): no input describes the tile, so no race of a fit times it. The winners of
-[the duel](#the-duel), which does time it, are kept under this identity and one of the tile's
+(`generic_ring*`), although the fit ranks the tile: a change that makes it faster or slower
+has to bring races of its calls, and no digest asks for them. The winners of
+[the duel](#the-duel) are kept under this identity and one of the tile's
 sources together. Platform-specific snapshots can produce different identities for the same
 architecture.
 See the [CUDA input list](../../src/ops/generic/relative_fit_inputs.txt).
@@ -222,11 +223,10 @@ The duels are held before the served graphs are captured:
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
-  matrix kernel here too. The ring tile has no inputs in the ranking. From two to eight tokens
-  it is timed all the same: first in the menu where its rule (`ring_verify`) gives it the call,
-  last in a format or at a width the rule does not name. There the duel stands over the rule. The
-  wider calls of the rule's formats have none, and beside a companion [the rounds
-  decide](#the-companions-tile-is-for-whole-rounds).
+  matrix kernel here too. The ring tile is one of the ranking's routes. Its rule (`ring_verify`)
+  has the call only where the ranking leaves it: a board, a format or a width the fit does not
+  hold, or a lead inside the margin. A duel then starts with the tile. Beside a companion [the
+  rounds decide](#the-companions-tile-is-for-whole-rounds).
 - *A shape's own kernel.* The ops with kernels of their own for some shapes of a format launch
   those, not a route. A Q8_G32 one is timed with the routes as the kernel the call takes, and
   the route that beats it gets the call (`registered_decision` in
@@ -238,8 +238,6 @@ The duels are held before the served graphs are captured:
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.
-  Where the ring tile is timed with no rule behind it no score says how it compares, so 2 % are
-  added: what it took off the calls of two to four tokens on an RTX 5090 and an RTX 5070 Ti.
   The best ratio goes first. The calls left out are, for each width, those that together would
   save less than 0.25 % of its rounds, or of an even share of all rounds where that is more: a
   width that few rounds run is not worth the time of a start. Three seconds are the bound.
@@ -757,25 +755,35 @@ smaller projection in a captured graph. When the measured order flips, time the
 actual round before promoting either schedule.
 
 The [reproduction data](../../tools/bench/data/relative/README.md) hold the archives whose
-SHA-256 digests head `src/ops/generic/relative_model.inc`: the frozen `train.jsonl.gz` of
-10,176 groups from six development GPUs, which predates per-row identities and is known by
-its bytes, and one archive a board under `races/`. Each JSON object has an integer `arch`,
+SHA-256 digests head `src/ops/generic/relative_model.inc`: one archive a board under `races/` and
+`rounds/`, all of one build's kernels; under `earlier/` those of the fit before; and the frozen
+`train.jsonl.gz` of 10,176 groups from six development GPUs, which predates per-row identities and
+is known by its bytes. The archives under `held/` are a board no fit has seen. Each JSON object has an integer `arch`,
 an execution `query` and a `times_us` object keyed by route. For the byte comparison, use
 Linux x86-64 Release host builds of each architecture with LightGBM 4.7.0 and NumPy, and
 name the archives in the order of the header.
 
 ```sh
+data=tools/bench/data/relative
 python3 tools/bench/fit_relative_selector.py \
-  --races tools/bench/data/relative/train.jsonl.gz \
-  $(printf -- '--races %s ' tools/bench/data/relative/races/*.jsonl.gz) \
+  $(printf -- '--races %s ' $data/races/*.jsonl.gz) \
+  $(printf -- '--rounds %s ' $data/rounds/*.jsonl.gz) \
+  --earlier $data/train.jsonl.gz \
+  $(printf -- '--earlier %s ' $data/earlier/races/*.jsonl.gz) \
+  $(printf -- '--earlier-rounds %s ' $data/earlier/rounds/*.jsonl.gz) \
   --host 75=build-75/tests/ninferno_route_analyzer_host \
   --host 86=build-86/tests/ninferno_route_analyzer_host \
   --host 89=build-89/tests/ninferno_route_analyzer_host \
   --host 120=build-120a/tests/ninferno_route_analyzer_host \
-  $(printf -- '--rounds %s ' tools/bench/data/relative/rounds/*.jsonl.gz) \
   --out reproduced.inc
 cmp reproduced.inc src/ops/generic/relative_model.inc
 ```
+
+A fit holds the races of one build's kernels. After a change of some of them the calls of the
+changed kernels are raced again, on every board, and `--earlier` and `--earlier-rounds` name the
+archives of the former fit: they fill in the calls the new races do not hold, and the header of
+the result says which archives these were. A time of an earlier build stays true of a kernel that
+did not change, and the ranking compares the routes of one race, which were timed together.
 
 The scope table of the result is the races' own: a format or width enters the fit by being
 raced, and `--max-tokens` leaves wider races out, of every format or of the one it names. A
@@ -804,8 +812,9 @@ calls of the shape where the census row carries `widths`. A model without them i
 and its rounds count every raced width alike. This is the figure to quote for a model the
 fit has not met; the regret on the fit's own races is not. The stored fit's tables are in
 [DECISIONS 122](decisions.md).
-`--test tools/bench/data/relative/holdout.jsonl.gz` fits the given races and scores the
-holdout's boards that none of them holds, by board.
+`--test tools/bench/data/relative/held/races/89-ad106-2805.jsonl.gz` fits the given races and scores
+the RTX 4060 Ti, a board none of them holds. `--test tools/bench/data/relative/holdout.jsonl.gz` does
+so for the holdout's boards, by board.
 
 The widths come from the served model itself: one server run a load, each with
 `NINFERNO_PROJECTION_RECORD` and `NINFERNO_GRAPH_RECORD`, then
@@ -904,8 +913,8 @@ and kernel build. The initial call list uses only width shares. The report asks 
 about all in-range calls, including absent races. A profile that reserves a call for its own
 kernel leaves no fit menu. Such calls count as `no_menu` and stay out of the retry file.
 The host must match the recorded architecture, fit digest and timed menu.
-Keep the source revision with the data. The fit digest excludes the ring tile, so a change
-to that kernel can require fresh timing even when the digest matches. Replace an incomplete
+Keep the source revision with the data. The fit digest excludes the ring tile's sources, so a
+change to that kernel requires fresh timing even when the digest matches. Replace an incomplete
 race for a given call before including a new one for that same call.
 
 Each call weighs its layer count times its observed width share. Coverage divides the

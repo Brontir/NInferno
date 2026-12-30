@@ -2,6 +2,7 @@
 
 #include "core/device.h"
 #include "core/device_class.h"
+#include "core/weight_walk.h"
 #include "core/weight_view.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
@@ -130,6 +131,8 @@ void detail::pruned_head_in_order(const Tensor& hidden, const Weight& head, cons
     call.kept = reinterpret_cast<std::int32_t*>(scratch);
     scratch += head_bound_bytes(head.n, head.k).errors; // four bytes a row, as the errors take
     call.best = reinterpret_cast<std::int32_t*>(scratch);
+    // At least the copy is read, at the end of a round's layers: the companion stops before it.
+    WeightWalk::passes(stream, head_copy_geometry(head.n, head.k).bytes, true);
     pruned_head_launch(call, order, device_class().sms, stream);
 }
 

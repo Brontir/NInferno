@@ -86,8 +86,7 @@ nvfp4 p1 swiglu 128x2048 prefill T=1024 w4a8.64x64 ws=2621440
 nvfp4 p1 swiglu 128x2048 prefill T=2048 w4a8.64x64 ws=5242880
 nvfp4 p1 swiglu 128x2048 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 128x2048 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 256x2048 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 store 256x2048 speed T=2..32 rmma.m1.n1.w1x16 ws=0
+nvfp4 p2 store 256x2048 speed T=1..32 rmma.m1.n1.w1x16 ws=0
 nvfp4 p2 store 256x2048 speed T=48 w4a8.64x64 ws=122880
 nvfp4 p2 store 256x2048 speed T=64 w4a8.64x64 ws=163840
 nvfp4 p2 store 256x2048 speed T=96 w4a8.64x64 ws=245760
@@ -111,8 +110,7 @@ nvfp4 p2 store 256x2048 prefill T=1024 w4a8.64x64 ws=2621440
 nvfp4 p2 store 256x2048 prefill T=2048 w4a8.64x64 ws=5242880
 nvfp4 p2 store 256x2048 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 256x2048 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 256x2048 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 add 256x2048 speed T=2..32 rmma.m1.n1.w1x16 ws=0
+nvfp4 p2 add 256x2048 speed T=1..32 rmma.m1.n1.w1x16 ws=0
 nvfp4 p2 add 256x2048 speed T=48 w4a8.64x64 ws=122880
 nvfp4 p2 add 256x2048 speed T=64 w4a8.64x64 ws=163840
 nvfp4 p2 add 256x2048 speed T=96 w4a8.64x64 ws=245760
@@ -258,8 +256,7 @@ nvfp4 p1 swiglu 512x4096 prefill T=1024 w4a8.64x64 ws=5242880
 nvfp4 p1 swiglu 512x4096 prefill T=2048 w4a8.64x64 ws=10485760
 nvfp4 p1 swiglu 512x4096 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 512x4096 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 1024x4096 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 store 1024x4096 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 store 1024x4096 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 1024x4096 speed T=9..16 ring ws=0
 nvfp4 p2 store 1024x4096 speed T=17..32 rmma.m1.n2.w1x4 ws=0
 nvfp4 p2 store 1024x4096 speed T=48 w4a8.64x64 ws=245760
@@ -285,8 +282,7 @@ nvfp4 p2 store 1024x4096 prefill T=1024 w4a8.64x64 ws=5242880
 nvfp4 p2 store 1024x4096 prefill T=2048 w4a8.64x64 ws=10485760
 nvfp4 p2 store 1024x4096 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 1024x4096 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 1024x4096 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 add 1024x4096 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 add 1024x4096 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 1024x4096 speed T=9..16 ring ws=0
 nvfp4 p2 add 1024x4096 speed T=17..32 rmma.m1.n2.w1x4 ws=0
 nvfp4 p2 add 1024x4096 speed T=48 w4a8.64x64 ws=245760
@@ -434,8 +430,7 @@ nvfp4 p1 swiglu 1024x1024 prefill T=1024 w4a8.64x64 ws=1310720
 nvfp4 p1 swiglu 1024x1024 prefill T=2048 w4a8.64x64 ws=2621440
 nvfp4 p1 swiglu 1024x1024 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 1024x1024 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 2048x1024 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 store 2048x1024 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 store 2048x1024 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 2048x1024 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 nvfp4 p2 store 2048x1024 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 store 2048x1024 speed T=48 w4a8.64x64 ws=61440
@@ -461,8 +456,7 @@ nvfp4 p2 store 2048x1024 prefill T=1024 w4a8.64x64 ws=1310720
 nvfp4 p2 store 2048x1024 prefill T=2048 w4a8.64x64 ws=2621440
 nvfp4 p2 store 2048x1024 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 2048x1024 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 2048x1024 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 add 2048x1024 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 add 2048x1024 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 2048x1024 speed T=9..16 rmma.m1.n2.w1x4 ws=0
 nvfp4 p2 add 2048x1024 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 add 2048x1024 speed T=48 w4a8.64x64 ws=61440
@@ -488,8 +482,7 @@ nvfp4 p2 add 2048x1024 prefill T=1024 w4a8.64x64 ws=1310720
 nvfp4 p2 add 2048x1024 prefill T=2048 w4a8.64x64 ws=2621440
 nvfp4 p2 add 2048x1024 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 2048x1024 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 swiglu 1024x1024 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 swiglu 1024x1024 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 swiglu 1024x1024 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 swiglu 1024x1024 speed T=9..32 rmma.m1.n2.w1x4 ws=0
 nvfp4 p2 swiglu 1024x1024 speed T=48 w4a8.64x64 ws=61440
 nvfp4 p2 swiglu 1024x1024 speed T=64 w4a8.64x64 ws=81920
@@ -610,8 +603,7 @@ nvfp4 p1 swiglu 2048x4096 prefill T=1024 w4a8.64x64 ws=5242880
 nvfp4 p1 swiglu 2048x4096 prefill T=2048 w4a8.64x64 ws=10485760
 nvfp4 p1 swiglu 2048x4096 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 2048x4096 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 4096x4096 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 store 4096x4096 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 store 4096x4096 speed T=1..8 rmma.m1.n1.w1x4 ws=0
 nvfp4 p2 store 4096x4096 speed T=9..16 ring ws=0
 nvfp4 p2 store 4096x4096 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 store 4096x4096 speed T=48 w4a8.64x64 ws=245760
@@ -637,8 +629,7 @@ nvfp4 p2 store 4096x4096 prefill T=1024 w4a8.64x64 ws=5242880
 nvfp4 p2 store 4096x4096 prefill T=2048 w4a8.64x64 ws=10485760
 nvfp4 p2 store 4096x4096 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 4096x4096 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 4096x4096 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 add 4096x4096 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 add 4096x4096 speed T=1..8 rmma.m1.n1.w1x4 ws=0
 nvfp4 p2 add 4096x4096 speed T=9..16 ring ws=0
 nvfp4 p2 add 4096x4096 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 add 4096x4096 speed T=48 w4a8.64x64 ws=245760
@@ -664,8 +655,7 @@ nvfp4 p2 add 4096x4096 prefill T=1024 w4a8.64x64 ws=5242880
 nvfp4 p2 add 4096x4096 prefill T=2048 w4a8.64x64 ws=10485760
 nvfp4 p2 add 4096x4096 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 4096x4096 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 swiglu 2048x4096 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 swiglu 2048x4096 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 swiglu 2048x4096 speed T=1..8 rmma.m1.n1.w1x4 ws=0
 nvfp4 p2 swiglu 2048x4096 speed T=9..16 ring ws=0
 nvfp4 p2 swiglu 2048x4096 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 swiglu 2048x4096 speed T=48 w4a8.64x64 ws=245760
@@ -791,8 +781,7 @@ nvfp4 p1 swiglu 3072x5120 prefill T=1024 w4a8.64x64 ws=6553600
 nvfp4 p1 swiglu 3072x5120 prefill T=2048 w4a8.64x64 ws=13107200
 nvfp4 p1 swiglu 3072x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 3072x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 6144x5120 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 store 6144x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 store 6144x5120 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 6144x5120 speed T=9..16 ring ws=0
 nvfp4 p2 store 6144x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 store 6144x5120 speed T=48 w4a8.64x64 ws=307200
@@ -818,8 +807,7 @@ nvfp4 p2 store 6144x5120 prefill T=1024 w4a8.64x64 ws=6553600
 nvfp4 p2 store 6144x5120 prefill T=2048 w4a8.64x64 ws=13107200
 nvfp4 p2 store 6144x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 6144x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 6144x5120 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 add 6144x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 add 6144x5120 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 6144x5120 speed T=9..16 ring ws=0
 nvfp4 p2 add 6144x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 add 6144x5120 speed T=48 w4a8.64x64 ws=307200
@@ -845,8 +833,7 @@ nvfp4 p2 add 6144x5120 prefill T=1024 w4a8.64x64 ws=6553600
 nvfp4 p2 add 6144x5120 prefill T=2048 w4a8.64x64 ws=13107200
 nvfp4 p2 add 6144x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 6144x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 swiglu 3072x5120 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 swiglu 3072x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 swiglu 3072x5120 speed T=1..8 rmma.m1.n1.w1x4 ws=0
 nvfp4 p2 swiglu 3072x5120 speed T=9..16 ring ws=0
 nvfp4 p2 swiglu 3072x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 swiglu 3072x5120 speed T=48 w4a8.64x64 ws=307200
@@ -974,8 +961,7 @@ nvfp4 p1 swiglu 8704x5120 prefill T=1024 w4a8.64x64 ws=6553600
 nvfp4 p1 swiglu 8704x5120 prefill T=2048 w4a8.64x64 ws=13107200
 nvfp4 p1 swiglu 8704x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 8704x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 17408x5120 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 store 17408x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 store 17408x5120 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 17408x5120 speed T=9..16 ring ws=0
 nvfp4 p2 store 17408x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 store 17408x5120 speed T=48 w4a8.64x64 ws=307200
@@ -1001,8 +987,7 @@ nvfp4 p2 store 17408x5120 prefill T=1024 w4a8.64x64 ws=6553600
 nvfp4 p2 store 17408x5120 prefill T=2048 w4a8.64x64 ws=13107200
 nvfp4 p2 store 17408x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 17408x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 17408x5120 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 add 17408x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 add 17408x5120 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 17408x5120 speed T=9..16 ring ws=0
 nvfp4 p2 add 17408x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 add 17408x5120 speed T=48 w4a8.64x64 ws=307200
@@ -1028,8 +1013,7 @@ nvfp4 p2 add 17408x5120 prefill T=1024 w4a8.64x64 ws=6553600
 nvfp4 p2 add 17408x5120 prefill T=2048 w4a8.64x64 ws=13107200
 nvfp4 p2 add 17408x5120 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 17408x5120 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 swiglu 8704x5120 speed T=1 r8.w4r1 ws=0
-nvfp4 p2 swiglu 8704x5120 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 swiglu 8704x5120 speed T=1..8 rmma.m1.n1.w1x4 ws=0
 nvfp4 p2 swiglu 8704x5120 speed T=9..16 ring ws=0
 nvfp4 p2 swiglu 8704x5120 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 swiglu 8704x5120 speed T=48 w4a8.64x64 ws=307200
@@ -1213,8 +1197,7 @@ nvfp4 p2 add 5120x17408 prefill T=1024 w4a8.64x64 ws=22282240
 nvfp4 p2 add 5120x17408 prefill T=2048 w4a8.64x64 ws=44564480
 nvfp4 p2 add 5120x17408 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 5120x17408 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 swiglu 2560x17408 speed T=1 r8.w8r2 ws=0
-nvfp4 p2 swiglu 2560x17408 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 swiglu 2560x17408 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 swiglu 2560x17408 speed T=9..16 ring ws=0
 nvfp4 p2 swiglu 2560x17408 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 swiglu 2560x17408 speed T=48 w4a8.64x64 ws=1044480
@@ -1342,8 +1325,7 @@ nvfp4 p1 swiglu 14336x8192 prefill T=1024 w4a8.64x64 ws=10485760
 nvfp4 p1 swiglu 14336x8192 prefill T=2048 w4a8.64x64 ws=20971520
 nvfp4 p1 swiglu 14336x8192 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p1 swiglu 14336x8192 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 store 28672x8192 speed T=1 r8.w8r2 ws=0
-nvfp4 p2 store 28672x8192 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 store 28672x8192 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 28672x8192 speed T=9..16 ring ws=0
 nvfp4 p2 store 28672x8192 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 store 28672x8192 speed T=48 w4a8.64x64 ws=491520
@@ -1369,8 +1351,7 @@ nvfp4 p2 store 28672x8192 prefill T=1024 w4a8.64x64 ws=10485760
 nvfp4 p2 store 28672x8192 prefill T=2048 w4a8.64x64 ws=20971520
 nvfp4 p2 store 28672x8192 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 store 28672x8192 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 add 28672x8192 speed T=1 r8.w8r2 ws=0
-nvfp4 p2 add 28672x8192 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 add 28672x8192 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 28672x8192 speed T=9..16 ring ws=0
 nvfp4 p2 add 28672x8192 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 add 28672x8192 speed T=48 w4a8.64x64 ws=491520
@@ -1396,8 +1377,7 @@ nvfp4 p2 add 28672x8192 prefill T=1024 w4a8.64x64 ws=10485760
 nvfp4 p2 add 28672x8192 prefill T=2048 w4a8.64x64 ws=20971520
 nvfp4 p2 add 28672x8192 invariant T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 add 28672x8192 invariant T=9..2048 rmma.m1.n4.w1x8 ws=0
-nvfp4 p2 swiglu 14336x8192 speed T=1 r8.w8r2 ws=0
-nvfp4 p2 swiglu 14336x8192 speed T=2..8 rmma.m1.n1.w1x8 ws=0
+nvfp4 p2 swiglu 14336x8192 speed T=1..8 rmma.m1.n1.w1x8 ws=0
 nvfp4 p2 swiglu 14336x8192 speed T=9..16 ring ws=0
 nvfp4 p2 swiglu 14336x8192 speed T=17..32 rmma.m1.n4.w1x4 ws=0
 nvfp4 p2 swiglu 14336x8192 speed T=48 w4a8.64x64 ws=491520
