@@ -12,8 +12,9 @@
 //     among a round's accepted drafts;
 //   * the DFlash drafter's block near the end of the context budget drafts what it drafts with
 //     room to spare (its keys never wrap onto committed context);
-//   * at depth 1 every emitted token is the one plain greedy decode picks on the same prefix, up
-//     to a near-tie of the plain logits (less than 0.5 on the raw logit scale);
+//   * under exact activations a round of any depth emits plain greedy decode's tokens;
+//   * under the fast ones every token emitted at depth 1 is the one exact decode picks on the same
+//     prefix, up to what rounding the logits can turn (check_depth_one);
 //   * a session whose graphs warm_up() captured at load emits exactly what one that captures
 //     them on first use emits, plain and speculative, also after a prompt shorter than the
 //     warm-up's widest round.
@@ -21,6 +22,7 @@
 #include "core/device.h"
 #include "models/gemma4/model.h"
 #include "models/gemma4/session.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +31,8 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -240,32 +244,83 @@ std::pair<float, std::int32_t> best(const std::vector<float>& logits) {
     return {*it, static_cast<std::int32_t>(it - logits.begin())};
 }
 
-// Depth 1: each emitted token against plain greedy decode teacher-forced on the same prefix.
-void check_depth_one(const Model& model, DeviceContext& device, const Drafters& d, bool dflash) {
-    const auto name = label(dflash, 1);
+// Forty rounds at depth 1.
+std::vector<std::int32_t> depth_one_stream(const Model& model, DeviceContext& device,
+                                           const Drafters& d, bool dflash) {
     Session spec(model, device, options(d, dflash, 1));
+    return continuation(spec, kMath, {40});
+}
+
+// The distance of two neighbouring BF16 values at the height of `v`.
+double bf16_step(float v) { return std::exp2(std::floor(std::log2(std::abs(v))) - 7); }
+
+// Under ActivationMode::Exact a request's tokens do not depend on speculation (ninferno/types.h),
+// and a verify call gives a token the bytes of a decode step (ScopedInvariantRoutes): a round's
+// tokens are plain greedy decode's, one by one, with no bar. `model` is loaded A16Full.
+void check_exact(const Model& model, DeviceContext& device, const Drafters& d, bool dflash,
+                 std::int32_t k) {
+    const ops::ScopedInvariantRoutes invariant(true);
+    Session spec(model, device, options(d, dflash, k));
     const auto stream = continuation(spec, kMath, {40});
-    SessionOptions plain_options = options(d, false, 1);
-    plain_options.drafter        = nullptr;
-    Session plain(model, device, plain_options);
+    Session plain(model, device, options({}, false, 1));
     plain.prefill(kMath);
-    const auto cap       = model.config().softcap;
-    const auto raw       = [&](float v) { return cap ? *cap * std::atanh(v / *cap) : v; };
-    double worst         = 0;
-    std::size_t differed = 0;
-    for (std::size_t i = 0; i + 1 < stream.size(); ++i) {
+    const auto greedy = plain.decode(static_cast<std::int32_t>(stream.size()));
+    const auto differ = std::mismatch(stream.begin(), stream.end(), greedy.begin(), greedy.end());
+    check(stream == greedy, label(dflash, k) + ": exact rounds emit exact plain decode's tokens (" +
+                                std::to_string(differ.first - stream.begin()) + " of " +
+                                std::to_string(stream.size()) + " agree from the start)");
+}
+
+// Depth 1 with the fast activations: each emitted token against greedy decode under exact ones,
+// teacher-forced on the same prefix. The int8 kernels of one width are no judge of another
+// width's (#2231). The logits are compared behind the soft cap, as they are sampled.
+//   * No token stands more than two BF16 steps behind the best one. Each pass rounds both logits
+//     by up to half a step, so either may see two tokens a step further apart than they are, and
+//     two passes that agree on everything but that last rounding can differ by two.
+//   * All of them together lose less than 0.01 nats a token, one percent of perplexity: many
+//     tokens that stand just inside the first bar do not pass.
+void check_depth_one(const Model& model, DeviceContext& device,
+                     const std::vector<std::int32_t>& stream, bool dflash) {
+    const auto name = label(dflash, 1);
+    const ops::ScopedInvariantRoutes invariant(true);
+    Session plain(model, device, options({}, false, 1));
+    plain.prefill(kMath);
+    double worst_steps = 0, lost = 0;
+    std::size_t places = 0, differed = 0;
+    // How far the taken token stands from the best other one, in steps: behind, level, ahead.
+    constexpr int kEdges[] = {-2, 0, 1, 3, 5, 9, 17, 33};
+    std::vector<int> counts(std::size(kEdges) + 1);
+    for (std::size_t i = 0; i + 1 < stream.size(); ++i, ++places) {
         plain.set_pending_token(stream[i]);
         (void)plain.decode(1);
-        const auto logits          = plain.last_logits();
-        const auto [value, choice] = best(logits);
-        if (choice != stream[i + 1]) {
-            ++differed;
-            worst = std::max(worst, double(raw(value)) - raw(logits[stream[i + 1]]));
-        }
+        auto logits             = plain.last_logits();
+        const auto [top, first] = best(logits);
+        const float taken       = logits[stream[i + 1]];
+        const double step       = bf16_step(top);
+        // One softmax divides both, so the gap of the logits is that of the log probabilities.
+        const double behind = double(top) - taken;
+        differed += first != stream[i + 1] ? 1 : 0;
+        worst_steps = std::max(worst_steps, behind / step);
+        lost += behind;
+        logits[stream[i + 1]] = -std::numeric_limits<float>::infinity();
+        const double ahead    = (double(taken) - best(logits).first) / step;
+        ++counts[std::upper_bound(std::begin(kEdges), std::end(kEdges), ahead) -
+                 std::begin(kEdges)];
     }
+    std::cout << name << " under exact, BF16 steps ahead of the best other token:";
+    for (std::size_t b = 0; b < counts.size(); ++b) {
+        std::cout << (b == 0 ? " below " : " from ") << kEdges[b == 0 ? 0 : b - 1] << ": "
+                  << counts[b];
+    }
+    std::cout << "; " << differed << " of " << places << " differ, worst " << worst_steps
+              << " steps, mean " << lost / static_cast<double>(places) << " nats\n";
     check(stream.size() > 40, name + ": forty rounds emit more than forty tokens");
-    check(worst < 0.5, name + ": every emitted token is plain decode's up to a near-tie (worst " +
-                           std::to_string(worst) + " over " + std::to_string(differed) + ")");
+    check(worst_steps <= 2.0, name +
+                                  ": no emitted token is over two BF16 steps behind exact "
+                                  "decode's (worst " +
+                                  std::to_string(worst_steps) + ")");
+    check(lost < 0.01 * static_cast<double>(places),
+          name + ": the emitted tokens lose under 0.01 nats each to exact decode's");
 }
 
 // warm_up() at load against capture on first use: the same tokens, for plain decode and for
@@ -313,7 +368,7 @@ int main() {
     const std::filesystem::path artifacts(dir);
     try {
         DeviceContext device(0);
-        const auto target = Model::load(artifacts / "gemma4_26b_a4b_nvfp4.ninferno", device,
+        auto target       = Model::load(artifacts / "gemma4_26b_a4b_nvfp4.ninferno", device,
                                         ActivationProfile::Artifact);
         const auto mtp    = Drafter::load(artifacts / "gemma4_26b_assistant_q8_sl98304r2.ninferno",
                                           device, target->config());
@@ -338,10 +393,22 @@ int main() {
         run("aba mtp", [&] { check_aba(*target, device, d, false, 4); });
         run("aba mtp k=8", [&] { check_aba(*target, device, d, false, 8); });
         run("aba dflash", [&] { check_aba(*target, device, d, true, 7); });
-        run("mtp k=1", [&] { check_depth_one(*target, device, d, false); });
-        run("dflash k=1", [&] { check_depth_one(*target, device, d, true); });
         run("warm_up mtp", [&] { check_warm_up(*target, device, d, false, 15); });
         run("warm_up dflash", [&] { check_warm_up(*target, device, d, true, 15); });
+        std::vector<std::int32_t> streams[2];
+        run("mtp k=1", [&] { streams[0] = depth_one_stream(*target, device, d, false); });
+        run("dflash k=1", [&] { streams[1] = depth_one_stream(*target, device, d, true); });
+        target.reset(); // a card of 24 GB holds the model once
+        target = Model::load(artifacts / "gemma4_26b_a4b_nvfp4.ninferno", device,
+                             ActivationProfile::A16Full);
+        for (const std::int32_t k : {1, 4}) {
+            run("mtp, exact", [&] { check_exact(*target, device, d, false, k); });
+        }
+        for (const std::int32_t k : {1, 7}) {
+            run("dflash, exact", [&] { check_exact(*target, device, d, true, k); });
+        }
+        run("mtp k=1, judged", [&] { check_depth_one(*target, device, streams[0], false); });
+        run("dflash k=1, judged", [&] { check_depth_one(*target, device, streams[1], true); });
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;
