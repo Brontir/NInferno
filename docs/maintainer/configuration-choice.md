@@ -72,6 +72,20 @@ priced, never a refusal by its name (DECISIONS 116): a survival rung admits the 
 stream's plan (no automatic pool) admits it at the context as its own, and the candidate's speed
 and seconds are priced at the prefill chunk that rung runs where it is narrower (`served_chunk`).
 
+**The price of context** (DECISIONS 295). On Auto's steps a start takes what its drafter leaves, so the
+drafters are compared with that context, and with plain decode's. Each has a start of its own beside
+plain decode, with the KV codec and the chunk DECISIONS 216 gives it (`choose_beside`); the best is
+what a drafter gains over the loads, less the codec's error, less the time the request mix waits for
+context (`context_wait`, in ln of the mix's time):
+
+- six of the mix's 26 requests fill Auto's first step of 32K. Where a stream has less they take turns
+  in the pool: 6/26 x ln(32K / what a stream has);
+- where the pool has less for each stream than the mix's requests hold on average, every request
+  waits: ln(that average / what a stream has), if it is more.
+
+The KV codec of one drafter is not weighed against context: DECISIONS 216 orders them. An asked
+context, a pinned pool and the quantization rule's rows (`Task::first_step`) have no such price.
+
 A request's context and the drafter come before the means (DECISIONS 216). Where the candidates the
 rule weighs leave a request short, every KV codec, every drafter and every prompt chunk up to the
 default one is a candidate (the one exception to the gates listed below; the activations stay). Short
@@ -312,7 +326,8 @@ loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ... a
 every request held, each option at its own served table; DECISIONS 117, #1412), where every option
 is priced at every load. Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
-decides (`why_code` `lower_over_loads` for the others). The profile's own stays where an option is
+decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is
+weighed too ("The price of context" below). The profile's own stays where an option is
 not priced and where none is strictly faster.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper
@@ -347,6 +362,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
 | `lower_over_loads` | it beats plain decode by worth, and another drafter that does prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 117) |
+| `less_context` | it gains more than the chosen drafter, and not enough for the context its start leaves the requests or for the rougher KV codec it needs (DECISIONS 295) |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input
