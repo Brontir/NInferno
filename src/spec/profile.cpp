@@ -991,13 +991,13 @@ std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecCo
         priced               = profile.stopped_price.find(config.label());
     }
     if (priced == profile.stopped_price.end()) { return std::nullopt; }
-    double whole = 0, rounds = 0, time = 0; // of the sections' tokens, by weight
+    double whole = 0, rounds = 0, time = 0, drafted = 0; // of the sections' tokens, by weight
     for (const ChainRounds& s : of) {
         const auto kept = profile.chains.find(s.family);
         const auto at =
             kept == profile.chains.end() ? std::nullopt : chains_at(kept->second, *floor);
         if (!at) { return std::nullopt; }
-        double tokens = at->tokens, over = 0;
+        double tokens = at->tokens, over = 0, length = 0;
         for (std::size_t i = 0; i < at->share.size(); ++i) {
             if (at->share[i] <= 0) { continue; }
             if (i >= priced->second.size()) { return std::nullopt; }
@@ -1007,12 +1007,15 @@ std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecCo
                 profile.draft_columns ? stopped_side_drafts(profile, asked, drafts) : 0;
             over += at->share[i] * round.at(static_cast<std::size_t>(sides));
             tokens += at->share[i] * stopped_side_tokens(sides);
+            length += at->share[i] * double(drafts);
         }
         whole += s.weight / s.chain;
         rounds += s.weight / tokens;
         time += s.weight / tokens * over;
+        drafted += s.weight / tokens * length;
     }
-    return ColumnsServed{.over = time / rounds, .yield = whole / rounds};
+    return ColumnsServed{
+        .over = time / rounds, .yield = whole / rounds, .drafts = drafted / rounds};
 }
 
 } // namespace

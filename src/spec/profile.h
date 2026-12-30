@@ -427,6 +427,8 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 struct ColumnsServed {
     double over  = 1.0; // the round's time
     double yield = 1.0; // its tokens
+    // The drafts of its chains on the mean, where they stop themselves; 0: as many as the chain's.
+    double drafts = 0;
 };
 
 [[nodiscard]] ColumnsServed columns_served(const Profile& profile, const SpecConfig& config,
@@ -537,6 +539,8 @@ struct GpuKey {
     // The activations the start's linears keep (--activations): the price of its joint verify is of
     // the routes they take (spec/analyzer_price.h).
     ActivationMode activations = kDefaultActivationMode;
+    // Whether its chains may stop themselves (--stop-chains, SpeculativeOptions::stop_chains).
+    bool stop_chains = true;
     // Its PCI product id (DeviceClass::pci_device_id; 0: unknown), by which the dispatch's rules
     // know a board: a joint verify is priced at the routes they give it.
     std::uint32_t pci_device_id = 0;
