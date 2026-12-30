@@ -13451,3 +13451,35 @@ fails, the two beside it answer token for token as they do alone, and the Engine
 Gemma 4 12B and two other requests in flight, Chat, Messages and Responses, streamed and not: the error arrives in all six, the others' texts are equal.
 
 **What would reverse it.** A decoder that shares state between requests: then its exception may be everybody's again.
+
+## 319. A request below its floor drafts on while another row of its step drafts, and they stop together (30.12, gpt-oss 20B on three boards, seven other models on five)
+
+**Question.** gpt-oss 20B (GGUF, MXFP4) starts with DFlash at three drafts on the RTX 5090. Forty-eight sampled chats at eight requests ran at 1,322 tok/s with it and at 1,455 without. The price of a round is
+right: on the RTX 3090 a round of eight requests takes 2.19 plain steps, priced 2.17. What costs the rest?
+
+**Cause.** The watchdog. A request that fell under 1.4 tokens a round (`shared_trip_floor`) stopped drafting. While other rows of its step draft, the speculative launch runs all the same, so the stopped row rode it
+for one token a round: 46.8 tok/s in a request that had accepted 1.74 tokens a round before. The round gets no shorter by it. Past sixteen riding columns, four rows at three drafts, the stopped rows took a launch
+of their own besides, two a step.
+
+**Decision.** A row below its floor drafts on for as long as another row of its step does. Its watchdog judges again after each round, as it did above 1.4. The rows stop together, in the first round after which each of
+them would: then the launch does get shorter, by all its drafts. The floor's default is one token a round, which every round emits. No new constant; the option stays, `0` for the old behaviour at a request's
+own floor.
+
+**Speed.** Chats at temperature 1, 512 tokens, eight at a time, --max-concurrency 8, two servers a side, tok/s:
+
+| gpt-oss 20B GGUF | before | after | | without a drafter |
+|---|---:|---:|---:|---:|
+| RTX 5090 | 1,322 | 1,632 | +23.4 % | 1,455 |
+| RTX 4090 | 923 | 1,004 | +8.7 % | 874 |
+| RTX 3090, drafts forced | 582 | 660 | +13.4 % | 697 |
+
+On the RTX 5090 no kind of question is slower than without a drafter now; talk had been at 136 for 189. The RTX 3090 and 5070 Ti start this file without a drafter, which stays right for the 3090.
+
+A request that runs below its own depth under a load bound is not judged by the watchdog. So Qwen3.8 27B, Qwen4 35B, Gemma 4 12B and 26B, Inkling 2 Mini and Nemotron 3.5 never stopped a row in these chats, and
+nothing can move with them. 26 pairs at four and eight requests on the RTX 5090, 5070 Ti, 4090, 4070 Ti SUPER and 3090: -1.7 to +0.7 %, median -0.2 %, the server with the old floor started first in each. The three
+worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requests.
+
+**Refuted on the way.** A choice that is plain at one request, asked again at the mean of its price over the counts the start serves. It made gpt-oss draft at eight on the RTX 3090 and 5070 Ti too: 582 for 697 and
+789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
+
+**What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.

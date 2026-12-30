@@ -335,10 +335,12 @@ struct SpeculativeOptions {
     std::uint32_t watchdog_min_rounds = 16;
     // The acceptance floor is a break-even against plain decode of one request. A request whose
     // watchdog trips while another row of its step keeps drafting (the step's speculative launch
-    // runs anyway; stopped, it would verify its columns there without drafts) keeps drafting as
-    // long as it emits at least this many tokens per round, judged again after each round
-    // (SpeculativeStats::shared_trip_deferrals). 1 or less: it stops at its floor.
-    double shared_trip_floor = 1.4;
+    // runs anyway; stopped, it would verify its columns there without drafts, for one token a round
+    // and no less time) keeps drafting as long as it emits at least this many tokens per round,
+    // judged again after each round (SpeculativeStats::shared_trip_deferrals). Every round emits
+    // one, so by default it drafts until each row of its steps would stop, and then all of them do.
+    // Below 1: it stops at its floor.
+    double shared_trip_floor = 1.0;
     // Where the product's speculation choices above came from, for the decision fingerprint
     // (runtime/engine/decision_fingerprint.h, section "sources"): "speculation.profile" and
     // "drafter_registry", each "<kind> sha256:<hex>", and "spec_fit_fallback" when a capacity
