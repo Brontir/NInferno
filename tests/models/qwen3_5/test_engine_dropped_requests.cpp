@@ -3,8 +3,8 @@
 // in the context cache has one owner and lives as long as it does, holds nothing a NaN has touched,
 // the other answers are whole, and a prompt sent again goes on from what was read of it. The whole
 // engine over a model that is nothing but its state (state_only_engine.h). Then the same of servers
-// whose requests share a few pages of sliding rings (EngineOptions::ring_pages): they grow, wait for
-// each other, leave their lanes and resume.
+// whose requests share a few pages of sliding rings (EngineOptions::ring_pages): they grow, wait
+// for each other, leave their lanes and resume.
 //
 //   ninferno_qwen3_5_engine_drops_test                      the cases, then forty random servers
 //   ninferno_qwen3_5_engine_drops_test SECONDS FIRST_SEED   random servers with ten times the
