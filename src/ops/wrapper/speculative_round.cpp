@@ -130,26 +130,6 @@ void speculative_prepare_verify_inputs(const Tensor& anchors, const Tensor& draf
         anchors, drafts, base_positions, current_extents, verify_ids, positions, stream);
 }
 
-void speculative_prepare_mapped_verify_inputs(const Tensor& anchors, Tensor& drafts,
-                                              const Tensor& id_map, const Tensor& base_positions,
-                                              const Tensor& current_extents, Tensor& verify_ids,
-                                              Tensor& positions, cudaStream_t stream) {
-    constexpr const char* op = "speculative_prepare_mapped_verify_inputs";
-    require_verify_inputs(anchors, drafts, base_positions, current_extents, verify_ids, positions,
-                          op);
-    require_vector(id_map, DType::I32, id_map.ne[0], op, "id_map");
-    const OperandRange ranges[]{{anchors.data, anchors.bytes(), "anchors"},
-                                {drafts.data, drafts.bytes(), "drafts"},
-                                {id_map.data, id_map.bytes(), "id_map"},
-                                {base_positions.data, base_positions.bytes(), "base_positions"},
-                                {current_extents.data, current_extents.bytes(), "current_extents"},
-                                {verify_ids.data, verify_ids.bytes(), "verify_ids"},
-                                {positions.data, positions.bytes(), "positions"}};
-    require_disjoint(ranges, op);
-    detail::speculative_prepare_mapped_verify_inputs_launch(
-        anchors, drafts, id_map, base_positions, current_extents, verify_ids, positions, stream);
-}
-
 void speculative_prepare_verify_ids(const Tensor& anchors, const Tensor& drafts,
                                     const Tensor& current_extents, Tensor& verify_ids,
                                     cudaStream_t stream) {

@@ -227,7 +227,7 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
         auto first = from_device<std::int32_t>(d_argmax.data(), batch);
         for (int b = 0; noised && b < batch; ++b) { first[b] = want.tokens[b * kBest]; }
         failures += verify_exact((label + " next").c_str(), got_next, first);
-        // The noise moves an FP32 exponent by up to some thirty more.
+        // The noise adds up to thirty to an FP32 exponent.
         const double tolerance = noised ? 3e-5 : 1e-5;
         for (std::size_t i = 0; i < p.size(); ++i) {
             if (!(std::abs(p[i] - want.probabilities[i]) <=
