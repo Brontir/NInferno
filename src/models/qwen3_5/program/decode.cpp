@@ -304,6 +304,7 @@ void apply_watchdog_trip(RequestControl& request, double shared_floor) {
 void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& request,
                                    const ops::SamplingConfig& config,
                                    std::span<const LogitBias> logit_bias,
+                                   std::uint32_t answered_tokens,
                                    const RequestSpeculationPlan& speculation) {
     Tensor counts = token_counts.slice(1, static_cast<std::int32_t>(sequence.lane), 1)
                         .view({model.traits().public_tokens});
@@ -339,17 +340,24 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
     const bool repetition = request.sampling_host.repetition_penalty != 1.0F;
     const bool penalties  = request.sampling_host.presence_penalty != 0.0F ||
                            request.sampling_host.frequency_penalty != 0.0F || repetition;
-    if (repetition && request.prefill) {
+    if (penalties && request.prefill && (repetition || answered_tokens != 0)) {
         // The prompt's tokens, marked for repetition_penalty (kPromptTokenSeen); the output's
-        // counts start at zero. A pageable copy has read the host words when it returns.
+        // counts start at zero, or at what a resumed answer had written. A pageable copy has read
+        // the host words when it returns.
         const auto domain = static_cast<std::size_t>(model.traits().public_tokens);
-        repetition_seed_.assign(domain, 0);
-        for (const TokenId token : request.prefill->prompt.token_ids) {
-            if (token >= 0 && static_cast<std::size_t>(token) < domain) {
-                repetition_seed_[static_cast<std::size_t>(token)] = ops::kPromptTokenSeen;
+        token_counts_host_.assign(domain, 0);
+        const std::span<const TokenId> tokens = request.prefill->prompt.token_ids;
+        const std::size_t answer              = tokens.size() - answered_tokens;
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i] < 0 || static_cast<std::size_t>(tokens[i]) >= domain) { continue; }
+            std::int32_t& count = token_counts_host_[static_cast<std::size_t>(tokens[i])];
+            if (i < answer) {
+                count = ops::kPromptTokenSeen;
+            } else {
+                ++count;
             }
         }
-        CUDA_CHECK(cudaMemcpyAsync(counts.data, repetition_seed_.data(), counts.bytes(),
+        CUDA_CHECK(cudaMemcpyAsync(counts.data, token_counts_host_.data(), counts.bytes(),
                                    cudaMemcpyHostToDevice, device.stream));
     } else if (penalties) {
         CUDA_CHECK(cudaMemsetAsync(counts.data, 0, counts.bytes(), device.stream));
