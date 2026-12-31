@@ -73,9 +73,7 @@ double seconds_per_token(const Measurement& m) {
 }
 
 // A section's seconds per token weighted by its share of the mix (section_weight).
-double weighted_cost(const Measurement& m) {
-    return section_weight(m.family) * seconds_per_token(m);
-}
+double weighted_cost(const Measurement& m) { return section_weight(m.family) * seconds_per_token(m); }
 
 Choice plain_choice(double plain_tok_s) {
     Choice c;
@@ -85,10 +83,14 @@ Choice plain_choice(double plain_tok_s) {
 }
 
 Json choice_json(const Choice& c) {
-    return Json{{"config", c.config.label()}, {"drafter", c.drafter},
-                {"tok_s", c.tok_s},           {"plain_tok_s", c.plain_tok_s},
-                {"speedup", c.speedup()},     {"tokens_per_round", c.tokens_per_round},
-                {"acceptance", c.acceptance}, {"floor_tokens_per_round", c.floor_tokens_per_round}};
+    return Json{{"config", c.config.label()},
+                {"drafter", c.drafter},
+                {"tok_s", c.tok_s},
+                {"plain_tok_s", c.plain_tok_s},
+                {"speedup", c.speedup()},
+                {"tokens_per_round", c.tokens_per_round},
+                {"acceptance", c.acceptance},
+                {"floor_tokens_per_round", c.floor_tokens_per_round}};
 }
 
 Choice choice_from(const Json& j) {
@@ -133,8 +135,7 @@ std::vector<LoadBound> load_from(const Json& doc) {
             const auto named = draft_width_from(width->get<std::string>());
             if (!named) {
                 throw std::runtime_error("spec profile: a load bound's \"draft_width\" is block or "
-                                         "drafts, got " +
-                                         width->dump());
+                                         "drafts, got " + width->dump());
             }
             bound.width = *named;
         }
@@ -204,8 +205,7 @@ std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& 
 
 void select(Profile& profile, const SelectOptions& options) {
     const auto table = aggregate(profile.measurements);
-    const auto get   = [&](const std::string& label,
-                         const std::string& family) -> const Measurement* {
+    const auto get   = [&](const std::string& label, const std::string& family) -> const Measurement* {
         const auto it = table.find({label, family});
         return it == table.end() || it->second.tokens == 0 ? nullptr : &it->second;
     };
@@ -214,7 +214,7 @@ void select(Profile& profile, const SelectOptions& options) {
         labels.insert(key.first);
         if (key.first == "plain") { families.insert(key.second); }
     }
-    const double gain      = 1.0 + options.min_gain;
+    const double gain = 1.0 + options.min_gain;
     const auto load_factor = [&](const std::string& label) {
         const auto it = options.load_mean.find(label);
         return it == options.load_mean.end() || it->second <= 0 ? 1.0 : it->second;
@@ -232,7 +232,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 continue;
             }
             double cost = 0, plain_cost = 0;
-            bool complete       = !families.empty();
+            bool complete = !families.empty();
             const double served = load_factor(label);
             for (const auto& f : families) {
                 const auto* m = get(label, f);
@@ -276,7 +276,8 @@ void select(Profile& profile, const SelectOptions& options) {
     // speed is within that fraction of the best instead, with the best's drafter and proposal
     // head: another drafter would move the load table and the fit fallback measured with the
     // best's off the kind they were measured for.
-    const auto choose = [&](const std::function<bool(const std::string&)>& allowed, double within) {
+    const auto choose = [&](const std::function<bool(const std::string&)>& allowed,
+                            double within) {
         ServedChoices out;
         // Whether `a` is the shallower of two candidates within reach of the best (then faster).
         const auto shallower = [](std::int32_t a_depth, double a_rate, std::int32_t b_depth,
@@ -310,7 +311,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 if (label == "plain" || !usable(label) || !allowed(label)) { continue; }
                 Candidate c{.config = SpecConfig::parse(label)};
                 const double served = load_factor(label);
-                bool complete       = true;
+                bool complete = true;
                 for (const auto& f : members) {
                     const auto* m = get(label, f);
                     // A default runs every section it covers: one that loses to plain decode on
@@ -343,21 +344,25 @@ void select(Profile& profile, const SelectOptions& options) {
             if (chosen == nullptr) { return best; }
             if (within > 0) {
                 const Candidate* cheapest = chosen;
-                const double reach        = std::min(best_cost / (1.0 - within), plain_cost / gain);
+                const double reach = std::min(best_cost / (1.0 - within), plain_cost / gain);
                 for (const Candidate& c : candidates) {
                     if (c.cost <= reach && same_drafter(c.config, cheapest->config) &&
-                        shallower(c.config.k, 1.0 / c.cost, chosen->config.k, 1.0 / chosen->cost)) {
+                        shallower(c.config.k, 1.0 / c.cost, chosen->config.k,
+                                  1.0 / chosen->cost)) {
                         chosen = &c;
                     }
                 }
             }
-            best.config = chosen->config;
-            best.tok_s  = weight / chosen->one_cost;
-            best.tokens_per_round =
-                chosen->rounds > 0 ? (chosen->accepted + chosen->rounds) / chosen->rounds : 1.0;
+            best.config           = chosen->config;
+            best.tok_s            = weight / chosen->one_cost;
+            best.tokens_per_round = chosen->rounds > 0
+                                        ? (chosen->accepted + chosen->rounds) / chosen->rounds
+                                        : 1.0;
             best.acceptance = chosen->drafted > 0 ? chosen->accepted / chosen->drafted : 0.0;
             best.floor_tokens_per_round =
-                chosen->rounds > 0 ? chosen->round_cost / plain_cost : 0.0;
+                chosen->rounds > 0
+                    ? chosen->round_cost / plain_cost
+                    : 0.0;
             return best;
         };
         out.overall      = group({"math", "code", "prose", "thinking"});
@@ -425,18 +430,18 @@ Json to_json(const Profile& p) {
     Json measurements = Json::array();
     for (const auto& m : p.measurements) {
         Json& j = measurements.emplace_back(Json{{"config", m.config.label()},
-                                                 {"family", m.family},
-                                                 {"prompts", m.prompts},
-                                                 {"tokens", m.tokens},
-                                                 {"seconds", m.seconds},
-                                                 {"tok_s", m.tok_s()},
-                                                 {"rounds", m.rounds},
-                                                 {"drafted", m.drafted},
-                                                 {"accepted", m.accepted},
-                                                 {"tokens_per_round", m.tokens_per_round()},
-                                                 {"acceptance", m.acceptance()},
-                                                 {"compared", m.compared},
-                                                 {"identical", m.identical}});
+                                    {"family", m.family},
+                                    {"prompts", m.prompts},
+                                    {"tokens", m.tokens},
+                                    {"seconds", m.seconds},
+                                    {"tok_s", m.tok_s()},
+                                    {"rounds", m.rounds},
+                                    {"drafted", m.drafted},
+                                    {"accepted", m.accepted},
+                                    {"tokens_per_round", m.tokens_per_round()},
+                                    {"acceptance", m.acceptance()},
+                                    {"compared", m.compared},
+                                    {"identical", m.identical}});
         if (m.graph_kernels > 0 && m.graph_rounds > 0) {
             j["graph_kernels"] = m.graph_kernels;
             j["graph_rounds"]  = m.graph_rounds;
@@ -478,7 +483,7 @@ Json to_json(const Profile& p) {
 Profile profile_from_json(const Json& doc) {
     if (doc.value("schema", 0) != 1) { throw std::runtime_error("spec profile: unknown schema"); }
     Profile p;
-    const auto& key   = doc.at("key");
+    const auto& key = doc.at("key");
     p.key.artifact_id = key.value("artifact_id", std::string());
     p.key.drafters    = key.value("drafters", std::string());
     p.key.gpu         = key.value("gpu", std::string());
@@ -513,9 +518,9 @@ Profile profile_from_json(const Json& doc) {
         }
     }
     p.proposal_rows.q4 = doc.value("proposal_q4", false);
-    p.overall          = choice_from(doc.at("default"));
-    p.non_thinking     = choice_from(doc.at("non_thinking"));
-    p.thinking         = choice_from(doc.at("thinking"));
+    p.overall         = choice_from(doc.at("default"));
+    p.non_thinking    = choice_from(doc.at("non_thinking"));
+    p.thinking        = choice_from(doc.at("thinking"));
     for (const auto& d : doc.value("drafters", Json::array())) {
         DrafterRecord r;
         r.name         = d.value("name", std::string());
@@ -532,29 +537,29 @@ Profile profile_from_json(const Json& doc) {
     }
     for (const auto& m : doc.value("measurements", Json::array())) {
         Measurement x;
-        x.config        = SpecConfig::parse(m.at("config").get<std::string>());
-        x.family        = m.value("family", std::string());
-        x.prompts       = m.value("prompts", std::int64_t{0});
-        x.tokens        = m.value("tokens", std::int64_t{0});
-        x.seconds       = m.value("seconds", 0.0);
-        x.rounds        = m.value("rounds", std::int64_t{0});
-        x.drafted       = m.value("drafted", std::int64_t{0});
-        x.accepted      = m.value("accepted", std::int64_t{0});
-        x.compared      = m.value("compared", std::int64_t{0});
-        x.identical     = m.value("identical", std::int64_t{0});
+        x.config    = SpecConfig::parse(m.at("config").get<std::string>());
+        x.family    = m.value("family", std::string());
+        x.prompts   = m.value("prompts", std::int64_t{0});
+        x.tokens    = m.value("tokens", std::int64_t{0});
+        x.seconds   = m.value("seconds", 0.0);
+        x.rounds    = m.value("rounds", std::int64_t{0});
+        x.drafted   = m.value("drafted", std::int64_t{0});
+        x.accepted  = m.value("accepted", std::int64_t{0});
+        x.compared  = m.value("compared", std::int64_t{0});
+        x.identical = m.value("identical", std::int64_t{0});
         x.graph_kernels = m.value("graph_kernels", std::int64_t{0});
         x.graph_rounds  = m.value("graph_rounds", std::int64_t{0});
         p.measurements.push_back(std::move(x));
     }
-    p.skipped       = doc.value("skipped", std::vector<std::string>{});
-    p.served        = served_from(doc);
-    p.portable      = served_from(doc, "portable");
-    p.fit_fallback  = fit_fallback_from(doc);
-    p.load          = load_from(doc);
+    p.skipped = doc.value("skipped", std::vector<std::string>{});
+    p.served   = served_from(doc);
+    p.portable = served_from(doc, "portable");
+    p.fit_fallback = fit_fallback_from(doc);
+    p.load         = load_from(doc);
     p.context_limit = doc.value("context_limit", 0U);
     if (const auto it = doc.find("disabled"); it != doc.end() && it->is_object()) {
-        p.disabled =
-            RuntimeDisable{it->value("reason", std::string()), it->value("when", std::string())};
+        p.disabled = RuntimeDisable{it->value("reason", std::string()),
+                                    it->value("when", std::string())};
     }
     return p;
 }
@@ -619,8 +624,7 @@ double per_request_gain(const Profile& profile, bool thinking_default) {
     const auto cost = [&](const SpecConfig& config) {
         double out = 0;
         for (const auto& f : sections) {
-            const auto it =
-                table.find({config.enabled() ? config.label() : std::string("plain"), f});
+            const auto it = table.find({config.enabled() ? config.label() : std::string("plain"), f});
             if (it == table.end() || it->second.tokens == 0) { return 0.0; }
             out += weighted_cost(it->second);
         }
@@ -988,8 +992,8 @@ bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {
     auto rest         = std::string(ascii_lower(std::string(range.substr(op_end))));
     if (!rest.ends_with("gib")) { return false; }
     rest.resize(rest.size() - 3);
-    char* end        = nullptr;
-    const double gib = std::strtod(rest.c_str(), &end);
+    char* end          = nullptr;
+    const double gib   = std::strtod(rest.c_str(), &end);
     if (end == rest.c_str() || *end != '\0') { return false; }
     const double value = to_gib(memory_bytes);
     if (op == ">=") { return value >= gib; }
@@ -1030,8 +1034,9 @@ const Json* select_published(const Json& profiles, const GpuKey& gpu, std::strin
         }
         if (available != nullptr) {
             for (const auto& need : p.value("requires", Json::array())) {
-                if (!need.is_string() || std::find(available->begin(), available->end(),
-                                                   need.get<std::string>()) == available->end()) {
+                if (!need.is_string() ||
+                    std::find(available->begin(), available->end(), need.get<std::string>()) ==
+                        available->end()) {
                     return false;
                 }
             }
@@ -1104,9 +1109,9 @@ void set_unpriced_load(Profile& profile) {
 
 Profile profile_from_published(const Json& published) {
     Profile p;
-    p.overall = choice_from(published.at("default"));
-    p.non_thinking =
-        published.contains("non_thinking") ? choice_from(published["non_thinking"]) : p.overall;
+    p.overall      = choice_from(published.at("default"));
+    p.non_thinking = published.contains("non_thinking") ? choice_from(published["non_thinking"])
+                                                        : p.overall;
     p.thinking = published.contains("thinking") ? choice_from(published["thinking"]) : p.overall;
     p.settings = published.value("measured_on", std::string());
     p.served   = served_from(published);
@@ -1137,7 +1142,7 @@ Json published_from_profile(const Profile& profile, const std::string& gpu_class
     // A choice of a drafter variant ("<name>.<variant>": NInferno's own quantization, built beside
     // the published drafter) requires it: where the model has it not attached, select_published
     // takes the class's profile of the published drafters, never one naming a drafter it lacks.
-    Json required      = Json::array();
+    Json required = Json::array();
     const auto require = [&](const Choice& c) {
         if (c.config.enabled() && !split_variant(c.drafter).second.empty() &&
             std::find(required.begin(), required.end(), c.drafter) == required.end()) {
@@ -1207,8 +1212,8 @@ std::vector<LoadBound> parse_load(std::string_view text) {
             bound.width = *width;
         }
         if (bound.lanes < 2 || bound.depth > 15 ||
-            (!out.empty() &&
-             (bound.lanes <= out.back().lanes || (out.back().depth == 0 && bound.depth != 0)))) {
+            (!out.empty() && (bound.lanes <= out.back().lanes ||
+                              (out.back().depth == 0 && bound.depth != 0)))) {
             throw refuse();
         }
         out.push_back(bound);
@@ -1253,15 +1258,17 @@ Json reselect(Profile& profile, const ReselectOptions& options) {
     if (profile.measurements.empty()) {
         throw std::invalid_argument("spec-reselect: the profile keeps no measurements");
     }
-    if (options.gpu_class.empty()) { throw std::invalid_argument("spec-reselect: no GPU class"); }
+    if (options.gpu_class.empty()) {
+        throw std::invalid_argument("spec-reselect: no GPU class");
+    }
     if (profile.served && !options.served) {
         throw std::invalid_argument(
             "spec-reselect: the saved profile has served choices (the serving Engine runs less "
             "than the tune measured): name the Engine's model type (--engine)");
     }
     select(profile, {.served = options.served});
-    return published_from_profile(profile, options.gpu_class, options.gpu_name, options.applies_to,
-                                  options.measured_on);
+    return published_from_profile(profile, options.gpu_class, options.gpu_name,
+                                  options.applies_to, options.measured_on);
 }
 
 } // namespace ninferno::spec
