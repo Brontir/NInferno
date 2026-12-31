@@ -14,6 +14,7 @@
 //     row's values around its ideal: no value further than every weight's largest rounding takes
 //     it, and the errors of a call together within what independent roundings leave (weight_error).
 //     Over int8 rows the bytes are the same on every board: a sum of all such calls is checked.
+//     The tiles that sum in FP16 (fp16_prompt.h) are given the roundings of their sums besides.
 // Geometries cover the four head widths, full and sliding layers, power-of-two and runtime GQA
 // groups; T covers the decode route (T <= 16) and the prefill route, calls on and off the
 // position grid, rows of zeros and rows shorter and longer than the others, and an image's block.
@@ -22,6 +23,7 @@
 #include "ninferno/ops/gemma4_attention.h"
 #include "ops/op_tester.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/softmax_attention/gemma4/fp16_prompt.h"
 #include "ops/softmax_attention/gemma4/launch.h"
 #include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
@@ -48,6 +50,7 @@ namespace {
 constexpr double kUnit     = 1.0 / 256.0;
 constexpr double kSlack    = 17.0 / 16.0;
 constexpr double kRelL2Max = kUnit;
+constexpr double kHalfUnit = 1.0 / 2048.0; // of a sum rounded to FP16
 // Half a step of an E4M3 code is a sixteenth of the weight at most, 0.0255 of it in the mean
 // square; the scores' FP16 sums take the rest.
 constexpr double kCodeStep = 1.0 / 12.0;
@@ -296,6 +299,11 @@ int run(const Geometry& g, const Call& call) {
                       ops::detail::gemma4_step_takes(NINFERNO_BUILD_ARCH, D, Hq, Hkv, W, one_length,
                                                      /*sinks=*/false);
     const bool coded = prompt || step;
+    // A prompt tile whose products are summed in FP16.
+    const bool half = !coded && T > ops::detail::kGemma4DecodeMaxTokens &&
+                      !ops::invariant_routes_active() &&
+                      ops::detail::gemma4_fp16_sums(NINFERNO_BUILD_ARCH, D,
+                                                    ops::detail::gemma4_tall_window(W));
     // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
     // appended rows are already in the planes; the attention alone runs again under each). Only
     // where this build runs the wide tile for the call (FP8 hardware, a tile that fits, group 8 or
@@ -415,6 +423,7 @@ int run(const Geometry& g, const Call& call) {
     on_every_core(static_cast<int>(checks.size()), [&](int n) {
         TokenCheck& of = checks[static_cast<std::size_t>(n)];
         std::vector<double> weights, sum(static_cast<std::size_t>(D)), distance(sum.size());
+        std::vector<double> rounded; // half: what a score's roundings take it off by, at most
         const int t    = n * stride;
         const int p    = p0 + t;
         const int j_lo = W > 0 ? std::max(0, p - W + 1) : 0;
@@ -423,11 +432,17 @@ int run(const Geometry& g, const Call& call) {
             const int kvh = head / G;
             const float* qr = q.data() + (static_cast<std::size_t>(t) * Hq + head) * D;
             weights.assign(static_cast<std::size_t>(j_hi - j_lo + 1), 0.0);
+            rounded.assign(weights.size(), 0.0);
             double maximum = -1e300;
             for (int j = j_lo; j <= j_hi; ++j) {
                 const double* kr = rk.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
                 double dot = 0.0;
-                for (int d = 0; d < D; ++d) { dot += double(qr[d]) * kr[d]; }
+                for (int d = 0; d < D; ++d) {
+                    dot += double(qr[d]) * kr[d];
+                    if (half && d % 16 == 15) {
+                        rounded[static_cast<std::size_t>(j - j_lo)] += kHalfUnit * std::abs(dot);
+                    }
+                }
                 weights[static_cast<std::size_t>(j - j_lo)] = dot;
                 maximum = std::max(maximum, dot);
             }
@@ -443,8 +458,23 @@ int run(const Geometry& g, const Call& call) {
                 for (int d = 0; d < D; ++d) { sum[static_cast<std::size_t>(d)] += w * vr[d]; }
             }
             for (double& x : sum) { x /= denominator; }
-            // A coded call: how far the weights' roundings may take a row's values.
-            if (coded) {
+            // How far the weights' roundings may take a row's values.
+            if (half) {
+                std::fill(distance.begin(), distance.end(), 0.0);
+                for (int j = j_lo; j <= j_hi; ++j) {
+                    const auto at    = static_cast<std::size_t>(j - j_lo);
+                    const double* vr = rv.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
+                    for (int d = 0; d < D; ++d) {
+                        distance[static_cast<std::size_t>(d)] +=
+                            std::expm1(rounded[at]) * weights[at] / denominator *
+                            std::abs(vr[d] - sum[static_cast<std::size_t>(d)]);
+                    }
+                }
+                // The weight itself, and an output's sum after each of a tile's steps of 16 keys.
+                for (double& x : distance) {
+                    x += (1 + ops::detail::kGemma4TallKeys / 16) * kHalfUnit * v_max;
+                }
+            } else if (coded) {
                 const auto key_sums = [&](int j) -> const KeySums& {
                     return k_sums[static_cast<std::size_t>(j - pos_lo) * Hkv + kvh];
                 };
@@ -475,7 +505,7 @@ int run(const Geometry& g, const Call& call) {
                 }
                 const double error = std::abs(value - ideal);
                 double limit       = kSlack * kUnit * (v_max + std::abs(ideal));
-                if (coded) { limit += distance[static_cast<std::size_t>(d)]; }
+                if (coded || half) { limit += distance[static_cast<std::size_t>(d)]; }
                 of.worst = std::max(of.worst, error / limit);
                 of.bad += error > limit ? 1 : 0;
                 of.err_sq += static_cast<long double>(error) * error;
