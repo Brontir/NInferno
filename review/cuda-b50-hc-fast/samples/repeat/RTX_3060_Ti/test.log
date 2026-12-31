@@ -1,0 +1,222 @@
+NVIDIA GeForce RTX 3060 Ti sms=38 seed=995591 turns=36 depth=83
+H=2048 synthetic=0 rounds=36
+occupancy T=1 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=1 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=1 name=separate W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=4 grid=128 resident=4 regs=128 smem=13536
+T=1 oracle_abs=0 PASS 4 arms NT=1 bands=2 W=4 in_cta=1
+occupancy T=2 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=2 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=2 name=separate W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=32 resident=1 regs=128 smem=22752
+T=2 oracle_abs=9.53674e-07 PASS 4 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=3 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=3 name=separate W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=32 resident=1 regs=128 smem=22752
+T=3 oracle_abs=1.52588e-05 PASS 4 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=4 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=4 name=separate W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=32 resident=1 regs=128 smem=22752
+T=4 oracle_abs=3.05176e-05 PASS 4 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=5 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=5 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=5 name=wave W=4 grid=128 resident=5 regs=94 smem=13536
+T=5 oracle_abs=0 PASS 3 arms NT=1 bands=2 W=4 in_cta=0
+occupancy T=6 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=6 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=6 name=wave W=4 grid=128 resident=5 regs=94 smem=13536
+T=6 oracle_abs=4.76837e-07 PASS 3 arms NT=1 bands=2 W=4 in_cta=0
+occupancy T=7 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=7 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=7 name=wave W=4 grid=128 resident=5 regs=94 smem=13536
+T=7 oracle_abs=0.000244141 PASS 3 arms NT=1 bands=2 W=4 in_cta=0
+occupancy T=8 name=route W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=8 name=stock W=16 grid=32 resident=1 regs=128 smem=22752
+occupancy T=8 name=wave W=4 grid=128 resident=5 regs=94 smem=13536
+T=8 oracle_abs=3.05176e-05 PASS 3 arms NT=1 bands=2 W=4 in_cta=0
+PASS all 8 widths H=2048
+H=512 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=8 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=8 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=8 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=8 resident=1 regs=128 smem=22752
+T=2 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=8 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=8 resident=1 regs=128 smem=22752
+T=3 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=8 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=8 resident=1 regs=128 smem=22752
+T=4 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=5 name=route W=4 grid=32 resident=5 regs=94 smem=13536
+occupancy T=5 name=wave W=4 grid=32 resident=5 regs=94 smem=13536
+T=5 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+occupancy T=6 name=route W=4 grid=32 resident=5 regs=94 smem=13536
+occupancy T=6 name=wave W=4 grid=32 resident=5 regs=94 smem=13536
+T=6 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+occupancy T=7 name=route W=4 grid=32 resident=5 regs=94 smem=13536
+occupancy T=7 name=wave W=4 grid=32 resident=5 regs=94 smem=13536
+T=7 oracle_abs=0.00195312 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+occupancy T=8 name=route W=4 grid=32 resident=5 regs=94 smem=13536
+occupancy T=8 name=wave W=4 grid=32 resident=5 regs=94 smem=13536
+T=8 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+PASS all 8 widths H=512
+H=1024 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=16 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=16 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=16 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=16 resident=1 regs=128 smem=22752
+T=2 oracle_abs=1.19209e-07 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=16 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=16 resident=1 regs=128 smem=22752
+T=3 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=16 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=16 resident=1 regs=128 smem=22752
+T=4 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=16 in_cta=1
+occupancy T=5 name=route W=4 grid=64 resident=5 regs=94 smem=13536
+occupancy T=5 name=wave W=4 grid=64 resident=5 regs=94 smem=13536
+T=5 oracle_abs=1.52588e-05 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+occupancy T=6 name=route W=4 grid=64 resident=5 regs=94 smem=13536
+occupancy T=6 name=wave W=4 grid=64 resident=5 regs=94 smem=13536
+T=6 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+occupancy T=7 name=route W=4 grid=64 resident=5 regs=94 smem=13536
+occupancy T=7 name=wave W=4 grid=64 resident=5 regs=94 smem=13536
+T=7 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+occupancy T=8 name=route W=4 grid=64 resident=5 regs=94 smem=13536
+occupancy T=8 name=wave W=4 grid=64 resident=5 regs=94 smem=13536
+T=8 oracle_abs=0 PASS 2 arms NT=1 bands=4 W=4 in_cta=0
+PASS all 8 widths H=1024
+H=1536 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=24 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=24 resident=1 regs=128 smem=22752
+T=2 oracle_abs=7.62939e-06 PASS 2 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=24 resident=1 regs=128 smem=22752
+T=3 oracle_abs=0.00195312 PASS 2 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=24 resident=1 regs=128 smem=22752
+T=4 oracle_abs=0 PASS 2 arms NT=1 bands=2 W=16 in_cta=1
+occupancy T=5 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=5 name=wave W=4 grid=96 resident=5 regs=94 smem=13536
+T=5 oracle_abs=0 PASS 2 arms NT=1 bands=2 W=4 in_cta=0
+occupancy T=6 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=6 name=wave W=4 grid=96 resident=5 regs=94 smem=13536
+T=6 oracle_abs=0 PASS 2 arms NT=1 bands=2 W=4 in_cta=0
+occupancy T=7 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=7 name=wave W=4 grid=96 resident=5 regs=94 smem=13536
+T=7 oracle_abs=0 PASS 2 arms NT=1 bands=2 W=4 in_cta=0
+occupancy T=8 name=route W=16 grid=24 resident=1 regs=128 smem=22752
+occupancy T=8 name=wave W=4 grid=96 resident=5 regs=94 smem=13536
+T=8 oracle_abs=0.000244141 PASS 2 arms NT=1 bands=2 W=4 in_cta=0
+PASS all 8 widths H=1536
+H=2560 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=40 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=40 resident=1 regs=128 smem=22752
+T=2 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=40 resident=1 regs=128 smem=22752
+T=3 oracle_abs=3.8147e-06 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=40 resident=1 regs=128 smem=22752
+T=4 oracle_abs=0.00390625 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=5 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=5 name=wave W=4 grid=160 resident=5 regs=94 smem=13536
+T=5 oracle_abs=0.000488281 PASS 2 arms NT=1 bands=1 W=4 in_cta=0
+occupancy T=6 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=6 name=wave W=4 grid=160 resident=5 regs=94 smem=13536
+T=6 oracle_abs=9.53674e-07 PASS 2 arms NT=1 bands=1 W=4 in_cta=0
+occupancy T=7 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=7 name=wave W=4 grid=160 resident=5 regs=94 smem=13536
+T=7 oracle_abs=0.000488281 PASS 2 arms NT=1 bands=1 W=4 in_cta=0
+occupancy T=8 name=route W=16 grid=40 resident=1 regs=128 smem=22752
+occupancy T=8 name=wave W=4 grid=160 resident=5 regs=94 smem=13536
+T=8 oracle_abs=0.000488281 PASS 2 arms NT=1 bands=1 W=4 in_cta=0
+PASS all 8 widths H=2560
+H=3072 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=2 oracle_abs=3.8147e-06 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=3 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=4 oracle_abs=2.38419e-07 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=5 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=5 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=5 oracle_abs=0.00390625 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=6 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=6 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=6 oracle_abs=7.45058e-09 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=7 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=7 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=7 oracle_abs=0.00195312 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=8 name=route W=16 grid=48 resident=1 regs=128 smem=22752
+occupancy T=8 name=wave W=16 grid=48 resident=1 regs=128 smem=22752
+T=8 oracle_abs=5.96046e-08 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+PASS all 8 widths H=3072
+H=3584 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=2 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=3 oracle_abs=1.52588e-05 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=4 oracle_abs=0.00390625 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=5 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=5 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=5 oracle_abs=0.00195312 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=6 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=6 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=6 oracle_abs=6.10352e-05 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=7 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=7 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=7 oracle_abs=0.000976562 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=8 name=route W=16 grid=56 resident=1 regs=128 smem=22752
+occupancy T=8 name=wave W=16 grid=56 resident=1 regs=128 smem=22752
+T=8 oracle_abs=6.10352e-05 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+PASS all 8 widths H=3584
+H=4096 synthetic=1 rounds=12
+occupancy T=1 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=1 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=1 oracle_abs=0 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=2 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=2 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=2 oracle_abs=6.10352e-05 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=3 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=3 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=3 oracle_abs=0.000244141 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=4 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=4 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=4 oracle_abs=0.00012207 PASS 2 arms NT=1 bands=1 W=16 in_cta=1
+occupancy T=5 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=5 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=5 oracle_abs=4.76837e-07 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=6 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=6 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=6 oracle_abs=0.00390625 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=7 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=7 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=7 oracle_abs=7.62939e-06 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+occupancy T=8 name=route W=16 grid=64 resident=1 regs=128 smem=22752
+occupancy T=8 name=wave W=16 grid=64 resident=1 regs=128 smem=22752
+T=8 oracle_abs=1.90735e-06 PASS 2 arms NT=1 bands=1 W=16 in_cta=0
+PASS all 8 widths H=4096
+PASS matrix
