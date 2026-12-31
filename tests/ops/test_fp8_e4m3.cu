@@ -75,29 +75,33 @@ int main() {
     }
     constexpr std::uint32_t kPairs = 1U << 16;
     std::uint32_t* device          = nullptr;
-    if (cudaMalloc(&device, 4 * kPairs * sizeof(std::uint32_t)) != cudaSuccess) return 1;
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    constexpr int kPlanes = 5;
+#else
+    constexpr int kPlanes = 4;
+#endif
+    std::vector<std::uint32_t> host(kPlanes * kPairs);
+    if (cudaMalloc(&device, host.size() * sizeof(std::uint32_t)) != cudaSuccess) return 1;
     widen_all<<<kPairs / 256, 256>>>(device, device + kPairs, device + 2 * kPairs,
                                      device + 3 * kPairs);
-    std::vector<std::uint32_t> host(4 * kPairs);
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    prompt_codes<<<kPairs / 256, 256>>>(device + 4 * kPairs);
+#endif
     if (cudaMemcpy(host.data(), device, host.size() * sizeof(std::uint32_t),
                    cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaFree(device);
         std::printf("FAIL: kernel or copy\n");
         return 1;
     }
+    cudaFree(device);
 #if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
-    prompt_codes<<<kPairs / 256, 256>>>(device);
-    std::vector<std::uint32_t> matches(kPairs);
-    if (cudaMemcpy(matches.data(), device, kPairs * sizeof(std::uint32_t),
-                   cudaMemcpyDeviceToHost) != cudaSuccess)
-        return 1;
     for (unsigned i = 0; i < kPairs; ++i) {
-        if (!matches[i]) {
+        if (!host[4 * kPairs + i]) {
             std::printf("FAIL prompt codes 0x%04x\n", i);
             return 1;
         }
     }
 #endif
-    cudaFree(device);
 
     const char* kNames[2] = {"bit form", "dispatched"};
     int failures          = 0;
