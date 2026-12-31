@@ -708,11 +708,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const uint2 a   = make_uint2(f16_of(v.x), f16_of(v.y));
                 const uint2 b   = make_uint2(f16_of(v.z), f16_of(v.w));
                 if constexpr (Volta) {
-                    const int swap  = four_of(row) & 1; // four_of(row) ^ (2 * col), its pair in order
+                    const int swap =
+                        four_of(row) & 1; // four_of(row) ^ (2 * col), its pair in order
                     store_vec(dst + row * D + ((((2 * col) ^ four_of(row)) & ~1) << 2),
-                              swap ? make_uint4(b.x, b.y, a.x, a.y) : make_uint4(a.x, a.y, b.x, b.y));
+                              swap ? make_uint4(b.x, b.y, a.x, a.y)
+                                   : make_uint4(a.x, a.y, b.x, b.y));
                 } else {
-                    store_vec(dst + row * D + ((col ^ (row & 7)) << 3), make_uint4(a.x, a.y, b.x, b.y));
+                    store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
+                              make_uint4(a.x, a.y, b.x, b.y));
                 }
             }
         }
