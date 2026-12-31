@@ -19,12 +19,12 @@ namespace ninferno::spec {
 OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.506, 2.46}},
-        {"inkling2_text", {0.427, 2.31}},
-        {"moe_decoder", {0.574, 1.97}},
-        {"nemotron_h", {0.546, 1.69}},
-        {"qwen3_5_moe_text", {0.449, 2.5}},
-        {"qwen4_moe_text", {0.331, 2.47}},
+        {"gemma4_text", {0.506, 2.46, 5.5}},
+        {"inkling2_text", {0.427, 2.31, kOffloadMisses.copied}},
+        {"moe_decoder", {0.574, 1.97, kOffloadMisses.copied}},
+        {"nemotron_h", {0.546, 1.69, kOffloadMisses.copied}},
+        {"qwen3_5_moe_text", {0.449, 2.5, 4.25}},
+        {"qwen4_moe_text", {0.331, 2.47, 1.4}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -149,8 +149,10 @@ double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
     const double further = std::max(0.0, moe_call_spread(routed, 1.0 + kCopyRoundDrafts, streams) -
                                              moe_call_spread(routed, 1.0 + drafted, streams));
     const double lacks   = 1 - std::clamp(cache_fraction_of(price, config), 0.0, 1.0);
-    return verify.expert_bytes * routed * further * kOffloadMissCopied * lacks /
-           price.link_bytes_per_s;
+    const double missed =
+        std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+                          std::pow(lacks, price.misses.copied));
+    return verify.expert_bytes * routed * further * missed / price.link_bytes_per_s;
 }
 
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,

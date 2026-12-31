@@ -17,20 +17,20 @@ namespace ninferno::spec {
 // its layers have favourites.
 struct OffloadMisses {
     double share = 0, power = 0;
+    // Of the experts that a copy round's rows (kCopyRoundDrafts) add to the chain's, those missed:
+    // C^kOffloadMissStreams (1 - c)^copied. Where a model mostly copies what it goes on to write
+    // they are held like any other; where its copies break, they are a foreign text's.
+    double copied = 0;
 };
 
-// Of a model that nobody counted: the medians of those counted.
-inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4};
+// Of a model that nobody counted: the medians of those counted, and the dearest copies.
+inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4, 1.4};
 // The growth with the requests, and the further rows of a request: drafts, half of which are not
 // what the target answers, route to experts that the cache holds less often.
 inline constexpr double kOffloadMissStreams    = 0.331;
 inline constexpr double kOffloadMissAdded      = 0.684;
 inline constexpr double kOffloadMissAddedPower = 0.94; // times the model's
 
-// The experts that a copy round's rows (kCopyRoundDrafts) route to beyond the chain's: of those the
-// cache lacks, the share a copy misses. The text it copies is another than the one being written,
-// or none that follows at all (DECISIONS 341).
-inline constexpr double kOffloadMissCopied = 0.72;
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
