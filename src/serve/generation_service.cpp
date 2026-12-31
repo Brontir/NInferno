@@ -407,7 +407,7 @@ product::PoolSize pool_size(const ninferno::MemorySummary& memory) {
             .chunk       = memory.plan.chosen.prefill_chunk != 0
                                ? memory.plan.chosen.prefill_chunk
                                : static_cast<std::uint32_t>(memory.prefill_chunk),
-            .below_floor = memory.max_context_automatic &&
+            .below_floor = memory.max_context_automatic && memory.plan.chosen.survival &&
                            memory.max_context < ninferno::runtime::kPlanContextFloor};
 }
 

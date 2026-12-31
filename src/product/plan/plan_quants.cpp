@@ -110,9 +110,12 @@ DryRunInputs at_context(const DryRunInputs& inputs, std::uint32_t context) {
     DryRunInputs out                  = inputs;
     out.options.max_context           = context;
     out.options.max_context_automatic = false;
-    out.options.kv_capacity           = out.options.max_concurrency > 1
-                                            ? KvCapacityPolicy::automatic()
-                                            : KvCapacityPolicy::explicit_capacity(context);
+    // An automatic pool keeps what the user leaves free (--kv-auto-headroom-mib) at a probe too.
+    if (out.options.max_concurrency <= 1) {
+        out.options.kv_capacity = KvCapacityPolicy::explicit_capacity(context);
+    } else if (inputs.options.kv_capacity.mode != KvCapacityMode::Automatic) {
+        out.options.kv_capacity = KvCapacityPolicy::automatic();
+    }
     return out;
 }
 

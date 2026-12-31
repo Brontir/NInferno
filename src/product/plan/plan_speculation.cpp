@@ -108,7 +108,7 @@ PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& opti
             .context     = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
             .survival    = plan.chosen()->rung.survival,
             .chunk       = plan.chosen()->rung.prefill_chunk,
-            .below_floor = options.max_context_automatic &&
+            .below_floor = options.max_context_automatic && plan.chosen()->rung.survival &&
                            plan.chosen()->rung.max_context < runtime::kPlanContextFloor};
 }
 
