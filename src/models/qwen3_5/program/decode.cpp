@@ -782,8 +782,7 @@ std::uint32_t ProgramImpl::launch_depth(std::uint32_t lane, std::uint32_t bound)
 
 ProgramImpl::Drafting ProgramImpl::drafting_of(const LaunchWindow& window, std::size_t rows) const {
     const SureChains* const sure = window.alone ? nullptr : sure_chains_of(sure_chains, rows);
-    return sure != nullptr ? Drafting{sure->most, sure->floor, true}
-                           : Drafting{window.depth, 0.0F, side_drafts};
+    return sure != nullptr ? Drafting{sure->most, sure->floor} : Drafting{window.depth, 0.0F};
 }
 
 std::uint32_t ProgramImpl::load_bound(std::size_t rows) const noexcept {
@@ -1236,14 +1235,15 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->draft_caps[row] = static_cast<std::int32_t>(
             request.caps_drafts ? request.draft_depth : kMtpDecodeMaximumDrafts);
         // The row's columns go to the likeliest places of its drafter's chain, its copy's and
-        // beside them (choose_draft_columns). A row with a token mask (the mask rows follow its
-        // chain) or a drafter that weighs no other tokens verifies a chain alone, the drafter's
-        // whole one without a copy; the drafts of such a drafter count as sure. So does a row
-        // whose depth the request named.
+        // beside them (choose_draft_columns). A row without side drafts (its token mask's rows
+        // follow the chain, or the engine runs none) verifies a chain alone, the drafter's whole
+        // one without a copy. Its drafts count as sure against the copy: by their own chances
+        // copies took their place more often and the rounds grew by up to 3 % (DECISIONS 359). So
+        // does a row whose depth the request named.
         std::array<SideDraft, kMaximumRowDrafts> sides{};
         DraftColumns columns{.chain = drafted};
-        const bool weighed = drafted != 0 && drafted <= sequence.mtp_choice_count;
-        const bool beside  = side_drafts && weighed && !masks.active(part.rows[row]);
+        const bool beside = side_drafts && drafted != 0 && drafted <= sequence.mtp_choice_count &&
+                            !masks.active(part.rows[row]);
         const std::uint32_t room =
             draft_columns_room(k, frontier, std::min(capacity, entitled_places(sequence)));
         if (window.alone) { // the chain is the copy
@@ -1253,7 +1253,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             for (std::uint32_t j = 0; j < drafted; ++j) {
                 steps[j].tokens[0]        = sequence.mtp_drafts[j];
                 steps[j].probabilities[0] = 1.0F;
-                if (weighed) { steps[j] = sequence.mtp_choices[j]; }
+                if (beside) { steps[j] = sequence.mtp_choices[j]; }
             }
             std::array<TokenId, kMaximumRowDrafts> chain{};
             columns = choose_draft_columns(std::span<const DraftStepChoices>(steps.data(), drafted),
@@ -1320,7 +1320,6 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         drafting.depth,
         side_drafts,
         window.alone,
-        drafting.choices,
         drafting.floor};
 
     mark_workspace_usage(workspace_plan.mtp_round);

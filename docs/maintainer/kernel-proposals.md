@@ -7610,3 +7610,71 @@ The five-percent test applies to the kernel only.
   to 4352 on 16-row tiles. No change to plan selection or A8. The
   timings cover one A16 stage only. On 360 additional real-bank cases,
   the minimum against the faster of stock 8 and 32 slots was 1.157×.
+### Exact IQ4_NL grouped Down over two 32-value blocks at a time
+
+- Regime. A16 Down in the narrow invariant route. One eight-slot job,
+  complete 16-row tiles, four or eight K warps, the IQ4_NL planes of
+  32 weights per FP16 scale. Public UD-IQ3_XXS files have this format
+  at Gemma 4 F=704 H=2816, Inkling 2 F=1152 H=2304 and Nemotron 3.5
+  F=1856 H=2688. Keep R8, MMQ, wide calls and non-native BF16 unchanged.
+- Counts. At F=704 and 1856 the bank has 22 and 58 blocks per row.
+  Both end with 64 values. The general decoder takes load_blocks for
+  every 128-value step because the row is two blocks off a multiple of
+  four. Two aligned 32-bit loads can fetch the four scales of each
+  complete step instead of four 16-bit reads, and the final two blocks
+  need only one such load. Preserve the final group's original ordered
+  FP32 sum. No warp has more than two steps at the measured shapes.
+- The existing nonlinear codebook computes two BF16 pairs from a
+  quartet of indices using nine byte-permute instructions plus masks.
+  A 256-entry shared table indexed by two adjacent nibbles returns
+  a BF16 pair directly. It costs a 1 KiB table, one barrier and two
+  shared reads per quartet in place of the permutes. Test that cost
+  against a simple register-decoded short loop, not just against the
+  generic implementation. Keep the original weight and activation
+  layouts, ordered split-K reduction, bias, PDL and BF16 conversion.
+- Prediction before timing. A 1.10 to 1.35 times speedup at F=704
+  and F=1856 with rotating banks. F=1152 has no tail, so 1.03 to 1.15
+  times is more likely there. The shared table can lose on tiny
+  jobs if the startup and bank conflicts outweigh the permutes.
+  Reject any changed output byte. Require at least 5% against the
+  best applicable exact schedule on multiple device generations and
+  no repeatable losses over 2%. Check relocated and contiguous inputs,
+  bias, tail jobs, synthetic shapes, an independent scalar reference,
+  and real expert weights before proposing a production change.
+- Measured in the standalone grouped Down benchmark. Nine alternating
+  ABBA/BAAB samples per cell with CUDA events over graphs. One raw
+  bank per checkpoint, synthetic BF16 intermediates, proxy routes,
+  T in 1 through 8, 12, 16, 24, 32, 48. A is the shipped narrow tile.
+  W is the wide tile at the same split on the same jobs. The result
+  uses the faster of the two per cell. Microseconds at T=8 and the
+  geometric mean ratios over all 13 widths are shown below.
+
+| GPU | Gemma 4 | Inkling 2 | Nemotron 3.5 | All widths |
+|---|---|---|---|---|
+| RTX 3090 | 86.78 → 67.65 (1.318×) | 119.15 → 105.69 (1.134×) | 200.91 → 147.05 (1.298×) | 1.247× |
+| RTX 4070 Ti | 100.03 → 95.87 (1.067×) | 164.72 → 135.46 (1.202×) | 235.32 → 229.38 (1.038×) | 1.100× |
+| RTX 4080 SUPER | 72.38 → 65.92 (1.143×) | 115.42 → 95.15 (1.188×) | 170.60 → 158.11 (1.097×) | 1.142× |
+| RTX 5060 Ti | 161.30 → 112.08 (1.439×) | 253.58 → 162.27 (1.542×) | 373.49 → 257.57 (1.456×) | 1.478× |
+| RTX 5070 Ti | 134.62 → 104.68 (1.281×) | 203.56 → 144.01 (1.425×) | 307.25 → 239.10 (1.294×) | 1.332× |
+
+1.253× across 195 real-weight spread cells. 180 reached
+1.05×. Every median improved. The smallest speedup was 1.026× on
+RTX 4070 Ti, K=1856, T=8. The 705 secondary cells
+also improved in every case. These are isolated kernel results.
+
+- The short register loop and coalesced stores captured much of the
+  improvement even with the original scale loader. The table did not
+  consistently improve on scale pairs. A second probe issuing both
+  visits early reached 1.206× but fell to 0.960× on 5070 Ti at K=704,
+  T=48. The proposed implementation keeps the
+  simple loop and retains the original load on relocated planes.
+- The prior range underpredicted some gains, especially at F=1152.
+  That shape has no partial visit. Its improvement cannot be credited
+  to the tail loader. Static sm_89 code shrank from 1,816 to 776
+  instruction slots at split four and from 1,848 to 784 at split
+  eight in the standalone build. These are static counts. Profiling
+  is still needed for a stall attribution and any cost-model change.
+- 16,620 byte comparisons in the proof, no difference. Independent
+  scalar dots read original GGUF codes for sampled values. The proof
+  exercises the guarded kernel directly. Full-model performance and
+  the linked public Op regression are pending.

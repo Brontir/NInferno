@@ -118,14 +118,12 @@ ops::LinearPolicy policy_of(QType qtype) {
 // sizes it (gemma4::drafter_pass_bytes) from its config's width, feed-forward and head rows,
 // every projection and the head in each format it is or may be stored in (the widest of them; a
 // start prepares them A16: ActivationProfile::A16, gemma4/load_mtp.cpp); its backbone width,
-// query heads and head geometry are the target's `c` (the load refuses another). `choices`: its
-// steps report their best tokens (SpeculativeOptions::side_drafts). Plus the round's 1 KiB of ids.
-// nullopt with why where the facts lack the assistant.
+// query heads and head geometry are the target's `c` (the load refuses another). Plus the round's 1
+// KiB of ids. nullopt with why where the facts lack the assistant.
 std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
                                                 const std::optional<PlanDrafterGeometry>& d,
                                                 std::int32_t context, std::int32_t rows,
-                                                bool choices, gemma4::CodedRows coded,
-                                                std::string& why) {
+                                                gemma4::CodedRows coded, std::string& why) {
     if (!d || d->hidden == 0 || d->intermediate == 0 || d->head_rows == 0) {
         why = "the assistant's dimensions are not in the facts";
         return std::nullopt;
@@ -178,8 +176,7 @@ std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
         if (!head) { head = linear; }
         projections.push_back(linear);
     }
-    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), choices,
-                                      coded) +
+    return gemma4::drafter_pass_bytes(dc, projections, *head, context, std::max(rows, 1), coded) +
            1024;
 }
 
@@ -381,9 +378,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // The prefill drafts one row; a round drafts its rows (program_family.cpp mtp_prefill,
         // mtp_round).
         std::string why;
-        const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, coded, why);
-        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows,
-                                              detail::reports_choices(*plan), coded, why);
+        const auto one   = gemma_drafter_pass(c, m.drafter_geometry, context, 1, coded, why);
+        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows, coded, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {

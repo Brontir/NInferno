@@ -1783,14 +1783,20 @@ int check_exact_tiles() {
     namespace mo       = ops::detail::moe;
     int failures       = 0;
     std::uint32_t seed = 311U;
-    for (const QType q : {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
-                          QType::GGML_Q4_K, QType::GGML_Q6_K, QType::GGML_IQ2_S,
-                          QType::GGML_IQ3_XXS, QType::GGML_IQ3_S, QType::GGML_IQ4_XS}) {
-        for (const auto [hidden, inter] : {std::pair{512, 256}, std::pair{2048, 512}}) {
+    for (const QType q :
+         {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16, QType::GGML_Q4_K,
+          QType::GGML_Q6_K, QType::GGML_IQ2_S, QType::GGML_IQ3_XXS, QType::GGML_IQ3_S,
+          QType::GGML_IQ4_XS, QType::GGML_IQ4_NL}) {
+        // IQ4_NL ends in a half step here, once at each short Down split.
+        const auto shapes = q == QType::GGML_IQ4_NL
+                                ? std::array{std::pair{512, 704}, std::pair{512, 1856}}
+                                : std::array{std::pair{512, 256}, std::pair{2048, 512}};
+        for (const auto [hidden, inter] : shapes) {
             Case c    = qwen3_like();
             c.hidden  = hidden;
             c.inter   = inter;
             c.gate_up = c.down = q;
+            c.expert_bias      = q == QType::GGML_IQ4_NL && inter == 704;
             const Layer l      = make_layer(c, ++seed);
             const ops::ScopedInvariantRoutes invariant(true);
             const mo::MoePlan round  = mo::select_plan(l.weights, c.config, 32, false);
@@ -1816,7 +1822,7 @@ int check_exact_tiles() {
         }
     }
     if (failures == 0) {
-        std::cout << "exact profile: narrow and wide tiles, ten formats, byte-identical\n";
+        std::cout << "exact profile: narrow and wide tiles, eleven formats, byte-identical\n";
     }
     return failures;
 }

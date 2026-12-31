@@ -3,6 +3,7 @@
 #include "runtime/engine/plan_dry_run.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace ninferno::runtime {
@@ -141,6 +142,17 @@ std::optional<QuantPick> largest_fitting_quant(const std::vector<QuantCandidate>
             });
             if (!finer) { break; }
             best = finer;
+        }
+        // At the same error the smaller file: a step reads its every byte. Above Q8_0, the accuracy
+        // curve's reference, 16-bit tensors count as no gain; the 0.0002 they gain is what exact
+        // keeps them for.
+        for (std::size_t i = 0; best && !ask.exact && fits[*best].kld > 0 && i < candidates.size();
+             ++i) {
+            if (candidates[i].supported && admits(i) &&
+                std::abs(fits[i].kld - fits[*best].kld) <= 1e-9 &&
+                candidates[i].bytes < candidates[*best].bytes) {
+                best = i;
+            }
         }
         return best;
     };
