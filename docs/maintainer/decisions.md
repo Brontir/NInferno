@@ -14451,7 +14451,7 @@ Behind an offload the copies of the experts take the time.
 
 **What would reverse it.** A text on which the divergence of the RTX 5090 grows by more than 10 %, or a file whose FP8 matrices weigh more beside its four-bit ones than here.
 
-## 338. The step exam's cells are timed again with one build, each says its age, and the step's price is fitted to them (31.12, 1,189 cells on nine boards, 4,320 raced calls)
+## 338. The step exam's cells are timed again with one build, each says its age, and the step's price is fitted to them (31.12, 1,381 cells on nine boards, 4,320 raced calls)
 
 **Question.** The price of a decode step is fitted and judged on measured cells (193). They were of 24 and 25 December, and the kernels, the output head and the passes changed on the days after. Does the law still answer for the engine that is served?
 
@@ -14473,13 +14473,13 @@ Behind an offload the copies of the experts take the time.
 | the 1,075 cells judged: within a group, level | 2.90, 5.85 | 2.60, 5.32 | |
 | tunes: within, level, worst cell | 2.3, **6.9**, **28.3** | 2.2, 5.5, 21.5 | 2.7, 5.6, 23 |
 | steady: within, level, worst cell | 3.1, 5.9, **29.1** | 2.7, 5.5, 21.2 | 4.1, 6.7, 27 |
-| steady, exact: within, level, worst cell | 3.8, 8.5, **33.7** | 3.3, 6.2, 23.7 | 4.6, 16.6, 25 |
-| choices under load, exact: mean and worst loss | 0.55, **6.2** | 0.40, 3.9 | 0.8, 4.4 |
+| steady, exact: within, level, worst cell | 3.8, 8.5, **33.7** | 3.8, 4.9, 23.7 | 4.6, 16.6, 25 |
+| choices under load, exact: mean and worst loss | 0.55, **6.2** | 0.31, 3.9 | 0.8, 4.4 |
 | choices of a start: mean and worst loss | 0.37, **5.2** | 0.30, 4.7 | 0.6, 4.9 |
 
-In bold what is over its bound.
+In bold what is over its bound. The last 192 cells, Qwen3.5 4B and 9B under `exact` with both drafters on three boards, were timed after master's column and after the constants: before them the law's exact rows read 3.3, 6.2, 23.7 and 0.40, 3.9.
 
-Master's law fails on them, and refitted constants do not mend it: the mixtures of Qwen3.6 35B on the RTX 40 and 50 are priced up to 28 % too high. The shared expert beside the routed ones (327) and the queue law for ggml's blocks (317) do. So the cells, those two, 320 and the constants go in together.
+Master's law fails on them, and refitted constants do not mend it: the mixtures of Qwen3.6 35B on the RTX 40 and 50 are priced up to 28 % too high. The shared expert beside the routed ones (327) and the queue law for ggml's blocks (317) do. So the cells, those two, 320 and the constants go in together, and with 320 the share of thinking (346).
 
 **The constants,** fitted on the new cells: `kRowWork` 4.1e-4 (3.4e-4), `kExpertRow` 0.0137 (0.015), `kRecurrentRow` 49 (80), and `kLaunches` 3.8 (3.6), which is not fitted but read off the 14 profiles, once the other three say what of a step is not launches. The profiles are still those of 25 December.
 
