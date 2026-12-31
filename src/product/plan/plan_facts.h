@@ -151,6 +151,20 @@ struct PlanSourceFacts {
 [[nodiscard]] PlanSourceFacts plan_facts_of_config(const nlohmann::json& config,
                                                    std::uint64_t weight_bytes,
                                                    runtime::WeightBasis basis);
+
+// A checkpoint's bytes by what its conversion does with them, from the names its files' headers
+// list. The files' size counted all three for the text model (#2385).
+struct CheckpointBytes {
+    std::uint64_t text   = 0;
+    std::uint64_t head   = 0; // the output head: a copy of the embedding where the two are tied
+    std::uint64_t mtp    = 0; // its own MTP layers
+    std::uint64_t towers = 0; // the vision and audio encoders: converted under --vision alone
+
+    void add(const std::string& name, std::uint64_t bytes);
+};
+
+[[nodiscard]] PlanSourceFacts plan_facts_of_config(const nlohmann::json& config,
+                                                   const CheckpointBytes& bytes);
 // From a .ninferno artifact: its text config and its tensors (Artifact). Throws
 // std::runtime_error when the file is no artifact.
 [[nodiscard]] PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact);

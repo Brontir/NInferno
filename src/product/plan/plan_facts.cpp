@@ -6,6 +6,7 @@
 #include "artifact/reader.h"
 #include "artifact/routed_experts.h"
 #include "convert/dense.h"
+#include "convert/drafters.h"
 #include "convert/expert_layout.h"
 #include "convert/formats.h"
 #include "convert/ggml_quants.h"
@@ -1937,6 +1938,27 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
                 block_routed * 4.25 / 8.0 + block_mixers * 8.5 / 8.0 + block_other * 6.25 / 8.0);
         }
     }
+    return out;
+}
+
+void CheckpointBytes::add(const std::string& name, std::uint64_t bytes) {
+    const auto has = [&](const char* part) { return name.find(part) != std::string::npos; };
+    (has("vision") || has("visual") || has("audio") ? towers
+     : convert::mtp_tensor(name)                    ? mtp
+     : name.ends_with("lm_head.weight")             ? head
+                                                    : text) += bytes;
+}
+
+PlanSourceFacts plan_facts_of_config(const json& config, const CheckpointBytes& bytes) {
+    const Geometry g = geometry_of_config(config);
+    // Nemotron-H's MTP layers are not converted with it: its drafter is a file of its own.
+    const std::uint64_t mtp  = g.model_type == "nemotron_h" ? 0 : bytes.mtp;
+    const std::uint64_t head = g.tied ? 0 : bytes.head;
+    auto out =
+        plan_facts_of_config(config, bytes.text + head + mtp, runtime::WeightBasis::FileSize);
+    // Not where the facts price a converted block (Qwen4's checkpoint, above).
+    if (out.model.mtp_bytes == 0) { out.model.mtp_bytes = mtp; }
+    out.model.vision_bytes = bytes.towers;
     return out;
 }
 
