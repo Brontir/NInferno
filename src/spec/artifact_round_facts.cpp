@@ -293,21 +293,34 @@ std::string facts_format(const std::string& stored) {
     return "gguf:" + type;
 }
 
+namespace {
+
+bool drafter_name(std::string_view n) { return n == "mtp" || n == "dflash" || n == "dflash2"; }
+
+// The target: "text", else the one component that names no target and is no drafter (a built-in
+// DFlash component records no target either); "" for none.
+std::string target_of(const Directory& dir) {
+    if (dir.components.contains("text")) { return "text"; }
+    for (const auto& [name, component] : dir.components) {
+        if (!component.target && !drafter_name(name)) { return name; }
+    }
+    return {};
+}
+
+} // namespace
+
+std::string target_model_type(const Directory& dir) {
+    const std::string target = target_of(dir);
+    return target.empty() ? target
+                          : dir.component(target).config.value("model_type", std::string());
+}
+
 std::optional<RoundFacts>
 artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* const> separate) {
-    // The target: "text", else the one component that names no target and is no drafter (a built-in
-    // DFlash component records no target either).
-    const auto drafter_name = [](std::string_view n) {
-        return n == "mtp" || n == "dflash" || n == "dflash2";
-    };
-    std::string target = dir.components.contains("text") ? "text" : "";
-    for (const auto& [name, component] : dir.components) {
-        if (!target.empty()) { break; }
-        if (!component.target && !drafter_name(name)) { target = name; }
-    }
+    const std::string target = target_of(dir);
     if (target.empty()) { return std::nullopt; }
 
-    const auto model_type = dir.component(target).config.value("model_type", std::string());
+    const std::string model_type = target_model_type(dir);
     // A family that drafts a block drafter's whole block for one request (DraftFacts::rows).
     const bool whole_block = engine_support(model_type).dflash_block_width;
     std::map<std::string, Sums> sums;

@@ -1424,7 +1424,7 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     const EngineSupport* support = served.served ? &*served.served : nullptr;
     // How much of the start's chats is thinking weighs the sections of the mix (DECISIONS 346).
     std::string weighed;
-    const ThinkingShare* share = thinking_share_of(engine);
+    const ThinkingShare* share = thinking_share_of(options.model_type, engine);
     if (gpu != nullptr && !gpu->thinks) {
         served.thinking_share = 0;
         weighed               = "chats do not think here, so the thinking section counts for nothing";
@@ -1433,7 +1433,7 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
         weighed               = "chats taken to be " +
                   std::to_string(std::lround(100 * share->share)) + " % thinking (measured on " +
                   std::string(share->measured_on) +
-                  (share->own ? ")" : ", the nearest family measured)");
+                  (share->own ? ")" : ", the nearest model measured)");
     }
 
     const auto priced = [&](const std::string& note) {

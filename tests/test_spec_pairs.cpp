@@ -8,6 +8,7 @@
 #include "spec/manifest.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
+#include "spec/thinking_share.h"
 #include "spec/round_cost.h"
 
 #include <nlohmann/json.hpp>
@@ -428,6 +429,19 @@ int main() {
         expect(sp::section_weight("code", 0.65) == sp::section_weight("code") &&
                    sp::section_weight("thinking", 0) < 1e-6,
                "the other sections keep their weights");
+        // Every model an Engine drafts for has a share, by its own type; one whose type is not read
+        // has that of its engine's first.
+        for (const char* type : {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text",
+                                 "nemotron_h", "nemochonk", "dense_decoder", "moe_decoder",
+                                 "inkling2_text"}) {
+            const auto* own = sp::thinking_share_of(type, sp::engine_family_of(type));
+            expect(own != nullptr && own->model_type == type && own->share > 0 && own->share < 1 &&
+                       !own->measured_on.empty(),
+                   std::string("a share of thinking for ") + type);
+        }
+        expect(sp::thinking_share_of("", "qwen3_5")->model_type == "qwen3_5_text" &&
+                   sp::thinking_share_of("llama", "") == nullptr,
+               "the share of a type not read, and of one no Engine runs");
     }
     // The identity of weights: sorted digests, so the listing's order does not matter.
     expect(sp::weights_identity({"bb", "aa"}) == "aa,bb", "weights identity is order-free");

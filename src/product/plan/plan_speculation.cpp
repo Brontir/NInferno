@@ -298,7 +298,7 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
             target.repo.empty() || target.commit.empty()
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
-            planned_rows(facts, out), facts.round_facts);
+            planned_rows(facts, out), facts.round_facts, facts.model.model_type);
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());

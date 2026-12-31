@@ -314,6 +314,9 @@ struct SelectOptions {
     // The part of the start's tokens that is thinking (thinking_share.h; 0: its chats do not
     // think); unset: the profile's own (Profile::thinking_share).
     std::optional<double> thinking_share;
+    // The model_type of the target's text component ("": not read), by which pair_choice knows how
+    // much of its chats is thinking.
+    std::string model_type;
     // Profile::portable: the shallowest configuration within this fraction of the best (0: none).
     double portable_within = 0.02;
     // The serving Engine's support for this model: when given and some choice needs a
