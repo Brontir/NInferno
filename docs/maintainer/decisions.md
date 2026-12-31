@@ -14138,7 +14138,7 @@ Beside the experts' four bits this step is small, beside their eight bits it is 
 
 Behind an offload the copies of the experts take the time.
 
-**Decode**, RTX 5090, 24 questions of 300 tokens. Without speculation, four servers a side: 475.7 -> 473.2 tokens a second, and the runs of both fall into the same two groups, near 483 and near 470. With the automatic start, three a side: 805 -> 813 (+0.9 %): the rounds run the same kernels, the texts are other ones.
+**Decode**, RTX 5090, 24 questions of 300 tokens. Without speculation, four servers a side: 475.7 -> 473.2 tokens a second, and the runs of both fall into the same two groups, near 483 and near 470. That is the measure of the rounds, whose kernels did not change. With the automatic start, three a side, 805 -> 813 (+0.9 %), each side repeating itself within 0.1 %. That one is the texts': a round gave 2.72 tokens for 2.66 and took 3.35 ms for 3.32. Other questions would move it either way.
 
 **Answers.** A passphrase hidden at three depths of prompts of 1,800, 8,000 and 23,600 tokens (RTX 5090): nine of nine before, nine of nine now.
 
@@ -14149,9 +14149,10 @@ Behind an offload the copies of the experts take the time.
 - *Experts in FP8, BF16 or Q8 by tiles of 256 rows.* FP8 was timed in decision 302: 3.4 to 4.9 times slower. BF16 experts exist in the MTP blocks only, about 1 % of a prompt by arithmetic. Q8 was not timed.
 - *The small steps of the MoE path.* Adding the experts' outputs back takes 2.9 to 5.2 % of a prompt of 3,600 tokens and already moves about 2 TB/s, more than the memory does; halving its slices costs 128 us a layer for 58 saved. Gathering and quantizing take 1.0 to 2.2 %, the assignment 0.7 to 1.2 %. None gives 4 % of a prompt.
 - *The router* alone has something left, on the RTX 4090 with short prompts: 4 to 6 % at 45 tokens, about 2 % at 510.
+- *One kind of matrix alone on Ada.* The rule was fixed before the numbers: choose on the text above, judge on a second one, both limits on both. On the first the GDN's input costs +25.6 % and 0.46 points on the RTX 4090, the output +23.5 % and 0.45, the attention's q, k and v +7.8 % and 0.15. On the second, 82,606 tokens of chat questions, the attention alone costs +21.0 % and 0.22 points (0.00501 -> 0.00606): refused.
 
 **What the four bits cost.** With `--activations int8`, the experts in eight bits and these matrices in 16, the RTX 5090 is at 0.00514 and 97.49 %, as the RTX 4090. So three quarters of its divergence before this change, 0.0163 of 0.0214, are the experts' four bits. They buy speed: the same text is scored at 8,674 tokens a second in eight bits and was at 12,937 in four.
 
-**Left.** Whether one of the three kinds of matrix alone would stay inside the limits on Ada is a question of its own. A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
+**Left.** A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
 
 **What would reverse it.** A text on which the divergence of the RTX 5090 grows by more than 10 %, or a file whose FP8 matrices weigh more beside its four-bit ones than here.
