@@ -1973,6 +1973,7 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
         }
         out << "\n";
     }
+    if (!s.full_head.empty()) { out << "         " << s.full_head << "\n"; }
     if (s.with_thinking && s.without_thinking) {
         const auto text = [](const SpeculationReport::ThinkingVariant& v) {
             std::ostringstream o;

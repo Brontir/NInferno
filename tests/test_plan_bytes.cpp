@@ -1775,6 +1775,31 @@ void test_dry_run_expert_cache_leaves_lanes() {
     }
 }
 
+// A board with room for every expert holds them all, to the last byte of a MiB begun, and no
+// staging; where the CPU takes misses or the host cannot pin the banks the staging stays.
+void test_dry_run_expert_cache_holds_all() {
+    auto [facts, device] = experts_past_the_board();
+    device.free_bytes    = static_cast<std::uint64_t>(23.4 * kGiB);
+    device.total_bytes   = rt::plan_board_total_bytes(24);
+    facts.routed_expert_bytes += 40;
+    facts.weight_bytes += 40;
+    facts.expert_layers[0].bytes = facts.routed_expert_bytes;
+    EngineOptions o =
+        pr::launch_options({.max_context = 16384, .max_concurrency = 1, .spec = "none"}).options;
+    o.expert_offload = ExpertOffload::Auto;
+    const auto whole = rt::dry_run_plan(facts, device, o);
+    check(whole.fits && whole.expert_cache_mib == 18U * 1024 + 1 &&
+              whole.weight_bytes == facts.weight_bytes,
+          "every expert held: the plan of the model without an offload");
+    o.expert_cpu          = true;
+    const auto cpu        = rt::dry_run_plan(facts, device, o);
+    o.expert_cpu          = false;
+    device.host_pin_limit = static_cast<std::uint64_t>(6.0 * kGiB);
+    const auto in_file    = rt::dry_run_plan(facts, device, o);
+    check(cpu.weight_bytes > facts.weight_bytes && in_file.weight_bytes > facts.weight_bytes,
+          "a cache whose misses go elsewhere keeps its staging");
+}
+
 // A wider prompt call under the expert offload: beside a cache of a given size it is taken only
 // where the context, the pool and the cached states stay.
 void test_dry_run_expert_width() {
@@ -2134,6 +2159,7 @@ int main() {
     test_dry_run_host_ram_short();
     test_dry_run_expert_file_layers();
     test_dry_run_expert_cache_leaves_lanes();
+    test_dry_run_expert_cache_holds_all();
     test_dry_run_expert_width();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
