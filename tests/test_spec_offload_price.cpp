@@ -271,18 +271,15 @@ int main() {
                 }
                 return priced_copy_alone(at, d3);
             };
-            // A card whose matrices have a price: 5 us and 1 us a row of each.
-            const RoundFacts unlisted = facts;
-            facts.target.linears = {{.format = "gguf:Q4_K", .n = 4096, .k = 4096, .count = 40}};
-            set_linear_price([](const CardRates&, const LinearGroup&, std::int32_t rows) {
-                return 5000.0 + 1000.0 * rows;
-            });
             const bool unpriced = !alone_at(0);
             const auto fast     = alone_at(price.link_bytes_per_s);
             const auto slow     = alone_at(price.link_bytes_per_s / 4);
-            set_linear_price({});
-            facts = unlisted;
-            expect(unpriced && fast && slow && fast->over > 1 && slow->tokens > fast->tokens,
+            const auto free     = alone_at(price.link_bytes_per_s * 1e9);
+            expect(free && std::abs(free->over - kCopyAlone.over) < 1e-3 &&
+                       std::abs(free->tokens - kCopyAlone.tokens) < 1e-3,
+                   "where misses cost nothing a copy goes alone as without the offload");
+            expect(unpriced && fast && slow && slow->over > fast->over &&
+                       slow->tokens > fast->tokens,
                    "a copy alone: " + std::to_string(fast ? fast->over : -1) +
                        " times the tree's, " + std::to_string(fast ? fast->tokens : -1) +
                        " tokens; over a quarter of the "

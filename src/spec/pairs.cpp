@@ -430,7 +430,7 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
     p.round_price_one.clear();
     p.side_price.clear();
     p.copy_price.clear();
-    p.copy_alone_price.clear();
+    p.copy_alone.clear();
     p.next_draft.clear();
     p.stopped_price.clear();
     p.plain_step_scale.clear();
@@ -939,7 +939,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         profile.round_price_one.clear();
         profile.side_price.clear();
         profile.copy_price.clear();
-        profile.copy_alone_price.clear();
+        profile.copy_alone.clear();
         profile.next_draft.clear();
         profile.stopped_price.clear();
         profile.plain_step_scale.clear();
@@ -952,7 +952,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.round_price_one  = std::move(runnable.round_price_one);
     profile.side_price       = std::move(runnable.side_price);
     profile.copy_price       = std::move(runnable.copy_price);
-    profile.copy_alone_price = std::move(runnable.copy_alone_price);
+    profile.copy_alone       = std::move(runnable.copy_alone);
     profile.next_draft       = std::move(runnable.next_draft);
     profile.stopped_price    = std::move(runnable.stopped_price);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);

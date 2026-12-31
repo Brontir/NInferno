@@ -192,6 +192,19 @@ struct ServedChoices {
     Choice overall, thinking, non_thinking;
 };
 
+// What one request's copy must promise before a round verifies kCopyAloneDrafts tokens of it
+// without the drafter: `over` times what the copy window would verify of it, and `tokens` at least.
+inline constexpr std::int32_t kCopyAloneDrafts = 63;
+
+struct CopyAlone {
+    double over   = 0;
+    double tokens = 0;
+};
+
+// With every expert on the board (the engine's own rule, copy_alone_pays): 2.5 times the copy
+// window's round, and of five tokens a round of the drafter's.
+inline constexpr CopyAlone kCopyAlone{2.5, 12.5};
+
 struct Profile {
     ProfileKey key;
     std::string artifact;
@@ -275,14 +288,10 @@ struct Profile {
     // side_price has the round of as many columns. Not written to a profile file.
     std::map<std::string, std::map<std::int32_t, double>> copy_price;
 
-    // The same for one request's copy that goes alone, kCopyAloneDrafts drafts without the drafter,
-    // by configuration label: over the round of the chain alone, and over the copy window's.
-    struct AlonePrice {
-        double over_chain = 0;
-        double over_tree  = 0;
-    };
-
-    std::map<std::string, AlonePrice> copy_alone_price;
+    // Under the expert offload, what one request's copy must promise to go alone, by configuration
+    // label (price_expert_offload). Empty elsewhere: kCopyAlone holds. Not written to a profile
+    // file.
+    std::map<std::string, CopyAlone> copy_alone;
     // The price of one draft more a row (Profile::side_price's peer for a longer chain): the round
     // of k + 1 drafts over the round of k, less one, by the label at k (MTP's) and number of
     // streams. Priced with joint_scale. Not written to a profile file; empty where nobody priced
@@ -490,16 +499,7 @@ inline constexpr std::int32_t kCopyRoundDrafts = 15;
 [[nodiscard]] std::optional<double>
 priced_copy_tokens(const Profile& profile, const SpecConfig& config, std::int32_t streams);
 
-// What one request's copy must promise to go alone, kCopyAloneDrafts drafts without the drafter:
-// `over` times what the copy window would verify of it, and `tokens` at least, those that rounds of
-// `config` bring in the time (Profile::copy_alone_price). nullopt where that is not priced.
-inline constexpr std::int32_t kCopyAloneDrafts = 63;
-
-struct CopyAlone {
-    double over   = 0;
-    double tokens = 0;
-};
-
+// The same for a copy that goes alone (Profile::copy_alone); nullopt where nothing prices it.
 [[nodiscard]] std::optional<CopyAlone> priced_copy_alone(const Profile& profile,
                                                          const SpecConfig& config);
 

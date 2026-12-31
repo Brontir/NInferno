@@ -227,7 +227,6 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     }
     // One request's copy that goes alone and the copy window it would else take, both writing a
     // text of its context again.
-    const StepPrices prices(facts, card);
     const auto rewritten = [&](const SpecConfig& config, double rows, double before,
                                const RewriteMisses& misses) {
         const PassFacts& verify = facts.target;
@@ -238,8 +237,6 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                rewrite_miss_share(cache_fraction_of(price, config), misses) /
                price.link_bytes_per_s;
     };
-    const auto wide_verify  = prices.verify(1 + kCopyAloneDrafts);
-    const auto plain_verify = prices.plain();
     std::vector<ColumnsServed> was;
     for (const auto& m : p.measurements) {
         was.push_back(m.config.enabled() ? columns_served(p, m.config, 1, &m) : ColumnsServed{});
@@ -256,18 +253,23 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                 wide > 0 && wide <= over.size()) {
                 const double further =
                     units * offload_copy_seconds(facts, config, price, streams, drafted);
-                if (streams == 1 && wide_verify && plain_verify && *plain_verify > 0) {
+                // What goes alone takes kCopyAlone.over times the window's round with every expert
+                // held, and its own misses: those of a first row and of 63 copied ones.
+                if (streams == 1) {
                     OffloadPrice held   = price;
                     held.cache_fraction = cache_fraction_of(price, config);
+                    const double window = over[wide - 1] * chain->second;
                     const double tree =
-                        over[wide - 1] * chain->second + missed(config, 1, drafted) +
+                        window + missed(config, 1, drafted) +
                         rewritten(config, 1.0 + kCopyRoundDrafts, 1.0 + drafted, kRewriteBeside);
                     const double wider =
-                        *wide_verify * plain / *plain_verify +
-                        units * offload_miss_seconds(facts, SpecConfig{}, held, 1, 0) +
+                        kCopyAlone.over * window +
+                        units * offload_miss_seconds(facts, {}, held, 1, 0) +
                         rewritten(config, 1.0 + kCopyAloneDrafts, 1.0, kRewriteAlone);
-                    p.copy_alone_price[label] = {.over_chain = wider / alone,
-                                                 .over_tree  = wider / tree};
+                    p.copy_alone[label] = {.over   = wider / tree,
+                                           .tokens = kCopyAlone.tokens * wider /
+                                                     (kCopyAlone.over * window) * chain->second /
+                                                     alone};
                 }
                 p.copy_price[label][streams] =
                     (over[wide - 1] * chain->second + missed(config, streams, drafted) + further) /
