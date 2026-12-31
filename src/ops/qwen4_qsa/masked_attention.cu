@@ -117,8 +117,11 @@ void fp8_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const Selection
         view.table_rows += b;
         if (view.valid_columns) view.valid_columns += b;
         auto scope           = workspace.scope();
-        const auto partition = mxfp8_tiled_partition(16, width, static_cast<int>(max_visible),
+        auto partition       = mxfp8_tiled_partition(16, width, static_cast<int>(max_visible),
                                                      execution.multiprocessor_count);
+        partition.target =
+            std::max(splits_in(workspace, std::int64_t(16) * width, partition.capacity), 1);
+        partition.capacity = partition.active(static_cast<int>(max_visible));
         const auto partial = allocate_causal_partials(workspace, 16, width, partition.capacity, 1);
         launch_mxfp8_kv_tiled_mma<G, Fp8KvTiledInstance, Fp8KvTiledValues, Fp8KvReadView, true>(
             p, view, partition, partial.view(), execution.stream, mask);
@@ -254,7 +257,10 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     const auto plan =
         make_bf16_kv_causal_plan(16, 2, width, batch, envelope, execution.multiprocessor_count);
     const Tensor* valid = rows.valid_columns.data ? &rows.valid_columns : nullptr;
-    if (!plan.grouped()) {
+    // A narrow call whose partials the scratch of the widest does not hold runs without any.
+    const std::int64_t partial_rows = std::int64_t(16) * width * batch;
+    if (!plan.grouped() ||
+        splits_in(workspace, partial_rows, plan.partition.capacity) < plan.partition.capacity) {
         // The tiled kernels take one sequence a launch.
         for (int b = 0; b < batch; ++b) {
             const std::int64_t q_offset = std::int64_t(b) * width * 16 * 256;

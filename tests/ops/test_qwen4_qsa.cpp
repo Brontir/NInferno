@@ -30,6 +30,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -98,6 +99,8 @@ struct Case {
     int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
     bool exact             = false; // under the invariant route profile (--activations exact)
     bool poison_pages      = false;
+    // The scratch of a call of so many rows on a board of so many SMs, and no more (0: its own).
+    int planned = 0, sms = 0;
 };
 
 // Host copy of one sequence's inputs, by rank.
@@ -452,14 +455,20 @@ struct Fixture {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
                                      rows, cache, query, stream);
-        DeviceArena arena(
-            ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
-            ops::qwen4_qsa_sparse_attention_workspace_bytes(c.storage, max_keys, width, batch,
-                                                            c.heads, execution) +
-            ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
-                                                            width, batch, c.heads, execution) +
-            (1 << 20));
-        const auto selection = ops::qwen4_qsa_allocate_selection(arena, max_keys, width, batch);
+        DeviceArena selected(ops::qwen4_qsa_selection_bytes(max_keys, width, batch) + (1 << 20));
+        const auto masked_bytes = [&](int rows_planned) {
+            return ops::qwen4_qsa_masked_attention_workspace_bytes(
+                c.storage, {1, std::uint32_t(max_keys)}, rows_planned, batch, c.heads, execution);
+        };
+        DeviceArena arena(c.planned > 0
+                              ? std::max<std::size_t>(masked_bytes(c.planned), 256)
+                              : ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                    c.storage, max_keys, width, batch, c.heads, execution) +
+                                    masked_bytes(width) + (1 << 20));
+        if (c.planned > 0) {
+            check(masked_bytes(width) > arena.capacity(), label + ": wants more than was planned");
+        }
+        const auto selection = ops::qwen4_qsa_allocate_selection(selected, max_keys, width, batch);
         ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
         DeviceBuffer d_out_sparse(q.size() * 2), d_out_masked(q.size() * 2);
         d_out_sparse.fill(0x55);
@@ -850,6 +859,7 @@ int check_commit_layers(cudaStream_t stream, ops::Qwen4QsaCount count) {
 }
 
 int run_case(const Case& c, DeviceExecutionView execution) {
+    if (c.sms > 0) { execution.multiprocessor_count = c.sms; }
     const ops::ScopedInvariantRoutes routes(c.exact);
     const auto start = std::chrono::steady_clock::now();
     Fixture f(c);
@@ -1412,6 +1422,23 @@ int main(int argc, char** argv) {
             c.gate     = true;
             c.seed     = seed++;
             cases.push_back(c);
+        }
+        // A prompt's last chunk in the scratch of its full ones, on a board whose SMs those fill
+        // without splits: a narrow call, cut as fine as the SMs ask, wants more.
+        for (const auto& [storage, width, planned, sms] :
+             {std::tuple{KvCacheStorage::Fp8E4M3Row256, 500, 640, 80}, // the dense prompt kernel
+              {KvCacheStorage::Fp8E4M3Row256, 40, 768, 48},            // the union-sparse one
+              {KvCacheStorage::BFloat16, 40, 640, 80}}) {
+            Case tail;
+            tail.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "bf16") +
+                        "_tail_T" + std::to_string(width);
+            tail.width    = width;
+            tail.contexts = {5000};
+            tail.storage  = storage;
+            tail.planned  = planned;
+            tail.sms      = sms;
+            tail.seed     = seed++;
+            cases.push_back(tail);
         }
         // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
         // has the first call of a pair, the dense prompt kernel with the key mask the second.

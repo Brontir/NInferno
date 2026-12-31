@@ -237,6 +237,10 @@ follows neither the context nor the overlap.
   row and a key, max(W, 64) x (N - W / 2), are at most 1.5 times the union-sparse kernel's, W in
   groups of 8 rows x N (1 - (1 - min(N, 2052) / N)^8) for rows that choose independently: never up
   to 40 rows, to 8.6K keys at 48 and to 16K from 57 rows on (17.6K at 2048).
+- The scratch is planned for the widest call. A narrower one, as a prompt's last chunk is, is cut
+  into more splits and may ask for more than that: it takes as many splits as the arena holds
+  (`splits_in`), and over BF16 KV the tiled kernel, which needs no scratch (#2353). FP8 and BF16
+  bytes follow the call anyway.
 - Rows with r + 1 <= 2051 select every key, and the plain `causal_softmax_attention` serves them
   with any storage. Over INT8 keys a prompt's call that passes that length is cut there in the
   attention alone (`TextContext::qwen4_dense_rows`): a row's kernel follows its place in the
