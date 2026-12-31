@@ -7,6 +7,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/compiled_codecs.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
@@ -84,7 +85,8 @@ FamilyCoverage other_family_coverage(Family family, const Weight& w, LinearPolic
         for (int i = 0; i < c.declared; ++i) {
             const ScheduleRefusal why = fp8_block_refusal(i, w, policy);
             c.schedules.push_back({i, why});
-            c.compiled += w.qtype == QType::FP8_E4M3FN_B128_F32;
+            c.compiled +=
+                fp8_row_scaled(w.qtype) || (i == 0 && w.qtype == QType::FP8_E4M3FN_B128_F32);
             c.legal += why == ScheduleRefusal::None;
         }
         return c;
@@ -264,10 +266,11 @@ BuildManifest build_manifest() {
                 }
             });
     }
-    // generic_fp8_block.cu: the E4M3 MMA from sm_89 on; below it the build's tile never runs.
-    add(Family::Fp8BlockMma, fp8_block_schedule_count(), [&](int, ManifestSchedule& s) {
+    // generic_fp8_block.cu, generic_fp8_row.cu: the E4M3 MMA from sm_89 on; below it no tile runs.
+    add(Family::Fp8BlockMma, fp8_block_schedule_count(), [&](int i, ManifestSchedule& s) {
         s.compiled     = m.arch == 0 || m.arch >= 89;
-        s.only_formats = {QType::FP8_E4M3FN_B128_F32};
+        s.only_formats = {QType::FP8_E4M3FN_ROW_BF16, QType::FP8_E4M3FN_ROW_F32};
+        if (i == 0) s.only_formats.push_back(QType::FP8_E4M3FN_B128_F32);
     });
     // generic_ring.cu: the int8 m16n8k32 and cp.async, sm_80 on; below, no kernels.
     add(Family::RingMma, ring_schedule_count(), [&](int, ManifestSchedule& s) {

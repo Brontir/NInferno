@@ -124,8 +124,8 @@ template <class Schedule, bool FullTokens, class Output, class Epilogue, bool Sp
 __global__
 __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a8_tma_mma_kernel(
     const __grid_constant__ Fp8TmaDescriptors descriptors, Fp8A8Operands<Scale> operands,
-    Output output, Epilogue epilogue, RowPolicy row_policy, int token_offset, int count,
-    Fp8TmaSplitKPlan plan, float* partials) {
+    const __grid_constant__ Output output, const __grid_constant__ Epilogue epilogue,
+    RowPolicy row_policy, int token_offset, int count, Fp8TmaSplitKPlan plan, float* partials) {
     constexpr int BT = Schedule::kBlockTokens, BR = Schedule::kBlockRows;
     constexpr int BK = Schedule::kBlockK, S = Schedule::kStages;
     const int k = Schedule::kStaticK ? Schedule::kStaticK : operands.k;
@@ -323,10 +323,17 @@ void launch_fp8_a8_tma_mma_native(const Fp8A8Operands<Scale>& p, Output output, 
         static_assert(Schedule::kWarpRows % 16 == 0);
     }
     constexpr int weight_span = RowPolicy::kPaired ? Schedule::kWarpRows / 2 : Schedule::kBlockRows;
+    // A pair's up rows may lie anywhere below its gate rows (a generic call's slice of a layer).
+    const int plane_rows = [&] {
+        if constexpr (requires { row_policy.plane_rows; })
+            return row_policy.plane_rows;
+        else
+            return p.rows;
+    }();
     // Descriptors are launch-owned values, copied into kernel parameters during Graph capture.
     const Fp8TmaDescriptors descriptors{
         fp8_tma_map(p.x, p.tokens, p.k, Schedule::kBlockTokens, Schedule::kBlockK),
-        fp8_tma_map(p.codes, p.rows, p.k, weight_span, Schedule::kBlockK)};
+        fp8_tma_map(p.codes, plane_rows, p.k, weight_span, Schedule::kBlockK)};
     for_each_token_slice(p.tokens, Schedule::kBlockTokens, [&](int offset, int count) {
         const int blocks  = p.rows / Schedule::kBlockRows * div_up(count, Schedule::kBlockTokens);
         // Under the prefill route profile a token's bytes may not depend on its call: the split

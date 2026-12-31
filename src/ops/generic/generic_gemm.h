@@ -181,8 +181,9 @@ enum class Family : std::uint8_t {
     // generic_i8.cu: Q4 G64 weights with int8 activations scaled per 64 values, the code as the
     // MMA's unsigned operand, from 17 tokens (AllowA8).
     I8Mma,
-    // generic_fp8_block.cu: FP8 E4M3 weights with 128 x 128 block scales times E4M3 activations
-    // scaled per token and 128 values, on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
+    // generic_fp8_block.cu, generic_fp8_row.cu: FP8 E4M3 weights with 128 x 128 block scales or one
+    // multiplier a row times E4M3 activations scaled per token (and 128 values under block scales),
+    // on the E4M3 MMA (sm_89 on), prefill calls (AllowA8, #1254).
     Fp8BlockMma,
     // generic_ring.cuh: block-quantized weights with int8 (AllowA8) or 16-bit activations at 5 to
     // 64 tokens, both in a ring of shared-memory slots over K, the weight's raw blocks decoded in
@@ -246,6 +247,11 @@ struct TiledScheduleInfo {
 struct W4a8ScheduleInfo {
     int block_m, block_n;
     int producers = 0;
+};
+
+// Fp8BlockMma: block_m tokens by block_n weight rows.
+struct Fp8BlockScheduleInfo {
+    int block_m, block_n;
 };
 // StagedMma: rows (weight rows staged per CTA; SwiGLU's gate and up rows together) by tokens, on a
 // warps_m x warps_n warp grid, with `stages` K tiles in flight.
@@ -679,10 +685,12 @@ struct R8Coverage {
 // A8); instruction; alignment (the codes or scales off 16 bytes, a Q5 high plane off 8, a Q6 one
 // off 16); extent (K or the padded K not whole 512-value runs).
 [[nodiscard]] ScheduleRefusal i8_refusal(int index, const Weight& weight, LinearPolicy policy);
-// The block-scaled FP8 tile (Fp8BlockMma, one schedule): an FP8_E4M3FN_B128_F32 weight in its
-// natural K order, K whole 128-value blocks, a policy that allows A8 (E4M3 activations), the E4M3
-// MMA, no route probe forcing A16 activations.
+// The FP8 tiles (Fp8BlockMma): an FP8 weight with a multiplier a row, or with 128 x 128 block
+// scales (its kernel has the first schedule only), in its natural K order, K whole 128-value
+// blocks, a policy that allows A8 (E4M3 activations), the E4M3 MMA, no route probe forcing A16
+// activations.
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
+[[nodiscard]] Fp8BlockScheduleInfo fp8_block_schedule_info(int index);
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,
                                                 LinearPolicy policy);
 // The int8 ring tile (RingMma; its schedules, kRingA8, kRingSplit and kRingExact, are

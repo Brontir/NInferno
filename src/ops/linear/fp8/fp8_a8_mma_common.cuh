@@ -140,7 +140,7 @@ fp8_mma_compute_stage(const std::uint8_t* activation_stage, const std::uint8_t* 
 template <class Schedule, bool FullTokens, class Epilogue, class Output, class RowPolicy,
           class Scale>
 __device__ __forceinline__ void
-fp8_finish_mma_tile(Output output, Epilogue epilogue, RowPolicy row_policy,
+fp8_finish_mma_tile(const Output& output, const Epilogue& epilogue, RowPolicy row_policy,
                     unsigned char* shared_raw,
                     float (&accumulators)[Schedule::kMmaTokens][Schedule::kMmaRows][4],
                     const float* activation_scales, const Scale* weight_scales, int row_begin,

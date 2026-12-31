@@ -26,8 +26,8 @@ namespace ninferno::ops::detail {
 template <class Schedule, bool FullTokens, class Epilogue, class Output, class RowPolicy,
           class Scale>
 __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a8_mma_kernel(
-    Fp8A8Operands<Scale> operands, Output output, Epilogue epilogue, RowPolicy row_policy,
-    int token_offset, int count) {
+    Fp8A8Operands<Scale> operands, const __grid_constant__ Output output,
+    const __grid_constant__ Epilogue epilogue, RowPolicy row_policy, int token_offset, int count) {
     constexpr bool PairRows                    = RowPolicy::kPaired;
     const auto* __restrict__ activation_codes  = operands.x;
     const auto* __restrict__ activation_scales = operands.x_scales;

@@ -157,6 +157,8 @@ struct Fp8A8MmaSchedule {
 
     static constexpr int kWarps          = kWarpsTokens * kWarpsRows;
     static constexpr int kThreads        = kWarps * 32;
+    static constexpr int kProducerThreads = 0;
+    static constexpr int kConsumerThreads = kThreads;
     static constexpr int kWarpTokens     = kBlockTokens / kWarpsTokens;
     static constexpr int kWarpRows       = kBlockRows / kWarpsRows;
     static constexpr int kMmaTokens      = kWarpTokens / 16;
@@ -193,6 +195,7 @@ struct Fp8A8TmaMmaSchedule
     static constexpr bool kTmaSwizzle     = true;
     static constexpr int kProducerThreads = 32;
     static constexpr int kConsumerWarps   = Base::kWarps;
+    static constexpr int kConsumerThreads  = Base::kThreads;
     static constexpr int kThreads         = kProducerThreads + Base::kThreads;
     static constexpr int kStorageBytes    = Base::kSharedBytes;
     static constexpr int kBarrierBytes    = Stages * 2 * sizeof(std::uint64_t);

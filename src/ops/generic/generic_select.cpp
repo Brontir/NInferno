@@ -713,6 +713,18 @@ int heuristic_w4a4(const Problem& p, std::int32_t tokens) {
     return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;
 }
 
+// The depth in rows of the FP8 tile: 256 rows read the activations half as often for the same
+// products. One CTA fills an SM, as the W4A4 tile's.
+int heuristic_fp8_block(const Problem& p, std::int32_t tokens) {
+    const int rows = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
+    if (!fp8_row_scaled(p.qtype) || rows % fp8_block_schedule_info(1).block_n != 0) return 0;
+    const auto turns = [&](int schedule) {
+        const auto s = fp8_block_schedule_info(schedule);
+        return div_up(div_up(rows, s.block_n) * div_up(tokens, s.block_m), sm_count());
+    };
+    return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;
+}
+
 // W4A8 tiles (indices into kW4a8Schedules), chosen by format and T in the product (RTX 5080,
 // Qwen3.8-27B UD-IQ4_XS p512 under fast). 64 tokens by 64 rows by default (the fastest of ten
 // tile shapes on Gemma 4 12B Q4_0, SmolLM3 3B Q4_0 and Q4_K_M and TinyLlama Q5_0). From 128 tokens,
@@ -1992,11 +2004,22 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
     return ScheduleRefusal::None;
 }
 
-int fp8_block_schedule_count() noexcept { return 1; }
+namespace {
+constexpr std::array<Fp8BlockScheduleInfo, 2> kFp8BlockSchedules{{{128, 128}, {128, 256}}};
+} // namespace
+
+int fp8_block_schedule_count() noexcept { return static_cast<int>(kFp8BlockSchedules.size()); }
+
+Fp8BlockScheduleInfo fp8_block_schedule_info(int index) {
+    return kFp8BlockSchedules.at(static_cast<std::size_t>(index));
+}
 
 ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy policy) {
     if (index < 0 || index >= fp8_block_schedule_count()) return ScheduleRefusal::NotDeclared;
-    if (!supports(w) || w.qtype != QType::FP8_E4M3FN_B128_F32) return ScheduleRefusal::Format;
+    const bool rows = fp8_row_scaled(w.qtype);
+    if (!supports(w) || !(rows || (w.qtype == QType::FP8_E4M3FN_B128_F32 && index == 0))) {
+        return ScheduleRefusal::Format;
+    }
     // --activations exact, or a probe of the A16 path: the E4M3 activations are not the policy's.
     if (!allows_a8(policy) || route_probe_state.quantized_act == 0) return ScheduleRefusal::Policy;
     const Route route{Family::Fp8BlockMma, static_cast<std::uint8_t>(index)};
@@ -2005,7 +2028,7 @@ ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy polic
     }
     // The tile reads a 128-value K block of codes as 16-byte copies of rows in K order.
     if (w.k_order != nullptr || w.qdata == nullptr || w.scales == nullptr ||
-        !aligned_to(w.qdata, 16)) {
+        !aligned_to(w.qdata, 16) || (rows && !aligned_to(w.scales, 8))) {
         return ScheduleRefusal::Alignment;
     }
     if (w.k <= 0 || (w.k % kFp8BlockK) != 0) return ScheduleRefusal::Extent;
