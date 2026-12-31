@@ -28,6 +28,8 @@ python3 tools/bench/run_ninferno_bench_matrix.py --preset core             # run
 | `run_serve_concurrency.py` | Decode saturation and corpus makespan at several concurrencies. |
 | `steady_rounds.py` | The time of a decode step on a running server under a steady load of 1 to 8 requests, none reading its prompt meanwhile: the rows of `tests/fixtures/round_cost/steady.json`, which the price of a step is held to (DECISIONS 193). |
 | `step_kernels.py` | A plain decode step of an nsys capture, split by its kernels: how long its matrices run and what stands beside them: the rows of `tests/fixtures/round_cost/beside.json` (DECISIONS 193). |
+| `same_start.py` | Whether the servers of a comparison started alike, from their logs: file, KV, chunk, drafter, bounds, context ([below](#two-builds-served-in-pairs)). |
+| `thinking_share.py` | How much of a model's chats is thinking, on a running server: 48 questions, no limit on the answer. A row of `src/spec/thinking_share.h` comes from it (DECISIONS 346). |
 | `run_serve_ttft_campaign.py`, `run_serve_ttft.py`, `summarize_serve_ttft.py` | External Serve TTFT benchmark ([ttft/README.md](ttft/README.md)). |
 | `make_bench_corpus.py` | Bake the token-id corpus used by `ninferno_bench`. |
 | `build_text_examples.py` | Build the long-context and long-decode CLI examples ([examples/cli](../../examples/cli/README.md)) from recent public-domain text and new problems. |
@@ -52,6 +54,27 @@ python3 tools/bench/run_ninferno_bench_matrix.py --preset core             # run
 | `isa_probe/` | The ISA facts of one card for the register-MMA price (#613 PR-2): `isa_probe.cu` measures tensor pipe cycles per MMA and the dependent MMA latency (per PTX `mma.sync`; on sm_70 one is four SASS HMMA.884 STEPs, the row's `sass_per_mma`), INT32 / FP32 cycles per warp instruction, the dependent latencies of the decode chains' ALU ops (each conversion alone) and the L1 / L2 / DRAM / shared load latencies alone and under 2-8 chasing warps (in SM clocks; beyond the L1 in wall ns as well), every memory level once on a chip that runs nothing else and once beside a working warp on every SM (`_held`), DRAM also with all 32 lanes of every warp chasing, on every SM and on half of them (the memory system's throughput), and the SM clock the card ran each part at; `isa_probe.py run --arch 89` builds and runs it (10 to 20 s, the GPU otherwise idle), `merge` copies the run into `src/core/data/isa_probe/isa_probe_<arch>.txt` and regenerates `src/core/data/isa_facts.json` from every file there (provenance Measured, source file, card, nvcc, driver, and the sha256 of the probe source the run was built from, which the test holds against the checked-in `isa_probe.cu`; `regenerate` alone rebuilds it; the test pins table = regeneration); `isa_probe_ncu.sh` cross-checks the tensor figure with Nsight Compute. `launch_probe.cu` (#613 PR-8b) is a probe of its own, so a row's ISA facts stay isa_probe's: the cost in wall ns of one more launch in a long back-to-back series of empty kernels (graph node, graph node with the PDL attribute, stream launch from a backlog, empty graph-node grids of 1, SMs, 4 x SMs and 1024 CTAs), each series queued behind a 20 ms hold so the timing is the GPU's and the 1.024 us event tick is spread over 255 to 1023 launches; `isa_probe.py run --section launch --arch 89` builds and runs it (about 10 s), `merge` writes `launch_probe_<arch>.txt` (`--check` for another card of the architecture, a transfer check) and `regenerate` puts it in the row's `launch` entry, which `core/launch_facts.h` reads. |
 | `warp_inflight/` | The per-SM DRAM rate against resident warps W (Refs #690, #735): `warp_inflight.cu` streams 16-byte `ld.global.cs` loads with a known number in flight a lane (`chainF`: F; `ringF`: the decode kernels' two-slot ring, up to 2F) on 1 to 8 SMs, W from 1 to the SM's resident warps; `warp_inflight.py run --arch 89` builds and runs it (5 to 15 s, the GPU otherwise idle; it measures only once the warm-up has held one memory clock for 1 s, at most 10 s, and refuses a run whose clocks moved; source hash, -arch and the build's 16-byte load counts on the run), `rows` writes JSON rows with provenance and b_w = rate x L0 / W (L0 the run's own lone-warp fetch time, the ISA table's beside it), `show` prints b_w and the saturated per-SM rate P; `merge` copies a run into `src/core/data/warp_inflight/warp_inflight_<arch>.txt` (with `--transfer`, another card of the architecture: `warp_inflight_<arch>_<card>.txt`, a check of the row) and regenerates `src/core/data/sm_rate_facts.json` (P per SM clock in both carve-outs, the streaming L0, the most bytes a warp keeps in flight, the ring rows, the law against every other card's run, which refutes the row when outside the bounds; read by `core/sm_rate_facts.h` for the DRAM law of #690), `regenerate` alone rebuilds it and names any committed run it refuses and the ISA table's architectures left without a row (the test pins table = regeneration). |
 | `run_521_gateup.sh` | Run `route-tune` twice on the gated gate/up shapes of #521 at T = 2-4 and print, per shape and T, the gated vector-kernel launch against 2 x a single launch (an estimate) and the best register-MMA schedule, with the paired per-pass difference and a verdict floored at the timer's raw tick (1.024 us; two passes are two samples, not a confidence range); `--summarize A.csv B.csv` re-reads two routes files without a GPU; aborts when an expected cell is missing ([DECISIONS 76](../../docs/maintainer/decisions.md)). |
+
+## Two builds, served in pairs
+
+A change of what a start chooses is judged by serving both builds on one board, in the order A B B A,
+a fresh server each time. Before the speeds are read, `same_start.py before=a.log after=b.log` prints
+what each start chose. Where it says `SAME START`, the pair says nothing of the change: a plan for a
+named card (`--plan-device`) keeps more memory back than a start on the board itself, so a plan that
+moves there need not move here.
+
+Such pairs show the noise between two builds. Three of them, 31 December 2026, short chats kept in
+flight, tokens a second of the whole server:
+
+| equal starts | eight | four | two | one |
+|---|---:|---:|---:|---:|
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | | +1.9 % | 0.0 | 0.0 |
+| Qwen4 35B UD-IQ1_S, RTX 3060 | +0.9 % | -0.6 | | -0.8 |
+| Qwen3.6 35B MTP UD-IQ3_XXS, RTX 4070 Ti SUPER | +0.9 % | -0.5 | | 0.0 |
+
+Two servers of one build differ by 0.2 % in the median there, 2.0 at most. So 2 % between two builds is
+no finding on this load, even where both orders agree. Where less than that decides, take greedy chats
+of a fixed length or the time of a step (`steady_rounds.py`).
 
 ## Offline selection regret
 

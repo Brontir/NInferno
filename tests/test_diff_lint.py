@@ -99,6 +99,12 @@ class EngineInclude(unittest.TestCase):
         self.assertEqual(self.found("src/ops/a.h", "// " + self.API), [])
         self.assertEqual(self.found("src/ops/a.h", self.API + " // diff-lint: allow"), [])
 
+    def test_a_constant_of_the_host_s_infinity_in_device_code_fails(self):
+        self.assertEqual(self.found("src/ops/moe/a.cu", "constexpr float kTaken = INFINITY;"), ["host-infinity"])
+        self.assertEqual(self.found("src/ops/moe/a.cu", "const float taken = CUDART_INF_F;"), [])
+        self.assertEqual(self.found("src/ops/moe/a.cu", "float m = -INFINITY;"), [])
+        self.assertEqual(self.found("src/ops/moe/a.cpp", "constexpr float kTaken = INFINITY;"), [])
+
 
 class RemovedDefinition(unittest.TestCase):
     def test_removed_and_still_called_is_flagged_at_the_call(self):

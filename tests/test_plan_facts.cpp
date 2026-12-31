@@ -131,16 +131,23 @@ int gguf_qwen35() {
         tensor("blk.0.attn_norm.weight", {5120}, ninferno::convert::ggml::F32, 20));
     const auto f = pr::plan_facts_of_gguf(file, 999999);
     failures += qwen35_dense_facts(f, "qwen35 gguf");
-    failures += same(f.model.weight_bytes, 2520, "qwen35 gguf tensor bytes");
-    // A matrix in F32 is written in BF16 and counts half (#2316); a vector counts as it is, a row
-    // of one column too.
+    failures += same(f.model.weight_bytes, 2510, "qwen35 gguf tensor bytes");
+    // A matrix or a norm in F32 is written in BF16 and counts half (#2316); another vector counts
+    // as it is, a row of one column too.
     GgufFile floats = file;
     floats.tensors.push_back(tensor("blk.0.ffn_gate_inp.weight", {5120, 256},
                                     ninferno::convert::ggml::F32, 5120ULL * 256 * 4));
     floats.tensors.push_back(tensor("blk.0.ffn_gate_inp_shexp.weight", {5120, 1},
                                     ninferno::convert::ggml::F32, 5120ULL * 4));
     failures += same(pr::plan_facts_of_gguf(floats, 0).model.weight_bytes,
-                     2520ULL + 5120 * 256 * 2 + 5120 * 4, "a router in F32 is stored in BF16");
+                     2510ULL + 5120 * 256 * 2 + 5120 * 4, "a router in F32 is stored in BF16");
+    // The rows of a Q8_0 matrix are filled up to 128 values, those of a bank of experts too:
+    // 1,856 to 1,920 (Nemotron 3.5).
+    GgufFile rows = file;
+    rows.tensors.push_back(tensor("blk.0.ffn_down_exps.weight", {1856, 8, 4},
+                                  ninferno::convert::ggml::Q8_0, 1856ULL / 32 * 34 * 32));
+    failures += same(pr::plan_facts_of_gguf(rows, 0).model.weight_bytes,
+                     2510ULL + 1920 / 32 * 34 * 32, "a Q8_0 row is filled up to 128 values");
     failures += check(f.model.weight_basis == rt::WeightBasis::GgufTensors, "qwen35 gguf basis");
     failures += same(f.model.vocab, 248320, "qwen35 gguf vocab from token_embd");
     failures += check(has(f.shape.weight_formats, "ggml_q4_k") &&
@@ -154,7 +161,7 @@ int gguf_qwen35() {
     const double elements = 2.0 * 5120 * 248320 + 5120.0 * 10240 + 5120;
     failures += check(f.model.weight_elements == elements,
                       "qwen35 gguf elements " + std::to_string(f.model.weight_elements));
-    failures += check(std::abs(f.model.bits_per_weight(2520) - 2520 * 8 / elements) < 1e-12,
+    failures += check(std::abs(f.model.bits_per_weight(2510) - 2510 * 8 / elements) < 1e-12,
                       "bits per weight over the elements");
 
     // A split GGUF's head lists its own part's tensors: the listed file sizes stand.
@@ -162,7 +169,7 @@ int gguf_qwen35() {
     split.metadata["split.count"] = 3;
     const auto s                  = pr::plan_facts_of_gguf(split, 17000000000ULL);
     failures += check(s.model.weight_basis == rt::WeightBasis::FileSize, "split gguf basis");
-    failures += same(s.model.weight_bytes, 17000000000ULL, "split gguf bytes");
+    failures += same(s.model.weight_bytes, 16999999990ULL, "split gguf bytes");
     failures += same(s.model.full_layers, 16, "split gguf shape kept");
     failures += check(s.model.weight_elements == 0 &&
                           s.model.bits_per_weight(8) == (s.model.params > 0 ? 64 / s.model.params : 0),
@@ -202,6 +209,22 @@ int gguf_qwen35() {
     const auto e = pr::plan_facts_of_gguf(moe, 999999);
     failures += same(e.model.routed_expert_bytes, 300, "routed expert banks as stored");
     failures += same(e.model.mtp_routed_expert_bytes, 70, "the MTP layer's routed bank apart");
+    // The router and the shared expert of a layer, by their names: a step runs the latter beside
+    // the routed experts, and its price has to know them (spec::MoePart).
+    GgufFile parts = moe;
+    parts.tensors.push_back(
+        tensor("blk.0.ffn_gate_inp.weight", {5120, 64}, ninferno::convert::ggml::F32, 90));
+    parts.metadata["qwen35.expert_count"]      = 64;
+    parts.metadata["qwen35.expert_used_count"] = 8;
+    const auto known                           = pr::plan_facts_of_gguf(parts, 999999).round_facts;
+    const auto rows_of                         = [&](ninferno::spec::MoePart part) {
+        std::int64_t n = 0;
+        for (const auto& g : known->target.linears) { n += g.moe == part ? g.n * g.count : 0; }
+        return n;
+    };
+    failures += check(known && rows_of(ninferno::spec::MoePart::Router) == 64 &&
+                          rows_of(ninferno::spec::MoePart::Shared) == 512,
+                      "a layer's router and shared expert among its matrices");
     // Their prefill GEMM (ops/moe w4a8_bank_refusal, bank by bank): Q4_K banks (fragment order) on
     // the grouped W4A8; IQ3_XXS and IQ3_S banks in fragment order the W4A8 does not read, so the
     // 16-bit register MMA; MXFP4 banks their own route.
@@ -481,8 +504,8 @@ int gguf_mtp_sidecar() {
     failures += same(ninferno::convert::join_mtp_sidecar(joined, sidecar), std::string(),
                      "the sidecar completes the model");
     const auto both = pr::plan_facts_of_gguf(joined, 999999);
-    failures += check(both.shape.builtin_mtp && both.model.mtp_bytes == 320 &&
-                          both.model.weight_bytes == 2820 && joined.joined_bytes == 320,
+    failures += check(both.shape.builtin_mtp && both.model.mtp_bytes == 310 &&
+                          both.model.weight_bytes == 2810 && joined.joined_bytes == 320,
                       "the block's bytes counted, the copies not");
     failures += check(pr::plan_facts_json(both) ==
                           pr::plan_facts_json(pr::plan_facts_of_gguf(whole, 999999)),
@@ -491,8 +514,8 @@ int gguf_mtp_sidecar() {
     GgufFile split                = joined;
     split.metadata["split.count"] = 3;
     const auto parts              = pr::plan_facts_of_gguf(split, 17000000000ULL);
-    failures += check(parts.shape.builtin_mtp && parts.model.mtp_bytes == 320 &&
-                          parts.model.weight_bytes == 17000000320ULL,
+    failures += check(parts.shape.builtin_mtp && parts.model.mtp_bytes == 310 &&
+                          parts.model.weight_bytes == 17000000310ULL,
                       "a split model's sidecar counted beside its listed size");
 
     // One that does not complete the model leaves it as it was.
@@ -650,6 +673,69 @@ int gemma4_facts(const pr::PlanSourceFacts& f, const std::string& where) {
     failures += same(m.recurrent_layers, 0, where + " recurrent");
     failures += same(m.ffn_active, 21504, where + " ffn_active");
     failures += same(m.native_context, 262144, where + " context");
+    return failures;
+}
+
+// Gemma 4 E2B and E4B: a start keeps the per-layer token table in host memory, and the last layers'
+// own keys and values, which no layer reads, are not converted (#2316).
+int gemma4_small() {
+    int failures = 0;
+    json pattern = json::array(), ffn = json::array();
+    for (int i = 0; i < 4; ++i) {
+        pattern.push_back(i % 2 == 0);
+        ffn.push_back(i < 2 ? 64 : 128);
+    }
+    GgufFile file;
+    file.metadata  = {{"general.architecture", "gemma4"},
+                      {"gemma4.block_count", 4},
+                      {"gemma4.context_length", 131072},
+                      {"gemma4.embedding_length", 256},
+                      {"gemma4.embedding_length_per_layer_input", 128},
+                      {"gemma4.feed_forward_length", ffn},
+                      {"gemma4.attention.head_count", 1},
+                      {"gemma4.attention.head_count_kv", 1},
+                      {"gemma4.attention.key_length", 256},
+                      {"gemma4.attention.value_length", 256},
+                      {"gemma4.attention.key_length_swa", 256},
+                      {"gemma4.attention.value_length_swa", 256},
+                      {"gemma4.attention.sliding_window", 512},
+                      {"gemma4.attention.sliding_window_pattern", pattern},
+                      {"gemma4.attention.shared_kv_layers", 2}};
+    namespace ggml = ninferno::convert::ggml;
+    file.tensors.push_back(tensor("token_embd.weight", {256, 1024}, ggml::Q4_K, 1000));
+    file.tensors.push_back(tensor("per_layer_token_embd.weight", {512, 1024}, ggml::Q5_K, 50000));
+    for (int i = 0; i < 4; ++i) {
+        const std::string p = "blk." + std::to_string(i) + ".";
+        file.tensors.push_back(tensor(p + "attn_q.weight", {256, 256}, ggml::Q4_K, 100));
+        file.tensors.push_back(tensor(p + "attn_k.weight", {256, 256}, ggml::Q4_K, 10));
+        file.tensors.push_back(tensor(p + "attn_v.weight", {256, 256}, ggml::Q4_K, 10));
+        file.tensors.push_back(tensor(p + "attn_k_norm.weight", {256}, ggml::F32, 2));
+    }
+    const auto f = pr::plan_facts_of_gguf(file, 0);
+    failures += same(f.model.host_table_bytes, 50000, "gemma4 e2b: the table stays in host memory");
+    failures += same(f.model.weight_bytes, 50000 + 1000 + 4 * 100 + 2 * 21,
+                     "gemma4 e2b: the keys and values of the last two layers are not converted");
+    failures += check(pr::has_host_table(f.model), "gemma4 e2b: a host table");
+    // Of a larger file whose header was not read: the table's share of the elements, not the
+    // smallest file's bytes.
+    pr::QuantRow row;
+    row.weight_bytes = 2 * (512 * 1024 + 256 * 1024 + 4 * 256 * 256 + 4 * 256 * 256 + 2 * 256);
+    failures += same(pr::row_host_table(f, row), 2ULL * 512 * 1024, "gemma4 e2b: a table in BF16");
+    row.weight_bytes = f.model.weight_bytes;
+    failures += same(pr::row_host_table(f, row), 50000, "gemma4 e2b: the smallest file's own");
+    // A checkpoint's table as published, in BF16.
+    const json config = {{"model_type", "gemma4_text"},
+                         {"hidden_size", 256},
+                         {"num_hidden_layers", 4},
+                         {"num_attention_heads", 1},
+                         {"num_key_value_heads", 1},
+                         {"head_dim", 256},
+                         {"intermediate_size", 64},
+                         {"vocab_size", 1024},
+                         {"hidden_size_per_layer_input", 128}};
+    failures += same(
+        pr::plan_facts_of_config(config, 9999999, rt::WeightBasis::FileSize).model.host_table_bytes,
+        2ULL * 128 * 4 * 1024, "gemma4 e2b config: the table in BF16");
     return failures;
 }
 
@@ -2187,12 +2273,12 @@ int qwen4() {
 }
 
 int main() {
-    const int failures = gguf_qwen35() + gguf_mtp_sidecar() + config_qwen35() + qwen35_moe() +
-                         gemma4() + gpt_oss() + nemotron_h() + inkling2() + llama() +
-                         model_types() + boards() + artifact_errors() + artifact_expert_layers() +
-                         artifact_own_scales() + artifact_prefill_policy() + gguf_linear_formats() +
-                         artifact_tensor_table() + table_counting() + plan_device_error() +
-                         artifact_bank_formats() + qwen4();
+    const int failures =
+        gguf_qwen35() + gguf_mtp_sidecar() + config_qwen35() + qwen35_moe() + gemma4() +
+        gemma4_small() + gpt_oss() + nemotron_h() + inkling2() + llama() + model_types() +
+        boards() + artifact_errors() + artifact_expert_layers() + artifact_own_scales() +
+        artifact_prefill_policy() + gguf_linear_formats() + artifact_tensor_table() +
+        table_counting() + plan_device_error() + artifact_bank_formats() + qwen4();
     if (failures == 0) { std::cout << "plan facts OK\n"; }
     return failures == 0 ? 0 : 1;
 }

@@ -191,6 +191,20 @@ add_test(NAME ninferno_convert_fetch_test
     $<TARGET_FILE:ninferno-convert> "${PROJECT_SOURCE_DIR}" $<TARGET_FILE:fetch_head_probe>)
 ninferno_label_tests(ninferno_convert_fetch_test LABELS host)
 
+# The plan of a GGUF's header counts the weights of the file it is converted to, one small model a
+# family.
+if(TARGET ninferno_product_plan) # none in a build of the converter alone
+  add_executable(plan_weights_probe "${CMAKE_CURRENT_LIST_DIR}/plan_weights_probe.cpp")
+  ninferno_test_includes(plan_weights_probe)
+  target_include_directories(plan_weights_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(plan_weights_probe PRIVATE ninferno_product_plan ninferno_convert ninferno_core)
+  add_test(NAME ninferno_plan_weights_test
+    COMMAND ${NINFERNO_CONVERT_PYTHON} -B "${CMAKE_CURRENT_LIST_DIR}/plan_weights_test.py"
+      $<TARGET_FILE:ninferno-convert> $<TARGET_FILE:plan_weights_probe>)
+  ninferno_label_tests(ninferno_plan_weights_test LABELS host)
+  set_tests_properties(ninferno_plan_weights_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # ninferno-convert attaching the drafters a model declares or the registry names (stand-in hub,
 # synthetic Gemma-shaped checkpoints; skipped without torch).
 add_test(NAME ninferno_convert_drafters_test

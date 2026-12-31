@@ -1407,7 +1407,18 @@ std::vector<std::string> speculation_notes(const std::filesystem::path& artifact
     const auto resolved = resolve(artifact, device, local_profile);
     if (!resolved) { return {"the artifact's id is unreadable"}; }
     if (resolved->found()) { return {}; }
-    return resolved->notes;
+    auto notes = resolved->notes;
+    // A drafter that did not fit or could not be had is why the model decodes plainly.
+    if (const auto manifest = spec::read_manifest(spec::manifest_path(artifact))) {
+        for (const auto& d : manifest->drafters) {
+            const bool variant = d.name.find('.') != std::string::npos;
+            if (!variant &&
+                (d.status.starts_with("incompatible") || d.status.starts_with("failed"))) {
+                notes.push_back("drafter " + (d.repo.empty() ? d.name : d.repo) + " " + d.status);
+            }
+        }
+    }
+    return notes;
 }
 
 std::optional<ServedSpeculation> served_fit_fallback(const SpeculationSubject& subject,

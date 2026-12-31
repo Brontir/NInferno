@@ -997,12 +997,11 @@ std::vector<KvOption> kv_options(const PlanSourceFacts& facts, int compute_capab
         o.codec        = kv;
         // The Gemma 4 / dense one-byte rows hold int8 codes on the cards whose release engine
         // writes them so (ops/softmax_attention/gemma4/row_codec.h gemma4_rows_int8_on, #619
-        // steps 9-10): widened natively, not slow. From sm_80 on Gemma 4 takes them by default
-        // (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX 3090:
-        // gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %; RTX 2080
-        // Ti Gemma 4 decode -1.7..-4.5 %, prefill -3.5..-6.8 %), an option, not the automatic KV.
-        // The Qwen paged pool's E4M3 rows are another kernel (causal_softmax_attention) and stay
-        // software E4M3 below sm_89.
+        // steps 9-10): widened natively, not slow. Gemma 4 multiplies them as they lie and takes
+        // them by default (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX
+        // 3090: gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %), an
+        // option, not the automatic KV. The Qwen paged pool's E4M3 rows are another kernel
+        // (causal_softmax_attention) and stay software E4M3 below sm_89.
         const bool int8_rows = !paged && ops::gemma4_rows_int8_on(compute_capability);
         o.slow_on_card       = !e4m3 && ((kv == KvCacheStorage::Fp8E4M3Row256 && !int8_rows) ||
                                    kv == KvCacheStorage::Fp8KeyNvfp4Value);
@@ -1192,6 +1191,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
                            const std::filesystem::path& spec_profile) {
     ArtifactPlan out;
     out.facts         = plan_facts_of_artifact(artifact);
+    inputs.ask.thinking = inputs.ask.thinking && out.facts.shape.thinks;
+    inputs.gpu.thinks   = inputs.ask.thinking;
     out.subject       = std::make_unique<SpeculationSubject>(
         speculation_subject(artifact, inputs.gpu, spec_profile));
     inputs.subject    = out.subject.get();
@@ -1364,9 +1365,12 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.gpu         = spec::gpu_identity(device).key;
         inputs.gpu.streams = options.max_concurrency;
         inputs.gpu.activations            = options.activations;
+        inputs.gpu.stop_chains            = options.speculative.stop_chains;
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
+        inputs.ask.thinking               = ask.thinking && facts.shape.thinks;
+        inputs.gpu.thinks                 = inputs.ask.thinking;
         const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);

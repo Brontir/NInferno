@@ -1262,7 +1262,7 @@ int main() {
                 failures += run_cuts(g, 700, false, seed++);
             }
         }
-        if (NINFERNO_BUILD_ARCH >= 80) {
+        if (NINFERNO_BUILD_ARCH >= ops::kGemma4PromptCapability) {
             for (const Geometry& g : kGeometries) {
                 if (g.D != 512) { continue; }
                 for (const int tokens : {17, 24, 40}) {

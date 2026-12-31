@@ -28,6 +28,12 @@ foreach(file IN LISTS NINFERNO_KERNEL_FACTS_FILES)
   if(WIN32 AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/data/kernel_facts/windows/${stem}.txt")
     set(file "${CMAKE_CURRENT_LIST_DIR}/data/kernel_facts/windows/${stem}.txt")
   endif()
+  # A snapshot older than schema 6 (DECISIONS 317) says nothing of a lone warp's chain.
+  file(STRINGS "${file}" chain REGEX "^columns family decoder .* wldg_chain$")
+  if(NOT chain)
+    message(WARNING "${file} has no wldg_chain column: the steps of models in ggml's blocks are "
+      "priced by the older round law on ${stem}. Read it again with tools/kernel_facts.")
+  endif()
   string(REGEX REPLACE "^sm_" "" label "${stem}")
   ninferno_embed_text("${file}" NINFERNO_KF "${stem}_text")
   string(APPEND NINFERNO_KERNEL_FACTS_ARRAYS

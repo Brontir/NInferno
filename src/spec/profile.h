@@ -22,6 +22,7 @@
 // much as plain decode of what they emit (seconds per round / plain seconds per token).
 
 #include "ninferno/types.h"
+#include "spec/chain_cuts.h"
 #include "spec/config.h"
 #include "spec/engine_support.h"
 #include "spec/proposal_rows.h"
@@ -56,9 +57,14 @@ inline constexpr const char* kSpecEngineVersion = "ninferno-spec-3";
 // their answers of a few hundred tokens alike). Code (Python, CUDA, TypeScript, a code review,
 // CSV/JSONL/SQL output) 7, math (three long derivations, a Jacobian counterexample) 4, prose
 // (stories, translations, chat) 8, thinking (a logic grid) 1; the needle-in-a-haystack tasks
-// answer in one line and are left out. Equal weights overstated a mixed workload's speed 1.2-1.5 times:
-// prose gains least and our tasks are mostly prose (DECISIONS 50). 0 for another name.
-[[nodiscard]] double section_weight(std::string_view family);
+// answer in one line and are left out. Equal weights overstated a mixed workload's speed 1.2-1.5
+// times: prose gains least and our tasks are mostly prose (DECISIONS 50). 0 for another name. The
+// thinking section's weight is that of its task there only where nothing says how much of a chat is
+// thinking (kCorpusThinking, a tune's own choices); a start weighs it at `thinking`, the part of
+// its chats' tokens (Profile::thinking_share), and the others keep their proportions. Never quite
+// 0: a choice for thinking requests alone weighs that section alone.
+inline constexpr double kCorpusThinking = 0.05;
+[[nodiscard]] double section_weight(std::string_view family, double thinking = kCorpusThinking);
 
 struct Measurement {
     SpecConfig config;
@@ -197,6 +203,9 @@ struct Profile {
     ProposalRows proposal_rows;
     std::string created;
     std::string settings; // engine settings the tune ran with (context, chunk, KV codec)
+    // What its MTP drafter's chains give where they stop themselves, by section of the corpus: its
+    // text at each floor ("chains"). Empty: no MTP drafter, or a tune before it was recorded.
+    std::map<std::string, std::vector<ChainCut>> chains;
     double tune_seconds = 0;
     Choice overall, thinking, non_thinking;
     // Absent when the tune did not know the serving Engine, or it runs every chosen configuration.
@@ -226,11 +235,19 @@ struct Profile {
     // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
+    // The part of its chats' tokens that is thinking (SelectOptions::thinking_share), by which all
+    // of the mix is weighed. Not written to a profile file.
+    double thinking_share = kCorpusThinking;
     // Whether its rounds give their columns to the likeliest places of the draft tree
     // (EngineSupport::draft_columns, in a mode that has them): what a round takes and yields is
     // then that of the round a server runs (columns_served), in the measurements, the scales below
     // and all that is chosen by them. Not written to a profile file.
     bool draft_columns = false;
+    // Whether the chains of a launch of one row stop themselves (EngineSupport::stops_chains): one
+    // request's round, its tokens and its time, is then that of the chains at the floor this card
+    // gives them, where the tune kept them (`chains`; columns_served). Not written to a profile
+    // file.
+    bool stops_chains = false;
     // What the requests decoded together do to a round's price (#303), by configuration label and
     // number of streams: R_1(k) / R_C(k), a round over a plain step at one request over the same at
     // C (spec::StepPrices::round_cost), for the depths 1..k of each choice, served, portable and
@@ -299,6 +316,12 @@ struct Profile {
 
 struct SelectOptions {
     double min_gain = 0.03;
+    // The part of the start's tokens that is thinking (thinking_share.h; 0: its chats do not
+    // think); unset: the profile's own (Profile::thinking_share).
+    std::optional<double> thinking_share;
+    // The model_type of the target's text component ("": not read), by which pair_choice knows how
+    // much of its chats is thinking.
+    std::string model_type;
     // Profile::portable: the shallowest configuration within this fraction of the best (0: none).
     double portable_within = 0.02;
     // The serving Engine's support for this model: when given and some choice needs a
@@ -412,9 +435,17 @@ void write_json_file(const std::filesystem::path& path, const nlohmann::json& do
 // over the mix of the measured sections, or for the tokens of one of them (`section`, a
 // measurement of a depth of `config`). 1 and 1 where its rounds verify their chains
 // (Profile::draft_columns, drafts_beside_chains).
+//
+// One request of an MTP drafter whose chains stop themselves (Profile::stops_chains) has no round
+// of the whole chain: its rounds are as long as the drafter was sure, at the floor priced here
+// (priced_chain_floor). `yield` is then what they bring over the chain of `config`, by section
+// (Profile::chains), and `over` the price of each length (Profile::stopped_price, with the side
+// drafts of that length) over the share of the rounds that have it.
 struct ColumnsServed {
     double over  = 1.0; // the round's time
     double yield = 1.0; // its tokens
+    // The drafts of its chains on the mean, where they stop themselves; 0: as many as the chain's.
+    double drafts = 0;
 };
 
 [[nodiscard]] ColumnsServed columns_served(const Profile& profile, const SpecConfig& config,
@@ -450,9 +481,6 @@ inline constexpr std::int32_t kCopyRoundDrafts = 15;
 [[nodiscard]] std::optional<double>
 priced_copy_tokens(const Profile& profile, const SpecConfig& config, std::int32_t streams);
 
-// The drafts a chain that stops itself goes to at most (product::kDeepestSureChain).
-inline constexpr std::int32_t kMostStoppedDrafts = 9;
-
 // The tokens that `sides` side drafts add to a round whose chain stopped itself:
 //
 //     0.63 sides / (sides + 2.5).
@@ -485,8 +513,13 @@ inline constexpr std::int32_t kMostStoppedDrafts = 9;
 //     (c x E / 0.7)^0.4,
 //
 // flat around it: a floor 0.15 off costs at most 1 % of the time. E is the mix's, as
-// priced_side_drafts has it. nullopt where the draft is not priced, or nothing is known of the
+// priced_side_drafts has it. That was found where a draft costs a twentieth of a round. Where it
+// costs a quarter the law reaches its end: RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS, forty questions, a
+// floor of 0.95 2.9 % slower than chains that never stop. So a tune that kept its chains
+// (Profile::chains) says it itself: of the floors they were cut at, the one of the least time by
+// this card's prices. nullopt where the draft is not priced, or nothing is known of the
 // chain's rounds.
+inline constexpr double kLeastChainFloor = 0.05, kMostChainFloor = 0.95; // the law's ends
 [[nodiscard]] std::optional<double>
 priced_chain_floor(const Profile& profile, const SpecConfig& config, std::int32_t streams);
 
@@ -540,9 +573,14 @@ struct GpuKey {
     // The activations the start's linears keep (--activations): the price of its joint verify is of
     // the routes they take (spec/analyzer_price.h).
     ActivationMode activations = kDefaultActivationMode;
+    // Whether its chains may stop themselves (--stop-chains, SpeculativeOptions::stop_chains).
+    bool stop_chains = true;
     // Its PCI product id (DeviceClass::pci_device_id; 0: unknown), by which the dispatch's rules
     // know a board: a joint verify is priced at the routes they give it.
     std::uint32_t pci_device_id = 0;
+    // Whether the start's chats think where a request does not say: its model's template, or the
+    // server's own switch (product::chats_think).
+    bool thinks = true;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

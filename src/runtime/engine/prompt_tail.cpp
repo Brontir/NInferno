@@ -32,6 +32,7 @@ struct Probe {
     // A cache capture the program places off the prompt's static frontiers (on the 64-token grid
     // below the message's end, neutral_frontier.h).
     bool off_grid_capture = false;
+    bool thinks           = true;
 };
 
 Probe probe(const models::qwen3_5::Frontend& frontend, int words) {
@@ -56,6 +57,7 @@ Probe probe(const models::qwen3_5::Frontend& frontend, int words) {
     const auto tokens = static_cast<std::uint32_t>(prompt.token_ids.size());
     const std::span<const std::uint32_t> frontiers(prompt.identity.rewrite_execution_frontiers);
     Probe out;
+    out.thinks = prepared.summary().thinking();
     for (const std::uint32_t f : frontiers) {
         if (f < tokens) { out.tail.insert(tokens - f); }
     }
@@ -74,7 +76,7 @@ Probe probe(const models::qwen3_5::Frontend& frontend, int words) {
     return out;
 }
 
-std::uint32_t count_tail_calls(const models::qwen3_5::Frontend& frontend, bool prefix_reuse) {
+PromptShape shape_of(const models::qwen3_5::Frontend& frontend, bool prefix_reuse) {
     // Two message lengths: a frontier inside the generation prompt keeps its distance from the end.
     const Probe a = probe(frontend, 300);
     const Probe b = probe(frontend, 701);
@@ -86,13 +88,14 @@ std::uint32_t count_tail_calls(const models::qwen3_5::Frontend& frontend, bool p
     // chunk stops there and the remainder, 17 to 80 tokens, is one more call: a weight read like
     // the tail's. At most one prompt in 64 ends on the grid; none is captured without prefix reuse.
     const bool split = prefix_reuse && (a.off_grid_capture || b.off_grid_capture);
-    return static_cast<std::uint32_t>(both.size()) + (split ? 1U : 0U);
+    return {.tail_calls = static_cast<std::uint32_t>(both.size()) + (split ? 1U : 0U),
+            .thinks     = a.thinks};
 }
 
 } // namespace
 
-std::uint32_t prompt_tail_calls(const std::filesystem::path& artifact,
-                                const std::filesystem::path& chat_template, bool prefix_reuse) {
+PromptShape prompt_shape(const std::filesystem::path& artifact,
+                         const std::filesystem::path& chat_template, bool prefix_reuse) {
     const std::string type = artifact_model_type(artifact);
     if (type == "qwen3_5_text" || type == "qwen3_5_moe_text") {
         const artifact::Reader reader(artifact);
@@ -111,13 +114,13 @@ std::uint32_t prompt_tail_calls(const std::filesystem::path& artifact,
         options.vision_enabled     = false;
         options.vision_component   = reader.directory().components.contains("vision");
         options.max_context        = 4096;
-        return count_tail_calls(models::qwen3_5::make_frontend(resources, options), prefix_reuse);
+        return shape_of(models::qwen3_5::make_frontend(resources, options), prefix_reuse);
     }
-    return prompt_tail_calls_of_files(read_hf_text_files(artifact), chat_template, prefix_reuse);
+    return prompt_shape_of_files(read_hf_text_files(artifact), chat_template, prefix_reuse);
 }
 
-std::uint32_t prompt_tail_calls_of_files(const HfTextFiles& files,
-                                         const std::filesystem::path& chat_template, bool prefix_reuse) {
+PromptShape prompt_shape_of_files(const HfTextFiles& files,
+                                  const std::filesystem::path& chat_template, bool prefix_reuse) {
     models::qwen3_5::FrontendResources resources{
         .tokenizer_json         = files.tokenizer_json,
         .tokenizer_config_json  = files.tokenizer_config_json,
@@ -129,14 +132,14 @@ std::uint32_t prompt_tail_calls_of_files(const HfTextFiles& files,
     options.chat_template_path = chat_template;
     models::qwen3_5::apply_hf_text_options(options);
     options.max_context = 4096;
-    return count_tail_calls(models::qwen3_5::make_frontend(resources, options), prefix_reuse);
+    return shape_of(models::qwen3_5::make_frontend(resources, options), prefix_reuse);
 }
 
-std::optional<std::uint32_t> prompt_tail_calls_or_warn(const std::filesystem::path& artifact,
-                                                       const std::filesystem::path& chat_template,
-                                                       bool prefix_reuse) {
+std::optional<PromptShape> prompt_shape_or_warn(const std::filesystem::path& artifact,
+                                                const std::filesystem::path& chat_template,
+                                                bool prefix_reuse) {
     try {
-        return prompt_tail_calls(artifact, chat_template, prefix_reuse);
+        return prompt_shape(artifact, chat_template, prefix_reuse);
     } catch (const std::exception& error) {
         std::cerr << "ninferno: the prefill's tail calls of " << artifact.string()
                   << " are not counted (priced as none): " << error.what() << '\n';
@@ -144,15 +147,15 @@ std::optional<std::uint32_t> prompt_tail_calls_or_warn(const std::filesystem::pa
     }
 }
 
-std::optional<std::uint32_t> prompt_tail_calls_of_files_or_warn(const HfTextFiles& files,
-                                                                std::string_view what,
-                                                                const std::filesystem::path& chat_template,
-                                                                bool prefix_reuse) {
+std::optional<PromptShape> prompt_shape_of_files_or_warn(const HfTextFiles& files,
+                                                         std::string_view what,
+                                                         const std::filesystem::path& chat_template,
+                                                         bool prefix_reuse) {
     // No template of the files' own and none served in its place: nothing to count, and nothing
     // wrong to say (the conversion takes the base model's).
     if (files.chat_template_jinja.empty() && chat_template.empty()) { return std::nullopt; }
     try {
-        return prompt_tail_calls_of_files(files, chat_template, prefix_reuse);
+        return prompt_shape_of_files(files, chat_template, prefix_reuse);
     } catch (const std::exception& error) {
         std::cerr << "ninferno: the prefill's tail calls of " << what
                   << " are not counted (priced as none): " << error.what() << '\n';

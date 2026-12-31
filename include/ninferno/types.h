@@ -299,6 +299,9 @@ struct SpeculativeOptions {
     // (ExecutionOptions::speculation) keeps to it.
     bool stop_chains = true;
     std::vector<SureChains> sure_chains;
+    // Each request's result keeps its rounds of chains that stopped themselves
+    // (SpeculativeStats::chains): for the tune, which replays them at other floors.
+    bool keep_chains           = false;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the
@@ -1561,6 +1564,12 @@ struct GenerationEngineTiming {
     std::uint64_t control_units                 = 0;
 };
 
+// A round whose chain stopped itself, as SpeculativeOptions::keep_chains keeps it.
+struct ChainRound {
+    std::uint32_t accepted = 0;
+    std::vector<float> chances; // what the drafter gave each draft of the chain, in order
+};
+
 struct SpeculativeStats {
     SpeculativeBackend backend    = SpeculativeBackend::None;
     bool enabled                  = false;
@@ -1622,6 +1631,7 @@ struct SpeculativeStats {
     // plain decode, and the depth it speculated at last (draft_window when it never stepped).
     std::uint32_t step_downs        = 0;
     std::uint32_t final_draft_window = 0;
+    std::vector<ChainRound> chains; // SpeculativeOptions::keep_chains
 };
 
 struct ThinkingBudgetStats {
