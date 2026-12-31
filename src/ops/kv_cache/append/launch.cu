@@ -13,6 +13,15 @@ namespace {
 
 constexpr int kBlock = 256;
 
+template <class Launch>
+void launch_fp8_rows(std::int64_t rows, std::int64_t batches, Launch launch) {
+    // At most two two-warp CTAs per SM. Each head occupies one full warp.
+    if (rows * batches <= 4LL * device_class().sms)
+        launch.template operator()<2>();
+    else
+        launch.template operator()<kBlock / 32>();
+}
+
 // Each warp owns an entire token-head. Give small grids a CTA per two rows,
 // bounded by one CTA per SM. A partial eight-warp CTA rarely benefits.
 int int8_append_warps(std::int64_t rows, std::int64_t batch) {
@@ -43,17 +52,20 @@ void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, Cach
                     static_cast<__half*>(cache_k_scale.data),
                     static_cast<__half*>(cache_v_scale.data), tokens);
         } else {
-            constexpr int FillWarps       = kBlock / 32;
             const std::int64_t fill_units = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
-            const int fill_grid =
-                static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(FillWarps)));
-            kv_cache_append_full_fp8_kernel<Geometry, Metadata><<<fill_grid, kBlock, 0, stream>>>(
-                static_cast<const __nv_bfloat16*>(k.data),
-                static_cast<const __nv_bfloat16*>(v.data),
-                static_cast<const std::int32_t*>(positions.data), metadata,
-                static_cast<std::uint8_t*>(cache_k.data), static_cast<std::uint8_t*>(cache_v.data),
-                static_cast<__half*>(cache_k_scale.data), static_cast<__half*>(cache_v_scale.data),
-                tokens);
+            launch_fp8_rows(fill_units, 1, [&]<int FillWarps>() {
+                const int fill_grid =
+                    static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(FillWarps)));
+                kv_cache_append_full_fp8_kernel<Geometry, FillWarps, Metadata>
+                    <<<fill_grid, FillWarps * 32, 0, stream>>>(
+                        static_cast<const __nv_bfloat16*>(k.data),
+                        static_cast<const __nv_bfloat16*>(v.data),
+                        static_cast<const std::int32_t*>(positions.data), metadata,
+                        static_cast<std::uint8_t*>(cache_k.data),
+                        static_cast<std::uint8_t*>(cache_v.data),
+                        static_cast<__half*>(cache_k_scale.data),
+                        static_cast<__half*>(cache_v_scale.data), tokens);
+            });
         }
         CUDA_CHECK(cudaGetLastError());
         return;
@@ -314,16 +326,18 @@ void kv_cache_append_batch_launch(const Tensor& k, const Tensor& v, const Tensor
         }
         if (cache.storage == KvCacheStorage::Fp8E4M3Row256 && k.ne[3] > 1) {
             const auto append = [&]<class Geometry>() {
-                const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, 8), 1, k.ne[3]);
-                kv_cache_append_full_fp8_batch_kernel<Geometry, Masked>
-                    <<<grid, kBlock, 0, stream>>>(
-                        static_cast<const __nv_bfloat16*>(k.data),
-                        static_cast<const __nv_bfloat16*>(v.data),
-                        static_cast<const std::int32_t*>(positions.data), metadata,
-                        static_cast<std::uint8_t*>(cache.k_pages.data),
-                        static_cast<std::uint8_t*>(cache.v_pages.data),
-                        static_cast<__half*>(cache.k_scale_pages.data),
-                        static_cast<__half*>(cache.v_scale_pages.data), k.ne[2]);
+                launch_fp8_rows(k.ne[2] * Geometry::KVHeads, k.ne[3], [&]<int Warps>() {
+                    const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, Warps), 1, k.ne[3]);
+                    kv_cache_append_full_fp8_batch_kernel<Geometry, Warps, Masked>
+                        <<<grid, Warps * 32, 0, stream>>>(
+                            static_cast<const __nv_bfloat16*>(k.data),
+                            static_cast<const __nv_bfloat16*>(v.data),
+                            static_cast<const std::int32_t*>(positions.data), metadata,
+                            static_cast<std::uint8_t*>(cache.k_pages.data),
+                            static_cast<std::uint8_t*>(cache.v_pages.data),
+                            static_cast<__half*>(cache.k_scale_pages.data),
+                            static_cast<__half*>(cache.v_scale_pages.data), k.ne[2]);
+                });
             };
             if (k.ne[1] == KVCacheAppendD256Kv4::KVHeads)
                 append.template operator()<KVCacheAppendD256Kv4>();

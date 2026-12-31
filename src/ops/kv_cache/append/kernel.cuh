@@ -121,7 +121,54 @@ __global__ void kv_cache_append_full_bf16_kernel(const __nv_bfloat16* __restrict
     store_vec(&cache_v[cache_off], v_value);
 }
 
-template <typename Geometry, typename Metadata>
+template <typename Geometry>
+__device__ __forceinline__ void
+kv_cache_append_fp8_dual_row(const __nv_bfloat16* __restrict__ k,
+                             const __nv_bfloat16* __restrict__ v,
+                             std::uint8_t* __restrict__ cache_k, std::uint8_t* __restrict__ cache_v,
+                             __half* __restrict__ scale_k, __half* __restrict__ scale_v, int token,
+                             int kv_head, int physical_page, int page_off, int lane) {
+    // V can start its maximum while the independent K butterfly is in flight.
+    float keys[8], values[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const auto src = kv_cache_fp8_src_index<Geometry>(kv_head, lane + 32 * i, token);
+        keys[i]        = __bfloat162float(k[src]);
+        values[i]      = __bfloat162float(v[src]);
+    }
+    normalized_hadamard_d256_inplace(keys, lane);
+    const auto quant = [](const float (&x)[8]) {
+        float maximum = 0.0F;
+#pragma unroll
+        for (float a : x) { maximum = fmaxf(maximum, fabsf(a)); }
+        return kv_cache_fp8_quant_params(fp8_row_max(maximum));
+    };
+    const auto vq = quant(values);
+    const auto kq = quant(keys);
+    // Convert pairs without imposing a new alignment or adjacency contract on the cache.
+    const auto store = [&](const float (&x)[8], float inv, std::uint8_t* dst) {
+#pragma unroll
+        for (int i = 0; i < 8; i += 2) {
+            const auto idx =
+                kv_cache_fp8_code_index<Geometry>(physical_page, kv_head, lane + 32 * i, page_off);
+            const auto pair =
+                inv == 0.0F ? 0
+                            : __nv_cvt_float2_to_fp8x2(make_float2(x[i] * inv, x[i + 1] * inv),
+                                                       __NV_SATFINITE, __NV_E4M3);
+            dst[idx]      = static_cast<std::uint8_t>(pair);
+            dst[idx + 32] = static_cast<std::uint8_t>(pair >> 8);
+        }
+    };
+    store(values, vq.inverse_scale, cache_v);
+    store(keys, kq.inverse_scale, cache_k);
+    if (lane == 0) {
+        const auto idx = kv_cache_fp8_scale_index<Geometry>(physical_page, kv_head, page_off);
+        scale_v[idx]   = vq.scale;
+        scale_k[idx]   = kq.scale;
+    }
+}
+
+template <typename Geometry, int Warps, typename Metadata>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_fp8_kernel(const __nv_bfloat16* __restrict__ k,
                                          const __nv_bfloat16* __restrict__ v,
@@ -130,7 +177,6 @@ __launch_bounds__(256) __global__
                                          std::uint8_t* __restrict__ cache_v,
                                          __half* __restrict__ scale_k, __half* __restrict__ scale_v,
                                          std::int32_t width) {
-    constexpr int Warps         = 8;
     constexpr unsigned FullMask = 0xffffffffU;
     const int tokens            = metadata.valid_tokens(width);
     const int warp              = static_cast<int>(threadIdx.x) >> 5;
@@ -145,12 +191,19 @@ __launch_bounds__(256) __global__
     const std::int32_t* block_table = metadata.block_table();
     int physical_page               = lane == 0 ? paged_kv_physical_page(block_table, position) : 0;
     physical_page                   = __shfl_sync(FullMask, physical_page, 0);
-    kv_cache_append_full_fp8_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token, kv_head,
-                                           physical_page, position & kPagedKVPageMask, lane);
+    if constexpr (Warps == 2) {
+        kv_cache_append_fp8_dual_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token,
+                                               kv_head, physical_page, position & kPagedKVPageMask,
+                                               lane);
+    } else {
+        kv_cache_append_full_fp8_row<Geometry>(k, v, cache_k, cache_v, scale_k, scale_v, token,
+                                               kv_head, physical_page, position & kPagedKVPageMask,
+                                               lane);
+    }
 }
 
 // Independent request rows share physical planes, but select separate input and table rows.
-template <typename Geometry, bool Masked>
+template <typename Geometry, int Warps, bool Masked>
 __launch_bounds__(256) __global__
     void kv_cache_append_full_fp8_batch_kernel(const __nv_bfloat16* k, const __nv_bfloat16* v,
                                                const std::int32_t* positions,
@@ -162,7 +215,7 @@ __launch_bounds__(256) __global__
     metadata.table_rows += batch;
     if constexpr (Masked) metadata.valid_columns += batch;
     const int tokens = metadata.valid_tokens(width);
-    const int unit   = blockIdx.x * 8 + (threadIdx.x >> 5);
+    const int unit   = blockIdx.x * Warps + (threadIdx.x >> 5);
     if (unit >= tokens * Geometry::KVHeads) return;
     const int token         = unit / Geometry::KVHeads;
     const int kv_head       = unit % Geometry::KVHeads;
@@ -172,9 +225,15 @@ __launch_bounds__(256) __global__
     const auto* table       = metadata.block_table();
     int page                = lane == 0 ? paged_kv_physical_page(table, position) : 0;
     page                    = __shfl_sync(0xffffffffU, page, 0);
-    kv_cache_append_full_fp8_row<Geometry>(k + input_offset, v + input_offset, cache_k, cache_v,
-                                           scale_k, scale_v, token, kv_head, page,
-                                           position & kPagedKVPageMask, lane);
+    if constexpr (Warps == 2) {
+        kv_cache_append_fp8_dual_row<Geometry>(k + input_offset, v + input_offset, cache_k, cache_v,
+                                               scale_k, scale_v, token, kv_head, page,
+                                               position & kPagedKVPageMask, lane);
+    } else {
+        kv_cache_append_full_fp8_row<Geometry>(k + input_offset, v + input_offset, cache_k, cache_v,
+                                               scale_k, scale_v, token, kv_head, page,
+                                               position & kPagedKVPageMask, lane);
+    }
 }
 
 template <typename Geometry, typename Metadata>

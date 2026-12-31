@@ -5241,6 +5241,38 @@ latency variant in kernel facts. The fit keeps its original inputs
 until a new race. The numbers above concern one projection only.
 
 
+### D256 E4M3 append conversion and row maxima (29.12)
+
+- **Gap.** Rotated K and unrotated V share one lane owner per eight elements. The
+  scalar expression issues sixteen independent E4M3 conversions, sixteen byte
+  stores and two serial chains of eight maxima per lane. The calls appear in
+  the Qwen3.8 27B verify graph even when the prompt path is tiled.
+- **Law.** Use eight two-output conversions without changing the half-scale
+  boundary. Compare a balanced local maximum, a packed output with the stride-one
+  K butterfly computed in registers, and concurrent V work. Preserve the float
+  butterfly order and the canonical positive zero for an all-zero scale.
+- **Prediction.** 5..10% less time at T4..32 when the converter or dependency
+  chain is visible. Check 2- and 8-warp scalar controls. Gains from the grid
+  alone are not a second optimization. Require byte equality including signed zero,
+  scales, guards and masked positions, and >=1.05x on multiple boards against the
+  better applicable control. Keep any software fallback with no evidence of gain.
+- **One-wave trial.** On RTX 4070 Ti, T=8, the one-request real call lost
+  29.39 to 32.62 us for 16 appends. Keep this failure in the comparison. The
+  isolated second wave was also faster than the separate two-warp control.
+  Test a second wave against the original call and the two-warp control,
+  without modifying arithmetic. Repeat the one-request case in reverse order.
+- **Measured.** The short flat and batched writers give a block to two rows
+  up to two blocks per SM. Loading both planes before the K transform and
+  converting pairs retained all cache bytes. On 1,190 active cases across ten
+  GPUs the geometric mean was 1.100x against the faster of the stock and
+  two-warp scalar controls (1,181 at least 1.05x). The long flat and tiled
+  writers stay unchanged. One Qwen3.8 27B request on RTX 4070 Ti repeated
+  in both orders took 29.46 to 24.75 us per 16 appends (median of four
+  starts each). Whole decode was within 0.5% on all three GPUs.
+- **Recheck.** After the INT8 grid change, another seed with the production FP8
+  kernels on an RTX 4090 took 1.602 to 1.342 us (fastest control 1.460 us).
+  All 144 active shapes beat that control by 5% or more. This measures the writer.
+
 ### D256 G64 signed append on short and batched rows (29.12)
 
 - **Gap.** One warp per head, 1..32 columns. Each warp issues sixteen BF16 reads and
