@@ -5840,6 +5840,59 @@ This retains the selector's existing price for GGML preparation.
   1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
   live steps measured 1.035× and 1.024×. Smaller groups can gain
   little or lose slightly. There is no change to the native path.
+### Process complete paired slabs on the split-K IQ3_XXS A16 gate
+
+- **Regime.** Qwen4 35B A3B UD-IQ3_XXS, exact mode, grouped A16
+  GateUp, 16 rows and eight warps along K, one subtile. H=2048
+  gives 16 K steps of 128, two per warp. The current grouped GEMM
+  tests partial rows, partial K steps, alternating loads and the
+  run-time subtile divisor. The short Down path works on one K
+  warp and is not applicable.
+- **Law.** A complete slab covers 8 × 2 × 128 weights per row.
+  Issue both steps before either is consumed, keep the same MMA
+  accumulation and remove the partial-case guards. Each of the 8
+  warps produces 2 × 4 × 32 FP32 values. The last 7 currently store
+  these in shared memory and only the first warp adds and projects
+  all columns. Test redistributing the final reads and activation to
+  one warp per pair of live columns. A stride of 33 places the four
+  values of each 8-lane row group on distinct shared banks. Retain
+  the order warp 0, then +warp 1 through +warp 7. Reuse BB's direct
+  masks as a separate control, with one table word per thread.
+- **Prediction before timing.** Expect 1.08–1.25× from guaranteed
+  complete slabs and direct masks, with an additional 0.96–1.12×
+  from spreading the final reduction. Test both separately and
+  together. A paired full-K slab can increase register demand. Gate
+  on no byte mismatches with the exact production kernel, selected
+  scalar reference outputs and a geometric mean of 1.05× on two
+  devices over all primary scatter T=2,4,8,12,16,24,32. Check
+  concentrated routing and other eligible shapes before merging.
+  Do not change any route or the ordered reduction.
+- **Measured.** The combined kernel exceeded the prediction on some
+  cards. At K=2048, F=512, 256 experts, top 8, use Qwen4 35B A3B
+  UD-IQ3_XXS block 0 gate and up weights, fragment order. Activations
+  and assignments are synthetic. Stock is the selected 1×8 split-K
+  A16 `moe_gemm_kernel` at e06a7eb41. For each primary T above, take
+  the median of 11 paired ABBA/BAAB CUDA Graph event samples, then
+  the geometric mean across T. Ratios use the paired samples.
+  The minimum is over all 360 confirmation groups per GPU.
+
+  | GPU | Stock µs | Combined µs | Speedup | Minimum |
+  |---|---:|---:|---:|---:|
+  | RTX 3090 | 142.19 | 82.94 | 1.716× | 1.381× |
+  | RTX 4080S | 115.63 | 81.54 | 1.418× | 1.261× |
+  | RTX 4090 | 76.67 | 61.15 | 1.254× | 1.115× |
+  | RTX 5090 | 55.23 | 42.36 | 1.304× | 1.098× |
+
+  A new seed covered both weight orders and direct and relocated
+  banks, scattered, repeated and 48-expert routing, T=1–64 and a
+  second synthetic shape K=4096, F=384. Checks through T=257 include
+  sparse expert IDs. Across 4 GPUs, 11,568 byte comparisons of
+  baseline and alternatives passed, with sampled FP64 reference
+  checks. The reduction stores 8,448 instead of 7,168 shared bytes.
+  On sm_120a the new kernels spilled 8–16 bytes each way. Only
+  complete one-subtile jobs on this A16 schedule are eligible.
+  These measurements cover the kernel only.
+
 ### BB. Factor the grouped IQ3_XXS operand table into magnitudes and signs
 
 - **Regime.** Qwen4 35B UD-IQ2_XXS on RTX 4060 Ti, T=24. Eight

@@ -2444,7 +2444,7 @@ int check_router_route() {
 }
 
 // Keep the gate and down schedules and K order. Two sub-tiles per
-// job force the original down decoder at otherwise identical geometry.
+// job force the generic decoder at otherwise identical geometry.
 int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label + " full block")) return 0;
     namespace moe   = ops::detail::moe;
@@ -2460,7 +2460,7 @@ int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
         const auto label = c.label + " full block T=" + std::to_string(t);
         failures += compare_run(c, l, x, {}, 0, t, run, a8_stages(c, plan), label);
         if (ref.out != run.out) {
-            std::cerr << label << ": bytes differ from the original down decoder\n";
+            std::cerr << label << ": bytes differ from the two-subtile A16 plan\n";
             ++failures;
         }
     }
@@ -4236,6 +4236,34 @@ int main(int argc, char** argv) {
                     std::cerr << "nvfp4: an expert of 200 rows moved alone\n";
                     ++failures;
                 }
+            }
+            // The one-subtile plan takes the complete IQ3_XXS GateUp slab.
+            // Compare with the generic split-K path and the FP64 reference.
+            for (const int k : {2048, 4096}) {
+                Case c{};
+                c.label   = "IQ3_XXS gate K" + std::to_string(k);
+                c.hidden  = k;
+                c.inter   = k == 2048 ? 512 : 256;
+                c.experts = 4;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = QType::GGML_IQ3_XXS;
+                c.down                   = QType::GGML_Q4_K;
+                c.frag_experts           = k == 2048;
+                c.expert_bias            = k == 4096;
+                c.config.activation =
+                    c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+                c.config.gate_up_layout = c.expert_bias ? ops::MoeGateUpLayout::Interleaved
+                                                        : ops::MoeGateUpLayout::Concatenated;
+                c.epilogue              = ops::MoeEpilogue::Store;
+                {
+                    const ops::ScopedInvariantRoutes invariant(true);
+                    failures += check_iq3xxs_block(c, 759U);
+                }
+                // The relocation fixture fills all twelve device-cache slots.
+                c.experts = 64;
+                c.top_k = c.config.top_k = 4;
+                failures +=
+                    check_relocation(c, 761U, {1, 8, 17}, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
             }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.

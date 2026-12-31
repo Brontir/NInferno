@@ -1,26 +1,15 @@
 #pragma once
 
-// IQ3_XXS grouped register MMA Down, published and fragment banks.
-#include "ops/moe/moe_gemm.cuh"
+// IQ3_XXS grouped register MMA GateUp and Down, published and fragment banks.
+#include "ops/moe/moe_iq3_gate.cuh"
 
 namespace ninferno::ops::detail::moe {
 
 using Iq3DownTile = generic::RmmaSchedule<4, 1, 1, 1>;
 
 template <class Base>
-struct Iq3DownSigns : Base {
+struct Iq3Signs : Base {
     using Run = typename Base::Run;
-    static_assert(Base::kTableWords == 2 * Iq3DownTile::kThreads);
-
-    // Keep the grid's two loads in flight together. Each CTA still
-    // stages the original 256 words, with the original barrier.
-    __device__ static __forceinline__ void stage() {
-        const unsigned tid = threadIdx.x;
-        const unsigned a   = generic::ggml_iq::kIq3xxsGrid[tid];
-        const unsigned b   = generic::ggml_iq::kIq3xxsGrid[Iq3DownTile::kThreads + tid];
-        Base::table()[tid] = a;
-        Base::table()[Iq3DownTile::kThreads + tid] = b;
-    }
 
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
         const unsigned idx = ((j < 4 ? r.idx.x : r.idx.y) >> (8 * (j & 3))) & 0xffU;
@@ -34,6 +23,21 @@ struct Iq3DownSigns : Base {
         // can carry from the lower copy into the upper one.
         lo ^= (v * 0x40008000U) & 0x80008000U;
         hi ^= (v * 0x10002000U) & 0x80008000U;
+    }
+};
+
+template <class Base>
+struct Iq3DownSigns : Iq3Signs<Base> {
+    static_assert(Base::kTableWords == 2 * Iq3DownTile::kThreads);
+
+    // Keep the grid's two loads in flight together. Each CTA still
+    // stages the original 256 words, with the original barrier.
+    __device__ static __forceinline__ void stage() {
+        const unsigned tid = threadIdx.x;
+        const unsigned a   = generic::ggml_iq::kIq3xxsGrid[tid];
+        const unsigned b   = generic::ggml_iq::kIq3xxsGrid[Iq3DownTile::kThreads + tid];
+        Base::table()[tid] = a;
+        Base::table()[Iq3DownTile::kThreads + tid] = b;
     }
 };
 
@@ -108,6 +112,7 @@ __global__ __launch_bounds__(Iq3DownTile::kThreads, 5) void iq3xxs_down(GemmArgs
 template <class Base>
 void launch_iq3xxs_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                        cudaStream_t stream) {
+    if (launch_iq3_gate<Iq3Signs<Base>>(stage, schedule, args, grid, stream)) return;
     if (stage == Stage::Down && args.sub_tiles == 1) {
         const auto tile = schedule_info(schedule);
         if (tile.warps_m == Iq3DownTile::kWarpsM && tile.warps_k == Iq3DownTile::kWarpsK &&
