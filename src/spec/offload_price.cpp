@@ -257,10 +257,13 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     p.portable.reset();
     select(p, served);
     const ServedChoices runs = engine_runs(p);
-    const bool drafts        = runs.overall.config.enabled() || runs.thinking.config.enabled() ||
-                        runs.non_thinking.config.enabled();
-    if (drafts && price.plain_fraction > price.cache_fraction &&
-        drafter_start_gain(p, runs, facts, price, plain, units) < 1) {
+    p.drafter_start          = 0;
+    if ((runs.overall.config.enabled() || runs.thinking.config.enabled() ||
+         runs.non_thinking.config.enabled()) &&
+        price.plain_fraction > price.cache_fraction) {
+        p.drafter_start = drafter_start_gain(p, runs, facts, price, plain, units);
+    }
+    if (p.drafter_start > 0 && p.drafter_start < 1) {
         served.min_gain = std::numeric_limits<double>::infinity();
         p.served.reset();
         p.portable.reset();

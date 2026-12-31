@@ -615,6 +615,12 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     if (!joint.empty()) {
         std::fprintf(stderr, "speculation | expert offload: joint gains %s\n", joint.c_str());
     }
+    if (profile.drafter_start > 0) {
+        std::fprintf(stderr,
+                     "speculation | expert offload: a start with the drafter serves %.2f of one "
+                     "without it, whose cache holds %.0f %% of the experts\n",
+                     profile.drafter_start, 100 * price.plain_fraction);
+    }
 }
 
 const product::SpeculationSubject& GenerationService::speculation_subject() {

@@ -268,6 +268,10 @@ struct Profile {
     // share of the misses at two requests, the step's growth at eight), every error towards the
     // deeper verify. Not written to a profile file.
     double load_min_gain = 1.0;
+    // Under the expert offload: what a start with the drafter serves over one without it, whose
+    // cache holds more of the experts (price_expert_offload); 0: not weighed. Below 1 the profile
+    // is plain. Not written to a profile file.
+    double drafter_start = 0;
     // The deepest a load bound may run at each count (empty: any): where the expert offload priced
     // the profile, the bounds it had without the offload (price_expert_offload). The misses add to
     // a deeper verify's round more than to a shallower one's, so no count drafts deeper with them;
