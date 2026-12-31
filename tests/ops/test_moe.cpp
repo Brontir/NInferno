@@ -2831,7 +2831,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             check(cudaMemset(arena.p, 0xcc, lent * slot_bytes), "written over");
             tiled(l, "five slots lent");
             // Nor does a short call between the wide ones take them: it admits nothing.
-            dc.admit_assignments = 0;
+            dc.lent = true;
             for (std::size_t i = 0; i < calls.size(); ++i) {
                 const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
                 const auto p  = plan_of(calls[i]);
@@ -2842,7 +2842,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                     ++failures;
                 }
             }
-            dc.admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+            dc.lent = false;
             std::vector<unsigned char> held(lent * slot_bytes);
             check(cudaMemcpy(held.data(), arena.p, held.size(), cudaMemcpyDeviceToHost), "lent");
             if (std::ranges::count(held, 0xcc) != static_cast<std::ptrdiff_t>(held.size())) {
@@ -2883,6 +2883,25 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                       << after[0] - before[0] << " admitting and " << after[4] - before[4]
                       << " wider calls (want 1, 0)\n";
             ++failures;
+        }
+        // A round of a decode admits at any width, a prompt's wide call does not.
+        if (const std::int32_t t = calls.back().t; t * c.config.top_k > dc.admit_assignments) {
+            for (const bool prompt : {false, true}) {
+                before = after;
+                const ops::ScopedPrefillRoutes profile(prompt);
+                const auto p = plan_of({t, false});
+                (void)run_op(c, l, x, 0, t, residual, &p);
+                check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost),
+                      "stats");
+                if (after[0] != before[0] + (prompt ? 0 : 1) ||
+                    after[4] != before[4] + (prompt ? 1 : 0)) {
+                    std::cerr << c.label
+                              << " device cache: " << (prompt ? "a prompt's" : "a round's")
+                              << " call of " << t << " rows counted as " << after[0] - before[0]
+                              << " admitting and " << after[4] - before[4] << " wider calls\n";
+                    ++failures;
+                }
+            }
         }
         std::vector<int> got_slot(experts), got_expert(slots);
         std::vector<unsigned long long> got_stats(8);
