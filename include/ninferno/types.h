@@ -1761,6 +1761,9 @@ struct GenerationResult {
     std::optional<std::string> matched_stop_string;
     std::uint32_t reused_prompt_tokens = 0;
     PrefixReusePath prefix_reuse_path  = PrefixReusePath::Root;
+    // Times the request left its lane for want of KV pages and resumed from its text
+    // (EngineOptions::kv_lease_window).
+    std::uint32_t preemptions = 0;
     MaterializationDiagnostics materialization;
     GenerationTimings timings;
     GenerationEngineTiming engine_timing;

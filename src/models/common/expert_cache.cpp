@@ -31,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 
 } // namespace
 
-ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
+ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only,
+                         std::size_t bytes, bool cpu_asked,
                          const artifact::MaterializedArtifact* backing, bool relu2,
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
@@ -320,10 +321,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         prestage_.fork       = prestage_events_[0];
         prestage_.join       = prestage_events_[1];
         prestage_.stream     = prestage_stream_;
+        // None for a block that computes no experts in a prompt's call: nobody would take the
+        // copies, and the next round's graph would read the staging while they write it.
+        const std::size_t computed = layers_.size() - std::min(keys_only, layers_.size());
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             auto* w          = layers_[i].weights;
             w->prestage      = &prestage_;
-            w->prestage_next = i + 1 < layers_.size() ? layers_[i + 1].weights : nullptr;
+            w->prestage_next = i + 1 < computed ? layers_[i + 1].weights : nullptr;
         }
     }
     // The device-side cache (ops::MoeDeviceCache): a staged call admits the misses it copies,
@@ -512,6 +516,11 @@ void ExpertCache::take_back(cudaStream_t stream) {
 
 void ExpertCache::between_rounds(cudaStream_t stream) {
     if (stats_host_ == nullptr) { return; } // no call is staged (place_banks)
+    if (prestage_.pending != nullptr) {
+        // A prompt call that ended early, or one of a request without the drafter.
+        CUDA_CHECK(cudaStreamWaitEvent(stream, prestage_.join, 0));
+        prestage_.pending = nullptr;
+    }
     ++round_;
     // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
     // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.

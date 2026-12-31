@@ -1006,6 +1006,7 @@ private:
                                       : request->output.reasoning_tokens();
         result.reasoning_span_tokens   = request->output.reasoning_span_tokens();
         result.finish_reason           = reason;
+        result.preemptions             = request->preemptions;
         result.matched_stop_string     = request->output.matched_stop_string();
         result.timings.prepare_seconds = request->prepare_seconds;
         if (request->begin) {
@@ -1403,6 +1404,12 @@ private:
                 };
                 finish_reasons[row] = decision.finish_reason;
                 continuations[row]  = decision.continuation;
+            }
+            // A cancellation waits for the end of an open transaction (snapshot_cancellations). A
+            // fault cannot: the round is computed and its row commits nothing.
+            if (std::any_of(releases.begin(), releases.end(),
+                            [](RowRelease release) { return release != RowRelease::None; })) {
+                finish_context_transaction();
             }
             generated_staged = true;
             for (std::size_t row = 0; row < row_count; ++row) {
@@ -1918,6 +1925,17 @@ private:
                 throw std::logic_error("unknown resource transaction outcome");
             },
             std::move(outcome));
+    }
+
+    // Waits for the end of the open resource transaction, if any: the copies of an admission or of
+    // a capture, a few milliseconds.
+    void finish_context_transaction() {
+        while (instance_.program->has_context_transaction()) {
+            (void)progress_context_transaction(false);
+            if (instance_.program->has_context_transaction()) {
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        }
     }
 
     [[nodiscard]] AdmissionProgress
@@ -2459,6 +2477,7 @@ private:
         request->model_state            = EngineRequestState::Waiting;
         request->deadline               = Clock::time_point::max();
         request->resumed                = true;
+        ++request->preemptions;
         std::fprintf(stderr,
                      "[engine] KV leases cannot grow: the request of lane %u leaves its lane "
                      "after %zu tokens and resumes later\n",

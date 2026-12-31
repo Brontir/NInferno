@@ -99,7 +99,7 @@ class Shape(unittest.TestCase):
                 d["schema"] = schema
                 self.assertTrue(validate.validate(d, releases=RELEASES)["file"].startswith("rejected: R0"))
         d = released()
-        d["schema"] = "ninferno-user-run/1.5"
+        d["schema"] = "ninferno-user-run/1.6"
         self.assertIn("newer than this validator knows", validate.validate(d)["file"])
 
     def test_unknown_keys_are_refused(self):
@@ -355,21 +355,37 @@ class Kld(unittest.TestCase):
         def report(*args, kld_out=None, kld=None, **kw):
             out = {"corpus": {"id": CORPUS_ID, "mode": "quick"}, "overall": {"perplexity": 5.0}}
             if kld:
-                out["kld"] = {"overall": {"mean_kld": 0.0029, "top1_agreement": 0.986, "p99_kld": 0.05}}
+                out["kld"] = {"overall": {"mean_kld": 0.0029, "top1_agreement": 0.986, "p99_kld": 0.05,
+                                          "worst_token": {"nats": 1.5, "stream": "s", "position": 7,
+                                                          "token": 1, "reference_token": 2}}}
             return out
         plan = {"value": "fp8", "kld": 0.0028, "measured": True, "transferred": False}
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(measure, "prepare", return_value=("m.ninferno", None)), \
                 mock.patch.object(measure, "perplexity", side_effect=report), \
                 mock.patch.object(measure, "plan_term", return_value=plan), \
+                mock.patch.object(measure, "start_pair", return_value=("fp8", "fast")), \
                 contextlib.redirect_stdout(io.StringIO()):
             run = measure.kld_run("serve", "ppl", {"id": "q9", "repo": "org/m", "quant": "Q4_K_M"}, 0, Path(d))
         self.assertNotIn("error", run)
         self.assertEqual(run["reference"]["corpus"], validate.kld_corpus())
         rows = self.rows(run)
-        self.assertEqual(len(rows), len(measure.KLD_SWITCHES))
+        self.assertEqual(len(rows), len(measure.KLD_SWITCHES) + 1)
+        self.assertEqual((rows[-1]["metric"], rows[-1]["worst_token"]), ("kld pair fp8+fast", 1.5))
+        self.assertNotIn("note", rows[-1])
         self.assertTrue(all(r["status"] == "accepted" for r in rows), rows)
         self.assertTrue(rows[1]["verdict"].startswith("confirms"))
+
+    def test_the_pair_is_the_starts_own_and_a_wrong_token_is_said(self):
+        for chosen, pair in (({"kv": "int8", "activations": "fast"}, ("int8", "fast")),
+                             ({"kv": "bf16", "activations": "fast"}, None),   # scored alone already
+                             ({"kv": "int8", "activations": "exact"}, None), ({}, None)):
+            with mock.patch.object(measure, "plan_json", return_value=({"choice": {"chosen": chosen}}, None)), \
+                    mock.patch.object(measure, "run_flags", return_value=[]):
+                self.assertEqual(measure.start_pair("serve", {"id": "q9"}, 0), pair)
+        row = self.rows(kld_run([term("pair", "int8+fast", 0.004, worst_token={"nats": 4.25})]))[0]
+        self.assertEqual(row["status"], "accepted")
+        self.assertIn("4.2 nats", row["note"])
 
     def test_a_failed_or_out_of_range_term(self):
         rows = self.rows(kld_run([term("kv", "nvfp4", None, error="refused"),

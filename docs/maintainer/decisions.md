@@ -9822,7 +9822,7 @@ Beside a companion the rounds leave the duel next to nothing. Without one it sti
 
 A start took 15 to 41 of its hundred turns again, waited 0.16 to 0.35 s in all for the pace, and left none to two calls to the next start (eight in the six starts, so 15 calls were timed in all six). The five calls that still differ are not the timer's: two starts on the quiet board differ in four of the 21 as well (routes within 1 to 2 % of each other, which a lead over the call's own route does not order among themselves), and the head's two routes lie as far apart as a winner has to lead, 2 %, which under a load is nothing (decision 206). On the quiet boards the pace costs a row of 0.2 ms beside every row timed: 76 calls of Qwen3.8-27B on an RTX 3090 take 1.1 s where they took 0.8, one turn of 288 was taken again in two starts of four, and no call was left; an RTX 4090 and an RTX 5090 took no turn again.
 
-The pace is not proof against another program on the board. Beside copies in video memory that took half of the RTX 2080 Ti's time (the device test's other work, run beside three starts of the server), the turns taken again left only 65 to 85 of 300 to 420 rows lengthened, which the rule of decision 125 (a fifth) calls busy in one start of three. But 14 to 18 of the 21 duels lost the pace, and the three or four that kept one were timed 1.4 to 1.9 times too long, one route more than another, with another winner than the quiet board's in two: the pace they kept was the other program's. So the share of duels off the pace is a second sign of a busy board: over a fifth, and the start keeps nothing. The hot board alone lost the pace in two duels of 21 at most.
+The pace is not proof against another program on the board. Beside copies in video memory that took half of the RTX 2080 Ti's time (the device test's other work, run beside three starts of the server), the turns taken again left only 65 to 85 of 300 to 420 rows lengthened, which the rule of decision 125 (a fifth) calls busy in one start of three. But 14 to 18 of the 21 duels lost the pace, and the three or four that kept one were timed 1.4 to 1.9 times too long, one route more than another, with another winner than the quiet board's in two: the pace they kept was the other program's. So the share of duels off the pace is a second sign of a busy board: over a fifth, and the start keeps nothing. The hot board alone lost the pace in two duels of 21 at most. A program that loads the board evenly, in periods much shorter than a row, is not seen at all, since the start does not know the quiet pace; in nine of nine such starts on an RTX 5090 the winner was the quiet board's (#2349).
 
 **What a first start spends on its timing.** Seconds from the launch of `ninferno-serve` to the answer of a first short request (Qwen3.8-27B UD-Q4_K_S with its drafter, default flags, every first start on an empty cache of its own, the arms in turn, two rounds; master is the branch's merge base 0ddafe777):
 
@@ -13726,6 +13726,69 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
 
+## 320. A token convicts `fast` only where the model does not stand on an edge, and a release run asks every family for it (30.12, Qwen4 35B, Gemma 4 26B and Qwen3.6 35B on an RTX 5090, against llama.cpp)
+
+**Question.** A start pairs `fast` activations with a narrow KV format, and nothing scored the two together. A mean hides one wrong token among thousands: Gemma 4 12B wrote an audio marker into a list of rivers (#2279).
+A test that reports the worst token would have found it. But what does one bad token prove?
+
+**Measured.** About 1600 tokens a model, each model's own `exact` answers to five prompts, the same token ids in llama.cpp a956a852c. The figure is the mean change of a token's log probability in nats at open places,
+where `exact` gives the token p < 0.9:
+
+| | KV format changed, ours under `exact` | the same in llama.cpp | round width changed, ours under `fast` | batch width in llama.cpp |
+|---|---:|---:|---:|---:|
+| Qwen4 35B UD-Q4_K_M | 0.25 | 0.25 | 0.27 | 0.27 |
+| Gemma 4 26B UD-Q4_K_XL | 0.22 | 0.30 | 0.21 | 0.22 |
+| Qwen3.6 35B UD-IQ3_XXS | 0.06 | 0.06 | 0.07 | 0.05 |
+
+The disturbance is `fp8` against `int8` for the two Qwens, `fp8` against `bf16` for Gemma and F16 against Q8_0 in llama.cpp. So Qwen4 and Gemma 26B amplify a small difference three to four times as much as Qwen3.6, in
+either engine. Some of their tokens stand on an edge. At one place of a Qwen4 UD-IQ3_XXS answer llama.cpp gives the same token anything from p = 0.98 to p = 0.09, on the same file and text, by its batch width and KV
+format alone (#2297).
+
+**Decision.** `ninferno_fast_against_exact_real_test` takes `exact`'s own greedy answers. At each token `fast` names the one it would take, with every KV format, and `exact` scores it. The worst may lie 3 nats under
+`exact`'s best. A place is left out, and printed with its figures, where
+
+- `exact` with another KV format puts the token more than 1 nat elsewhere, or
+- the token is over 3 nats, but `fast` takes `exact`'s own at a round of 2, 4 or 8 tokens.
+
+At most one token in a hundred may be left out of a text. Two edges at which `fast` is wrong at one and the same width alone fail the test: that is a kernel. A text without a judged token over 1 nat says that it judged
+nothing.
+
+`ninferno_cache_paths_real_test` sends each conversation down four paths: computed, from the cache on the card, back from the host, after a preemption. Under `exact` the answers are equal byte for byte. Under `fast` the first
+token that differs is judged by the first rule; one in ten may be left out, or one of fewer than ten, never all of them. The KLD tool and the measurement kit report the worst token too, and the kit scores the pair a default start takes.
+
+**What it cannot see.** A single wrong token of a kernel that is wrong at one width only. The operators' tests against FP64 references at every width are for that.
+
+**Seven families on an RTX 5090 (31.12).** Fast against exact: 1565 to 1600 tokens a KV format, the worst one in nats under `exact`'s best. Four paths: every answer took its path, and the largest gap of the first token that differs from the cold answer. KLD: raw text, about 100 to 260 thousand tokens of the kit's corpus, `fast` against `exact`, both with a BF16 KV, and beside it what `exact` with an FP8 KV makes:
+
+| | the worst token of `fast`, by KV format | left out | four paths, the largest gap | mean KLD of `fast`, its worst token | the same for an FP8 KV |
+|---|---|---:|---:|---:|---:|
+| Qwen4 35B UD-IQ3_XXS | bf16 2.63, fp8 2.25, int8 0.75 | 3 | 1.13 | | |
+| Qwen3.8 27B NVFP4 | nvfp4 1.50, k8v4 0.63, bf16 and int8 0.38, fp8 0.25 | 0 | 0.50 | 0.0171, 15.6 | 0.0011, 17.4 |
+| Gemma 4 26B UD-Q4_K_XL | fp8 1.63, bf16 1.25 | 0 | 0.75 | 0.55, 29.9 | 0.42, 27.5 |
+| Nemotron 3.5 Lightning NVFP4 | bf16 1.25, fp8 0.63 | 0 | 0.38 | 0.0024, 7.9 | 0.0056, 13.1 |
+| gpt-oss 20B MXFP4 | fp8 0.50, bf16 0.38 | 0 | 0.38 | 0.0447, 9.8 | 0.0442, 12.5 |
+| Inkling 2 Mini Q4_K_M | bf16 0.50 | 0 | 0.50 | | |
+| Muse Glimmer 1.5 NVFP4 | bf16 and fp8 0.25 | 0 | 0.25 | 0.0165, 9.6 | 0.0008, 4.2 |
+
+Raw text judges a model only where it reads raw text well. gpt-oss moves as far for an FP8 KV as for `fast`. So does Gemma 4: it is tuned to talk, and plain text says nothing of its answers (decision 135). For these two the
+two tests are the measure. gpt-oss's figures are from an RTX 5070 Ti, Gemma's from an RTX 4090.
+
+**What four bits buy.** Two of these files read a prompt with four-bit activations on RTX 50, Qwen3.8 27B NVFP4 and Muse Glimmer 1.5, and their mean stands out, as that of Qwen3.6 35B NVFP4 does (0.022, decision 335). For Glimmer
+the prompt's activations are all of it: with them in 16 bits (`--prefill-route a16`) the rest of `fast` gives 0.0004, with 99.4 % of the top tokens the same. RTX 5090, one request, no drafter, the first token of new prompts, the median of seven, ms:
+
+| | mean KLD | top-1 | 2,260 tokens | 8,562 tokens |
+|---|---:|---:|---:|---:|
+| `fast`, four bits | 0.0165 | 95.0 % | 260 | 1,016 |
+| `fast --prefill-route a16` | 0.0004 | 99.4 % | 933 | 3,559 |
+| `exact` | the reference | | 1,013 | 3,822 |
+
+`fast` keeps the four bits: they read a prompt 3.5 times as fast. Who wants the reference has `exact`.
+
+**Refuted on the way.** That `fast`'s 8-bit activations make Qwen4 rough: with every weight at 16 bits 0.23 of its 0.27 nats remain, and no part of the model takes the spread away. That its 3-bit file does: UD-IQ3_XXS
+moves by 0.15, less than UD-Q4_K_M.
+
+**What would reverse it.** A family on which `exact` holds everywhere and `fast` still has edges: then they are ours.
+
 ## 321. A prompt's experts on the 16-bit tile take its columns by the rows an expert has, and the codebook formats in fragment order stay on it (30.12, prompts of 64 to 21,700 tokens on six boards, one layer in seven formats on two)
 
 **Question.** Qwen3.6 35B UD-IQ3_XXS takes 43 ms for a prompt of 119 tokens on an RTX 5070 Ti, and at about that length 37 ms of kernel time lie in the experts' two stages (nsys). Its gate and up are in IQ2_S and most of its down matrices in IQ3_XXS, which the loader keeps in fragment
@@ -14360,6 +14423,43 @@ Qwen4 35B UD-IQ2_XXS.
 
 **What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
 
+## 342. The router of a short prompt takes the narrowest token tile that half the SMs hold: first token -2 to -24 % at 24 to 68 tokens (31.12, five boards)
+
+**Question.** The generic MoE path multiplies a prompt by the router's weight on a tile of 64 experts by 64 tokens, whatever the prompt's width. For 44 tokens and 256 experts that is four CTAs on the 128 SMs of an RTX 4090, each multiplying 20 empty columns: 27 µs a layer, against 32 µs for 520 tokens. Decision 335's profiles named the router as the one part of that path with something left.
+
+**Decision.** `router_tile` (moe.cpp): of the tiles of 8, 32 and 64 tokens the narrowest whose grid takes at most half the SMs. All three were compiled already. They sum in one order, so a token's logits have the same bytes on each: the MoE test compares 17 windows of a layer of 256 experts, and they are equal on an RTX 5090, RTX 4090, RTX 3090, RTX 2080 Ti and Quadro GV100. The plan, its name and its price stay: the price counts the router's bytes and operations, not its tile.
+
+**First token,** no speculation, pairs of server starts in alternating order, both sides built from the same commit but for this change:
+
+| tokens | RTX 4090 | RTX 3090 | RTX 5070 Ti | RTX 2080 Ti | Quadro GV100 |
+|---:|---:|---:|---:|---:|---:|
+| | Qwen3.6 35B NVFP4 | the same, UD-Q4_K_M | UD-IQ3_XXS | UD-IQ2_XXS | Qwen4 35B UD-IQ3_XXS |
+| 24 to 51 | -3.1 ± 0.4 % | -4.0 ± 0.2 % | -2.1 ± 0.3 % | -23.6 ± 0.1 % | -12.9 ± 0.1 % |
+| 44 to 68 | -2.8 ± 0.4 % | -3.4 ± 0.1 % | -2.1 ± 0.6 % | -17.7 ± 0.2 % | -12.1 ± 0.1 % |
+| 172 to 351 | -1.6 ± 0.6 % | -0.9 ± 0.1 % | 0.0 ± 0.1 % | -2.2 ± 0.2 % | -7.3 ± 0.0 % |
+
+The two oldest gain the most because they have no BF16 MMA: every column of the tile, empty ones too, is multiplied by an emulation. In a trace of 45 tokens on the RTX 2080 Ti the router fell from 256 to 36 µs a layer, 8.8 ms of the prompt's 40. On the GV100 (57 tokens) it fell from 0.42 to 0.08 ms a call, 40 ms of 276.
+
+On the newer three it is about half a millisecond of a chat's short turn. Longer prompts keep the 64 columns.
+
+**Decode** with the automatic start does not move: 404 tokens a second at one request on both sides of the RTX 3090 and 831 against 834 at four (three starts a side), 570 and 570, 1,114 and 1,119 on the RTX 5070 Ti (five). A round's plan names a router of its own.
+
+**Half the SMs, not all of them.** Six pairs of the two rules, half against all:
+
+| | 81 to 112 tokens | 140 to 199 | 384 to 692 |
+|---|---:|---:|---:|
+| RTX 3090 | -1.8 ± 0.5 % | -0.6 ± 0.1 % | +0.2 ± 0.1 % |
+| RTX 5070 Ti | +0.6 ± 0.0 % | -0.3 ± 0.3 % | +0.1 ± 0.0 % |
+| RTX 4090 | not run | +1.4 ± 1.3 % | +0.3 ± 0.2 % |
+
+It wins more on the RTX 3090 than it loses elsewhere. Why is not known. A trace showed the shared expert, which runs beside the router, waiting for a router of 68 CTAs to end, but that was one prompt, and the served times of the RTX 4090 do not show it.
+
+**A mistake on the way.** The first comparison used a base three commits older than the branch. It said +0.8 % on the RTX 4090 at 172 to 351 tokens, and 0.7 % slower on the RTX 5090, where this file does not run the generic router at all: it has an Op of its own. Two builds are compared only from one commit.
+
+**Not touched.** Volta's plans with 16-bit expert stages have a router on the HMMA kernel. With eight-bit stages, as in the table, it is the register MMA like everywhere. Mixtures with another number of experts take the same rule, unmeasured.
+
+**What would reverse it.** A board where the narrow tiles are slower than the 64 columns at a width where the rule takes them.
+
 ## 343. Offload costs nothing where every expert is held, and less where a call's are (31.12, #1572)
 
 **What it was.** Under `--expert-offload` each layer's call launched a plan and a copy before its experts, whether it missed one or not. With all 10,240 experts of Qwen3.6 35B in the cache of an RTX 4070 Ti a token took 4.29 to 4.35 ms,
@@ -14505,3 +14605,26 @@ A prefill keeps its route, so a token's bytes still do not depend on its chunk's
 At six requests a round takes 42.4 ms for 46.0, the time between them included. Four requests make rounds of 12 columns, which nothing here touches.
 
 **What would reverse it.** A BF16 matrix of more than 8192 rows in a verify: there the two routes come close.
+
+## 349. No copy of experts that a prompt's call started runs into the next round (31.12, #2359)
+
+**Seen.** Qwen4 35B UD-IQ2_XXS with its MTP block, `--expert-offload 5000`, four requests at a time that repeat their context, RTX 4070 Ti and 4060 Ti: the first round after a prompt's call that checked copied text for three requests (48 rows) came back with a NaN. Without the offload all 48 requests were answered, and with `--ngram-draft-tokens 0` too.
+
+**Cause.** In a prompt's call each layer starts to copy the next layer's missing experts into the staging, on a stream of their own (`ops::MoePrestage`, #1578), and the next layer's call waits for them. The target's last layer started them for the MTP block. A prompt leaves only keys in Qwen's block and computes no experts there, so no call took the copies. A round is a recorded graph and waits for none. A call of more than 256 assignments, 32 rows of Qwen4, puts nothing into the cache's slots and stages all its misses: it read them while the copies wrote over them.
+
+A lab build found such a copy still running in all seven rounds that followed a prompt's call; the seventh gave the NaN. With a wait before the round 45 requests were answered and none failed, 39 copies waited for.
+
+**Decision.**
+- The loader says how many of the last layers compute no experts in a prompt's call (`ExpertCache`, `keys_only`), and no copies are started for them.
+- `ExpertCache::between_rounds`, which every plain, MTP and DFlash launch calls first, has the round wait for copies that are still pending. A prompt's call can leave some: one that ends early, or NemoChonk's for a request without the drafter.
+
+| Family | Its drafter's block in the cache | `keys_only` |
+|---|---|---:|
+| Qwen3.5, 3.6 and Qwen4 with MTP | leaves keys | 1 |
+| Mistral 5 Nano (NemoChonk) with MTP | computes its experts over every chunk, right after the target | 0 |
+| Nemotron 3.5 | its MTP head is a file of its own, its experts stay on the Device | 0 |
+| Gemma 4, Inkling 2, the dense family's mixtures | none | 0 |
+
+**Checked.** The same server, repaired: 37 and 39 requests at four and two at a time until the time limit and 48 of 48 at one, none failed. `ninferno_moe_test --part cache` holds the copies behind a host function and asks whether a round waits; it fails without the repair.
+
+**Which versions.** Master since #1580. No release up to v0.1.0-beta.3 has the offload.
