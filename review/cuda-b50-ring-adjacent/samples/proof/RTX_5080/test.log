@@ -1,0 +1,9 @@
+registers 255 local 0 shared 55680
+registers 255 local 0 shared 55680
+edge K5120 p2 offset7 rows17395 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K4096 p2 offset7 rows12275 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K5120 p5 offset7 rows17395 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K4096 p5 offset7 rows12275 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K5120 p8 offset7 rows17395 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K4096 p8 offset7 rows12275 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+all stages restored signals, canaries intact and outputs identical

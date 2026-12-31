@@ -1,0 +1,13 @@
+inc/ops/generic/generic_ring.cuh(702): warning #128-D: loop is not reachable
+          for (int i = 0; i < N; ++i) to[i].x = static_cast<unsigned>(value[i]);
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::generic::ring::SpareRegisters<N>::end(__nv_bool, uint4 *) const [with N=0]" at line 1129
+            instantiation of "void ninferno::ops::detail::generic::ring::ring_kernel<C,Columns,Rows,Superblocks,Planes,Direct,Args>(Args, ninferno::ops::detail::generic::ring::Activation, ninferno::ops::detail::generic::RingGrid) [with C=C, Columns=64, Rows=64, Superblocks=1, Planes=2, Direct=false, Args=ninferno::ops::detail::generic::ring::CallArgs<true>]" at line 36 of main.cu
+            instantiation of "void trial<Gated>(Ctx &, cudaDeviceProp, int, int, int, int, int) [with Gated=true]" at line 133 of main.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+registers 255 local 0 shared 55680
+registers 255 local 8 shared 55680
+all stages restored signals, canaries intact and outputs identical

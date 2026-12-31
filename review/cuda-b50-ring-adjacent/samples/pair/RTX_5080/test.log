@@ -1,0 +1,3 @@
+registers 255 local 0 shared 55680
+registers 255 local 0 shared 55680
+all stages restored signals, canaries intact and outputs identical

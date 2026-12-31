@@ -1,0 +1,19 @@
+inc/ops/generic/generic_ring.cuh(702): warning #128-D: loop is not reachable
+          for (int i = 0; i < N; ++i) to[i].x = static_cast<unsigned>(value[i]);
+          ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::generic::ring::SpareRegisters<N>::end(__nv_bool, uint4 *) const [with N=0]" at line 1134
+            instantiation of "void ninferno::ops::detail::generic::ring::ring_kernel<C,Columns,Rows,Superblocks,Planes,Direct,Args>(Args, ninferno::ops::detail::generic::ring::Activation, ninferno::ops::detail::generic::RingGrid) [with C=C, Columns=64, Rows=64, Superblocks=1, Planes=2, Direct=false, Args=ninferno::ops::detail::generic::ring::CallArgs<true>]" at line 47 of main.cu
+            instantiation of "void trial<Gated>(Ctx &, cudaDeviceProp, int, int, int, int, int, __nv_bool) [with Gated=true]" at line 207 of main.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+registers 255 local 0 shared 55680
+registers 255 local 0 shared 55680
+edge K5120 p2 offset7 rows17395 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K4096 p2 offset7 rows12275 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K5120 p5 offset7 rows17395 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K4096 p5 offset7 rows12275 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K5120 p8 offset7 rows17395 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+edge K4096 p8 offset7 rows12275 segments4 gelu signed-zeros-subnormals-nonfinite matched signals restored
+all stages restored signals, canaries intact and outputs identical
