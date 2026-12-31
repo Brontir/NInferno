@@ -14038,7 +14038,18 @@ The copy is the constant because a copy is what the wrong choice saves: the newe
 
 Without states on Host nothing changes, and eight and sixteen people read the same tokens to 0.3 %.
 
-(One person, served: measured again on the final code.)
+Served, one person, 60 turns, every five turns a question three back asked in other words; the time to that answer's first token, mean and worst of eleven:
+
+| | places on Host | goes on from the edit, before | now | goes on where the chat was, before | now |
+|---|---|---:|---:|---:|---:|
+| Qwen3.5 9B Q4_K_M, RTX 2080 Ti, one lane | 8 | 1,429 / 2,163 ms | **82 / 201 ms** | | |
+| | the server's own choice | 693 / 2,027 ms | **71 / 74 ms** | 377 / 743 ms | **78 / 87 ms** |
+| the same, four lanes | the server's own choice | 161 / 1,114 ms | **76 / 161 ms** | 432 / 723 ms | **128 / 678 ms** |
+| Qwen3.8 27B UD-Q4_K_XL, RTX 4090, one lane | 8 | 98 / 137 ms | **59 / 62 ms** | | |
+| | the server's own choice (18) | 72 / 138 ms | **59 / 63 ms** | 309 / 414 ms | **66 / 118 ms** |
+| the same, four lanes | the server's own choice (24) | 68 / 126 ms | **58 / 59 ms** | 290 / 435 ms | **73 / 78 ms** |
+
+The turns between the edits take as long as before.
 
 Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's own choice of places (2 + 24), a system prompt of 900 tokens, turns of 250, one in four followed by an edit. Four requests at a time, the next four when all have their answers: with that every start of one binary computes the same number of tokens. Left alone, starts of one binary differ by up to 20 %.
 
@@ -14053,6 +14064,7 @@ Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's
 | 24, two back | 69,051 → 69,026 | 336 → 332 ms |
 | the same, other edits | 76,242 → **71,286** | 353 → **341 ms** |
 | the same, others again | 64,529 → **60,333** | 313 → **305 ms** |
+| 24, one to three back | 77,780 → **75,005** | 358 → **347 ms** |
 | 40 chats of three turns, no edits | 26,360 → 26,360 | 249 → 251 ms |
 
 **Not taken.**
