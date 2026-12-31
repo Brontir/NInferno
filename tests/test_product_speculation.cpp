@@ -2364,14 +2364,22 @@ int main() {
         // recurring suffix, at most `limit` tokens; nothing below the minimum match.
         {
             using ninferno::models::qwen3_5::detail::copy_proposal;
-            using ninferno::models::qwen3_5::detail::copy_window_pays;
-            // A copy that holds promises some seven tokens past eight columns: one is enough at one
-            // row or two, two of them at four rows and five at eight (#1559).
-            failures += check(copy_window_pays(1.5F, 1) && !copy_window_pays(1.4F, 1) &&
-                                  copy_window_pays(7.0F, 2) && !copy_window_pays(7.0F, 4) &&
-                                  copy_window_pays(14.0F, 4) && !copy_window_pays(28.0F, 8) &&
-                                  copy_window_pays(35.0F, 8) && !copy_window_pays(0.0F, 4),
-                              "a launch takes the copy window where its copies pay for it");
+            using ninferno::models::qwen3_5::detail::copy_window_cost;
+            // Nobody priced the round: a token and a half at one row, else rows^2 / 2 (#1559).
+            failures +=
+                check(copy_window_cost({}, 3, 1) == 1.5F && copy_window_cost({}, 3, 2) == 2.0F &&
+                          copy_window_cost({}, 3, 4) == 8.0F && copy_window_cost({}, 3, 8) == 32.0F,
+                      "copies of a round without a price follow the fixed rule");
+            // Priced: the entry of the launch's rows and depth, of the nearest shallower depth for
+            // a chain that went deeper, the fixed rule where no entry is as shallow or for its
+            // rows.
+            const std::vector<ninferno::CopyCosts> costs{{2, 1, 4.0F}, {4, 1, 2.5F}, {2, 2, 9.5F}};
+            failures += check(
+                copy_window_cost(costs, 2, 1) == 4.0F && copy_window_cost(costs, 3, 1) == 4.0F &&
+                    copy_window_cost(costs, 9, 1) == 2.5F &&
+                    copy_window_cost(costs, 2, 2) == 9.5F &&
+                    copy_window_cost(costs, 1, 1) == 1.5F && copy_window_cost(costs, 2, 3) == 4.5F,
+                "a launch takes the copy window where its copies pay for it");
             std::int32_t out[16] = {};
             // 1 2 3 4 5 6 | 9 | 1 2 3 4 5 6 | 7 8 | 3 4 5 6: suffix 3 4 5 6 recurs twice; the
             // most recent occurrence of the longest match (4) continues with 7 8 3 4 5 6.

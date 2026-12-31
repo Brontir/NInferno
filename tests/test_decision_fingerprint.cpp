@@ -211,6 +211,8 @@ int options_reach_their_section() {
          [](EngineOptions& o) { o.speculative.ngram_draft_tokens = 0; }},
         {"speculative.ngram_min_match",
          [](EngineOptions& o) { o.speculative.ngram_min_match = 8; }},
+        {"speculative.copy_costs",
+         [](EngineOptions& o) { o.speculative.copy_costs = {{3, 2, 7.5F}}; }},
         {"speculative.side_draft_tokens",
          [](EngineOptions& o) { o.speculative.side_draft_tokens = 2; }},
         {"speculative.side_drafts",

@@ -820,7 +820,7 @@ std::size_t ProgramImpl::launch_window_for(std::uint32_t drafts, std::uint32_t b
 // text copies from (CopyFinder) is a second drafter of its tree (choose_draft_columns). None for a
 // row whose drafting stopped, or whose depth caps its drafts (a depth the client named), nor for a
 // constrained DFlash row, whose masks follow its drafter's chain. The launch takes the copy window
-// where the copies promise enough tokens past its own window's drafts (copy_window_pays), and one
+// where the copies promise enough tokens past its own window's drafts (copy_window_cost), and one
 // row's copy goes alone where that brings more a second (copy_alone_pays; no row with a token
 // mask, whose verify columns are staged up to draft_window). One row keeps to its step's load
 // bound, as rows that decode plainly wait for it.
@@ -859,7 +859,8 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
                 copy_tokens(request.copy_drafts(), launch_windows[window].drafts);
     }
     if (part.size == 1 && bound < copy_window_drafts) { return window; }
-    const std::size_t taken = copy_window_pays(gain, part.size) ? tree : window;
+    const float cost        = copy_window_cost(copy_costs, launch_windows[window].depth, part.size);
+    const std::size_t taken = gain > 0.0F && gain >= cost ? tree : window;
     return alone != window && !masks.active(part.rows[0]) &&
                    copy_alone_pays(requests[part.lanes[0]].copy_drafts(),
                                    launch_windows[taken].drafts, launch_windows[alone].drafts)
