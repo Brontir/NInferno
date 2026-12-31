@@ -13907,3 +13907,31 @@ One thing is worse, the level of the steady cells, 5.8 to 6.2 %. Nemotron and Qw
 | 8 | 1,150 | 1,155 | +0.4 % | 1,149 | 1,143.5 | -0.5 % |
 
 **What would reverse it.** A shared expert that no longer has a stream of its own. Under `exact` one that runs in several passes of the ring follows the experts (318): that begins past 48 tokens, more than a round verifies but with seven drafts for each of seven or eight requests, and the price does not follow it there.
+
+## 334. One request's drafter is the one of least time over the mix of the sections, not over its thinking alone (31.12, ten served cells, 1,120 plans)
+
+**Question.** Where a model has two drafters, a start for one request took the one that is fastest over the corpus's thinking section, for a default start thinks (#2269). That section is a few hundred tokens of one text. Several requests are ranked over the whole mix (117). Which of the two finds the drafter that serves chats faster?
+
+**Decision.** The whole mix, at one request as at several: `product::load_price`, each section with its weight (`section_weight`). A default still has to gain in every section. The depths of several requests follow the same mix (330). The weights stay as they are.
+
+**Ten cells served,** one request, thinking on, sampled chats of 384 tokens, two or more servers a side:
+
+| | faster by | the thinking section picks | the mix picks |
+|---|---|---|---|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | MTP, 10 % | **DFlash** | MTP |
+| the same, RTX 4090 | MTP, 4 % | **DFlash** | MTP |
+| the same, RTX 5090 and 3090 | MTP, 12 and 11 % | MTP | MTP |
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti | MTP, 5 % | **DFlash** | MTP |
+| Qwen3.5 4B Q4_K_M, RTX 3060 | MTP, 3 % | **DFlash** | MTP |
+| Qwen3.8 27B UD-IQ2_XXS, RTX 5090 and 3090 | DFlash2, 14 % | DFlash2 | DFlash2 |
+| Qwen4 35B UD-IQ3_XXS, RTX 5090 and 3090 | level | MTP | MTP |
+
+The mix finds the faster one in all eight that have one, the thinking section in four. With decision 320's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
+
+**What it costs.** At temperature 0 the same chats say the opposite for two models: DFlash decodes 9B 13.9 % faster than MTP on the RTX 4070 Ti, 4B 11.7 % on the RTX 3060. A request that names no temperature samples with all our main models, so a default start is judged by sampled text. A server that only sees greedy requests of 9B or 4B is better off with `--spec dflash`.
+
+**The plans.** 28 ways to ask for a model, ten boards, one, two, four and eight requests: 29 of 1,120 move, all at one request, all from DFlash or DFlash2 to MTP: Qwen3.5 4B and 9B on most boards, 35B MTP on two, its NVFP4 on the RTX 5090, and Qwen3.8 27B's own pick of a file on the RTX 4090.
+
+**Served with 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone made slower, two servers a side: DFlash2 with seven drafts 631.8 and 632.5 tok/s, MTP by the mix 637.2 and 637.3. Before 320 MTP made 649.7 there, at the same floor of 0.60 and with rounds of the same length (3.69 and 3.70 ms). It wrote another text, 2.47 tokens a round for 2.43.
+
+**What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
