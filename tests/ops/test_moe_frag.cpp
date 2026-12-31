@@ -369,6 +369,31 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// Routing to all experts makes every job's slot count deterministic.
+// Compare both unmodified published tiles with the fragment-order path,
+// including the first slot of a second half and of a second whole job.
+int check_iq2_prompts(const Case& c, std::uint32_t seed) {
+    Layer l = make_layer(c, seed);
+    if (c.activation == ops::MoeActivation::Situ) {
+        l.config.alpha = 4.0F;
+        l.config.limit = 25.0F;
+    }
+    const auto x = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 5);
+    int failures = 0;
+    for (int schedule : {4, 5}) {
+        dmoe::MoePlan p;
+        p.router_schedule  = 3;
+        p.gate_up_schedule = schedule;
+        p.down_schedule    = 4;
+        p.job_columns      = dmoe::plan_job_columns(p);
+        for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+            failures += compare(c.label + " " + dmoe::plan_name(p) + " T=" + std::to_string(t),
+                                run(c, l, l.published, x, t, &p), run(c, l, l.frag, x, t, &p));
+        }
+    }
+    return failures;
+}
+
 int check_linear_refuses(std::uint32_t seed) {
     const auto bank = make_bank(QType::GGML_Q4_0, 64, 2048, seed);
     DeviceBuffer dx(2048 * 2), dout(64 * 2);
@@ -434,6 +459,15 @@ int main() {
         failures += check_a8({"iq2s all slots H3072 F256", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                               8, 8, 3072, 256, A::SwiGlu},
                              seed + 2);
+        failures += check_iq2_prompts({"iq2s SwiGLU prompt", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
+                                       4, 4, 2048, 512, A::SwiGlu},
+                                      seed + 3);
+        failures += check_iq2_prompts({"iq2s GeGLU prompt", QType::GGML_IQ2_S, QType::GGML_IQ4_NL,
+                                       4, 4, 2816, 704, A::GeGluTanh},
+                                      seed + 4);
+        failures += check_iq2_prompts(
+            {"iq2s Situ prompt", QType::GGML_IQ2_S, QType::GGML_IQ4_NL, 4, 4, 2304, 1152, A::Situ},
+            seed + 5);
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';

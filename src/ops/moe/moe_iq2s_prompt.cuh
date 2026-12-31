@@ -1,0 +1,88 @@
+#pragma once
+
+#include "ops/moe/moe_iq2_down.cuh"
+
+namespace ninferno::ops::detail::moe {
+
+// The fragment-order IQ2_S bank takes register MMA even in the fast
+// profile. Keep the planner's jobs, splitting a 64-slot job across
+// two CTAs. A warp holds 32 FP32 accumulators and only one K visit.
+// Three CTAs per SM avoid the spill cost of a fourth on long prompts.
+template <int Parts>
+__global__ __launch_bounds__(128, 3) void iq2s_prompt_gate_up(GemmArgs a) {
+    static_assert(Parts == 1 || Parts == 2);
+    using Decoder = Iq2Down<generic::GgmlIq2SFragDecoder>;
+    pdl::wait_for_dependencies();
+    if (threadIdx.x == 0) pdl::trigger_dependents();
+    const int job = blockIdx.y / Parts, sub = blockIdx.y % Parts;
+    if (job >= *a.job_total) return;
+    const int count = min(32, a.job_count[job] - 32 * sub);
+    if (count <= 0) return;
+    const int expert = a.job_expert[job], col0 = a.job_begin[job] + 32 * sub;
+    const int lane = threadIdx.x & 31, group = lane >> 2, quad = lane & 3;
+    const int local = blockIdx.x * 64 + (threadIdx.x >> 5) * 16 + group;
+    const int row0  = expert * a.expert_rows + local * a.row_step;
+    const __nv_bfloat16* cols[4];
+#pragma unroll
+    for (int n = 0; n < 4; ++n) {
+        const int c = 8 * n + group;
+        cols[n]     = c < count ? static_cast<const __nv_bfloat16*>(a.x) +
+                                  static_cast<std::int64_t>(a.packed_token[col0 + c]) * a.ldx
+                                : nullptr;
+    }
+    Decoder::stage();
+    __syncthreads();
+
+    // Each 256-value superblock consists of two complete 128-value
+    // visits. Keep every 16-value group in its original FP32 order.
+    float acc[2][1][4][4]{};
+#pragma unroll 1
+    for (int k = 0; k < a.w.k; k += 128) {
+        Decoder::Run rows[2][1][2];
+#pragma unroll
+        for (int s = 0; s < 2; ++s) {
+#pragma unroll
+            for (int h = 0; h < 2; ++h)
+                rows[s][0][h] =
+                    Decoder::load(a.w, row0 + 8 * h * a.row_step + s * a.up_offset, k + 32 * quad);
+        }
+        generic::mma_step<Decoder, 4, 8, 2, 1>(acc, rows, cols, k, quad, a.w.k);
+    }
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+        const int off  = e >= 2 ? 8 : 0;
+        const int row  = row0 + off * a.row_step;
+        const float bg = moe_bias(a, row), bu = moe_bias(a, row + a.up_offset);
+#pragma unroll
+        for (int n = 0; n < 4; ++n) {
+            const int c = n * 8 + 2 * quad + (e & 1);
+            if (c >= count) continue;
+            const float y = moe_activation(a, acc[0][0][n][e] + bg, acc[1][0][n][e] + bu);
+            static_cast<__nv_bfloat16*>(
+                a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + local + off] =
+                __float2bfloat16_rn(y);
+        }
+    }
+}
+
+inline bool launch_iq2s_prompt_gate_up(Stage stage, int schedule, const GemmArgs& a, dim3 grid,
+                                       cudaStream_t stream) {
+    if (stage != Stage::GateUp || a.sub_tiles != 1 || a.expert_codes != nullptr || a.rows <= 0 ||
+        a.rows % 64 != 0 || a.w.k <= 0 || a.w.k % 256 != 0 ||
+        (a.row_step != 1 && a.row_step != 2) || !build_features().mma_bf16_native)
+        return false;
+    const auto tile = schedule_info(schedule);
+    if (tile.warps_m != 4 || tile.warps_k != 1 || tile.m_tiles != 1 ||
+        (tile.n_tiles != 4 && tile.n_tiles != 8))
+        return false;
+    const bool split = tile.n_tiles == 8;
+    if (split) {
+        if (grid.y > 65535U / 2) return false;
+        grid.y *= 2;
+    }
+    CUDA_CHECK(pdl::launch({grid, dim3(128), 0, stream}, a.pdl != 0, false,
+                           split ? iq2s_prompt_gate_up<2> : iq2s_prompt_gate_up<1>, a));
+    return true;
+}
+
+} // namespace ninferno::ops::detail::moe
