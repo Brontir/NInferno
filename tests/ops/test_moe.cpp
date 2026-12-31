@@ -2451,10 +2451,11 @@ int check_router_route() {
 
 // Keep the gate and down schedules and K order. Two sub-tiles per
 // job force the generic decoder at otherwise identical geometry.
-int check_iq3_block(const Case& c, std::uint32_t seed) {
+int check_iq3_block(const Case& c, std::uint32_t seed,
+                    const char* schedules = "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16") {
     if (filtered_out(c.label + " full block")) return 0;
     namespace moe   = ops::detail::moe;
-    const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
+    const auto plan = moe::parse_plan(schedules, c.hidden).value();
     auto control    = plan;
     control.job_columns *= 2;
     const Layer l = make_layer(c, seed);
@@ -4244,7 +4245,7 @@ int main(int argc, char** argv) {
                 }
             }
             // The one-subtile plan takes a GateUp call of whole K steps and row tiles on a kernel
-            // of its own (moe_step_gate.cuh). K 2304 and 2816 leave six and two of the eight warps
+            // of its own (moe_step_tile.cuh). K 2304 and 2816 leave six and two of the eight warps
             // a step short.
             // Compare with the generic split-K path and the FP64 reference.
             for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
@@ -4331,6 +4332,52 @@ int main(int argc, char** argv) {
                                                      "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                     }
                 }
+            }
+            // The same kernel as Down with K split over four warps (F 512) and eight (F 2048).
+            // IQ4_NL also ends in a half step (Gemma 4's 704, Nemotron's 1856).
+            for (const auto& [down, f] : {std::pair{QType::GGML_IQ4_NL, 704},
+                                          {QType::GGML_IQ4_NL, 1856},
+                                          {QType::GGML_IQ4_NL, 512},
+                                          {QType::GGML_IQ3_S, 512},
+                                          {QType::GGML_IQ3_S, 2048},
+                                          {QType::GGML_IQ3_XXS, 512},
+                                          {QType::GGML_IQ2_S, 512},
+                                          {QType::GGML_IQ2_XS, 512},
+                                          {QType::GGML_IQ2_XXS, 512},
+                                          {QType::GGML_IQ1_M, 512},
+                                          {QType::GGML_IQ4_XS, 512},
+                                          {QType::GGML_IQ4_XS, 768},
+                                          {QType::GGML_Q4_K, 512},
+                                          {QType::GGML_Q4_K, 2048},
+                                          {QType::GGML_Q5_K, 512},
+                                          {QType::GGML_Q6_K, 512},
+                                          {QType::GGML_Q3_K, 512},
+                                          {QType::GGML_Q4_0, 704},
+                                          {QType::MXFP4, 512},
+                                          {QType::NVFP4, 512},
+                                          {QType::NVFP4, 2048}}) {
+                Case c{};
+                c.label   = "step down " + std::string(qname(down)) + " F" + std::to_string(f);
+                c.hidden  = 512;
+                c.inter   = f;
+                c.experts = 4;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = QType::GGML_Q4_K;
+                c.down                   = down;
+                c.frag_experts           = f == 512 && down == QType::GGML_IQ2_S;
+                c.expert_bias            = f == 704;
+                c.epilogue               = ops::MoeEpilogue::Store;
+                {
+                    const ops::ScopedInvariantRoutes invariant(true);
+                    failures += check_iq3_block(c, 5023U,
+                                                f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
+                                                         : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
+                }
+                c.experts = 64;
+                c.top_k = c.config.top_k = 4;
+                failures += check_relocation(c, 5029U, {1, 8, 17},
+                                             f < 1024 ? "rmma.m1.n1.w1x4|rmma.m1.n1.w1x4|a16"
+                                                      : "rmma.m1.n1.w1x4|rmma.m1.n1.w1x8|a16");
             }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.

@@ -2,7 +2,7 @@
 
 // IQ2_XS and IQ2_S register MMA GateUp, Up and Down, one subtile per job.
 #include "ops/moe/moe_iq2_levels.cuh"
-#include "ops/moe/moe_step_gate.cuh"
+#include "ops/moe/moe_step_tile.cuh"
 
 #include <type_traits>
 
@@ -100,14 +100,22 @@ __global__ __launch_bounds__(Iq2DownTile::kThreads,
 }
 
 template <class Base>
+struct Iq2Steps {
+    template <int Threads>
+    using At = Iq2Signs<Base, Threads>;
+};
+
+template <class Base>
 void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                     cudaStream_t stream) {
-    using Gate = Iq2Signs<Base, StepGateTile::kThreads>;
-    // One K step in flight leaves the RTX 30 waiting for IQ2_XS's loads.
-    if constexpr (kStepGatePairs && Gate::kParity) {
-        if (launch_step_gate<Gate, true>(stage, schedule, args, grid, stream)) return;
+    using Steps = Iq2Steps<Base>;
+    if constexpr (kStepPairs && std::is_same_v<Base, generic::GgmlIq2XsDecoder>) {
+        if (launch_step_tile<Steps, kStepGateUp, true>(stage, schedule, args, grid, stream)) return;
     }
-    if (launch_step_gate<Gate>(stage, schedule, args, grid, stream)) return;
+    if (launch_step_tile<Steps, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args, grid,
+                                                                   stream)) {
+        return;
+    }
     if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
         const auto tile = schedule_info(schedule);
         if (tile.warps_m == Iq2DownTile::kWarpsM && tile.warps_k == Iq2DownTile::kWarpsK &&
