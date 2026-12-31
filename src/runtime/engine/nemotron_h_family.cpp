@@ -48,10 +48,7 @@ FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) 
                                             options.activations == ActivationMode::Exact
                                                 ? models::nemotron_h::ActivationProfile::A16
                                                 : models::nemotron_h::ActivationProfile::Artifact,
-                                            {.mapped = options.expert_offload != ExpertOffload::Off,
-                                             .cache_mib   = options.expert_cache_mib,
-                                             .cpu         = options.expert_cpu,
-                                             .file_layers = options.expert_file_layers});
+                                            models::expert_offload_load(options));
         // NemoChonk carries its MTP head in the artifact (Model::embedded_mtp): no drafter.
         if (options.speculative.backend == SpeculativeBackend::Mtp &&
             !(options.speculative.drafter.empty() && loaded->model->embedded_mtp() != nullptr)) {

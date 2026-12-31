@@ -19,6 +19,7 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_cost.h"
@@ -310,9 +311,12 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     if (halves(w) &&
         (!gated || w.up.n != w.gate_up.n || w.up.k != w.gate_up.k || !half_format(w.up.qtype) ||
          !half_format(w.gate_up.qtype) || w.gate_up_bias.data != nullptr ||
-         w.gate_up_experts != nullptr || c.gate_up_layout != MoeGateUpLayout::Concatenated)) {
+         c.gate_up_layout != MoeGateUpLayout::Concatenated)) {
         fail("up is the second half of a gated bank: [E * F, K] as the gate rows in gate_up, both "
-             "in formats of GGUF tensors, without expert biases or relocated experts");
+             "in formats of GGUF tensors, without expert biases");
+    }
+    if ((w.gate_up_experts != nullptr && halves(w)) != (w.up_experts != nullptr)) {
+        fail("up_experts goes with up and the other relocation tables");
     }
     if (w.gate_up.n % (sets * g.experts) != 0 || w.gate_up.k < g.hidden) {
         fail(gated ? "gate_up must be [E * 2F, K >= H]"
@@ -333,12 +337,6 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     require_vector(w.expert_scale, g.experts, "expert_scale", true);
     require_vector(w.gate_up_bias, static_cast<std::int64_t>(w.gate_up.n), "gate_up_bias", false);
     require_vector(w.down_bias, static_cast<std::int64_t>(w.down.n), "down_bias", false);
-    // Relocated experts are read at row 0 of their own planes; the expert biases are indexed by
-    // that row, so a bank with biases cannot be relocated (yet).
-    if (w.gate_up_experts != nullptr &&
-        (w.gate_up_bias.data != nullptr || w.down_bias.data != nullptr)) {
-        fail("relocated experts (gate_up_experts) take no expert biases");
-    }
     g.shared = present(w.shared_gate_up);
     if (g.shared != present(w.shared_down)) { fail("shared_gate_up and shared_down go together"); }
     const bool apart = present(w.shared_up); // gate and up in two formats
@@ -578,9 +576,28 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
-// A bank whose experts can be relocated (MoeWeights::gate_up_experts / down_experts): row-major
-// planes whose rows are intrinsic, without per-source divisors (not NVFP4).
-bool relocatable_bank(const Weight& w) { return w.weight_divisors == nullptr; }
+// What a staged copy of `w`'s experts reads of the layer: its tables, its cache and an expert's
+// planes. Whether each plane is whole 16-byte chunks, which the copies move.
+bool stage_layer(StageArgs& s, const MoeWeights& w, int experts) {
+    const MoeExpertSlot slot = moe_expert_slot(w, experts);
+    bool whole               = true;
+    s.slot_bytes             = slot.bytes;
+    s.planes                 = halves(w) ? kExpertPlanes : 6;
+    for (std::size_t q = 0; q < slot.plane.size(); ++q) {
+        whole       = whole && slot.plane[q] % 16 == 0;
+        s.at[q]     = slot.at[q];
+        s.chunks[q] = static_cast<std::int64_t>(slot.plane[q] / 16);
+        s.chunks_per_expert += s.chunks[q];
+    }
+    s.experts     = experts;
+    s.tables[0]   = w.gate_up_experts;
+    s.tables[1]   = w.down_experts;
+    s.tables[2]   = w.up_experts;
+    s.arena_begin = w.held_begin;
+    s.arena_end   = w.held_end;
+    if (w.device_cache != nullptr) { s.cache = *w.device_cache; }
+    return whole;
+}
 
 generic::GemmArgs weight_args(const Weight& w) {
     // The generic path's own argument builder, over a one-token dummy call: only the weight
@@ -756,13 +773,23 @@ double bank_bytes(const Weight& bank) {
     return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
 }
 
-// The W4A8 tile of a wide call by the slots an expert has on average.
+// The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
+// average.
+int wide_columns(double slots) {
+    return slots <= kMoeNarrowTileSlots ? 16 : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
+}
+
 int w4a8_columns(const MoeWeights& w, double slots) {
     constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
-    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
-                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
-                                                                            : kJobColumns;
+    const int columns        = std::min(wide_columns(slots), kWidePays ? kJobColumns : 32);
     return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
+}
+
+// The same of the register MMA. Its tile of 16 slots is two of eight columns, which read the
+// weights of an expert of more slots twice: only weights that come faster than such a tile works
+// them off are worth it (kMoeStreamReadBytes: not FP8's, not BF16's).
+int rmma_columns(const MoeWeights& w, double slots) {
+    return expert_bytes_per_weight(w) <= kMoeStreamReadBytes ? wide_columns(slots) : kJobColumns;
 }
 
 // What moe_w4a8_ctas asks of the board for a stage of `bank`.
@@ -775,10 +802,9 @@ void set_sm_memory(GemmArgs& args, const Weight& bank) {
 }
 
 // `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
-// register MMA takes as many columns as the other stage's jobs have slots, or eight.
+// register MMA takes as many columns as the jobs have slots, or eight.
 MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
-    if (!plan.w4a8()) { return plan; }
-    plan.job_columns   = w4a8_columns(w, slots);
+    plan.job_columns   = plan.w4a8() ? w4a8_columns(w, slots) : rmma_columns(w, slots);
     const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
     if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
     if (!plan.w4a8_down) { plan.down_schedule = schedule; }
@@ -858,6 +884,22 @@ bool moe_volta_hmma_admitted(const MoeWeights& weights, const MoeConfig& config,
 }
 
 bool moe_mx8_banks(const MoeWeights& weights) { return mx8_banks(weights); }
+
+bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
+    if (!invariant_routes_active() || tokens <= generic::ring_pass_tokens(generic::kRingExact)) {
+        return false;
+    }
+    const auto in_passes = [&](const Weight& m, generic::Epilogue epilogue) {
+        const LinearPolicy policy = shared_projection_policy(w, m);
+        return generic::ring_dispatched(generic::kRingExact, {m.qtype, policy, m.n, m.k, epilogue},
+                                        tokens) &&
+               generic::ring_refusal(generic::kRingExact, m, policy) ==
+                   generic::ScheduleRefusal::None;
+    };
+    return present(w.shared_up) ? in_passes(w.shared_gate_up, generic::Epilogue::Store) ||
+                                      in_passes(w.shared_up, generic::Epilogue::Store)
+                                : in_passes(w.shared_gate_up, generic::Epilogue::SwiGlu);
+}
 
 } // namespace detail::moe
 
@@ -1294,11 +1336,11 @@ std::optional<MoeAnswer> prefill_w4a8_authority(const MoeCall& c) {
                      MoeAuthority::PrefillW4a8, by_rule("prefill-w4a8")};
 }
 
-// One register-MMA schedule for every board (kPrefillSchedule): a literal, no board in it.
+// The register MMA's prefill tiles: the columns by the slots an expert has, no board in it.
 std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
     if (!c.prefill_band()) { return std::nullopt; }
-    return MoeAnswer{with_w4a8(c.p, c.weights, false), MoeAuthority::PrefillSchedule,
-                     by_rule("prefill-schedule")};
+    return MoeAnswer{with_wide_tiles(with_w4a8(c.p, c.weights, false), c.weights, c.slots()),
+                     MoeAuthority::PrefillSchedule, by_rule("prefill-schedule")};
 }
 
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
@@ -1557,11 +1599,14 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // The shared expert runs on the branch (on the stream: RTX 4090, Qwen3.6-35B-A3B -6..-10 %,
     // Nemotron -3 %), with its routes' workspace in a region of its own. One of a weight stored
     // in another column order stays on the stream: its gathered activation takes workspace no
-    // capacity bound covers here.
+    // capacity bound covers here. So does one in passes of the exact ring. A tile of that takes
+    // 100 KiB of an SM's memory from its L1, and an SM keeps the split until it is empty: a down
+    // stage that starts beside such a tile runs to its end with the smaller L1 (RTX 4090,
+    // Qwen3.6-35B-A3B Q4_K_M, a chunk's Q5_K down stage: 2.38 ms, 2.06 behind another kernel).
     SharedBranch* branch = nullptr;
     std::optional<WorkspaceArena> branch_arena;
-    if (g.shared && w.shared_gate_up.k_order == nullptr && w.shared_down.k_order == nullptr &&
-        (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
+    if (g.shared && !shared_in_ring_passes(w, t) && w.shared_gate_up.k_order == nullptr &&
+        w.shared_down.k_order == nullptr && (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
         // Under any policy (an A16 expert's Volta copy as an A8 one's planes); a route that takes
         // no workspace at this T reads none.
         if (const std::size_t bytes = shared_planes_bytes(w, t, t); bytes > 0) {
@@ -1709,21 +1754,11 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     const MoeWeights* prestage_next          = nullptr; // #1578: started at the call's end
     const std::uint8_t* const* gate_up_table = w.gate_up_experts;
     const std::uint8_t* const* down_table    = w.down_experts;
+    const std::uint8_t* const* up_table      = w.up_experts;
     if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
         w.stage_plan != nullptr) {
         StageArgs s;
-        std::array<std::size_t, 6> at{};
-        s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
-        const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
-        const auto dp = moe_expert_plane_bytes(w.down, g.experts);
-        bool whole    = true;
-        for (std::size_t q = 0; q < 6; ++q) {
-            const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
-            whole               = whole && b % 16 == 0;
-            s.at[q]             = at[q];
-            s.chunks[q]         = static_cast<std::int64_t>(b / 16);
-            s.chunks_per_expert += s.chunks[q];
-        }
+        const bool whole = stage_layer(s, w, g.experts);
         if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
             // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
             // previous layer started for it (and starts the next layer's at its end).
@@ -1750,13 +1785,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             }
             s.ids           = static_cast<const int*>(ws.ids.data);
             s.assignments   = a;
-            s.experts       = g.experts;
-            s.tables[0]     = w.gate_up_experts;
-            s.tables[1]     = w.down_experts;
-            s.out[0]        = w.call_tables;
-            s.out[1]        = w.call_tables + 3 * static_cast<std::size_t>(g.experts);
-            s.arena_begin   = w.held_begin;
-            s.arena_end     = w.held_end;
+            for (int bank = 0; bank < s.planes / 3; ++bank) {
+                s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
+            }
             s.staging       = w.staging;
             s.stats         = w.stage_stats;
             s.plan          = w.stage_plan;
@@ -1764,7 +1795,6 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             // filling for the next layer).
             s.staging_slots =
                 s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
-            if (w.device_cache != nullptr) s.cache = *w.device_cache;
             if (w.fetch_box != nullptr) {
                 s.fetch        = w.fetch_box;
                 s.fetch_bounce = w.fetch_bounce;
@@ -1788,6 +1818,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             launch_stage(s, device_class().sms, pdl, stream);
             gate_up_table = s.out[0];
             down_table    = s.out[1];
+            up_table      = s.out[2];
         }
     }
     run_shared_late();
@@ -1821,7 +1852,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         const bool second      = half == &w.up;
         GemmArgs args     = grouped;
         args.w                 = weight_args(bank);
-        args.expert_codes      = gate_up_table;
+        args.expert_codes      = second ? up_table : gate_up_table;
         args.table_experts     = g.experts;
         args.x                 = gate_up_x;
         args.ldx               = g.input;
@@ -1983,24 +2014,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         MoePrestage& pre    = *w.prestage;
         const MoeWeights& n = *prestage_next;
         StageArgs p;
-        std::array<std::size_t, 6> nat{};
-        p.slot_bytes   = moe_expert_slot_bytes(n.gate_up, n.down, g.experts, &nat);
-        const auto ngp = moe_expert_plane_bytes(n.gate_up, g.experts);
-        const auto ndp = moe_expert_plane_bytes(n.down, g.experts);
-        for (std::size_t q = 0; q < 6; ++q) {
-            p.at[q]     = nat[q];
-            p.chunks[q] = static_cast<std::int64_t>((q < 3 ? ngp[q] : ndp[q - 3]) / 16);
-            p.chunks_per_expert += p.chunks[q];
-        }
-        p.experts       = g.experts;
-        p.tables[0]     = n.gate_up_experts;
-        p.tables[1]     = n.down_experts;
-        p.arena_begin   = n.held_begin;
-        p.arena_end     = n.held_end;
+        (void)stage_layer(p, n, g.experts);
         p.staging       = pre.bank;
         p.plan          = pre.plan;
         p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
-        if (n.device_cache != nullptr) p.cache = *n.device_cache;
         CUDA_CHECK(cudaEventRecord(pre.fork, stream));
         CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
         launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
@@ -2036,11 +2053,6 @@ void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
     if ((w.gate_up_experts != nullptr) != (w.down_experts != nullptr)) {
         throw std::invalid_argument(
             "moe: expert relocation needs both the gate/up and down tables");
-    }
-    if (w.gate_up_experts != nullptr &&
-        (!relocatable_bank(w.gate_up) || !relocatable_bank(w.down))) {
-        throw std::invalid_argument(
-            "moe: expert relocation needs banks without divisors (not NVFP4)");
     }
     run(x, w, c, epilogue, out, workspace, stream, p, router_input);
 }
@@ -2147,14 +2159,22 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     if (experts <= 0 || bank.n % experts != 0) {
         throw std::invalid_argument("moe_expert_plane_bytes: the bank is not whole experts");
     }
-    if (bank.weight_divisors != nullptr) {
-        throw std::invalid_argument("moe_expert_plane_bytes: a bank with divisors (NVFP4)");
-    }
     const auto rows = static_cast<std::size_t>(bank.n / experts);
     const auto k =
         static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
     if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
         return {rows * k * 2, 0, 0};
+    }
+    // NVFP4: codes [N, K/2], then a byte of scale per 16 values in tiles of 128 rows and 64 values,
+    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane.
+    // The divisors are the bank's (moe_expert_planes finds the expert's).
+    if (bank.qtype == QType::NVFP4 && bank.scales != nullptr) {
+        if (rows % 128 != 0 || k % 64 != 0) {
+            throw std::invalid_argument("--expert-offload: this NVFP4 file's experts end "
+                                        "inside a scale tile of 128 rows and cannot be moved one "
+                                        "by one: drop it, or use a GGUF");
+        }
+        return {rows * (k / 2), 0, rows * (k / 16)};
     }
     // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
     // scale plane; an expert is its rows of each.
@@ -2164,13 +2184,14 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     }
     if (is_ggml_block(bank.qtype)) {
         const auto blocks = k / ggml_block_values(bank.qtype);
+        // In fragment order too a format of whole blocks (Q4_K, Q5_K) is one plane.
+        const auto p = ggml_plane_bytes(bank.qtype);
         if (bank.layout == QuantLayout::GgmlBlocks ||
-            (bank.layout == QuantLayout::GgmlFrag && bank.qhigh == nullptr &&
-             bank.scales == nullptr)) {
+            (bank.layout == QuantLayout::GgmlFrag &&
+             (p.code == 0 || (bank.qhigh == nullptr && bank.scales == nullptr)))) {
             return {rows * blocks * ggml_block_bytes(bank.qtype), 0, 0};
         }
         if (bank.layout == QuantLayout::GgmlPlanes || bank.layout == QuantLayout::GgmlFrag) {
-            const auto p = ggml_plane_bytes(bank.qtype);
             return {rows * blocks * p.code, bank.qhigh != nullptr ? rows * blocks * p.high : 0,
                     bank.scales != nullptr ? rows * blocks * p.scale : 0};
         }
@@ -2193,19 +2214,23 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
                                                                       : 0;
         return {groups * 32, bank.qhigh != nullptr ? groups * high : 0, groups * 2};
     }
-    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml, groupwise or BF16 bank");
+    throw std::invalid_argument(
+        "moe_expert_plane_bytes: not a ggml, groupwise, MXFP4, NVFP4 or BF16 bank");
 }
 
-std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down, std::int32_t experts,
-                                  std::array<std::size_t, 6>* at) {
-    const auto g      = moe_expert_plane_bytes(gate_up, experts);
-    const auto d      = moe_expert_plane_bytes(down, experts);
-    std::size_t total = 0;
-    for (std::size_t q = 0; q < 6; ++q) {
-        if (at != nullptr) (*at)[q] = total;
-        total += ((q < 3 ? g[q] : d[q - 3]) + 255) & ~std::size_t(255);
+MoeExpertSlot moe_expert_slot(const MoeWeights& w, std::int32_t experts) {
+    MoeExpertSlot out;
+    const Weight* banks[kExpertPlanes / 3] = {&w.gate_up, &w.down,
+                                              w.up.qdata != nullptr ? &w.up : nullptr};
+    for (std::size_t q = 0; q < out.plane.size(); q += 3) {
+        if (banks[q / 3] == nullptr) { continue; }
+        std::ranges::copy(moe_expert_plane_bytes(*banks[q / 3], experts), &out.plane[q]);
     }
-    return total;
+    for (std::size_t q = 0; q < out.plane.size(); ++q) {
+        out.at[q] = out.bytes;
+        out.bytes += (out.plane[q] + 255) & ~std::size_t(255);
+    }
+    return out;
 }
 
 bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, int assignments,
@@ -2216,29 +2241,13 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     }
     const detail::moe::Geometry g = detail::moe::validate(w, config);
     detail::moe::StageArgs s;
-    std::array<std::size_t, 6> at{};
-    s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
-    const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
-    const auto dp = moe_expert_plane_bytes(w.down, g.experts);
-    for (std::size_t q = 0; q < 6; ++q) {
-        const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
-        if (b % 16 != 0) return false;
-        s.at[q]     = at[q];
-        s.chunks[q] = static_cast<std::int64_t>(b / 16);
-        s.chunks_per_expert += s.chunks[q];
-    }
+    if (!detail::moe::stage_layer(s, w, g.experts)) { return false; }
     if (g.experts > detail::moe::kStageMaxExperts ||
         assignments > w.device_cache->admit_assignments) {
         return false;
     }
     s.ids         = ids;
     s.assignments = assignments;
-    s.experts     = g.experts;
-    s.tables[0]   = w.gate_up_experts;
-    s.tables[1]   = w.down_experts;
-    s.arena_begin = w.held_begin;
-    s.arena_end   = w.held_end;
-    s.cache       = *w.device_cache;
     s.plan        = w.prefetch_plan;
     detail::moe::launch_prefetch(s, ctas > 0 ? ctas : std::max(16, device_class().sms / 4), stream);
     return true;

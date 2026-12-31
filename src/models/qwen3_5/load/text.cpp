@@ -57,7 +57,9 @@ GdnWeights bind_gdn(Bindings& b, const TextConfig& text, const std::string& p) {
     return out;
 }
 
-MoeWeights bind_moe(Bindings& b, const TextConfig& config, const std::string& prefix) {
+// `at`: where the routed experts are bound (ExpertOffloadLoad::residency).
+MoeWeights bind_moe(Bindings& b, const TextConfig& config, const std::string& prefix,
+                    artifact::Residency at) {
     const auto& moe   = std::get<MoeConfig>(config.ffn);
     const auto p      = prefix + "moe/";
     const auto input  = prefix + "ffn_input";
@@ -70,9 +72,10 @@ MoeWeights bind_moe(Bindings& b, const TextConfig& config, const std::string& pr
     out.experts.reserve(moe.num_experts);
     for (std::uint32_t e = 0; e < moe.num_experts; ++e) {
         const auto ep = p + "experts/" + std::to_string(e) + "/";
-        out.experts.push_back({b.parameter(ep + "gate", {ir, h}, {input}),
-                               b.parameter(ep + "up", {ir, h}, {input}),
-                               b.parameter(ep + "down", {h, ir}, {ep + "product"})});
+        out.experts.push_back(
+            {b.parameter(ep + "gate", {ir, h}, {input}, std::nullopt, at),
+             b.parameter(ep + "up", {ir, h}, {input}, std::nullopt, at),
+             b.parameter(ep + "down", {h, ir}, {ep + "product"}, std::nullopt, at)});
     }
     out.shared = {b.parameter(p + "shared/gate", {shared, h}, {input}),
                   b.parameter(p + "shared/up", {shared, h}, {input}),
@@ -83,7 +86,7 @@ MoeWeights bind_moe(Bindings& b, const TextConfig& config, const std::string& pr
 } // namespace
 
 BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string& p,
-                        MixerKind mixer) {
+                        MixerKind mixer, artifact::Residency experts) {
     BlockWeights out;
     out.input_norm          = b.direct(p + "input_norm", {config.hidden_size});
     out.post_attention_norm = b.direct(p + "post_attention_norm", {config.hidden_size});
@@ -95,12 +98,12 @@ BlockWeights bind_block(Bindings& b, const TextConfig& config, const std::string
     if (const auto* dense = std::get_if<DenseConfig>(&config.ffn)) {
         out.ffn = bind_dense(b, config.hidden_size, dense->intermediate_size, p);
     } else {
-        out.ffn = bind_moe(b, config, p);
+        out.ffn = bind_moe(b, config, p, experts);
     }
     return out;
 }
 
-TextWeights bind_text(Bindings& b, const TextConfig& config, const LoadOptions& options) {
+TextWeights bind_text(Bindings& b, const TextConfig& config, const LoadOptions& options, bool mtp) {
     TextWeights out;
     out.token_embedding =
         b.parameter("text/token_embedding", {config.vocab_size, config.hidden_size});
@@ -112,9 +115,11 @@ TextWeights bind_text(Bindings& b, const TextConfig& config, const LoadOptions& 
                                   std::move(head_inputs));
     out.final_norm  = b.direct("text/final_norm", {config.hidden_size});
     out.layers.reserve(config.num_hidden_layers);
+    const ExpertOffloadLoad offload = expert_offload_load(options);
+    const std::uint32_t routed      = config.num_hidden_layers + (mtp ? 1U : 0U);
     for (std::uint32_t i = 0; i < config.num_hidden_layers; ++i) {
-        out.layers.push_back(
-            bind_block(b, config, "text/layers/" + std::to_string(i) + "/", config.layer_types[i]));
+        out.layers.push_back(bind_block(b, config, "text/layers/" + std::to_string(i) + "/",
+                                        config.layer_types[i], offload.residency(i, routed)));
     }
     return out;
 }

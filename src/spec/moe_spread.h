@@ -26,8 +26,8 @@ namespace ninferno::spec {
 // keeps one.
 //
 // The law before it drew them from a pool of equals smaller than the layer, fitted on what a server
-// reads as its requests come and go (offload_call_spread, spec/offload_price.h): with eight
-// requests answering at once it read 24 to 36 % too few of them (DECISIONS 193).
+// reads as its requests come and go: with eight requests answering at once it read 24 to 36 % too
+// few of them (DECISIONS 193; the expert offload's price took it until 326).
 inline constexpr double kMoePopularity = 0.82;
 inline constexpr double kMoeRowPower   = 0.77;
 

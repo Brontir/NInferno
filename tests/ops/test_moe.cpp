@@ -27,6 +27,7 @@
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/prefill_widths.h"
 #include "ops/host_moe/expert_fetch.h"
 #include "ops/moe/moe_internal.h"
@@ -2465,6 +2466,7 @@ int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
 // Every expert is copied to a shuffled place, odd ones into mapped pinned host memory, and the
 // banks are zeroed; the call's bytes equal the banks' at each width, under the plan the op picks
 // (R8 at decode widths, the register MMA wider) and, at the widest, the forced grouped W4A8.
+// Where the ups are a bank of their own (MoeWeights::up) it moves as the other two do.
 int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std::int32_t>& widths,
                      const char* forced = nullptr) {
     if (filtered_out(base.label + " relocated")) return 0;
@@ -2483,7 +2485,17 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     std::vector<void*> pinned;
     std::vector<DeviceBuffer> device;
     std::vector<std::vector<const std::uint8_t*>> table;
-    for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+    std::vector<const Weight*> banks = {&l.weights.gate_up, &l.weights.down};
+    if (c.up) { banks.push_back(&l.weights.up); }
+    // The tables of one address: 3E entries a bank, in the order of `banks`.
+    const auto point_at = [&](const void* tables) {
+        const auto* t             = static_cast<const std::uint8_t* const*>(tables);
+        l.weights.gate_up_experts = t;
+        l.weights.down_experts    = t + 3 * experts;
+        l.weights.up_experts      = c.up ? t + 6 * experts : nullptr;
+    };
+    const std::size_t entries = ops::kExpertPlanes * experts;
+    for (const Weight* bank : banks) {
         const auto plane            = ops::moe_expert_plane_bytes(*bank, c.experts);
         const std::size_t blob      = align(plane[0]) + align(plane[1]) + plane[2];
         const std::uint8_t* base[3] = {static_cast<const std::uint8_t*>(bank->qdata),
@@ -2514,11 +2526,13 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         }
         table.push_back(std::move(t));
     }
-    DeviceBuffer tables(6 * experts * sizeof(void*));
-    tables.copy_from_host(table[0].data(), 3 * experts * sizeof(void*));
-    check(cudaMemcpy(static_cast<char*>(tables.p) + 3 * experts * sizeof(void*), table[1].data(),
-                     3 * experts * sizeof(void*), cudaMemcpyHostToDevice),
-          "tables");
+    DeviceBuffer tables(entries * sizeof(void*));
+    for (std::size_t b = 0; b < table.size(); ++b) {
+        const std::size_t bytes = 3 * experts * sizeof(void*);
+        check(cudaMemcpy(static_cast<char*>(tables.p) + b * bytes, table[b].data(), bytes,
+                         cudaMemcpyHostToDevice),
+              "tables");
+    }
     const std::int32_t wide = widths.back();
     const auto x = random_bf16(static_cast<std::size_t>(wide) * c.hidden, seed + 41, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 42, -2.0, 2.0);
@@ -2553,7 +2567,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         reference.push_back(run_op(c, l, x, 0, call.t, residual, &p));
     }
     // The banks no longer hold the experts: a stage that reads them shows.
-    for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+    for (const Weight* bank : banks) {
         const auto plane    = ops::moe_expert_plane_bytes(*bank, c.experts);
         const void* base[3] = {bank->qdata, bank->qhigh, bank->scales};
         for (int q = 0; q < 3; ++q) {
@@ -2562,9 +2576,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             }
         }
     }
-    l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(tables.p);
-    l.weights.down_experts    = reinterpret_cast<const std::uint8_t* const*>(
-        static_cast<const char*>(tables.p) + 3 * experts * sizeof(void*));
+    point_at(tables.p);
     int failures = 0;
     for (const std::int32_t t : widths) {
         const auto p = moe::select_plan(l.weights, c.config, t, true);
@@ -2591,11 +2603,11 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     }
     // The same calls with the misses staged (MoeWeights::staging): the experts in device memory
     // count as held (their gate/up buffer is the "arena"), the host ones are copied first.
-    std::size_t slot_bytes =
-        ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts);
+    const ops::MoeExpertSlot expert_slot = ops::moe_expert_slot(l.weights, c.experts);
+    const std::size_t slot_bytes         = expert_slot.bytes;
     DeviceBuffer staging(64 * slot_bytes);
-    DeviceBuffer call_tables(6 * experts * sizeof(void*));
-    DeviceBuffer stage_plan(65536);
+    DeviceBuffer call_tables(entries * sizeof(void*));
+    DeviceBuffer stage_plan(ops::kMoeStagePlanBytes);
     l.weights.held_begin    = static_cast<const std::uint8_t*>(device[0].p);
     l.weights.held_end      = static_cast<const std::uint8_t*>(device[0].p) + device[0].bytes;
     l.weights.staging       = static_cast<std::uint8_t*>(staging.p);
@@ -2635,9 +2647,9 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         dc.slots      = slots;
         dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
         dc.slot_bytes = slot_bytes;
-        std::vector<const std::uint8_t*> contiguous(6 * experts, nullptr);
+        std::vector<const std::uint8_t*> contiguous(entries, nullptr);
         int b = 0;
-        for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
+        for (const Weight* bank : banks) {
             const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
             for (int q = 0; q < 3; ++q) {
                 dc.plane[3 * b + q] = plane[static_cast<std::size_t>(q)];
@@ -2663,12 +2675,10 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             }
             ++b;
         }
-        DeviceBuffer clock_tables(6 * experts * sizeof(void*));
-        // Gate/up's three planes then down's: contiguous is [bank][plane][expert] already.
+        DeviceBuffer clock_tables(entries * sizeof(void*));
+        // contiguous is [bank][plane][expert] already.
         clock_tables.copy_from_host(contiguous.data(), clock_tables.bytes);
-        l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(clock_tables.p);
-        l.weights.down_experts =
-            static_cast<const std::uint8_t* const*>(clock_tables.p) + 3 * experts;
+        point_at(clock_tables.p);
         l.weights.held_begin   = static_cast<const std::uint8_t*>(arena.p);
         l.weights.held_end     = static_cast<const std::uint8_t*>(arena.p) + arena.bytes;
         l.weights.device_cache = &dc;
@@ -2690,7 +2700,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         // copying the second's misses into the staging on a side stream, and the second's call
         // reads them from there. The second's bytes equal the banks'.
         {
-            DeviceBuffer maps(experts * sizeof(int)), plan_scratch(std::size_t{65536});
+            DeviceBuffer maps(experts * sizeof(int)), plan_scratch(ops::kMoeStagePlanBytes);
             ops::MoePrestage pre;
             pre.bank       = static_cast<std::uint8_t*>(staging.p);
             pre.slots      = static_cast<int>(staging.bytes / slot_bytes);
@@ -2793,7 +2803,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         check(cudaMemcpy(got_expert.data(), expert_of.p, expert_of.bytes, cudaMemcpyDeviceToHost),
               "expert_of");
         check(cudaMemcpy(got_stats.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
-        std::vector<const std::uint8_t*> got_tables(6 * experts);
+        std::vector<const std::uint8_t*> got_tables(entries);
         check(cudaMemcpy(got_tables.data(), clock_tables.p, clock_tables.bytes,
                          cudaMemcpyDeviceToHost),
               "clock tables");
@@ -2833,28 +2843,18 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     // protocol without the file). A cache of 12 slots; every call twice.
     {
         const int slots = 12;
-        std::array<std::size_t, 6> slot_at{};
-        (void)ops::moe_expert_slot_bytes(l.weights.gate_up, l.weights.down, c.experts, &slot_at);
-        std::array<std::size_t, 6> plane_bytes{};
-        std::array<std::vector<std::uint8_t>, 6> host_plane;
+        const auto& slot_at     = expert_slot.at;
+        const auto& plane_bytes = expert_slot.plane;
+        std::array<std::vector<std::uint8_t>, ops::kExpertPlanes> host_plane;
         {
-            int b = 0;
-            for (const Weight* bank : {&l.weights.gate_up, &l.weights.down}) {
-                const auto plane = ops::moe_expert_plane_bytes(*bank, c.experts);
-                for (int q = 0; q < 3; ++q) {
-                    const std::size_t bytes = plane[static_cast<std::size_t>(q)];
-                    plane_bytes[static_cast<std::size_t>(3 * b + q)] = bytes;
-                    auto& h = host_plane[static_cast<std::size_t>(3 * b + q)];
-                    h.resize(bytes * experts);
-                    for (std::size_t e = 0; bytes != 0 && e < experts; ++e) {
-                        check(cudaMemcpy(h.data() + e * bytes,
-                                         table[static_cast<std::size_t>(b)]
-                                              [static_cast<std::size_t>(q) * experts + e],
-                                         bytes, cudaMemcpyDefault),
-                              "host plane");
-                    }
+            for (std::size_t q = 0; q < plane_bytes.size(); ++q) {
+                const std::size_t bytes = plane_bytes[q];
+                host_plane[q].resize(bytes * experts);
+                for (std::size_t e = 0; bytes != 0 && e < experts; ++e) {
+                    check(cudaMemcpy(host_plane[q].data() + e * bytes,
+                                     table[q / 3][(q % 3) * experts + e], bytes, cudaMemcpyDefault),
+                          "host plane");
                 }
-                ++b;
             }
         }
         DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
@@ -2876,8 +2876,8 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         dc.slots      = slots;
         dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
         dc.slot_bytes = slot_bytes;
-        for (std::size_t q = 0; q < 6; ++q) dc.plane[q] = plane_bytes[q]; // banks: none
-        DeviceBuffer empty_tables(6 * experts * sizeof(void*));
+        std::ranges::copy(plane_bytes, dc.plane); // banks: none
+        DeviceBuffer empty_tables(entries * sizeof(void*));
         check(cudaMemset(empty_tables.p, 0, empty_tables.bytes), "empty tables");
         void* box_host = nullptr;
         check(cudaHostAlloc(&box_host, sizeof(ops::host_moe::FetchBox), cudaHostAllocMapped),
@@ -2906,7 +2906,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                     const auto e = static_cast<std::size_t>(box->expert[i]);
                     auto* slot   = static_cast<std::uint8_t*>(bounce_host) +
                                  static_cast<std::size_t>(i) * slot_bytes;
-                    for (std::size_t q = 0; q < 6; ++q) {
+                    for (std::size_t q = 0; q < plane_bytes.size(); ++q) {
                         if (plane_bytes[q] == 0) continue;
                         std::memcpy(slot + slot_at[q], host_plane[q].data() + e * plane_bytes[q],
                                     plane_bytes[q]);
@@ -2917,9 +2917,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                 box->done = seq;
             }
         });
-        l.weights.gate_up_experts = static_cast<const std::uint8_t* const*>(empty_tables.p);
-        l.weights.down_experts =
-            static_cast<const std::uint8_t* const*>(empty_tables.p) + 3 * experts;
+        point_at(empty_tables.p);
         l.weights.held_begin    = static_cast<const std::uint8_t*>(arena.p);
         l.weights.held_end      = static_cast<const std::uint8_t*>(arena.p) + arena.bytes;
         l.weights.staging       = static_cast<std::uint8_t*>(all_staging.p);
@@ -2961,6 +2959,59 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                      "mapped host) equal the banks at "
                   << calls.size() << " calls\n";
     }
+    return failures;
+}
+
+// A weight's descriptor over an address nothing reads.
+Weight stand_in_weight(QType q, std::int32_t n, std::int32_t k) {
+    void* const payload = reinterpret_cast<void*>(std::uintptr_t{1} << 32);
+    if (q == QType::BF16) {
+        Weight w;
+        w.qtype  = q;
+        w.layout = QuantLayout::Contiguous;
+        w.qdata = w.payload = payload;
+        w.payload_bytes     = static_cast<std::size_t>(n) * k * 2;
+        w.n = w.shape[0] = w.padded_shape[0] = n;
+        w.k = w.shape[1] = w.padded_shape[1] = k;
+        w.ndim                               = 2;
+        return w;
+    }
+    qw::PatternedWeightOptions options;
+    options.descriptor_only = true;
+    return qw::make_patterned_weight(q, n, k, 7U, options).device_weight(payload);
+}
+
+// Where a prompt's shared expert runs under the invariant profile (shared_in_ring_passes): behind
+// the experts if a matrix of its gate and up is one of the exact ring's, whichever of the two holds
+// it where they have two formats.
+int check_shared_order() {
+    if (filtering()) return 0;
+    const auto matrix = [](QType q, std::int32_t n) { return stand_in_weight(q, n, 2048); };
+    int failures      = 0;
+    const auto is     = [&](const char* what, const ops::MoeWeights& w, std::int32_t tokens,
+                        bool want) {
+        if (ops::detail::moe::shared_in_ring_passes(w, tokens) != want) {
+            std::cerr << "shared expert, " << what << ", " << tokens << " tokens: expected "
+                      << (want ? "behind the experts" : "beside them") << '\n';
+            ++failures;
+        }
+    };
+    ops::MoeWeights one, gate, up, none;
+    one.shared_gate_up  = matrix(QType::GGML_Q6_K, 1024);
+    gate.shared_gate_up = matrix(QType::GGML_Q6_K, 512);
+    gate.shared_up      = matrix(QType::BF16, 512);
+    up.shared_gate_up   = matrix(QType::BF16, 512);
+    up.shared_up        = matrix(QType::GGML_Q6_K, 512);
+    none.shared_gate_up = matrix(QType::BF16, 512);
+    none.shared_up      = matrix(QType::BF16, 512);
+    is("fast", one, 1024, false);
+    const ops::ScopedInvariantRoutes invariant(true);
+    const bool ring = ops::detail::generic::ring_on_device();
+    is("one matrix", one, 1024, ring);
+    is("one matrix", one, 8, false);
+    is("the gate on the ring", gate, 1024, ring);
+    is("the up on the ring", up, 1024, ring);
+    is("neither on the ring", none, 1024, false);
     return failures;
 }
 
@@ -3116,6 +3167,34 @@ int check_bank_refusals() {
     }
     if (failures == 0) {
         std::cout << "bank refusals: each bank names the first check that keeps it off R8 or W4A8\n";
+    }
+    return failures;
+}
+
+// The columns of a prompt's experts on the register MMA go by the slots an expert has, where their
+// weights are light enough to be read twice (moe.cpp rmma_columns): a layer of 256 experts, eight
+// a token.
+int check_prefill_columns() {
+    if (filtering()) return 0;
+    int failures = 0;
+    for (const QType q : {QType::GGML_IQ3_XXS, QType::BF16}) {
+        ops::MoeWeights w;
+        w.router        = stand_in_weight(QType::BF16, 256, 2048);
+        w.gate_up       = stand_in_weight(q, 256 * 2 * 512, 2048);
+        w.down          = stand_in_weight(q, 256 * 2048, 512);
+        w.expert_policy = ops::LinearPolicy::A16Only; // the register MMA
+        ops::MoeConfig config;
+        config.top_k = 8;
+        for (const auto [tokens, columns] :
+             {std::pair{64, 16}, std::pair{384, 16}, std::pair{1024, 32}, std::pair{2048, 64}}) {
+            const auto plan = ops::detail::moe::select_plan(w, config, tokens, true);
+            const int want  = q == QType::BF16 ? 64 : columns;
+            if (plan.volta_hmma || (plan.job_columns == want && !plan.w4a8())) { continue; }
+            std::cerr << "prefill columns, " << qname(q) << ", " << tokens
+                      << " tokens: " << ops::detail::moe::plan_name(plan) << " of "
+                      << plan.job_columns << " slots, expected " << want << '\n';
+            ++failures;
+        }
     }
     return failures;
 }
@@ -3423,6 +3502,7 @@ int check_halves() {
         Case alone         = c; // without a shared expert every token's bytes are compared
         alone.shared_inter = 0;
         alone.shared_gate  = false;
+        failures += check_relocation(alone, ++seed, {1, 2, 8, 33}); // the expert offload's tables
         const Layer l      = make_layer(alone, seed);
         ops::MoeWeights w  = l.weights;
         w.expert_policy    = ops::LinearPolicy::AllowA8;
@@ -3825,6 +3905,72 @@ int main(int argc, char** argv) {
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
                 }
             }
+            // The expert offload's tables over such banks: an expert of whole 128-row scale tiles
+            // moves, its divisors stay the bank's. One that ends inside a tile is refused.
+            for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu}) {
+                Case c;
+                const bool situ = activation == ops::MoeActivation::Situ;
+                c.label         = std::string("offload nvfp4 ") + (situ ? "situ" : "swiglu");
+                c.experts       = 16;
+                c.top_k         = 4;
+                c.hidden        = 256;
+                c.inter         = 128;
+                c.shared_inter  = 0;
+                c.gate_up = c.down    = QType::NVFP4;
+                c.split_divisors      = true;
+                c.config.top_k        = c.top_k;
+                c.config.scoring      = ops::MoeScoring::Sigmoid;
+                c.config.routed_scale = 2.0F;
+                c.config.activation   = activation;
+                if (situ) {
+                    c.config.alpha = 2.0F;
+                    c.config.limit = 4.0F;
+                }
+                c.router_bias    = false;
+                c.selection_bias = true;
+                c.expert_scale   = false;
+                c.expert_bias    = false;
+                c.shared_gate    = false;
+                c.epilogue       = ops::MoeEpilogue::Store;
+                failures += check_relocation(c, situ ? 98U : 99U, {1, 2, 5, 8, 24, 40});
+            }
+            // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of
+            // each kernel that adds them).
+            {
+                Case oss         = oss_like();
+                oss.hidden       = 512;
+                oss.router_bias  = true;
+                std::uint32_t at = 200;
+                for (const auto& [gate_up, down] : {std::pair{QType::MXFP4, QType::MXFP4},
+                                                    {QType::GGML_Q4_K, QType::GGML_Q6_K},
+                                                    {QType::GGML_IQ3_XXS, QType::GGML_IQ3_S},
+                                                    {QType::GGML_IQ2_XS, QType::GGML_IQ2_S},
+                                                    {QType::GGML_Q2_0, QType::GGML_Q2_0},
+                                                    {QType::NVFP4, QType::NVFP4},
+                                                    {QType::BF16, QType::BF16}}) {
+                    oss.label   = std::string("offload biased ") + qname(gate_up);
+                    oss.gate_up = gate_up;
+                    oss.down    = down;
+                    failures += check_relocation(oss, at++, {1, 2, 5, 8, 24, 40});
+                }
+            }
+            {
+                Weight ends;
+                ends.qtype           = QType::NVFP4;
+                ends.n               = 8 * 192;
+                ends.k               = 320;
+                ends.padded_shape[0] = ends.n;
+                ends.padded_shape[1] = ends.k;
+                ends.scales          = &ends; // never read
+                bool refused         = false;
+                try {
+                    (void)ops::moe_expert_plane_bytes(ends, 8);
+                } catch (const std::invalid_argument&) { refused = true; }
+                if (!refused) {
+                    std::cerr << "nvfp4: an expert of 192 rows moved alone\n";
+                    ++failures;
+                }
+            }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.
             for (const int width : {256, 512, 768}) {
@@ -4002,7 +4148,9 @@ int main(int argc, char** argv) {
                 failures += check_r8_k_limit(12288, false);
                 failures += check_r8_wide_jobs();
                 failures += check_expert_policy();
+                failures += check_prefill_columns();
                 failures += check_bank_refusals();
+                failures += check_shared_order();
             }
             // IQ2 down. A packed IQ2 gate/up and the streaming register MMA
             // down stage. Full jobs, tail jobs and expert bias.

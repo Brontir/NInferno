@@ -549,6 +549,14 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 [[nodiscard]] std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                                          const SpeculationSubject& subject);
 
+// What copies must promise before a round verifies them in the copy window (SpeculativeOptions::
+// copy_costs): at every depth up to the speculation's window and every number of rows,
+// spec::priced_copy_tokens. No entry where `priced` does not price the round.
+[[nodiscard]] std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                                       const spec::Profile& priced);
+[[nodiscard]] std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                                       const SpeculationSubject& subject);
+
 // The chains that stop themselves of a speculation whose depth the products chose
 // (SpeculativeOptions::sure_chains; a --draft-tokens is the depth its rounds draft at): a launch of
 // one row goes on while the chain's chance is at least spec::priced_chain_floor's, to

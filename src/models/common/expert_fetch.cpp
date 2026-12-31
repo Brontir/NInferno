@@ -47,7 +47,7 @@ ExpertFetch::ExpertFetch(std::vector<std::filesystem::path> files, std::vector<F
         if (l.slot > slot_bytes_) {
             throw std::invalid_argument("expert fetch: a layer's slot past the bounce's");
         }
-        for (int q = 0; q < 6; ++q) {
+        for (int q = 0; q < ops::kExpertPlanes; ++q) {
             if (l.plane_bytes[q] != 0 && l.at[q] + l.plane_bytes[q] > l.slot) {
                 throw std::invalid_argument("expert fetch: a plane past its slot");
             }
@@ -91,7 +91,7 @@ void ExpertFetch::read_one(int index, int part, int parts) {
     const std::size_t begin = static_cast<std::size_t>(part) * ops::host_moe::kFetchRange;
     const std::size_t end   = parts == 1 ? l.slot : begin + ops::host_moe::kFetchRange;
     std::uint64_t bytes = 0;
-    for (int q = 0; q < 6; ++q) {
+    for (int q = 0; q < ops::kExpertPlanes; ++q) {
         const auto first = std::max(begin, l.at[q]);
         const auto last  = std::min(end, l.at[q] + l.plane_bytes[q]);
         if (first >= last) { continue; }
