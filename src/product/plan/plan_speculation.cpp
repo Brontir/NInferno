@@ -132,8 +132,8 @@ spec::Geometry geometry_of(const PlanSourceFacts& facts) {
 convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     const PlanSourceFacts& facts = target.facts;
     convert::DrafterTarget t;
-    t.repo         = target.repo;
-    t.lineage      = facts.shape.base_models; // a GGUF's general.base_model, a model card's entries
+    t.repo    = target.repo;
+    t.lineage = facts.shape.base_models; // a GGUF's general.base_model, a model card's entries
     t.engine       = engine_of(facts.model.model_type);
     t.architecture = facts.model.architecture;
     t.geometry     = geometry_of(facts);
@@ -142,7 +142,7 @@ convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
             std::llround(static_cast<double>(facts.shape.num_hidden_layers) *
                          (1.0 + facts.shape.revisit_share)));
     }
-    t.builtin_mtp         = facts.shape.builtin_mtp;
+    t.builtin_mtp  = facts.shape.builtin_mtp;
     const auto components = own_components(facts);
     t.components.assign(components.begin(), components.end());
     t.gguf_source = target.gguf;
@@ -168,7 +168,7 @@ struct DeclaredDrafters {
 DeclaredDrafters declared_drafters(const PlannedTarget& target) {
     convert::DrafterPlan plan = convert::plan_drafters(drafter_target_of(target));
     if (target.named_drafter) { convert::add_named_drafter(plan, *target.named_drafter); }
-    Json doc = plan.to_json();
+    Json doc                        = plan.to_json();
     DeclaredDrafters out;
     for (std::size_t i = 0; i < plan.drafters.size() && i < doc["drafters"].size(); ++i) {
         const convert::PlannedDrafter& d = plan.drafters[i];
@@ -213,8 +213,7 @@ bool default_proposal_possible(const PlannedTarget& target, const SpeculationAsk
                 (ask.given.backend == SpeculativeBackend::DFlash2 && kind == "dflash2"));
     };
     if (!mtp && !companion("dflash") && !companion("dflash2")) { return false; }
-    if (!convert::resolve_ranking(convert::kDefaultProposalRanking,
-                                  std::filesystem::current_path())) {
+    if (!convert::resolve_ranking(convert::kDefaultProposalRanking, std::filesystem::current_path())) {
         return false;
     }
     // The model's own MTP layers draft with the head too.
@@ -509,11 +508,13 @@ ProposalHead planned_proposal_head(const runtime::PlanModelFacts& model,
                             speculative.proposal_head);
 }
 
-PlannedSpeculation
-plan_with_speculation(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
-                      const EngineOptions& options, const SpeculationSubject* subject,
-                      const SpeculationAsk& ask, std::uint64_t drafter_bytes,
-                      const std::optional<models::DrafterStateShape>& drafter_state) {
+PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
+                                         const runtime::PlanDeviceFacts& device,
+                                         const EngineOptions& options,
+                                         const SpeculationSubject* subject,
+                                         const SpeculationAsk& ask,
+                                         std::uint64_t drafter_bytes,
+                                         const std::optional<models::DrafterStateShape>& drafter_state) {
     PlannedSpeculation out;
     SpeculationReport& r            = out.speculation;
     const std::uint32_t concurrency = std::max(1U, options.max_concurrency);
@@ -529,10 +530,10 @@ plan_with_speculation(const PlanSourceFacts& facts, const runtime::PlanDeviceFac
                                                      std::filesystem::current_path());
         }
     }
-    const auto plan_of = [&](const SpeculativeOptions& speculative) {
-        EngineOptions planned             = options;
-        planned.speculative               = speculative;
-        runtime::PlanModelFacts m         = facts.model;
+    const auto plan_of              = [&](const SpeculativeOptions& speculative) {
+        EngineOptions planned     = options;
+        planned.speculative       = speculative;
+        runtime::PlanModelFacts m = facts.model;
         planned.speculative.proposal_head = planned_proposal_head(m, speculative);
         // A separate drafter (an artifact of its own: Gemma 4's assistant, gpt-oss's DFlash) is
         // uploaded beside the target: one named by the options, or, before a conversion names its
@@ -577,9 +578,8 @@ plan_with_speculation(const PlanSourceFacts& facts, const runtime::PlanDeviceFac
         SpeculativeOptions& given   = explicit_ask.given;
         if (ask.depth_from_profile && given.backend != SpeculativeBackend::None) {
             // The profile's depth for this backend, else the default (as GenerationService).
-            const auto depth   = subject != nullptr
-                                     ? profile_depth(*subject, given.backend, ask.thinking)
-                                     : std::nullopt;
+            const auto depth   = subject != nullptr ? profile_depth(*subject, given.backend, ask.thinking)
+                                                    : std::nullopt;
             given.draft_tokens = depth.value_or(default_draft_tokens(given.backend));
             if (subject != nullptr) { given.sure_chains = priced_sure_chains(given, *subject); }
         }
@@ -640,15 +640,13 @@ plan_with_speculation(const PlanSourceFacts& facts, const runtime::PlanDeviceFac
                 if (c.config.enabled()) { wanted = &c; }
             }
             if (wanted != nullptr) {
-                const std::string name = wanted->drafter.empty()
-                                             ? spec::mode_name(wanted->config.mode)
-                                             : wanted->drafter;
-                const bool absent      = !subject->resolved->drafters.contains(name);
-                r.source               = served->source;
-                r.basis                = absent ? "drafter_missing" : "engine_refuses";
+                const std::string name =
+                    wanted->drafter.empty() ? spec::mode_name(wanted->config.mode) : wanted->drafter;
+                const bool absent = !subject->resolved->drafters.contains(name);
+                r.source = served->source;
+                r.basis  = absent ? "drafter_missing" : "engine_refuses";
                 step("plain", plain, plan,
-                     absent ? "the profile's " + wanted->config.label() + " needs the drafter '" +
-                                  name +
+                     absent ? "the profile's " + wanted->config.label() + " needs the drafter '" + name +
                                   "', which is not attached (a GGUF model takes its separate "
                                   "drafters with --with-drafters)"
                             : "the profile's " + wanted->config.label() +
@@ -789,14 +787,12 @@ plan_with_speculation(const PlanSourceFacts& facts, const runtime::PlanDeviceFac
     if (ask.automatic && serves_profile && served && subject != nullptr && subject->resolved &&
         subject->resolved->found()) {
         const spec::Profile profile = served_choices(subject->resolved->profile);
-        const auto variant          = [&](bool thinking) {
+        const auto variant = [&](bool thinking) {
             const spec::MenuChoice& entry = served->menu.pick(thinking);
             const spec::Choice& c         = spec::pick(profile, thinking);
             SpeculationReport::ThinkingVariant v{
-                         .label = entry.config.enabled() ? entry.config.label() : std::string("plain")};
-            if (c.config == entry.config && c.tok_s > 0 && c.plain_tok_s > 0) {
-                v.speedup = c.speedup();
-            }
+                .label = entry.config.enabled() ? entry.config.label() : std::string("plain")};
+            if (c.config == entry.config && c.tok_s > 0 && c.plain_tok_s > 0) { v.speedup = c.speedup(); }
             return v;
         };
         r.with_thinking    = variant(true);
@@ -816,8 +812,8 @@ plan_with_speculation(const PlanSourceFacts& facts, const runtime::PlanDeviceFac
             r.depths = served->menu.depths();
             r.source = served->source;
         }
-        r.load       = bounds_of(r.engine.load);
-        r.load_basis = r.load.empty() ? "none" : "measured";
+        r.load                 = bounds_of(r.engine.load);
+        r.load_basis           = r.load.empty() ? "none" : "measured";
         // The basis of the table in force: the served step's (the profile's choice, its fit
         // fallback, a shallower draft or the MTP head: each serves a profile's table and carries
         // its spec::Profile::load_basis).

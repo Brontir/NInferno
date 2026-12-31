@@ -67,26 +67,25 @@ void test_every_kind_carried() {
     facts.shape.num_hidden_layers = 64;
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
-    const spec::GpuKey gpu        = pr::gpu_key_of(
+    const spec::GpuKey gpu = pr::gpu_key_of(
         pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
-    const pr::SpeculationSubject subject =
-        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
-                                              .facts         = facts,
-                                              .gguf          = true,
-                                              .with_drafters = true,
-                                              .quant         = "UD-Q4_K_M",
-                                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
-                            gpu);
+    const pr::SpeculationSubject subject = pr::planned_subject(
+        pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
+                          .facts         = facts,
+                          .gguf          = true,
+                          .with_drafters = true,
+                          .quant         = "UD-Q4_K_M",
+                          .commit        = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+        gpu);
     check(subject.resolved && subject.resolved->source.find("registry sibling") == 0 &&
               drafts_with(subject.resolved->profile, spec::Mode::Mtp) &&
               !drafts_with(subject.resolved->profile, spec::Mode::DFlash2),
           "the sibling's pair, measured with the MTP layers alone (" +
               (subject.resolved ? subject.resolved->source : std::string("unresolved")) + ")");
     const bool dflash2 =
-        subject.resolved && std::any_of(subject.resolved->other_kinds.begin(),
-                                        subject.resolved->other_kinds.end(), [](const auto& other) {
-                                            return drafts_with(other.profile, spec::Mode::DFlash2);
-                                        });
+        subject.resolved &&
+        std::any_of(subject.resolved->other_kinds.begin(), subject.resolved->other_kinds.end(),
+                    [](const auto& other) { return drafts_with(other.profile, spec::Mode::DFlash2); });
     check(dflash2, "the DFlash2 drafter it carries, resolved alone");
 
     const pr::DrafterAxis axis = pr::drafter_axis(subject, pr::SpeculationAsk{});

@@ -243,7 +243,7 @@ void check_preparation_control(Clock::time_point deadline,
     if (is_cancelled && is_cancelled()) { throw_preparation_cancelled(); }
     if (Clock::now() >= deadline) {
         throw_request_error(ninferno::RequestError(RequestErrorKind::QueueTimeout,
-                                                   "inference request expired during preparation"));
+                                                 "inference request expired during preparation"));
     }
 }
 
@@ -265,8 +265,8 @@ std::vector<ServedLogprob> served_logprobs(const ninferno::Engine& engine,
         ServedLogprob served{.bytes = std::move(bytes[next++]), .logprob = entry.logprob};
         served.top.reserve(entry.top.size());
         for (const ninferno::TokenLogprob& alternative : entry.top) {
-            served.top.push_back(ServedTokenLogprob{.bytes   = std::move(bytes[next++]),
-                                                    .logprob = alternative.logprob});
+            served.top.push_back(
+                ServedTokenLogprob{.bytes = std::move(bytes[next++]), .logprob = alternative.logprob});
         }
         out.push_back(std::move(served));
     }
@@ -310,7 +310,7 @@ public:
     }
 
 private:
-    const StreamSink* sink_         = nullptr;
+    const StreamSink* sink_          = nullptr;
     const ninferno::Engine* engine_ = nullptr;
 };
 
@@ -449,19 +449,19 @@ void require_remote_media_allowed(const ContentPart& part, const ServeOptions& o
 
 ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     ninferno::EngineOptions engine_options;
-    engine_options.artifact_path      = options.artifact_path;
-    engine_options.chat_template_path = options.chat_template_path;
-    engine_options.device             = options.device;
+    engine_options.artifact_path           = options.artifact_path;
+    engine_options.chat_template_path      = options.chat_template_path;
+    engine_options.device                  = options.device;
     // An automatic context under --max-context-cap: its ceiling (plan_context_ceiling).
     engine_options.max_context =
         options.max_context != 0 ? options.max_context : options.max_context_cap;
-    engine_options.max_context_automatic = options.max_context == 0;
-    engine_options.kv_capacity           = options.kv_capacity;
-    engine_options.max_concurrency       = options.max_concurrency;
-    engine_options.max_pending_requests  = options.max_pending_requests;
-    engine_options.pending_timeout_ms    = options.pending_timeout_ms;
-    engine_options.concurrent_prefill    = options.concurrent_prefill;
-    engine_options.answer_share          = options.answer_share;
+    engine_options.max_context_automatic   = options.max_context == 0;
+    engine_options.kv_capacity             = options.kv_capacity;
+    engine_options.max_concurrency         = options.max_concurrency;
+    engine_options.max_pending_requests    = options.max_pending_requests;
+    engine_options.pending_timeout_ms      = options.pending_timeout_ms;
+    engine_options.concurrent_prefill      = options.concurrent_prefill;
+    engine_options.answer_share            = options.answer_share;
     // Under expert offload a prefill call copies its layer's missed experts once, so the copies
     // scale with the number of calls: an automatic chunk starts at 4096 (RTX 3060, Qwen4 UD-Q4_K_M,
     // 21K prompt: 1024-token calls spent 14.4 s of 25.8 s copying).
@@ -472,11 +472,11 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.prefill_chunk_automatic = !options.prefill_chunk_explicit;
     engine_options.prefill_chunk_widens    = !options.prefill_chunk_by_choice;
     engine_options.prefill_chunk_narrowed_from = options.prefill_chunk_narrowed_from;
-    engine_options.kv_lease_window             = options.kv_lease_window;
+    engine_options.kv_lease_window         = options.kv_lease_window;
     engine_options.ring_pages                  = options.ring_pages;
-    engine_options.kv_cache           = options.kv_cache.value_or(KvCacheStorage::BFloat16);
-    engine_options.kv_cache_automatic = !options.kv_cache.has_value();
-    engine_options.sliding_kv_cache   = options.sliding_kv_cache;
+    engine_options.kv_cache                = options.kv_cache.value_or(KvCacheStorage::BFloat16);
+    engine_options.kv_cache_automatic      = !options.kv_cache.has_value();
+    engine_options.sliding_kv_cache        = options.sliding_kv_cache;
     engine_options.recurrent_state = options.recurrent_state.value_or(RecurrentStateStorage::FP32);
     engine_options.recurrent_state_automatic = !options.recurrent_state.has_value();
     engine_options.activations               = options.activations;
@@ -534,8 +534,8 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     const auto offloaded   = product::offload_price(subject, start);
     if (!offloaded) { return; } // the start says why; the profile stays unpriced
     const spec::OffloadPrice& price = *offloaded;
-    spec::Profile& profile          = subject.resolved->profile;
-    const auto choices              = [&] {
+    spec::Profile& profile = subject.resolved->profile;
+    const auto choices     = [&] {
         return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
                ", answer " + profile.non_thinking.config.label();
     };
@@ -667,9 +667,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             draft_depth_source_                     = "the model's profile (" + source + ")";
         } else {
             engine_options.speculative.draft_tokens = product::default_draft_tokens(backend);
-            draft_depth_source_                     = resolved && resolved->found()
-                                                          ? "the default (the model's profile drafts otherwise)"
-                                                          : "the default (the model has no profile for this GPU)";
+            draft_depth_source_ = resolved && resolved->found()
+                                      ? "the default (the model's profile drafts otherwise)"
+                                      : "the default (the model has no profile for this GPU)";
         }
         options_.speculative.draft_tokens = engine_options.speculative.draft_tokens;
         engine_options.speculative.sure_chains =
@@ -700,8 +700,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             engine_options.speculative =
                 product::with_given_settings(served_speculation_->engine, options_.speculative);
         } else {
-            speculation_absent_notes_ = product::speculation_notes(
-                options_.artifact_path, options_.device, options_.spec_profile);
+            speculation_absent_notes_ =
+                product::speculation_notes(options_.artifact_path, options_.device,
+                                           options_.spec_profile);
         }
     }
     // --spec-load replaces the profile's bounds under load (or bounds an explicit --spec), and
@@ -756,16 +757,16 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         options.prefill_chunk = product::plan_expert_chunk(options);
         if (options.prefill_chunk != asked_chunk) {
             std::fprintf(stderr,
-                                                   "expert cache | prompts are read %u tokens a call, for one copy of the "
-                                                                             "experts it lacks\n",
-                                                   options.prefill_chunk);
+                         "expert cache | prompts are read %u tokens a call, for one copy of the "
+                         "experts it lacks\n",
+                         options.prefill_chunk);
         }
         options.expert_file_layers = product::plan_expert_file_layers(options);
         if (options.expert_file_layers != 0) {
             std::fprintf(stderr,
-                                                   "expert cache | %u routed layers' banks stay in the file (the host "
-                                                                             "cannot pin them)\n",
-                                                   options.expert_file_layers);
+                         "expert cache | %u routed layers' banks stay in the file (the host "
+                         "cannot pin them)\n",
+                         options.expert_file_layers);
         }
     };
     // How a build may stop at its plan (EngineOptions::plan_gate, #1480). --spec auto weighs a
@@ -881,7 +882,6 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                 product::candidate_storages_of(facts, engine_options, gpu.compute_capability));
         } catch (const std::exception&) { return {}; }
     }();
-
     // What the pool rule weighed for the drafter served (set where it ran), for the start log.
     struct Weighed {
         PoolOutcome outcome;
@@ -948,8 +948,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                     mark_fit_fallback(engine_options.speculative, "pool_plain");
                     const std::optional<PoolFit> fit = plain();
                     if (!fit) { return product::PoolSize{}; }
-                    w.plain_tokens = fit->kv_tokens;
-                    w.plain_size   = fit->pool;
+                    w.plain_tokens   = fit->kv_tokens;
+                    w.plain_size     = fit->pool;
                     return fit->pool;
                 },
                 [&](product::ServedSpeculation& served) -> std::optional<product::PoolSize> {
@@ -1043,7 +1043,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         const auto fits = [&](const product::ServedSpeculation& candidate,
                               product::FallbackStep step) {
             engine_.reset();
-            auto served = candidate;
+            auto served         = candidate;
             served.fit_fallback =
                 product::fit_refusal(refused_label, engine_options.max_context, first_refusal,
                                      engine_options.max_context_automatic);
@@ -1226,8 +1226,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // The plan ladder's rung the free memory picked, for every request record.
     plan_level_ = engine_->memory_summary().plan.rung;
     // An explicit --spec runs the engine's own watchdog floor.
-    if (!served_speculation_ &&
-        engine_->options().speculative.backend != SpeculativeBackend::None) {
+    if (!served_speculation_ && engine_->options().speculative.backend != SpeculativeBackend::None) {
         startup_speculation_.floor = engine_->options().speculative.acceptance_floor;
     }
     request_capacity_ = std::make_shared<RequestCapacity>(
@@ -1292,8 +1291,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
                                                 DeadlinePolicy deadline_policy) const {
     is_cancelled = abortable(std::move(is_cancelled));
     PreparedRequest prepared;
-    const ResolvedPromptSemantics semantics  = resolve_prompt_semantics(request, options_);
-    ninferno::RequestOptions request_options = to_request_options(
+    const ResolvedPromptSemantics semantics = resolve_prompt_semantics(request, options_);
+    ninferno::RequestOptions request_options  = to_request_options(
         request, options_, semantics, cache_participation == CacheParticipation::ReadWrite);
     prepared.thinking_budget     = request_options.execution.thinking.budget;
     prepared.reasoning_effort    = semantics.reasoning_effort;
@@ -1315,7 +1314,7 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
                 return acquire_media(part, prepared.lifetime->deadline, is_cancelled,
                                      remaining_media_bytes, options_);
             });
-        prepared.discard_tool_calls                     = input.options.tool_calls_discarded;
+        prepared.discard_tool_calls = input.options.tool_calls_discarded;
         std::vector<PromptCacheMarker> protocol_markers = std::move(input.context_cache.markers);
         const bool protocol_allows_engine_automatic =
             input.context_cache.allow_engine_automatic_shared_prefixes;
@@ -1391,7 +1390,7 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
             prepared.thinking_budget.reset();
         }
         // A logit_bias token past the vocabulary is the field's error (the Engine checks again).
-        const auto& biases = request_options.execution.sampling.logit_bias;
+        const auto& biases             = request_options.execution.sampling.logit_bias;
         const std::uint64_t vocab_size =
             biases.empty() ? 0 : engine_->load_summary().metadata.vocab_size;
         for (const ninferno::LogitBias& entry : biases) {
@@ -1451,21 +1450,20 @@ void GenerationService::choose_speculation(bool thinking, std::optional<std::uin
         std::string config = "plain";
         if (*draft_tokens > 0 && served_speculation_) {
             const spec::SpeculationMenu& menu = served_speculation_->menu;
-            spec::SpecConfig at =
-                menu.primary.config.enabled() ? menu.primary.config : menu.overall.config;
-            at.mode = menu.mode;
-            at.k    = static_cast<int>(*draft_tokens);
-            config  = at.label();
+            spec::SpecConfig at = menu.primary.config.enabled() ? menu.primary.config : menu.overall.config;
+            at.mode             = menu.mode;
+            at.k                = static_cast<int>(*draft_tokens);
+            config              = at.label();
         } else if (*draft_tokens > 0) {
             SpeculativeOptions label = engine;
             label.draft_tokens       = *draft_tokens;
             config                   = product::speculation_label(label);
         }
-        prepared.speculation_config           = std::move(config);
-        prepared.speculation_selection        = "request";
-        prepared.speculation_reason           = "ninferno.draft_tokens";
-        prepared.speculation_fallback         = "none";
-        prepared.speculation_floor            = speculation.acceptance_floor;
+        prepared.speculation_config    = std::move(config);
+        prepared.speculation_selection = "request";
+        prepared.speculation_reason    = "ninferno.draft_tokens";
+        prepared.speculation_fallback  = "none";
+        prepared.speculation_floor     = speculation.acceptance_floor;
         request_options.execution.speculation = std::move(speculation);
         return;
     }
@@ -1607,26 +1605,26 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
     } else if (result.constraint.violated) {
         // Never present unenforced output as conforming.
         ApiError error;
-        error.status = 500;
-        error.type   = "server_error";
-        error.code   = "structured_output_violation";
-        error.message =
-            "the requested output constraint could not be enforced: " + result.constraint.violation;
+        error.status  = 500;
+        error.type    = "server_error";
+        error.code    = "structured_output_violation";
+        error.message = "the requested output constraint could not be enforced: " +
+                        result.constraint.violation;
         throw ApiException(std::move(error));
     }
     GenerationOutcome outcome;
     if (prepared.sampling.logprobs >= 0) {
         outcome.logprobs = served_logprobs(*engine_, result.logprobs);
     }
-    outcome.text                  = std::move(result.content);
-    outcome.reasoning             = std::move(result.reasoning);
-    outcome.prompt_tokens         = static_cast<int>(result.prompt.prompt_tokens);
-    outcome.completion_tokens     = static_cast<int>(result.generated_token_ids.size());
-    outcome.reasoning_tokens      = static_cast<int>(result.reasoning_tokens);
+    outcome.text                = std::move(result.content);
+    outcome.reasoning           = std::move(result.reasoning);
+    outcome.prompt_tokens       = static_cast<int>(result.prompt.prompt_tokens);
+    outcome.completion_tokens   = static_cast<int>(result.generated_token_ids.size());
+    outcome.reasoning_tokens    = static_cast<int>(result.reasoning_tokens);
     outcome.reasoning_span_tokens = result.reasoning_span_tokens;
-    outcome.thinking              = result.thinking;
-    outcome.finish_reason         = result.finish_reason;
-    outcome.matched_stop_string   = std::move(result.matched_stop_string);
+    outcome.thinking            = result.thinking;
+    outcome.finish_reason       = result.finish_reason;
+    outcome.matched_stop_string = std::move(result.matched_stop_string);
 
     outcome.metrics.prepare_seconds = prepared.prepare_seconds;
     outcome.metrics.ttft_seconds =
@@ -1654,28 +1652,28 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
         result.speculative.constraint_fallback_steps;
     outcome.metrics.speculative_accepted_per_position =
         std::move(result.speculative.accepted_per_position);
-    outcome.metrics.speculative_config             = prepared.speculation_config;
-    outcome.metrics.speculative_selection          = prepared.speculation_selection;
-    outcome.metrics.speculative_reason             = prepared.speculation_reason;
-    outcome.metrics.speculative_note               = prepared.speculation_note;
-    outcome.metrics.speculative_floor              = prepared.speculation_floor;
-    outcome.metrics.speculative_plain_steps        = result.speculative.plain_steps;
-    outcome.metrics.speculative_wide_rounds        = result.speculative.wide_rounds;
-    outcome.metrics.speculative_capped_rounds      = result.speculative.capped_rounds;
-    outcome.metrics.speculative_copy_rounds        = result.speculative.copy_rounds;
-    outcome.metrics.speculative_copy_accepted      = result.speculative.copy_accepted_tokens;
-    outcome.metrics.speculative_side_drafted       = result.speculative.side_drafted_tokens;
-    outcome.metrics.speculative_mended_rounds      = result.speculative.mended_rounds;
-    outcome.metrics.speculative_trips_held         = result.speculative.shared_trip_deferrals;
-    outcome.metrics.speculative_load_plain         = result.speculative.load_plain;
-    outcome.metrics.speculative_context_plain      = result.speculative.context_plain;
-    outcome.metrics.speculative_watchdog_tripped   = result.speculative.watchdog_tripped;
-    outcome.metrics.speculative_watchdog_round     = result.speculative.watchdog_round;
-    outcome.metrics.speculative_step_downs         = result.speculative.step_downs;
-    outcome.metrics.speculative_final_draft_window = result.speculative.final_draft_window;
+    outcome.metrics.speculative_config                = prepared.speculation_config;
+    outcome.metrics.speculative_selection             = prepared.speculation_selection;
+    outcome.metrics.speculative_reason                = prepared.speculation_reason;
+    outcome.metrics.speculative_note                  = prepared.speculation_note;
+    outcome.metrics.speculative_floor                 = prepared.speculation_floor;
+    outcome.metrics.speculative_plain_steps           = result.speculative.plain_steps;
+    outcome.metrics.speculative_wide_rounds           = result.speculative.wide_rounds;
+    outcome.metrics.speculative_capped_rounds         = result.speculative.capped_rounds;
+    outcome.metrics.speculative_copy_rounds           = result.speculative.copy_rounds;
+    outcome.metrics.speculative_copy_accepted         = result.speculative.copy_accepted_tokens;
+    outcome.metrics.speculative_side_drafted          = result.speculative.side_drafted_tokens;
+    outcome.metrics.speculative_mended_rounds         = result.speculative.mended_rounds;
+    outcome.metrics.speculative_trips_held            = result.speculative.shared_trip_deferrals;
+    outcome.metrics.speculative_load_plain            = result.speculative.load_plain;
+    outcome.metrics.speculative_context_plain         = result.speculative.context_plain;
+    outcome.metrics.speculative_watchdog_tripped      = result.speculative.watchdog_tripped;
+    outcome.metrics.speculative_watchdog_round        = result.speculative.watchdog_round;
+    outcome.metrics.speculative_step_downs            = result.speculative.step_downs;
+    outcome.metrics.speculative_final_draft_window    = result.speculative.final_draft_window;
     outcome.metrics.speculative_fallback =
         speculation_fallback(outcome.metrics, prepared.speculation_fallback);
-    outcome.metrics.constraint_masked_positions  = result.constraint.masked_positions;
+    outcome.metrics.constraint_masked_positions = result.constraint.masked_positions;
     outcome.metrics.constraint_mask_host_seconds = result.constraint.mask_host_seconds;
 
     outcome.tool_calls      = std::move(result.tool_calls);
@@ -1715,7 +1713,7 @@ void GenerationService::warmup() {
     // startup rather than on the first structured request.
     request.output_constraint = OutputConstraintRequest{
         .kind = ninferno::OutputConstraintKind::JsonObject, .param = "warmup"};
-    request.enable_thinking = false;
+    request.enable_thinking   = false;
     PreparedRequest constrained =
         prepare_impl(request, GenerationConsumerMode::Aggregate, {}, {}, {},
                      CacheParticipation::Disabled, DeadlinePolicy::UnboundedStartup);
