@@ -300,6 +300,7 @@ struct MoeW4a8HeldActivation {
 template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<S>(),
           bool Ahead = false>
 __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4a8Activation act) {
+    using Buf                 = generic::W4a8BufferOf<C, S>;
     constexpr bool kRelocated = false;
 #include "ops/moe/moe_w4a8_body.inc"
 }
@@ -308,6 +309,7 @@ template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<
           bool Ahead = false>
 __global__ __launch_bounds__(S::kThreads) void relocated_moe_w4a8(GemmArgs a,
                                                                   MoeW4a8Activation act) {
+    using Buf                 = generic::W4a8BufferOf<C, S>;
     constexpr bool kRelocated = true;
 #include "ops/moe/moe_w4a8_body.inc"
 }

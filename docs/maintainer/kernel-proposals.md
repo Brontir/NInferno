@@ -7998,3 +7998,96 @@ also improved in every case. These are isolated kernel results.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+### Pair IQ3_S sub-blocks for a 64-slot grouped W4A8 job
+
+- Reach before timing. The converter keeps IQ3_S in published order.
+  Its fast prompt uses grouped W4A8 on boards with the 64-slot tile,
+  including the 32 of 40 GateUp banks of Qwen4 35B UD-IQ3_XXS.
+  Target this path alone. The R8 decoder and A16 kernels stay as-is.
+- Count. Each CTA visits 64 rows of 128 values. W4a8Iq3SHeld
+  issues 256 loads of five weight fields and decodes each group
+  of 32 with eight reads of the 512-word grid. Pairing neighboring
+  blocks takes 128 loads of six fields and halves the repeated
+  fetches of scale and high bits. A pair still visits 16 grid words.
+  The two 20 KiB stages reserve 4 KiB total for activation sums and
+  weight minima. Neither is used by IQ3_S. Putting the scales side
+  by side leaves a contiguous 4 KiB to stage the dense producer's
+  magnitude and sign tables in the same 40 KiB. No new allocation.
+- Prediction. Preserve the integer MMA, 32-value scale and ordered
+  FP32 accumulation. Compare a paired codec with and without the
+  grid, shared signs separately where useful, one or two loads in
+  flight, and the current held decoder. A 15 to 25 percent cut in
+  weight preparation costs over a third of a call would give 1.05
+  to 1.10 times the speed. The extra barrier and bank conflicts
+  might lose that on short jobs. Require at least 5 percent over
+  the best comparable existing tile on multiple generations,
+  identical bytes and no repeatable losses over two percent.
+
+### IQ3_S Down in the grouped W4A8 prompt
+
+- The Qwen4 35B UD-IQ3_XXS GGUF has sixteen Down banks in IQ3_S,
+  K=512 and 2048 output rows, E=256 and top eight. The codec uses
+  published order, so under fast the 64-slot grouped int8 stage is
+  reachable for T above 1024 on SM86, SM89 and SM120a.
+- A full 64-by-64 CTA does 4096 sums in four warps. Its 128 threads
+  each hold 32 FP32 accumulators and at least ten raw weight words
+  across two groups. Each 128-column visit brings 256 blocks of
+  IQ3_S. Two occupancy experiments have different traffic. Eight
+  warps halve the accumulator and scale footprint, with one weight
+  group per thread. They reread one of the shared matrices twice
+  in exchange. Four warps and paired weight groups instead cut
+  load instructions and use 4 KiB of otherwise unused shared bytes
+  for signs and magnitudes. Neither needs more than 40 KiB per CTA.
+- Before timing. Try both orientations of the eight warps, single
+  and double weight prefetch and individual scale loads. Compare
+  the paired lookup against these, unmodified 64-wide and narrower
+  32 and 16 controls. Expect 1.05 to 1.20 times the original speed
+  from less register pressure and shorter codebook work on this
+  four-visit K if the extra loads or initial barrier do not dominate.
+  Require unchanged bytes across every slot, five percent over the
+  strongest applicable existing schedule on multiple device families
+  and no repeatable losses over two percent.
+
+### Use the low bit of each IQ3_S magnitude and the actual job length
+
+- Second probe, after the GateUp screen but before any results of
+  this change. Staging just the grid and pairing blocks improved on
+  the unmodified tile by 3 to 10 percent on the first three GPUs.
+  For T=1280 on the spread route the 32-slot control still won.
+- Each of the 2048 IQ3_S magnitudes is odd. Exclusive-or with 254
+  exactly negates such a byte. Use four in parallel. Compare staged
+  and inline signs and the held versus paired loads. With one or
+  two neighboring scale words the 64-slot CTA still has 4 KiB
+  free. The first screen's sign tables use two dependent integer
+  instructions where an XOR suffices. Also try using the 32-slot
+  body in the same 128 threads only when the actual job has 32
+  slots or fewer, to save half the MMAs and activation traffic
+  on those jobs. A second body can raise register pressure and
+  instruction cache traffic. Expect an additional 3 to 8 percent
+  on full jobs, and a larger improvement when many jobs are short.
+
+#### Decision after the two screens and a new seed
+
+- Keep the held loads, a staged magnitude grid, four sign changes
+  per XOR and one choice per job. Use the 32-slot body for up to
+  32 slots and the 64-slot body otherwise. The 512 words fit at
+  byte 36864. Both sizes request the same 40960 bytes as before.
+  Keep Down unchanged. The related adaptive Down probe lost
+  7.1 percent vs the best control on the RTX 5070 Ti at T=2048
+  with balanced routing.
+- Confirmation used seven alternating ABBA and BAAB samples
+  per control, CUDA events and a one-node graph. The 115 cells
+  with published weights were 1.203x as fast as the current
+  64-slot tile and 1.182x after charging for a faster same-job
+  narrow control where available (geometric means). The lowest
+  ratio was 1.092x. The five boards were RTX 3090, 4080 SUPER,
+  4090, 5070 Ti and 5080. All 740 full-buffer comparisons to the
+  current tile matched byte for byte, including controls and
+  additional bias, interleaved, boundary and synthetic checks.
+- Weight banks came from Qwen4 35B-A3B UD-IQ3_XXS layer 8 and
+  Gemma 4 26B-A4B-it UD-IQ3_XXS layer 29, both with top eight.
+  Routes and activations were generated. No model throughput
+  was measured. Four of 50 other cells at synthetic K=512,
+  T=640 missed five percent vs the narrower control, with
+  the lowest at 1.001x. No architecture-specific cutoff.
