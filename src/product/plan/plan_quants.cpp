@@ -110,9 +110,12 @@ DryRunInputs at_context(const DryRunInputs& inputs, std::uint32_t context) {
     DryRunInputs out                  = inputs;
     out.options.max_context           = context;
     out.options.max_context_automatic = false;
-    out.options.kv_capacity           = out.options.max_concurrency > 1
-                                            ? KvCapacityPolicy::automatic()
-                                            : KvCapacityPolicy::explicit_capacity(context);
+    // An automatic pool keeps what the user leaves free (--kv-auto-headroom-mib) at a probe too.
+    if (out.options.max_concurrency <= 1) {
+        out.options.kv_capacity = KvCapacityPolicy::explicit_capacity(context);
+    } else if (inputs.options.kv_capacity.mode != KvCapacityMode::Automatic) {
+        out.options.kv_capacity = KvCapacityPolicy::automatic();
+    }
     return out;
 }
 
@@ -849,10 +852,12 @@ bool quant_row_drafts(const QuantRow& row) {
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
     if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
-    // Its drafter does not fit beside these weights, nor any the start would fall back to.
+    // Its drafter does not fit beside these weights, nor any the start would fall back to, or it
+    // leaves the KV pool too little and gives way (product::pool_rule).
     const bool no_room = s.engine.backend == SpeculativeBackend::None &&
                          std::any_of(s.fallbacks.begin(), s.fallbacks.end(), [](const auto& at) {
-                             return at.step == "profile" && at.tried && !at.fits;
+                             return (at.step == "profile" && at.tried && !at.fits) ||
+                                    (at.step == "pool_plain" && at.served);
                          });
     if (no_room) { return false; }
     if (row.drafter_unread) { return true; }
