@@ -2288,12 +2288,12 @@ int check_short_plan() {
 // bound (256), top-k 1..8, one to eight tokens, the three scorings, with and without an expert
 // scale, and ties: router rows repeated, so whole groups of experts share a logit and the lower id
 // must win; and rows of zeros, whose logits are +0.
-int check_router_route() {
+int check_router_route(int H) {
     if (filtering()) return 0;
-    namespace mo    = ops::detail::moe;
-    int failures    = 0;
-    int cases       = 0;
-    constexpr int H = 512, kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
+    namespace mo        = ops::detail::moe;
+    int failures        = 0;
+    int cases           = 0;
+    constexpr int kMaxE = 256, kMaxT = mo::kRouterSimtMaxTokens, kMaxA = 64;
     constexpr int kInts = 6 * kMaxA + 1;
     std::mt19937 rng(20261204U);
     std::uint16_t* w = nullptr;
@@ -2311,6 +2311,10 @@ int check_router_route() {
     check(cudaMalloc(&scale, sizeof(float) * kMaxE), "malloc scale");
     check(cudaMalloc(&ints, sizeof(int) * 2 * kInts), "malloc ints");
     check(cudaMemset(logits, 0, sizeof(float) * 2 * kMaxT * kMaxE), "zero logits");
+    // On complete turns, use binary fractions whose dot products are exact in FP32.
+    // Even 2304 terms of magnitude 64 * 64 use fewer than 24 significant bits.
+    std::uniform_int_distribution<int> exact(-64, 64);
+    std::vector<std::uint16_t> xs(static_cast<std::size_t>(kMaxT) * H);
     {
         std::normal_distribution<float> normal(0.0F, 0.5F);
         std::uniform_real_distribution<float> uniform(0.5F, 2.0F);
@@ -2319,12 +2323,12 @@ int check_router_route() {
         for (auto& v : sc) v = uniform(rng);
         check(cudaMemcpy(bias, b.data(), sizeof(float) * kMaxE, cudaMemcpyHostToDevice), "bias");
         check(cudaMemcpy(scale, sc.data(), sizeof(float) * kMaxE, cudaMemcpyHostToDevice), "scale");
-        std::vector<std::uint16_t> xs(static_cast<std::size_t>(kMaxT) * H);
-        for (auto& v : xs) v = to_bf16(normal(rng));
+        for (auto& v : xs) v = to_bf16(H == 512 ? normal(rng) : exact(rng) / 128.0);
         check(cudaMemcpy(x, xs.data(), sizeof(std::uint16_t) * xs.size(), cudaMemcpyHostToDevice),
               "x");
     }
     for (const int experts : {8, 64, 100, 128, 200, 256}) {
+        if (H != 512 && experts < 100) continue;
         for (const int ties : {0, 1, 2, 3}) {
             // Ties: 1, 8 distinct rows each repeated over a run of experts (ties within a lane's
             // group); 2, row e repeats row e % 64 (ties between groups: broken by the lower id);
@@ -2339,14 +2343,14 @@ int check_router_route() {
                     rows[static_cast<std::size_t>(e) * H + i] =
                         ties == 3 && e % 2 == 0 ? std::uint16_t{0}
                         : copy != e             ? rows[static_cast<std::size_t>(copy) * H + i]
-                                                : to_bf16(normal(rng));
+                                    : to_bf16(H == 512 ? normal(rng) : exact(rng) / 512.0);
                 }
             }
             check(cudaMemcpy(w, rows.data(), sizeof(std::uint16_t) * rows.size(),
                              cudaMemcpyHostToDevice),
                   "router");
             for (const int top_k : {1, 2, 4, 6, 8}) {
-                if (top_k > experts) continue;
+                if (top_k > experts || (H != 512 && top_k != 8)) continue;
                 for (int tokens = 1; tokens <= kMaxT && tokens * top_k <= kMaxA; ++tokens) {
                     for (const int scoring : {0, 1, 2}) {
                         for (const bool scaled : {false, true}) {
@@ -2416,6 +2420,36 @@ int check_router_route() {
                                               << ": a logit's word is not cleared\n";
                                 }
                             }
+                            if (H != 512 && tokens == 4 && scoring == 0 && !scaled) {
+                                for (int t = 0; t < tokens; ++t) {
+                                    std::vector<double> z(experts);
+                                    for (int e = 0; e < experts; ++e) {
+                                        for (int i = 0; i < H; ++i) {
+                                            z[e] += from_bf16(xs[t * H + i]) *
+                                                    from_bf16(rows[e * H + i]);
+                                        }
+                                    }
+                                    std::vector<int> order(experts);
+                                    std::iota(order.begin(), order.end(), 0);
+                                    std::stable_sort(order.begin(), order.end(),
+                                                     [&](int a, int b) { return z[a] > z[b]; });
+                                    double sum = 0.0;
+                                    for (int i = 0; i < top_k; ++i) sum += std::exp(z[order[i]]);
+                                    for (int i = 0; i < top_k; ++i) {
+                                        const int at = t * top_k + i;
+                                        float score;
+                                        std::memcpy(&score, &out[1][kInts + at], sizeof(score));
+                                        const double want = std::exp(z[order[i]]) / sum;
+                                        if (out[1][at] != static_cast<unsigned>(order[i]) ||
+                                            !(std::abs(score - want) < 2e-6)) {
+                                            ++failures;
+                                            std::cout << "FAIL router FP64 H" << H << " E"
+                                                      << experts << " token " << t << " rank " << i
+                                                      << '\n';
+                                        }
+                                    }
+                                }
+                            }
                             ++cases;
                             if (out[0] != out[1]) {
                                 ++failures;
@@ -2439,7 +2473,7 @@ int check_router_route() {
                     static_cast<void*>(scale), static_cast<void*>(ints)}) {
         check(cudaFree(p), "free");
     }
-    std::cout << "router route: " << cases << " cases, " << failures << " failures\n";
+    std::cout << "router route H" << H << ": " << cases << " cases, " << failures << " failures\n";
     return failures;
 }
 
@@ -3883,7 +3917,9 @@ int main(int argc, char** argv) {
             }
         }
         if (runs("layers")) failures += check_short_plan();
-        if (runs("layers")) failures += check_router_route();
+        if (runs("layers")) {
+            for (int h : {512, 2048, 2304}) failures += check_router_route(h);
+        }
         if (runs("layers")) failures += check_shared_gate();
         // 1. Random geometries in every expert format.
         const QType formats[] = {QType::MXFP4, QType::NVFP4, QType::BF16, QType::FP8_E4M3FN_ROW_BF16,
