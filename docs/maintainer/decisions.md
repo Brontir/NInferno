@@ -14818,3 +14818,45 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 **Other families.** None records work for the cache on the pointer alone: only Nano prefetches, and the lending of decision 340 already asked for missed bytes.
 
 **What would reverse it.** A cache that gives slots up after the load.
+
+## 362. Qwen4's delta-net mix takes a short grid through four columns: 1.6 % more at four chats on the RTX 5090 (31.12, #2164)
+
+**What it is.** The first CTAs of the mix make the queries and keys, the others run the state's rows and wait for them. They waited for all of them. In the short form a value head waits only for its own query and key: they count themselves in that head's word, and the head's eight state tiles count on in the same word, so its last tile knows that it is the last. The norm at the end takes one column a warp instead of several.
+
+**Rule.** FP16 state, two to four columns, no side drafts, 128 value heads or more over the call's sequences, and at most two waves of eight state tiles an SM: past that it lost in 201 of 528 stress cases. A sigmoid gate (Qwen4) takes it there always. A SiLU gate (Qwen3.6) takes it only where the packed form ran before. The rule and its bounds are Astra's, from its sweeps (kernel-proposals.md).
+
+**Served**, Qwen4 35B IQ3_XXS with its own drafts, steady chats (a finished one is replaced at once), one binary with a switch, four servers a form in turned order, tok/s. All texts are the same to the byte:
+
+| | before, by server | short grid | |
+|---|---|---|---:|
+| RTX 5090, 4 chats | 1425.9, 1423.6, 1428.5, 1416.2 | 1448.0, 1452.7, 1444.5, 1438.2 | +1.6 % |
+| RTX 5090, 8 chats | 1908.2, 1909.6, 1906.9, 1906.6 | 1923.3, 1926.2, 1921.9, 1920.7 | +0.8 % |
+| RTX 4090, 4 chats | 942.1, 943.3, 950.3, 945.1 | 953.9, 948.1, 948.4 | +0.5 % |
+| RTX 4090, 8 chats | 1278.8, 1280.3, 1279.8, 1280.9 | 1279.5, 1281.6, 1281.2 | 0 |
+
+One chat is the same. On the RTX 4090 the two forms' servers overlap at four chats, so that gain is not certain.
+
+**A wrong exam on the way.** The first runs were on Qwen3.6, which does not launch this kernel at four chats at all: the rule keeps SiLU gates out below the packed form. A trace shows it in a minute, so it now comes before the servers.
+
+**The other kernels** of the file are the same to the byte on sm_70, 75, 86, 89 and 120a. The draft had moved registers in the packed kernel on four of the five: an order of three statements in the shared header.
+
+**What would reverse it.** A round of Qwen4 at four chats that is slower with it on a board of 64 SMs or more.
+
+## 363. Qwen4's exact mix adds its partial sums in pairs on RTX 30: 2.8 % more at four chats (31.12, #2377)
+
+**What it is.** Under `--activations exact` the hyper-connection mix projects down in tiles of 32 rows by 16 columns whose partial sums the last CTA adds. A call of 9 to 16 columns has exactly two sums a thread, so they are kept, written and read as pairs, and the last CTA reads all slices of both at once.
+
+**Where.** A full tile of 16 columns, 16 slices, no cluster, and a board without dependent launches (RTX 30 and 40): with them the old form overlaps the next kernel, and it stays. Astra's draft had it for BF16 mixers. The GGUFs of Qwen4 that these boards serve have Q8 mixers, and a trace showed that the kernel never ran there. The pairing starts after the weights are decoded, so Q8 has it too.
+
+**Served**, RTX 3090, Qwen4 35B IQ3_XXS, `--activations exact`, its own drafts, steady chats, one binary with a switch, three servers a form in turned order, tok/s, the same texts:
+
+| | before, by server | paired | |
+|---|---|---|---:|
+| 1 chat | 286.8, 287.7, 287.3 | 287.4, 287.1, 286.9 | 0 |
+| 4 chats | 508.0, 507.7, 509.7 | 523.2, 522.3, 522.2 | +2.8 % |
+
+**The BF16 form is not served.** The files that have it are the NVFP4 and the FP8 checkpoint, 45 and 60 GB, and no RTX 30 or 40 stand has room for one. It rests on the unit test and on the draft's bench, and it runs with no file that we serve there.
+
+**The other kernels** of the file are the same to the byte on all five architectures.
+
+**What would reverse it.** A slower round of 9 to 16 columns under `exact` on an RTX 30 or 40.
