@@ -1,6 +1,6 @@
 #pragma once
 
-// IQ2_XS and IQ2_S register MMA GateUp and Down, one subtile per job.
+// IQ2_XS and IQ2_S register MMA GateUp, Up and Down, one subtile per job.
 #include "ops/moe/moe_iq2_levels.cuh"
 #include "ops/moe/moe_step_gate.cuh"
 

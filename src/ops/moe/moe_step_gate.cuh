@@ -1,6 +1,7 @@
 #pragma once
 
-// The split-K grouped register MMA for GateUp calls of whole K steps and whole row tiles. No warp
+// The split-K grouped register MMA of an expert's first projection (GateUp, or the Up of an expert
+// without a gate) for calls of whole K steps and whole row tiles. No warp
 // checks for the end of a row or of the tile, and the epilogue is spread over the warps. K is
 // split and summed as in moe_gemm_kernel, so the results are the same bytes.
 #include "ops/moe/moe_gemm.cuh"
@@ -25,8 +26,10 @@ constexpr bool step_gate_fits(std::int64_t k, int rows) {
 // an RTX 4090, and lose up to 15 % on an RTX 5090.
 inline constexpr bool kStepGatePairs = NINFERNO_BUILD_ARCH < 89;
 
-template <class Decoder, bool Relocated, bool Paired>
+template <class Decoder, bool Relocated, bool Paired, Stage S>
 __global__ __launch_bounds__(StepGateTile::kThreads, 2) void step_gate_up(GemmArgs a) {
+    static_assert(S == Stage::GateUp || S == Stage::Up);
+    constexpr int kSets   = S == Stage::GateUp ? 2 : 1;
     constexpr int kRun    = Decoder::kRun;
     constexpr int kStep   = kGateStep<Decoder>;
     constexpr int kStride = kStep * StepGateTile::kWarpsK;
@@ -51,11 +54,11 @@ __global__ __launch_bounds__(StepGateTile::kThreads, 2) void step_gate_up(GemmAr
         __syncthreads();
     }
 
-    using Runs = typename Decoder::Run[2][1][2];
-    float acc[2][1][1][4]{};
+    using Runs = typename Decoder::Run[kSets][1][2];
+    float acc[kSets][1][1][4]{};
     const auto load = [&](Runs& dst, int k) {
 #pragma unroll
-        for (int s = 0; s < 2; ++s) {
+        for (int s = 0; s < kSets; ++s) {
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int row = row0 + (group + 8 * h) * a.row_step + s * a.up_offset;
@@ -71,65 +74,80 @@ __global__ __launch_bounds__(StepGateTile::kThreads, 2) void step_gate_up(GemmAr
         Runs first, second;
         load(first, k);
         if constexpr (Paired) load(second, k + kStride);
-        generic::mma_step<Decoder, 1, kRun / 4, 2, 1>(acc, first, xcol, k, quad, a.w.k);
+        generic::mma_step<Decoder, 1, kRun / 4, kSets, 1>(acc, first, xcol, k, quad, a.w.k);
         if constexpr (Paired) {
-            generic::mma_step<Decoder, 1, kRun / 4, 2, 1>(acc, second, xcol, k + kStride, quad,
-                                                          a.w.k);
+            generic::mma_step<Decoder, 1, kRun / 4, kSets, 1>(acc, second, xcol, k + kStride, quad,
+                                                              a.w.k);
         }
     }
 
     // One warp per pair of live columns. The lane now selects a row and
     // column, so read the original MMA lane and element for that cell.
     // Pitch 33 maps the four sets of eight rows to distinct shared banks.
-    __shared__ float part[8][2][4][33];
+    __shared__ float part[8][kSets][4][33];
 #pragma unroll
-    for (int s = 0; s < 2; ++s)
+    for (int s = 0; s < kSets; ++s)
 #pragma unroll
         for (int e = 0; e < 4; ++e) part[warp][s][e][lane] = acc[s][0][0][e];
     __syncthreads();
     const int row = lane & 15, c = 2 * warp + (lane >> 4);
     if (c >= count) return;
     const int src = 4 * (row & 7) + warp, e = (row >> 3) * 2 + (c & 1);
-    // Keep the generic split-K sequence, including the first partial.
-    float gate = part[0][0][e][src], up = part[0][1][e][src];
+    const int first_row = row0 + row * a.row_step;
+    // Set s's sum of this cell, with its row's scale and bias: the generic split-K sequence,
+    // including the first partial.
+    const auto sum = [&](int s) {
+        float v = part[0][s][e][src];
 #pragma unroll
-    for (int i = 1; i < 8; i++) {
-        gate += part[i][0][e][src];
-        up += part[i][1][e][src];
-    }
-    const int gate_row  = row0 + row * a.row_step;
-    const auto bias_row = moe_bias_row<Relocated>(a, expert, gate_row);
-    const auto scale    = [&](int r) {
+        for (int i = 1; i < 8; i++) v += part[i][s][e][src];
+        const int r = first_row + s * a.up_offset;
+        float scale;
         if constexpr (Relocated)
-            return Decoder::row_scale(w, r);
+            scale = Decoder::row_scale(w, r);
         else
-            return Decoder::row_scale(a.w, r);
+            scale = Decoder::row_scale(a.w, r);
+        return v * scale + moe_bias(a, moe_bias_row<Relocated>(a, expert, r));
     };
-    const float y =
-        moe_activation(a, gate * scale(gate_row) + moe_bias(a, bias_row),
-                       up * scale(gate_row + a.up_offset) + moe_bias(a, bias_row + a.up_offset));
+    float y;
+    if constexpr (S == Stage::GateUp)
+        y = moe_activation(a, sum(0), sum(1));
+    else
+        y = moe_up_activation(a, sum(0));
     static_cast<__nv_bfloat16*>(
         a.out_bf16)[static_cast<std::int64_t>(col0 + c) * a.ldo + local + row] =
         __float2bfloat16_rn(y);
 }
 
+template <class Decoder, bool Paired, Stage S>
+void launch_step_gate_stage(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
+    CUDA_CHECK(pdl::launch({grid, dim3(StepGateTile::kThreads), 0, stream}, args.pdl != 0, false,
+                           args.expert_codes ? step_gate_up<Decoder, true, Paired, S>
+                                             : step_gate_up<Decoder, false, Paired, S>,
+                           args));
+}
+
 template <class Decoder, bool Paired = false>
 bool launch_step_gate(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                       cudaStream_t stream) {
-    if (stage == Stage::GateUp && args.sub_tiles == 1 &&
-        step_gate_fits<Decoder, Paired>(args.w.k, args.rows) && build_features().mma_tensor) {
-        const auto tile = schedule_info(schedule);
-        if (tile.warps_m == StepGateTile::kWarpsM && tile.warps_k == StepGateTile::kWarpsK &&
-            tile.m_tiles == StepGateTile::kMTiles && tile.n_tiles == StepGateTile::kNTiles) {
-            CUDA_CHECK(pdl::launch({grid, dim3(StepGateTile::kThreads), 0, stream}, args.pdl != 0,
-                                   false,
-                                   args.expert_codes ? step_gate_up<Decoder, true, Paired>
-                                                     : step_gate_up<Decoder, false, Paired>,
-                                   args));
+    // An Up's K is padded to 2,816 (Nemotron), which has no even share of the steps.
+    const bool takes = stage == Stage::GateUp || (stage == Stage::Up && !Paired);
+    if (!takes || args.sub_tiles != 1 || !step_gate_fits<Decoder, Paired>(args.w.k, args.rows) ||
+        !build_features().mma_tensor) {
+        return false;
+    }
+    const auto tile = schedule_info(schedule);
+    if (tile.warps_m != StepGateTile::kWarpsM || tile.warps_k != StepGateTile::kWarpsK ||
+        tile.m_tiles != StepGateTile::kMTiles || tile.n_tiles != StepGateTile::kNTiles) {
+        return false;
+    }
+    if constexpr (!Paired) {
+        if (stage == Stage::Up) {
+            launch_step_gate_stage<Decoder, Paired, Stage::Up>(args, grid, stream);
             return true;
         }
     }
-    return false;
+    launch_step_gate_stage<Decoder, Paired, Stage::GateUp>(args, grid, stream);
+    return true;
 }
 
 } // namespace ninferno::ops::detail::moe

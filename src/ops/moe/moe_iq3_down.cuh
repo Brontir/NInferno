@@ -1,6 +1,6 @@
 #pragma once
 
-// IQ3_XXS grouped register MMA GateUp and Down, published and fragment banks.
+// IQ3_XXS grouped register MMA GateUp, Up and Down, published and fragment banks.
 #include "ops/moe/moe_step_gate.cuh"
 
 namespace ninferno::ops::detail::moe {

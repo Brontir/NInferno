@@ -1,4 +1,4 @@
-// A16 IQ3_S grouped GateUp and Down projections.
+// A16 IQ3_S grouped GateUp, Up and Down projections.
 #define NINFERNO_MOE_HALVES
 #include "ops/moe/moe_step_gate.cuh"
 
@@ -110,7 +110,7 @@ __global__ __launch_bounds__(Tile::kThreads, 5) void iq3s_down(GemmArgs a) {
 
 void launch_gemm_ggml_iq3s(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                            cudaStream_t stream) {
-    if (stage == Stage::GateUp && build_features().mma_bf16_native &&
+    if (build_features().mma_bf16_native &&
         launch_step_gate<GateIq3S>(stage, schedule, args, grid, stream)) {
         return;
     }

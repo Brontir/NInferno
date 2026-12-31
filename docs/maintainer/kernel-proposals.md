@@ -5863,6 +5863,42 @@ This retains the selector's existing price for GGML preparation.
   1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
   live steps measured 1.035× and 1.024×. Smaller groups can gain
   little or lose slightly. There is no change to the native path.
+
+### Non-gated IQ3_XXS Up with a partial split-K iteration
+
+- **Regime.** Grouped A16 register MMA, one eight-slot job per CTA,
+  16 rows, eight K warps. The Pirola Nemotron 3.5 Lightning 30B
+  IQ3_XXS file at revision 8708deb1c175 has 23 routed Up banks with
+  K = 2816 (2688 plus 128 zero activation columns), 2048 rows per
+  expert, 128 experts, top six. Relu2 takes Up alone. A file with
+  a similar name can have IQ4_NL banks and never enter this path.
+- **Counted work.** At K = 2816 a CTA takes 22 warp steps of
+  128 values. Six warps take three steps, two take two. All steps
+  are complete. One job and full row tiles remove the runtime job
+  division, row predicates and partial step handling. Each live
+  output still adds eight FP32 partials in order. With only one
+  live slot the epilogue reduces 16 cells instead of all 128.
+- **Prediction before timing.** One run at a time should gain
+  10–20% at 1–8 tokens and over 5% on larger dispersed calls.
+  Two or three runs in flight could hide latency at low occupancy
+  at the cost of more registers. Reject any byte mismatch. Compare
+  rotating banks before warm banks and report kernel time only.
+- **Pilot.** On RTX 4080 Super one run beat two and three on all
+  20 tested layout and width pairs. The geometric mean of paired
+  median speedups over schedule 0 was 1.375× for fragment order and
+  1.400× for published order at 1–32 tokens, exceeding the prediction.
+  Real block 1 weights, synthetic BF16 inputs and expert routing.
+  The registration stays restricted to complete rows, one subtile
+  and native BF16. Wider schedules keep their original code.
+- **Confirmation.** On the same public expert bank with a different
+  seed, the two layouts and 13 widths from 1 to 48 gave 26 spread
+  cells per device. Geometric means of the paired median speedups
+  were 1.582× on RTX 3090, 1.362× on RTX 4080 Super and 1.432× on
+  RTX 5070 Ti. Schedule 7 never beat schedule 0 on the same jobs.
+  The smallest ratio was 1.325× in the spread cells and 1.183×
+  including repeats, relocation and synthetic shapes. Byte checks
+  and sampled FP64 comparisons passed. No serving claim.
+
 ### One K step at a time in grouped IQ3_S GateUp
 
 - **Regime.** A16 grouped register MMA, GateUp only, 16 rows per
