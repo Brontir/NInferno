@@ -1941,12 +1941,20 @@ std::optional<Card> card_of(const DeviceClass& device) {
 // A launch takes the CTAs its SMs hold in rounds: as many as the kernel's registers and shared
 // memory leave room for. A round lasts as long as the fullest SM needs to issue its CTAs'
 // instructions (kMixIssue: the clocks an instruction holds its partition), or one CTA's own chain
-// of stalls; the weights come over the bus once a pass of sixteen columns. The steps of the mix's
-// time over the columns are these rounds: up at three and four columns takes 72 registers a thread,
-// three CTAs an SM, and 256 CTAs then miss the 240 places of a Quadro GV100 (DECISIONS 400).
+// of stalls; the weights come over the bus. The steps of the mix's time over the columns are these
+// rounds (DECISIONS 400).
 std::optional<double> mix_ns(const Card& c, MixSide side, QType qtype, std::int32_t n,
                              std::int32_t k, std::int32_t tokens, const Settings& s) {
-    if (c.arch != "70" || n < 1 || k < 1 || tokens < 1) { return std::nullopt; }
+    // The mix's own form at up to eight columns of a round, linear() for both sides above
+    // (qwen4_hc.cu qwen4_hc_form); the kernels take a down of 256 + 4 rows and an up of 256
+    // columns.
+    constexpr int kFusedColumns = 8, kRank = 256, kStreams = 4;
+    const bool down = side == MixSide::Down;
+    if (c.arch != "70" || tokens < 1 || tokens > kFusedColumns ||
+        (down ? n != kRank + kStreams || k < 1 || k % 512 != 0
+              : k != kRank || n < 1 || n % 32 != 0)) {
+        return std::nullopt;
+    }
     const auto codec = codec_of(qtype);
     if (!codec) { return std::nullopt; }
     // As hc::Fmt counts them.
@@ -1956,18 +1964,14 @@ std::optional<double> mix_ns(const Card& c, MixSide side, QType qtype, std::int3
     const FormatRow* row = format_row(qtype);
     if (fmt == std::ssize(kFormats) || row == nullptr) { return std::nullopt; }
     // qwen4_hc.cu: a down CTA has 20 rows by a slice of 512 of K, an up CTA 8 channels of the four
-    // streams, both 8 warps; a pass 16 columns at most.
-    constexpr int kPass = 16, kWarps = 8;
-    const bool down = side == MixSide::Down;
-    if (down ? k % 512 != 0 : n % 32 != 0 || k != 256) { return std::nullopt; }
-    const int columns =
-        static_cast<int>(std::bit_ceil(static_cast<unsigned>(std::min(tokens, kPass))));
+    // streams, both 8 warps.
+    constexpr int kWarps = 8;
+    const int columns    = static_cast<int>(std::bit_ceil(static_cast<unsigned>(tokens)));
     const auto r = section_row(c, "vmix",
                                std::string(down ? "down " : "up ") + std::to_string(fmt) + ' ' +
                                    std::to_string(columns));
     if (!r) { return std::nullopt; }
-    const double passes = std::ceil(double(tokens) / kPass);
-    const double ctas   = passes * (down ? std::ceil(n / 20.0) * (k / 512) : n / 32.0);
+    const double ctas = down ? std::ceil(n / 20.0) * (k / 512) : n / 32.0;
     const double occ =
         occupancy(c, kWarps, r->registers, static_cast<double>(r->static_shared_bytes));
     const double instructions =
@@ -1975,7 +1979,7 @@ std::optional<double> mix_ns(const Card& c, MixSide side, QType qtype, std::int3
     const double stalls =
         sched(*r, &StaticSchedule::stall_sum) + sched(*r, &StaticSchedule::outside_stall);
     const double launch = launch_ns(c, s, ctas);
-    const double bytes  = passes * n * k * row->bits / 8.0 / c.bus;
+    const double bytes  = double(n) * k * row->bits / 8.0 / c.bus;
     double rounds       = 0;
     for (double left = ctas; left > 0; left -= occ * c.sms) {
         const double held = std::ceil(std::min(left, occ * c.sms) / c.sms);
