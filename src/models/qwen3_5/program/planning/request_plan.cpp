@@ -239,6 +239,7 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
         }
     }
     base->logit_bias = options.sampling.logit_bias;
+    base->answered_tokens = options.answered_tokens;
     base->speculation = RequestSpeculationPlan{.draft_depth      = default_draft_depth,
                                                .acceptance_floor = watchdog_policy.floor_tokens_per_round,
                                                .step_down        = default_step_down};
@@ -525,6 +526,7 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
     plan->summary                     = base.summary;
     plan->sampling                    = base.sampling;
     plan->logit_bias                  = base.logit_bias;
+    plan->answered_tokens             = base.answered_tokens;
     plan->speculation                 = base.speculation;
     plan->text_kv_page_entitlement    = base.text_kv_page_entitlement;
     plan->ring_page_entitlement       = base.ring_page_entitlement;

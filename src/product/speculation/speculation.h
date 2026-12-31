@@ -100,6 +100,10 @@ struct SpeculationSubject {
     // (uploaded beside the target, or embedded in the artifact as a component: either way their
     // weights are not the target's and are counted); empty for an artifact.
     std::vector<spec::DrafterDecl> attached_drafters;
+    // A dry run's: whether its conversion finds the token ranking the drafters' short output head
+    // is made by. Without it they read, and are priced at, the target's full head. nullopt: an
+    // artifact, or no drafter that would have a short head.
+    std::optional<bool> ranking_found;
     // The same subject resolved for another activation mode (subject_at): set by what made it.
     std::function<SpeculationSubject(ActivationMode)> at_activations;
 };

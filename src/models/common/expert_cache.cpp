@@ -327,19 +327,18 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         }
     }
     // The device-side cache (ops::MoeDeviceCache): a staged call admits the misses it copies,
-    // CLOCK picks the slot.
+    // the coldest expert's slot takes them.
     if (slot_count_ > 0) {
-        std::size_t ints = 0, bytes = 0;
+        std::size_t ints = 0;
         for (const auto& l : layers_) {
             ints += static_cast<std::size_t>(l.experts) + l.expert_of.size() + 1;
-            bytes += l.expert_of.size();
         }
-        clock_ints_  = DeviceBuffer(ints * sizeof(int));
-        clock_bytes_ = DeviceBuffer(std::max<std::size_t>(bytes, 1));
-        CUDA_CHECK(cudaMemset(clock_bytes_.p, 0, clock_bytes_.bytes));
+        books_ = DeviceBuffer(ints * sizeof(int));
+        heat_  = DeviceBuffer(expert_count_ * sizeof(float));
+        CUDA_CHECK(cudaMemset(heat_.p, 0, heat_.bytes));
         dev_caches_.reserve(layers_.size());
-        auto* ip = static_cast<int*>(clock_ints_.p);
-        auto* bp = static_cast<unsigned char*>(clock_bytes_.p);
+        auto* ip   = static_cast<int*>(books_.p);
+        auto* heat = static_cast<float*>(heat_.p);
         for (auto& l : layers_) {
             ops::MoeDeviceCache c;
             c.slots   = static_cast<int>(l.expert_of.size());
@@ -351,11 +350,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             CUDA_CHECK(cudaMemcpy(ip, l.expert_of.data(), l.expert_of.size() * sizeof(int),
                                   cudaMemcpyHostToDevice));
             ip += l.expert_of.size();
-            c.hand = ip;
+            c.routed = ip;
             CUDA_CHECK(cudaMemset(ip, 0, sizeof(int)));
             ip += 1;
-            c.ref = bp;
-            bp += l.expert_of.size();
+            c.heat = heat;
+            heat += l.experts;
             c.slot_base  = l.slot_base;
             c.slot_bytes = l.slot.bytes;
             std::ranges::copy(l.bank, c.bank);
