@@ -2,6 +2,7 @@
 // side drafts beside its chains (spec::priced_side_drafts), on tables of made-up prices: which
 // depth runs at each count of requests, given what the depths gain at one request and what the
 // joint rounds cost. No GPU.
+#include "spec/corpus.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
 
@@ -159,6 +160,86 @@ int main() {
         p.overall                = {};
         expect(cheap && *cheap < 0.4 && !floor_of("mtp:3", 1),
                "a cheap draft goes on sooner; none where the rounds' tokens are not known");
+    }
+    // A request's rounds replayed at other floors: every cut decodes the same five tokens.
+    {
+        const std::vector<ninferno::ChainRound> text{{2, {0.9F, 0.8F, 0.5F}}, {1, {0.9F}}};
+        const auto cuts = sp::chain_cuts(text, 3);
+        const auto at   = [&](double floor) {
+            for (const sp::ChainCut& c : cuts) {
+                if (c.floor == floor) { return c; }
+            }
+            return sp::ChainCut{};
+        };
+        const auto lengths = [](const sp::ChainCut& c) {
+            return std::vector<std::int64_t>(c.rounds.begin(), c.rounds.begin() + 3);
+        };
+        using Lengths = std::vector<std::int64_t>;
+        expect(cuts.size() == sp::kChainFloors.size() && at(0.2).accepted == 3 &&
+                   lengths(at(0.2)) == Lengths{1, 0, 1},
+               "at the lowest floor the rounds are the recorded ones");
+        expect(at(0.8).accepted == 3 && lengths(at(0.8)) == Lengths{1, 1, 0},
+               "a chain cut after two drafts skips the one that broke");
+        expect(at(0.95).accepted == 2 && lengths(at(0.95)) == Lengths{3, 0, 0},
+               "a shorter chain starts inside a recorded round");
+        const std::vector<ninferno::ChainRound> broke{{0, {0.5F, 0.9F, 0.9F}}};
+        const auto on = sp::chain_cuts(broke, 3);
+        expect(lengths(on[2]) == Lengths{0, 0, 1} && lengths(on[3]) == Lengths{0, 1, 0} &&
+                   lengths(on[4]) == Lengths{1, 0, 0},
+               "a chain that broke goes on by its own chances");
+        expect(sp::chain_cuts({}, 3).empty() && !sp::chains_at({}, 0.5), "no rounds, no cuts");
+        const auto between = sp::chains_at(cuts, 0.85);
+        expect(between && near(between->tokens, 0.5 * (2.5 + 5.0 / 3.0), 1e-9) &&
+                   near(between->share[0], 0.75, 1e-9) && near(between->share[1], 0.25, 1e-9),
+               "between two floors, by the shares");
+        std::vector<sp::ChainCut> twice = cuts;
+        sp::add_cuts(twice, cuts);
+        expect(twice[0].accepted == 6 && twice[0].rounds[2] == 2, "two requests are summed");
+    }
+    // One request's round where chains stop themselves: what the floor leaves of the whole chain's
+    // tokens and the mean price of their lengths. The chains' own text yields 4 tokens a round
+    // whole, where the fixed depth's yielded 2.5: only the share is taken, 3.2 of 4.
+    {
+        sp::Profile p;
+        const auto mtp3 = sp::SpecConfig::parse("mtp:3");
+        sp::ChainCut uncut{.floor = 0.2, .accepted = 300}, cut{.floor = 0.5, .accepted = 220};
+        uncut.rounds[2] = 100;
+        cut.rounds[0] = cut.rounds[2] = 50;
+        for (const char* family : sp::kFamilies) {
+            sp::Measurement m;
+            m.config   = mtp3;
+            m.family   = family;
+            m.rounds   = 100;
+            m.drafted  = 300;
+            m.accepted = 150;
+            p.measurements.push_back(m);
+            p.chains[family] = {uncut, cut};
+        }
+        p.next_draft    = {{"mtp:3", {{1, 0.1}, {2, 0.1}}}};
+        p.stopped_price = {{"mtp:3", {{0.5}, {0.8}, {1.0}}}};
+        const auto one  = [&] { return sp::columns_served(p, mtp3, 1); };
+        expect(one().over == 1 && one().yield == 1,
+               "an engine whose chains do not stop themselves");
+        p.stops_chains = true;
+        expect(near(one().over, 0.75, 1e-9) && near(one().drafts, 2.0, 1e-9) &&
+                   near(one().yield, 0.8, 1e-6),
+               "four fifths of the tokens in three quarters of the time");
+        // The floor is the one of the least time among those the chains were cut at, not the law's:
+        // whole chains take 1 of the time a token, cut ones 0.75 / 0.8.
+        const auto floor = [&](const char* of) {
+            return sp::priced_chain_floor(p, sp::SpecConfig::parse(of), 1).value_or(0);
+        };
+        expect(near(floor("mtp:3"), 0.5, 1e-9) && near(floor("mtp:3+head"), 0.5, 1e-9),
+               "the chains recorded choose the floor");
+        p.stopped_price["mtp:3"] = {{0.9}, {0.95}, {1.0}};
+        expect(near(floor("mtp:3"), 0.2, 1e-9), "short rounds as dear as long ones: no stop");
+        p.stopped_price["mtp:3"]     = {{0.5}, {0.8}, {1.0}};
+        const sp::ColumnsServed code = sp::columns_served(p, mtp3, 1, &p.measurements.front());
+        expect(near(code.over, 0.75, 1e-9) && near(code.yield, 0.8, 1e-6), "a section's own");
+        expect(sp::columns_served(p, mtp3, 2).yield == 1, "two requests draft whole chains");
+        expect(sp::profile_from_json(sp::to_json(p)).chains == p.chains, "a profile keeps them");
+        p.chains.erase("code");
+        expect(one().yield == 1, "a section without them: the whole chain for all");
     }
     // The side drafts of a chain that stopped itself: the count whose tokens are worth most more
     // than their time, a round of the whole chain being worth its own E tokens.

@@ -702,7 +702,9 @@ SelectOptions options_of(const std::filesystem::path& artifact,
     std::error_code ec;
     if (artifact.empty() || !std::filesystem::is_regular_file(artifact, ec)) { return out; }
     try {
-        out.proposal_rows = artifact_proposal_rows(artifact::Reader(artifact).directory());
+        const artifact::Reader reader(artifact);
+        out.proposal_rows = artifact_proposal_rows(reader.directory());
+        out.model_type    = target_model_type(reader.directory());
         if (auto facts = artifact_round_facts(artifact, drafters)) {
             out.facts = std::make_shared<const RoundFacts>(std::move(*facts));
         }
@@ -1151,12 +1153,13 @@ ResolvedSpeculation resolve_planned_speculation(
     const std::set<std::string>& components, const GpuKey& gpu, const std::filesystem::path& label,
     std::string_view weights, std::string_view quant, std::string_view engine,
     std::string_view repo, const std::optional<ProposalRows>& rows,
-    std::shared_ptr<const RoundFacts> facts) {
+    std::shared_ptr<const RoundFacts> facts, std::string_view model_type) {
     ResolvedSpeculation out;
     out.planned_rows = rows;
     SelectOptions options;
     options.proposal_rows   = rows;
     options.facts           = std::move(facts);
+    options.model_type      = model_type;
     const auto& registry    = Registry::builtin();
     // A checkpoint's own declaration (a bundle) overrides the registry, its pairs too.
     if (!registry.pairs().empty() && !(manifest && manifest->source == "bundle")) {

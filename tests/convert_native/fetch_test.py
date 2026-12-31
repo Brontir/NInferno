@@ -71,6 +71,17 @@ def main() -> int:
                                      "model.safetensors": unsupported})
     shared = blob(8 * MIB, 60)
     hub.add_repo("org/shared", {"config.json": b"{}", "model.safetensors": shared})
+
+    def tensors(**named):  # a safetensors file of BF16 tensors: name=bytes
+        header, at = {}, 0
+        for name, size in named.items():
+            header[name] = {"dtype": "BF16", "shape": [size // 2], "data_offsets": [at, at + size]}
+            at += size
+        text = json.dumps(header).encode()
+        return len(text).to_bytes(8, "little") + text + bytes(at)
+
+    hub.add_repo("org/parts", {"config.json": b"{}", **{
+        f"model-{i:05}-of-00010.safetensors": tensors(**{f"layers.{i}.weight": 2 * MIB + 2 * i}) for i in range(1, 11)}})
     hub.behavior[hub.sha(shared)] = {"slow"}
     dropped = blob(12 * MIB, 8)
     hub.add_repo("org/drop", {"config.json": b"{}", "model.safetensors": dropped})
@@ -685,6 +696,20 @@ def main() -> int:
             configs = [models(spec, "cache-models", "--config") for spec in (pinned, pinned, "org/ggufmodels")]
             case("a commit's config.json kept", all(c[0] == {"model_type": "qwen3_5"} for c in configs)
                  and [len(c[1]) for c in configs] == [1, 0, 1])
+
+            # A checkpoint's tensors by its files' headers alone, kept as the GGUF ones are.
+            parts = {f"layers.{i}.weight": ["BF16", 2 * MIB + 2 * i] for i in range(1, 11)}
+            read, asked = models("org/parts", "cache-parts", "--tensors")
+            files = [r for r in asked if r[0].startswith("/cdn/")]
+            again, later = models("org/parts", "cache-parts", "--tensors")
+            case("safetensors headers: two small reads a file", read == parts and len(files) == 20
+                 and all(r[1] for r in files))
+            case("safetensors headers kept", again == parts and not [r for r in later if "safetensors" in r[0] or r[0].startswith("/cdn/")])
+            headers = sorted((work / "cache-parts").glob("models--org--parts/ninferno/*/safetensors_headers.v1/*.header"))
+            headers[0].write_bytes(headers[0].read_bytes()[:20])
+            mended, asked = models("org/parts", "cache-parts", "--tensors")
+            case("a damaged safetensors header read again", len(headers) == 10 and mended == parts
+                 and len([r for r in asked if r[0].startswith("/cdn/")]) == 2)
 
             # The listing a plan reads counts what the fetch takes: the Transformers-named weights with
             # their MTP part, not a second copy beside them (consolidated.safetensors); a small

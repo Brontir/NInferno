@@ -35,6 +35,7 @@ std::set<Mode> drafting_modes(const Profile& profile) {
     }
     return out;
 }
+
 namespace {
 
 using Json = nlohmann::json;
@@ -73,7 +74,9 @@ double seconds_per_token(const Measurement& m) {
 }
 
 // A section's seconds per token weighted by its share of the mix (section_weight).
-double weighted_cost(const Measurement& m) { return section_weight(m.family) * seconds_per_token(m); }
+double weighted_cost(const Measurement& m, double thinking) {
+    return section_weight(m.family, thinking) * seconds_per_token(m);
+}
 
 Choice plain_choice(double plain_tok_s) {
     Choice c;
@@ -83,14 +86,10 @@ Choice plain_choice(double plain_tok_s) {
 }
 
 Json choice_json(const Choice& c) {
-    return Json{{"config", c.config.label()},
-                {"drafter", c.drafter},
-                {"tok_s", c.tok_s},
-                {"plain_tok_s", c.plain_tok_s},
-                {"speedup", c.speedup()},
-                {"tokens_per_round", c.tokens_per_round},
-                {"acceptance", c.acceptance},
-                {"floor_tokens_per_round", c.floor_tokens_per_round}};
+    return Json{{"config", c.config.label()}, {"drafter", c.drafter},
+                {"tok_s", c.tok_s},           {"plain_tok_s", c.plain_tok_s},
+                {"speedup", c.speedup()},     {"tokens_per_round", c.tokens_per_round},
+                {"acceptance", c.acceptance}, {"floor_tokens_per_round", c.floor_tokens_per_round}};
 }
 
 Choice choice_from(const Json& j) {
@@ -135,7 +134,8 @@ std::vector<LoadBound> load_from(const Json& doc) {
             const auto named = draft_width_from(width->get<std::string>());
             if (!named) {
                 throw std::runtime_error("spec profile: a load bound's \"draft_width\" is block or "
-                                         "drafts, got " + width->dump());
+                                         "drafts, got " +
+                                         width->dump());
             }
             bound.width = *named;
         }
@@ -164,11 +164,15 @@ std::optional<Choice> fit_fallback_from(const Json& doc) {
 
 } // namespace
 
-double section_weight(std::string_view family) {
+double section_weight(std::string_view family, double thinking) {
     if (family == "code") { return 7.0; }
     if (family == "math") { return 4.0; }
     if (family == "prose") { return 8.0; }
-    if (family == "thinking") { return 1.0; }
+    if (family == "thinking") {
+        if (thinking == kCorpusThinking) { return 1.0; }
+        const double share = std::clamp(thinking, 1e-9, 0.99);
+        return (7.0 + 4.0 + 8.0) * share / (1.0 - share);
+    }
     return 0.0;
 }
 
@@ -183,12 +187,11 @@ std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& 
         const auto it = table.find({label, key.second});
         if (it == table.end() || it->second.tokens == 0) { return std::nullopt; }
         const Measurement& m = it->second;
-        plain_cost += weighted_cost(plain);
-        cost += weighted_cost(m);
-        weight += section_weight(key.second);
-        if (m.rounds > 0) {
-            round_cost += section_weight(key.second) * m.seconds / double(m.rounds);
-        }
+        plain_cost += weighted_cost(plain, profile.thinking_share);
+        cost += weighted_cost(m, profile.thinking_share);
+        const double share = section_weight(key.second, profile.thinking_share);
+        weight += share;
+        if (m.rounds > 0) { round_cost += share * m.seconds / double(m.rounds); }
         rounds += double(m.rounds);
         drafted += double(m.drafted);
         accepted += double(m.accepted);
@@ -204,8 +207,11 @@ std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& 
 }
 
 void select(Profile& profile, const SelectOptions& options) {
+    if (options.thinking_share) { profile.thinking_share = *options.thinking_share; }
+    const double thinking = profile.thinking_share;
     const auto table = aggregate(profile.measurements);
-    const auto get   = [&](const std::string& label, const std::string& family) -> const Measurement* {
+    const auto get        = [&](const std::string& label,
+                         const std::string& family) -> const Measurement* {
         const auto it = table.find({label, family});
         return it == table.end() || it->second.tokens == 0 ? nullptr : &it->second;
     };
@@ -214,7 +220,7 @@ void select(Profile& profile, const SelectOptions& options) {
         labels.insert(key.first);
         if (key.first == "plain") { families.insert(key.second); }
     }
-    const double gain = 1.0 + options.min_gain;
+    const double gain      = 1.0 + options.min_gain;
     const auto load_factor = [&](const std::string& label) {
         const auto it = options.load_mean.find(label);
         return it == options.load_mean.end() || it->second <= 0 ? 1.0 : it->second;
@@ -232,7 +238,7 @@ void select(Profile& profile, const SelectOptions& options) {
                 continue;
             }
             double cost = 0, plain_cost = 0;
-            bool complete = !families.empty();
+            bool complete       = !families.empty();
             const double served = load_factor(label);
             for (const auto& f : families) {
                 const auto* m = get(label, f);
@@ -266,6 +272,23 @@ void select(Profile& profile, const SelectOptions& options) {
             rejected_modes.insert(d.mode);
         }
     }
+    // Where one request's chains stop themselves (Profile::stops_chains), every depth of its
+    // drafter decodes one request in the same rounds, and the depth is what two requests and more
+    // draft: `m`'s seconds and tokens with chains as deep as its configuration, by which a depth is
+    // chosen and a round's floor is set (such chains are not the watchdog's to judge).
+    Profile whole;
+    if (profile.stops_chains && !profile.chains.empty()) {
+        whole              = profile;
+        whole.stops_chains = false;
+    }
+    const auto whole_chains = [&](Measurement m) {
+        if (whole.chains.empty() || m.config.mode != Mode::Mtp) { return m; }
+        const ColumnsServed stopped = columns_served(profile, m.config, 1, &m);
+        const ColumnsServed deep    = columns_served(whole, m.config, 1, &m);
+        m.seconds *= deep.over / stopped.over;
+        m.tokens = std::llround(double(m.tokens) * deep.yield / stopped.yield);
+        return m;
+    };
     const auto usable = [&](const std::string& label) {
         if (label == "plain") { return true; }
         return !rejected_modes.contains(mode_name(SpecConfig::parse(label).mode));
@@ -276,8 +299,7 @@ void select(Profile& profile, const SelectOptions& options) {
     // speed is within that fraction of the best instead, with the best's drafter and proposal
     // head: another drafter would move the load table and the fit fallback measured with the
     // best's off the kind they were measured for.
-    const auto choose = [&](const std::function<bool(const std::string&)>& allowed,
-                            double within) {
+    const auto choose = [&](const std::function<bool(const std::string&)>& allowed, double within) {
         ServedChoices out;
         // Whether `a` is the shallower of two candidates within reach of the best (then faster).
         const auto shallower = [](std::int32_t a_depth, double a_rate, std::int32_t b_depth,
@@ -297,21 +319,22 @@ void select(Profile& profile, const SelectOptions& options) {
             if (members.empty()) { return best; }
             double plain_cost = 0, weight = 0;
             for (const auto& f : members) {
-                plain_cost += weighted_cost(*get("plain", f));
-                weight += section_weight(f);
+                plain_cost += weighted_cost(*get("plain", f), thinking);
+                weight += section_weight(f, thinking);
             }
             best = plain_choice(weight / plain_cost);
             struct Candidate {
                 SpecConfig config;
                 double cost = 0, round_cost = 0, rounds = 0, drafted = 0, accepted = 0;
-                double one_cost = 0; // at one request (cost: at the served load's mean)
+                double one_cost   = 0; // at one request (cost: at the served load's mean)
+                double whole_cost = 0; // cost with chains as deep as config (whole_chains)
             };
             std::vector<Candidate> candidates;
             for (const auto& label : labels) {
                 if (label == "plain" || !usable(label) || !allowed(label)) { continue; }
                 Candidate c{.config = SpecConfig::parse(label)};
                 const double served = load_factor(label);
-                bool complete = true;
+                bool complete       = true;
                 for (const auto& f : members) {
                     const auto* m = get(label, f);
                     // A default runs every section it covers: one that loses to plain decode on
@@ -321,10 +344,13 @@ void select(Profile& profile, const SelectOptions& options) {
                         complete = false;
                         break;
                     }
-                    c.cost += weighted_cost(*m) / served;
-                    c.one_cost += weighted_cost(*m);
+                    c.cost += weighted_cost(*m, thinking) / served;
+                    c.one_cost += weighted_cost(*m, thinking);
+                    const Measurement deep = whole_chains(*m);
+                    c.whole_cost += weighted_cost(deep, thinking) / served;
                     if (m->rounds > 0) {
-                        c.round_cost += section_weight(f) * m->seconds / double(m->rounds);
+                        c.round_cost +=
+                            section_weight(f, thinking) * deep.seconds / double(m->rounds);
                     }
                     c.rounds += double(m->rounds);
                     c.drafted += double(m->drafted);
@@ -342,30 +368,40 @@ void select(Profile& profile, const SelectOptions& options) {
                 }
             }
             if (chosen == nullptr) { return best; }
+            if (!whole.chains.empty()) {
+                // Its drafter won; from here on a depth costs what its whole chains do.
+                const SpecConfig drafter = chosen->config;
+                for (Candidate& c : candidates) {
+                    const bool pays = c.cost <= plain_cost / gain;
+                    c.cost          = c.whole_cost;
+                    if (pays && same_drafter(c.config, drafter) && c.cost < chosen->whole_cost) {
+                        chosen = &c;
+                    }
+                }
+                best_cost = chosen->whole_cost;
+            }
             if (within > 0) {
                 const Candidate* cheapest = chosen;
-                const double reach = std::min(best_cost / (1.0 - within), plain_cost / gain);
+                const double reach        = std::min(best_cost / (1.0 - within), plain_cost / gain);
                 for (const Candidate& c : candidates) {
                     if (c.cost <= reach && same_drafter(c.config, cheapest->config) &&
-                        shallower(c.config.k, 1.0 / c.cost, chosen->config.k,
-                                  1.0 / chosen->cost)) {
+                        shallower(c.config.k, 1.0 / c.cost, chosen->config.k, 1.0 / chosen->cost)) {
                         chosen = &c;
                     }
                 }
             }
-            best.config           = chosen->config;
-            best.tok_s            = weight / chosen->one_cost;
-            best.tokens_per_round = chosen->rounds > 0
-                                        ? (chosen->accepted + chosen->rounds) / chosen->rounds
-                                        : 1.0;
+            best.config = chosen->config;
+            best.tok_s  = weight / chosen->one_cost;
+            best.tokens_per_round =
+                chosen->rounds > 0 ? (chosen->accepted + chosen->rounds) / chosen->rounds : 1.0;
             best.acceptance = chosen->drafted > 0 ? chosen->accepted / chosen->drafted : 0.0;
             best.floor_tokens_per_round =
-                chosen->rounds > 0
-                    ? chosen->round_cost / plain_cost
-                    : 0.0;
+                chosen->rounds > 0 ? chosen->round_cost / plain_cost : 0.0;
             return best;
         };
-        out.overall      = group({"math", "code", "prose", "thinking"});
+        // Chats that do not think have no thinking section to gain on.
+        out.overall      = thinking > 0 ? group({"math", "code", "prose", "thinking"})
+                                        : group({"math", "code", "prose"});
         out.non_thinking = group({"math", "code", "prose"});
         out.thinking     = group({"thinking"});
 
@@ -427,21 +463,29 @@ Json to_json(const Profile& p) {
                                 {"best_speedup", d.best_speedup},
                                 {"acceptance", d.acceptance}});
     }
+    Json chains = Json::object();
+    for (const auto& [family, cuts] : p.chains) {
+        Json& rows = chains[family] = Json::array();
+        for (const ChainCut& cut : cuts) {
+            rows.push_back(
+                {{"floor", cut.floor}, {"accepted", cut.accepted}, {"rounds", cut.rounds}});
+        }
+    }
     Json measurements = Json::array();
     for (const auto& m : p.measurements) {
         Json& j = measurements.emplace_back(Json{{"config", m.config.label()},
-                                    {"family", m.family},
-                                    {"prompts", m.prompts},
-                                    {"tokens", m.tokens},
-                                    {"seconds", m.seconds},
-                                    {"tok_s", m.tok_s()},
-                                    {"rounds", m.rounds},
-                                    {"drafted", m.drafted},
-                                    {"accepted", m.accepted},
-                                    {"tokens_per_round", m.tokens_per_round()},
-                                    {"acceptance", m.acceptance()},
-                                    {"compared", m.compared},
-                                    {"identical", m.identical}});
+                                                 {"family", m.family},
+                                                 {"prompts", m.prompts},
+                                                 {"tokens", m.tokens},
+                                                 {"seconds", m.seconds},
+                                                 {"tok_s", m.tok_s()},
+                                                 {"rounds", m.rounds},
+                                                 {"drafted", m.drafted},
+                                                 {"accepted", m.accepted},
+                                                 {"tokens_per_round", m.tokens_per_round()},
+                                                 {"acceptance", m.acceptance()},
+                                                 {"compared", m.compared},
+                                                 {"identical", m.identical}});
         if (m.graph_kernels > 0 && m.graph_rounds > 0) {
             j["graph_kernels"] = m.graph_kernels;
             j["graph_rounds"]  = m.graph_rounds;
@@ -463,6 +507,7 @@ Json to_json(const Profile& p) {
              {"drafters", drafters},
              {"skipped", p.skipped},
              {"measurements", measurements}};
+    if (!chains.empty()) { out["chains"] = std::move(chains); }
     if (!p.proposal_rows.empty()) {
         Json rows = Json::object();
         for (const auto& [mode, n] : p.proposal_rows.rows) { rows[mode] = n; }
@@ -483,7 +528,7 @@ Json to_json(const Profile& p) {
 Profile profile_from_json(const Json& doc) {
     if (doc.value("schema", 0) != 1) { throw std::runtime_error("spec profile: unknown schema"); }
     Profile p;
-    const auto& key = doc.at("key");
+    const auto& key   = doc.at("key");
     p.key.artifact_id = key.value("artifact_id", std::string());
     p.key.drafters    = key.value("drafters", std::string());
     p.key.gpu         = key.value("gpu", std::string());
@@ -518,9 +563,9 @@ Profile profile_from_json(const Json& doc) {
         }
     }
     p.proposal_rows.q4 = doc.value("proposal_q4", false);
-    p.overall         = choice_from(doc.at("default"));
-    p.non_thinking    = choice_from(doc.at("non_thinking"));
-    p.thinking        = choice_from(doc.at("thinking"));
+    p.overall          = choice_from(doc.at("default"));
+    p.non_thinking     = choice_from(doc.at("non_thinking"));
+    p.thinking         = choice_from(doc.at("thinking"));
     for (const auto& d : doc.value("drafters", Json::array())) {
         DrafterRecord r;
         r.name         = d.value("name", std::string());
@@ -537,29 +582,45 @@ Profile profile_from_json(const Json& doc) {
     }
     for (const auto& m : doc.value("measurements", Json::array())) {
         Measurement x;
-        x.config    = SpecConfig::parse(m.at("config").get<std::string>());
-        x.family    = m.value("family", std::string());
-        x.prompts   = m.value("prompts", std::int64_t{0});
-        x.tokens    = m.value("tokens", std::int64_t{0});
-        x.seconds   = m.value("seconds", 0.0);
-        x.rounds    = m.value("rounds", std::int64_t{0});
-        x.drafted   = m.value("drafted", std::int64_t{0});
-        x.accepted  = m.value("accepted", std::int64_t{0});
-        x.compared  = m.value("compared", std::int64_t{0});
-        x.identical = m.value("identical", std::int64_t{0});
+        x.config        = SpecConfig::parse(m.at("config").get<std::string>());
+        x.family        = m.value("family", std::string());
+        x.prompts       = m.value("prompts", std::int64_t{0});
+        x.tokens        = m.value("tokens", std::int64_t{0});
+        x.seconds       = m.value("seconds", 0.0);
+        x.rounds        = m.value("rounds", std::int64_t{0});
+        x.drafted       = m.value("drafted", std::int64_t{0});
+        x.accepted      = m.value("accepted", std::int64_t{0});
+        x.compared      = m.value("compared", std::int64_t{0});
+        x.identical     = m.value("identical", std::int64_t{0});
         x.graph_kernels = m.value("graph_kernels", std::int64_t{0});
         x.graph_rounds  = m.value("graph_rounds", std::int64_t{0});
         p.measurements.push_back(std::move(x));
     }
-    p.skipped = doc.value("skipped", std::vector<std::string>{});
-    p.served   = served_from(doc);
-    p.portable = served_from(doc, "portable");
-    p.fit_fallback = fit_fallback_from(doc);
-    p.load         = load_from(doc);
+    const Json chains = doc.value("chains", Json::object());
+    for (const auto& [family, rows] : chains.items()) {
+        for (const auto& row : rows) {
+            ChainCut cut{.floor    = row.at("floor").get<double>(),
+                         .accepted = row.at("accepted").get<std::int64_t>()};
+            const Json& rounds = row.at("rounds");
+            if (rounds.size() != cut.rounds.size()) {
+                throw std::runtime_error("spec profile: chains of " + family +
+                                         " with another count of lengths");
+            }
+            for (std::size_t i = 0; i < cut.rounds.size(); ++i) {
+                cut.rounds[i] = rounds[i].get<std::int64_t>();
+            }
+            p.chains[family].push_back(cut);
+        }
+    }
+    p.skipped       = doc.value("skipped", std::vector<std::string>{});
+    p.served        = served_from(doc);
+    p.portable      = served_from(doc, "portable");
+    p.fit_fallback  = fit_fallback_from(doc);
+    p.load          = load_from(doc);
     p.context_limit = doc.value("context_limit", 0U);
     if (const auto it = doc.find("disabled"); it != doc.end() && it->is_object()) {
-        p.disabled = RuntimeDisable{it->value("reason", std::string()),
-                                    it->value("when", std::string())};
+        p.disabled =
+            RuntimeDisable{it->value("reason", std::string()), it->value("when", std::string())};
     }
     return p;
 }
@@ -624,9 +685,10 @@ double per_request_gain(const Profile& profile, bool thinking_default) {
     const auto cost = [&](const SpecConfig& config) {
         double out = 0;
         for (const auto& f : sections) {
-            const auto it = table.find({config.enabled() ? config.label() : std::string("plain"), f});
+            const auto it =
+                table.find({config.enabled() ? config.label() : std::string("plain"), f});
             if (it == table.end() || it->second.tokens == 0) { return 0.0; }
-            out += weighted_cost(it->second);
+            out += weighted_cost(it->second, profile.thinking_share);
         }
         return out;
     };
@@ -651,8 +713,8 @@ std::optional<double> measured_gain(const Profile& profile, const SpecConfig& co
         if (p == table.end() || p->second.tokens == 0) { continue; }
         const auto c = table.find({config.label(), f});
         if (c == table.end() || c->second.tokens == 0) { return std::nullopt; }
-        plain += weighted_cost(p->second);
-        at += weighted_cost(c->second);
+        plain += weighted_cost(p->second, profile.thinking_share);
+        at += weighted_cost(c->second, profile.thinking_share);
     }
     if (plain <= 0 || at <= 0) { return std::nullopt; }
     return plain / at;
@@ -755,8 +817,8 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
         const double tokens =
             k.drafted > 0 ? 1.0 + double(deeper->k) * k.acceptance() : k.tokens_per_round();
         const double shallow = geometric_tokens(geometric_rate(tokens, deeper->k), config.k);
-        plain += weighted_cost(p->second);
-        at += weighted_cost(k) * tokens / shallow * price_ratio;
+        plain += weighted_cost(p->second, profile.thinking_share);
+        at += weighted_cost(k, profile.thinking_share) * tokens / shallow * price_ratio;
     }
     if (plain <= 0 || at <= 0) { return std::nullopt; }
     return plain / at;
@@ -779,6 +841,7 @@ namespace {
 // to break.
 struct ChainRounds {
     double weight, chain, breaks;
+    std::string family{}; // the section, where they are one's
 };
 
 // The tokens a round of a measured chain yields: from the drafts accepted, not from the rounds
@@ -816,9 +879,10 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
     }
     if (nearest.enabled()) {
         for (const auto& [key, m] : aggregate(profile.measurements)) {
-            const double weight = section_weight(key.second);
+            const double weight = section_weight(key.second, profile.thinking_share);
             if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
             out.push_back(chain_rounds(chain_tokens(m), nearest.k, config, weight));
+            out.back().family = key.second;
         }
         return out;
     }
@@ -830,7 +894,7 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
             out.push_back(chain_rounds(c.tokens_per_round, c.config.k, config, weight));
         }
     };
-    add(runs.thinking, section_weight("thinking"));
+    add(runs.thinking, section_weight("thinking", profile.thinking_share));
     add(runs.non_thinking,
         section_weight("math") + section_weight("code") + section_weight("prose"));
     if (out.empty()) { add(runs.overall, 1.0); }
@@ -949,8 +1013,101 @@ std::int32_t stopped_side_drafts(const Profile& profile, const SpecConfig& asked
     return 0;
 }
 
+namespace {
+
+// The most drafts a chain of `cuts` has.
+std::int32_t longest_of(const std::vector<ChainCut>& cuts) {
+    std::int32_t longest = 0;
+    for (const ChainCut& cut : cuts) {
+        for (std::size_t i = 0; i < cut.rounds.size(); ++i) {
+            if (cut.rounds[i] > 0) {
+                longest = std::max(longest, static_cast<std::int32_t>(i) + 1);
+            }
+        }
+    }
+    return longest;
+}
+
+// One request's rounds whose chains stop at `floor` against those of the whole chain of `asked`,
+// over the sections `of` (columns_served); nullopt where the tune kept no such chains of one of
+// them, or nothing prices their lengths.
+//
+// The chains were one more run of the tune, and half its prompts are sampled: another text, whose
+// rounds yield more or fewer tokens than those of the runs they are held against (two boards' runs
+// of Qwen4 35B by 13 % on prose). So what a floor costs is read inside that run, its rounds at the
+// floor over those of its whole chains, and the whole chains yield what the fixed depth did.
+std::optional<ColumnsServed> stopped_chains(const Profile& profile, const SpecConfig& asked,
+                                            const std::vector<ChainRounds>& of, double floor) {
+    if (of.empty()) { return std::nullopt; }
+    SpecConfig config = asked;
+    auto priced       = profile.stopped_price.find(config.label());
+    if (priced == profile.stopped_price.end()) {
+        config.proposal_head = !config.proposal_head;
+        priced               = profile.stopped_price.find(config.label());
+    }
+    if (priced == profile.stopped_price.end()) { return std::nullopt; }
+    std::int32_t longest = 0;
+    for (const auto& [family, cuts] : profile.chains) {
+        longest = std::max(longest, longest_of(cuts));
+    }
+    SpecConfig deepest = config;
+    deepest.k          = longest;
+    std::map<std::string, double> deep; // by section, what a round of the whole chain yields
+    for (const ChainRounds& s : sections_of(profile, deepest)) { deep[s.family] = s.chain; }
+    double whole = 0, rounds = 0, time = 0, drafted = 0; // of the sections' tokens, by weight
+    for (const ChainRounds& s : of) {
+        const auto kept = profile.chains.find(s.family);
+        const auto at =
+            kept == profile.chains.end() ? std::nullopt : chains_at(kept->second, floor);
+        const auto fixed = deep.find(s.family);
+        if (!at || fixed == deep.end()) { return std::nullopt; }
+        const double unstopped = chains_at(kept->second, kept->second.front().floor)->tokens;
+        double tokens = fixed->second * at->tokens / unstopped, over = 0, length = 0;
+        for (std::size_t i = 0; i < at->share.size(); ++i) {
+            if (at->share[i] <= 0) { continue; }
+            if (i >= priced->second.size()) { return std::nullopt; }
+            const std::vector<double>& round = priced->second[i];
+            const auto drafts                = static_cast<std::int32_t>(i) + 1;
+            const std::int32_t sides =
+                profile.draft_columns ? stopped_side_drafts(profile, asked, drafts) : 0;
+            over += at->share[i] * round.at(static_cast<std::size_t>(sides));
+            tokens += at->share[i] * stopped_side_tokens(sides);
+            length += at->share[i] * double(drafts);
+        }
+        whole += s.weight / s.chain;
+        rounds += s.weight / tokens;
+        time += s.weight / tokens * over;
+        drafted += s.weight / tokens * length;
+    }
+    return ColumnsServed{
+        .over = time / rounds, .yield = whole / rounds, .drafts = drafted / rounds};
+}
+
+} // namespace
+
 std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfig& asked,
                                          std::int32_t streams) {
+    // The tune's own chains, where it kept them: the floor of the least time of those it was cut
+    // at.
+    if (streams == 1 && !profile.chains.empty()) {
+        // Priced with the other head where not with its own.
+        SpecConfig config = asked;
+        if (!profile.stopped_price.contains(config.label())) {
+            config.proposal_head = !config.proposal_head;
+        }
+        const std::vector<ChainRounds> mix = sections_of(profile, config);
+        std::optional<double> best;
+        double least = std::numeric_limits<double>::infinity();
+        for (const double floor : kChainFloors) {
+            const auto served = stopped_chains(profile, config, mix, floor);
+            if (!served) { break; }
+            if (const double time = served->over / served->yield; time < least) {
+                least = time;
+                best  = floor;
+            }
+        }
+        if (best) { return best; }
+    }
     // Priced with the other head where not with its own, as column_prices.
     for (const bool head : {asked.proposal_head, !asked.proposal_head}) {
         SpecConfig config    = asked;
@@ -962,13 +1119,29 @@ std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfi
         if (over == priced->second.end() || over->second <= 0 || mix.empty()) {
             return std::nullopt;
         }
-        return std::clamp(std::pow(over->second * tokens_of(mix) / 0.7, 0.4), 0.05, 0.95);
+        return std::clamp(std::pow(over->second * tokens_of(mix) / 0.7, 0.4), kLeastChainFloor,
+                          kMostChainFloor);
     }
     return std::nullopt;
 }
 
 ColumnsServed columns_served(const Profile& profile, const SpecConfig& asked, std::int32_t streams,
                              const Measurement* section) {
+    if (profile.stops_chains && streams == 1 && asked.mode == Mode::Mtp &&
+        !profile.chains.empty()) {
+        // A section's own only where the mix has them all: the scales are the mix's.
+        const auto floor = priced_chain_floor(profile, asked, streams);
+        const auto mix = floor ? stopped_chains(profile, asked, sections_of(profile, asked), *floor)
+                               : std::nullopt;
+        if (mix) {
+            if (section == nullptr) { return *mix; }
+            ChainRounds own = chain_rounds(chain_tokens(*section), section->config.k, asked, 1.0);
+            own.family      = section->family;
+            if (const auto served = stopped_chains(profile, asked, {own}, *floor)) {
+                return *served;
+            }
+        }
+    }
     if (!profile.draft_columns || !drafts_beside_chains(asked.mode)) { return {}; }
     SpecConfig config                  = asked;
     const auto* prices                 = column_prices(profile, config, streams);
@@ -992,8 +1165,8 @@ bool memory_in_range(std::string_view range, std::uint64_t memory_bytes) {
     auto rest         = std::string(ascii_lower(std::string(range.substr(op_end))));
     if (!rest.ends_with("gib")) { return false; }
     rest.resize(rest.size() - 3);
-    char* end          = nullptr;
-    const double gib   = std::strtod(rest.c_str(), &end);
+    char* end        = nullptr;
+    const double gib = std::strtod(rest.c_str(), &end);
     if (end == rest.c_str() || *end != '\0') { return false; }
     const double value = to_gib(memory_bytes);
     if (op == ">=") { return value >= gib; }
@@ -1034,9 +1207,8 @@ const Json* select_published(const Json& profiles, const GpuKey& gpu, std::strin
         }
         if (available != nullptr) {
             for (const auto& need : p.value("requires", Json::array())) {
-                if (!need.is_string() ||
-                    std::find(available->begin(), available->end(), need.get<std::string>()) ==
-                        available->end()) {
+                if (!need.is_string() || std::find(available->begin(), available->end(),
+                                                   need.get<std::string>()) == available->end()) {
                     return false;
                 }
             }
@@ -1109,9 +1281,9 @@ void set_unpriced_load(Profile& profile) {
 
 Profile profile_from_published(const Json& published) {
     Profile p;
-    p.overall      = choice_from(published.at("default"));
-    p.non_thinking = published.contains("non_thinking") ? choice_from(published["non_thinking"])
-                                                        : p.overall;
+    p.overall = choice_from(published.at("default"));
+    p.non_thinking =
+        published.contains("non_thinking") ? choice_from(published["non_thinking"]) : p.overall;
     p.thinking = published.contains("thinking") ? choice_from(published["thinking"]) : p.overall;
     p.settings = published.value("measured_on", std::string());
     p.served   = served_from(published);
@@ -1142,7 +1314,7 @@ Json published_from_profile(const Profile& profile, const std::string& gpu_class
     // A choice of a drafter variant ("<name>.<variant>": NInferno's own quantization, built beside
     // the published drafter) requires it: where the model has it not attached, select_published
     // takes the class's profile of the published drafters, never one naming a drafter it lacks.
-    Json required = Json::array();
+    Json required      = Json::array();
     const auto require = [&](const Choice& c) {
         if (c.config.enabled() && !split_variant(c.drafter).second.empty() &&
             std::find(required.begin(), required.end(), c.drafter) == required.end()) {
@@ -1212,8 +1384,8 @@ std::vector<LoadBound> parse_load(std::string_view text) {
             bound.width = *width;
         }
         if (bound.lanes < 2 || bound.depth > 15 ||
-            (!out.empty() && (bound.lanes <= out.back().lanes ||
-                              (out.back().depth == 0 && bound.depth != 0)))) {
+            (!out.empty() &&
+             (bound.lanes <= out.back().lanes || (out.back().depth == 0 && bound.depth != 0)))) {
             throw refuse();
         }
         out.push_back(bound);
@@ -1258,17 +1430,15 @@ Json reselect(Profile& profile, const ReselectOptions& options) {
     if (profile.measurements.empty()) {
         throw std::invalid_argument("spec-reselect: the profile keeps no measurements");
     }
-    if (options.gpu_class.empty()) {
-        throw std::invalid_argument("spec-reselect: no GPU class");
-    }
+    if (options.gpu_class.empty()) { throw std::invalid_argument("spec-reselect: no GPU class"); }
     if (profile.served && !options.served) {
         throw std::invalid_argument(
             "spec-reselect: the saved profile has served choices (the serving Engine runs less "
             "than the tune measured): name the Engine's model type (--engine)");
     }
     select(profile, {.served = options.served});
-    return published_from_profile(profile, options.gpu_class, options.gpu_name,
-                                  options.applies_to, options.measured_on);
+    return published_from_profile(profile, options.gpu_class, options.gpu_name, options.applies_to,
+                                  options.measured_on);
 }
 
 } // namespace ninferno::spec

@@ -6,6 +6,7 @@
 #include "artifact/reader.h"
 #include "artifact/routed_experts.h"
 #include "convert/dense.h"
+#include "convert/drafters.h"
 #include "convert/expert_layout.h"
 #include "convert/formats.h"
 #include "convert/ggml_quants.h"
@@ -1601,7 +1602,23 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 } // namespace
 
 namespace {
-std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
+std::optional<runtime::PromptShape> prompt_shape_of_gguf(const convert::GgufFile& head);
+
+void take_prompt_shape(PlanSourceFacts& out, const std::optional<runtime::PromptShape>& shape) {
+    if (!shape) { return; }
+    out.shape.thinks = shape->thinks;
+    if (!models::family_joins_prefill(out.model.state.family)) {
+        out.shape.prompt_tail_calls = shape->tail_calls;
+    }
+}
+
+// A GGUF matrix's part in a layer of routed experts. NemoChonk's shared expert follows its routed
+// ones (models/nemotron_h/pass_nemochonk.cu).
+spec::MoePart moe_part_of(const std::string& name, const std::string& model_type) {
+    if (model_type == "nemochonk") { return spec::MoePart::None; }
+    if (name.ends_with(".ffn_gate_inp.weight")) { return spec::MoePart::Router; }
+    return name.find("_shexp.") != std::string::npos ? spec::MoePart::Shared : spec::MoePart::None;
+}
 
 // The bytes of a GGUF's tensor in the converted file. Two kinds take others than their own: what a
 // file keeps in F32 is written in BF16, matrices (the routers of a mixture of experts are the most
@@ -1624,7 +1641,8 @@ std::uint64_t stored_bytes(const convert::GgufTensor& t, bool qwen4) {
 
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
 // its shape and format; a bank of routed experts ([k, n, experts]) apart.
-void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
+void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head,
+                 spec::MoePart moe = spec::MoePart::None) {
     const auto values = static_cast<double>(t.elements());
     (expert ? pass.expert_bytes : pass.bytes) += static_cast<double>(t.bytes);
     (expert ? pass.expert_params : pass.params) += values;
@@ -1638,10 +1656,11 @@ void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool exper
                                 .count  = static_cast<std::int32_t>(t.ne.size() > 2 ? t.ne[2] : 1),
                                 .head   = head,
                                 .expert = expert,
-                                .a16    = head};
+                                .a16    = head,
+                                .moe    = moe};
     const auto same = std::find_if(pass.linears.begin(), pass.linears.end(), [&](const auto& g) {
         return g.format == one.format && g.n == one.n && g.k == one.k && g.head == one.head &&
-               g.expert == one.expert;
+               g.expert == one.expert && g.moe == one.moe;
     });
     if (same != pass.linears.end()) {
         same->count += one.count;
@@ -1751,7 +1770,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
             add_weights(table_read, t, false, true);
         } else {
             add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
-                        false);
+                        false, moe_part_of(t.name, g.model_type));
         }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {
@@ -1874,11 +1893,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     }
     // The prefill's tail calls from the GGUF's own frontend, as plan_facts_of_artifact reads its
     // conversion's (a part without the vocabulary: none counted).
-    if (!models::family_joins_prefill(out.model.state.family)) {
-        if (const auto calls = prompt_tail_calls_of_gguf(head)) {
-            out.shape.prompt_tail_calls = *calls;
-        }
-    }
+    take_prompt_shape(out, prompt_shape_of_gguf(head));
     return out;
 }
 
@@ -1926,18 +1941,39 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
     return out;
 }
 
+void CheckpointBytes::add(const std::string& name, std::uint64_t bytes) {
+    const auto has = [&](const char* part) { return name.find(part) != std::string::npos; };
+    (has("vision") || has("visual") || has("audio") ? towers
+     : convert::mtp_tensor(name)                    ? mtp
+     : name.ends_with("lm_head.weight")             ? head
+                                                    : text) += bytes;
+}
+
+PlanSourceFacts plan_facts_of_config(const json& config, const CheckpointBytes& bytes) {
+    const Geometry g = geometry_of_config(config);
+    // Nemotron-H's MTP layers are not converted with it: its drafter is a file of its own.
+    const std::uint64_t mtp  = g.model_type == "nemotron_h" ? 0 : bytes.mtp;
+    const std::uint64_t head = g.tied ? 0 : bytes.head;
+    auto out =
+        plan_facts_of_config(config, bytes.text + head + mtp, runtime::WeightBasis::FileSize);
+    // Not where the facts price a converted block (Qwen4's checkpoint, above).
+    if (out.model.mtp_bytes == 0) { out.model.mtp_bytes = mtp; }
+    out.model.vision_bytes = bytes.towers;
+    return out;
+}
+
 namespace {
-PromptTailCallsSource& prompt_tail_calls_source() {
-    static PromptTailCallsSource source;
+PromptShapeSource& prompt_shape_source() {
+    static PromptShapeSource source;
     return source;
 }
 
 // The count renders the artifact's chat template twice; a start reads the facts several times, so
 // it is kept per artifact path and write time.
-std::optional<std::uint32_t> prompt_tail_calls_of(const std::filesystem::path& artifact) {
+std::optional<runtime::PromptShape> prompt_shape_of(const std::filesystem::path& artifact) {
     static std::mutex mutex;
     static std::map<std::filesystem::path,
-                    std::pair<std::filesystem::file_time_type, std::optional<std::uint32_t>>>
+                    std::pair<std::filesystem::file_time_type, std::optional<runtime::PromptShape>>>
         counted;
     std::error_code error;
     const auto written = std::filesystem::last_write_time(artifact, error);
@@ -1946,19 +1982,25 @@ std::optional<std::uint32_t> prompt_tail_calls_of(const std::filesystem::path& a
         !error && it != counted.end() && it->second.first == written) {
         return it->second.second;
     }
-    const std::optional<std::uint32_t> calls = prompt_tail_calls_source()(artifact);
+    const std::optional<runtime::PromptShape> calls = prompt_shape_source()(artifact);
     if (!error) { counted[artifact] = {written, calls}; }
     return calls;
 }
 } // namespace
 
-void set_prompt_tail_calls_source(PromptTailCallsSource source) {
-    prompt_tail_calls_source() = std::move(source);
+void set_prompt_shape_source(PromptShapeSource source) {
+    prompt_shape_source() = std::move(source);
+}
+
+bool chats_think(const std::filesystem::path& artifact, std::optional<bool> enable_thinking) {
+    if (enable_thinking) { return *enable_thinking; }
+    if (!prompt_shape_source() || artifact.empty()) { return true; }
+    return prompt_shape_of(artifact).value_or(runtime::PromptShape{}).thinks;
 }
 
 namespace {
-PromptTailCallsFilesSource& prompt_tail_calls_files_source() {
-    static PromptTailCallsFilesSource source;
+PromptShapeFilesSource& prompt_shape_files_source() {
+    static PromptShapeFilesSource source;
     return source;
 }
 
@@ -1967,8 +2009,9 @@ std::mutex& tail_calls_mutex() {
     static std::mutex mutex;
     return mutex;
 }
-std::map<std::string, std::optional<std::uint32_t>>& tail_calls_counted() {
-    static std::map<std::string, std::optional<std::uint32_t>> counted;
+
+std::map<std::string, std::optional<runtime::PromptShape>>& tail_calls_counted() {
+    static std::map<std::string, std::optional<runtime::PromptShape>> counted;
     return counted;
 }
 
@@ -1980,18 +2023,18 @@ std::map<std::string, std::optional<std::uint32_t>>& tail_calls_counted() {
 // where the program serves none of its own (--chat-template: the reader's), whose conversion takes
 // the base model's files (convert/acquire.cpp base_tokenizer), not read here: 0, as before the
 // GGUF counted any.
-std::optional<std::uint32_t> prompt_tail_calls_of_frontend(const convert::GgufFile& head);
+std::optional<runtime::PromptShape> prompt_shape_of_frontend(const convert::GgufFile& head);
 
 // The same counts by the GGUF metadata the count depends on (every tokenizer key and the
 // architecture: the files convert::gguf_frontend_resources rebuilds from it; its sampling defaults
 // it also reads never reach the count): the rebuild itself is what a plan of a repository's every
 // quantization repeated (#1400: 13-20 % of a --plan), the metadata is one.
-std::map<std::string, std::optional<std::uint32_t>>& gguf_tail_calls_counted() {
-    static std::map<std::string, std::optional<std::uint32_t>> counted;
+std::map<std::string, std::optional<runtime::PromptShape>>& gguf_tail_calls_counted() {
+    static std::map<std::string, std::optional<runtime::PromptShape>> counted;
     return counted;
 }
 
-// Raised by set_prompt_tail_calls_files_source: a count made with the reader before it is dropped.
+// Raised by set_prompt_shape_files_source: a count made with the reader before it is dropped.
 std::uint64_t& tail_calls_generation() {
     static std::uint64_t generation = 0;
     return generation;
@@ -2031,11 +2074,11 @@ std::string gguf_frontend_identity(const convert::GgufFile& head) {
     return sha256_hex(keys);
 }
 
-std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head) {
+std::optional<runtime::PromptShape> prompt_shape_of_gguf(const convert::GgufFile& head) {
     std::uint64_t generation = 0;
     {
         std::lock_guard lock(tail_calls_mutex());
-        if (!prompt_tail_calls_files_source()) { return std::nullopt; }
+        if (!prompt_shape_files_source()) { return std::nullopt; }
         generation = tail_calls_generation();
     }
     if (head.find("tokenizer.ggml.tokens") == nullptr) { return std::nullopt; }
@@ -2047,13 +2090,13 @@ std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& 
             return it->second;
         }
     }
-    const std::optional<std::uint32_t> calls = prompt_tail_calls_of_frontend(head);
+    const std::optional<runtime::PromptShape> calls = prompt_shape_of_frontend(head);
     std::lock_guard lock(tail_calls_mutex());
     if (tail_calls_generation() == generation) { gguf_tail_calls_counted()[identity] = calls; }
     return calls;
 }
 
-std::optional<std::uint32_t> prompt_tail_calls_of_frontend(const convert::GgufFile& head) {
+std::optional<runtime::PromptShape> prompt_shape_of_frontend(const convert::GgufFile& head) {
     PromptFrontendFiles files;
     try {
         const convert::RebuiltResources rebuilt = convert::gguf_frontend_resources(head);
@@ -2074,15 +2117,15 @@ std::optional<std::uint32_t> prompt_tail_calls_of_frontend(const convert::GgufFi
     }
     std::lock_guard lock(tail_calls_mutex());
     if (const auto it = tail_calls_counted().find(key); it != tail_calls_counted().end()) { return it->second; }
-    const std::optional<std::uint32_t> calls = prompt_tail_calls_files_source()(files);
+    const std::optional<runtime::PromptShape> calls = prompt_shape_files_source()(files);
     tail_calls_counted()[key] = calls;
     return calls;
 }
 } // namespace
 
-void set_prompt_tail_calls_files_source(PromptTailCallsFilesSource source) {
+void set_prompt_shape_files_source(PromptShapeFilesSource source) {
     std::lock_guard lock(tail_calls_mutex());
-    prompt_tail_calls_files_source() = std::move(source);
+    prompt_shape_files_source() = std::move(source);
     tail_calls_counted().clear();
     gguf_tail_calls_counted().clear();
     ++tail_calls_generation();
@@ -2177,11 +2220,7 @@ KeptArtifact kept_artifact(const std::filesystem::path& artifact, const artifact
 PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact) {
     const artifact::Reader reader(artifact);
     auto out = directory_facts(reader.directory(), artifact.string());
-    if (prompt_tail_calls_source() && !models::family_joins_prefill(out.model.state.family)) {
-        if (const auto calls = prompt_tail_calls_of(artifact)) {
-            out.shape.prompt_tail_calls = *calls;
-        }
-    }
+    if (prompt_shape_source()) { take_prompt_shape(out, prompt_shape_of(artifact)); }
     // The directory and the tokenizer's public ids for the workspace query that binds the model
     // over them: the file's frontend resources, as a start reads them.
     if (binds_directory(out.model)) {

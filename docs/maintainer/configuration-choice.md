@@ -305,7 +305,8 @@ count and its scale, or says the gain is a ceiling. Reach, stated plainly: a cou
 C = 2..`spec::kPricedStreams` (8) streams where `streams x (depth + 1) <= spec::kMostPricedRows`
 (64), so any depth up to 7 at 8 streams. The price is the law of a step (`spec/round_cost.h`,
 DECISIONS 193): the matrices of every pass at the route analyzer's price over the rows it decodes,
-the experts its rows read, and a few constants that are the same for every card and model. It is
+the experts its rows read, a shared expert beside them and not after them (DECISIONS 327), and a few
+constants that are the same for every card and model. It is
 taken on the asking card's rates and the target's own facts, whatever card and quantization the
 profile was measured on, so a profile selected on another card's record carries it too. A card whose
 rates are not known, or one without tensor cores (the GTX 16 boards), has no price, and there the
