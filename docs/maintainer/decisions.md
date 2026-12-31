@@ -14800,3 +14800,65 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 **What is left.** Eight layers with attention still zero their output before they add to it.
 
 **What would reverse it.** Nothing foreseen: it is work left out.
+
+## 351. No expert is predicted where every one is held: Mistral 5 Nano 5 % less time a token under `--expert-offload` (31.12, #1608)
+
+**What it was.** Under the offload Nano predicts, at each layer's start, which experts the next MoE layer will route, to copy them early: a read of the streams on the main stream, the gate and a top-16 on a stream beside it. It did so wherever a cache object existed. Since decision 343 a cache that holds every expert is a plain bank on the board and nothing can be copied, but the prediction still ran, 28 times a token.
+
+**Decision.** Predict only where an expert has no slot (`ExpertCache::missed_bytes() > 0`). That is a fact of the load, so a recorded graph may rest on it: only the constructor sets the count of slots. With `--expert-cpu` and every expert held the slots are full from the start. A layer whose experts stay in the file was never prefetched.
+
+**Served**, RTX 5090, one request, no speculation, `--expert-offload auto`, all 14,336 experts held, by server in turned order, ms a token, the same texts:
+
+| before | after | |
+|---|---|---:|
+| 3.294, 3.312, 3.234 | 3.123, 3.143, 3.126 | -4.6 % |
+
+**A part-full cache still fetches.** At 14,000 MiB the prediction runs as before: 4.08 ms before, 4.08 and 4.07 after. (A first server of the old form took 5.2 ms: a build ran beside it, and with misses a token waits for the host's memory.)
+
+**Other families.** None records work for the cache on the pointer alone: only Nano prefetches, and the lending of decision 340 already asked for missed bytes.
+
+**What would reverse it.** A cache that gives slots up after the load.
+
+## 353. Where memory is short, a start keeps 8,192 tokens before it keeps a drafter, and the plan says the same (31.12, #2343)
+
+**Seen.** The configuration choice reads an idle board of the class, so that it does not follow the moment; the start then plans in the memory that is free. With 0.4 to 1.3 GB taken by other programs, which is a usual desktop, `--plan` showed a drafter on the ladder's last rungs: 1,024 to 4,864 tokens, where plain decode had 21,000 to 65,000. 722 starts planned, eight files on four boards at 1, 2 and 4 requests with 0 to 1,280 MiB kept free: 9 below 8,192 tokens.
+
+**Cause.** Mostly the plan. The server's pool rule turns such a drafter back since #1597 where its pool holds one request at a time; the plan did not enter the rule with an automatic context, and left out that the context is below the floor. The server kept the drafter in two cases: where every request asked for had a whole context, however short, and where the pool held several short requests, which speed then decided. Speed does not see a prompt refused with HTTP 400.
+
+**Decision.** A drafter that cuts an automatic context below the plan's floor, 8,192 tokens, gives way at any number of requests where the server can hold the floor without it: to the model's MTP head where that one holds the floor and pays, else to plain decode. Above the floor speed decides as before. An explicit `--spec` or `--max-context` is kept, and under `--max-context-cap` the cap is the floor where it is lower. Plan and server read
+one rule (`product::pool_rule`).
+
+The choice itself counts what `--kv-auto-headroom-mib` keeps free. The probe that asks how much context each request can have of its own
+(`at_context`) planned with the default reserve, so a start with the flag chose its file, drafter and KV format for memory it was told not to
+use. That flag is the user's word and does not follow the moment; memory that another program holds is still seen by the start alone.
+
+And the drafters at narrow prompt chunks (256, 512) are weighed wherever plain decode would be served over the model's drafter, not only where no drafter has room at the default chunk: one that just fitted, on a short context, hid them.
+
+**The same plans now.** The memory was taken away after the choice, as another program does it. 0 of 722 below 8,192 tokens, 11 changed:
+
+| | requests | kept free, MiB | before | now |
+|---|---:|---:|---|---|
+| Qwen3.6 35B UD-Q3_K_S, RTX 5070 Ti | 2 | 384, 512 | DFlash 5, 1,024 tokens | plain, 62,720 and 44,352 |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | 2 | 640 | DFlash 7, 2,624 | plain, 84,928 |
+| the same, RTX 3060 | 2 | 768 | DFlash 3, 1,024 | plain, 74,624 |
+| Qwen3.5 9B Q8_0, RTX 4070 Ti | 2 | 1,152, 1,280 | DFlash 7, 1,024 | plain, 115,072 and 101,056 |
+| | 4 | 1,152 | DFlash 6, 1,024 | plain, 105,536 |
+| the same, RTX 3060 | 2 | 1,152, 1,280 | DFlash 7, 4,864 and 1,024 | plain, 74,624 and 68,416 |
+
+The other two keep what they serve and hold more tokens. A part of the long contexts comes from the KV format, NVFP4 or K8V4, which was
+chosen for the drafter and which plain decode keeps when it takes over.
+
+With the flag, the choice included: 8 of the 722 starts below 8,192 tokens before, none now, and 22 instead of 60 with a drafter on less than
+half of plain decode's context. Without the flag none of 256 starts changes, eight files on eight boards at 1, 2, 4 and 8 requests.
+
+**On a board.** Real starts of Qwen3.6 35B UD-IQ2_XXS on an RTX 4070 Ti at two requests.
+
+- With another program really holding 640 to 1,152 MiB, six steps, the server serves the same before and after: plain decode, 57,536 to 1,024
+  tokens. Its rule had turned the drafter away already. For this file the change is the plan's word, not the server's.
+- With the same sizes kept free by the flag the choice counts them now. At 704 and 768 MiB: DFlash 7 on 8,192 tokens before, plain decode on 81,344
+  and 88,704 now; at 832 and 896, 28,736 and 22,144 before, 88,704 now; from 960 on as long or longer. At 640 MiB it is a trade: DFlash 7 on 17,088
+  tokens at 388 tokens a second before, plain decode on 77,888 now at about 260. The choice makes the same trade on a board that is smaller by as much.
+
+**What it costs.** It turns back one measured case that was kept on purpose: Qwen3.8 27B UD-IQ4_XS on an RTX 5070 Ti at eight requests, 463 tokens a second in 5,760 tokens for all of them, 279 in 60,096. A chat ends there at 5,760 tokens; `--spec mtp` keeps the drafter.
+
+**What would reverse it.** A way to answer a prompt longer than the context the drafter leaves, for example by giving the drafter's memory back while such a request runs.
