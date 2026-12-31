@@ -713,23 +713,36 @@ namespace {
 // runs up to them (server_loads, by load_weight in ln: DECISIONS 117's price of one drafter
 // against another). Priced at the asked streams alone, a drafter that its load table turns plain
 // there weighed nothing and lost to plain decode for its memory, though it is the lighter loads
-// that it saves most at.
+// that it saves most at. `asked`, where given: the time at the asked streams alone.
 double weighed_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
-                       const Candidate& c, const Task& task, SpeedBasis* basis,
-                       PrefillRates* rates) {
-    if (c.drafter == 0) { return request_seconds(model, card, quant, c, task, basis, rates); }
+                       const Candidate& c, const Task& task, SpeedBasis* basis, PrefillRates* rates,
+                       double* asked = nullptr) {
+    if (c.drafter == 0) {
+        const double plainly = request_seconds(model, card, quant, c, task, basis, rates);
+        if (asked != nullptr) { *asked = plainly; }
+        return plainly;
+    }
     Candidate bare                         = c;
     bare.drafter                           = 0;
     const std::vector<std::uint32_t> loads = server_loads(task.concurrency);
     double plain = 0, saved = 0; // the last load's, the asked streams; ln over the loads
     for (std::size_t i = 0; i < loads.size(); ++i) {
         Task at        = task;
-        at.concurrency = loads[i];
+        at.concurrency       = loads[i];
         plain          = request_seconds(model, card, quant, bare, at, nullptr, rates);
-        saved += load_weight(loads, i) *
-                 std::log(plain / request_seconds(model, card, quant, c, at, basis, rates));
+        const double drafted = request_seconds(model, card, quant, c, at, basis, rates);
+        saved += load_weight(loads, i) * std::log(plain / drafted);
+        if (asked != nullptr) { *asked = drafted; }
     }
     return plain / std::exp(saved);
+}
+
+// Drafter `d`'s price over the server's loads and at the asked one, in ln (`d` 1-based).
+spec::OverLoads drafter_loads(const ModelFacts& model, std::size_t d) {
+    const double mean = std::log(model.drafter_load_price[d - 1]);
+    return {mean, model.drafter_asked_price.size() == model.drafters.size()
+                      ? std::log(model.drafter_asked_price[d - 1])
+                      : 0.0};
 }
 
 // Whether a start takes what of Auto's steps its choice holds: the context a drafter leaves is then
@@ -794,7 +807,7 @@ Scored score(const ModelFacts& model, const ModelFacts& reference_model, const C
     s.seconds      = weighed_seconds(model, card, quant, priced, task, nullptr, &rates);
     if (ref) {
         s.decision_seconds = weighed_seconds(reference_model, ref->card, quant, priced, task,
-                                             &s.decision_basis, &reference_rates);
+                                             &s.decision_basis, &reference_rates, &s.asked_seconds);
         s.worth = -std::log(s.decision_seconds) - task.accuracy_weight * s.accuracy.kld;
     }
     return s;
@@ -2977,6 +2990,7 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
     const auto try_step = [&](std::uint32_t context, std::uint32_t request) {
         chosen.reset();
         out.drafter_by_load_out.clear();
+        out.drafter_by_asked_out.clear();
         bool drafts = false;
         Task at     = task;
         at.contexts = {context};
@@ -2999,7 +3013,8 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
         // A drafter that answers the request mix sooner than plain decode's best is served, over
         // whatever codec it has room for: speculation comes before the codec's error, as each
         // request's own context comes before both. Among several the one the load price ranks first
-        // (ModelFacts::drafter_load_price, DECISIONS 117), else the best worth.
+        // (ModelFacts::drafter_load_price, DECISIONS 117), else the best worth. None that loses
+        // at the streams asked for, to plain decode or to another drafter (DECISIONS 352).
         if (chosen && out.drafter_by_worth) {
             std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
             for (const std::size_t i : holding) {
@@ -3017,27 +3032,40 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
                 const Scored& bare = out.scored[*best_of[0]];
                 plain_wait         = wait(bare, alone.value_or(held_of(bare)));
             }
-            std::size_t pick        = 0;
+            std::vector<std::size_t> ahead; // of plain decode
             for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
                 const auto& own = best_of[d];
-                const bool sooner =
-                    own && (!best_of[0] ||
-                            std::log(out.scored[*best_of[0]].decision_seconds /
-                                     out.scored[*own].decision_seconds) +
-                                    plain_wait - wait(out.scored[*own], held_of(out.scored[*own])) >
-                                kWorthTie);
-                if (!sooner) { continue; }
-                const bool first =
-                    pick == 0 ||
-                    (priced_loads
-                         ? model.drafter_load_price[d - 1] > model.drafter_load_price[pick - 1]
-                         : better(out.scored[*own], *own, out.scored[*best_of[pick]],
-                                  *best_of[pick]));
-                if (first) { pick = d; }
+                if (!own) { continue; }
+                if (best_of[0]) {
+                    const Scored &bare = out.scored[*best_of[0]], &s = out.scored[*own];
+                    const double waits = plain_wait - wait(s, held_of(s));
+                    if (std::log(bare.decision_seconds / s.decision_seconds) + waits <= kWorthTie ||
+                        std::log(bare.asked_seconds / s.asked_seconds) + waits <
+                            -spec::kAskedLoadLoss) {
+                        continue;
+                    }
+                }
+                ahead.push_back(d);
+            }
+            std::size_t pick = 0;
+            if (priced_loads && !ahead.empty()) {
+                std::vector<spec::OverLoads> prices;
+                for (const std::size_t d : ahead) { prices.push_back(drafter_loads(model, d)); }
+                pick = ahead[spec::first_over_loads(prices)];
+            } else {
+                for (const std::size_t d : ahead) {
+                    if (pick == 0 || better(out.scored[*best_of[d]], *best_of[d],
+                                            out.scored[*best_of[pick]], *best_of[pick])) {
+                        pick = d;
+                    }
+                }
             }
             if (priced_loads && pick != 0) {
+                const spec::OverLoads of_pick = drafter_loads(model, pick);
                 for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
-                    if (d != pick && best_of[d]) { out.drafter_by_load_out.push_back(d); }
+                    if (d == pick || !best_of[d]) { continue; }
+                    const bool more = drafter_loads(model, d).mean > of_pick.mean;
+                    (more ? out.drafter_by_asked_out : out.drafter_by_load_out).push_back(d);
                 }
             }
             if (best_of[pick]) {
@@ -3487,13 +3515,13 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
 
     struct Start {
         std::size_t drafter;
-        double gain, worth; // in ln of the request mix's time
+        spec::OverLoads gain;  // in ln of the request mix's time
+        spec::OverLoads worth; // and less what it costs
         std::string text;
     };
 
     std::vector<Start> starts;
-    std::optional<Choice> best;
-    std::size_t taken = 0; // of `starts`
+    std::vector<Choice> own_starts; // theirs
     for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
         if (std::ranges::find(out.drafter_not_measured, d) != out.drafter_not_measured.end()) {
             continue;
@@ -3503,33 +3531,41 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         const Scored s =
             score(model, reference_model, card, ref, quant, own.scored[*own.chosen].candidate, task,
                   own_context, rates, reference_rates);
-        const double gain  = priced_loads ? std::log(model.drafter_load_price[d - 1])
-                                          : -std::log(s.decision_seconds);
-        const double worth = gain -
-                             context_wait(reference_model, ref->card, quant, s.candidate, task,
-                                          held_of(s), reference_rates) -
-                             task.accuracy_weight * s.accuracy.kld;
-        starts.push_back({d, gain, worth,
+        const spec::OverLoads gain = priced_loads ? drafter_loads(model, d)
+                                                  : spec::OverLoads{-std::log(s.decision_seconds),
+                                                                    -std::log(s.asked_seconds)};
+        const double cost = context_wait(reference_model, ref->card, quant, s.candidate, task,
+                                         held_of(s), reference_rates) +
+                            task.accuracy_weight * s.accuracy.kld;
+        starts.push_back({d,
+                          gain,
+                          {gain.mean - cost, gain.asked - cost},
                           s.drafter + " over KV " +
                               std::string(kv_cache_storage_name(s.candidate.kv)) + ", " +
                               std::to_string(s.longest != 0 ? s.longest : s.survival_context) +
                               " tokens in all"});
-        if (!best || worth > starts[taken].worth + kWorthTie) {
-            best  = std::move(own);
-            taken = starts.size() - 1;
-        }
+        own_starts.push_back(std::move(own));
     }
-    if (!best) { return out; }
+    if (starts.empty()) { return out; }
+    std::vector<spec::OverLoads> worths;
+    for (const Start& s : starts) { worths.push_back(s.worth); }
+    const std::size_t taken    = spec::first_over_loads(worths, 0, kWorthTie);
+    std::optional<Choice> best = std::move(own_starts[taken]);
     best->drafter_by_load_out.clear();
+    best->drafter_by_asked_out.clear();
     for (const Start& s : starts) {
         if (s.drafter == starts[taken].drafter) { continue; }
-        const double more = s.gain - starts[taken].gain;
+        const double more  = s.gain.mean - starts[taken].gain.mean;
+        const double asked = s.gain.asked - starts[taken].gain.asked;
         if (more > kWorthTie) {
-            best->drafter_by_context_out.push_back(s.drafter);
+            (asked < -spec::kAskedLoadLoss ? best->drafter_by_asked_out
+                                           : best->drafter_by_context_out)
+                .push_back(s.drafter);
         } else if (priced_loads) {
             best->drafter_by_load_out.push_back(s.drafter);
         }
-        best->why += "; weighed against " + s.text + ", x" + fixed(std::exp(more), 2) + " as fast";
+        best->why += "; weighed against " + s.text + ", x" + fixed(std::exp(more), 2) +
+                     " as fast (x" + fixed(std::exp(asked), 2) + " at the streams asked for)";
     }
     return std::move(*best);
 }
@@ -3693,6 +3729,11 @@ std::vector<Alternative> explain(const Choice& choice) {
                 alt.why_code = "less_context";
                 alt.why_not  = "it gains more, and not enough for the context it leaves the "
                                "requests or the rougher KV codec it needs";
+            } else if (axis == Axis::Drafter &&
+                       std::ranges::find(choice.drafter_by_asked_out, s.candidate.drafter) !=
+                           choice.drafter_by_asked_out.end()) {
+                alt.why_code = "slower_as_asked";
+                alt.why_not = "it gains more at fewer streams, and is slower at the ones asked for";
             } else if (!s.fits) {
                 alt.why_code = "no_fit";
                 alt.why_not  = "does not hold the asked context (" + std::to_string(s.own_context) + " each)";

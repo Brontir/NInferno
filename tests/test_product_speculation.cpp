@@ -969,15 +969,13 @@ int main() {
             // The issue's case: four of plain decode's five contexts at eight streams, at contexts
             // of one chat. At eight, five turns of four streams decoding plainly (5 x 1.06)
             // against four turns of five (4 x 1.08), x4.32 / 5.3; at 1, 2 and 4 both serve every
-            // stream. Priced at C alone (#777) that was plain decode; over the loads the server
-            // runs, the head (#1389: the RTX 2080 Ti's dflash:7 at x0.967 at eight streams lost
-            // 36 % and 22 % at two and four).
+            // stream. Over the loads the server runs the head pays (#1389), but not at the eight
+            // asked for, which it may not lose (352): plain decode.
             const auto fifths = rule(p, 3, 8, 5, 4);
-            failures +=
-                check(fifths.keep == pr::PoolKeep::Head && fifths.head && fifths.head_price &&
-                          std::abs(*fifths.head_price -
-                                   std::pow(2.0 * 1.2, 1.0 / 6.0) * std::sqrt(4.32 / 5.3)) < 1e-12,
-                      "four fifths of the contexts, won at the lighter loads: the head");
+            failures += check(fifths.keep == pr::PoolKeep::Plain && fifths.head_price &&
+                                  std::abs(*fifths.head_price - std::pow(2.0 * 1.2, 1.0 / 6.0) *
+                                                                    std::sqrt(4.32 / 5.3)) < 1e-12,
+                              "four fifths of the contexts, lost at the load asked for: plain");
             // The same pools with a head that gains nothing at any load: ties at 1, 2 and 4, and
             // at eight 4.32 / 5.3, so plain decode at x(4.32 / 5.3)^(1/2).
             {
@@ -1041,10 +1039,11 @@ int main() {
             // contexts against 6 on plain decode's 5, so at eight streams turns of 5 and 1 (1.08 +
             // 1 / 2) against one of 6 (1.10), weighed 6 / 26 (counted by whole contexts, 4 against
             // 5, the long part would have been turns of 4 and 2 against 5 and 1); at 1, 2 and 4
-            // both pools hold every long request asked. The head.
+            // both pools hold every long request asked. The head pays over the loads and not at
+            // the eight asked for: plain decode.
             const auto roomy = rule(p, 3, 8, 5, 4, 32768);
             failures +=
-                check(roomy.keep == pr::PoolKeep::Head && roomy.head_price &&
+                check(roomy.keep == pr::PoolKeep::Plain && roomy.head_price &&
                           std::abs(*roomy.head_price -
                                    std::pow(2.0 * 1.2 * long_at_four, 1.0 / 6.0) *
                                        std::pow(1.10 / (1.08 + 1.0 / 2.0), 3.0 / 26.0)) < 1e-12,
@@ -1502,8 +1501,15 @@ int main() {
                 };
                 (price.pays ? kept : refused) += 1;
                 if (const auto ratio = over_loads()) {
+                    // At the streams asked for alone the head may lose no more than 1 % (352).
+                    const double asked = *speed_over(mix(streams, head_pool, rate_at(gain, step)),
+                                                     mix(streams, plain_pool, rate_at(one, step)));
+                    const bool holds   = std::log(asked) >= -sp::kAskedLoadLoss;
                     if (price.pays && *ratio < 1 - 1e-12) { ++unsound; }
-                    if (std::abs(*ratio - 1) > 1e-9 && price.pays != (*ratio > 1)) { ++wrong; }
+                    if (std::abs(*ratio - 1) > 1e-9 && price.pays != (*ratio > 1 && holds)) {
+                        ++wrong;
+                    }
+                    if (!price.asked || std::abs(*price.asked - asked) > 1e-9) { ++wrong; }
                     if (!price.over_plain || std::abs(*price.over_plain - *ratio) > 1e-9) {
                         ++wrong;
                     }

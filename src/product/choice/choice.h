@@ -34,6 +34,7 @@
 
 #include "core/format_facts.h"
 #include "ninferno/types.h"
+#include "spec/server_loads.h"
 
 #include <algorithm>
 #include <array>
@@ -285,6 +286,10 @@ struct ModelFacts {
     // streams alone, while the server runs every load up to them. The default drafter is the one
     // it ranks first.
     std::vector<double> drafter_load_price;
+    // The same at the load asked for alone, beside it: a drafter that loses more than
+    // spec::kAskedLoadLoss there to another one is out whatever it wins below (DECISIONS 352).
+    // Empty: not given, none is out for it.
+    std::vector<double> drafter_asked_price;
     // Board estimates only: the synthetic generation reference uses the measured pair, without
     // either board callback or moe_route_unqueried (#930).
     // The kernels the MoE op runs a decode step's routed banks on at `rows` rows (#616 step 7): its
@@ -553,25 +558,8 @@ class PrefillRates;
                                             SpeedBasis* basis   = nullptr,
                                             PrefillRates* rates = nullptr);
 
-// The loads a server of `streams` streams is priced at: it runs every load up to them, and the
-// benchmark's runs measure the doubling ones (tools/bench/perf_matrix.py and the oracle sweeps: 1,
-// 2, 4, 8); so 1, 2, 4, ... below `streams`, and `streams` itself. Empty for 0.
-[[nodiscard]] inline std::vector<std::uint32_t> server_loads(std::uint32_t streams) {
-    std::vector<std::uint32_t> out;
-    for (std::uint64_t load = 1; load < streams; load *= 2) {
-        out.push_back(static_cast<std::uint32_t>(load));
-    }
-    if (streams > 0) { out.push_back(streams); }
-    return out;
-}
-
-// What load `at` of `loads` (server_loads) weighs in ln of a price over them: the streams asked for
-// half, the lighter loads the other half between them (DECISIONS 352). Who asks for N says that N
-// at once is what they plan for; who is alone on such a server still has a say.
-[[nodiscard]] inline double load_weight(const std::vector<std::uint32_t>& loads, std::size_t at) {
-    if (loads.size() == 1) { return 1.0; }
-    return at + 1 == loads.size() ? 0.5 : 0.5 / static_cast<double>(loads.size() - 1);
-}
+using spec::load_weight;
+using spec::server_loads;
 
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that
@@ -869,6 +857,7 @@ struct Scored {
     // (0: none).
     double seconds            = 0;
     double decision_seconds   = 0;
+    double asked_seconds      = 0;               // decision_seconds at the asked streams alone
     SpeedBasis decision_basis = SpeedBasis::Own; // what decision_seconds rests on (request_seconds)
     // The width the resolution rule weighed it at against the best worth: resolution_width of the
     // band of the wider of the two bases (Choice::resolutions). 0: not held, or no reference.
@@ -961,6 +950,9 @@ struct Choice {
     // The drafters that gain more than the chosen one and lose it to the context their start leaves
     // the requests, or to the error of the KV codec it needs, by option index (DECISIONS 295).
     std::vector<std::size_t> drafter_by_context_out;
+    // The drafters that gain more than the chosen one over the loads and lose more than
+    // spec::kAskedLoadLoss to it at the load asked for, by option index (DECISIONS 352).
+    std::vector<std::size_t> drafter_by_asked_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;
     // with typed_resolution closed, the reference card's generation's measured decode error,
