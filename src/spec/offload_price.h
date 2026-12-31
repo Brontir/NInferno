@@ -46,14 +46,14 @@ inline constexpr double kOffloadMissAddedGrowth = 0.273;
 // experts they add: share (1 - c)^power, a copy window's rows beside the drafter and those of a
 // copy that goes alone. The two are weighed against each other there alone, for no other text has a
 // copy of so many tokens hold (DECISIONS 369); a copy window's price against the drafter's own
-// rounds is OffloadMisses::copy_share, of all texts. Seven cells of three models, 18 to 62 % of the
+// rounds is OffloadMisses::copy_share, of all texts. Eight cells of three models, 18 to 62 % of the
 // experts not held (tests/fixtures/round_cost/expert_rewrites.json).
 struct RewriteMisses {
     double share = 0, power = 0;
 };
 
-inline constexpr RewriteMisses kRewriteBeside{0.460, 1.80};
-inline constexpr RewriteMisses kRewriteAlone{0.857, 1.99};
+inline constexpr RewriteMisses kRewriteBeside{0.466, 1.83};
+inline constexpr RewriteMisses kRewriteAlone{0.840, 1.93};
 [[nodiscard]] double rewrite_miss_share(double cache_fraction,
                                         const RewriteMisses& misses) noexcept;
 

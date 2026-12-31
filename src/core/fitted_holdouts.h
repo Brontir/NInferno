@@ -645,14 +645,14 @@ inline constexpr Holdout h_rewrite_beside = Holdout::checked(
     "rounds of the copy window while twelve requests write a text of their context again, three "
     "models at 38 to 82 % of the experts held (tests/fixtures/round_cost/expert_rewrites.json)",
     "each model in turn left out of the fit",
-    "misses counted / the law's, rms over the cells, small shares weighed less", "53.7 %",
+    "misses counted / the law's, rms over the cells, small shares weighed less", "32.7 %",
     "tests/test_spec_step_exam.cpp");
 inline constexpr Holdout h_rewrite_alone =
     Holdout::checked("rounds of 63 copied drafts without the drafter, the same requests and models "
                      "(tests/fixtures/round_cost/expert_rewrites.json)",
                      "each model in turn left out of the fit",
                      "misses counted / the law's, rms over the cells, small shares weighed less",
-                     "28.3 %", "tests/test_spec_step_exam.cpp");
+                     "18.3 %", "tests/test_spec_step_exam.cpp");
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},
