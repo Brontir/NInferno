@@ -93,10 +93,13 @@ static_assert(kDownSteps * kThreads * 8 == kDownRows * kDownSlice, "whole lane-s
 // allow without a spill: a launch of 208 or 256 CTAs then takes one wave of a board of 64 SMs or
 // more, or two, and not one or two more for a few registers.
 template <int TB>
-constexpr int kDownResident = TB <= 4 ? 3 : 2;
+constexpr int kDownResident = TB == 1   ? 1
+                              : TB <= 4 ? 3
+                                        : 2;
 template <Fmt F, int TB>
 constexpr int kUpResident = [] {
     const bool unpacks = F == Fmt::Q4K || F == Fmt::Q5K;
+    if (TB == 1) { return 1; } // enough as they are
     if (TB <= 4) { return unpacks && TB == 4 ? 3 : 4; }
     return unpacks && TB == 16 ? 1 : 2;
 }();
