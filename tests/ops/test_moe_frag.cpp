@@ -228,9 +228,10 @@ int check_case(const Case& c, std::uint32_t seed) {
         }
     }
     // Compare each side of the half-job and whole-job boundaries
-    // with an IQ3_XXS Down tile of 32 or 64 slots. Force a 32-slot
+    // with a short fragment Down tile of 32 or 64 slots. Force a 32-slot
     // first stage so the Down schedule sets the job width.
-    if (c.down == QType::GGML_IQ3_XXS && c.gate_up == QType::GGML_IQ2_S) {
+    if (c.down == QType::GGML_IQ2_S ||
+        (c.down == QType::GGML_IQ3_XXS && c.gate_up == QType::GGML_IQ2_S)) {
         Case dense       = c;
         dense.top_k      = dense.experts;
         const Layer full = make_layer(dense, seed);
@@ -434,6 +435,7 @@ int main() {
         {"qwen-like q4k/q6k H2048 F512", QType::GGML_Q4_K, QType::GGML_Q6_K, 8, 4, 2048, 512,
          A::SwiGlu},
         {"iq3xxs H512 F512", QType::GGML_IQ3_XXS, QType::GGML_IQ3_XXS, 8, 2, 512, 512, A::SwiGlu},
+        {"iq2s H2048 F768", QType::GGML_IQ2_S, QType::GGML_IQ2_S, 4, 2, 2048, 768, A::SwiGlu},
         {"iq2s H512 F256", QType::GGML_IQ2_S, QType::GGML_IQ2_S, 8, 2, 512, 256, A::SwiGlu},
         // One fragment-order i-quant bank beside a plain one (#311: the plain IQ3_S / IQ2_XXS
         // bank's stage alone on the int8 tier): Qwen3.6-35B-A3B UD-Q3_K_S and UD-IQ2_XXS.

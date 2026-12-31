@@ -4752,6 +4752,53 @@ measurements. The earlier W4A8 budget cannot be applied to an
 unverified server configuration. No change to narrow decode,
 relocated banks, split K or the price model.
 
+## Complete IQ2_S Down visits on the wide fragment-order prompt
+
+- The pinned Qwen4 35B-A3B UD-IQ2_XS has 24 IQ2_S Down banks, and
+  UD-IQ2_XXS has eight. K=512, H=2048, 256 experts, top eight.
+  Even under fast, IQ2_S in fragment order takes register MMA.
+  The GateUp bank can be on W4A8 independently. With 13 to 32 slots
+  per expert the job has 32 columns and above 32 it normally has 64.
+- Keep the accumulated k16 groups in order. With 32 columns the
+  128-thread CTA holds 16 FP32 results per thread and one visit of
+  two 32-value weight runs. Use the existing IQ2_S selector table,
+  comparing it separately in the generic loop. Unlike IQ3_XXS,
+  IQ2_S has eight scales per visit, a 2048-word staged grid and
+  two byte selects per lane. The sign of a value needs no parity.
+- Before timing. Try the single-visit tile of the IQ3_XXS Down
+  proposal, 32 columns with one to four resident CTAs, plus the
+  full 64-column variant. At K=512 this may save 10 to 30 percent
+  of elapsed time over the best 8, 32 or 64 slot control. A larger
+  staged grid may cost that on short jobs. Require at least 5 percent
+  in speed on several generations, no repeatable losses over two
+  percent and full BF16 equality. Test K=256 and 768 as well before
+  proposing the short-K dispatch.
+
+### Decision after screening and confirmation
+
+- Use one step in flight and the 32-slot tile with three blocks
+  per SM as the register budget. Four blocks did better on Ampere
+  in the screen but incurred spills, and lost ground on the RTX
+  5090. Keep one choice across devices. The common IQ3_XXS loop
+  takes the decoder as a template argument. The 82 SM89 device
+  functions in the IQ3_XXS fragment compilation kept the same SASS
+  instruction words across the refactor.
+- Confirmation compared public Qwen4 35B-A3B IQ2_S Down tensors
+  (UD-IQ2_XS layer 12, UD-IQ2_XXS layer 28) with generated
+  activations and routing. On RTX 3090, 4080 SUPER, 4090 and
+  5070 Ti, 124 real-weight cells gave a geometric mean of 1.356x
+  vs the deployed tile and 1.252x vs the fastest measured control,
+  including the staged selector alone. The minimum paired median
+  was 1.063x. There were 32 extra cells at K=256 and 768.
+- The metric is a median of seven ABBA and BAAB ratios per arm,
+  timed with CUDA events on single-node graphs. Across both banks
+  all 1412 full output comparisons including controls matched.
+  The long call at T=36864 on the RTX 4090 was noisy. Five of
+  seven quartets improved but the separate medians regressed
+  from 7689 to 8122 us. Keep that cell in the evidence. A new
+  4090 ran the same case in 8993 vs 8074 us, all seven pairs
+  faster. These timings cover just Down.
+
 ## Reuse probability fragments across INT8 grouped PV columns
 
 - **Regime.** Qwen3.8 27B and Qwen4 35B trace, D256 grouped INT8, 24
