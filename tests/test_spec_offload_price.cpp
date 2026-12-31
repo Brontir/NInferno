@@ -1,5 +1,6 @@
 // The price of the expert offload's misses in a speculation profile (spec/offload_price.h, #1570):
 // the depth and the load bounds of a MoE whose routed experts are partly on the host. No GPU.
+#include "spec/moe_spread.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
@@ -186,6 +187,43 @@ int main() {
                             joint.joint_scale.at(label).at(4)) < 1e-9;
             }
             expect(same, "a round's misses are over what its columns yield, as its price is");
+            // A side draft reads experts the cache holds least: its rows' misses are in its price
+            // too, and a server gives its rounds fewer of them, or none (#2341, RTX 4060 Ti, Qwen4
+            // UD-IQ2_XXS, two requests: a draft a row and a side draft beside each).
+            Profile sides          = profile_of();
+            sides.draft_columns    = true;
+            sides.joint_scale      = before;
+            sides.plain_step_scale = joint.plain_step_scale;
+            sides.round_price_one  = joint.round_price_one;
+            const std::vector<double> held{1.02, 1.05, 1.09};
+            for (const char* label : {"mtp:1", "mtp:2", "mtp:3"}) {
+                for (const std::int32_t streams : {1, 2, 4}) {
+                    sides.side_price[label][streams] = held;
+                }
+            }
+            const SpecConfig d1   = SpecConfig::parse("mtp:1");
+            const auto columns_at = [&](std::int32_t streams) {
+                return columns_served(sides, d1, streams);
+            };
+            const ColumnsServed was = columns_at(2);
+            const double chain      = sides.round_price_one.at("mtp:1") /
+                                 sides.joint_scale.at("mtp:1").at(2) * 1.2 * 3.7e-3 * was.yield /
+                                 was.over;
+            const std::int32_t free = priced_side_drafts(sides, d1, 2);
+            (void)price_expert_offload(sides, facts, card, price);
+            const auto missed = [&](std::int32_t m) {
+                return offload_round_seconds(facts, d1, price, 2, moe_chain_rows(1.0 + m, m));
+            };
+            bool priced = free > 0 && priced_side_drafts(sides, d1, 2) < free;
+            for (std::int32_t m = 1; m <= 3; ++m) {
+                const auto i = static_cast<std::size_t>(m - 1);
+                priced =
+                    priced && std::abs(sides.side_price.at("mtp:1").at(2)[i] -
+                                       (held[i] * chain + missed(m)) / (chain + missed(0))) < 1e-9;
+            }
+            expect(priced, "a side draft's misses are in its price: " + std::to_string(free) +
+                               " of them without, " +
+                               std::to_string(priced_side_drafts(sides, d1, 2)) + " with");
         }
         // A drafter whose weights and experts take the cache's room (OffloadPrice::plain_fraction):
         // chosen where a start without it would cache no more, plain decode where the room it
