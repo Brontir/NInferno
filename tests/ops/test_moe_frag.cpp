@@ -227,6 +227,30 @@ int check_case(const Case& c, std::uint32_t seed) {
             }
         }
     }
+    // Compare each side of the half-job and whole-job boundaries
+    // with an IQ3_XXS Down tile of 32 or 64 slots. Force a 32-slot
+    // first stage so the Down schedule sets the job width.
+    if (c.down == QType::GGML_IQ3_XXS && c.gate_up == QType::GGML_IQ2_S) {
+        Case dense       = c;
+        dense.top_k      = dense.experts;
+        const Layer full = make_layer(dense, seed);
+        for (const int schedule : {4, 5}) {
+            dmoe::MoePlan p;
+            p.router_schedule =
+                dmoe::select_plan(full.published, full.config, 1, false).router_schedule;
+            p.gate_up_schedule = 4;
+            p.down_schedule    = schedule;
+            p.job_columns      = dmoe::plan_job_columns(p);
+            if (!dmoe::plan_compiled(full.published, p)) continue;
+            for (const std::int32_t t : {31, 32, 33, 63, 64, 65, 129}) {
+                failures +=
+                    compare(c.label + " prompt " + dmoe::plan_name(p) + " T=" + std::to_string(t),
+                            run(dense, full, full.published, x, t, &p),
+                            run(dense, full, full.frag, x, t, &p));
+                ++compared;
+            }
+        }
+    }
     // Control: the permuted bytes under the published layout must give other results.
     const bool permuted = ggml_frag_format(c.gate_up) || ggml_frag_format(c.down);
     if (permuted && run(c, l, l.published, x, 8) == run(c, l, l.control, x, 8)) {
