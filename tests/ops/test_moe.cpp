@@ -2501,6 +2501,14 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         const std::uint8_t* base[3] = {static_cast<const std::uint8_t*>(bank->qdata),
                                        static_cast<const std::uint8_t*>(bank->qhigh),
                                        static_cast<const std::uint8_t*>(bank->scales)};
+        std::vector<std::uint8_t> shared, own; // the bank's scales, and laid out expert by expert
+        if (ops::moe_shares_scale_tiles(*bank, c.experts)) {
+            shared.resize(ops::moe_expert_plane_bytes(*bank, 1)[2]);
+            own.resize(plane[2] * experts);
+            check(cudaMemcpy(shared.data(), base[2], shared.size(), cudaMemcpyDefault), "scales");
+            ops::moe_own_scale_tiles(*bank, c.experts, shared.data(), own.data());
+            base[2] = own.data();
+        }
         const std::size_t at[3]     = {0, align(plane[0]), align(plane[0]) + align(plane[1])};
         device.emplace_back(blob * experts);
         void* host = nullptr;
@@ -2568,11 +2576,11 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     }
     // The banks no longer hold the experts: a stage that reads them shows.
     for (const Weight* bank : banks) {
-        const auto plane    = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const auto plane    = ops::moe_expert_plane_bytes(*bank, 1); // all of them
         const void* base[3] = {bank->qdata, bank->qhigh, bank->scales};
         for (int q = 0; q < 3; ++q) {
             if (plane[q] != 0) {
-                check(cudaMemset(const_cast<void*>(base[q]), 0, plane[q] * experts), "zero plane");
+                check(cudaMemset(const_cast<void*>(base[q]), 0, plane[q]), "zero plane");
             }
         }
     }
@@ -3958,12 +3966,17 @@ int main(int argc, char** argv) {
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
                 }
             }
-            // The expert offload's tables over such banks: an expert of whole 128-row scale tiles
-            // moves, its divisors stay the bank's. One that ends inside a tile is refused.
-            for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu}) {
+            // The expert offload's tables over such banks: an expert moves, its divisors stay the
+            // bank's. One that ends inside a scale tile of 128 rows (relu2: up 192, down 320)
+            // has its scales laid out in tiles of its own.
+            for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu,
+                                          ops::MoeActivation::Relu2}) {
                 Case c;
                 const bool situ = activation == ops::MoeActivation::Situ;
-                c.label         = std::string("offload nvfp4 ") + (situ ? "situ" : "swiglu");
+                const bool ends = activation == ops::MoeActivation::Relu2;
+                c.label         = std::string("offload nvfp4 ") + (situ   ? "situ"
+                                                                   : ends ? "relu2, shared tiles"
+                                                                          : "swiglu");
                 c.experts       = 16;
                 c.top_k         = 4;
                 c.hidden        = 256;
@@ -3985,7 +3998,15 @@ int main(int argc, char** argv) {
                 c.expert_bias    = false;
                 c.shared_gate    = false;
                 c.epilogue       = ops::MoeEpilogue::Store;
-                failures += check_relocation(c, situ ? 98U : 99U, {1, 2, 5, 8, 24, 40});
+                if (ends) {
+                    c.hidden = 320; // and the down matrices' experts end inside a tile too
+                    c.inter  = 192;
+                }
+                failures += check_relocation(c,
+                                             situ   ? 98U
+                                             : ends ? 100U
+                                                    : 99U,
+                                             {1, 2, 5, 8, 24, 40});
             }
             // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of
             // each kernel that adds them).
@@ -4010,7 +4031,7 @@ int main(int argc, char** argv) {
             {
                 Weight ends;
                 ends.qtype           = QType::NVFP4;
-                ends.n               = 8 * 192;
+                ends.n               = 8 * 200;
                 ends.k               = 320;
                 ends.padded_shape[0] = ends.n;
                 ends.padded_shape[1] = ends.k;
@@ -4020,7 +4041,7 @@ int main(int argc, char** argv) {
                     (void)ops::moe_expert_plane_bytes(ends, 8);
                 } catch (const std::invalid_argument&) { refused = true; }
                 if (!refused) {
-                    std::cerr << "nvfp4: an expert of 192 rows moved alone\n";
+                    std::cerr << "nvfp4: an expert of 200 rows moved alone\n";
                     ++failures;
                 }
             }

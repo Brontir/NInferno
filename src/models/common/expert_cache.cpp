@@ -57,6 +57,15 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             if (l.slot.plane[q] == 0) { continue; }
             const Weight& bank = *banks[q / 3];
             const void* base   = q % 3 == 0 ? bank.qdata : q % 3 == 1 ? bank.qhigh : bank.scales;
+            l.whole[q]         = static_cast<std::size_t>(l.experts) * l.slot.plane[q];
+            if (q % 3 == 2 && ops::moe_shares_scale_tiles(bank, l.experts)) {
+                if (remote) {
+                    throw std::invalid_argument(
+                        "expert cache: the experts of an NVFP4 file end inside a scale tile of 128 "
+                        "rows, and a layer left in the file cannot lay its scales out anew");
+                }
+                l.whole[q] = ops::moe_expert_plane_bytes(bank, 1)[2]; // as one expert
+            }
             if (!remote) {
                 l.bank[q] = static_cast<const std::uint8_t*>(base);
                 continue;
@@ -94,6 +103,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         place_banks(backing);
         return;
     }
+    own_scale_tiles();
     std::size_t arena = 0;
     std::vector<std::size_t> offset(layers_.size());
     for (std::size_t i = 0; i < layers_.size(); ++i) {
@@ -380,11 +390,34 @@ ExpertCache::~ExpertCache() {
 std::size_t ExpertCache::planes_bytes() const noexcept {
     std::size_t bytes = 0;
     for (const Layer& l : layers_) {
-        for (const std::size_t plane : l.slot.plane) {
-            bytes += static_cast<std::size_t>(l.experts) * plane;
-        }
+        for (const std::size_t plane : l.whole) { bytes += plane; }
     }
     return bytes;
+}
+
+// The scales of the banks whose experts share scale tiles, each expert's in tiles of its own: what
+// the slots are filled from and what a missed expert is read from.
+void ExpertCache::own_scale_tiles() {
+    const auto each = [&](const auto& f) {
+        for (Layer& l : layers_) {
+            const Weight* const banks[] = {&l.weights->gate_up, &l.weights->down, &l.weights->up};
+            for (std::size_t q = 2; q < l.slot.plane.size(); q += 3) {
+                if (l.slot.plane[q] != 0 && ops::moe_shares_scale_tiles(*banks[q / 3], l.experts)) {
+                    f(l, *banks[q / 3], q, static_cast<std::size_t>(l.experts) * l.slot.plane[q]);
+                }
+            }
+        }
+    };
+    std::size_t bytes = 0;
+    each([&](Layer&, const Weight&, std::size_t, std::size_t n) { bytes += aligned(n); });
+    if (bytes == 0) { return; }
+    scale_tiles_.emplace(bytes);
+    auto* at = static_cast<std::uint8_t*>(scale_tiles_->data());
+    each([&](Layer& l, const Weight& bank, std::size_t q, std::size_t n) {
+        ops::moe_own_scale_tiles(bank, l.experts, l.bank[q], at);
+        l.bank[q] = at;
+        at += aligned(n);
+    });
 }
 
 // Room for every expert: the banks lie on the Device as they do in host memory, and a call reads
@@ -399,7 +432,7 @@ void ExpertCache::place_banks(const artifact::MaterializedArtifact* backing) {
     for (const Layer& l : layers_) {
         Weight* const banks[] = {&l.weights->gate_up, &l.weights->down, &l.weights->up};
         for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
-            const std::size_t bytes = static_cast<std::size_t>(l.experts) * l.slot.plane[q];
+            const std::size_t bytes = l.whole[q];
             if (bytes == 0) { continue; }
             CUDA_CHECK(cudaMemcpy(at, l.bank[q], bytes, cudaMemcpyDefault));
             Weight& bank                                                      = *banks[q / 3];

@@ -14465,3 +14465,29 @@ The same with UD-IQ2_XXS on the RTX 3060, 58 % held: +0.3 % with one chat (172.9
 **Counted and not built.** Computing the held experts beside the copies: it hides 12 us in the quarter of the calls that copy and costs every call another launch, 3 us each way.
 
 **What would reverse it.** A load on which it misses more than the CLOCK did, beyond Gemma's 1 % above.
+
+## 347. Experts of any whole number of 32 rows move alone: Nemotron 3.5 NVFP4 runs with its experts in host memory (31.12)
+
+**Question.** NVIDIA's NVFP4 file of Nemotron 3.5 Lightning 30B takes 22 GB. On a board of 12 or 16 GB `--expert-offload` refused it: an NVFP4 scale tile holds 128 rows, an expert of that model has 1,856, so every other tile holds the scales of two
+experts and neither could be copied alone. GGUF files of the model ran.
+
+**Decision.** The codes of an expert already are one run of memory. Its scales are laid out anew at the start, in host memory: every expert's in tiles of its own, the last one filled up (`ops::moe_own_scale_tiles`). The relocated kernels count an
+expert's rows from 0, so no kernel changes, and the converted file does not either. Only a layer that is staged needs it: a cache with room for every expert puts the bank on the board as it is (decision 343). A tile's words are interleaved by blocks of
+32 rows, so experts of whole blocks move and others are still refused, with the number of rows. A host too small to pin the experts reads some layers from the file, expert by expert; such a layer is refused as before.
+
+**Cost.** 0.88 GiB more of page-locked host memory: the scales of 2,944 experts, 1,920 rows each for 1,856. The codes stay where they are. A slot of the cache is 0.2 % larger.
+
+**Served.** One request, ten unrelated questions of 300 tokens, ms a token:
+
+| Board | Experts held | No speculation | With the start's own drafter |
+|---|---:|---:|---:|
+| RTX 4090, no offload | all | 3.40 | 2.29 (MTP 4) |
+| RTX 4090, 12,000 MiB | 76 % | 5.42 | 4.37 (MTP 2) |
+| RTX 4090, 6,000 MiB | 38 % | 11.41 | 10.92 (MTP 2) |
+| RTX 4070 Ti, `auto` (7,459 MiB) | 47 % | 12.45 | not measured |
+
+On the RTX 4090 the answers under offload are those without it, to the byte. With `--activations exact` the RTX 4070 Ti gives the RTX 4090's answers too, at 7,400 and at 5,000 MiB; under `fast` the two boards differ, as they pick other kernels.
+
+**Checked.** `ninferno_moe_test`: experts of 192 and 320 rows, squared ReLU, 1 to 40 tokens, on every path: the same bytes from moved experts as from the bank, whose memory is overwritten first.
+
+**What would reverse it.** Nothing measured speaks against it; a converter that writes such banks in tiles of their own would make the step at the start needless.

@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -2271,6 +2272,52 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 
+namespace {
+
+// The rows of an NVFP4 scale tile, and of the blocks its words are interleaved by: the scales of
+// row r, of 64 values a word, are 16 bytes from those of row r + 1 within a block, and the four
+// blocks lie a word apart.
+constexpr std::size_t kScaleTileRows  = 128;
+constexpr std::size_t kScaleTileBlock = 32;
+constexpr std::size_t kScaleTileBytes = 512;
+
+constexpr std::size_t scale_tile_rows(std::size_t rows) {
+    return (rows + kScaleTileRows - 1) / kScaleTileRows * kScaleTileRows;
+}
+
+} // namespace
+
+bool moe_shares_scale_tiles(const Weight& bank, std::int32_t experts) noexcept {
+    return bank.qtype == QType::NVFP4 && bank.scales != nullptr && experts > 0 &&
+           static_cast<std::size_t>(bank.n / experts) % kScaleTileRows != 0;
+}
+
+void moe_own_scale_tiles(const Weight& bank, std::int32_t experts, const std::uint8_t* scales,
+                         std::uint8_t* out) {
+    const std::size_t bytes = moe_expert_plane_bytes(bank, experts)[2]; // refuses what cannot move
+    const auto rows         = static_cast<std::size_t>(bank.n / experts);
+    const auto k =
+        static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
+    const std::size_t across = k / 64; // tiles
+    // Where the words of a block of 32 rows start in the tile `t` of its 128.
+    const auto word = [&](std::size_t row, std::size_t t) {
+        return (row / kScaleTileRows * across + t) * kScaleTileBytes +
+               row % kScaleTileRows / kScaleTileBlock * 4;
+    };
+    for (std::size_t e = 0; e < static_cast<std::size_t>(experts); ++e, out += bytes) {
+        std::memset(out, 0, bytes); // the rows that fill the last tile up
+        for (std::size_t row = 0; row < rows; row += kScaleTileBlock) {
+            for (std::size_t t = 0; t < across; ++t) {
+                const std::uint8_t* from = scales + word(e * rows + row, t);
+                std::uint8_t* to         = out + word(row, t);
+                for (std::size_t r = 0; r < kScaleTileBlock; ++r) {
+                    std::memcpy(to + r * 16, from + r * 16, 4);
+                }
+            }
+        }
+    }
+}
+
 std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32_t experts) {
     if (experts <= 0 || bank.n % experts != 0) {
         throw std::invalid_argument("moe_expert_plane_bytes: the bank is not whole experts");
@@ -2282,15 +2329,17 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
         return {rows * k * 2, 0, 0};
     }
     // NVFP4: codes [N, K/2], then a byte of scale per 16 values in tiles of 128 rows and 64 values,
-    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane.
-    // The divisors are the bank's (moe_expert_planes finds the expert's).
+    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane,
+    // and another's scales take tiles of its own (moe_own_scale_tiles). The divisors are the bank's
+    // (moe_expert_planes finds the expert's).
     if (bank.qtype == QType::NVFP4 && bank.scales != nullptr) {
-        if (rows % 128 != 0 || k % 64 != 0) {
-            throw std::invalid_argument("--expert-offload: this NVFP4 file's experts end "
-                                        "inside a scale tile of 128 rows and cannot be moved one "
+        if (rows % kScaleTileBlock != 0 || k % 64 != 0) {
+            throw std::invalid_argument("--expert-offload: the experts of this NVFP4 file have " +
+                                        std::to_string(rows) +
+                                        " rows, not whole blocks of 32, and cannot be moved one "
                                         "by one: drop it, or use a GGUF");
         }
-        return {rows * (k / 2), 0, rows * (k / 16)};
+        return {rows * (k / 2), 0, scale_tile_rows(rows) * (k / 16)};
     }
     // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
     // scale plane; an expert is its rows of each.
