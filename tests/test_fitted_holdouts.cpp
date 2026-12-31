@@ -425,7 +425,9 @@ const std::vector<Spec>& specs() {
         {fit::kBf16Vector, Mode::RecordedOnly, {}, 1},
         {fit::kQ8LinearAdd, Mode::RecordedOnly, {}, 2},
         {fit::kMoeInternal, Mode::RecordedOnly, {}, 11},
-        {fit::kQwen4HcCut, Mode::Definitions, {}},
+        // q8_tile compares CTA counts with folded and standalone register capacity.
+        // It does not use or fit the six timing coefficients below that rule.
+        {fit::kQwen4HcCut, Mode::Definitions, {"q8_tile"}},
         {fit::kVoltaForm, Mode::Definitions, {"kWarps"}},
         {fit::kQ4LinearSwiglu, Mode::RecordedOnly, {}, 1},
         // The plans' measured thresholds and per-chip band tables (#718). Deny by default where
