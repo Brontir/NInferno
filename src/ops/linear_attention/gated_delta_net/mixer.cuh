@@ -176,20 +176,21 @@ __device__ __forceinline__ unsigned mix_arrive(unsigned* word, unsigned limit) {
 template <bool Sides, bool Select, bool PerHead, class StateT>
 __device__ __forceinline__ void mix_vectors(const MixCall<StateT>& c, int index) {
     const int lane = threadIdx.x & 31;
-    int row, token, vector;
+    int vector, kind, token, row; // a head of a sequence
     if constexpr (PerHead) {
         // One or two CTAs per head for the short window.
         const int warp    = threadIdx.x >> 5;
         const bool second = c.width > 2;
         row               = second ? index / 2 : index;
         token             = (second ? 2 * (index & 1) : 0) + (warp >> 1);
-        vector            = (row * c.width + token) * 2 + (warp & 1);
+        kind              = warp & 1;
+        vector            = (row * c.width + token) * 2 + kind;
     } else {
         vector = index * mixer::kWarps + (threadIdx.x >> 5);
+        kind   = vector & 1;
         token  = (vector >> 1) % c.width;
         row    = (vector >> 1) / c.width;
     }
-    const int kind = vector & 1;
     if (PerHead ? token < c.width : row < c.heads.H_qk * c.batches) {
         const int batch = row / c.heads.H_qk, head = row - batch * c.heads.H_qk;
         const std::int32_t slot = c.initial_slots[batch], valid = c.valid(batch);
