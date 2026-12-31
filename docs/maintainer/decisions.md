@@ -14789,7 +14789,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 | no flag, all weights on the board | 3.295, 3.301, 3.301 | 3.134, 3.133 | -5.0 % |
 | `--expert-offload auto`, every expert held | 3.463, 3.401, 3.405 | 3.294, 3.312, 3.234 | -4.2 % |
 
-**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart.
+**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart. The 4 us belong to that chain and are no general price: the zeroes under the attention layers, taken away later (below), gave 1 us each.
 
 **No other model has it.** Nano alone brings its scores; the others route inside the Op, whose way did not change: the router's 76 other kernels in two object files are the same to the byte. Nor are there other places like it in the most used models. Memory nodes in the graph of a plain round on the RTX 4090: Qwen3.6 35B 1, Qwen4 35B 3, Gemma 4 26B 2, gpt-oss 20B 2.
 
@@ -14797,7 +14797,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 
 **Checked.** `ninferno_moe_projected_test`: 1 to 4,097 tokens, ties, the refusals of a missing input, a wrong shape and a router with a bias.
 
-**What is left.** Eight layers with attention still zero their output before they add to it.
+**What was left, and is done.** Eight layers with attention zeroed their output and then added to it. The output projection writes every row, so it stores now. RTX 5090, three servers a form in turned order: 3.131 to 3.123 ms a token, -0.25 %, the same texts.
 
 **What would reverse it.** Nothing foreseen: it is work left out.
 

@@ -42,12 +42,13 @@ struct Bindings {
 // values appended through `kv`, the output projection added into residual [H, T] in its epilogue.
 // With `indexer` and `index` (NemoChonk's DSA, ninferno/ops/dsa.h): the call's indexer keys are
 // written, and a call whose queries may see more than the indexer's top_k keys attends to each
-// query's top_k keys only (the dense form is exact up to top_k).
+// query's top_k keys only (the dense form is exact up to top_k). `store`: residual is the output
+// alone, written and not read.
 void attention_block(DeviceArena& work, const Config& c, const AttentionWeights& a,
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
                      cudaStream_t stream, const IndexerWeights* indexer = nullptr,
-                     const ops::DsaIndexCache* index = nullptr);
+                     const ops::DsaIndexCache* index = nullptr, bool store = false);
 
 class Pass {
 public:
