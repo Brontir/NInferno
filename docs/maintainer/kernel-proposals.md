@@ -7486,6 +7486,57 @@ missed five percent. None lost time in the final run. All 16 widths
 passed the paired graph byte and dispatch checks on all four boards.
 These are kernel and graph measurements with synthetic activations.
 
+## Pipeline the Q8 packets across a dependent hyper-connection mix
+
+- Regime. Exact Q8, four streams, rank 256, native BF16 tensor cores,
+  5–16 columns on the dependent path. The current kernel preloads and
+  decodes weights before the wait. The serial packet kernel blocks
+  before its first scale or code load, forfeiting that overlap.
+- Count. Each lane needs 2 rows × 8 blocks × 2 words = 32 code words
+  and two 16-byte scale vectors. Their addresses depend only on immutable
+  weights and hidden width. Issue both before waiting. Keep the 32 packed
+  words live instead of 64 expanded ones. Convert immediately before use
+  and share each group between both column tiles. This saves one shared
+  load for each pair of activation halves. The activation, residual and
+  normalization reads must still wait. Test whether the extra registers
+  cost more than the overlap buys.
+- Predict 1.08–1.25× over stock Up for 9–16 columns, 1.03–1.12× in
+  the paired chain. Less room expected at 5–8 columns. Screen four and
+  eight warps against stock and the unmodified packet with dependent
+  launch enabled in every arm. Require on a fresh run a geometric mean
+  of at least 1.05× over the shipping Up and a positive paired chain per
+  admitted band on two or more boards. Require byte identity, a scalar
+  check and an audit of every pre-wait read. Report all bands and losses.
+
+
+The first chain on RTX 5070 Ti and 5080 gained 12–13% at 9–16
+columns over stock, but isolated Up only gained 2–3% against the
+fastest alternate control on those widths. Do not select it there.
+At 5–8 columns eight warps gained 15–17% over the strongest isolated
+control and 14–19% in the pair over stock. Confirm the latter band
+on a fresh seed, including an eight-warp stock control in the chain.
+Select only when the eight-warp grid fits one block per SM and the
+four-warp grid does not. Keep the rest on their previous dispatch.
+
+On the wider 170-SM device at 5–8 columns, the eight-warp launch
+also improved isolated Up against the fastest prior control by 15%
+and the pair by 10% against the alternate eight-warp MMA tile. A
+four-warp packet was competitive on its own but lost this advantage
+in the chain. Retest eight warps wherever the eight-warp grid fits
+one CTA per SM, keeping the 5–8 band only. No changes to the serial
+width and occupancy policy. Check the revised decision in the product
+graph, the object-code pre-wait audit and an independent timing run.
+
+In the independent run (seed 658553) the fastest existing Up control
+per width and cache mode took 9.229, 4.594 and 3.737 us on RTX 5070 Ti,
+5080 and 5090. The proposed Up took 8.034, 3.911 and 3.225 us. The
+geometric means of the ratios were 1.149×, 1.175× and 1.159× at 5–8
+columns. The paired 83-mix graphs improved 1.054×, 1.105× and 1.111×
+over the faster of stock and eight-warp MMA. The original prediction
+at 9–16 did not survive the stronger baseline. All graph bytes and
+sampled oracles passed, including the 36-SM device kept on stock.
+The Linux pre-wait audit found no undeclared loads in 116 kernels.
+
 ## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
 
 - Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.
