@@ -1441,7 +1441,8 @@ int main(int argc, char** argv) {
         for (const auto& [storage, width, planned, sms] :
              {std::tuple{KvCacheStorage::Fp8E4M3Row256, 500, 640, 80}, // the dense prompt kernel
               {KvCacheStorage::Fp8E4M3Row256, 40, 768, 48},            // the union-sparse one
-              {KvCacheStorage::BFloat16, 40, 640, 80}}) {
+              // the grouped one; Volta's tile takes 17 tokens and more, without scratch
+              {KvCacheStorage::BFloat16, NINFERNO_BUILD_ARCH < 75 ? 16 : 40, 640, 80}}) {
             Case tail;
             tail.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "bf16") +
                         "_tail_T" + std::to_string(width);

@@ -149,7 +149,8 @@ bool bf16_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
                               Tensor& out, DeviceExecutionView execution, const Tensor* gate,
                               const Tensor* places) {
     const cudaStream_t stream = execution.stream;
-    if (causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2], kBf16KvGroupedMaxWidth)) {
+    if (causal_prompt_takes(KvCacheStorage::BFloat16, q.ne[3], q.ne[2],
+                            bf16_kv_grouped_max_width(q.ne[3]))) {
         kv_cache_append_batch_launch(k, v, positions, valid_columns, table_rows, cache, stream);
         bf16_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                             cache.num_kv_heads),
@@ -188,7 +189,7 @@ void bf16_kv_cached_attention(const Tensor& q, const Tensor& positions, float sc
                               Tensor& out, DeviceExecutionView execution) {
     const cudaStream_t stream = execution.stream;
     const auto view           = single_row_paged_kv_batch_view(cache);
-    if (causal_prompt_takes(KvCacheStorage::BFloat16, 1, q.ne[2], kBf16KvGroupedMaxWidth)) {
+    if (causal_prompt_takes(KvCacheStorage::BFloat16, 1, q.ne[2], bf16_kv_grouped_max_width(1))) {
         bf16_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                             cache.num_kv_heads),
                        bf16_kv_cache_view<false>(view), execution.multiprocessor_count, workspace,

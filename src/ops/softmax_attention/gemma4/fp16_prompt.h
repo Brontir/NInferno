@@ -1,0 +1,37 @@
+#pragma once
+
+#include "ops/softmax_attention/gemma4/thin_decode.h"
+
+namespace ninferno::ops::detail {
+
+// The tile of a full layer whose products are summed in FP16, and of one on Volta: twice the rows
+// of the other one's, half the reads of the keys. With sums in FP32 it is up to 25 % slower on an
+// RTX 5070 Ti, so the invariant routes keep PrefillConfig's (launch.cu).
+inline constexpr int kGemma4TallWarpRows = 8;
+inline constexpr int kGemma4TallKeys     = 64;
+
+// Whether a layer's window is wide enough for it, as Glimmer's of 2048 keys is: its 128 rows see
+// 127 keys more between them than one does. gpt-oss's of 128 keys is not.
+constexpr bool gemma4_tall_window(int window) { return window == 0 || window >= 1024; }
+
+// Whether a prompt call outside the invariant routes (--activations exact) sums a tile's products
+// in FP16 (fp16_prompt.cu): heads of one warp column. More columns have more output sums a lane
+// than registers for a second set of them: the 32-row tile of a sliding layer is 2 to 5 % slower
+// so, the wide one of a full layer 35 to 46 %.
+constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
+    if (arch < 75 || (head_dim != 64 && head_dim != 128)) { return false; }
+    // In the tall tile on every such board, but gpt-oss's heads on RTX 30 (5 % slower). A narrow
+    // window's calls are short: Turing (13 to 17 % less) and RTX 50 (3 %); on an RTX 3090 and a
+    // 4090 they are 4 to 8 % slower.
+    return tall ? head_dim == 128 || arch == 75 || arch >= 89 : arch == 75 || arch >= 120;
+}
+
+template <class Geo, int Arch>
+inline constexpr bool kGemma4Fp16Full = gemma4_fp16_sums(Arch, Geo::D, true);
+template <class Geo, int Arch>
+inline constexpr bool kGemma4Fp16Sliding = gemma4_fp16_sums(Arch, Geo::D, false);
+
+template <class Geo, int WR, int Bc, bool Fp8>
+[[nodiscard]] Gemma4AttentionKernel gemma4_fp16_prompt_kernel();
+
+} // namespace ninferno::ops::detail
