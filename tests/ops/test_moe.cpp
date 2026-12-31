@@ -4237,23 +4237,39 @@ int main(int argc, char** argv) {
                     ++failures;
                 }
             }
-            // The one-subtile plan takes the complete IQ3 GateUp slab.
+            // The one-subtile plan takes a GateUp call of whole K steps and row tiles on a kernel
+            // of its own (moe_step_gate.cuh). K 2816 leaves two of the eight warps a step short.
             // Compare with the generic split-K path and the FP64 reference.
             for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
+                                          {QType::GGML_IQ3_XXS, 2816},
                                           {QType::GGML_IQ3_XXS, 4096},
                                           {QType::GGML_IQ3_S, 2048},
-                                          {QType::GGML_IQ3_S, 4096}}) {
+                                          {QType::GGML_IQ3_S, 2816},
+                                          {QType::GGML_IQ3_S, 4096},
+                                          {QType::GGML_IQ2_S, 2048},
+                                          {QType::GGML_IQ2_S, 2816},
+                                          {QType::GGML_IQ2_S, 4096},
+                                          {QType::GGML_IQ2_XS, 2048},
+                                          {QType::GGML_IQ2_XS, 2816},
+                                          {QType::GGML_IQ4_XS, 2048},
+                                          {QType::GGML_IQ4_XS, 2816},
+                                          {QType::GGML_Q4_K, 2048},
+                                          {QType::GGML_Q4_K, 2816},
+                                          {QType::GGML_Q4_K, 4096},
+                                          {QType::NVFP4, 2048},
+                                          {QType::NVFP4, 2816}}) {
                 Case c{};
-                c.label = std::string(gate == QType::GGML_IQ3_S ? "IQ3_S" : "IQ3_XXS") + " gate K" +
-                          std::to_string(k);
+                c.label   = "step gate " + std::string(qname(gate)) + " K" + std::to_string(k);
                 c.hidden  = k;
                 c.inter   = k == 2048 ? 512 : 256;
                 c.experts = 4;
                 c.top_k = c.config.top_k = 2;
                 c.gate_up                = gate;
                 c.down                   = QType::GGML_Q4_K;
-                c.frag_experts           = gate == QType::GGML_IQ3_XXS && k == 2048;
-                c.expert_bias            = k == 4096;
+                c.frag_experts =
+                    k == 2048 && (gate == QType::GGML_IQ3_XXS || gate == QType::GGML_IQ2_S ||
+                                  gate == QType::GGML_Q4_K);
+                c.expert_bias = k == 4096;
                 c.config.activation =
                     c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
                 c.config.gate_up_layout = c.expert_bias ? ops::MoeGateUpLayout::Interleaved

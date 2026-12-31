@@ -1,7 +1,7 @@
 #pragma once
 
 // IQ3_XXS grouped register MMA GateUp and Down, published and fragment banks.
-#include "ops/moe/moe_iq3_gate.cuh"
+#include "ops/moe/moe_step_gate.cuh"
 
 namespace ninferno::ops::detail::moe {
 
@@ -112,7 +112,11 @@ __global__ __launch_bounds__(Iq3DownTile::kThreads, 5) void iq3xxs_down(GemmArgs
 template <class Base>
 void launch_iq3xxs_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                        cudaStream_t stream) {
-    if (launch_iq3_gate<Iq3Signs<Base>>(stage, schedule, args, grid, stream)) return;
+    using Gate = Iq3Signs<Base>;
+    if (launch_step_gate<Gate, true>(stage, schedule, args, grid, stream) ||
+        launch_step_gate<Gate>(stage, schedule, args, grid, stream)) {
+        return;
+    }
     if (stage == Stage::Down && args.sub_tiles == 1) {
         const auto tile = schedule_info(schedule);
         if (tile.warps_m == Iq3DownTile::kWarpsM && tile.warps_k == Iq3DownTile::kWarpsK &&

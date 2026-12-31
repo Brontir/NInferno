@@ -1,5 +1,5 @@
 // Generic MoE grouped GEMM, nvfp4 weights: every compiled schedule and stage.
-#include "ops/moe/moe_gemm.cuh"
+#include "ops/moe/moe_step_gate.cuh"
 
 namespace ninferno::ops::detail::moe {
 
@@ -58,6 +58,7 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
         return;
     }
 #endif
+    if (launch_step_gate<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream)) return;
     launch_moe<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream);
 }
 

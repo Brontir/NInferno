@@ -1,6 +1,6 @@
 // A16 IQ3_S grouped GateUp and Down projections.
 #define NINFERNO_MOE_HALVES
-#include "ops/moe/moe_iq3_gate.cuh"
+#include "ops/moe/moe_step_gate.cuh"
 
 namespace ninferno::ops::detail::moe {
 namespace {
@@ -37,7 +37,7 @@ struct SignedBlock : Base {
 };
 
 using SignedIq3S = SignedBlock<Tile>;
-using GateIq3S   = SignedBlock<Iq3GateTile>;
+using GateIq3S   = SignedBlock<StepGateTile>;
 
 // A five-CTA register budget helps short loops. At four or more
 // full blocks it can cost throughput on every iteration.
@@ -111,7 +111,7 @@ __global__ __launch_bounds__(Tile::kThreads, 5) void iq3s_down(GemmArgs a) {
 void launch_gemm_ggml_iq3s(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                            cudaStream_t stream) {
     if (stage == Stage::GateUp && build_features().mma_bf16_native &&
-        launch_iq3_gate<GateIq3S, false>(stage, schedule, args, grid, stream)) {
+        launch_step_gate<GateIq3S>(stage, schedule, args, grid, stream)) {
         return;
     }
     if (stage == Stage::Down && args.sub_tiles == 1 && args.row_step == 1 &&
