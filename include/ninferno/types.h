@@ -593,6 +593,10 @@ struct EngineOptions {
     // tokens (runtime/engine/plan_ladder.h plan_widest_chunk), where the memory has room.
     // Engine::options() reports the chunk chosen.
     bool prefill_chunk_automatic       = false;
+    // What the plan expects a prompt to be read at with every weight in Device memory, tokens a
+    // second (0: not priced). Under expert_offload it says how long a call hides the copies of the
+    // experts it misses, and so whether a wider one is worth its memory (DECISIONS 340).
+    double prompt_rate = 0;
     // false: an automatic prefill_chunk is already the widest the plan may take (the configuration
     // choice's chunk, ninferno-serve), so the top rungs start at it and never at the MoE's wider
     // one; it may still narrow as above.
@@ -1463,9 +1467,11 @@ struct PromptProgress {
 
 // Cumulative timing snapshot at one stable output-commit boundary. Generated tokens count model
 // and Engine-injected tokens accepted into the sequence, independently of whether the Frontend has
-// enough visible bytes to publish an OutputDelta for that boundary.
+// enough visible bytes to publish an OutputDelta for that boundary. The injected ones
+// (ThinkingBudgetStats::injected_tokens) were not decoded: a rate leaves them out.
 struct GenerationTimingObservation {
     std::uint32_t generated_tokens      = 0;
+    std::uint32_t injected_tokens       = 0; // of generated_tokens
     std::uint64_t prompt_elapsed_ns     = 0;
     std::uint64_t generation_elapsed_ns = 0;
 };
@@ -1755,6 +1761,9 @@ struct GenerationResult {
     std::optional<std::string> matched_stop_string;
     std::uint32_t reused_prompt_tokens = 0;
     PrefixReusePath prefix_reuse_path  = PrefixReusePath::Root;
+    // Times the request left its lane for want of KV pages and resumed from its text
+    // (EngineOptions::kv_lease_window).
+    std::uint32_t preemptions = 0;
     MaterializationDiagnostics materialization;
     GenerationTimings timings;
     GenerationEngineTiming engine_timing;
@@ -1872,6 +1881,9 @@ struct MemorySummary {
     std::uint32_t max_context_native          = 0;
     // The prefill chunk the Program runs (EngineOptions::prefill_chunk_automatic may narrow it).
     std::uint32_t prefill_chunk               = 0;
+    // The call a prompt as long as max_context is read at in memory that the expert offload's cache
+    // lends (DECISIONS 340); 0: no wider than prefill_chunk.
+    std::uint32_t lent_prompt_tokens = 0;
     // With max_concurrency above 1 and an automatic context below its floor (8192, or the model's
     // own when smaller): for each lower concurrency that fits more, the longest context it fits.
     std::vector<ConcurrencyFit> lower_concurrency_fits;

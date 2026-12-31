@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/context_clock.h"
@@ -699,7 +700,7 @@ void ProgramImpl::start_sequence(std::uint32_t lane, SequenceState& sequence,
             speculation.step_down.clear();
         }
         install_sampling(sequence, request, request_plan.sampling, request_plan.logit_bias,
-                         speculation);
+                         request_plan.answered_tokens, speculation);
         request.speculative_stats.context_plain = past_context_limit &&
                                                   speculative_backend != SpeculativeBackend::None &&
                                                   request_plan.speculation.draft_depth != 0;
@@ -1406,10 +1407,61 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
             rewrite_capture_hidden = state_images->continuation_hidden_slot(selectors.destination);
             rewrite_capture_hidden_ptr = &rewrite_capture_hidden;
         }
+        const auto capture_at = [&](std::size_t group) {
+            return group < staged.capture_groups.size()
+                       ? std::optional<std::uint32_t>(staged.capture_groups[group].frontier)
+                       : std::nullopt;
+        };
+        // Where the model's calls join, one runs over the prompt's execution frontiers, and
+        // over the captures joined_prefill_call names: for one lane at a time (prefill_ahead).
+        const bool joins = model.traits().joined_prefill && !staged.vision;
+        const bool passes =
+            joins && prefill_ahead &&
+            std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
+                return other.prefill && other.prefill->ahead;
+            });
+        // One more than a call passes: enough to name its end.
+        std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
+        std::size_t known = 0;
+        for (; known < frontiers.size(); ++known) {
+            const auto frontier = capture_at(staged.next_capture + known);
+            if (!frontier) { break; }
+            frontiers[known] = *frontier;
+        }
+        const std::span<const std::uint32_t> captures(frontiers.data(), known);
+        const auto call_of = [&](std::uint32_t width) {
+            return passes ? runtime_support::joined_prefill_call(width, staged.cursor,
+                                                                 staged.prompt_tokens, captures)
+                          : runtime_support::JoinedPrefillCall{
+                                .end = runtime_support::staged_prefill_unit_end(
+                                    staged.cursor, staged.prompt_tokens,
+                                    capture_at(staged.next_capture))};
+        };
+        // A long prompt that keeps no answer waiting is read in wider calls, in the experts' memory
+        // (lent_prompt.h): until the unit has kept what it needs of them.
+        std::optional<LentPrompt> lent;
+        if (!lent_prompt_widths.empty() && chunk == prefill_chunk && !staged.vision &&
+            staged.cursor < staged.prompt_tokens &&
+            std::none_of(
+                requests.begin(), requests.end(),
+                [](const RequestControl& other) {
+                    return other.lifecycle != Lifecycle::Empty &&
+                           other.lifecycle != Lifecycle::Prefilling;
+                })) {
+            ExpertCache& cache = *model.expert_cache();
+            if (const LentWidth* wide =
+                    lent_width(lent_prompt_widths, lent_prompt_prices, cache.lendable_bytes(),
+                               chunk, call_of(kWidestLentPrompt).end - staged.cursor)) {
+                lent.emplace(cache, *wide, work.page(), prefill_hidden, dflash ? &*dflash : nullptr,
+                             device.stream);
+                chunk = wide->tokens;
+            }
+        }
+        Tensor& hidden = lent ? lent->prefill_hidden : prefill_hidden;
         execution::PrefillContext schedule_state{
-            {device, model, work, *state_images, replay_records ? &*replay_records : nullptr, io,
-             prefill_hidden, prefill_chunk, capacity, proposal_head, draft_width, &speculation_load,
-             qwen4_state.get()},
+            {device, model, lent ? lent->work : work, *state_images,
+             replay_records ? &*replay_records : nullptr, io, hidden, lent ? chunk : prefill_chunk,
+             capacity, proposal_head, draft_width, &speculation_load, qwen4_state.get()},
             text_kv_view(sequence),
             mtp_kv_view(sequence),
             decoder->text_kv,
@@ -1456,35 +1508,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
         }
 
         if (staged.cursor < staged.prompt_tokens) {
-            const auto capture_at = [&](std::size_t group) {
-                return group < staged.capture_groups.size()
-                           ? std::optional<std::uint32_t>(staged.capture_groups[group].frontier)
-                           : std::nullopt;
-            };
-            // Where the model's calls join, one runs over the prompt's execution frontiers, and
-            // over the captures joined_prefill_call names: for one lane at a time (prefill_ahead).
-            const bool joins = model.traits().joined_prefill && !staged.vision;
-            const bool passes =
-                joins && prefill_ahead &&
-                std::none_of(requests.begin(), requests.end(), [](const RequestControl& other) {
-                    return other.prefill && other.prefill->ahead;
-                });
-            // One more than a call passes: enough to name its end.
-            std::array<std::uint32_t, runtime_support::kPassedCaptures + 1> frontiers{};
-            std::size_t known = 0;
-            for (; known < frontiers.size(); ++known) {
-                const auto frontier = capture_at(staged.next_capture + known);
-                if (!frontier) { break; }
-                frontiers[known] = *frontier;
-            }
-            const std::span<const std::uint32_t> captures(frontiers.data(), known);
-            const runtime_support::JoinedPrefillCall joined =
-                passes ? runtime_support::joined_prefill_call(chunk, staged.cursor,
-                                                              staged.prompt_tokens, captures)
-                       : runtime_support::JoinedPrefillCall{
-                             .end = runtime_support::staged_prefill_unit_end(
-                                 staged.cursor, staged.prompt_tokens,
-                                 capture_at(staged.next_capture))};
+            const runtime_support::JoinedPrefillCall joined = call_of(chunk);
             const std::span<const std::uint32_t> passed = captures.first(joined.passed);
             schedule_state.passed_frontiers             = passed;
             schedule_state.passed_states =
@@ -1592,8 +1616,7 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                     timing.resume_submit();
                     // The hidden of the last token before `at`.
                     const auto hidden_at = [&](std::uint32_t at) {
-                        return prefill_hidden.slice(
-                            1, static_cast<std::int32_t>(at - call_begin) - 1, 1);
+                        return hidden.slice(1, static_cast<std::int32_t>(at - call_begin) - 1, 1);
                     };
                     const auto keep = [&](const Tensor& from, const Tensor& to) {
                         CUDA_CHECK(cudaMemcpyAsync(to.data, from.data, from.bytes(),
@@ -1639,9 +1662,9 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 // next call, any lane's, writes over it.
                 if (!sequence.tail_hidden_valid) {
                     timing.resume_submit();
-                    copy_tail(sequence,
-                              prefill_hidden.slice(
-                                  1, static_cast<std::int32_t>(final_chunk_tokens) - 1, 1));
+                    copy_tail(
+                        sequence,
+                        hidden.slice(1, static_cast<std::int32_t>(final_chunk_tokens) - 1, 1));
                 }
                 staged.elapsed_seconds +=
                     std::chrono::duration<double>(Clock::now() - started).count();
@@ -1656,8 +1679,8 @@ runtime::PrefillStepResult ProgramImpl::advance_prefill(SequenceState& sequence,
                 throw std::logic_error("staged prefill sampled before the prompt frontier");
             }
             timing.resume_submit();
-            copy_tail(sequence, prefill_hidden.slice(
-                                    1, static_cast<std::int32_t>(final_chunk_tokens) - 1, 1));
+            copy_tail(sequence,
+                      hidden.slice(1, static_cast<std::int32_t>(final_chunk_tokens) - 1, 1));
         } else {
             mark_workspace_usage(workspace_plan.ordinary_round);
             if (!sequence.tail_hidden_valid) {

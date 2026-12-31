@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/frontend/prepared_prompt.h"
 #include "models/qwen3_5/program/planning/startup.h"
@@ -545,7 +546,7 @@ PhysicalUsageSnapshot Program::physical_usage() const noexcept { return impl_->p
 TransferWork Program::state_copy_work() const noexcept { return impl_->state_copy_work(); }
 
 void Program::report_expert_cache(RuntimeStats& out) const noexcept {
-    impl_->model.report_expert_cache(out);
+    if (const ExpertCache* cache = impl_->model.expert_cache()) { cache->report(out); }
 }
 
 void Program::report_weight_walk(RuntimeStats& out) const noexcept {

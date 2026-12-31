@@ -2478,6 +2478,32 @@ std::uint32_t plan_expert_cache(const EngineOptions& options) {
     return *plan.expert_cache_mib;
 }
 
+std::uint32_t plan_expert_chunk(const EngineOptions& options) {
+    std::uint32_t chunk = options.prefill_chunk;
+    if (options.expert_offload != ExpertOffload::Fixed || !options.prefill_chunk_automatic ||
+        options.max_concurrency > 1 || options.artifact_path.empty()) {
+        return chunk;
+    }
+    try {
+        const PlanSourceFacts facts = plan_facts_of_artifact(options.artifact_path);
+        const runtime::PlanDeviceFacts device =
+            plan_device_of_cuda(options.device, true, runtime::plan_automatic_fit(options));
+        const auto at = [&](std::uint32_t width) {
+            EngineOptions asked = options;
+            asked.prefill_chunk = width;
+            return runtime::dry_run_plan(facts.model, device, asked);
+        };
+        const runtime::DryRunPlan plan = at(chunk);
+        const runtime::DryRunRung* own = plan.chosen();
+        while (own != nullptr && chunk < own->rung.max_context &&
+               chunk < runtime::kPlanWidestOffloadChunk &&
+               runtime::plan_width_holds(at(2 * chunk), 2 * chunk, plan)) {
+            chunk *= 2;
+        }
+    } catch (const std::exception&) {} // the loader names what does not fit
+    return chunk;
+}
+
 std::uint32_t plan_expert_file_layers(const EngineOptions& options) {
     if (options.expert_offload == ExpertOffload::Off) { return 0; }
     // The test pin (--expert-file-layers): the file path against the pinned one on a host with

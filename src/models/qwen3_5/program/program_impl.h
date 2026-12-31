@@ -14,6 +14,7 @@
 #include "spec/watchdog.h"
 
 #include "models/qwen3_5/program/model_family.h"
+#include "models/qwen3_5/program/lent_prompt.h"
 #include "models/qwen3_5/program/numeric_status.h"
 #include "models/qwen3_5/program/round_pacing.h"
 #include "models/qwen3_5/program/planning/copy_finder.h"
@@ -252,6 +253,7 @@ struct RequestBasePlanImpl {
     qwen3_5::PreparedContextCache context_cache;
     ops::SamplingConfig sampling;
     std::vector<LogitBias> logit_bias;
+    std::uint32_t answered_tokens = 0; // ResolvedExecutionOptions::answered_tokens
     RequestSpeculationPlan speculation;
     std::uint32_t text_kv_page_entitlement    = 0;
     std::uint32_t backend_kv_page_entitlement = 0;
@@ -323,6 +325,7 @@ struct AdmissionCandidateImpl : ResourceCandidateState {
     std::vector<CaptureGroup> shared_candidates;
     ops::SamplingConfig sampling;
     std::vector<LogitBias> logit_bias;
+    std::uint32_t answered_tokens = 0;
     RequestSpeculationPlan speculation;
     std::uint32_t text_kv_page_entitlement    = 0;
     std::uint32_t backend_kv_page_entitlement = 0;
@@ -911,6 +914,9 @@ public:
     std::optional<GdnReplayRecords> replay_records;
     qwen3_5::RoundState io;
     Tensor prefill_hidden;
+    // The wider prompt calls that an expert cache's memory can hold (lent_prompt.h).
+    std::vector<LentWidth> lent_prompt_widths;
+    LentPrices lent_prompt_prices;
 
     // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
     // it.
@@ -924,8 +930,8 @@ public:
     std::optional<Tensor> score_hidden;
     Tensor sampling_config;
     Tensor token_counts;
-    // Host words of a request's prompt marks for repetition_penalty (install_sampling).
-    std::vector<std::int32_t> repetition_seed_;
+    // Host words of what a request's token counts begin with (install_sampling).
+    std::vector<std::int32_t> token_counts_host_;
     // Per-lane logit_bias tables [public_tokens, lanes] f32, and their host staging.
     Tensor logit_bias_table;
     std::vector<float> logit_bias_host_;
@@ -1616,9 +1622,8 @@ private:
     void release_sequence_state(SequenceState& sequence) noexcept;
     void prepare_graphs(const RoundTrial& trial);
     void install_sampling(SequenceState& sequence, RequestControl& request,
-                          const ops::SamplingConfig& config,
-                          std::span<const LogitBias> logit_bias,
-                          const RequestSpeculationPlan& speculation);
+                          const ops::SamplingConfig& config, std::span<const LogitBias> logit_bias,
+                          std::uint32_t answered_tokens, const RequestSpeculationPlan& speculation);
     void set_device_i32(Tensor& tensor, std::int32_t value);
     void copy_tail(SequenceState& sequence, const Tensor& source);
     [[nodiscard]] bool stands_finite(const SequenceState& sequence);

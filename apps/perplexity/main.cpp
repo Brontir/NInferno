@@ -319,10 +319,20 @@ json aggregate_json(const ScoreAggregate& value) {
 }
 
 json kld_json(const KldAggregate& value) {
-    return json{{"positions", value.positions()},           {"mean_kld", value.mean()},
-                {"median_kld", value.quantile(0.5)},        {"p90_kld", value.quantile(0.9)},
-                {"p99_kld", value.quantile(0.99)},          {"max_kld", value.quantile(1.0)},
-                {"top1_agreement", value.top1_agreement()}, {"ppl_ratio", value.ppl_ratio()}};
+    return json{{"positions", value.positions()},
+                {"mean_kld", value.mean()},
+                {"median_kld", value.quantile(0.5)},
+                {"p90_kld", value.quantile(0.9)},
+                {"p99_kld", value.quantile(0.99)},
+                {"max_kld", value.quantile(1.0)},
+                {"top1_agreement", value.top1_agreement()},
+                {"ppl_ratio", value.ppl_ratio()},
+                {"worst_token",
+                 {{"nats", value.worst.gap},
+                  {"stream", value.worst.stream},
+                  {"position", value.worst.position},
+                  {"token", value.worst.liked},
+                  {"reference_token", value.worst.reference}}}};
 }
 
 struct EvaluationStream {
@@ -541,6 +551,13 @@ int run(const Options& options, const std::shared_ptr<spdlog::logger>& logger,
                     window_kld.add(ninferno::perplexity::position_kld(p, q),
                                    detail.top_ids[j] == r.ids[t * k], r.target_logprobs[t],
                                    logprobs[j]);
+                    const std::span<const ninferno::TokenId> listed(r.ids.data() + t * k, k);
+                    window_kld.worst.add(
+                        {.gap       = ninferno::perplexity::token_gap(listed, p, detail.top_ids[j]),
+                         .stream    = stream.source.id,
+                         .position  = t + 1,
+                         .liked     = detail.top_ids[j],
+                         .reference = listed.front()});
                 }
                 stream_kld.add(window_kld);
             }
@@ -725,7 +742,12 @@ int run(const Options& options, const std::shared_ptr<spdlog::logger>& logger,
                   << ", p99: " << kld_overall.quantile(0.99) << '\n'
                   << std::setprecision(4)
                   << "top-1 agreement: " << 100.0 * kld_overall.top1_agreement()
-                  << " %, PPL ratio: " << kld_overall.ppl_ratio() << '\n';
+                  << " %, PPL ratio: " << kld_overall.ppl_ratio() << '\n'
+                  << "worst token: " << kld_overall.worst.gap
+                  << " nats under the reference's best (token " << kld_overall.worst.liked
+                  << " for " << kld_overall.worst.reference << " at " << kld_overall.worst.position
+                  << " of " << ninferno::product::format_pretty_text(kld_overall.worst.stream)
+                  << ")\n";
     }
     if (options.kld_out) { std::cout << "KLD reference: " << *options.kld_out << '\n'; }
     if (checked != nullptr) {

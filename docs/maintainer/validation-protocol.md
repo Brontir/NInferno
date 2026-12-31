@@ -52,7 +52,8 @@ route's compute factor (`kKvReadFactor`, `kExactComputeEta` in `choice_constants
 
 **`--kld`** scores each switch alone with `ninferno-perplexity` against the exact reference (the
 exact route, BF16 KV, an FP32 state) on the lab's corpus (`perplexity-1m`, one stream a domain):
-INT8, FP8, K8V4 and NVFP4 KV, and the fast activations. A KLD term is a model constant: it depends
+INT8, FP8, K8V4 and NVFP4 KV, and the fast activations; then the KV format and the activations a
+default start pairs, together. Each term names its worst token beside the mean. A KLD term is a model constant: it depends
 on the model's file, not on the card's speed. It is not identical across cards, though: two lab
 cards' terms of one switch differ by up to 13 % (the KV codecs of Qwen3.5-9B on the RTX 5070 Ti and
 the RTX 4070 Ti). A term the lab has measured is reported as confirmed within ±15 % of it
@@ -67,7 +68,7 @@ only with `--any-build`, on a maintainer's or a lab's run. It cannot pass the CI
 
 ## Provenance: which build measured
 
-A result file (schema `ninferno-user-run/1.4`) records the build that measured:
+A result file (schema `ninferno-user-run/1.5`) records the build that measured:
 - `ninferno.build`: the build section of `ninferno-serve --build-manifest`, read from the engine
   that runs on the measured card: the release version and the commit it was built at, the
   architecture and the CUDA runtime;
@@ -94,7 +95,7 @@ A submitted file is data from someone we do not know. The validator:
   too large to be finite (`1e400`) or a key given twice;
 - escapes every control character of a string it prints (an id, an error, the schema), so that a
   submitted string never starts a line of the CI log, where the runner would read it as a command;
-- refuses a schema version it does not know (major 1, minors 0 to 4) and any key `measure.py` does
+- refuses a schema version it does not know (major 1, minors 0 to 5) and any key `measure.py` does
   not write, at the file's top, in `kit`, in `ninferno` and in each run (by its mode);
 - refuses a value of another type than the kit writes, where a rule reads it;
 - refuses a build that is not a release's (P1).

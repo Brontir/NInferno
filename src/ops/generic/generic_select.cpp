@@ -713,6 +713,30 @@ int heuristic_w4a4(const Problem& p, std::int32_t tokens) {
     return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;
 }
 
+// The FP8 tile of a row-scaled weight. A call takes as many turns as its grid has times the CTAs
+// the SMs hold at once. The 64 x 64 tile, two an SM, steps through K twice as fast as the wider
+// ones and carries a quarter of the products: it runs the calls it takes no more turns for, and the
+// row counts the wider tiles do not divide. Half of it is empty in a call of up to 32 tokens: once
+// its grid is above one CTA an SM such a call runs on 32 x 128, the same products in half the CTAs
+// (64 x 64 filled the seats of an RTX 4070 Ti SUPER at 8448 rows, and 128 rows more cost 36 -> 45
+// us). A turn of 256 rows is priced at 13/7 turns of 128: twice the products for the same read of
+// the activations.
+int heuristic_fp8_block(const Problem& p, std::int32_t tokens) {
+    if (!fp8_row_scaled(p.qtype)) return 0;
+    const int rows  = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
+    const auto ctas = [&](int schedule) {
+        const auto s = fp8_block_schedule_info(schedule);
+        return div_up(rows, s.block_n) * div_up(tokens, s.block_m);
+    };
+    const auto turns = [&](int schedule) {
+        return div_up(ctas(schedule), fp8_block_schedule_info(schedule).per_sm * sm_count());
+    };
+    if (rows % fp8_block_schedule_info(0).block_n != 0) return 2;
+    if (tokens <= fp8_block_schedule_info(3).block_m && ctas(2) > sm_count()) return 3;
+    if (turns(2) <= turns(0)) return 2;
+    return rows % fp8_block_schedule_info(1).block_n == 0 && 13 * turns(1) <= 7 * turns(0) ? 1 : 0;
+}
+
 // W4A8 tiles (indices into kW4a8Schedules), chosen by format and T in the product (RTX 5080,
 // Qwen3.8-27B UD-IQ4_XS p512 under fast). 64 tokens by 64 rows by default (the fastest of ten
 // tile shapes on Gemma 4 12B Q4_0, SmolLM3 3B Q4_0 and Q4_K_M and TinyLlama Q5_0). From 128 tokens,
@@ -1992,20 +2016,36 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
     return ScheduleRefusal::None;
 }
 
-int fp8_block_schedule_count() noexcept { return 1; }
+namespace {
+constexpr std::array<Fp8BlockScheduleInfo, 4> kFp8BlockSchedules{
+    {{128, 128, 1}, {128, 256, 1}, {64, 64, 2}, {32, 128, 2}}};
+} // namespace
+
+int fp8_block_schedule_count() noexcept { return static_cast<int>(kFp8BlockSchedules.size()); }
+
+Fp8BlockScheduleInfo fp8_block_schedule_info(int index) {
+    return kFp8BlockSchedules.at(static_cast<std::size_t>(index));
+}
 
 ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy policy) {
     if (index < 0 || index >= fp8_block_schedule_count()) return ScheduleRefusal::NotDeclared;
-    if (!supports(w) || w.qtype != QType::FP8_E4M3FN_B128_F32) return ScheduleRefusal::Format;
+    const bool rows = fp8_row_scaled(w.qtype);
+    if (!supports(w) || !(rows || (w.qtype == QType::FP8_E4M3FN_B128_F32 && index == 0))) {
+        return ScheduleRefusal::Format;
+    }
+    if (rows && !kNativeNvfp4) return ScheduleRefusal::NotCompiled; // built beside W4A4
     // --activations exact, or a probe of the A16 path: the E4M3 activations are not the policy's.
     if (!allows_a8(policy) || route_probe_state.quantized_act == 0) return ScheduleRefusal::Policy;
+    if (rows && !fp8_row_a8_policy(policy)) {
+        return allows_a4(policy) ? ScheduleRefusal::Instruction : ScheduleRefusal::Policy;
+    }
     const Route route{Family::Fp8BlockMma, static_cast<std::uint8_t>(index)};
     if (!has_features(current_features(), route_requires(route))) {
         return ScheduleRefusal::Instruction;
     }
     // The tile reads a 128-value K block of codes as 16-byte copies of rows in K order.
     if (w.k_order != nullptr || w.qdata == nullptr || w.scales == nullptr ||
-        !aligned_to(w.qdata, 16)) {
+        !aligned_to(w.qdata, 16) || (rows && !aligned_to(w.scales, 8))) {
         return ScheduleRefusal::Alignment;
     }
     if (w.k <= 0 || (w.k % kFp8BlockK) != 0) return ScheduleRefusal::Extent;
@@ -2351,6 +2391,13 @@ bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
            weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0;
 }
 
+// A BF16 call of 17..kVoltaBf16MaxTokens tokens outside a prefill and the invariant profile: the
+// register MMA keeps it (volta_bf16_route).
+bool volta_bf16_band(const Weight& weight, std::int32_t tokens, bool speed) {
+    return speed && tokens >= kPrefillBandMinTokens && tokens <= kVoltaBf16MaxTokens &&
+           weight.qtype == QType::BF16 && !current_features().mma_tensor && supports(weight);
+}
+
 } // namespace
 
 std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy,
@@ -2369,6 +2416,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // Only under the speed profile (verify): a prefill chunk (and the invariant profile) of 17
     // tokens or more takes the tiled route, so the prefill width invariance still starts at 17.
     if (volta_hmma_band(weight, tokens, speed)) return std::nullopt;
+    // So does BF16 with the register MMA, through the widths it was timed at (volta_bf16_route).
+    if (volta_bf16_band(weight, tokens, speed)) return std::nullopt;
     if (volta_cutlass_only(codec_of(weight))) {
         // From 17 tokens, as the tiled formats: a prefill token's bytes do not depend on its call's
         // width (a narrower call on another route summed in another order).
@@ -2387,7 +2436,27 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
 bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t tokens,
                         bool speed) {
     return volta_tiled_route(weight, policy, tokens, speed).has_value() ||
-           volta_hmma_band(weight, tokens, speed);
+           volta_hmma_band(weight, tokens, speed) || volta_bf16_band(weight, tokens, speed);
+}
+
+// Volta's BF16 matrices in a verify of 17 to 32 columns (kVoltaBf16MaxTokens). The tiled route
+// decodes a copy of the weight and multiplies in tiles of 128 columns by 128 rows: a gate or a
+// projection of a few hundred rows is one CTA that waits for its chain of K. The register MMA
+// splits K over a CTA's warps. Quadro GV100, every route timed, eleven shapes of 128 to 8192 rows,
+// us at 24 columns: 128 x 2048 11.5 against 67.6, 1024 x 2048 31.6 against 83.0, 4096 x 2048 97.9
+// against 137.6, 8192 x 2048 183.6 against 215.0. Its MMA is emulated there, so a padded column
+// costs what a real one does: eight columns a CTA, and sixteen only where the call fills them all
+// (past 24) and that grid still fills the SMs. K over sixteen warps while the grid is one wave,
+// over eight beyond. 1.7 % over the best on the mean of 42 calls, 16 % at the worst. DECISIONS 345.
+std::optional<Route> volta_bf16_route(const Problem& problem, const Weight& weight,
+                                      std::int32_t tokens, bool speed) {
+    if (!volta_bf16_band(weight, tokens, speed)) return std::nullopt;
+    const bool pair = tokens > 24 && speed_waves(problem.n, tokens, 16, 16) >= kSpeedFill;
+    const int split = speed_waves(problem.n, tokens, 16, 8) <= 1.0 ? 16 : 8;
+    const Route r{
+        Family::RegisterMma,
+        static_cast<std::uint8_t>(pair ? rmma_index(1, 4, 1, 2) : rmma_index(1, split, 1, 1))};
+    return route_admits(r, weight, problem.policy) ? std::optional(r) : std::nullopt;
 }
 
 // Without tensor mma.sync (Volta) a call of up to volta_hmma_max_tokens() tokens of a format the

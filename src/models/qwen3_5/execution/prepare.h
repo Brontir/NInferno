@@ -165,6 +165,7 @@ public:
             config.renormalize    = true;
             config.activation     = ops::MoeActivation::SwiGlu;
             config.gate_up_layout = ops::MoeGateUpLayout::Concatenated;
+            generic.offloaded     = mapped;
             return GenericMoeParameters{std::move(generic), config, std::move(wide)};
         });
     }

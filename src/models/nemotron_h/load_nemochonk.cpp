@@ -321,6 +321,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         model.embedded_mtp_ = std::move(m);
         offloaded.push_back(&model.embedded_mtp_->shortcut->moe);
     }
+    for (ops::MoeWeights* moe : offloaded) { moe->offloaded = offload.mapped; }
     model.offload_ = offload;
     if (device != nullptr) {
         model.side_ = std::unique_ptr<Model::SideBranch>(
@@ -334,7 +335,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     }
     if (device != nullptr) {
         model.expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, model.backing_->materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, model.backing_->materialized,
                               {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
 }

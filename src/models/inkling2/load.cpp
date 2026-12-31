@@ -212,6 +212,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         m.gate_up          = gate_up->weight;
         m.down             = down->weight;
         m.expert_policy    = loading::expert_policy(*gate_up, *down);
+        m.offloaded        = offload.mapped;
         ops::MoeConfig& mc = layer.moe_config;
         mc.top_k           = c.experts_per_tok;
         mc.scoring         = ops::MoeScoring::Sigmoid;
@@ -243,7 +244,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         std::vector<ops::MoeWeights*> offloaded;
         for (auto& layer : model->weights_.layers) { offloaded.push_back(&layer.moe); }
         model->expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, model->backing_->materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, model->backing_->materialized,
                               {.absent = "Inkling 2's Situ"});
     }
     return model;

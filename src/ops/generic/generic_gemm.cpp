@@ -543,7 +543,8 @@ bool ggml_vec_admits(const Weight& w, LinearPolicy policy) { return vec_admits(w
 std::optional<Route> volta_fixed_route(const Problem& problem, const Weight& weight,
                                        std::int32_t tokens, bool speed) {
     if (const auto r = volta_tiled_route(weight, problem.policy, tokens, speed)) return r;
-    return volta_hmma_route(problem, weight, tokens, speed);
+    if (const auto r = volta_hmma_route(problem, weight, tokens, speed)) return r;
+    return volta_bf16_route(problem, weight, tokens, speed);
 }
 
 namespace {
@@ -1192,6 +1193,13 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         if (workspace == nullptr) {
             throw std::invalid_argument("generic FP8 block requires caller workspace");
         }
+#ifndef NINFERNO_WITHOUT_NVFP4
+        if (fp8_row_scaled(w.qtype)) {
+            launch_fp8_row_a8(route.schedule, call.epilogue, args,
+                              w.qtype == QType::FP8_E4M3FN_ROW_F32, workspace, stream);
+            return;
+        }
+#endif
         launch_fp8_block_a8(call.epilogue, args, workspace, stream);
         return;
     case Family::RingMma:

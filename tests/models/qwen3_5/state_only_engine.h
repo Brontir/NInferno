@@ -297,6 +297,8 @@ public:
     // The next prefill call over this place computes a NaN there, once.
     mutable std::atomic<std::uint32_t> nan_at{kNowhere};
     static constexpr std::uint32_t kNowhere = ~std::uint32_t{0};
+    // The next decode round computes a NaN in its first row, once.
+    mutable std::atomic<bool> nan_in_round{false};
     mutable Texts texts;
     mutable std::size_t contexts = 0; // appends of the drafter's context
 
@@ -539,7 +541,8 @@ public:
                                                   ? open_ring(core, rows, from, to[row], base, where)
                                                   : load(core.state_images.linear(), from, stream);
                     texts.expect(rows.range(0, base), base, text, where);
-                    const Text next = texts.after(text, token[row]);
+                    const Text next =
+                        nan_in_round.exchange(false) ? kNotANumber : texts.after(text, token[row]);
                     rows.put(base, std::span<const Text>(&next, 1));
                     if (ring_window_ != 0) {
                         Rows(core.state_images, to[row], stream)
@@ -706,7 +709,19 @@ inline ninferno::structured::GrammarVocabulary grammar_vocabulary() {
 // Program, on its thread: between a transaction's reservation and its first step as well, where no
 // call of the model comes.
 struct SteppedInstance : rt::ModelInstance {
-    using rt::ModelInstance::ModelInstance;
+    SteppedInstance(rt::FamilyLoad&& load, const qwen::Frontend& reads, std::uint32_t capacity)
+        : rt::ModelInstance(std::move(load), reads, capacity), frontend(reads) {}
+
+    // A server whose requests keep their lanes, as those with images do.
+    struct Reads : qwen::Frontend {
+        explicit Reads(const qwen::Frontend& frontend) : qwen::Frontend(frontend) {}
+
+        bool keeps_lanes = false;
+
+        [[nodiscard]] bool resumable(const qwen::PreparedPrompt& prompt) const {
+            return !keeps_lanes && qwen::Frontend::resumable(prompt);
+        }
+    } frontend;
 
     struct Steps {
         qwen::Program* program = nullptr;
@@ -750,7 +765,9 @@ public:
     // To look at on the engine's thread alone: in the model's hooks.
     [[nodiscard]] const qwen::Program& program() const { return *instance_->program.program; }
 
-    // Set it while no request runs.
+    // Both are set while no request runs.
+    void keep_lanes() { instance_->frontend.keeps_lanes = true; }
+
     void before_steps(std::function<void()> hook) { instance_->program.before = std::move(hook); }
 
     [[nodiscard]] Core::Submission submit(qwen::PreparedPromptData prompt, std::uint32_t tokens,

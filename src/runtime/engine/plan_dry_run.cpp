@@ -1464,6 +1464,7 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
     const std::uint64_t rest = model.weight_bytes - routed;
     // Staging (expert_cache.h, kExpertStagingSlots): a slot for each expert of the largest layer
     // (Qwen4-35B-A3B: 256, Gemma 4 26B-A4B: 128), that is one layer's bank, and the call tables.
+    // The trunk's: an MTP block with larger experts stages as many as fit (expert_cache.cpp).
     // Without the layers' facts (a split GGUF's part), Qwen4-35B-A3B's geometry: 41 x 256 experts.
     std::uint64_t bank = 256 * (routed / 10496 + 1536);
     if (!model.expert_layers.empty()) {
@@ -1516,7 +1517,16 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             cache = std::min(probe.free_after_weights - *needed - slack, routed);
         }
     }
-    model.weight_bytes = rest + cache + staging;
+    // With room for every expert no call is staged (ExpertCache::place_banks), so under Auto the
+    // staging's place counts for the last ones. Not where the CPU takes misses or the host cannot
+    // pin the banks: such a cache stages.
+    const std::optional<std::uint64_t> limit = device.host_pin_limit;
+    const bool whole                         = !options.expert_cpu &&
+                       (!limit || routed + model.host_table_bytes <= *limit) &&
+                       (cache == routed || (options.expert_offload == ExpertOffload::Auto &&
+                                            cache != 0 && cache + staging >= routed));
+    if (whole) { cache = routed; }
+    model.weight_bytes = rest + cache + (whole ? 0 : staging);
     // The MTP layer's routed experts left with the others: what an unloaded MTP takes off the
     // Device is its remaining bytes only.
     model.mtp_bytes = model.mtp_bytes > model.mtp_routed_expert_bytes
@@ -1622,13 +1632,24 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
 
 } // namespace
 
+bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk, const DryRunPlan& plan) {
+    const DryRunRung* const at  = wide.chosen();
+    const DryRunRung* const own = plan.chosen();
+    return at != nullptr && own != nullptr && !at->rung.survival &&
+           at->rung.prefill_chunk == chunk && at->rung.max_context >= own->rung.max_context &&
+           at->rung.kv_pages >= own->rung.kv_pages &&
+           at->rung.cached_states >= own->rung.cached_states;
+}
+
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
                         EngineOptions options) {
     PlanModelFacts model      = model_in;
     const std::uint64_t cache = place_expert_offload(model, device, options);
     const bool offload        = options.expert_offload != ExpertOffload::Off;
     DryRunPlan out            = dry_run_plan_tables(model, device, std::move(options));
-    out.expert_cache_mib      = offload ? std::optional<std::uint32_t>(cache >> 20) : std::nullopt;
+    // Whole MiB, the last one begun too: a MiB short of every expert is one less in each layer.
+    constexpr std::uint64_t kMib = std::uint64_t{1} << 20;
+    if (offload) { out.expert_cache_mib = static_cast<std::uint32_t>((cache + kMib - 1) / kMib); }
     if (offload) { place_expert_banks(out, model_in, device.host_pin_limit); }
     return out;
 }

@@ -811,6 +811,7 @@ private:
         }
         return GenerationTimingObservation{
             .generated_tokens      = static_cast<std::uint32_t>(request->generated.size()),
+            .injected_tokens       = request->injected,
             .prompt_elapsed_ns     = elapsed_ns(*request->admitted_at, *request->first_token),
             .generation_elapsed_ns = elapsed_ns(*request->first_token, *request->last_token),
         };
@@ -1005,6 +1006,7 @@ private:
                                       : request->output.reasoning_tokens();
         result.reasoning_span_tokens   = request->output.reasoning_span_tokens();
         result.finish_reason           = reason;
+        result.preemptions             = request->preemptions;
         result.matched_stop_string     = request->output.matched_stop_string();
         result.timings.prepare_seconds = request->prepare_seconds;
         if (request->begin) {
@@ -1402,6 +1404,12 @@ private:
                 };
                 finish_reasons[row] = decision.finish_reason;
                 continuations[row]  = decision.continuation;
+            }
+            // A cancellation waits for the end of an open transaction (snapshot_cancellations). A
+            // fault cannot: the round is computed and its row commits nothing.
+            if (std::any_of(releases.begin(), releases.end(),
+                            [](RowRelease release) { return release != RowRelease::None; })) {
+                finish_context_transaction();
             }
             generated_staged = true;
             for (std::size_t row = 0; row < row_count; ++row) {
@@ -1919,6 +1927,17 @@ private:
             std::move(outcome));
     }
 
+    // Waits for the end of the open resource transaction, if any: the copies of an admission or of
+    // a capture, a few milliseconds.
+    void finish_context_transaction() {
+        while (instance_.program->has_context_transaction()) {
+            (void)progress_context_transaction(false);
+            if (instance_.program->has_context_transaction()) {
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        }
+    }
+
     [[nodiscard]] AdmissionProgress
     admit_planned_request(const std::shared_ptr<Request>& request,
                           typename ResourceManagement::Choice&& choice, AdmissionGrant grant) {
@@ -2402,18 +2421,14 @@ private:
                      idle.ring);
     }
 
-    // A request resumable from text: its prompt has no media and nothing it generated shapes its
-    // sampling past what the text says (penalties count generated tokens, a constraint its grammar
-    // state). A thinking budget counts in the request's own OutputSession, which the resumed
-    // request keeps (preempt_lease_victim), so it resumes where it was; preemptible() never takes
-    // a request whose control suffix is pending.
+    // A request resumable from text: its prompt has no media. What it generated shapes its answer
+    // in more ways than the text says, and the resumed request keeps them (preempt_lease_victim):
+    // the grammar state of a constraint and the count of a thinking budget, in the request's own
+    // RequestConstraint and OutputSession, and the tokens that presence and frequency penalties
+    // count. A repetition penalty marks the prompt's tokens and the output's alike. preemptible()
+    // never takes a request whose control suffix is pending.
     [[nodiscard]] bool resumable(const Request& request) const {
-        const ResolvedExecutionOptions& execution = request.options.execution;
-        return instance_.frontend.resumable(request.prompt) &&
-               execution.sampling.presence_penalty == 0.0F &&
-               execution.sampling.frequency_penalty == 0.0F &&
-               execution.sampling.repetition_penalty == 1.0F &&
-               !request.options.constraint.compiled;
+        return instance_.frontend.resumable(request.prompt);
     }
 
     // A request that can leave its lane and resume: it kept its prompt, has budget beyond the
@@ -2448,6 +2463,8 @@ private:
         request->speculative_stats  = std::move(settled.speculative);
         request->prompt = instance_.frontend.continued(*request->preempt_source, request->generated);
         request->options.execution.requested_output_tokens = remaining;
+        request->options.execution.answered_tokens =
+            static_cast<std::uint32_t>(request->generated.size());
         request->budget.reset();
         request->sequence.reset();
         request->lane.reset();
@@ -2460,6 +2477,7 @@ private:
         request->model_state            = EngineRequestState::Waiting;
         request->deadline               = Clock::time_point::max();
         request->resumed                = true;
+        ++request->preemptions;
         std::fprintf(stderr,
                      "[engine] KV leases cannot grow: the request of lane %u leaves its lane "
                      "after %zu tokens and resumes later\n",
@@ -2580,6 +2598,7 @@ private:
             }
             Scheduling::consume_service_work(*request, membership.row_stride);
             cumulative_stats_.committed_decode_tokens += membership.row_stride;
+            request->injected += membership.row_stride;
             auto timing = record_committed_output(request, membership.row_stride);
             PublishedOutput published;
             (void)read_output(*request, [&] { published = request->output.commit_preview(); });

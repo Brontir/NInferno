@@ -878,6 +878,10 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream);
 // beside the previous layer's kernels).
 void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream);
 
+// moe_lend and moe_take_back (ninferno/ops/moe.h), for the slots [first, first + count).
+void launch_lend(const StageArgs& args, int first, int count, cudaStream_t stream);
+void launch_take_back(const StageArgs& args, int first, int count, int ctas, cudaStream_t stream);
+
 // Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds
 // their sums into out (BF16 [tokens][hidden]).
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,

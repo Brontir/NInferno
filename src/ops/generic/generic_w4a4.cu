@@ -16,7 +16,7 @@ void launch_schedule(const GemmArgs& args, float input_divisor, std::uint8_t* co
                      std::uint8_t* scales, cudaStream_t stream) {
     using Rows =
         std::conditional_t<E == Epilogue::SwiGlu, SwiGluTokenMajorMmaRows<S>, Nvfp4IdentityRows>;
-    using Tile = Nvfp4A4TmaTile<S, W4a4TileOutput, W4a4TileFinish<E>, Rows>;
+    using Tile = Nvfp4A4TmaTile<S, TileFinishOutput, W4a4TileFinish<E>, Rows>;
     // A described launch (route_resources) names the matrix kernel, not the quantizer.
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
@@ -39,7 +39,7 @@ void launch_schedule(const GemmArgs& args, float input_divisor, std::uint8_t* co
                   .tokens       = args.tokens,
                   .alpha        = 1.0F, // the epilogue scales: a row has its own divisor
                   .scale_layout = S::kScaleLayout},
-                 span, {}, {args, 1.0F / input_divisor}, stream);
+                 span, {}, {args, {1.0F / input_divisor}}, stream);
 }
 
 } // namespace

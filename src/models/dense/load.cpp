@@ -296,7 +296,8 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                     w.shared_policy = ops::shared_moe_policy(shared_up.policy, shared_down.policy);
                 }
                 if (m.shared_gate) { w.shared_gate = prepare.projection(*m.shared_gate).weight; }
-                layer.moe = w;
+                w.offloaded = offload.mapped;
+                layer.moe   = w;
             } else {
                 const std::array gate_up{l.gate, l.up};
                 layer.gate_up = prepare.packed(gate_up);
@@ -327,7 +328,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         // up.
         const bool plain = c.moe->op.activation == ops::MoeActivation::SwiGlu;
         model->expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, backing.materialized,
                               {.absent = plain ? "" : "this model's activation's"});
     }
     return model;

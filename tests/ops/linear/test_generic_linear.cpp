@@ -866,6 +866,7 @@ int check_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t
         {generic::route_workspace_bytes(generic::Route{generic::Family::W4a4Mma, 0}, k, wide),
          generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, k, wide),
          generic::route_workspace_bytes(generic::Route{generic::Family::I8Mma, 0}, k, wide),
+         generic::route_workspace_bytes(generic::Route{generic::Family::Fp8BlockMma, 0}, k, wide),
          generic::rmma_group_sums_bytes(generic::codec_of(device.weight), k, wide),
          std::size_t{256}}));
     const std::uint64_t demotions = generic::route_demotion_count();
@@ -2635,16 +2636,18 @@ int check_nvfp4_a8_routes() {
     return failures;
 }
 
-// A prefill call of a block-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA takes the
-// FP8 tile (generic_fp8_block.cu, #1254): its output against the same call under A16Only (the
-// register MMA on the decoded codes) is within the E4M3 activation's rounding, every output is
-// written, and the route ran (fp8_block_a8_call_count). Outside the prefill profile, and on a chip
-// without the MMA, the call keeps the A16 route. Under a prefill pin (`pin`): A16 keeps the A16
-// route; a family this format has no kernel of leaves the call to the tile, and the pin ledger
-// notes the band as one that pin could not take, the A16 route the one it could.
-int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
-                       bool in_prefill, std::uint32_t seed,
-                       ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto) {
+// A prefill call of a block-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA, and of a
+// row-scaled one under AllowA4 where W4A4 runs, takes the FP8 tile (generic_fp8_block.cu, #1254;
+// generic_fp8_row.cu): its output against the same call under A16Only (the register MMA on the
+// decoded codes) is within the E4M3 activation's rounding, every output is written, and the route
+// ran (fp8_block_a8_call_count). Outside the prefill profile, and on a chip without the MMA, the
+// call keeps the A16 route. Under a prefill pin
+// (`pin`): A16 keeps the A16 route; a family this format has no kernel of leaves the call to the
+// tile, and the pin ledger notes the band as one that pin could not take, the A16 route the one it
+// could.
+int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
+                 bool in_prefill, std::uint32_t seed,
+                 ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto) {
     const ops::ScopedPrefillRoutes prefill(in_prefill);
 
     struct PinScope {
@@ -2661,7 +2664,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     } const pin_scope(pin);
 
     const std::int32_t rows_n        = gated(op) ? 2 * out_rows : out_rows;
-    const HostWeight host            = make_weight(QType::FP8_E4M3FN_B128_F32, rows_n, k, seed);
+    const HostWeight host            = make_weight(qtype, rows_n, k, seed);
     DeviceWeight device              = upload_weight(host);
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
                                        : op == Op::Add ? generic::Epilogue::AddResidual
@@ -2690,7 +2693,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
         for (auto& v : residual) v = f32_to_bf16(u(rng));
     }
-    const std::string label = std::string("fp8b128 A8 ") + op_name(op) + " [" +
+    const std::string label = std::string(format_of(qtype).name) + " A8 " + op_name(op) + " [" +
                               std::to_string(rows_n) + "," + std::to_string(k) +
                               "] T=" + std::to_string(t) + (in_prefill ? " prefill" : " speed") +
                               (pin == ninferno::PrefillRoute::Auto ? "" : " pinned");
@@ -2701,7 +2704,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
         } else {
             cuda_check(cudaMemset(out.p, 0xff, out.bytes), "poison");
         }
-        const generic::Problem problem{QType::FP8_E4M3FN_B128_F32, policy, out_rows, k, epilogue};
+        const generic::Problem problem{qtype, policy, out_rows, k, epilogue};
         DeviceArena workspace(std::max<std::size_t>(
             generic::workspace_capacity_bytes(problem, &device.weight, t, t), 256));
         Tensor tx(x.p, DType::BF16, {k, t});
@@ -2722,9 +2725,13 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     run(ops::LinearPolicy::A16Only, a16);
     ops::clear_route_pin_ledger();
     const std::uint64_t before = generic::fp8_block_a8_call_count();
-    run(ops::LinearPolicy::AllowA8, a8);
+    // A weight with a multiplier a row takes it where the policy and the board run W4A4.
+    const auto policy =
+        generic::fp8_row_scaled(qtype) ? ops::LinearPolicy::AllowA4 : ops::LinearPolicy::AllowA8;
+    run(policy, a8);
     const bool took   = generic::fp8_block_a8_call_count() != before;
-    const bool expect = in_prefill && t >= generic::kPrefillBandMinTokens &&
+    const bool expect = (!generic::fp8_row_scaled(qtype) || generic::fp8_row_a8_policy(policy)) &&
+                        in_prefill && t >= generic::kPrefillBandMinTokens &&
                         current_device_class().features.mma_fp8 &&
                         pin != ninferno::PrefillRoute::A16;
     int failures = 0;
@@ -3872,19 +3879,35 @@ int main() {
         std::cout << "group-sums plane: " << plane_taken << " of " << plane_calls
                   << " prefill calls read it, each within one BF16 ulp of the MMA with ones\n";
     }
-    // Block-scaled FP8 at prefill widths on the E4M3 MMA (#1254): every epilogue, a partial token
+    // FP8 at prefill widths on the E4M3 MMA (block scales: #1254): every epilogue, a partial token
     // tile, two K blocks and more, and the speed profile keeping A16.
-    for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
-        failures += check_fp8_block_a8(op, 256, 512, 200, true, 301U);
-        failures += check_fp8_block_a8(op, 128, 256, 17, true, 307U);
-        failures += check_fp8_block_a8(op, 256, 512, 32, false, 311U);
+    for (const QType fp8 :
+         {QType::FP8_E4M3FN_B128_F32, QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+            failures += check_fp8_a8(fp8, op, 256, 512, 200, true, 301U);
+            failures += check_fp8_a8(fp8, op, 128, 384, 17, true, 307U);
+            failures += check_fp8_a8(fp8, op, 256, 512, 32, false, 311U);
+        }
+    }
+    // Every depth of the row-scaled tile gives a token the same bytes, whatever the call's width.
+    if (generic::fp8_row_a8_policy(ops::LinearPolicy::AllowA4)) {
+        const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 0},
+                                                   {generic::Family::Fp8BlockMma, 1},
+                                                   {generic::Family::Fp8BlockMma, 2},
+                                                   {generic::Family::Fp8BlockMma, 3}};
+        for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
+            for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+                failures += check_invariance(format_of(fp8), op, 256, 640,
+                                             ops::LinearPolicy::AllowA4, 319U, &tiles);
+            }
+        }
     }
     // Under a pin: W4A8 has no kernel of the format (the tile runs, the ledger notes the band), A16
     // keeps the A16 route.
-    failures +=
-        check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 313U, ninferno::PrefillRoute::W4a8);
-    failures +=
-        check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 317U, ninferno::PrefillRoute::A16);
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Linear, 256, 512, 200, true, 313U,
+                             ninferno::PrefillRoute::W4a8);
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Linear, 256, 512, 200, true, 317U,
+                             ninferno::PrefillRoute::A16);
     // BF16 at a K the staged schedules admit: they join the register-MMA routes' bytes.
     failures += check_invariance(bf16, Op::Linear, 136, 1088, ops::LinearPolicy::A16Only, 59U);
     failures += check_invariance(bf16, Op::SwiGlu, 136, 1088, ops::LinearPolicy::A16Only, 61U);

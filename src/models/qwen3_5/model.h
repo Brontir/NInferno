@@ -31,6 +31,12 @@ bound_weight_input(const BoundWeight& parameter, std::size_t use_index, const Lo
 [[nodiscard]] ops::WeightInput bound_weight_input(const BoundWeight& parameter,
                                                   const LoadOptions& options);
 
+// Hands a file's FP8 matrices (one multiplier a row) the policy of its NVFP4 ones where those read
+// their activations in four bits: the generic path may then read theirs in eight at every shape
+// (ops/generic/generic_fp8_block.h, fp8_row_a8_policy). It allows nothing coarser: no kernel reads
+// an FP8 weight's activations in four bits. A file without such a matrix keeps its policies.
+void share_four_bit_policy(std::span<BoundWeight> weights);
+
 class Model {
 public:
     ~Model();

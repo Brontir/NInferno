@@ -24,6 +24,7 @@
 #include "core/units.h"
 #include "core/weight.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
@@ -205,7 +206,12 @@ BoardDump dump_body(const GoldenBoard& b, double sm_scale, double memory_scale) 
             if (!generic::supports(w)) continue;
             for (const LinearPolicy policy :
                  {LinearPolicy::A16Only, LinearPolicy::AllowA8, LinearPolicy::AllowA4}) {
-                if (policy == LinearPolicy::AllowA4 && qtype != QType::NVFP4) continue;
+                // Four bits say more than eight for NVFP4, and for FP8 beside it
+                // (fp8_row_a8_policy).
+                if (policy == LinearPolicy::AllowA4 && qtype != QType::NVFP4 &&
+                    !(generic::fp8_row_scaled(qtype) && generic::fp8_row_a8_policy(policy))) {
+                    continue;
+                }
                 for (const generic::Epilogue epilogue :
                      {generic::Epilogue::Store, generic::Epilogue::AddResidual,
                       generic::Epilogue::SwiGlu}) {

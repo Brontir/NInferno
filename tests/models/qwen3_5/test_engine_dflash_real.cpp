@@ -305,6 +305,8 @@ bool same_drafts(const ninferno::GenerationResult& left, const ninferno::Generat
 int exercise_capture_restore_drafts(const char* artifact) {
     ninferno::EngineOptions options =
         dflash_engine_options(artifact, ninferno::ProposalHead::Optimized, 4096);
+    // Under fast a token's bytes follow the size of its call, and a restore reads the rest alone.
+    options.activations = ninferno::ActivationMode::Exact;
     ninferno::Engine engine(std::move(options));
     const ninferno::PromptInput prompt = drafted_prompt("Write two sentences about lighthouses.");
     const ninferno::GenerationResult cold =

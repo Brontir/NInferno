@@ -80,15 +80,21 @@ enum class MoeEpilogue : std::uint8_t {
 /// those of the ups where they are a bank of their own (MoeWeights::up; else empty).
 inline constexpr int kExpertPlanes = 9;
 
-/// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
-/// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
-/// first expert the clock hand finds unreferenced (not routed since the hand last passed), and
-/// rewrites both experts' table entries; a routed held expert sets its slot's reference.
+/// The assignments after which having been routed counts half (MoeDeviceCache::heat): 24 tokens of
+/// eight experts each.
+inline constexpr int kExpertHeatHalf = 192;
+
+/// The expert offload's device-side cache of one MoE layer: a staged call copies each missed
+/// expert it sends over PCIe straight into a slot, that of the coldest expert the call does not
+/// route, and rewrites both experts' table entries. An expert's heat is how many of the layer's
+/// admitting calls routed it, one kExpertHeatHalf assignments ago counting half. Over
+/// the routing of 14,000 answered tokens that is 4 to 14 % fewer misses than a CLOCK with half the
+/// experts held (Qwen3.6-35B, Gemma 4 26B; decision 344).
 struct MoeDeviceCache {
     int* slot_of                = nullptr; // [E] slot or -1 (device)
     int* expert_of              = nullptr; // [slots] expert or -1 (device)
-    unsigned char* ref          = nullptr; // [slots] (device)
-    int* hand                   = nullptr; // (device)
+    float* heat                 = nullptr; // [E], in units that grow with `routed` (device)
+    int* routed                 = nullptr; // assignments since the heats were scaled down (device)
     int slots                   = 0;
     std::uint8_t* slot_base     = nullptr;
     std::size_t slot_bytes      = 0;
@@ -126,6 +132,17 @@ struct MoePrestage {
     const struct MoeWeights* pending = nullptr;
     bool recorded                    = false;
 };
+
+/// The most tokens of an offloaded call (MoeWeights::offloaded) whose experts are computed
+/// together: a wider prompt call copies the missed experts once for all of its tokens (DECISIONS
+/// 339), and its workspace stays that of 4096, by which every expert has the rows its tiles take.
+inline constexpr std::int32_t kMoeOffloadTile = 4096;
+
+/// The width of the tiles of `tokens`: even ones, so that none is short.
+[[nodiscard]] constexpr std::int32_t moe_offload_tile(std::int32_t tokens) noexcept {
+    const std::int32_t tiles = (tokens + kMoeOffloadTile - 1) / kMoeOffloadTile;
+    return ((tokens + tiles - 1) / tiles + 63) / 64 * 64;
+}
 
 struct MoeWeights {
     Weight router;
@@ -190,6 +207,9 @@ struct MoeWeights {
     std::uint8_t* staging            = nullptr;
     std::size_t staging_bytes        = 0;
     const std::uint8_t** call_tables = nullptr;
+    /// The banks lie in host memory (expert offload): a call past kMoeOffloadTile tokens routes all
+    /// of them and stages their misses once, then computes in tiles of at most that many.
+    bool offloaded = false;
     /// CPU experts (with staging; ops/host_moe): of a staged call's misses the share
     /// pcie_share256 / 256 with the most tokens is copied over PCIe, the rest is computed by the
     /// host pool behind `cpu_mailbox` (a mapped host_moe::Mailbox, its device pointer) and added
@@ -293,13 +313,21 @@ struct MoeConfig {
                                                std::int32_t tokens);
 
 /// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
-/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
+/// layer's device cache misses are copied into it (admitted by its rule), nothing computed: a
 /// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
 /// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
 /// least 16: the link's rate beside the other stream's work). False, nothing launched, where
 /// the layer has no device cache or its banks stay in the file.
 bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
                   int assignments, int ctas, cudaStream_t stream);
+
+/// The slots [first, first + count) of a layer's device cache lent to other work (#2335): their
+/// experts' table entries point at the bank until moe_take_back, which copies them into their slots
+/// again (`ctas` copy CTAs) and puts the entries right. Between the two no call may admit into the
+/// cache (MoeDeviceCache::admit_assignments): the slots stay their experts' in its books. Both run
+/// in the stream's order. For a layer with a device cache whose banks are in host memory.
+void moe_lend(const MoeWeights& weights, int first, int count, cudaStream_t stream);
+void moe_take_back(const MoeWeights& weights, int first, int count, cudaStream_t stream);
 
 /**
  * Op: moe

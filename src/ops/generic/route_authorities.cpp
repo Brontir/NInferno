@@ -95,7 +95,8 @@ std::optional<RouteAnswer> route_probe(const Ask& ask, const Problem& problem,
     // the register MMA there.
     if (forced == 1 && ask.prefill() && route_pins().prefill != PrefillRoute::A16 &&
         fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens)) {
-        const Route r{Family::Fp8BlockMma, 0};
+        const Route r{Family::Fp8BlockMma,
+                      static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
         if (route_admits(r, weight, problem.policy)) return by_pin(r, "route-probe");
     }
     if (forced == 1 && r8_call(problem, weight, ask.tokens)) {
@@ -126,6 +127,7 @@ std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
     auto r           = volta_tiled_route(weight, problem.policy, ask.tokens, speed);
     if (!r && ask.tokens >= kPrefillBandMinTokens)
         r = volta_hmma_route(problem, weight, ask.tokens, speed);
+    if (!r) r = volta_bf16_route(problem, weight, ask.tokens, speed);
     if (!r) return std::nullopt;
     if (ask.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
         note_prefill_pin(route_pins().prefill == PrefillRoute::A16, family_bit(PrefillRoute::A16));
@@ -401,7 +403,24 @@ std::optional<RouteAnswer> dense_tune_prefill_band(const Ask& ask, const Problem
     return std::nullopt;
 }
 
+// The FP8 tile of a prefill call (block scales: #1254, kernel-proposals entry V): the E4M3 MMA at
+// twice the BF16 rate, where the register MMA decodes each code to BF16 on the issue path (C1
+// long prefill +61 % on the RTX 4060 Ti, +63 % on the 5090, +99 % on the 4090). The speed profile
+// (a verify round) keeps the register MMA: its widths were not measured on the tile. Ahead of the
+// route table, whose bands for FP8 with a multiplier a row were measured among 16-bit routes.
+std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
+                                          const Weight& weight) {
+    if (!ask.prefill() ||
+        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
+        return std::nullopt;
+    const Route r{Family::Fp8BlockMma,
+                  static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
+    if (!route_admits(r, weight, problem.policy)) return std::nullopt;
+    return by_rule(r, "fp8-block-rule");
+}
+
 constexpr NamedAuthority kAutoAuthorities[] = {
+    {"fp8-block-rule", fp8_block_rule},
     {"nvfp4-half-l2", nvfp4_half_l2},
     {"route-table", route_table_entry},
     {"dense-tune", dense_tune_entry},
@@ -523,20 +542,6 @@ std::optional<RouteAnswer> mmq_prefill_gate(const Ask& ask, const Problem& probl
     return RouteAnswer{Route{Family::GgmlMmq, 0}, std::move(e)};
 }
 
-// The block-scaled FP8 tile of a prefill call (#1254, kernel-proposals entry V): the E4M3 MMA at
-// twice the BF16 rate, where the register MMA decodes each code to BF16 on the issue path (C1
-// long prefill +61 % on the RTX 4060 Ti, +63 % on the 5090, +99 % on the 4090). The speed profile
-// (a verify round) keeps the register MMA: its widths were not measured on the tile.
-std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
-                                          const Weight& weight) {
-    if (!ask.prefill() ||
-        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
-        return std::nullopt;
-    const Route r{Family::Fp8BlockMma, 0};
-    if (!route_admits(r, weight, problem.policy)) return std::nullopt;
-    return by_rule(r, "fp8-block-rule");
-}
-
 // The I8 tile of a call from 17 tokens (i8_route: the cost rule over its tiles).
 std::optional<RouteAnswer> i8_rule(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (ask.tokens < kPrefillBandMinTokens) return std::nullopt;
@@ -656,7 +661,6 @@ std::optional<RouteAnswer> scalar_fallback(const Ask&, const Problem&, const Wei
 }
 
 constexpr NamedAuthority kRuleAuthorities[] = {
-    {"fp8-block-rule", fp8_block_rule},
     {"w4a4-rule", w4a4_rule},
     {"vec-rule", vec_kernel_rule},
     {"cost-model", cost_model},

@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/context_clock.h"
@@ -303,6 +304,7 @@ void apply_watchdog_trip(RequestControl& request, double shared_floor) {
 void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& request,
                                    const ops::SamplingConfig& config,
                                    std::span<const LogitBias> logit_bias,
+                                   std::uint32_t answered_tokens,
                                    const RequestSpeculationPlan& speculation) {
     Tensor counts = token_counts.slice(1, static_cast<std::int32_t>(sequence.lane), 1)
                         .view({model.traits().public_tokens});
@@ -338,17 +340,24 @@ void ProgramImpl::install_sampling(SequenceState& sequence, RequestControl& requ
     const bool repetition = request.sampling_host.repetition_penalty != 1.0F;
     const bool penalties  = request.sampling_host.presence_penalty != 0.0F ||
                            request.sampling_host.frequency_penalty != 0.0F || repetition;
-    if (repetition && request.prefill) {
+    if (penalties && request.prefill && (repetition || answered_tokens != 0)) {
         // The prompt's tokens, marked for repetition_penalty (kPromptTokenSeen); the output's
-        // counts start at zero. A pageable copy has read the host words when it returns.
+        // counts start at zero, or at what a resumed answer had written. A pageable copy has read
+        // the host words when it returns.
         const auto domain = static_cast<std::size_t>(model.traits().public_tokens);
-        repetition_seed_.assign(domain, 0);
-        for (const TokenId token : request.prefill->prompt.token_ids) {
-            if (token >= 0 && static_cast<std::size_t>(token) < domain) {
-                repetition_seed_[static_cast<std::size_t>(token)] = ops::kPromptTokenSeen;
+        token_counts_host_.assign(domain, 0);
+        const std::span<const TokenId> tokens = request.prefill->prompt.token_ids;
+        const std::size_t answer              = tokens.size() - answered_tokens;
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i] < 0 || static_cast<std::size_t>(tokens[i]) >= domain) { continue; }
+            std::int32_t& count = token_counts_host_[static_cast<std::size_t>(tokens[i])];
+            if (i < answer) {
+                count = ops::kPromptTokenSeen;
+            } else {
+                ++count;
             }
         }
-        CUDA_CHECK(cudaMemcpyAsync(counts.data, repetition_seed_.data(), counts.bytes(),
+        CUDA_CHECK(cudaMemcpyAsync(counts.data, token_counts_host_.data(), counts.bytes(),
                                    cudaMemcpyHostToDevice, device.stream));
     } else if (penalties) {
         CUDA_CHECK(cudaMemsetAsync(counts.data, 0, counts.bytes(), device.stream));
@@ -985,7 +994,7 @@ void ProgramImpl::stage_engram(
 
 std::uint32_t ProgramImpl::launch_ordinary(const LaunchRows& part, runtime::MaskedUnit& masks,
                                            std::uint32_t steps) {
-    model.between_rounds(device.stream);
+    if (ExpertCache* cache = model.expert_cache()) { cache->between_rounds(device.stream); }
     std::uint32_t maximum_frontier = 0;
     // Every step of a round executes one more position of every row; a row that stops mid-round
     // keeps a prefix, and its executed rows past it must leave nothing a later row reads.
@@ -1143,7 +1152,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     if (speculative_backend != SpeculativeBackend::Mtp || !io.mtp_decode) {
         throw std::logic_error("MTP batch execution requires the MTP backend");
     }
-    model.between_rounds(device.stream);
+    if (ExpertCache* cache = model.expert_cache()) { cache->between_rounds(device.stream); }
     // The launch window: the smallest captured depth that covers every row's depth, each capped
     // by the step's load bound (itself a captured window).
     // Where chains stop themselves it covers what each row has drafted: a chain the device let go
@@ -1326,7 +1335,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     if (!is_masked_draft_backend(speculative_backend) || !io.dflash_decode || !dflash) {
         throw std::logic_error("DFlash batch execution requires the DFlash backend");
     }
-    model.between_rounds(device.stream);
+    if (ExpertCache* cache = model.expert_cache()) { cache->between_rounds(device.stream); }
     // The launch window: the smallest captured depth that covers every row's depth (capped by the
     // step's load bound, itself a captured window), or a copy window.
     std::uint32_t deepest = 1;

@@ -227,8 +227,9 @@ OperationalRecord render_request_done(const RequestLogContext& context,
     const GenerationMetrics& metrics     = outcome.metrics;
     const double computed_prefill_tokens = static_cast<double>(
         std::max(0, outcome.prompt_tokens - static_cast<int>(metrics.prefix_cache_hit_tokens)));
-    const double decode_tokens =
-        outcome.completion_tokens > 0 ? static_cast<double>(outcome.completion_tokens - 1) : 0.0;
+    // The tokens that close the thinking at its budget are committed without a decode.
+    const double decode_tokens = std::max(0.0, static_cast<double>(outcome.completion_tokens) -
+                                                   outcome.thinking.injected_tokens - 1);
     std::ostringstream out;
     out << "req#" << context.id << " done | " << protocol_name(context.protocol) << " | ";
     if (outcome.tool_calls.empty()) {
@@ -633,6 +634,11 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                   product::format_pretty_count(memory.kv_capacity_max_page_groups),
                   product::format_pretty_bytes(memory.runtime_reservation_bytes),
                   product::format_pretty_bytes(memory.available_after_startup_bytes));
+    if (memory.lent_prompt_tokens != 0) {
+        logger_->info("capacity | a long prompt is read up to {} tokens a call while no answer is "
+                      "being written, in memory the experts' cache lends it",
+                      product::format_pretty_count(memory.lent_prompt_tokens));
+    }
     // What the checkpoint's publisher validated its kept matrices with, against the mode in use.
     if (const auto& model = service.load_summary().metadata; !model.published_activations.empty()) {
         std::string widths;

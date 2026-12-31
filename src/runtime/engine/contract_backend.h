@@ -179,6 +179,10 @@ private:
     struct TypedPrompt final : PromptBox {
         explicit TypedPrompt(FamilyPrompt prompt) : value(std::move(prompt)) {}
         FamilyPrompt value;
+
+        [[nodiscard]] std::span<const TokenId> token_ids() const noexcept override {
+            return value.token_ids();
+        }
     };
 
     class Submitted final : public SubmissionBox {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -30,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 
 } // namespace
 
-ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
+ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only,
+                         std::size_t bytes, bool cpu_asked,
                          const artifact::MaterializedArtifact* backing, bool relu2,
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
@@ -87,6 +89,12 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     }
     const double share =
         std::min(1.0, static_cast<double>(bytes) / static_cast<double>(banks_bytes));
+    const bool in_memory =
+        std::none_of(layers_.begin(), layers_.end(), [](const Layer& l) { return l.remote; });
+    if (bytes >= planes_bytes() && in_memory && !cpu_asked) {
+        place_banks(backing);
+        return;
+    }
     std::size_t arena = 0;
     std::vector<std::size_t> offset(layers_.size());
     for (std::size_t i = 0; i < layers_.size(); ++i) {
@@ -98,6 +106,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         slot_count_ += n;
     }
     slot_bytes_ = arena;
+    // A slot lent comes back from its bank in host memory, which a layer in the file has not.
+    lendable_ = arena;
+    for (std::size_t i = layers_.size(); i-- > 0;) {
+        if (layers_[i].remote) { lendable_ = offset[i]; }
+    }
     if (arena > 0) { arena_ = DeviceBuffer(arena); }
     for (std::size_t i = 0; i < layers_.size(); ++i) {
         layers_[i].slot_base = static_cast<std::uint8_t*>(arena_.p) + offset[i];
@@ -122,15 +135,21 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     CUDA_CHECK(cudaMemcpy(tables_.p, tables.data(), tables_.bytes, cudaMemcpyHostToDevice));
     // The misses' staging (ops::MoeWeights::staging): slots of the largest expert, and the
     // call's tables for the most experts a layer has; shared by the layers, whose calls run one
-    // after another on the stream.
-    std::size_t largest = 0;
+    // after another on the stream. One layer larger than every other does not count: it stages as
+    // many of its experts as fit. The MTP block of an NVFP4 file has 16-bit experts, four times the
+    // trunk's: slots of its size took 1.6 GiB for one layer of 41 (Qwen3.6 35B), which the plan
+    // (place_expert_offload) does not count and the start did not have.
+    std::vector<std::size_t> sizes;
     int widest          = 0;
     bool any_remote     = false;
     for (const auto& l : layers_) {
-        largest    = std::max(largest, l.slot.bytes);
+        sizes.push_back(l.slot.bytes);
         widest     = std::max(widest, l.experts);
         any_remote = any_remote || l.remote;
     }
+    std::ranges::sort(sizes, std::greater{});
+    // Every miss of a layer in the file goes through a slot.
+    const std::size_t largest = sizes[!any_remote && sizes.size() > 2 ? 1 : 0];
     // Staging slots (kExpertStagingSlots, at most a layer's experts: a call misses no more): a
     // decode call's misses go to cache slots, so these serve prefill, whose misses beyond them
     // are read in place (256 against 64: prefill +2..+31 %). A file-resident layer's misses
@@ -302,26 +321,28 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         prestage_.fork       = prestage_events_[0];
         prestage_.join       = prestage_events_[1];
         prestage_.stream     = prestage_stream_;
+        // None for a block that computes no experts in a prompt's call: nobody would take the
+        // copies, and the next round's graph would read the staging while they write it.
+        const std::size_t computed = layers_.size() - std::min(keys_only, layers_.size());
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             auto* w          = layers_[i].weights;
             w->prestage      = &prestage_;
-            w->prestage_next = i + 1 < layers_.size() ? layers_[i + 1].weights : nullptr;
+            w->prestage_next = i + 1 < computed ? layers_[i + 1].weights : nullptr;
         }
     }
     // The device-side cache (ops::MoeDeviceCache): a staged call admits the misses it copies,
-    // CLOCK picks the slot.
+    // the coldest expert's slot takes them.
     if (slot_count_ > 0) {
-        std::size_t ints = 0, bytes = 0;
+        std::size_t ints = 0;
         for (const auto& l : layers_) {
             ints += static_cast<std::size_t>(l.experts) + l.expert_of.size() + 1;
-            bytes += l.expert_of.size();
         }
-        clock_ints_  = DeviceBuffer(ints * sizeof(int));
-        clock_bytes_ = DeviceBuffer(std::max<std::size_t>(bytes, 1));
-        CUDA_CHECK(cudaMemset(clock_bytes_.p, 0, clock_bytes_.bytes));
+        books_ = DeviceBuffer(ints * sizeof(int));
+        heat_  = DeviceBuffer(expert_count_ * sizeof(float));
+        CUDA_CHECK(cudaMemset(heat_.p, 0, heat_.bytes));
         dev_caches_.reserve(layers_.size());
-        auto* ip = static_cast<int*>(clock_ints_.p);
-        auto* bp = static_cast<unsigned char*>(clock_bytes_.p);
+        auto* ip   = static_cast<int*>(books_.p);
+        auto* heat = static_cast<float*>(heat_.p);
         for (auto& l : layers_) {
             ops::MoeDeviceCache c;
             c.slots   = static_cast<int>(l.expert_of.size());
@@ -333,17 +354,17 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             CUDA_CHECK(cudaMemcpy(ip, l.expert_of.data(), l.expert_of.size() * sizeof(int),
                                   cudaMemcpyHostToDevice));
             ip += l.expert_of.size();
-            c.hand = ip;
+            c.routed = ip;
             CUDA_CHECK(cudaMemset(ip, 0, sizeof(int)));
             ip += 1;
-            c.ref = bp;
-            bp += l.expert_of.size();
+            c.heat = heat;
+            heat += l.experts;
             c.slot_base  = l.slot_base;
             c.slot_bytes = l.slot.bytes;
             std::ranges::copy(l.bank, c.bank);
             std::ranges::copy(l.slot.plane, c.plane);
             dev_caches_.push_back(c);
-            l.weights->device_cache = &dev_caches_.back();
+            l.weights->device_cache = l.device_cache = &dev_caches_.back();
         }
     }
     // The fills and uploads above run on the legacy stream at load; settle them before any
@@ -357,6 +378,41 @@ ExpertCache::~ExpertCache() {
         if (e != nullptr) { (void)cudaEventDestroy(e); }
     }
     if (prestage_stream_ != nullptr) { (void)cudaStreamDestroy(prestage_stream_); }
+}
+
+// The bytes of every expert's planes.
+std::size_t ExpertCache::planes_bytes() const noexcept {
+    std::size_t bytes = 0;
+    for (const Layer& l : layers_) {
+        for (const std::size_t plane : l.slot.plane) {
+            bytes += static_cast<std::size_t>(l.experts) * plane;
+        }
+    }
+    return bytes;
+}
+
+// Room for every expert: the banks lie on the Device as they do in host memory, and a call reads
+// them as a model's that was never offloaded. In slots each call would look its experts up and
+// launch the staging of none (RTX 4070 Ti, Qwen3.6-35B UD-IQ2_XXS, a token: 4.34 ms for 4.04).
+void ExpertCache::place_banks(const artifact::MaterializedArtifact* backing) {
+    slot_count_ = expert_count_;
+    slot_bytes_ = planes_bytes();
+    // A plane begins on 256 bytes.
+    arena_   = DeviceBuffer(slot_bytes_ + 256 * ops::kExpertPlanes * layers_.size());
+    auto* at = static_cast<std::uint8_t*>(arena_.p);
+    for (const Layer& l : layers_) {
+        Weight* const banks[] = {&l.weights->gate_up, &l.weights->down, &l.weights->up};
+        for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
+            const std::size_t bytes = static_cast<std::size_t>(l.experts) * l.slot.plane[q];
+            if (bytes == 0) { continue; }
+            CUDA_CHECK(cudaMemcpy(at, l.bank[q], bytes, cudaMemcpyDefault));
+            Weight& bank                                                      = *banks[q / 3];
+            (q % 3 == 0 ? bank.qdata : q % 3 == 1 ? bank.qhigh : bank.scales) = at;
+            at += aligned(bytes);
+        }
+    }
+    place_divisors(backing);
+    CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 // An NVFP4 bank has a divisor per source matrix behind its scales, in host memory or in the file
@@ -423,7 +479,55 @@ void ExpertCache::fill_slot(const Layer& l, int expert, int slot) const {
     }
 }
 
+template <class F>
+void ExpertCache::lent_layers(const F& f) const {
+    for (const Layer& l : layers_) {
+        const auto at =
+            static_cast<std::size_t>(l.slot_base - static_cast<std::uint8_t*>(arena_.p));
+        if (at >= lent_) { break; }
+        const std::size_t count =
+            std::min(l.expert_of.size(), (lent_ - at + l.slot.bytes - 1) / l.slot.bytes);
+        if (count > 0) { f(l, static_cast<int>(count)); }
+    }
+}
+
+std::size_t ExpertCache::missed_bytes() const noexcept {
+    std::size_t bytes = 0;
+    if (slot_count_ == expert_count_) { return bytes; } // no slots (place_banks)
+    for (const Layer& l : layers_) {
+        bytes += (static_cast<std::size_t>(l.experts) - l.expert_of.size()) * l.slot.bytes;
+    }
+    return bytes;
+}
+
+DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
+    if (lent_ != 0) { throw std::logic_error("expert cache: its memory is lent already"); }
+    if (bytes == 0 || bytes > lendable_) { return {}; }
+    lent_ = bytes;
+    lent_layers([&](const Layer& l, int count) {
+        // A short call beside a wide one (a chat's turn ends between them) would copy experts into
+        // slots that hold the borrower's data.
+        l.device_cache->admit_assignments = 0;
+        ops::moe_lend(*l.weights, 0, count, stream);
+    });
+    return {arena_.p, bytes};
+}
+
+void ExpertCache::take_back(cudaStream_t stream) {
+    lent_layers([&](const Layer& l, int count) {
+        ops::moe_take_back(*l.weights, 0, count, stream);
+        l.device_cache->admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+    });
+    lent_ = 0;
+}
+
 void ExpertCache::between_rounds(cudaStream_t stream) {
+    if (stats_host_ == nullptr) { return; } // no call is staged (place_banks)
+    if (prestage_.pending != nullptr) {
+        // A prompt call that ended early, or one of a request without the drafter.
+        CUDA_CHECK(cudaStreamWaitEvent(stream, prestage_.join, 0));
+        prestage_.pending = nullptr;
+    }
     ++round_;
     // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
     // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.

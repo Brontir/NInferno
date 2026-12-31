@@ -206,6 +206,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                                         {l.router, l.selection_bias, l.shared_up, l.shared_down,
                                          l.up, l.down},
                                         "mlp/experts");
+                layer.moe->offloaded = offload.mapped;
                 break;
             }
             }
@@ -220,7 +221,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             if (layer.moe) { offloaded.push_back(&*layer.moe); }
         }
         model->expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, backing.materialized,
                               {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
     return model;

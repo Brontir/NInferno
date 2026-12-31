@@ -8,6 +8,7 @@
 #include "models/qwen3_5/program/planning/neutral_frontier.h"
 #include "models/qwen3_5/program/planning/prefill_exact.h"
 #include "models/qwen3_5/program/planning/rebuild_work.h"
+#include "models/qwen3_5/program/lent_prompt.h"
 #include "models/qwen3_5/program/planning/prefill_unit.h"
 #include "models/qwen3_5/execution/prefill_calls.h"
 #include "models/qwen3_5/program/planning/graph_profiles.h"
@@ -602,6 +603,39 @@ void test_joined_prefill_calls() {
 // stops between two frontiers does so whole grid steps after the last one, none is narrow but at a
 // capture or the prompt's end, and the calls are no more than one a chunk of every segment between
 // two frontiers, as the admission plan projects.
+// The width whose calls copy the fewest bytes, the lent experts' two copies among them.
+void test_lent_width() {
+    namespace qd               = ninferno::models::qwen3_5::detail;
+    constexpr std::size_t kGiB = std::size_t{1} << 30;
+    const std::vector<qd::LentWidth> widths{
+        {8192, 0, kGiB}, {16384, 0, 2 * kGiB}, {32768, 0, 3 * kGiB}};
+    const auto chosen = [&](std::size_t missed, std::size_t lendable, std::uint32_t tokens) {
+        const qd::LentWidth* w =
+            qd::lent_width(widths, {.missed_bytes = missed}, lendable, 4096, tokens);
+        return w == nullptr ? 4096U : w->tokens;
+    };
+    expect(chosen(7 * kGiB, 10 * kGiB, 4096) == 4096,
+           "one call of the start's chunk lends nothing");
+    expect(chosen(7 * kGiB, 10 * kGiB, 8000) == 8192, "one wide call for two");
+    expect(chosen(7 * kGiB, 10 * kGiB, 30000) == 32768, "one wide call for eight");
+    // Two of 16384 copy 2 x (7 + 4) GiB, one of 32768 7 + 6.
+    expect(chosen(7 * kGiB, 2 * kGiB, 30000) == 16384, "no wider than the cache can lend");
+    expect(chosen(7 * kGiB, kGiB / 2, 30000) == 4096, "a cache too small lends nothing");
+    // 2 GiB are saved, and 2 x 1 GiB more are copied.
+    expect(chosen(2 * kGiB, 10 * kGiB, 8000) == 4096,
+           "a cache that holds nearly all lends nothing");
+    expect(chosen(0, 10 * kGiB, 30000) == 4096, "with every expert in the cache there is no copy");
+    // Qwen4 35B UD-IQ3_XXS, half of its experts in the cache, over one link: an RTX 3060 reads a
+    // prompt so slowly that every copy is hidden, an RTX 4070 Ti does not.
+    const auto on_board = [&](double prompt_rate) {
+        return qd::lent_width(
+            widths, {.missed_bytes = 7 * kGiB, .link_rate = 23.6e9, .prompt_rate = prompt_rate},
+            10 * kGiB, 4096, 8000);
+    };
+    expect(on_board(2540) == nullptr, "copies that the computing hides are not worth saving");
+    expect(on_board(9085) == &widths[0], "copies that stand out are");
+}
+
 void test_joined_calls_on_segment_grid() {
     namespace ex = q36::execution;
     const std::array<std::uint32_t, 3> turn{100, 140, 1000};
@@ -1137,6 +1171,7 @@ int main() {
     test_rebuild_work_prompt_frontier_boundary();
     test_staged_prefill_unit_end();
     test_joined_prefill_calls();
+    test_lent_width();
     test_joined_calls_on_segment_grid();
     test_prefill_calls_on_segment_grid();
     test_neutral_prefill_frontier();
