@@ -117,6 +117,7 @@ gated_delta_net::gdn_mix_record_kernel<.*> 40,48,56,176,180,196,200,?
 # The packed entry uses the same MixCall and reads only these same parameters before the wait.
 # The indirect state address still follows the initial slot. A padded row skips its state read.
 gated_delta_net::gdn_mix_packed_kernel<.*> 40,48,56,176,180,196,200,?
+gated_delta_net::gdn_mix_record_short_kernel<.*> 40,48,56,176,180,196,200,?
 
 # Mamba2 decode (mamba2.cu). conv_kernel launches as a programmatic dependent of a releasing input
 # projection (mamba2_conv's join_previous) and waits before it reads x (0, ldx 8): the weights (16),

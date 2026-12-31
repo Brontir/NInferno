@@ -5,6 +5,8 @@ follows rules derived from chip facts; measurements check those rules rather tha
 needed a judgement call, or a measurement disagreed with the model, the reasoning is recorded here under
 a stable number. Source comments cite these entries as `DECISIONS <n>`.
 
+**New entries are files of their own in [decisions/](decisions/README.md)**, not lines at the end of this log.
+
 Entries 29-53 are summaries; 54 onwards are kept as written at the time, including the open questions.
 Dates are 2026. Card names refer to the lab's own GPUs (see [docs/performance](../performance/README.md)).
 The fit scripts these entries mention live in [`tools/fits`](../../tools/fits/). Measurement scripts named
@@ -14242,7 +14244,7 @@ The rule asks for about 9 extra tokens on the first and 5 on the second, where 2
 | Qwen3.8 27B UD-IQ2_XXS, RTX 5090 and 3090 | DFlash2, 14 % | DFlash2 | DFlash2 |
 | Qwen4 35B UD-IQ3_XXS, RTX 5090 and 3090 | level | MTP | MTP |
 
-The mix finds the faster one in all eight that have one, the thinking section in four. With decision 320's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
+The mix finds the faster one in all eight that have one, the thinking section in four. With decision 354's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
 
 **The moved starts themselves,** six drawn before any was served: master against this rule, one request always in flight, 24 prompts of six kinds, thinking on, answers of 256 tokens, two servers a side in the order A B B A:
 
@@ -14263,7 +14265,7 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 
 **The plans.** 28 ways to ask for a model, ten boards, one, two, four and eight requests: 29 of 1,120 move, all at one request, all from DFlash or DFlash2 to MTP: Qwen3.5 4B and 9B on most boards, 35B MTP on two, its NVFP4 on the RTX 5090, and Qwen3.8 27B's own pick of a file on the RTX 4090.
 
-**With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
+**With 354 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 354 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
 
@@ -14789,7 +14791,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 | no flag, all weights on the board | 3.295, 3.301, 3.301 | 3.134, 3.133 | -5.0 % |
 | `--expert-offload auto`, every expert held | 3.463, 3.401, 3.405 | 3.294, 3.312, 3.234 | -4.2 % |
 
-**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart.
+**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart. The 4 us belong to that chain and are no general price: the zeroes under the attention layers, taken away later (below), gave 1 us each.
 
 **No other model has it.** Nano alone brings its scores; the others route inside the Op, whose way did not change: the router's 76 other kernels in two object files are the same to the byte. Nor are there other places like it in the most used models. Memory nodes in the graph of a plain round on the RTX 4090: Qwen3.6 35B 1, Qwen4 35B 3, Gemma 4 26B 2, gpt-oss 20B 2.
 
@@ -14797,7 +14799,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 
 **Checked.** `ninferno_moe_projected_test`: 1 to 4,097 tokens, ties, the refusals of a missing input, a wrong shape and a router with a bias.
 
-**What is left.** Eight layers with attention still zero their output before they add to it.
+**What was left, and is done.** Eight layers with attention zeroed their output and then added to it. The output projection writes every row, so it stores now. RTX 5090, three servers a form in turned order: 3.131 to 3.123 ms a token, -0.25 %, the same texts.
 
 **What would reverse it.** Nothing foreseen: it is work left out.
 

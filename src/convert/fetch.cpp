@@ -35,6 +35,7 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
@@ -2761,21 +2762,27 @@ GgufHeader fetch_gguf_model_header(const std::string& spec, const FetchOptions& 
     return out;
 }
 
-std::map<std::string, std::uint64_t>
-safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
-                        const std::function<bool(const std::string&)>& keep) {
-    std::map<std::string, std::uint64_t> out;
+void visit_safetensors(
+    const FetchPlan& plan, const FetchOptions& options,
+    const std::function<void(const std::string&, const std::string&, std::uint64_t)>& visit) {
     const auto root     = options.cache.empty() ? default_hub_cache() : options.cache;
     std::string commit  = plan.commit;
     const auto hub      = make_hub(options, commit);
-    const auto snapshot = hub->cache_dir(root, plan.repo) / "snapshots" / plan.commit;
-    std::optional<Listing> listing;
+    const auto cache    = hub->cache_dir(root, plan.repo);
+    const auto snapshot = cache / "snapshots" / plan.commit;
+    // What was read from the hub is kept beside the commit's conversions, as GgufHeaders are: a
+    // commit's files do not change.
+    const auto kept = names_commit(plan.commit)
+                          ? cache / "ninferno" / plan.commit / "safetensors_headers.v1"
+                          : fs::path();
+    Listing listing;
+    std::once_flag listed;
     // A header's bytes from `begin`: the remote file by HTTP range requests.
     const auto remote = [&](const std::string& path) {
-        if (!listing) { listing = hub->list(plan.repo, plan.commit); }
-        const auto file = std::find_if(listing->files.begin(), listing->files.end(),
+        std::call_once(listed, [&] { listing = hub->list(plan.repo, plan.commit); });
+        const auto file = std::find_if(listing.files.begin(), listing.files.end(),
                                        [&](const RemoteFile& f) { return f.path == path; });
-        if (file == listing->files.end()) {
+        if (file == listing.files.end()) {
             throw std::runtime_error(plan.repo + "@" + plan.commit + ": no " + path);
         }
         const auto resolved = hub->resolve(plan.repo, plan.commit, *file);
@@ -2797,40 +2804,86 @@ safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
             throw std::runtime_error(plan.repo + "/" + path + ": a header of " +
                                      std::to_string(bytes) + " bytes");
         }
-        return nlohmann::json::parse(read(8, bytes));
+        return read(8, bytes);
     };
-    for (const auto& path : plan.files) {
-        if (!ascii_lower(path).ends_with(".safetensors")) { continue; }
-        nlohmann::json header;
+    std::vector<std::string> paths;
+    std::copy_if(plan.files.begin(), plan.files.end(), std::back_inserter(paths),
+                 [](const auto& path) { return ascii_lower(path).ends_with(".safetensors"); });
+    std::vector<nlohmann::json> headers(paths.size());
+    const auto read_header = [&](std::size_t i) {
+        const auto& path = paths[i];
+        auto& header     = headers[i];
         const auto local = snapshot / path;
         bool read_here   = false;
         if (fs::exists(local)) {
             // A shard cut short (an interrupted download) is read from the hub instead.
             try {
-                header = header_of(path, [local](std::uint64_t begin, std::uint64_t bytes) {
-                    std::string data(static_cast<std::size_t>(bytes), '\0');
-                    std::ifstream stream(local, std::ios::binary);
-                    stream.seekg(static_cast<std::streamoff>(begin));
-                    stream.read(data.data(), static_cast<std::streamsize>(data.size()));
-                    data.resize(static_cast<std::size_t>(stream.gcount()));
-                    return data;
-                });
+                header = nlohmann::json::parse(
+                    header_of(path, [local](std::uint64_t begin, std::uint64_t bytes) {
+                        std::string data(static_cast<std::size_t>(bytes), '\0');
+                        std::ifstream stream(local, std::ios::binary);
+                        stream.seekg(static_cast<std::streamoff>(begin));
+                        stream.read(data.data(), static_cast<std::streamsize>(data.size()));
+                        data.resize(static_cast<std::size_t>(stream.gcount()));
+                        return data;
+                    }));
                 read_here = true;
             } catch (const std::exception&) {}
         }
-        if (!read_here) { header = header_of(path, remote(path)); }
-        for (const auto& [name, tensor] : header.items()) {
-            if (name == "__metadata__" || (keep && !keep(name))) { continue; }
+        std::string name = path;
+        std::replace(name.begin(), name.end(), '/', '#');
+        const auto own = kept / (name + ".header");
+        if (!read_here && !kept.empty() && fs::exists(own)) {
+            try {
+                std::ifstream stream(own, std::ios::binary);
+                header    = nlohmann::json::parse(stream);
+                read_here = true;
+            } catch (const std::exception&) {} // read again
+        }
+        if (!read_here) {
+            const std::string text = header_of(path, remote(path));
+            header                 = nlohmann::json::parse(text);
+            if (!kept.empty()) {
+                try {
+                    fs::create_directories(kept);
+                    write_file_atomic(own, text);
+                } catch (const std::exception&) {} // not kept
+            }
+        }
+    };
+    // Several at a time: one after another a large checkpoint's took 27 s on a slow line.
+    constexpr std::size_t kAtOnce = 8;
+    std::atomic<std::size_t> next{0};
+    std::vector<std::future<void>> readers;
+    for (std::size_t t = 0; t < std::min(kAtOnce, paths.size()); ++t) {
+        readers.push_back(std::async(std::launch::async, [&] {
+            for (std::size_t i = next++; i < paths.size(); i = next++) { read_header(i); }
+        }));
+    }
+    for (auto& reader : readers) { reader.get(); }
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        for (const auto& [name, tensor] : headers[i].items()) {
+            if (name == "__metadata__") { continue; }
             const auto& span  = tensor.at("data_offsets");
             const auto first  = span.at(0).get<std::uint64_t>();
             const auto last   = span.at(1).get<std::uint64_t>();
             if (last < first) {
-                throw std::runtime_error(plan.repo + "/" + path + ": " + name +
+                throw std::runtime_error(plan.repo + "/" + paths[i] + ": " + name +
                                          " ends before it starts");
             }
-            out[tensor.at("dtype").get<std::string>()] += last - first;
+            visit(name, tensor.at("dtype").get<std::string>(), last - first);
         }
     }
+}
+
+std::map<std::string, std::uint64_t>
+safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
+                        const std::function<bool(const std::string&)>& keep) {
+    std::map<std::string, std::uint64_t> out;
+    visit_safetensors(plan, options,
+                      [&](const std::string& name, const std::string& dtype, std::uint64_t bytes) {
+                          if (!keep || keep(name)) { out[dtype] += bytes; }
+                      });
     return out;
 }
 

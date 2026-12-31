@@ -143,6 +143,8 @@ struct DrafterPlan {
     [[nodiscard]] nlohmann::json to_json() const;
 };
 
+// Whether a checkpoint's tensor is one of its own MTP layers' (mtp.*).
+[[nodiscard]] bool mtp_tensor(const std::string& name);
 // Whether a safetensors index (model.safetensors.index.json) lists MTP layers (mtp.*): the
 // weights, not config.json's declaration, say whether a checkpoint has them (a fine-tune saved
 // without them keeps mtp_num_hidden_layers).
