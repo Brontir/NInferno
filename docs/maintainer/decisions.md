@@ -14002,6 +14002,6 @@ Those are Qwen3.6 35B NVFP4 on an RTX 5070 Ti, Qwen4 35B UD-IQ2_XXS on an RTX 40
 
 Each number is one server. Of the starts that decide otherwise than before none loses more than 1 % on the mean of its four loads. Gemma 4 26B NVFP4 on the RTX 4090 reads 1.4 % less with the same depths and the same bounds, so that much is scatter. By the price the starts with the drafter serve 0.89, 0.94, 0.96, 0.97 and 1.01 of those without (Qwen3.6 at auto and at 7,000 MiB, Nemotron at 8,000 and 16,000, Qwen4 on the RTX
 4090 at 6,000); served, 0.89, 0.95, 0.95, 1.00 and 1.01. A server for several requests can give up some speed at one for what it gains from two on; one for a single request, the default, weighs that one alone. One chat at a time scatters by
-some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 against 154 with the same two drafts in another run. Open: Qwen4 UD-IQ2_XXS, whose tokens a round are its sibling's record and too high (#2317).
+some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 against 154 with the same two drafts in another run. Qwen4 UD-IQ2_XXS was served here from its upload of 4 December, whose MTP block Qwen replaced three days later: at three drafts it brings 2.42 tokens a round in mathematics where the present file brings 3.20 (#2317). So its rows show less for the drafter than a start of today's file has.
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
