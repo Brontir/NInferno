@@ -256,9 +256,18 @@ struct MoeWeights {
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
 /// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
 /// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
-/// its bytes there. Throws for a layout an expert is not one run of per plane.
+/// its bytes there, but for the scales of a bank whose experts share scale tiles
+/// (moe_shares_scale_tiles). Throws for a layout an expert is not one run of per plane.
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
                                                                 std::int32_t experts);
+
+/// Whether the experts of an NVFP4 bank end inside a scale tile of 128 rows (Nemotron 3.5's have
+/// 1,856): the tile holds the scales of two, and neither moves alone. Its scales for that, every
+/// expert's in tiles of its own, the last one filled up: moe_expert_plane_bytes says how many, and
+/// moe_own_scale_tiles writes them to host memory, expert after expert, from those of the bank.
+[[nodiscard]] bool moe_shares_scale_tiles(const Weight& bank, std::int32_t experts) noexcept;
+void moe_own_scale_tiles(const Weight& bank, std::int32_t experts, const std::uint8_t* scales,
+                         std::uint8_t* out);
 
 /// A staged or cached expert of a layer: one expert's bytes in each of its planes
 /// (moe_expert_plane_bytes of the layer's banks) and where each starts, on a 256-byte boundary.
