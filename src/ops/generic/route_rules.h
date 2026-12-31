@@ -616,13 +616,18 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "gives at every width",
      ""},
     {"kVoltaBf16MaxTokens", Basis::Measured, "generic_gemm_internal.h",
-     "inline constexpr std::int32_t kVoltaBf16MaxTokens = 32;", 32, "gv100:80sm", "Quadro GV100",
-     "17..32 columns, every route timed on nine shapes of 128..8192 rows: the register MMA ahead "
-     "of "
-     "the decoded copy on CUTLASS at every one, 1.07x (8192 x 2048, 32 columns) to 6x (128 x "
-     "2048); "
-     "nothing was timed past 32",
+     "inline constexpr std::int32_t kVoltaBf16MaxTokens = 64;", 64, "gv100:80sm", "Quadro GV100",
+     "the widest round of eight requests; 17..32 columns, every route timed on nine shapes of "
+     "128..8192 rows, and three shapes traced in served rounds of 48",
      ""},
+    {"kVoltaBf16Tiles", Basis::Measured, "generic_gemm_internal.h",
+     "inline constexpr double kVoltaBf16Tiles    = 550.0;", 550, "gv100:80sm", "Quadro GV100",
+     "the tiled route's 66 us of chain at K = 2048 less the register MMA's first wave of 16, at 11 "
+     "tiles a us: nine shapes of 128..8192 rows at 32 columns",
+     ""},
+    {"kVoltaBf16RowTiles", Basis::Measured, "generic_gemm_internal.h",
+     "inline constexpr double kVoltaBf16RowTiles = 0.2;", 0.2, "gv100:80sm", "Quadro GV100",
+     "the tiled route's 0.018 us a row for its copy of the weight, at the same 11 tiles", ""},
     // --- The vector kernel's verify widths ---
     {"kVecRuleMaxTokens", Basis::PlacedBetweenMeasured, "generic_select.cpp",
      "constexpr std::int32_t kVecRuleMaxTokens = 4;", 4,
