@@ -47,7 +47,8 @@ class ExpertCache {
 public:
     // `layers`: the MoE layers whose banks are mapped host memory; each gets its tables, staging
     // and device cache attached. `bytes`: the VRAM the slots take (the same share of
-    // every layer's experts, whole ones). `cpu`: the CPU computes a share of a staged call's misses
+    // every layer's experts, whole ones); where that is all of them, the banks themselves lie there
+    // and no call is staged. `cpu`: the CPU computes a share of a staged call's misses
     // (EngineOptions:: expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds
     // without CPU dots). Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
     // `backing`: the artifact a layer's banks were bound from; a layer whose banks it left in the
@@ -106,6 +107,8 @@ private:
     void lent_layers(const F& f) const;
     void write_entry(std::vector<const std::uint8_t*>& tables, int layer, int expert) const;
     void fill_slot(const Layer& l, int expert, int slot) const;
+    [[nodiscard]] std::size_t planes_bytes() const noexcept;
+    void place_banks(const artifact::MaterializedArtifact* backing);
     void place_divisors(const artifact::MaterializedArtifact* backing);
 
     std::vector<Layer> layers_;
