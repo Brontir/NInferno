@@ -1192,11 +1192,13 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         if (workspace == nullptr) {
             throw std::invalid_argument("generic FP8 block requires caller workspace");
         }
+#ifndef NINFERNO_WITHOUT_NVFP4
         if (fp8_row_scaled(w.qtype)) {
             launch_fp8_row_a8(route.schedule, call.epilogue, args,
                               w.qtype == QType::FP8_E4M3FN_ROW_F32, workspace, stream);
             return;
         }
+#endif
         launch_fp8_block_a8(call.epilogue, args, workspace, stream);
         return;
     case Family::RingMma:

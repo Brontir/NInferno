@@ -589,7 +589,7 @@ void check_known() {
         // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run
         // (alone, the table's band of 16-bit routes)
         {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-            "route-table", "borrowed"},
+            "route-table", "measured"},
         {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
             "rmma-rule"},
     };
@@ -605,8 +605,8 @@ void check_known() {
     if (ops::detail::kNativeNvfp4) {
         const std::string got =
             known_source({"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096,
-                          true, 0, "", "", "fp8b.128x256"});
-        if (got != "fp8-block-rule route=fp8b.128x256") {
+                          true, 0, "", "", "fp8b.128x128"});
+        if (got != "fp8-block-rule route=fp8b.128x128") {
             fail("FP8 beside W4A4 matrices, T=4096: answered by '" + got + "'");
         }
     }

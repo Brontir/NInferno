@@ -21,11 +21,6 @@
 
 namespace ninferno::ops::detail::generic {
 
-#ifdef NINFERNO_WITHOUT_NVFP4
-void launch_fp8_row_a8(int, Epilogue, const GemmArgs&, bool, WorkspaceArena*, cudaStream_t) {
-    throw std::logic_error("generic FP8 row tile: not in a build without the W4A4 kernels");
-}
-#else
 namespace {
 
 constexpr int kQuantThreads = 256;
@@ -172,6 +167,5 @@ void launch_fp8_row_a8(int schedule, Epilogue epilogue, const GemmArgs& a, bool 
     note_fp8_block_a8_call();
     tile(x);
 }
-#endif
 
 } // namespace ninferno::ops::detail::generic
