@@ -75,6 +75,19 @@ int check_kld() {
                         "KLD aggregate quantiles");
     failures += require(near(a.top1_agreement(), 2.0 / 3.0), "top-1 agreement");
     failures += require(near(a.ppl_ratio(), std::exp(0.5 / 3.0)), "PPL ratio");
+    const std::vector<ninferno::TokenId> listed{7, 3, 9, -1};
+    const std::vector<float> of_listed{-0.25F, -2.0F, -4.0F,
+                                       -std::numeric_limits<float>::infinity()};
+    failures += require(pp::token_gap(listed, of_listed, 7) == 0.0 &&
+                            near(pp::token_gap(listed, of_listed, 9), 3.75) &&
+                            near(pp::token_gap(listed, of_listed, 8), 3.75),
+                        "the gap of a listed token, and at least the last one's of another");
+    pp::KldAggregate c, d;
+    c.worst = {.gap = 1.0, .stream = "a", .position = 4};
+    d.worst = {.gap = 3.5, .stream = "b", .position = 2};
+    c.add(d);
+    failures += require(c.worst.gap == 3.5 && c.worst.stream == "b" && c.worst.position == 2,
+                        "the worst token of two aggregates");
 
     const std::vector<ninferno::TokenId> tokens{5, 9, 2};
     failures +=

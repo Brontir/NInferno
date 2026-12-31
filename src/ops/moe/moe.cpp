@@ -529,6 +529,23 @@ MoeRouterKernel router_kernel(const MoeWeights& w, const Geometry& g, const MoeP
     return MoeRouterKernel::RegisterMma;
 }
 
+// The tile of a wide plan's router: the fewest columns (8, 32 or 64) whose grid takes at most half
+// the SMs (decision 342). A CTA multiplies every column of its tile, and a router has few rows: at
+// 44 tokens and 256 experts the 64 columns made four CTAs on the 128 SMs of an RTX 4090, 20 columns
+// of each empty. The three tiles sum in one order (WarpsK 1), so a token's logits do not depend on
+// the choice.
+int router_tile(const Geometry& g, int schedule, std::int32_t tokens) {
+    if (schedule != kPrefillSchedule) { return schedule; }
+    for (const int narrow : {3, 4}) {
+        const auto s = schedule_info(narrow);
+        if (2 * div_up(g.experts, s.rows_per_cta()) * div_up(tokens, s.tokens_per_cta()) <=
+            device_class().sms) {
+            return narrow;
+        }
+    }
+    return schedule;
+}
+
 template <class Arena>
 Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int32_t tokens,
                    const MoePlan& p) {
@@ -1525,9 +1542,10 @@ void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geome
                               stream);
         return;
     }
-    const auto schedule = schedule_info(p.router_schedule);
+    const int tile      = router_tile(g, p.router_schedule, t);
+    const auto schedule = schedule_info(tile);
     launch_gemm(
-        generic::codec_of(w.router), false, Stage::Router, p.router_schedule, args,
+        generic::codec_of(w.router), false, Stage::Router, tile, args,
         dim3(blocks(g.experts, schedule.rows_per_cta()), blocks(t, schedule.tokens_per_cta())),
         stream);
 }

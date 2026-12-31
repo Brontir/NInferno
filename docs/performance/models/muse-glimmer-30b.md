@@ -2,6 +2,8 @@
 
 [`meta-models/Muse-Glimmer-30B`](https://huggingface.co/meta-models/Muse-Glimmer-30B) · dense decoder, 30B · [all GPUs and models](../README.md)
 
+Muse Glimmer 1.5 NVFP4: `--activations fast` reads a prompt with four-bit activations. Its answers' distributions are 0.0165 nats (KL, the mean of a token) from `exact`'s, and the first token of a prompt of 8,600 tokens takes 1.02 s on an RTX 5090. With `--prefill-route a16` it is 0.0004 nats and 3.56 s.
+
 Measured with [`unsloth/Muse-Glimmer-30B-GGUF`](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF). Fine-tunes and other checkpoints of the same architecture run the same way.
 
 Tokens per second, each column at its best setting: one stream, all streams (superscript = concurrent streams), prefill of a 24K-token prompt, one stream after it.

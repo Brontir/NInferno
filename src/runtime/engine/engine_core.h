@@ -1006,6 +1006,7 @@ private:
                                       : request->output.reasoning_tokens();
         result.reasoning_span_tokens   = request->output.reasoning_span_tokens();
         result.finish_reason           = reason;
+        result.preemptions             = request->preemptions;
         result.matched_stop_string     = request->output.matched_stop_string();
         result.timings.prepare_seconds = request->prepare_seconds;
         if (request->begin) {
@@ -2459,6 +2460,7 @@ private:
         request->model_state            = EngineRequestState::Waiting;
         request->deadline               = Clock::time_point::max();
         request->resumed                = true;
+        ++request->preemptions;
         std::fprintf(stderr,
                      "[engine] KV leases cannot grow: the request of lane %u leaves its lane "
                      "after %zu tokens and resumes later\n",
