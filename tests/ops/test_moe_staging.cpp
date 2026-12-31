@@ -80,7 +80,6 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         a.cache.bank[0]  = static_cast<Entry>(bank.p);
         a.cache.bank[3]  = a.cache.bank[0] + 32;
         a.cache.plane[0] = a.cache.plane[3] = kSlot;
-        a.cache.admit_assignments           = 0;
     }
     if (pre) {
         moe::launch_prestage(a, static_cast<int*>(map.p), 4, device.stream);
@@ -132,7 +131,7 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         moe::launch_stage(a, 4, false, device.stream);
         device.synchronize();
         std::vector<unsigned long long> counters(8);
-        const int offset = a.assignments <= a.cache.admit_assignments ? 0 : 4;
+        const int offset = a.admits ? 0 : 4;
         ++counters[offset];
         for (int e = 0; e < experts; ++e) {
             if (!count[e]) continue;
@@ -293,6 +292,7 @@ void check_heat(DeviceContext& device, int slots = 9) {
     a.chunks[0] = a.chunks_per_expert = 1;
     a.tables[0]                       = static_cast<const Entry*>(table.p);
     a.tables[1]                       = a.tables[0] + 3 * experts;
+    a.admits                          = true;
     a.cache.slots                     = slots;
     a.cache.bank[0]                   = banked;
     a.cache.plane[0] = a.cache.slot_bytes = 16;
