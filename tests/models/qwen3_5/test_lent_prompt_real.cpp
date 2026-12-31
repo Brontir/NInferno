@@ -29,9 +29,9 @@ std::vector<std::vector<ninferno::TokenId>> answers(const char* artifact, std::u
     options.context_cache.enabled   = false;
     options.expert_offload          = ninferno::ExpertOffload::Fixed;
     options.expert_cache_mib        = cache_mib;
-    // The same bytes at every width of a call.
+    // The same bytes at every width of a call, in keys that Qwen and Gemma both have.
     options.activations             = ninferno::ActivationMode::Exact;
-    options.kv_cache                = ninferno::KvCacheStorage::Int8Group64;
+    options.kv_cache                = ninferno::KvCacheStorage::Fp8E4M3Row256;
     options.prefill_chunk           = 2048;
     options.prefill_chunk_automatic = automatic;
     options.prefill_chunk_widens    = false;
