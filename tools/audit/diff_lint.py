@@ -29,6 +29,9 @@ Where it is not precise it warns; it fails only where a finding is near certain.
                    in a kernel source or a header one can read (include/ninferno/ops, src/ops): a change of
                    any Engine option, its comment too, would compile the kernels again. The enumerations they
                    need are in ninferno/option_enums.h.
+  host-infinity    (FAILS, exit 1) an added constexpr of INFINITY, HUGE_VALF or NAN in a .cu or .cuh file: MSVC's
+                   macro is a product that overflows, which no constant expression may hold, and the Windows
+                   build stops there (#2380). CUDART_INF_F of <math_constants.h> in a plain const does.
   dup-block        (WARNS) a run of >= 4 consecutive added non-blank lines that repeats in the same file
                    (other added lines or old content); only copies of 10+ lines, or a copy that is the
                    whole added run, are reported, on the later copy.
@@ -41,7 +44,7 @@ commit message of the PR.
 
 Usage: diff_lint.py [--base REF] [--head REV] [--exact]   (default: merge base with origin/master, HEAD)
        diff_lint.py --scan-tree [--head REV]   (bad-literal over every line of the tree, not a diff)
-Exit 1 on a bad-literal or engine-include finding.
+Exit 1 on a bad-literal, engine-include or host-infinity finding.
 """
 import argparse
 import os
@@ -962,6 +965,19 @@ def engine_includes(path, added):
             for num, line in added if ENGINE_API_RX.match(line) and ALLOW not in line]
 
 
+HOST_INFINITY_RX = re.compile(r"\bconstexpr\b[^;]*=[^;]*\b(?:INFINITY|HUGE_VALF|NAN)\b")
+
+
+def host_infinities(path, added):
+    """Added constants of the host's infinity macros in device code."""
+    if ext(path) not in {".cu", ".cuh"}:
+        return []
+    return [(path, num, "host-infinity", "MSVC cannot make this constant; take CUDART_INF_F of "
+             "<math_constants.h> in a plain const")
+            for num, line in added
+            if HOST_INFINITY_RX.search(line.split("//")[0]) and ALLOW not in line]
+
+
 # ---------------------------------------------------------------- driver
 
 def lint(diff_text, tree, allow=frozenset(), base=None):
@@ -982,6 +998,7 @@ def lint(diff_text, tree, allow=frozenset(), base=None):
         if lintable(path, LIT_CXX_EXT | {".py"}) and d["added"]:
             findings += bad_literals(path, tree.read(path), {n for n, _ in d["added"]})
         findings += engine_includes(path, d["added"])
+        findings += host_infinities(path, d["added"])
     removed = [(p, d["removed"], d.get("old") or p) for p, d in files.items()]
     removed += [(p, [rows], p) for p, rows in parse_deleted(diff_text).items()]
     findings += removed_calls(tree, removed, allow, base)
