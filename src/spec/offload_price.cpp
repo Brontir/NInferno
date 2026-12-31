@@ -20,12 +20,12 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr OffloadMisses other = kOffloadMisses; // what nobody counted for a model
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.272, 3.07, 0.87, other.drafter, 0.343, 2.92}},
+        {"gemma4_text", {0.31, 2.86, 0.74, other.drafter, 0.343, 2.92}},
         {"inkling2_text", {0.384, 2.71, 0.49, other.drafter, other.copy_share, other.copy_power}},
         {"moe_decoder", {0.596, 2.25, 0.48, other.drafter, other.copy_share, other.copy_power}},
-        {"nemotron_h", {0.50, 1.40, 0.12, other.drafter, other.copy_share, other.copy_power}},
-        {"qwen3_5_moe_text", {0.38, 2.43, 0.39, 1.05, 0.529, 2.01}},
-        {"qwen4_moe_text", {0.254, 2.50, 0.36, 2.41, 1.17, 1.56}},
+        {"nemotron_h", {0.55, 1.65, 0.06, other.drafter, other.copy_share, other.copy_power}},
+        {"qwen3_5_moe_text", {0.39, 2.41, 0.31, 1.08, 0.529, 2.01}},
+        {"qwen4_moe_text", {0.25, 2.32, 0.35, 2.25, 1.17, 1.56}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -37,11 +37,10 @@ double offload_miss_share(double cache_fraction, const OffloadMisses& misses, st
                           double added) noexcept {
     const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
     if (lacks <= 0) { return 0; }
-    const double first = misses.share * std::pow(lacks, misses.power);
-    const double further =
-        kOffloadMissAdded * std::pow(lacks, kOffloadMissAddedPower * misses.power);
-    return std::min(1.0, std::pow(double(std::max(1, streams)), misses.growth) *
-                             ((1 - added) * first + added * further));
+    const double requests = std::max(1, streams);
+    const double further  = kOffloadMissAdded * std::pow(requests, kOffloadMissAddedGrowth);
+    return std::min(1.0, std::pow(requests, misses.growth) * misses.share *
+                             std::pow(lacks, misses.power) * ((1 - added) + added * further));
 }
 
 namespace {

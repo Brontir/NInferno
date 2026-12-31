@@ -45,8 +45,7 @@ int main() {
         expect(std::abs(offload_miss_share(0.416, kOffloadMisses, 4) / share -
                         std::pow(4.0, kOffloadMisses.growth)) < 1e-12 &&
                    std::abs(offload_miss_share(0.416, kOffloadMisses, 1, 1) -
-                            kOffloadMissAdded * std::pow(0.584, kOffloadMissAddedPower *
-                                                                    kOffloadMisses.power)) < 1e-12,
+                            kOffloadMissAdded * share) < 1e-12,
                "more requests: more misses; the rows of drafts at a rate of their own");
         expect(offload_misses("qwen4_moe_text").power > offload_misses("nemotron_h").power &&
                    offload_misses("nobody_counted").power == kOffloadMisses.power,
@@ -152,15 +151,14 @@ int main() {
                 return m->tokens_per_round() / joint.round_price_one.at(label) *
                        joint.joint_scale.at(label).at(4);
             };
-            // tools/spec/offload_law_mirror.py: 0.974, 0.946, 0.888. Four requests' misses grow
-            // less with the depth than one's (RTX 4090 6 GiB served, a d3 call's misses over a
-            // plain one's: 3.7 at C1, 3.2 at C4), so the price moves the joint scales less than the
-            // one-request gains.
+            // tools/spec/offload_law_mirror.py: 0.904, 0.858, 0.798. At depth 3 a call of Qwen4
+            // misses 3.6 times what a plain one does at one request and 3.4 times at four, half its
+            // experts held (tests/fixtures/round_cost/expert_misses.json).
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
             expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
                    "the bounds without the offload cap those with it");
-            expect(joint.joint_scale != before && std::abs(g1 - 0.974) < 0.01 &&
-                       std::abs(g2 - 0.946) < 0.01 && std::abs(g3 - 0.888) < 0.01,
+            expect(joint.joint_scale != before && std::abs(g1 - 0.904) < 0.01 &&
+                       std::abs(g2 - 0.858) < 0.01 && std::abs(g3 - 0.798) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
             // Where rounds choose their columns a round's price is over what they add to its tokens

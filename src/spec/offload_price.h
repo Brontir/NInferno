@@ -31,11 +31,12 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.38, 2.47, 0.44, 2.41, 1.17, 1.56};
-// The further rows of a request: drafts, half of which are not what the target answers, route to
-// experts that the cache holds less often.
-inline constexpr double kOffloadMissAdded      = 0.527;
-inline constexpr double kOffloadMissAddedPower = 0.921; // times the model's
+inline constexpr OffloadMisses kOffloadMisses{0.385, 2.37, 0.42, 2.25, 1.17, 1.56};
+// The further rows of a request: drafts, half of which are not what the target answers. Beside one
+// request they miss a little more often than its first row, beside several more: kOffloadMissAdded
+// C^kOffloadMissAddedGrowth times.
+inline constexpr double kOffloadMissAdded       = 1.273;
+inline constexpr double kOffloadMissAddedGrowth = 0.273;
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
@@ -68,9 +69,8 @@ struct OffloadPrice {
 // OffloadMisses::drafter times the target's first row.
 //
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
-// `added` of them are routed to by the further rows of the requests alone: C^growth
-// ((1 - added) share (1 - c)^power + added kOffloadMissAdded (1 - c)^(kOffloadMissAddedPower
-// power)), at most 1.
+// `added` of them are routed to by the further rows of the requests alone: C^growth share (1 -
+// c)^power ((1 - added) + added kOffloadMissAdded C^kOffloadMissAddedGrowth), at most 1.
 [[nodiscard]] double offload_miss_share(double cache_fraction,
                                         const OffloadMisses& misses = kOffloadMisses,
                                         std::int32_t streams = 1, double added = 0) noexcept;
