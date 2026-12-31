@@ -35133,7 +35133,7 @@
       }
     },
     {
-      "target": "f51f7340110329e897623338c9458544a88a76bfbc360808c847b8d8d0277a6c",
+      "target": "50d9ce5a6da381bbcfb31061cf73df94a90e6faf8efeddee379a9cb8f1501c6e,f51f7340110329e897623338c9458544a88a76bfbc360808c847b8d8d0277a6c",
       "target_repo": "unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9 UD-IQ2_XXS",
       "engine": "qwen3_5",
       "target_bits": 2.0,
@@ -36891,6 +36891,76 @@
                 "a16": true
               }
             ]
+          },
+          "mtp": {
+            "bytes": 266016768,
+            "params": 424699392,
+            "linears": [
+              {
+                "format": "gguf:Q4_K",
+                "n": 5120,
+                "k": 10240,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 5120,
+                "k": 17408,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q4_K",
+                "n": 17408,
+                "k": 5120,
+                "count": 2,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q6_K",
+                "n": 1024,
+                "k": 5120,
+                "count": 2,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q6_K",
+                "n": 5120,
+                "k": 6144,
+                "count": 1,
+                "head": false,
+                "expert": false
+              },
+              {
+                "format": "gguf:Q6_K",
+                "n": 12288,
+                "k": 5120,
+                "count": 1,
+                "head": false,
+                "expert": false
+              }
+            ],
+            "head": {
+              "bytes": 546304000,
+              "params": 1271398400,
+              "linears": [
+                {
+                  "format": "gguf:Q3_K",
+                  "n": 248320,
+                  "k": 5120,
+                  "count": 1,
+                  "head": true,
+                  "expert": false
+                }
+              ]
+            },
+            "rows": 1,
+            "per_draft": true
           }
         }
       }
