@@ -15,7 +15,8 @@ namespace ninferno::models::qwen3_5::execution {
 // A row whose own chain has less than this chance to hold ends it, whatever the others' do.
 inline constexpr float kRowChainFloor = 0.2F;
 
-// What draft step `step` reports of the frame's rows (MtpBatchContext::draft_choices).
+// What draft step `step` reports of the frame's rows: every MTP step does, for its draft is weighed
+// with the noise of the target's draw (DECISIONS 288, 359).
 [[nodiscard]] inline ops::DraftChoices step_choices(const qwen3_5::MtpDecodeState& rows,
                                                     std::uint32_t step) {
     static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
@@ -25,6 +26,22 @@ inline constexpr float kRowChainFloor = 0.2F;
             rows.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, batch}),
             rows.choices_arrived,
             {rows.sampling, rows.base_frontiers, i, qwen3_5::detail::kDraftNoise}};
+}
+
+// The drafts of a DFlash block without a selector, frame.draft_tokens of its first `batch` rows,
+// from the logits of `steps` columns a row: each is weighed as an MTP step's (step_choices).
+inline void block_drafts(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
+                         const qwen3_5::DFlashDecodeState& frame, std::int32_t steps,
+                         std::int32_t batch, WorkspaceArena& work, cudaStream_t stream) {
+    const std::int32_t columns = steps * batch;
+    Tensor drafts              = frame.draft_tokens.slice(1, 0, batch).view({columns});
+    auto scope                 = work.scope();
+    ops::DraftChoices choices{work.alloc(DType::I32, {ops::kDraftChoices, columns}),
+                              work.alloc(DType::FP32, {ops::kDraftChoices, columns}),
+                              frame.choices_arrived,
+                              {frame.sampling, frame.execution_frontiers.slice(0, 0, batch), 0,
+                               qwen3_5::detail::kDraftNoise, steps}};
+    ops::draft_choices(logits, rows, id_map, drafts, choices, work, stream);
 }
 
 // Runs draft(0), draft(1), ... to `depth` steps for the frame's rows. With a chain_floor each step

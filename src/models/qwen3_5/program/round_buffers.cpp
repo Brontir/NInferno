@@ -206,6 +206,8 @@ void complete_round_state_layout(LayoutBuilder& builder, RoundStateLayout& layou
                 add_tensor(builder, DType::I32, {16, columns}, "DFlash2 candidate ids");
             decode.proposal_q =
                 add_tensor(builder, DType::FP32, {16, columns}, "DFlash2 sampled proposal q");
+        } else {
+            decode.choices_arrived = i32(columns, "DFlash draft choice counters");
         }
         decode.append_positions = i32(columns, "DFlash append positions");
         decode.append_counts    = i32(batch, "DFlash append counts");
@@ -339,6 +341,7 @@ DFlashDecodeState::DFlashDecodeState(DeviceSpan backing, const DFlashDecodeState
     chain_columns    = layout.chain_columns.bind(backing);
     if (layout.candidate_ids) { candidate_ids = layout.candidate_ids->bind(backing); }
     if (layout.proposal_q) { proposal_q = layout.proposal_q->bind(backing); }
+    if (layout.choices_arrived) { choices_arrived = layout.choices_arrived->bind(backing); }
     proposal_ids               = layout.proposal_ids.bind(backing);
     proposal_positions         = layout.proposal_positions.bind(backing);
     append_positions           = layout.append_positions.bind(backing);

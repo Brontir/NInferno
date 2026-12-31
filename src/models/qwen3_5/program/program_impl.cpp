@@ -531,9 +531,12 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         CUDA_CHECK(
             cudaMemsetAsync(io.mtp->position.data, 0, io.mtp->position.bytes(), device.stream));
     }
-    if (io.mtp_decode) { // zero between a round's draft steps (ops::draft_choices)
-        const Tensor& arrived = io.mtp_decode->choices_arrived;
-        CUDA_CHECK(cudaMemsetAsync(arrived.data, 0, arrived.bytes(), device.stream));
+    // Zero between the calls of ops::draft_choices.
+    for (const Tensor* arrived :
+         {io.mtp_decode ? &io.mtp_decode->choices_arrived : nullptr,
+          io.dflash_decode ? &io.dflash_decode->choices_arrived : nullptr}) {
+        if (arrived == nullptr || arrived->data == nullptr) { continue; }
+        CUDA_CHECK(cudaMemsetAsync(arrived->data, 0, arrived->bytes(), device.stream));
     }
     if (!causal_scoring) {
         CUDA_CHECK(cudaMemsetAsync(token_counts.data, 0, token_counts.bytes(), device.stream));

@@ -83,6 +83,8 @@ struct BlockShape {
     std::int32_t places        = 0; // that it may tap: the forward's FeatureTap slots
     std::int32_t public_tokens = 0; // the ids a round may draft and accept
     std::vector<TokenId> suppressed_tokens; // but these (ModelTraits::suppressed_tokens)
+    // The target's scale and soft cap of its logits (ops::logit_softcap), 0: none.
+    float softcap = 0.0F, logit_multiplier = 1.0F;
 };
 
 // The state a drafter keeps (DrafterStateShape): `feature_rows` the rows of one pending feature

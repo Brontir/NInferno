@@ -29,7 +29,7 @@ semantics come from the target. Exact fields are parsed in
 | Sliding-window scalar S | 4096 | 2048 |
 | Norm epsilon / RoPE theta | `1e-6` / `1e7` | `1e-6` / `1e7` |
 | Dynamic convolution | — | Two taps, group width 16 |
-| Candidate selector | Per-position argmax | Top-16 conditional path, rank 256 |
+| Candidate selector | Per-position best token, weighed with the draw's noise | Top-16 conditional path, rank 256 |
 
 The current Engine accepts startup draft count K in `1..15` and concurrency B in `1..8`. The
 physical block width is `W=K+1`, containing one anchor and K masks. K is a runtime choice, not a
@@ -125,10 +125,11 @@ m = plain_rmsnorm(y, post_attention_norm)
 x_next = y + W_down(SiLU(W_gate m) * (W_up m))
 ```
 
-After final plain RMSNorm, the mask columns go through the selected proposal head. DFlash uses
-per-column argmax, either over public vocabulary rows of the full Text head or over the indexed
-proposal head followed by token-ID remapping. Thus its actual proposal q is a point mass, including
-when target sampling uses positive temperature.
+After final plain RMSNorm, the mask columns go through the selected proposal head: the public
+vocabulary rows of the full Text head, or the indexed proposal head with its token-ID map. DFlash
+drafts each column by itself (`ops::draft_choices`): a greedy row's draft is the argmax, a sampled
+row's the first of the column's eight likeliest tokens weighed with the noise of the target's draw
+(DECISIONS 288, 359). A target's scale and soft cap of its logits come before that.
 
 Changing W can change every proposal because attention is non-causal. A shorter block is not
 required to match the prefix of a longer block.

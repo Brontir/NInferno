@@ -177,20 +177,15 @@ auto mtp_decode_batch_body(MtpBatchContext& state, std::int32_t batch_size, std:
                                                   next);
                     std::swap(current, spare);
                 }
-                Tensor logits = fb.proposal_logits;
-                Tensor drafts = fb.next_drafts.slice(1, i, 1).view({batch_size});
-                // With its best tokens where the engine asks for them.
-                ops::DraftChoices choices;
-                if (state.draft_choices) { choices = step_choices(fb, step); }
-                card.mtp_propose_batch(current, logits, drafts,
-                                       state.draft_choices ? &choices : nullptr);
+                Tensor logits             = fb.proposal_logits;
+                Tensor drafts             = fb.next_drafts.slice(1, i, 1).view({batch_size});
+                ops::DraftChoices choices = step_choices(fb, step);
+                card.mtp_propose_batch(current, logits, drafts, &choices);
             });
         }
 
         ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                 state.draft_choices ? sizeof(qwen3_5::MtpDecodeEgress)
-                                                     : qwen3_5::kMtpDecodeChainEgressBytes,
-                                 state.execution.device.stream);
+                                 sizeof(qwen3_5::MtpDecodeEgress), state.execution.device.stream);
     };
 }
 

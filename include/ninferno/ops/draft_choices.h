@@ -14,13 +14,15 @@ namespace ninferno::ops {
 // The tokens a draft step reports for each row: its draft and the seven next best.
 inline constexpr std::int32_t kDraftChoices = 8;
 
-// The noise the target draws with where a step's drafts will stand (sampling.h): column b's draft
-// follows the token at place positions[b] + offset.
+// The noise the target draws with where a step's drafts will stand (sampling.h). A row has `steps`
+// columns, one after another: column b is step s = b % steps of row r = b / steps, and its draft
+// follows the token at place positions[r] + offset + s.
 struct DraftNoise {
-    const SamplingConfig* configs = nullptr; // [B], as sample()'s; null: none
-    Tensor positions;                        // I32 [B]
+    const SamplingConfig* configs = nullptr; // [B / steps], as sample()'s; null: none
+    Tensor positions;                        // I32 [B / steps]
     std::int32_t offset = 0;
     float weight        = 0.0F; // of the noise against the drafter's own probabilities
+    std::int32_t steps  = 1;
 };
 
 // What a draft step reports besides its draft: I32 and FP32 [kDraftChoices, B], and the Op's I32
@@ -45,8 +47,8 @@ struct DraftChoices {
  *   probabilities[r,b] = exp(logits[v_r,b]) / sum_{v < rows} exp(logits[v,b]);
  *   next[b]            = tokens[0,b], what argmax() and proposal_remap_token_ids() give.
  *
- * With choices.noise, a column whose configs[b].temperature T is positive reports the same eight
- * tokens weighed by what the target will draw: with E_r the noise of token v_r at that place
+ * With choices.noise, a column whose row's configs[r].temperature T is positive reports the same
+ * eight tokens weighed by what the target will draw: with E_r the noise of token v_r at that place
  * (sampling.h) and p_r its probability above,
  *
  *   w_r = p_r * E_r^(-noise.weight * T),
