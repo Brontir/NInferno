@@ -462,8 +462,9 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "266 calls of Gemma 4's prompt kernels over one-byte rows: 38 sets of layer, tokens and "
          "prefix on the RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a "
          "generation's boards together",
-         "each board by the fit of its generation's others", "relative error of a call's time",
-         "6.9 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 144, 170)")},
+         "each board by the fit of its generation's others (Turing's one board has none)",
+         "relative error of a call's time", "6.9 % rms, -16 .. +22 %",
+         "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 144, 170, 360)")},
     {kChoice, "kGemmaPromptLaunchSeconds",
      Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
                    "3 and 5 give the smallest error of both generations together; none left out",

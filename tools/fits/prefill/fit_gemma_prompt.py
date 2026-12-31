@@ -142,6 +142,8 @@ def main():
                          "read_us": read_us(geometry, tokens, prefix, cards[card])})
     left_out = []
     for generation, names in data["generations"].items():
+        if "--holdout" in sys.argv and len(names) < 2:
+            continue  # Turing's one card has no other to be predicted by
         for head in (256, 512):
             mine = [r for r in rows if r["card"] in names and r["head"] == head]
             sets = [(n, [r for r in mine if r["card"] != n], [r for r in mine if r["card"] == n])
