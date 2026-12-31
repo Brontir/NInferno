@@ -543,7 +543,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         price.plain_fraction =
             std::min(1.0, double(std::uint64_t{plain_mib} << 20) / facts.target.expert_bytes);
     }
-    price.streams    = static_cast<std::int32_t>(options_.max_concurrency);
+    price.streams = static_cast<std::int32_t>(options_.max_concurrency);
     price.misses  = spec::offload_misses(
         product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
     // The link's rate from its facts (generation and width), never a timing on this machine: the

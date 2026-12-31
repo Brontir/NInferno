@@ -43,8 +43,9 @@ double offload_miss_share(double cache_fraction, const OffloadMisses& misses, st
                           double added) noexcept {
     const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
     if (lacks <= 0) { return 0; }
-    const double first   = misses.share * std::pow(lacks, misses.power);
-    const double further = kOffloadMissAdded * std::pow(lacks, kOffloadMissAddedPower * misses.power);
+    const double first = misses.share * std::pow(lacks, misses.power);
+    const double further =
+        kOffloadMissAdded * std::pow(lacks, kOffloadMissAddedPower * misses.power);
     return std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
                              ((1 - added) * first + added * further));
 }

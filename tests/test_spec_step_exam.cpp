@@ -928,7 +928,9 @@ MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
         for (std::size_t i = 0; i < cells.size(); ++i) {
             const double weight = 1 / double(count[cells[i].type]);
             for (std::size_t a = 0; a < n; ++a) {
-                for (std::size_t b = 0; b < n; ++b) { m[a][b] += weight * slope[a][i] * slope[b][i]; }
+                for (std::size_t b = 0; b < n; ++b) {
+                    m[a][b] += weight * slope[a][i] * slope[b][i];
+                }
                 m[a][n] += weight * slope[a][i] * y[i];
             }
         }
@@ -940,9 +942,7 @@ MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
                 for (std::size_t c = a; c <= n; ++c) { m[b][c] -= by * m[a][c]; }
             }
         }
-        for (std::size_t a = 0; a < n; ++a) {
-            *at[a] += std::clamp(m[a][n] / m[a][a], -0.3, 0.3);
-        }
+        for (std::size_t a = 0; a < n; ++a) { *at[a] += std::clamp(m[a][n] / m[a][a], -0.3, 0.3); }
     }
     return law;
 }
@@ -962,7 +962,7 @@ void exam_misses(bool full) {
         sp::PassFacts routed;
         routed.experts      = row.at("experts").get<std::int32_t>();
         routed.experts_used = row.at("used").get<std::int32_t>();
-        c.added = 1 - sp::offload_call_spread(routed, 1, c.streams) /
+        c.added             = 1 - sp::offload_call_spread(routed, 1, c.streams) /
                           sp::offload_call_spread(routed, rows, c.streams);
         c.start = row.at("model").get<std::string>() + " " + std::to_string(c.held) + " " +
                   std::to_string(rows);

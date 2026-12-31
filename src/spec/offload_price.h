@@ -16,12 +16,13 @@ namespace ninferno::spec {
 struct OffloadMisses {
     double share = 0, power = 0;
 };
+
 // Of a model that nobody counted: the medians of those counted.
 inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4};
 // The growth with the requests, and the further rows of a request: drafts, half of which are not
 // what the target answers, route to experts that the cache holds less often.
-inline constexpr double kOffloadMissStreams = 0.31;
-inline constexpr double kOffloadMissAdded = 0.705;
+inline constexpr double kOffloadMissStreams    = 0.31;
+inline constexpr double kOffloadMissAdded      = 0.705;
 inline constexpr double kOffloadMissAddedPower = 0.946; // times the model's
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
