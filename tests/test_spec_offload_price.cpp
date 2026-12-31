@@ -90,6 +90,13 @@ int main() {
                        of("mtp:3", own) == of("mtp:3", price) &&
                        offload_round_seconds(both, SpecConfig{}, own) == seconds(0),
                    "a drafter's rounds are priced with the cache its own start has");
+            // Room for every expert, but not for the MTP block's beside them.
+            OffloadPrice full     = price;
+            full.cache_fraction   = 1;
+            full.drafter_fraction = {{"mtp", 0.97}, {"dflash", 1}};
+            expect(offload_round_seconds(both, SpecConfig{}, full) == 0 &&
+                       of("dflash:3", full) == 0 && of("mtp:3", full) > 0,
+                   "a start that holds every expert misses none, one that does not still does");
         }
         const auto profile_of = [] {
             Profile p;

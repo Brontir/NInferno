@@ -78,9 +78,14 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, O
     return missed / price.link_bytes_per_s;
 }
 
+// Not where every start holds all it routes to: nothing is missed then. One drafter's experts may
+// not fit where a plain start's do.
 bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
+    const bool misses =
+        price.cache_fraction < 1 ||
+        std::ranges::any_of(price.drafter_fraction, [](const auto& own) { return own.second < 1; });
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
-           price.link_bytes_per_s > 0 && price.cache_fraction < 1;
+           price.link_bytes_per_s > 0 && misses;
 }
 
 // The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
