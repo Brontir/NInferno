@@ -898,10 +898,13 @@ public:
                                                   std::uint32_t first_target,
                                                   const ScoreDetailRequest& request,
                                                   ScoreDetail& detail);
+    // `takes_checkpoint`: the request goes on in the image of the question's end it begins at, which
+    // it would keep beside itself; none where it would not.
     [[nodiscard]] std::optional<AdmissionCandidate> inspect_admission(
         const PreparedPrompt& prompt, const RequestBasePlan& base, runtime::LaneId destination,
         const ContinuationHandle* source, const SharedPrefixHandle* shared_source,
-        std::optional<runtime::CheckpointRef> checkpoint, bool must_retain_private_source);
+        std::optional<runtime::CheckpointRef> checkpoint, bool must_retain_private_source,
+        bool takes_checkpoint = false);
     // Attention-only models (no linear or ring state, no drafter) can serve a prompt from a
     // resident endpoint's KV cut back to the longest neutral frontier the two share.
     [[nodiscard]] bool supports_truncated_reuse() const noexcept;

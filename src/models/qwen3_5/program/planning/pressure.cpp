@@ -255,7 +255,8 @@ ProgramImpl::inspect_admission(const PreparedPromptData& prompt, const RequestBa
                                runtime::LaneId destination, const ContinuationHandle* source,
                                const SharedPrefixHandle* shared_source,
                                std::optional<runtime::CheckpointRef> checkpoint,
-                               bool must_retain_private_source, bool truncated_endpoint) {
+                               bool must_retain_private_source, bool truncated_endpoint,
+                               bool takes_checkpoint) {
     const std::uint32_t lane = destination.value;
     if (lane >= max_concurrency) { throw std::out_of_range("admission lane is out of range"); }
     if (requests[lane].lifecycle != Lifecycle::Empty ||
@@ -283,7 +284,7 @@ ProgramImpl::inspect_admission(const PreparedPromptData& prompt, const RequestBa
 
     std::optional<AdmissionCandidate> plan =
         inspect_lane(lane, prompt, base, source_state, shared_state, checkpoint,
-                     must_retain_private_source, truncated_endpoint);
+                     must_retain_private_source, truncated_endpoint, takes_checkpoint);
     if (!plan) { return std::nullopt; }
     plan->impl_->destination       = destination;
     plan->impl_->destination_epoch = lane_epochs[lane];

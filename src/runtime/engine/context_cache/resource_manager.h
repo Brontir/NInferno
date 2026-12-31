@@ -408,10 +408,11 @@ public:
                         session_index_[*current_session_cell].slot == index.slot &&
                         session_index_[*current_session_cell].owner_id == entry.id &&
                         session_index_[*current_session_cell].revision == entry.revision;
-                    const auto add_candidate = [&](bool keeps_source) {
+                    const auto add_candidate = [&](bool keeps_source, bool takes_checkpoint) {
                         std::optional<AdmissionCandidate> plan =
                             program.inspect_admission(prompt, base, *destination, &*entry.handle,
-                                                      nullptr, index.checkpoint, keeps_source);
+                                                      nullptr, index.checkpoint, keeps_source,
+                                                      takes_checkpoint);
                         if (!plan) { return true; }
                         const auto& identity = plan->identity_assessment();
                         if (plan->summary().reusable_prompt_tokens == 0 ||
@@ -443,9 +444,16 @@ public:
                     // leaves. It stays while there is room for both; else the request takes the
                     // conversation over, and that branch is the first to go. Without this the
                     // request found no room beside its own source and began at the root.
+                    // The end of the last question is kept beside a request that asks it again.
+                    // Without room for both the request goes on in that state itself, and a third
+                    // time begins at the anchor before the question.
                     const bool leaves_branch = index.checkpoint.kind == CheckpointKind::LongAnchor;
-                    const bool fits          = add_candidate(retain || leaves_branch);
-                    if (!fits && !retain && leaves_branch) { (void)add_candidate(false); }
+                    const bool asks_again    = index.checkpoint.kind == CheckpointKind::TurnClosure ||
+                                            index.checkpoint.kind == CheckpointKind::ResponseReplay;
+                    const bool fits = add_candidate(retain || leaves_branch, false);
+                    if (!fits && !retain && (leaves_branch || asks_again)) {
+                        (void)add_candidate(false, asks_again);
+                    }
                     continue;
                 }
 

@@ -689,8 +689,10 @@ public:
     inspect_admission(const FakePreparedPrompt& prompt, const FakeRequestBasePlan& base, LaneId,
                       const FakeContinuationHandle* source,
                       const FakeSharedPrefixHandle* shared_source,
-                      std::optional<CheckpointRef> checkpoint, bool must_retain_source) {
+                      std::optional<CheckpointRef> checkpoint, bool must_retain_source,
+                      bool takes_checkpoint = false) {
         ++admission_inspections;
+        checkpoint_takeovers += takes_checkpoint ? 1U : 0U;
         capture_crowded_ = false;
         if (source != nullptr) {
             inspected_private_sources.push_back(source->id);
@@ -1328,6 +1330,7 @@ public:
     std::vector<ContextTransferObservation> transfer_observations;
 
     std::uint64_t admission_inspections       = 0;
+    std::uint64_t checkpoint_takeovers        = 0; // inspections that take the question's end
     std::uint64_t pressure_planning_sessions  = 0;
     std::uint64_t pressure_target_assessments = 0;
     std::uint64_t start_calls                 = 0;

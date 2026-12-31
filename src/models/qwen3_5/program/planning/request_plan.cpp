@@ -513,7 +513,8 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
                           const RequestBasePlan& base_plan, const SequenceState* source,
                           const SharedPrefixState* shared_source,
                           std::optional<runtime::CheckpointRef> checkpoint,
-                          bool must_retain_private_source, bool truncated_endpoint) {
+                          bool must_retain_private_source, bool truncated_endpoint,
+                          bool takes_checkpoint) {
     if (lane >= max_concurrency) { throw std::out_of_range("request lane is out of range"); }
     const RequestControl& request = requests[lane];
     if (request.lifecycle != Lifecycle::Empty) {
@@ -713,7 +714,11 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
                 residency == StateReplicaResidency::Both) &&
                !device_slot_spare_for_optional_state();
     }();
-    if (!base.summary.publish_continuation || !desired || rewrite_contests_lanes) {
+    if (takes_checkpoint && !(can_retain_rewrite && is_rewrite_checkpoint_restore(plan->reuse))) {
+        return std::nullopt; // it is taken already, or none of it would stay
+    }
+    if (!base.summary.publish_continuation || !desired || rewrite_contests_lanes ||
+        takes_checkpoint) {
         plan->rewrite_disposition = RewriteCheckpointDisposition::DropOptional;
     } else if (can_retain_rewrite) {
         plan->rewrite_disposition = RewriteCheckpointDisposition::RetainExisting;
