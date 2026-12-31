@@ -107,6 +107,10 @@ struct DramCeiling {
 constexpr DramCeiling kDramCeiling[] = {
     {"70", 0.7608}, {"75", 0.9494}, {"86", 0.9518}, {"89", 0.9499}, {"120a", 0.9467}};
 
+// A law fitted on GDDR boards at their nominal bus holds their ceiling in its constants. On other
+// memory it reads at what the die streams beside theirs: 0.80 of the bus for the GV100's HBM2.
+constexpr double kGddrCeiling = 0.9467; // the lowest of kDramCeiling's GDDR rows
+
 // The bits a weight value of a format takes (format_facts.h), its rmma latency-variant
 // threshold class and the formats the law prices.
 struct FormatRow {
@@ -861,7 +865,8 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
 double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                 double T, double bits, double sets, int Wp, int R, double act, double smem,
                 bool finite_launch) {
-    const double sms = c.sms, clk = c.clk, bus = c.bus, pitch = sets * k * bits / 8.0;
+    const double sms = c.sms, clk = c.clk, pitch = sets * k * bits / 8.0;
+    const double bus = c.bus * std::min(1.0, c.ceil / kGddrCeiling);
     const auto quant = [&](double ctas, double out_per_value) {
         return launch_ns(c, s, ctas) + c.l0 + second_kernel(c) +
                T * k * (2.0 + out_per_value) / (c.l2bpc * std::min(ctas, sms) * clk);
