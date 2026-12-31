@@ -110,9 +110,12 @@ DryRunInputs at_context(const DryRunInputs& inputs, std::uint32_t context) {
     DryRunInputs out                  = inputs;
     out.options.max_context           = context;
     out.options.max_context_automatic = false;
-    out.options.kv_capacity           = out.options.max_concurrency > 1
-                                            ? KvCapacityPolicy::automatic()
-                                            : KvCapacityPolicy::explicit_capacity(context);
+    // An automatic pool keeps what the user leaves free (--kv-auto-headroom-mib) at a probe too.
+    if (out.options.max_concurrency <= 1) {
+        out.options.kv_capacity = KvCapacityPolicy::explicit_capacity(context);
+    } else if (inputs.options.kv_capacity.mode != KvCapacityMode::Automatic) {
+        out.options.kv_capacity = KvCapacityPolicy::automatic();
+    }
     return out;
 }
 
@@ -639,6 +642,20 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                 } catch (const std::exception&) {}
             }
             if (fetch != nullptr) { bytes = gguf_restricted_bytes(d, bytes, *fetch); }
+            // Its state by the file's header, as another drafter's by its config.json. Estimated
+            // instead, Glimmer 1.5's gave eight requests on 16 GB twice the context a start has.
+            if (!out.state && fetch != nullptr && !d.repo.empty() &&
+                (d.kind == "dflash" || d.kind == "dflash2")) {
+                try {
+                    auto ask = *fetch;
+                    ask.include.clear();
+                    ask.quant       = d.gguf;
+                    ask.revision    = d.revision;
+                    const auto head = convert::fetch_gguf_header(d.repo, ask);
+                    out.state       = plan_drafter_state_of_config(
+                        convert::gguf_drafter_config(head.file, head.path), target_hidden);
+                } catch (const std::exception&) {} // the estimate stands
+            }
         } else if (!d.repo.empty() && fetch != nullptr) {
             const std::string spec = d.repo + (d.revision.empty() ? "" : "@" + d.revision);
             const bool dflash      = d.kind == "dflash" || d.kind == "dflash2";
@@ -849,10 +866,12 @@ bool quant_row_drafts(const QuantRow& row) {
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
     if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
-    // Its drafter does not fit beside these weights, nor any the start would fall back to.
+    // Its drafter does not fit beside these weights, nor any the start would fall back to, or it
+    // leaves the KV pool too little and gives way (product::pool_rule).
     const bool no_room = s.engine.backend == SpeculativeBackend::None &&
                          std::any_of(s.fallbacks.begin(), s.fallbacks.end(), [](const auto& at) {
-                             return at.step == "profile" && at.tried && !at.fits;
+                             return (at.step == "profile" && at.tried && !at.fits) ||
+                                    (at.step == "pool_plain" && at.served);
                          });
     if (no_room) { return false; }
     if (row.drafter_unread) { return true; }

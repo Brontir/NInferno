@@ -340,7 +340,9 @@ model's own MTP head, else plain decode; with an automatic KV pool, `product::po
 drafter while it leaves as many whole contexts as the streams asked or its own pool prices at
 least plain decode's over the benchmark's mix at every load the server runs (DECISIONS 80, 114),
 else the MTP head where its pool does, or, where the facts do not price it, where it holds four
-fifths of plain decode's contexts (DECISIONS 80), else plain decode.
+fifths of plain decode's contexts (DECISIONS 80), else plain decode. A drafter that leaves an
+automatic context below 8,192 tokens gives way wherever the head or plain decode holds that much,
+whatever its price (DECISIONS 353).
 The plan is drawn again at the
 choice's drafter (`product::plan_at_choice`), so the plan, the CLI and the server start the same
 configuration. The server thinks by default; each request runs its own thinking flag's
