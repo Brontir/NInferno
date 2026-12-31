@@ -234,7 +234,9 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a8_tma
     }
     // All consumers must finish reading staged inputs before the epilogue reuses the storage.
     __syncthreads();
-    fp8_finish_mma_tile<Schedule, FullTokens>(
+    // By reference to the parameters: a copy of a generic call's arguments, indexed by its segment,
+    // would lie in local memory.
+    fp8_finish_mma_tile<Schedule, FullTokens, const Epilogue&, const Output&>(
         output, epilogue, row_policy, fp8_tma_shared, accumulators, operands.x_scales,
         operands.scales, row_begin, token_begin, operands.rows, token_offset + count, warp, lane);
 }
