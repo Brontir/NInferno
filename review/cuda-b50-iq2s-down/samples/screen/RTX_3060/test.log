@@ -1,0 +1,132 @@
+verified down.bin 85983232 ff4dccc0fdd269742dc43029ff47d5c1922b6a67ef6cacb696b71aaa07146f2c
+ptxas info    : 40979 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi8ELi1ELi3EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi8ELi1ELi3EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 52 bytes spill stores, 28 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 158.299 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi8ELi1ELi1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi8ELi1ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 176.202 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS1_7generic19GgmlIq2SFragDecoderELi4ELi1ELi3EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS1_7generic19GgmlIq2SFragDecoderELi4ELi1ELi3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 166 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 90.745 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS1_7generic19GgmlIq2SFragDecoderELi4ELi2ELi3EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS1_7generic19GgmlIq2SFragDecoderELi4ELi2ELi3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 166 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 88.618 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi4EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi4EEEvNS2_8GemmArgsE
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 81.976 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi4EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi4EEEvNS2_8GemmArgsE
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 80.088 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 76.116 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 77.079 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 76.147 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 75.096 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi3EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi2ELi3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 73.460 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi3EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe10short_tileINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEELi4ELi1ELi3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 73.615 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 0.831 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 215 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 158.654 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 219 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 160.903 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 222 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 152.281 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 221 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 150.590 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    64 bytes stack frame, 64 bytes spill stores, 88 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 912 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 341.303 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    72 bytes stack frame, 76 bytes spill stores, 112 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 912 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 342.211 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    40 bytes stack frame, 44 bytes spill stores, 40 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 912 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 329.795 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS2_7Iq2DownINS1_7generic19GgmlIq2SFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    48 bytes stack frame, 56 bytes spill stores, 60 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 912 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 339.919 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 87.313 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 87.742 ms
+device=NVIDIA GeForce RTX 3060 sm=86 arms=BCDEFGHSTWP samples=5
+Loaded 85983232 raw IQ2_S bytes for down
+cases=8 checks=88 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=BCDEFGHSTWP samples=5
+Loaded 85983232 raw IQ2_S bytes for down
+cases=8 checks=88 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=BCDEFGHSTWP samples=5
+Loaded 85983232 raw IQ2_S bytes for down
+cases=3 checks=33 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=BCDEFGHSTWP samples=5
+Loaded 85983232 raw IQ2_S bytes for down
+cases=4 checks=44 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=BCDEFGHSTWP samples=5
+Loaded 85983232 raw IQ2_S bytes for down
+cases=2 checks=22 mismatches=0
