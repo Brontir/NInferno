@@ -2404,17 +2404,16 @@ private:
     }
 
     // A request resumable from text: its prompt has no media and nothing it generated shapes its
-    // sampling past what the text says (penalties count generated tokens, a constraint its grammar
-    // state). A thinking budget counts in the request's own OutputSession, which the resumed
-    // request keeps (preempt_lease_victim), so it resumes where it was; preemptible() never takes
-    // a request whose control suffix is pending.
+    // sampling past what the text says (presence and frequency penalties count generated tokens, a
+    // constraint its grammar state; a repetition penalty marks the prompt's tokens and the output's
+    // alike, so a prompt that holds the answer so far marks the same). A thinking budget counts in
+    // the request's own OutputSession, which the resumed request keeps (preempt_lease_victim), so
+    // it resumes where it was; preemptible() never takes a request whose control suffix is pending.
     [[nodiscard]] bool resumable(const Request& request) const {
         const ResolvedExecutionOptions& execution = request.options.execution;
         return instance_.frontend.resumable(request.prompt) &&
                execution.sampling.presence_penalty == 0.0F &&
-               execution.sampling.frequency_penalty == 0.0F &&
-               execution.sampling.repetition_penalty == 1.0F &&
-               !request.options.constraint.compiled;
+               execution.sampling.frequency_penalty == 0.0F && !request.options.constraint.compiled;
     }
 
     // A request that can leave its lane and resume: it kept its prompt, has budget beyond the
