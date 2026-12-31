@@ -43,7 +43,7 @@ int main() {
                "offload miss share: a power of what the cache lacks, over a clamped fraction, at "
                "most 1");
         expect(std::abs(offload_miss_share(0.416, kOffloadMisses, 4) / share -
-                        std::pow(4.0, kOffloadMissStreams)) < 1e-12 &&
+                        std::pow(4.0, kOffloadMisses.growth)) < 1e-12 &&
                    std::abs(offload_miss_share(0.416, kOffloadMisses, 1, 1) -
                             kOffloadMissAdded * std::pow(0.584, kOffloadMissAddedPower *
                                                                     kOffloadMisses.power)) < 1e-12,

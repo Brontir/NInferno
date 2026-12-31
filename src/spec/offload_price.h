@@ -17,24 +17,25 @@ namespace ninferno::spec {
 // its layers have favourites.
 struct OffloadMisses {
     double share = 0, power = 0;
-    // Of the experts that a copy round's rows (kCopyRoundDrafts) add to the chain's, those missed:
-    // C^kOffloadMissStreams copy_share (1 - c)^copy_power, at most 1. Where a model mostly copies
-    // what it goes on to write they are held like any other; where its copies break, they are
-    // another text's.
-    double copy_share = 0, copy_power = 0;
+    // The growth with the requests: C^growth. Texts whose experts differ take the cache from each
+    // other, and models differ in how far theirs do.
+    double growth = 0;
     // A drafter's own block of experts (an MTP block): its calls miss this many times the target's
     // first row. The draft it goes on from is wrong more often than the text.
     double drafter = 1;
+    // Of the experts that a copy round's rows (kCopyRoundDrafts) add to the chain's, those missed:
+    // C^growth copy_share (1 - c)^copy_power, at most 1. Where a model mostly copies
+    // what it goes on to write they are held like any other; where its copies break, they are
+    // another text's.
+    double copy_share = 0, copy_power = 0;
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4, 1.17, 1.56, 1.0};
-// The growth with the requests, and the further rows of a request: drafts, half of which are not
-// what the target answers, route to experts that the cache holds less often.
-inline constexpr double kOffloadMissStreams    = 0.331;
-inline constexpr double kOffloadMissAdded      = 0.684;
-inline constexpr double kOffloadMissAddedPower = 0.94; // times the model's
-
+inline constexpr OffloadMisses kOffloadMisses{0.38, 2.44, 0.44, 2.38, 1.17, 1.56};
+// The further rows of a request: drafts, half of which are not what the target answers, route to
+// experts that the cache holds less often.
+inline constexpr double kOffloadMissAdded      = 0.492;
+inline constexpr double kOffloadMissAddedPower = 0.911; // times the model's
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
@@ -67,7 +68,7 @@ struct OffloadPrice {
 // the others 1.3 to 6 times too low.
 //
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
-// `added` of them are routed to by the further rows of the requests alone: C^kOffloadMissStreams
+// `added` of them are routed to by the further rows of the requests alone: C^growth
 // ((1 - added) share (1 - c)^power + added kOffloadMissAdded (1 - c)^(kOffloadMissAddedPower
 // power)), at most 1.
 [[nodiscard]] double offload_miss_share(double cache_fraction,

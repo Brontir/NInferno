@@ -18,13 +18,14 @@ namespace ninferno::spec {
 
 OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
+    constexpr OffloadMisses other = kOffloadMisses; // what nobody counted for a model
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.506, 2.46, 0.343, 2.92}},
-        {"inkling2_text", {0.427, 2.31, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
-        {"moe_decoder", {0.574, 1.97, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
-        {"nemotron_h", {0.546, 1.69, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
-        {"qwen3_5_moe_text", {0.449, 2.5, 0.529, 2.01}},
-        {"qwen4_moe_text", {0.331, 2.47, 1.17, 1.56}},
+        {"gemma4_text", {0.27, 3.03, 0.87, other.drafter, 0.343, 2.92}},
+        {"inkling2_text", {0.38, 2.71, 0.49, other.drafter, other.copy_share, other.copy_power}},
+        {"moe_decoder", {0.60, 2.25, 0.48, other.drafter, other.copy_share, other.copy_power}},
+        {"nemotron_h", {0.49, 1.34, 0.12, other.drafter, other.copy_share, other.copy_power}},
+        {"qwen3_5_moe_text", {0.38, 2.39, 0.40, 1.04, 0.529, 2.01}},
+        {"qwen4_moe_text", {0.25, 2.48, 0.37, 2.38, 1.17, 1.56}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -39,7 +40,7 @@ double offload_miss_share(double cache_fraction, const OffloadMisses& misses, st
     const double first = misses.share * std::pow(lacks, misses.power);
     const double further =
         kOffloadMissAdded * std::pow(lacks, kOffloadMissAddedPower * misses.power);
-    return std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+    return std::min(1.0, std::pow(double(std::max(1, streams)), misses.growth) *
                              ((1 - added) * first + added * further));
 }
 
@@ -153,7 +154,7 @@ double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
                                              moe_call_spread(routed, 1.0 + drafted, streams));
     const double lacks   = 1 - std::clamp(cache_fraction_of(price, config), 0.0, 1.0);
     const double missed =
-        std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+        std::min(1.0, std::pow(double(std::max(1, streams)), price.misses.growth) *
                           price.misses.copy_share * std::pow(lacks, price.misses.copy_power));
     return verify.expert_bytes * routed * further * missed / price.link_bytes_per_s;
 }

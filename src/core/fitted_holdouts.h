@@ -650,7 +650,6 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},
     {kOffloadPrice, "kOffloadMisses", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissStreams", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAddedPower", h_offload_misses},
 };

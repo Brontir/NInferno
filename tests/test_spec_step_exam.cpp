@@ -863,8 +863,9 @@ void exam_spread(bool full) {
 
 // The share of a call's experts the offload's cache misses
 // (tests/fixtures/round_cost/expert_misses.json), against spec/offload_price.h: what the cache
-// lacks to a power, a factor and a power for each model type; the growth with the requests, and the
-// factor and the power of the experts that further rows add, in common. Judged by what a wrong
+// lacks to a power, a factor, a power, the growth with the requests and the factor of a drafter's
+// own block for each model type; the factor and the power of the experts that further rows add, in
+// common. Judged by what a wrong
 // share does to the price of a step: its error times the copies' part of the step's time, which is
 // half of it where kEvenMiss of the experts are missed (Qwen3.6 35B NVFP4 on PCIe 4 x16; a little
 // less on PCIe 3).
@@ -880,14 +881,13 @@ struct MissCell {
 };
 
 struct MissLaw {
-    double streams = sp::kOffloadMissStreams, added = sp::kOffloadMissAdded,
-           added_power = sp::kOffloadMissAddedPower;
+    double added = sp::kOffloadMissAdded, added_power = sp::kOffloadMissAddedPower;
     std::map<std::string, sp::OffloadMisses> models;
 
     [[nodiscard]] double off(const MissCell& c) const {
         const auto& own    = models.at(c.type);
         const double lacks = 1 - c.held;
-        const double share = std::pow(double(c.streams), streams) * (c.drafter ? own.drafter : 1.0) *
+        const double share = std::pow(double(c.streams), own.growth) * (c.drafter ? own.drafter : 1.0) *
                              ((1 - c.added) * own.share * std::pow(lacks, own.power) +
                               c.added * added * std::pow(lacks, added_power * own.power));
         return c.weight() * std::log(c.missed / std::min(1.0, share));
@@ -910,11 +910,12 @@ MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
         if (c.drafter) { blocks.insert(c.type); }
     }
     for (int round = 0; round < 12; ++round) {
-        std::vector<double*> at{&law.streams, &law.added, &law.added_power};
+        std::vector<double*> at{&law.added, &law.added_power};
         for (auto& [type, own] : law.models) {
             if (count.contains(type)) {
                 at.push_back(&own.share);
                 at.push_back(&own.power);
+                at.push_back(&own.growth);
             }
             if (blocks.contains(type)) { at.push_back(&own.drafter); }
         }
@@ -987,10 +988,9 @@ void exam_misses(bool full) {
     unseen = std::sqrt(unseen / double(cells.size()));
     std::printf(
         "the experts a call misses, %zu cells of %zu starts: a step's price %.1f %% off, %.1f %% "
-        "at a refit (kOffloadMissStreams %.3f, kOffloadMissAdded %.3f, kOffloadMissAddedPower "
-        "%.3f), %.1f %% for a start left out of it\n",
-        cells.size(), starts.size(), shipped, refit, best.streams, best.added, best.added_power,
-        unseen);
+        "at a refit (kOffloadMissAdded %.3f, kOffloadMissAddedPower %.3f), %.1f %% for a start "
+        "left out of it\n",
+        cells.size(), starts.size(), shipped, refit, best.added, best.added_power, unseen);
     for (const auto& [type, own] : best.models) {
         double sum = 0;
         int n      = 0;
@@ -1002,10 +1002,10 @@ void exam_misses(bool full) {
         }
         if (full) {
             const auto& ours = shipped_law.models.at(type);
-            std::printf("  %-20s {%.3f, %.2f}, drafter %.2f at a refit, {%.3f, %.2f}, %.2f shipped, "
-                        "%d cells %+.0f %% on the mean\n",
-                        type.c_str(), own.share, own.power, own.drafter, ours.share, ours.power,
-                        ours.drafter, n, 100 * sum / n);
+            std::printf("  %-20s {%.3f, %.2f, %.2f, %.2f} at a refit, {%.3f, %.2f, %.2f, %.2f} "
+                        "shipped, %d cells %+.0f %% on the mean\n",
+                        type.c_str(), own.share, own.power, own.growth, own.drafter, ours.share,
+                        ours.power, ours.growth, ours.drafter, n, 100 * sum / n);
         }
         expect(std::abs(sum / n) < 0.05, "the misses of " + type + " are not what the price takes");
     }
@@ -1036,6 +1036,7 @@ void exam_copies(bool full) {
     std::map<std::string, std::vector<CopyCell>> models;
     const auto counted = fixture("expert_copies.json");
     for (const auto& row : counted.at("rows")) {
+        const auto type    = row.at("type").get<std::string>();
         const double used  = row.at("used").get<double>();
         const double pick  = used / row.at("experts").get<double>();
         const double held  = row.at("held").get<double>();
@@ -1044,9 +1045,9 @@ void exam_copies(bool full) {
             used * (sp::moe_call_spread(pick, 1.0 + sp::kCopyRoundDrafts, streams) -
                     sp::moe_call_spread(pick, 1.0 + row.at("drafts").get<double>(), streams));
         const double share = row.at("missed").get<double>() / added;
-        models[row.at("type").get<std::string>()].push_back(
+        models[type].push_back(
             {held, std::log(1 - held),
-             std::log(share) - sp::kOffloadMissStreams * std::log(double(streams)),
+             std::log(share) - sp::offload_misses(type).growth * std::log(double(streams)),
              share / (share + 0.05)});
     }
     const auto fitted = [](const std::vector<CopyCell>& cells, double without) {
