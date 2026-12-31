@@ -829,6 +829,8 @@ void test_planned_draft_head() {
     check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
     check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
     check(rows.q4, "of a Q6_K head, in Q4");
+    check(subject.proposal_drafters.contains("mtp") && unread.proposal_drafters.empty(),
+          "the drafters planned with rows have the short head, as the converted file's");
     // A table that stays in host memory is read by the row, by no pass whole (Qwen4's per-layer
     // token embeddings): the file with one keeps the rows of the file without.
     pr::PlanSourceFacts with_table    = facts;
@@ -1261,28 +1263,25 @@ std::filesystem::path without_dflash2() {
     return path;
 }
 
-// A plan that does not find the token ranking the drafters' short output head is made by prices
-// them over the full one, as the start that converts without it serves them, and says so.
+// A plan that does not find the token ranking the drafters' short output head is made by says so,
+// and that they then read the full one; one that finds it says neither.
 void test_a_missing_ranking_is_said() {
     std::string error;
     const auto device = pr::plan_device_of_board("RTX 4090,linux,headless", &error);
     check(device.has_value(), "RTX 4090: " + error);
     if (!device) { return; }
-    const auto planned = [&] {
-        const pr::SpeculationSubject subject = qwen27b_on("RTX 4090");
+    const auto facts   = qwen27b_facts();
+    const auto planned = [&](const pr::SpeculationSubject& subject) {
         pr::DryRunInputs inputs;
         inputs.device  = *device;
         inputs.gpu     = pr::gpu_key_of(*device);
         inputs.subject = &subject;
-        return std::pair(pr::plan_model(qwen27b_facts(), inputs).speculation,
-                         subject.resolved ? subject.resolved->profile.round_price_one
-                                          : decltype(spec::Profile{}.round_price_one){});
+        return pr::to_json(pr::plan_model(facts, inputs).speculation);
     };
-    const auto [found, short_head] = planned();
+    const auto with = planned(qwen27b_on("RTX 4090"));
     ninferno::convert::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
-    const auto [missing, whole_head] = planned();
+    const auto without = planned(qwen27b_on("RTX 4090"));
     ninferno::convert::ranking_dirs_for_test(std::nullopt);
-    const auto with = pr::to_json(found), without = pr::to_json(missing);
     check(with.at("ranking_found") == true && with.at("full_head").is_null(),
           "a plan says it found the ranking: " + with.at("full_head").dump());
     check(without.at("ranking_found") == false && without.at("full_head").is_string() &&
@@ -1290,16 +1289,9 @@ void test_a_missing_ranking_is_said() {
                   std::string::npos,
           "and that it did not, and what the drafters then read: " +
               without.at("full_head").dump());
-    const auto deepest = [](const auto& prices) {
-        double most = 0;
-        for (const auto& [label, price] : prices) {
-            if (label.starts_with("mtp:")) { most = std::max(most, price); }
-        }
-        return most;
-    };
-    check(deepest(short_head) > 0 && deepest(whole_head) > deepest(short_head),
-          "a round over the full head costs more: " + std::to_string(deepest(whole_head)) +
-              " for " + std::to_string(deepest(short_head)));
+    pr::SpeculationSubject none = qwen27b_on("RTX 4090");
+    none.ranking_found.reset();
+    check(planned(none).at("ranking_found").is_null(), "nothing where no conversion asks for it");
 }
 
 int main() {

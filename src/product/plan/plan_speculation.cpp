@@ -257,9 +257,6 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
     SpeculationSubject out;
     out.components = own_components(facts);
     out.support    = spec::engine_support(facts.model.model_type);
-    // A GGUF conversion carries no proposal head; a checkpoint's recipe may (Qwen's +head): the
-    // conservative side, the full head.
-    out.proposal_drafters.clear();
 
     const std::string engine = engine_of(facts.model.model_type);
     std::optional<spec::SpeculationManifest> manifest;
@@ -298,6 +295,13 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
             planned_rows(facts, out), facts.round_facts);
+        // The drafters the conversion will give the short head, as proposal_head_drafters reads
+        // them from an artifact; none without the ranking, which leaves no rows planned.
+        if (out.resolved->planned_rows) {
+            for (const auto& [drafter, rows] : out.resolved->planned_rows->rows) {
+                if (rows > 0) { out.proposal_drafters.insert(drafter); }
+            }
+        }
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
