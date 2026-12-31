@@ -2789,6 +2789,11 @@ and a direct bank. The 16- and 32-slot entries keep scalar stores.
   medians varied by more than 10% in 37 of 52 cells. Compare
   within-sample ratios. These are isolated stage timings.
 
+- **Measured in the engine.** RTX 5090, the call in 8K-token prompts, us: 583 to 457 in Qwen3.6 35B,
+  550 to 423 in Qwen4 35B. Served with the IQ2_S and IQ3_S entries below: prompts +3 to +5.5 % on
+  three boards.
+- **Decision.** Kept, the nibble change of the entry above not: [397](decisions/397.md).
+
 ## Place the heat cache's admitted misses in parallel
 
 - Regime: offloaded MoE in decode and verification, with a partially held cache, admission and no CPU split. Decision 344 ranks slots by decaying heat. A call whose experts are all held takes the early return.
@@ -4903,6 +4908,10 @@ Activations and routing are generated. These are isolated Down
 measurements. The earlier W4A8 budget cannot be applied to an
 unverified server configuration. No change to narrow decode,
 relocated banks, split K or the price model.
+
+- **Measured in the engine.** The plain upload of Qwen3.6 35B on an RTX 4070 Ti SUPER, with the
+  IQ2_S gate/up: prompts +5.5 % at 8K tokens, +4.0 % at 37K.
+- **Decision.** Kept for the 32- and 64-slot jobs of fragment banks: [391](decisions/391.md).
 ## Cache the IQ2 sign selectors for grouped prompt experts
 
 - The pinned Qwen4 35B-A3B UD-IQ2_XXS records IQ2_XXS Gate
@@ -4989,6 +4998,10 @@ relocated banks, split K or the price model.
   as long as register pressure permits three. A limit of 168
   registers may need enforcing if the compiler crosses it.
 
+- **Measured in the engine.** Qwen4 35B UD-IQ2_XXS on an RTX 5070 Ti: the Down call 1,161 to 900 us,
+  gate/up 1,965 to 1,673, prompts +4.8 % at 8K tokens and +4.6 % at 37K.
+- **Decision.** Kept: [381](decisions/381.md).
+
 ## Complete IQ2_S Down visits on the wide fragment-order prompt
 
 - The pinned Qwen4 35B-A3B UD-IQ2_XS has 24 IQ2_S Down banks, and
@@ -5035,6 +5048,8 @@ relocated banks, split K or the price model.
   from 7689 to 8122 us. Keep that cell in the evidence. A new
   4090 ran the same case in 8993 vs 8074 us, all seven pairs
   faster. These timings cover just Down.
+
+- **Decision.** Kept, one kernel with IQ3_XXS: [391](decisions/391.md).
 
 ## Reuse probability fragments across INT8 grouped PV columns
 
@@ -8183,7 +8198,11 @@ also improved in every case. These are isolated kernel results.
   mean of 1.349x over the best measured schedule of 3, 4 and 5, minimum
   1.143x. All 964 full BF16 comparisons matched across candidates
   and controls. The 36864-token Qwen probe ran at 1.132 to 1.388 times
-  the original speed. Full served prompt throughput remains unmeasured.
+  the original speed.
+- Measured in the engine: Qwen3.6 35B, prompts of 8K and 37K tokens, this change alone: +3.1 and
+  +2.2 % on an RTX 4070 Ti SUPER, about +3 and +2 % on an RTX 3090, +1.7 and +0.7 % on an RTX 5090.
+- Decision: kept, [384](decisions/384.md).
+
 ## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
 
 - Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.
@@ -8310,3 +8329,6 @@ also improved in every case. These are isolated kernel results.
   was measured. Four of 50 other cells at synthetic K=512,
   T=640 missed five percent vs the narrower control, with
   the lowest at 1.001x. No architecture-specific cutoff.
+- Measured in the engine: the call in 8K-token prompts of Qwen4 35B UD-IQ3_XXS on an RTX 5090,
+  834 to 759 us.
+- Decision: kept, [394](decisions/394.md).
