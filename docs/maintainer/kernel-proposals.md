@@ -7297,3 +7297,14 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen, the KLD limit changed once, see the decision): KLD at most 10 % above master's, top-1 at most 0.2 points lower, decode within 0.5 %.
 - A/B: 332, 663, 806 and 1,508 us; 141 and 278. First token -22, -38, -40, -34 %. KLD +0.0007 on the RTX 5090 (+3.4 %), accepted; +0.0028 on the RTX 4090 (+56 %, top-1 -0.84 points), refuted there: Ada keeps 16-bit activations. Not predicted: 12 CTAs without a seat cost a 32-token call a second turn on 66 SMs, which the 32 x 128 tile was added for.
 - Decision: decisions.md 335.
+
+## Router scores that come ready
+
+- Regime: a mixture whose gate reads another input than its experts and is multiplied before the MoE Op: Mistral 5 Nano (512 experts, top-10, a latent of 768), every width.
+- Weight: a `memset`, a 2D copy and an identity matrix multiplied, in each of the 28 MoE layers of a token.
+- Law: a layer has two launches less, about 1 us each, and the router's kernel reads 512 values a token in place of a matrix.
+- Variant: `projected_router_kernel` (moe_router_simt.cu) widens the BF16 scores to FP32 and quantizes the experts' input where a stage reads eight bits. A template flag, two instances.
+- Prediction (frozen 2026-12-31, before the served runs): 83 to 97 us of a step on an RTX 5090, 2.4 to 2.7 %.
+- Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
+- A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
+- Decision: decisions.md 350.
