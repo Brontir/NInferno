@@ -523,7 +523,7 @@ __global__ void __launch_bounds__(RowGroups* WarpsD * 32)
 
 // Grid (heads, W, B), or (heads, groups) for a launch of single-row groups; 256 threads: one output
 // column.
-template <bool Short>
+template <bool Short, bool Interleave = false>
 __device__ __forceinline__ void
 qsa_merge_partials(Partials partials, RowsView rows, UnionView uni, int split_cap,
                    const __nv_bfloat16* __restrict__ gate, __nv_bfloat16* __restrict__ out) {
@@ -586,15 +586,24 @@ qsa_merge_partials(Partials partials, RowsView rows, UnionView uni, int split_ca
         __syncthreads();
         den = 0.0F;
         num = 0.0F;
-        // Every thread forms the denominator from the weights' products in split order.
+        // A long list already reduces across warps. Overlap its dependent
+        // denominator additions with the column loads. Both sums still
+        // visit splits in increasing order, including empty splits.
+        const auto reduce = [&]<bool Together>() {
 #pragma unroll 8
-        for (int sp = 0; sp < splits; ++sp) {
-            // Overlap unconditional loads. Empty splits have zero weight.
-            const float a = partials.acc[(row0 + sp * split_stride) * kHeadDim + d];
-            const float w = weight[sp];
-            num += w != 0.0F ? w * a : 0.0F;
+            for (int sp = 0; sp < splits; ++sp) {
+                const float a = partials.acc[(row0 + sp * split_stride) * kHeadDim + d];
+                const float w = weight[sp];
+                num += w != 0.0F ? w * a : 0.0F;
+                if constexpr (Together) den += den_parts[sp];
+            }
+        };
+        if (Interleave && splits > 32) {
+            reduce.template operator()<true>();
+        } else {
+            reduce.template operator()<false>();
+            for (int sp = 0; sp < splits; ++sp) den += den_parts[sp];
         }
-        for (int sp = 0; sp < splits; ++sp) den += den_parts[sp];
     }
     float y = den > 0.0F ? num / den : 0.0F;
     if (gate) y *= 1.0F / (1.0F + expf(-__bfloat162float(gate[o])));
@@ -608,11 +617,12 @@ __global__ void __launch_bounds__(kHeadDim)
     qsa_merge_partials<false>(partials, rows, uni, split_cap, gate, out);
 }
 
+template <bool Interleave>
 __global__ void __launch_bounds__(kHeadDim, 4)
     qsa_short_merge_kernel(Partials partials, RowsView rows, UnionView uni, int split_cap,
                            const __nv_bfloat16* __restrict__ gate,
                            __nv_bfloat16* __restrict__ out) {
-    qsa_merge_partials<true>(partials, rows, uni, split_cap, gate, out);
+    qsa_merge_partials<true, Interleave>(partials, rows, uni, split_cap, gate, out);
 }
 
 int split_capacity(int max_keys, int batch, DeviceExecutionView execution) {
@@ -759,7 +769,11 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
             const dim3 grid =
                 invariant ? dim3(kQueryHeads, count) : dim3(kQueryHeads, width, batch);
             // Keep the wide merge's register budget for prefill.
-            const auto merge = width <= 8 ? qsa_short_merge_kernel : qsa_sparse_merge_kernel;
+            // Keep the original short kernel when the reserved grid itself fits
+            // in one warp. This includes invariant calls.
+            const auto merge = width > 8        ? qsa_sparse_merge_kernel
+                               : split_cap > 32 ? qsa_short_merge_kernel<true>
+                                                : qsa_short_merge_kernel<false>;
             merge<<<grid, kHeadDim, 0, execution.stream>>>(partials, r, uni, split_cap, gate, out);
             CUDA_CHECK(cudaGetLastError());
         }

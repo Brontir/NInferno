@@ -1372,6 +1372,23 @@ int main(int argc, char** argv) {
             probe.seed     = 4448;
             cases.push_back(probe);
         }
+        // One selected 32-key tile per split, just below and above the
+        // one-warp merge limit. Poison untouched pages.
+        for (auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Fp8E4M3Row256}) {
+            for (int keys : {1024, 1028}) {
+                Case probe;
+                probe.name = std::string(storage == KvCacheStorage::BFloat16 ? "bf16" : "fp8") +
+                             "_merge_keys_" + std::to_string(keys);
+                probe.width        = 1;
+                probe.contexts     = {keys};
+                probe.storage      = storage;
+                probe.gate         = true;
+                probe.heads        = 24;
+                probe.seed         = 8249 + keys;
+                probe.poison_pages = true;
+                cases.push_back(probe);
+            }
+        }
         c.name     = "ties_ctx6000_T4_B2";
         c.poison_pages = true;
         c.width    = 4;

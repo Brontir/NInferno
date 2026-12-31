@@ -7608,3 +7608,40 @@ The five-percent test applies to the kernel only.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+### QSA split merge at more than one warp of statistics (#2433, #2434)
+
+- The BF16 and FP8 union-sparse attention merge reads 1,024 bytes of numerators
+  plus 8 bytes of statistics per head, token and split. Each thread also makes a
+  second dependent pass adding one denominator product per split. At 33–256
+  splits the CTA already takes a cross-warp maximum. Add each denominator term
+  during the column loop to overlap that dependency with the partials in flight.
+  Keep both additions in increasing split order. The short and invariant paths
+  retain the separate denominator pass.
+- The initial signed maximum screen removed five dependent shuffle pairs but
+  saved about 1%. Overlapping the two passes helped with long lists. Counting
+  nonempty ranges at the barrier was sensitive to the number of empty tail slots.
+  Keep the original iteration count. A conditional two-loop screen in the normal
+  non-RDC build gained 6.3–6.5% for long lists on the 4090, 5070 Ti and 5090,
+  and 4.6% on the 3060. The whole producer and merge improved by less than 2%.
+- Freeze one candidate and a new seed, including both sides of 32 splits. Expect
+  4–10% for more than 32 splits. Require byte identity, at least 5% over current
+  on multiple devices and no material aggregate loss (more than 2%) on the rest.
+  Compare merge and both launches separately. Synthetic masks and shuffled BF16
+  pages are timing fixtures. They carry no served estimate.
+
+The first confirmation passed at >32 splits (1.0615x, 173/173 wins).
+At <=32 the overall ratio was 1.0003x, but W16 on the 5070 Ti at
+batch 4 and 512 keys fell to 0.8703x. W8 on the 3060 fell to 0.9331x.
+Keep the existing machine-code paths for widths above eight and
+capacities at most 32. Confirm again with a fresh seed. This costs
+one additional short kernel instantiation, with no extra launches.
+The >32 target and acceptance criteria are unchanged.
+
+Final non-RDC confirmation, seed 35047, 13 paired forward and reverse
+rounds. For >32 live splits, 5.414 to 5.095 us across 173 cases, 1.0626x.
+3060, 3090, 4090, 5070 Ti and 5090 reached 1.0517x, 1.0592x, 1.0639x,
+1.0697x and 1.0638x. All 173 medians improved, 135 by at least 5%.
+Producer plus merge gained 1.28%. The 217 remaining cases averaged
+1.0005x for the merge and 0.9998x for both. The worst merge was 0.9794x.
+All 470 BF16 output comparisons passed. Keep the narrowed path.
