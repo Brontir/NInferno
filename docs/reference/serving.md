@@ -349,7 +349,7 @@ external entry replaced entirely is not).
   depends most on the GPU's cost of verifying it).
 - Every choice is judged over the whole corpus mix, never per prompt type: code, mathematics and
   prose keep their proportions, and thinking counts for as much of the tokens as it takes in the
-  model's chats, 37 % for gpt-oss and 62 to 69 % for the other models that think by default
+  model's chats, 37 % for gpt-oss and 62 to 78 % for the other models that think by default
   (DECISIONS 346). It counts for nothing where the model's template does not think by default
   (Gemma 4) or the server runs with `--no-thinking`. The startup log and `--plan` name the share:
   `chats taken to be 65 % thinking (measured on ...)`.

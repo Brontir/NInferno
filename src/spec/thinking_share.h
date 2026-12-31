@@ -26,7 +26,7 @@ inline constexpr std::array kThinkingShares{
     ThinkingShare{"nemotron_h", 0.65, "Nemotron 3.5 30B"},
     ThinkingShare{"nemochonk", 0.65, "Nemotron 3.5 30B", false},
     ThinkingShare{"moe_decoder", 0.37, "gpt-oss 20B"},
-    ThinkingShare{"dense_decoder", 0.65, "Muse Glimmer 1.5 30B"},
+    ThinkingShare{"dense_decoder", 0.78, "Muse Glimmer 1.5 30B"},
     // Its template thinks only where a chat asks for it, a start where --chat-template does.
     ThinkingShare{"gemma4_text", 0.52, "Gemma 4 12B and 26B"}, // 0.50, 0.53
     ThinkingShare{"inkling2_text", 0.65, "Qwen3.5 4B and 9B, Qwen3.8 27B", false},
