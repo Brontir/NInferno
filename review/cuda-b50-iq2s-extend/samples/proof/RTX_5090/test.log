@@ -1,0 +1,141 @@
+verified gate.bin 85983232 eb0a96097d400cef38b09e23eecaaa64da01a478dc2b984bea72e07d1abec53a
+verified up.bin 85983232 2a327261f3bf2d4fba3703c3b559ffed621c6317db3437d0aa98a0a5308f3241
+verified gate.bin 81281024 82c4ed724d2aa1e4dcc8eec46ff4e3c2674065ed58d538f791e63aa819fec2c0
+verified up.bin 81281024 14ca7f15694f09580510cae3a081db107a4303bed21e259b37e01700eb98b785
+verified gate.bin 108822528 c5a9c0e815374e79fc9a44a70ff7b2db51dcc033593d6ec5dfc8f4eda64df729
+verified up.bin 108822528 e623bdc529531e41197bc4e92d67021c2a55cbf72514420bc3eb48ad5b37ed0c
+ptxas info    : 40979 bytes gmem
+ptxas info    : Function properties for _ZN41_INTERNAL_a68474e4_7_main_cu_a01e0dbe_5288ninferno3ops6detail3moe8moe_situEffff
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Compile time = 2.749 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers
+ptxas info    : Compile time = 0.805 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 182.250 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 177.436 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE
+    152 bytes stack frame, 220 bytes spill stores, 476 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 355.223 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE
+    152 bytes stack frame, 216 bytes spill stores, 532 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 343.031 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 194 registers, used 1 barriers
+ptxas info    : Compile time = 92.689 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic19GgmlIq2SFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 191 registers, used 1 barriers
+ptxas info    : Compile time = 91.017 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe19iq2s_prompt_gate_upILi1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe19iq2s_prompt_gate_upILi1EEEvNS2_8GemmArgsE
+    16 bytes stack frame, 16 bytes spill stores, 24 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers
+ptxas info    : Compile time = 111.069 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe19iq2s_prompt_gate_upILi2EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe19iq2s_prompt_gate_upILi2EEEvNS2_8GemmArgsE
+    16 bytes stack frame, 16 bytes spill stores, 24 bytes spill loads
+ptxas info    : Used 168 registers, used 1 barriers
+ptxas info    : Compile time = 110.834 ms
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=8 checks=24 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=8 checks=24 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=3 checks=9 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=4 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=B samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=2 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=B samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=2 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BW samples=7
+Loaded 85983232 raw IQ2_S bytes for gate
+Loaded 85983232 raw IQ2_S bytes for up
+cases=1 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 81281024 raw IQ2_S bytes for gate
+Loaded 81281024 raw IQ2_S bytes for up
+cases=8 checks=24 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 81281024 raw IQ2_S bytes for gate
+Loaded 81281024 raw IQ2_S bytes for up
+cases=8 checks=24 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 81281024 raw IQ2_S bytes for gate
+Loaded 81281024 raw IQ2_S bytes for up
+cases=3 checks=9 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 81281024 raw IQ2_S bytes for gate
+Loaded 81281024 raw IQ2_S bytes for up
+cases=4 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=B samples=7
+Loaded 81281024 raw IQ2_S bytes for gate
+Loaded 81281024 raw IQ2_S bytes for up
+cases=2 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=B samples=7
+Loaded 81281024 raw IQ2_S bytes for gate
+Loaded 81281024 raw IQ2_S bytes for up
+cases=2 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 108822528 raw IQ2_S bytes for gate
+Loaded 108822528 raw IQ2_S bytes for up
+cases=8 checks=24 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 108822528 raw IQ2_S bytes for gate
+Loaded 108822528 raw IQ2_S bytes for up
+cases=8 checks=24 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 108822528 raw IQ2_S bytes for gate
+Loaded 108822528 raw IQ2_S bytes for up
+cases=3 checks=9 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BWP samples=7
+Loaded 108822528 raw IQ2_S bytes for gate
+Loaded 108822528 raw IQ2_S bytes for up
+cases=4 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=B samples=7
+Loaded 108822528 raw IQ2_S bytes for gate
+Loaded 108822528 raw IQ2_S bytes for up
+cases=2 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=B samples=7
+Loaded 108822528 raw IQ2_S bytes for gate
+Loaded 108822528 raw IQ2_S bytes for up
+cases=2 checks=2 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BW samples=7
+cases=2 checks=4 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BW samples=7
+cases=2 checks=4 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BW samples=7
+cases=2 checks=4 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BW samples=7
+cases=2 checks=4 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=BW samples=7
+cases=2 checks=4 mismatches=0
