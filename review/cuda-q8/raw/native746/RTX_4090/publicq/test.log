@@ -1,0 +1,18 @@
+GPU NVIDIA GeForce RTX 4090, SMs 128
+byte exact paired graph T=1
+byte exact paired graph T=2
+byte exact paired graph T=3
+byte exact paired graph T=4
+byte exact paired graph T=5
+byte exact paired graph T=6
+byte exact paired graph T=7
+byte exact paired graph T=8
+byte exact paired graph T=9
+byte exact paired graph T=10
+byte exact paired graph T=11
+byte exact paired graph T=12
+byte exact paired graph T=13
+byte exact paired graph T=14
+byte exact paired graph T=15
+byte exact paired graph T=16
+Graph dispatch and bytes 16 paired cases + one_arithmetic_case failures=0

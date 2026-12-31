@@ -1,0 +1,18 @@
+NVIDIA GeForce RTX 5090 sms=170 seed=921367 turns=24 depth=83
+T=1 oracle_abs=0 PASS 7 arms NT=1 bands=4 in_cta=0
+T=2 oracle_abs=0 PASS 7 arms NT=1 bands=4 in_cta=0
+T=3 oracle_abs=0.00195312 PASS 7 arms NT=1 bands=4 in_cta=0
+T=4 oracle_abs=3.8147e-06 PASS 7 arms NT=1 bands=4 in_cta=0
+T=5 oracle_abs=0.00195312 PASS 7 arms NT=1 bands=2 in_cta=0
+T=6 oracle_abs=0.000488281 PASS 7 arms NT=1 bands=2 in_cta=0
+T=7 oracle_abs=2.98023e-08 PASS 7 arms NT=1 bands=2 in_cta=0
+T=8 oracle_abs=0.00012207 PASS 7 arms NT=1 bands=2 in_cta=0
+T=9 oracle_abs=1.52588e-05 PASS 7 arms NT=1 bands=2 in_cta=0
+T=10 oracle_abs=0.00012207 PASS 7 arms NT=1 bands=2 in_cta=0
+T=11 oracle_abs=7.62939e-06 PASS 7 arms NT=1 bands=2 in_cta=0
+T=12 oracle_abs=4.76837e-07 PASS 7 arms NT=1 bands=2 in_cta=0
+T=13 oracle_abs=6.10352e-05 PASS 7 arms NT=1 bands=2 in_cta=0
+T=14 oracle_abs=0.000976562 PASS 7 arms NT=1 bands=2 in_cta=0
+T=15 oracle_abs=9.53674e-07 PASS 7 arms NT=1 bands=2 in_cta=0
+T=16 oracle_abs=0.00195312 PASS 7 arms NT=1 bands=2 in_cta=0
+PASS all 16 widths

@@ -1,0 +1,16 @@
+sms=68 name=NVIDIA GeForce RTX 3080
+HC seed=1802331 turns=20 mode=1
+ stock max_scaled=0.0032657 simt max_scaled=0.0032657 wide max_scaled=0.0032657 final max_scaled=0.0032657 hidden=2048 T=16 stress=0 seed=1804395 exact ok
+ stock max_scaled=0.00287815 simt max_scaled=0.00287815 wide max_scaled=0.00287815 final max_scaled=0.00287815 hidden=2048 T=10 stress=0 seed=1804389 exact ok
+ stock max_scaled=0.00217836 simt max_scaled=0.00217836 wide max_scaled=0.00217836 final max_scaled=0.00217836 hidden=2048 T=3 stress=0 seed=1804382 exact ok
+ stock max_scaled=0.00280955 simt max_scaled=0.00280955 wide max_scaled=0.00280955 final max_scaled=0.00280955 hidden=2048 T=11 stress=0 seed=1804390 exact ok
+ stock max_scaled=0.00342129 simt max_scaled=0.00342129 wide max_scaled=0.00342129 final max_scaled=0.00342129 hidden=2048 T=9 stress=0 seed=1804388 exact ok
+ stock max_scaled=0.00322693 simt max_scaled=0.00322693 wide max_scaled=0.00322693 final max_scaled=0.00322693 hidden=2048 T=14 stress=0 seed=1804393 exact ok
+ stock max_scaled=0.00314894 simt max_scaled=0.00314894 wide max_scaled=0.00314894 final max_scaled=0.00314894 hidden=2048 T=13 stress=0 seed=1804392 exact ok
+ stock max_scaled=0.0026669 simt max_scaled=0.0026669 wide max_scaled=0.0026669 final max_scaled=0.0026669 hidden=2048 T=15 stress=0 seed=1804394 exact ok
+ stock max_scaled=0.00270085 simt max_scaled=0.00270085 wide max_scaled=0.00270085 final max_scaled=0.00270085 hidden=2048 T=7 stress=0 seed=1804386 exact ok
+ stock max_scaled=0.0022535 simt max_scaled=0.0022535 wide max_scaled=0.0022535 final max_scaled=0.0022535 hidden=2048 T=6 stress=0 seed=1804385 exact ok
+ stock max_scaled=0.00274886 simt max_scaled=0.00274886 wide max_scaled=0.00274886 final max_scaled=0.00274886 hidden=2048 T=12 stress=0 seed=1804391 exact ok
+ stock max_scaled=0.00305433 simt max_scaled=0.00305433 wide max_scaled=0.00305433 final max_scaled=0.00305433 hidden=2048 T=5 stress=0 seed=1804384 exact ok
+ stock max_scaled=0.00281966 simt max_scaled=0.00281966 wide max_scaled=0.00281966 final max_scaled=0.00281966 hidden=2048 T=8 stress=0 seed=1804387 exact ok
+ stock max_scaled=0.00240157 simt max_scaled=0.00240157 wide max_scaled=0.00240157 final max_scaled=0.00240157 hidden=2048 T=4 stress=0 seed=1804383 exact ok
