@@ -464,8 +464,9 @@ struct PlanModelFacts {
     // The vision encoder's weights, on the Device under --vision (0: none or unknown).
     std::uint64_t vision_bytes = 0;
     // A table a start may keep in pinned, device-mapped host memory instead of on the Device
-    // (Qwen4's engram, per_layer_token_embd: 11.5 to 41 GB, of which a token gathers 16 rows): a
-    // share of weight_bytes, 0 when none or unknown. dry_run_plan places it (DryRunPlan::
+    // (per_layer_token_embd: Qwen4's engram of 11.5 to 41 GB, of which a token gathers 16 rows;
+    // Gemma 4 E2B's and E4B's, one row a token, which every start keeps there): a share of
+    // weight_bytes, 0 when none or unknown. dry_run_plan places it (DryRunPlan::
     // host_table_placement).
     std::uint64_t host_table_bytes = 0;
     // The persistent state the family's planner lays out (models::StateShape), when the facts name

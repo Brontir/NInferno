@@ -46,8 +46,8 @@ struct GgufTensorTable {
     std::optional<std::uint64_t> routed_expert_bytes;
     std::optional<std::uint64_t> mtp_routed_expert_bytes;
     std::optional<std::uint64_t> token_table_bytes;
-    // Qwen4's engram inside the file (PlanModelFacts::host_table_bytes). Unset: a split file's
-    // last part, else as large as the smallest file's (row_host_table).
+    // The host table inside the file (PlanModelFacts::host_table_bytes). Unset: row_host_table's
+    // estimate.
     std::optional<std::uint64_t> host_table_bytes;
     // Its linears by their tensors' formats (plan_facts split_linears_by_format); empty: none named.
     // Another row's are not this one's: a row without its own keeps the label's.
@@ -368,7 +368,8 @@ struct QuantPlan {
                                     const DryRunInputs& inputs);
 
 // The bytes of the table a start of the row places in host memory (PlanModelFacts::
-// host_table_bytes): Qwen4's engram, inside the file or alone in a split one's last part.
+// host_table_bytes): its own header's, else for Qwen4's engram a split file's last part or as large
+// as the smallest file's, for Gemma 4 E2B's and E4B's table its share of the file's elements.
 [[nodiscard]] std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row);
 
 // The facts a row is planned at: the shape at the row's bytes and basis, its own NextN share when
