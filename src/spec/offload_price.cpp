@@ -86,40 +86,42 @@ bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
            price.link_bytes_per_s > 0 && price.cache_fraction < 1;
 }
 
-// The rate of a start that drafts by `p`, under its load bounds, over that of one without the
-// drafter and with the cache it leaves (OffloadPrice::plain_fraction): the mean of one, two, four
-// and eight requests as far as the server takes them, the loads the pool rule weighs. `plain`: a
-// plain step without misses in the profile's seconds; `units`: those seconds over this card's.
-double drafter_start_gain(const Profile& p, const RoundFacts& facts, const OffloadPrice& price,
-                          double plain, double units) {
+// The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
+// the drafter and with the cache it leaves (OffloadPrice::plain_fraction): the mean of one, two,
+// four and eight requests as far as the server takes them, the loads the pool rule weighs, half of
+// them thinking. `plain`: a plain step without misses in the profile's seconds; `units`: those
+// seconds over this card's.
+double drafter_start_gain(const Profile& p, const ServedChoices& runs, const RoundFacts& facts,
+                          const OffloadPrice& price, double plain, double units) {
     OffloadPrice alone   = price;
     alone.cache_fraction = price.plain_fraction;
     const auto load      = facts_load(p);
-    double sum           = 0;
-    int loads            = 0;
+    const auto gain_of   = [&](const Choice& choice, bool thinking, std::int32_t streams) {
+        SpecConfig at = choice.config;
+        for (const LoadBound& b : load) {
+            if (b.lanes <= streams) { at.k = std::min(choice.config.k, b.depth); }
+        }
+        if (!at.enabled() || at.k <= 0) { return 1.0; }
+        const auto one   = measured_gain(p, at, thinking);
+        const auto scale = p.joint_scale.find(at.label());
+        const bool joint =
+            streams > 1 && scale != p.joint_scale.end() && scale->second.contains(streams);
+        return one ? *one * (joint ? scale->second.at(streams) : 1.0) : 1.0;
+    };
+    double sum = 0;
+    int loads  = 0;
     for (const std::int32_t streams : {1, 2, 4, 8}) {
         if (streams > std::max(1, price.streams)) { break; }
         const auto over = p.plain_step_scale.find(streams);
         if (streams > 1 && over == p.plain_step_scale.end()) { continue; }
-        const double step = plain * (streams > 1 ? over->second : 1.0);
-        SpecConfig runs   = p.overall.config;
-        for (const LoadBound& b : load) {
-            if (b.lanes <= streams) { runs.k = std::min(p.overall.config.k, b.depth); }
-        }
-        double gain = 1;
-        if (runs.k > 0) {
-            const auto one   = measured_gain(p, runs, std::nullopt);
-            const auto scale = p.joint_scale.find(runs.label());
-            double joint     = 1;
-            if (streams > 1 && scale != p.joint_scale.end() && scale->second.contains(streams)) {
-                joint = scale->second.at(streams);
-            }
-            if (one) { gain = *one * joint; }
-        }
+        const double step    = plain * (streams > 1 ? over->second : 1.0);
         const auto step_with = [&](const OffloadPrice& at) {
             return step + units * offload_miss_seconds(facts, SpecConfig{}, at, streams, 0);
         };
-        sum += gain * step_with(alone) / step_with(price);
+        const double drafts =
+            (gain_of(runs.thinking, true, streams) + gain_of(runs.non_thinking, false, streams)) /
+            2;
+        sum += drafts * step_with(alone) / step_with(price);
         ++loads;
     }
     return loads > 0 ? sum / loads : 1.0;
@@ -254,8 +256,11 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     p.served.reset();
     p.portable.reset();
     select(p, served);
-    if (p.overall.config.enabled() && price.plain_fraction > price.cache_fraction &&
-        drafter_start_gain(p, facts, price, plain, units) < 1) {
+    const ServedChoices runs = engine_runs(p);
+    const bool drafts        = runs.overall.config.enabled() || runs.thinking.config.enabled() ||
+                        runs.non_thinking.config.enabled();
+    if (drafts && price.plain_fraction > price.cache_fraction &&
+        drafter_start_gain(p, runs, facts, price, plain, units) < 1) {
         served.min_gain = std::numeric_limits<double>::infinity();
         p.served.reset();
         p.portable.reset();
