@@ -6,9 +6,9 @@
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/execution/workspace.h"
+#include "models/qwen3_5/program/speculative/draft_chain.h"
 
 #include "core/nvtx.h"
-#include "ninferno/ops/argmax.h"
 #include "ninferno/ops/dynamic_grouped_conv.h"
 #include "ninferno/ops/context_kv_materialize.h"
 #include "ninferno/ops/rmsnorm_rope.h"
@@ -550,11 +550,8 @@ void propose_dflash2_batch(DFlashBatchContext& state, qwen3_5::DFlashDecodeState
     }
 }
 
-// A nonempty result is the local-to-global map still owed by a single-choice
-// proposal. The caller consumes it before exposing any draft to the host.
-Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame,
-                          std::int32_t batch_size, std::uint32_t k, DFlashEnvelopes envelopes) {
-    Tensor pending_map;
+void propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState& frame,
+                        std::int32_t batch_size, std::uint32_t k, DFlashEnvelopes envelopes) {
     if (qwen3_5::detail::qwen_parameters(state.execution).model.config().draft->dflash2) {
         nvtx::ScopedRange proposal_range(nvtx::Name::DFlashProposal, nvtx::Category::DFlash,
                                          static_cast<std::uint64_t>(k + 1U) * batch_size);
@@ -574,7 +571,6 @@ Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState&
         Tensor full_rows          = frame.dflash_kv_table_rows.slice(0, 0, batch_size);
         Tensor ids                = frame.proposal_ids.slice(1, 0, batch_size);
         Tensor positions          = frame.proposal_positions.slice(1, 0, batch_size);
-        Tensor drafts             = frame.draft_tokens.slice(1, 0, batch_size);
 
         state.execution.work.reset();
         Tensor residual =
@@ -708,8 +704,7 @@ Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState&
             state.execution.work.alloc(DType::BF16, {hidden, steps, batch_size});
         ops::rmsnorm(tail, qwen3_5::detail::qwen_parameters(state.execution).draft->final_norm,
                      config.rms_norm_eps, false, proposal_hidden, state.execution.device.stream);
-        proposal_hidden    = proposal_hidden.view({hidden, steps * batch_size});
-        Tensor flat_drafts = drafts.view({static_cast<std::int32_t>(k) * batch_size});
+        proposal_hidden = proposal_hidden.view({hidden, steps * batch_size});
         if (state.execution.proposal_head == ProposalHead::Full) {
             Tensor logits = state.execution.work.alloc(
                 DType::BF16,
@@ -719,11 +714,12 @@ Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState&
                     state.execution.work, state.execution.device.stream);
             ops::suppress_tokens(logits, state.execution.model.traits().suppressed_tokens,
                                  state.execution.device.stream);
-            ops::argmax(logits, flat_drafts,
-                        dimension(qwen3_5::detail::qwen_parameters(state.execution)
-                                      .model.resources()
-                                      .public_token_count),
-                        state.execution.device.stream);
+            block_drafts(logits,
+                         dimension(qwen3_5::detail::qwen_parameters(state.execution)
+                                       .model.resources()
+                                       .public_token_count),
+                         nullptr, frame, steps, batch_size, state.execution.work,
+                         state.execution.device.stream);
         } else {
             if (!qwen3_5::detail::qwen_parameters(state.execution).proposal.has_value()) {
                 throw std::logic_error("optimized DFlash proposal head is unavailable");
@@ -733,21 +729,19 @@ Tensor propose_batch_impl(DFlashBatchContext& state, qwen3_5::DFlashDecodeState&
                 DType::BF16, {dimension(proposal.rows), static_cast<std::int32_t>(k) * batch_size});
             project(proposal_hidden, proposal.head, logits, state.execution.work,
                     state.execution.device.stream);
-            ops::argmax(logits, flat_drafts,
-                        proposal.token_ids
-                            ? dimension(proposal.rows)
-                            : dimension(qwen3_5::detail::qwen_parameters(state.execution)
-                                            .model.resources()
-                                            .public_token_count),
-                        state.execution.device.stream);
-            if (proposal.token_ids) {
-                // A drafter may use only a prefix of a shared proposal head.
-                pending_map = proposal.token_ids->slice(0, 0, dimension(proposal.rows));
-            }
+            // A drafter may use only a prefix of a shared proposal head.
+            block_drafts(
+                logits,
+                proposal.token_ids ? dimension(proposal.rows)
+                                   : dimension(qwen3_5::detail::qwen_parameters(state.execution)
+                                                   .model.resources()
+                                                   .public_token_count),
+                proposal.token_ids ? static_cast<const std::int32_t*>(proposal.token_ids->data)
+                                   : nullptr,
+                frame, steps, batch_size, state.execution.work, state.execution.device.stream);
         }
         state.execution.work.reset();
     }
-    return pending_map;
 }
 
 auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size, std::uint32_t k,
@@ -809,8 +803,7 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         append_context_impl(state, compact_features, append_positions, append_counts,
                             state_destinations, dflash_rows, envelopes.append);
 
-        const Tensor pending_map =
-            state.alone ? Tensor{} : propose_batch_impl(state, frame, batch_size, k, envelopes);
+        if (!state.alone) { propose_batch_impl(state, frame, batch_size, k, envelopes); }
         const ops::SpeculativeSideDrafts sides{
             .valid_columns = frame.verified_columns.slice(0, 0, batch_size),
             .places        = frame.verify_places.slice(1, 0, batch_size),
@@ -821,12 +814,6 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
         const Tensor chain_extents = frame.chain_extents.slice(0, 0, batch_size);
         const Tensor chain_columns = frame.chain_columns.slice(0, 0, batch_size);
         if (side_drafts) {
-            if (pending_map.data) {
-                auto flat = drafts.view({static_cast<std::int32_t>(k) * batch_size});
-                ops::proposal_remap_token_ids(flat,
-                                              static_cast<const std::int32_t*>(pending_map.data),
-                                              pending_map.ne[0], state.execution.device.stream);
-            }
             ops::SpeculativeDraftColumns columns{.verify_ids     = verify_ids,
                                                  .verify_drafts  = verify_drafts,
                                                  .positions      = target_positions,
@@ -849,10 +836,6 @@ auto dflash_decode_batch_body(DFlashBatchContext& state, std::int32_t batch_size
                                                    {.sharpness = qwen3_5::detail::kChoiceSharpness,
                                                     .cover     = qwen3_5::detail::kChoiceCover},
                                                    columns, state.execution.device.stream, &copies);
-        } else if (pending_map.data) {
-            ops::speculative_prepare_mapped_verify_inputs(anchors, drafts, pending_map, frontiers,
-                                                          extents, verify_ids, target_positions,
-                                                          state.execution.device.stream);
         } else {
             ops::speculative_prepare_verify_inputs(anchors, drafts, frontiers, extents, verify_ids,
                                                    target_positions, state.execution.device.stream);

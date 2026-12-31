@@ -3228,8 +3228,8 @@ gemma4 attention 512 8 128 2 32 0 1 0 253 0 0 0
 gemma4 attention 512 8 128 2 32 0 1 1 255 24 0 16
 gemma4 attention 512 8 128 2 32 1 0 0 255 24 0 0
 gemma4 attention 512 8 128 2 32 1 1 0 254 0 0 0
-gemma4 attention 512 8 256 4 32 0 0 0 255 552 0 0
-gemma4 attention 512 8 256 4 32 0 0 1 255 544 0 16
+gemma4 attention 512 8 256 4 16 0 0 0 255 344 0 0
+gemma4 attention 512 8 256 4 16 0 0 1 255 280 0 16
 gemma4 attention 512 16 128 1 32 1 0 0 255 16 0 0
 gemma4 attention 512 16 128 1 32 1 1 0 255 24 0 0
 gemma4 attention 512 16 128 2 32 0 0 0 255 0 0 0
@@ -3238,8 +3238,8 @@ gemma4 attention 512 16 128 2 32 0 1 0 253 0 0 0
 gemma4 attention 512 16 128 2 32 0 1 1 255 24 0 16
 gemma4 attention 512 16 128 2 32 1 0 0 255 24 0 0
 gemma4 attention 512 16 128 2 32 1 1 0 254 0 0 0
-gemma4 attention 512 16 256 4 32 0 0 0 255 552 0 0
-gemma4 attention 512 16 256 4 32 0 0 1 255 544 0 16
+gemma4 attention 512 16 256 4 16 0 0 0 255 344 0 0
+gemma4 attention 512 16 256 4 16 0 0 1 255 280 0 16
 gemma4 volta 256 0 0 4 0 0 0 0 68 0 0 4656
 gemma4 volta 256 0 0 8 0 0 0 0 76 0 0 9312
 gemma4 volta 256 0 0 16 0 0 0 0 90 0 0 18624
