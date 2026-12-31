@@ -14216,7 +14216,7 @@ Behind an offload the copies of the experts take the time.
 
 **Answers.** A passphrase hidden at three depths of prompts of 1,800, 8,000 and 23,600 tokens (RTX 5090): nine of nine before, nine of nine now.
 
-**The 27B's kernels stay.** Against them the general tile takes 0.5 to 1.6 % more at 4,096 tokens on the RTX 5090 and 5070 Ti, and 3 to 9 % more at 64 on the RTX 5090. They would have gone at 1 %.
+**The 27B's kernels stay**, and take the time they took (four shapes at 32, 64 and 4,096 tokens on the RTX 5090, 0.1 % apart at 4,096). Against them the general tile takes 0.5 to 1.6 % more at 4,096 tokens on the RTX 5090 and 5070 Ti, and 3 to 9 % more at 64 on the RTX 5090. They would have gone at 1 %.
 
 **Tried and not taken**, from the profiles of the same prompts (Gemma 4 26B and Qwen3.6-35B-A3B NVFP4, RTX 5090 and RTX 4090, 45 to 20,600 tokens):
 
@@ -14225,7 +14225,19 @@ Behind an offload the copies of the experts take the time.
 - *The router* alone has something left, on the RTX 4090 with short prompts: 4 to 6 % at 45 tokens, about 2 % at 510.
 - *One kind of matrix alone on Ada.* The rule was fixed before the numbers: choose on the text above, judge on a second one, both limits on both. On the first the GDN's input costs +25.6 % and 0.46 points on the RTX 4090, the output +23.5 % and 0.45, the attention's q, k and v +7.8 % and 0.15. On the second, 82,606 tokens of chat questions, the attention alone costs +21.0 % and 0.22 points (0.00501 -> 0.00606): refused.
 
-**What the four bits cost.** With `--activations int8`, the experts in eight bits and these matrices in 16, the RTX 5090 is at 0.00514 and 97.49 %, as the RTX 4090. So three quarters of its divergence before this change, 0.0163 of 0.0214, are the experts' four bits. They buy speed: the same text is scored at 8,674 tokens a second in eight bits and was at 12,937 in four.
+**What the four bits cost.** With `--activations int8`, the experts in eight bits and these matrices in 16, the RTX 5090 is at 0.00514 and 97.49 %, as the RTX 4090. So three quarters of its divergence before this change, 0.0163 of 0.0214, are the experts' four bits. They buy speed. One build, the RTX 5090, one request:
+
+| | `--activations int8` | `fast`, before this change | `fast` now |
+|---|---:|---:|---:|
+| mean KL divergence | 0.0051 | 0.0214 | 0.0221 |
+| top-1 | 97.49 % | 93.95 % | 93.82 % |
+| tokens scored a second | 8,674 | 12,937 | 18,263 |
+| first token, 447 tokens | 26.8 ms | 20.3 | 16.0 |
+| 1,716 | 73.8 ms | 48.4 | 29.8 |
+| 7,911 | 326 ms | 219 | 130 |
+| 20,983 | 974 ms | 685 | 446 |
+| decode without speculation, tokens a second | 485.3 | 478.5 | 479.5 |
+| decode of the automatic start | 806.6 | 805.2 | 812.6 |
 
 **Left.** A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
 
