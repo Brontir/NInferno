@@ -369,6 +369,38 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// Four assignments to four experts put exactly t slots in every list.
+// Compare the unmodified 16-column grouping with both wider plans,
+// through the two launches of a mixed Gate and Up as well as GateUp.
+int check_iq2_prompts(const Case& c, std::uint32_t seed) {
+    Layer l = make_layer(c, seed);
+    std::unique_ptr<Bank> up;
+    if (c.gate_up == QType::GGML_IQ2_XXS) {
+        l.gate_up = make_bank(c.gate_up, c.experts * c.inter, c.hidden, seed + 7);
+        up        = make_bank(QType::GGML_IQ2_XS, c.experts * c.inter, c.hidden, seed + 8);
+        l.published.gate_up = l.gate_up->published_weight;
+        l.published.up      = up->published_weight;
+    }
+    l.published.expert_policy = ops::LinearPolicy::AllowA8;
+    const auto x              = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
+    int failures              = 0;
+    for (const int t : {1, 31, 32, 33, 47, 48, 49, 63, 64, 65, 129}) {
+        auto p         = dmoe::select_plan(l.published, l.config, t, true);
+        p.w4a8_gate_up = p.w4a8_down = true;
+        p.volta_hmma                 = false;
+        p.gate_up_r8 = p.down_r8 = -1;
+        p.job_columns            = 16;
+        const auto reference     = run(c, l, l.published, x, t, &p);
+        for (const int columns : {32, 64}) {
+            p.job_columns = columns;
+            const auto label =
+                c.label + " T=" + std::to_string(t) + " W=" + std::to_string(columns);
+            failures += compare(label, reference, run(c, l, l.published, x, t, &p));
+        }
+    }
+    return failures;
+}
+
 // Every token visits every expert, so the two plans cover both sides of
 // the 32- and 64-slot job boundaries without depending on router scores.
 // The 32-slot Down always uses the scalar stores. Also compare both Q4_K layouts.
@@ -459,6 +491,12 @@ int main() {
         failures += check_a8({"iq2s all slots H3072 F256", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                               8, 8, 3072, 256, A::SwiGlu},
                              seed + 2);
+        failures += check_iq2_prompts(
+            {"IQ2 XS prompt", QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 4, 4, 2048, 512, A::SwiGlu},
+            seed += 100);
+        failures += check_iq2_prompts({"IQ2 mixed prompt", QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,
+                                       4, 4, 2048, 512, A::SwiGlu},
+                                      seed += 100);
         for (const auto q :
              {QType::GGML_IQ3_S, QType::GGML_IQ4_XS, QType::GGML_IQ4_NL, QType::GGML_Q4_K}) {
             const int k = q == QType::GGML_IQ4_NL ? 704 : 512;

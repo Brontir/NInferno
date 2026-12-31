@@ -4,7 +4,6 @@
 static_assert(St != Stage::Router);
 constexpr bool kGated = St == Stage::GateUp;
 constexpr bool kFirst = St == Stage::GateUp || St == Stage::Up || St == Stage::Half;
-using Buf             = generic::W4a8BufferOf<C, S>;
 extern __shared__ __align__(16) unsigned char moe_w4a8_shared[];
 const int tid       = static_cast<int>(threadIdx.x);
 const int block_row = static_cast<int>(blockIdx.x);
@@ -41,6 +40,10 @@ if constexpr (kRelocated) {
     w.load(a, planes, block_row, tid, 0);
 } else {
     w.load(a, row_base, block_row, tid, 0);
+}
+if constexpr (requires { C::stage_grid(tid); }) {
+    C::stage_grid(tid);
+    __syncthreads();
 }
 w.store(a, Buf::at(moe_w4a8_shared, 0), tid);
 if constexpr (kHeld) {

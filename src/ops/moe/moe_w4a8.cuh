@@ -128,8 +128,14 @@ struct MoeW4a8Weights {
                 }
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j))     = lo;
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j + 1)) = hi;
-                buf.b_scale[n * 4 + j]                                                  = scale;
-                if constexpr (kAux) buf.b_min[n * 4 + j] = min;
+                if constexpr (requires { C::scale_row(n, j); }) {
+                    static_assert(generic::w4a8_halves<C>() && !C::kMin);
+                    const int where = C::scale_row(n, j) * 2 + (n & 1);
+                    reinterpret_cast<float2*>(buf.b_scale)[where] = make_float2(scale, min);
+                } else {
+                    buf.b_scale[n * 4 + j] = scale;
+                    if constexpr (kAux) buf.b_min[n * 4 + j] = min;
+                }
                 if constexpr (generic::w4a8_half_min<C>()) {
                     *reinterpret_cast<float2*>(buf.b_hmin + n * 8 + 2 * j) =
                         make_float2(min_lo, min_hi);
@@ -303,6 +309,7 @@ inline constexpr bool kMoePairDown = requires { C::kPairDown; };
 template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<S>(),
           bool Ahead = false>
 __global__ __launch_bounds__(S::kThreads) void moe_w4a8_kernel(GemmArgs a, MoeW4a8Activation act) {
+    using Buf                 = generic::W4a8BufferOf<C, S>;
     constexpr bool kRelocated = false;
 #include "ops/moe/moe_w4a8_body.inc"
 }
@@ -311,6 +318,7 @@ template <class C, class S, Stage St, int Flavor = generic::w4a8_classic_flavor<
           bool Ahead = false>
 __global__ __launch_bounds__(S::kThreads) void relocated_moe_w4a8(GemmArgs a,
                                                                   MoeW4a8Activation act) {
+    using Buf                 = generic::W4a8BufferOf<C, S>;
     constexpr bool kRelocated = true;
 #include "ops/moe/moe_w4a8_body.inc"
 }
