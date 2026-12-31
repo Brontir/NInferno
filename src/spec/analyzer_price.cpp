@@ -96,6 +96,11 @@ std::optional<generic::Route> dispatched_route(const CardRates& card,
     const ScopedDeviceClass board(device);
     const bool exact = card.activations == ActivationMode::Exact;
     const ops::ScopedInvariantRoutes profile(exact);
+    // Without MMA instructions both stages of a bank of experts run R8's first schedule in decode
+    // (ops/moe gate_up_r8_rule, down_r8_rule).
+    if (expert && !exact && card.compute_capability < 75 && generic::r8_supports(problem.qtype)) {
+        return generic::Route{generic::Family::R8Mma, 0};
+    }
     for (int schedule = 0; schedule < generic::kRingSchedules && !(exact && expert); ++schedule) {
         if (generic::ring_supports(problem.qtype) && generic::ring_k(problem.k) &&
             generic::ring_dispatched(schedule, problem, tokens)) {
@@ -142,8 +147,9 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
                                 .mmq_apart = card.compute_capability < 80, // a round on Turing
                                 .queue_law = true};
     try {
-        // The exact profile's kernels are fixed, not chosen by speed.
-        const bool chosen     = card.activations != ActivationMode::Exact;
+        // The exact profile's kernels and those of Volta's experts are fixed, not chosen by speed.
+        const bool chosen     = card.activations != ActivationMode::Exact &&
+                                !(group.expert && card.compute_capability < 75);
         const double cheapest = chosen ? cheapest_ns(*board, call, policy, settings) : 0.0;
         const generic::Problem problem{format, policy, call.n, call.k, call.epilogue};
         if (const auto route = dispatched_route(card, problem, rows, group.expert)) {
