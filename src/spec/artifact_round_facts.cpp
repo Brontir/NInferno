@@ -68,6 +68,14 @@ bool is_context_copy(std::string_view parameter) {
            parameter.ends_with("/attention/context_value");
 }
 
+// A matrix's part in a layer of routed experts: ".../moe/router", ".../mlp/shared_up",
+// ".../moe/shared/gate". NemoChonk's shared expert follows its routed ones (pass_nemochonk.cu).
+MoePart moe_part_of(std::string_view parameter, std::string_view model_type) {
+    if (model_type == "nemochonk") { return MoePart::None; }
+    if (parameter.ends_with("/router")) { return MoePart::Router; }
+    return parameter.find("/shared") != std::string_view::npos ? MoePart::Shared : MoePart::None;
+}
+
 // ".../experts/<digits>/...": one routed expert's matrix.
 bool is_routed_expert(std::string_view parameter) {
     constexpr std::string_view mark = "/experts/";
@@ -105,7 +113,7 @@ struct Sums {
 // `published`: the matrix it is a slice of (published_matrix). The columns of its matrix, 0 where
 // every slice was counted before.
 std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, bool head, bool a16,
-                  const std::string& published, std::set<Slice>& seen, Sums& sums) {
+                  MoePart moe, const std::string& published, std::set<Slice>& seen, Sums& sums) {
     std::uint64_t columns = 0;
     for (const auto& part : binding.parts) {
         const TensorObject& t     = dir.tensor(part.object);
@@ -145,7 +153,8 @@ std::uint64_t add(const Directory& dir, const Binding& binding, bool expert, boo
                                                .count  = 1,
                                                .head   = head,
                                                .expert = expert,
-                                               .a16    = a16});
+                                               .a16    = a16,
+                                               .moe    = moe});
         }
     }
     return columns;
@@ -179,7 +188,7 @@ PassFacts pass_of(const Sums& s, const Json& config, const Json* fallback = null
     for (const LinearGroup& g : s.linears) {
         const auto same = std::find_if(p.linears.begin(), p.linears.end(), [&](const auto& o) {
             return o.format == g.format && o.n == g.n && o.k == g.k && o.head == g.head &&
-                   o.expert == g.expert && o.a16 == g.a16;
+                   o.expert == g.expert && o.a16 == g.a16 && o.moe == g.moe;
         });
         if (same != p.linears.end()) {
             same->count += g.count;
@@ -221,10 +230,13 @@ void collect(const Directory& dir, std::string_view model_type, std::map<std::st
         const std::string reader(component_of(use.input));
         const bool output_head = is_output_head(parameter);
         const bool a16         = use.activation_policy == artifact::ActivationPolicy::A16Only;
-        if (output_head) { add(dir, binding->second, false, true, a16, {}, head_seen, head); }
+        if (output_head) {
+            add(dir, binding->second, false, true, a16, MoePart::None, {}, head_seen, head);
+        }
         Sums& own          = sums[reader];
         const auto columns = add(dir, binding->second, is_routed_expert(parameter), output_head,
-                                 a16, published_matrix(parameter, model_type), seen[reader], own);
+                                 a16, moe_part_of(parameter, model_type),
+                                 published_matrix(parameter, model_type), seen[reader], own);
         if (is_recurrent_output(parameter)) { own.recurrent += double(columns); }
     }
 }
@@ -281,21 +293,34 @@ std::string facts_format(const std::string& stored) {
     return "gguf:" + type;
 }
 
+namespace {
+
+bool drafter_name(std::string_view n) { return n == "mtp" || n == "dflash" || n == "dflash2"; }
+
+// The target: "text", else the one component that names no target and is no drafter (a built-in
+// DFlash component records no target either); "" for none.
+std::string target_of(const Directory& dir) {
+    if (dir.components.contains("text")) { return "text"; }
+    for (const auto& [name, component] : dir.components) {
+        if (!component.target && !drafter_name(name)) { return name; }
+    }
+    return {};
+}
+
+} // namespace
+
+std::string target_model_type(const Directory& dir) {
+    const std::string target = target_of(dir);
+    return target.empty() ? target
+                          : dir.component(target).config.value("model_type", std::string());
+}
+
 std::optional<RoundFacts>
 artifact_round_facts(const Directory& dir, std::span<const artifact::Directory* const> separate) {
-    // The target: "text", else the one component that names no target and is no drafter (a built-in
-    // DFlash component records no target either).
-    const auto drafter_name = [](std::string_view n) {
-        return n == "mtp" || n == "dflash" || n == "dflash2";
-    };
-    std::string target = dir.components.contains("text") ? "text" : "";
-    for (const auto& [name, component] : dir.components) {
-        if (!target.empty()) { break; }
-        if (!component.target && !drafter_name(name)) { target = name; }
-    }
+    const std::string target = target_of(dir);
     if (target.empty()) { return std::nullopt; }
 
-    const auto model_type = dir.component(target).config.value("model_type", std::string());
+    const std::string model_type = target_model_type(dir);
     // A family that drafts a block drafter's whole block for one request (DraftFacts::rows).
     const bool whole_block = engine_support(model_type).dflash_block_width;
     std::map<std::string, Sums> sums;

@@ -13,8 +13,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -24,12 +26,20 @@ struct VocabFingerprint {
     std::string value;        // "v1:0123456789abcdef"
     std::uint64_t tokens = 0; // ids with a token text
     std::uint64_t max_id = 0; // largest id + 1
+    // The ids whose token its publisher took back: their text is "<glitch_pruned_ID>" (Gemma 4 E2B,
+    // November 2026: one id of 262,144). No text encodes to them.
+    std::vector<std::uint64_t> pruned;
 };
 
-// Throws when the document has no model.vocab.
-[[nodiscard]] VocabFingerprint vocab_fingerprint(const nlohmann::json& tokenizer);
-[[nodiscard]] VocabFingerprint vocab_fingerprint_text(std::string_view tokenizer_json);
-[[nodiscard]] VocabFingerprint vocab_fingerprint_file(const std::filesystem::path& tokenizer_json);
+// Throws when the document has no model.vocab. `pruned`: a target's pruned ids, which count as
+// pruned here too. A drafter published before its target's tokens were taken back has the target's
+// fingerprint then, and one with any other token of its own has not (#2389).
+[[nodiscard]] VocabFingerprint vocab_fingerprint(const nlohmann::json& tokenizer,
+                                                 std::span<const std::uint64_t> pruned = {});
+[[nodiscard]] VocabFingerprint vocab_fingerprint_text(std::string_view tokenizer_json,
+                                                      std::span<const std::uint64_t> pruned = {});
+[[nodiscard]] VocabFingerprint vocab_fingerprint_file(const std::filesystem::path& tokenizer_json,
+                                                      std::span<const std::uint64_t> pruned = {});
 
 // The tokenizer.json an artifact carries as a resource (the "text" component first, then any
 // other), parsed; nullopt when it carries none.
@@ -38,7 +48,8 @@ artifact_tokenizer_json(const std::filesystem::path& artifact);
 
 // The fingerprint of that tokenizer.json; nullopt when the artifact carries none.
 [[nodiscard]] std::optional<VocabFingerprint>
-artifact_vocab_fingerprint(const std::filesystem::path& artifact);
+artifact_vocab_fingerprint(const std::filesystem::path& artifact,
+                           std::span<const std::uint64_t> pruned = {});
 
 // The artifact's 16-byte id as 32 lowercase hex digits (the conversion report's artifact_id).
 [[nodiscard]] std::string artifact_id_hex(const std::filesystem::path& artifact);

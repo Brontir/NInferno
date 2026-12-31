@@ -244,6 +244,25 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
             }
         }
     }
+    // The rounds of a chain that stopped itself miss the experts of its own drafts, of those and of
+    // the columns beside them: one request's round is the mix of these lengths (columns_served).
+    for (auto& [label, by_drafts] : p.stopped_price) {
+        const auto own = chains.find(label);
+        if (own == chains.end()) { continue; }
+        const SpecConfig config = SpecConfig::parse(label);
+        const double round      = own->second.at(1);
+        const double alone      = round + missed(config, 1, drafted_of(config));
+        for (std::size_t k = 0; k < by_drafts.size(); ++k) {
+            SpecConfig chain = config;
+            chain.k          = static_cast<std::int32_t>(k) + 1;
+            for (std::size_t m = 0; m < by_drafts[k].size(); ++m) {
+                double& over = by_drafts[k][m];
+                over         = (over * round +
+                        missed(chain, 1, double(chain.k), static_cast<std::int32_t>(m))) /
+                       alone;
+            }
+        }
+    }
     for (std::size_t i = 0; i < p.measurements.size(); ++i) {
         Measurement& m = p.measurements[i];
         if (!step.contains(m.family)) { continue; }
@@ -284,19 +303,6 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                         missed(longer, streams, drafted + 1.0)) /
                            alone(streams) -
                        1.0;
-            }
-        }
-        // So does a column beside a chain that stopped itself.
-        if (const auto stopped = p.stopped_price.find(label); stopped != p.stopped_price.end()) {
-            for (std::size_t k = 0; k < stopped->second.size(); ++k) {
-                SpecConfig chain = config;
-                chain.k          = static_cast<std::int32_t>(k) + 1;
-                for (std::size_t m = 0; m < stopped->second[k].size(); ++m) {
-                    double& over = stopped->second[k][m];
-                    over         = (over * own->second.at(1) +
-                            missed(chain, 1, double(chain.k), static_cast<std::int32_t>(m))) /
-                           alone(1);
-                }
             }
         }
         const double one = cost(1);

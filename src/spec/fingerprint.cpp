@@ -10,7 +10,14 @@
 #include <stdexcept>
 
 namespace ninferno::spec {
-VocabFingerprint vocab_fingerprint(const nlohmann::json& tokenizer) {
+namespace {
+
+std::string pruned_token(std::uint64_t id) { return "<glitch_pruned_" + std::to_string(id) + ">"; }
+
+} // namespace
+
+VocabFingerprint vocab_fingerprint(const nlohmann::json& tokenizer,
+                                   std::span<const std::uint64_t> pruned) {
     const auto model = tokenizer.find("model");
     if (model == tokenizer.end() || !model->is_object()) {
         throw std::runtime_error("tokenizer.json has no model section");
@@ -43,26 +50,34 @@ VocabFingerprint vocab_fingerprint(const nlohmann::json& tokenizer) {
             }
         }
     }
+    for (const std::uint64_t id : pruned) {
+        if (const auto at = text.find(id); at != text.end()) { at->second = pruned_token(id); }
+    }
+    VocabFingerprint out;
     std::string lines;
     for (const auto& [id, token] : text) {
+        if (token.starts_with("<glitch_pruned_") && token == pruned_token(id)) {
+            out.pruned.push_back(id);
+        }
         lines += std::to_string(id);
         lines += '\t';
         lines += token;
         lines += '\n';
     }
-    VocabFingerprint out;
     out.value  = "v1:" + sha256_hex(lines).substr(0, 16);
     out.tokens = text.size();
     out.max_id = text.empty() ? 0 : text.rbegin()->first + 1;
     return out;
 }
 
-VocabFingerprint vocab_fingerprint_text(std::string_view tokenizer_json) {
-    return vocab_fingerprint(nlohmann::json::parse(tokenizer_json));
+VocabFingerprint vocab_fingerprint_text(std::string_view tokenizer_json,
+                                        std::span<const std::uint64_t> pruned) {
+    return vocab_fingerprint(nlohmann::json::parse(tokenizer_json), pruned);
 }
 
-VocabFingerprint vocab_fingerprint_file(const std::filesystem::path& tokenizer_json) {
-    return vocab_fingerprint_text(read_file(tokenizer_json));
+VocabFingerprint vocab_fingerprint_file(const std::filesystem::path& tokenizer_json,
+                                        std::span<const std::uint64_t> pruned) {
+    return vocab_fingerprint_text(read_file(tokenizer_json), pruned);
 }
 
 std::optional<nlohmann::json> artifact_tokenizer_json(const std::filesystem::path& artifact) {
@@ -85,10 +100,11 @@ std::optional<nlohmann::json> artifact_tokenizer_json(const std::filesystem::pat
     return std::nullopt;
 }
 
-std::optional<VocabFingerprint> artifact_vocab_fingerprint(const std::filesystem::path& artifact) {
+std::optional<VocabFingerprint> artifact_vocab_fingerprint(const std::filesystem::path& artifact,
+                                                           std::span<const std::uint64_t> pruned) {
     const auto tokenizer = artifact_tokenizer_json(artifact);
     if (!tokenizer) { return std::nullopt; }
-    return vocab_fingerprint(*tokenizer);
+    return vocab_fingerprint(*tokenizer, pruned);
 }
 
 std::string artifact_id_hex(const std::filesystem::path& artifact) {

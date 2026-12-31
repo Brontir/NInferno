@@ -1055,7 +1055,30 @@ int run_spec_tune(int argc, char** argv) {
     // timed one after another, and the later ones would lose to the first by the fan.
     CoolRuns cool(board_heat(device));
     std::map<std::string, std::vector<TokenId>> reference;
-    for (const auto& config : configs) {
+
+    // Past the configurations, the deepest MTP one once more with its chains stopping themselves,
+    // as the server runs one request (Profile::chains): its texts, not its times.
+    struct Run {
+        spec::SpecConfig config;
+        std::uint32_t chains = 0; // the most drafts of one; 0: chains as deep as `config`
+    };
+
+    std::vector<Run> runs;
+    for (const auto& config : configs) { runs.push_back({config}); }
+    if (const spec::EngineSupport support = product::engine_support(artifact);
+        support.stops_chains && support.mtp_depth > 0) {
+        const spec::SpecConfig* deepest = nullptr;
+        for (const auto& config : configs) {
+            if (config.mode == spec::Mode::Mtp && (deepest == nullptr || deepest->k < config.k)) {
+                deepest = &config;
+            }
+        }
+        if (deepest != nullptr) {
+            runs.push_back({*deepest, static_cast<std::uint32_t>(
+                                          std::min(spec::kMostStoppedDrafts, support.mtp_depth))});
+        }
+    }
+    for (const auto& [config, chains] : runs) {
         if (config.enabled() && ninferno::seconds_since(started) - cool.rested_seconds() > budget) {
             profile.skipped.push_back(config.label());
             continue;
@@ -1082,6 +1105,11 @@ int run_spec_tune(int argc, char** argv) {
             // builds on it (spec::priced_side_drafts), and what copies bring is the text's.
             options.speculative.side_draft_tokens  = 0;
             options.speculative.ngram_draft_tokens = 0;
+            if (chains != 0) {
+                options.speculative.sure_chains = {
+                    SureChains{.rows = 1, .most = chains, .floor = spec::kTuneChainFloor}};
+                options.speculative.keep_chains = true;
+            }
             options.speculative.proposal_head =
                 config.proposal_head ? ProposalHead::Optimized : ProposalHead::Full;
             if (const auto it = separate.find(spec::mode_name(config.mode)); it != separate.end()) {
@@ -1121,6 +1149,11 @@ int run_spec_tune(int argc, char** argv) {
                     // steps replaying the round's graph) or a plain step's; a request that tripped
                     // its watchdog or decoded plain steps is left out.
                     const auto& s = result.speculative;
+                    if (chains != 0) {
+                        spec::add_cuts(
+                            profile.chains[family],
+                            spec::chain_cuts(s.chains, static_cast<std::int32_t>(chains)));
+                    }
                     if (!s.watchdog_tripped && s.plain_steps == 0) {
                         m.graph_kernels +=
                             static_cast<std::int64_t>(graph_kernels_launched() - kernels);
@@ -1150,12 +1183,14 @@ int run_spec_tune(int argc, char** argv) {
                 }
             }
             if (m.prompts == 0) { continue; }
-            std::fprintf(stderr, "spec-tune %-15s %-8s %7.1f tok/s  %5.2f tok/round  acc %.3f  "
-                                 "identical %lld/%lld\n",
-                         config.label().c_str(), family, m.tok_s(), m.tokens_per_round(),
-                         m.acceptance(), static_cast<long long>(m.identical),
-                         static_cast<long long>(m.compared));
-            profile.measurements.push_back(m);
+            const std::string label =
+                config.label() + (chains != 0 ? " chains to " + std::to_string(chains) : "");
+            std::fprintf(stderr,
+                         "spec-tune %-15s %-8s %7.1f tok/s  %5.2f tok/round  acc %.3f  "
+                         "identical %lld/%lld\n",
+                         label.c_str(), family, m.tok_s(), m.tokens_per_round(), m.acceptance(),
+                         static_cast<long long>(m.identical), static_cast<long long>(m.compared));
+            if (chains == 0) { profile.measurements.push_back(m); }
         }
     }
     if (cool.rested_seconds() > 0) {

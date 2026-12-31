@@ -1775,9 +1775,9 @@ Case qwen36_a3b_u4(QType format, QType shared) {
 }
 
 // The exact profile's two tiles, of eight columns for a round's experts and of 32 for a prompt's
-// (64 for a bank of K 256),
-// add a token up in one order: the same call on either gives the same bytes, in every format its
-// banks may have. The plans are those the profile makes for a call of 32 tokens and of 2,048.
+// (64 for a bank of K 256), add a token up in one order: the same call on either gives the same
+// bytes, in every format its banks may have. The plans are those the profile makes for a call of
+// 32 tokens and of 2,048.
 int check_exact_tiles() {
     if (filtering()) return 0;
     namespace mo       = ops::detail::moe;
