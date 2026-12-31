@@ -212,6 +212,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         m.gate_up          = gate_up->weight;
         m.down             = down->weight;
         m.expert_policy    = loading::expert_policy(*gate_up, *down);
+        m.offloaded        = offload.mapped;
         ops::MoeConfig& mc = layer.moe_config;
         mc.top_k           = c.experts_per_tok;
         mc.scoring         = ops::MoeScoring::Sigmoid;

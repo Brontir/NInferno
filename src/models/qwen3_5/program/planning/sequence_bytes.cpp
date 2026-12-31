@@ -766,18 +766,20 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
         .copy_costs              = speculative.copy_costs,
         .side_drafts             = !shapes.empty() && speculative.side_draft_tokens != 0 &&
                        drafts_beside_chains(speculative.backend),
-        .sure_chains          = speculative.sure_chains,
-        .kv_lease_window      = options.kv_lease_window,
-        .ring_pages           = options.ring_pages,
-        .decode_pacing        = options.pacing,
-        .features             = models::load_options(options),
-        .use_cuda_graph       = options.use_cuda_graph,
-        .weight_walk          = options.maintainer.weight_walk,
-        .causal_scoring       = options.purpose == EnginePurpose::CausalScoring,
-        .device               = options.device,
-        .multiprocessor_count = multiprocessor_count,
-        .context_cache        = options.context_cache,
-        .graph_memory_held    = graph_memory_held,
+        .sure_chains             = speculative.sure_chains,
+        .kv_lease_window         = options.kv_lease_window,
+        .prefill_chunk_automatic = options.prefill_chunk_automatic,
+        .prompt_rate             = options.prompt_rate,
+        .ring_pages              = options.ring_pages,
+        .decode_pacing           = options.pacing,
+        .features                = models::load_options(options),
+        .use_cuda_graph          = options.use_cuda_graph,
+        .weight_walk             = options.maintainer.weight_walk,
+        .causal_scoring          = options.purpose == EnginePurpose::CausalScoring,
+        .device                  = options.device,
+        .multiprocessor_count    = multiprocessor_count,
+        .context_cache           = options.context_cache,
+        .graph_memory_held       = graph_memory_held,
     };
 }
 
@@ -829,6 +831,8 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->side_drafts             = inputs.side_drafts;
     impl->sure_chains             = inputs.sure_chains;
     impl->kv_lease_window         = inputs.kv_lease_window;
+    impl->prefill_chunk_automatic = inputs.prefill_chunk_automatic;
+    impl->prompt_rate             = inputs.prompt_rate;
     impl->ring_pages              = inputs.ring_pages;
     impl->decode_pacing           = inputs.decode_pacing;
     impl->features                = inputs.features;

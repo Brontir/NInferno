@@ -4,6 +4,7 @@
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/load.h"
 #include "models/qwen3_5/load/bindings.h"
+#include "models/qwen3_5/model.h"
 #include "ops/common/native_nvfp4.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -420,6 +421,36 @@ void separate_drafter_counted() {
     require(bytes != 0 && counted() == bytes, "a drafter in a file of its own was not counted");
 }
 
+// A file's FP8 matrices take the four-bit policy of its NVFP4 ones, only where those read their
+// activations in four bits; an FP8 use kept at 16 bits stays there.
+void four_bit_policy_is_shared() {
+    const std::array<std::uint64_t, 2> shape{128, 64};
+    std::vector<std::byte> bytes(1 << 16);
+    const WeightParent nvfp4{weight_geometry(QType::NVFP4, QuantLayout::BlockScaleK16M128x4, shape),
+                             bytes.data(), 8.0F};
+    const WeightParent fp8{weight_geometry(QType::FP8_E4M3FN_ROW_F32, QuantLayout::RowScale, shape),
+                           bytes.data()};
+    const auto weights = [&](ops::LinearPolicy experts, std::optional<float> divisor) {
+        return std::vector<qwen::BoundWeight>{
+            {"expert", {}, {{128, 64}, {{&nvfp4, 0, 8192}}}, {{"x", experts, divisor}}},
+            {"mixer", {}, {{128, 64}, {{&fp8, 0, 8192}}}, {{"x", ops::LinearPolicy::AllowA8, {}}}},
+            {"kept", {}, {{128, 64}, {{&fp8, 0, 8192}}}, {{"x", ops::LinearPolicy::A16Only, {}}}}};
+    };
+    const auto mixer = [&](ops::LinearPolicy experts, std::optional<float> divisor) {
+        auto all = weights(experts, divisor);
+        qwen::share_four_bit_policy(all);
+        require(all[0].uses[0].policy == experts &&
+                    all[2].uses[0].policy == ops::LinearPolicy::A16Only,
+                "sharing the four-bit policy moved an NVFP4 use or one kept at 16 bits");
+        return all[1].uses[0].policy;
+    };
+    require(mixer(ops::LinearPolicy::AllowA4, 2.0F) == ops::LinearPolicy::AllowA4,
+            "an FP8 matrix beside W4A4 ones kept its own policy");
+    require(mixer(ops::LinearPolicy::AllowA4, {}) == ops::LinearPolicy::AllowA8 &&
+                mixer(ops::LinearPolicy::AllowA8, 2.0F) == ops::LinearPolicy::AllowA8,
+            "an FP8 matrix took a four-bit policy no NVFP4 matrix of its file runs");
+}
+
 void native_uses() {
     const std::array<std::uint64_t, 2> shape{128, 64};
     const auto geometry = weight_geometry(QType::NVFP4, QuantLayout::BlockScaleK16M128x4, shape);
@@ -787,6 +818,7 @@ int main() {
         joined_input_rows();
         logical_data_and_instances();
         separate_drafter_counted();
+        four_bit_policy_is_shared();
         native_uses();
         u4_expert_bank();
         invalid_model_data();

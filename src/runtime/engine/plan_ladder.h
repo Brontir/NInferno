@@ -105,6 +105,11 @@ inline constexpr std::uint32_t kPlanEqualChunk = 512;
 // 32K tokens), so it keeps that chunk.
 inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 128;
 inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
+// Under expert offload a call copies the experts its layer lacks once whatever its width, beside
+// the attention and the recurrence of the next layer. At 32768 tokens those hide the copies (RTX
+// 5070 Ti, Qwen3.6 35B: 0.5 s of copies in 3.0 s of a 30K prompt; DECISIONS 339): a wider call has
+// nothing left to save.
+inline constexpr std::uint32_t kPlanWidestOffloadChunk = 32768;
 
 // The widest automatic chunk of a model: none (0) for a dense model (experts 0), whose configured
 // chunk stays the top; else the narrowest power of two from the floor quality's chunk at which

@@ -14018,7 +14018,7 @@ some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 again
 
 **Answer.**
 
-- To give up an owner's state costs, beside the requests expected to ask for it, nothing for the one that is missed least and between one and two copies of a state for the others, the one missed most the most (`giving_up`). So one goes and one moves to Host, as at every turn before the places were full.
+- To give up an owner's state costs, beside the requests expected to ask for it, nothing for the one that is missed least and between one and two copies of a state for the others, the one missed most the most (`giving_up`), and since #2328 the time to read again the tokens expected to be read without it. So one goes and one moves to Host, as at every turn before the places were full.
 - How much the end of a turn is missed: the tokens that are read again without it, down to the state below it, times the share of the edits that fall between it and the state above, times the turns the chat is expected to have among the next 32 requests. An edit twice as far back is taken to be half as likely. So the states a chat keeps lie further apart the older they are. What several chats begin with is missed by the sum over the chats above it: their edits before the first state of their own, times its whole length.
 - What a chat has left (no beginning of its last prompt) goes first, except the turn just before that prompt: after a question aside the chat goes on from there. The state of a conversation that may come back and a prefix that several have asked for go last.
 - A chat that is asked something aside and then goes on leaves that side branch too. Only the branch it was edited away from was counted as left; the others stood as conversations of their own and filled the places.
@@ -14051,7 +14051,7 @@ Served, one person, 60 turns, every five turns a question three back asked in ot
 
 The turns between the edits take as long as before.
 
-Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's own choice of places (2 + 24), a system prompt of 900 tokens, turns of 250, one in four followed by an edit. Four requests at a time, the next four when all have their answers: with that every start of one binary computes the same number of tokens. Left alone, starts of one binary differ by up to 20 %.
+Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's own choice of places (2 + 24), a system prompt of 900 tokens, turns of 250, one in four followed by an edit. Four requests at a time, the next four when all have their answers. The loads that begin with 26,275, 22,978, 24,121, 28,556, 69,051 and 76,242 were started three times or more with either binary, the others once. Every start of one binary read the same number of tokens, except one of the 23,406, which read 24,300. Left alone, starts of one binary differ by up to 20 %.
 
 | turns, edits | prompt tokens computed | the mean first token |
 |---|---:|---:|
@@ -14077,6 +14077,43 @@ Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's
 **What else spends a share of a price.** Nothing else in `src/`. The two other uses of `economic_planning_units` are right at 0: an admission that fits as it is gives nothing up, and a search under way has had its window.
 
 **Left.** A named session keeps the branches it has left as conversations that may come back. After some edits they fill a small server, and an edit reads the chat from its beginning, as it did. In `ninferno-serve` only a router's hold names a session.
+
+**Somebody silent beside three others (#2328).** Their state went at request 42 while ends of the others' old turns stayed. It now stays through 1,500 requests. Two causes:
+
+- A question in other words is known as a turn of its chat by an earlier question that both have, and that was looked up in the last 32 requests. Three chats that ask their last question again and again pushed the request with the earlier one out of these 32, and from then on every edit counted as a new conversation. Now each request carries the key of the question it was known by.
+- A prefix and a conversation of one request may hold one state between them, and giving it up was charged twice. It is charged once.
+
+The repair of these two alone made eight people read 3.3 % more tokens with edits one question back and 5.6 % more with edits two back, by the count below. The system prompt had gone. The price knew only the order of the losses: a state that everybody begins with cost two copies at most, and two states of one chat cost more. So:
+
+- The price holds the loss itself, in this machine's time: the tokens expected to be read again. No state costs less than one that is missed less.
+- A chat's edits are counted back from the question in hand, not from its newest state. Otherwise the state just before that question is worth nothing, and it went first.
+- How often a chat goes back to a branch it has left is counted (`TurnPoints::back`), as the edits are. Taken as every second time, such branches outlived the silent person.
+
+The served load of the table above, over a model that is nothing but its state; tokens of all draws together, against #2318:
+
+| turns, edits | draws | before | now |
+|---|---:|---:|---:|
+| 10, one question back | 40 | 1,310,497 | **1,243,320** (-5.1 %) |
+| 10, two back | 40 | 1,293,215 | **1,174,520** (-9.2 %) |
+| 24, one back | 24 | 1,944,813 | **1,871,912** (-3.7 %) |
+| 24, two back | 24 | 2,721,183 | **2,022,888** (-25.7 %) |
+| 10, one to three back | 40 | 1,281,877 | **1,192,120** (-7.0 %) |
+| 24, one to three back | 24 | 2,406,231 | **2,057,288** (-14.5 %) |
+
+One person's edits read 2,013 tokens at all four sizes of the first table when the chat goes on from them, and at most 3,512 beside its turns when it does not. One figure is worse: a single edit six questions back at 2 + 8 places reads 454 tokens instead of 364. An edit three back there reads 316 instead of 362.
+
+Served as in the table of eight people above (RTX 4090, Qwen3.8 27B), each draw with other edits, one start of either binary a draw:
+
+| turns, edits | draws | prompt tokens computed | single draws | the mean first token |
+|---|---:|---:|---:|---:|
+| 10, one question back | 2 | 43,598 → **39,126** (-10.3 %) | -12 to -9 % | 284 → 266 ms |
+| 10, two back | 10 | 231,498 → 233,335 (+0.8 %) | -5 to +6 % | 294 → 297 ms |
+| 10, one to three back | 10 | 226,376 → **218,809** (-3.3 %) | -14 to +14 % | 288 → 283 ms |
+| 24, two back | 9 | 646,127 → **620,088** (-4.0 %) | -15 to +5 % | 338 → 330 ms |
+| 24, one to three back | 1 | 75,005 → 73,883 (-1.5 %) | | 347 → 347 ms |
+| 40 chats of three turns, no edits | 1 | 26,360 → 26,360 | | 251 → 250 ms |
+
+One draw tells little: which chats keep their early states is chance. The first two draws of "10, two back" read 3.5 % more. One person alone, 60 turns with the edits of the served table for one person, reads the same tokens and waits the same time to the millisecond.
 
 **What would reverse it.** A load where the copies hold the lanes, or a count of edits that shows nobody goes back further than one question.
 
@@ -14166,6 +14203,162 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 **With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
+
+## 335. FP8 matrices of any shape read a prompt's activations in eight bits where the experts read theirs in four: Qwen3.6-35B-A3B NVFP4 reads a prompt a third faster on an RTX 5090 (31.12, a call's time on four boards, a real model on three)
+
+**Question.** NVIDIA's NVFP4 file of Qwen3.6-35B-A3B keeps its attention and GDN projections in FP8 with one FP32 multiplier a row: `[12288,2048]`, `[9216,2048]` and `[2048,4096]`. [Decision 284](#284-fp8-weights-with-fp32-row-scales-run-on-the-fp8-kernels-qwen38-27b-nvfp4-reads-prompts-17x-as-fast-on-an-rtx-5090-13x-on-an-rtx-4090-2912-a-calls-time-on-four-boards-a-real-model-on-two) has kernels for the shapes of the 27B only. These three ran on the register MMA with BF16 activations and took 39 to 54 % of a prompt's kernel time on an RTX 5090, at 168 to 181 TFLOP/s in a call of 4,096 tokens, where the 27B's kernels make 669 to 695.
+
+**The ground.** The publisher validated eight-bit activations on exactly these matrices: the 130 targets of `group_0` in the file's quantization config (8-bit float, static) are its 130 FP8 matrices, one for one.
+
+**Decision.** One tile for any N and K. The 27B's `fp8_a8_tma_mma_kernel` takes K at run time, any first row, and the epilogue the W4A4 tile already had, moved to `generic_tile_finish.cuh` for both. It joins the family of the block-scaled FP8 tile (`fp8b`, prompts only; a round stays on the register MMA). It answers ahead of the route table, whose bands for this format were measured among 16-bit routes.
+
+**Where it runs.** Where `fast` reads the same file's experts in four bits. The loader hands a file's FP8 matrices the policy of its NVFP4 ones (`share_four_bit_policy`), and the tile asks for that policy on a build and a board that run W4A4 (`fp8_row_a8_policy`). That is a condition by cause, from the divergence from the exact mode (mean KL, 64,077 tokens of mixed text: articles, stories, code; the exact mode did not change):
+
+| | before | on the tile | top-1 |
+|---|---:|---:|---:|
+| RTX 5090, experts in four bits | 0.02140 | 0.02213 (+3.4 %) | 93.95 -> 93.82 % |
+| RTX 4090, experts in eight bits | 0.00507 | 0.00789 (+56 %) | 97.56 -> 96.72 % |
+
+Beside the experts' four bits this step is small, beside their eight bits it is not. So on Ada these matrices keep 16 bits, and its numbers are those of before to the last digit. A file with no four-bit matrix keeps its policies too, and Qwen3.8-27B NVFP4, whose shapes have kernels of their own, gives the same divergence to the last digit on an RTX 5090.
+
+*The limit.* The first one, set before any run, was 0.003 for the divergence itself and 0.2 points of top-1. The code before this change was already over 0.003 on both boards, which nobody had measured. The growth over master is judged instead, at most 10 %, the rule small gains had before; the 0.2 points stayed. Read by either rule the RTX 4090 fails.
+
+*Decision 284's step is another case.* It took the 27B from 0.00103 to 0.00221 on the RTX 4090 under another rule, on a much smaller base, and stands as it was.
+
+**A call**, us, quantizer included, before -> now (`ninferno_linear_bench --qtype fp8r32 --policy a8 --prefill`):
+
+| | tokens | RTX 5090 | RTX 5070 Ti |
+|---|---:|---:|---:|
+| `[12288,2048]` | 32 | 33 -> 23 | 45 -> 37 |
+| | 64 | 35 -> 23 | 53 -> 39 |
+| | 4,096 | 1,225 -> 332 | 2,620 -> 663 |
+| `[9216,2048]` | 4,096 | 870 -> 242 | 1,972 -> 512 |
+| `[2048,4096]` | 64 | 47 -> 16 | 43 -> 18 |
+| | 4,096 | 379 -> 141 | 801 -> 264 |
+
+**Which tile.** A call takes as many turns as its grid has times the CTAs the SMs hold at once. Long calls take 128 tokens by 256 rows, or by 128 where the turns say so; calls of few turns take 64 by 64. In a call of up to 32 tokens half of that one is empty. On an RTX 4070 Ti SUPER, 66 SMs with two seats each, 8448 rows are 132 CTAs and took 36 us; 128 rows more took 45. There 32 by 128, the same products in half the CTAs, takes 38 us at 9216 rows where 64 by 64 took 52 and the register MMA 42. It is chosen where the 64 by 64 grid is above one CTA an SM. The rule was fitted on four boards, the two of Ada among them; none was left out.
+
+**First token**, no speculation, servers in the order before, now, now, before, ms:
+
+| prompt | RTX 5090 | RTX 5070 Ti, experts in system RAM |
+|---:|---:|---:|
+| 447 tokens | 20.3 -> 15.8 (-22 %) | 293.7 -> 292.9 |
+| 1,716 | 48.4 -> 29.8 (-38 %) | 346 -> 343 (-1 %) |
+| 7,911 | 218.7 -> 130.2 (-40 %) | 846 -> 821 (-3 %) |
+| 20,983 | 685 -> 449 (-34 %) | 2,593 -> 2,460 (-5 %) |
+
+Behind an offload the copies of the experts take the time.
+
+**Decode**, RTX 5090, 24 questions of 300 tokens. Without speculation, four servers a side: 475.7 -> 473.2 tokens a second, and the runs of both fall into the same two groups, near 483 and near 470. That is the measure of the rounds, whose kernels did not change. With the automatic start, three a side, 805 -> 813 (+0.9 %), each side repeating itself within 0.1 %. That one is the texts': a round gave 2.72 tokens for 2.66 and took 3.35 ms for 3.32. Other questions would move it either way.
+
+**Answers.** A passphrase hidden at three depths of prompts of 1,800, 8,000 and 23,600 tokens (RTX 5090): nine of nine before, nine of nine now.
+
+**The 27B's kernels stay**, and take the time they took (four shapes at 32, 64 and 4,096 tokens on the RTX 5090, 0.1 % apart at 4,096). Against them the general tile takes 0.5 to 1.6 % more at 4,096 tokens on the RTX 5090 and 5070 Ti, and 3 to 9 % more at 64 on the RTX 5090. They would have gone at 1 %.
+
+**Tried and not taken**, from the profiles of the same prompts (Gemma 4 26B and Qwen3.6-35B-A3B NVFP4, RTX 5090 and RTX 4090, 45 to 20,600 tokens):
+
+- *Experts in FP8, BF16 or Q8 by tiles of 256 rows.* FP8 was timed in decision 302: 3.4 to 4.9 times slower. BF16 experts exist in the MTP blocks only, about 1 % of a prompt by arithmetic. Q8 was not timed.
+- *The small steps of the MoE path.* Adding the experts' outputs back takes 2.9 to 5.2 % of a prompt of 3,600 tokens and already moves about 2 TB/s, more than the memory does; halving its slices costs 128 us a layer for 58 saved. Gathering and quantizing take 1.0 to 2.2 %, the assignment 0.7 to 1.2 %. None gives 4 % of a prompt.
+- *The router* alone has something left, on the RTX 4090 with short prompts: 4 to 6 % at 45 tokens, about 2 % at 510.
+- *One kind of matrix alone on Ada.* The rule was fixed before the numbers: choose on the text above, judge on a second one, both limits on both. On the first the GDN's input costs +25.6 % and 0.46 points on the RTX 4090, the output +23.5 % and 0.45, the attention's q, k and v +7.8 % and 0.15. On the second, 82,606 tokens of chat questions, the attention alone costs +21.0 % and 0.22 points (0.00501 -> 0.00606): refused.
+
+**What the four bits cost.** With `--activations int8`, the experts in eight bits and these matrices in 16, the RTX 5090 is at 0.00514 and 97.49 %, as the RTX 4090. So three quarters of its divergence before this change, 0.0163 of 0.0214, are the experts' four bits. They buy speed. One build, the RTX 5090, one request:
+
+| | `--activations int8` | `fast`, before this change | `fast` now |
+|---|---:|---:|---:|
+| mean KL divergence | 0.0051 | 0.0214 | 0.0221 |
+| top-1 | 97.49 % | 93.95 % | 93.82 % |
+| tokens scored a second | 8,674 | 12,937 | 18,263 |
+| first token, 447 tokens | 26.8 ms | 20.3 | 16.0 |
+| 1,716 | 73.8 ms | 48.4 | 29.8 |
+| 7,911 | 326 ms | 219 | 130 |
+| 20,983 | 974 ms | 685 | 446 |
+| decode without speculation, tokens a second | 485.3 | 478.5 | 479.5 |
+| decode of the automatic start | 806.6 | 805.2 | 812.6 |
+
+**Left.** A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
+
+**What would reverse it.** A text on which the divergence of the RTX 5090 grows by more than 10 %, or a file whose FP8 matrices weigh more beside its four-bit ones than here.
+
+## 339. A wide prompt call of offloaded experts copies them once and computes in tiles (31.12, #1608)
+
+**Question.** Under `--expert-offload` a prompt was read 4,096 tokens a call, and each call copied every expert the cache lacks over PCIe. A prompt of 30,000 tokens copied them eight times: with 40 % of Qwen3.6 35B's experts cached 3.7 s of
+its 5.0 on an RTX 5070 Ti. How are they copied once?
+
+**What stood in the way.** A wider call was already possible and copied less, but its workspace took the memory of the experts it saved: 0.3 to 0.9 GiB for each further 4,096 tokens, 2.0 for Mistral 5 Nano. #1616 measured that trade in
+December: prompts 62 to 68 % faster, decode 8 to 10 % slower.
+
+**Decision.** *Tiles.* A call past 4,096 tokens (`ops::kMoeOffloadTile`) routes all of its tokens, stages their missed experts once, and then computes the experts over even tiles of at most 4,096 tokens (`run_tiles`, `ops/moe/moe.cpp`). The
+workspace of the experts is a tile's at any width. The tiles take the routing as it was made for the call: the tables of the copies name the experts of that routing alone, so a tile must not route again. The bytes are the whole call's
+(`test_moe.cpp`, every bank format the offload moves, staged and prestaged).
+
+*The width.* A start of one request reads prompts at the widest doubling of its chunk, up to 32,768, that leaves the context, the pool and the cached states as they are (`product::plan_expert_chunk`). The experts' cache comes first: an
+automatic one takes all the memory there is, and the start stays at 4,096.
+
+*Why not trade cache for width.* It was tried with a price over the request mix and served. Qwen3.6 35B NVFP4 on an RTX 5070 Ti, 400 MiB of 10,730 given to a chunk of 8,192: 30,000 tokens +20 %, decode -4.2 %, short prompts -5 %; over the
+mix 0.7 % slower. The rest of the workspace is the attention's and the recurrence's, 60 to 100 KB a token.
+
+**Served**, one request, a fixed cache and `--max-context 32768`, before, now, now, before; prompt tokens a second, and a token of the answer in ms:
+
+| | cache | 2,000 tokens | 8,000 | 30,000 | decode |
+|---|---|---:|---:|---:|---:|
+| Nemotron 3.5 30B UD-Q4_K_XL, RTX 5090 | 38 % | 3,093 -> 3,100 | 5,989 -> 10,372 | 5,683 -> 19,598 | 13.35 -> 13.33 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 40 % | 3,642 -> 3,637 | 6,432 -> 9,530 | 5,958 -> 9,808 | 5.20 -> 5.19 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | 42 % | 3,887 -> 3,899 | 6,570 -> 8,079 | 6,201 -> 8,347 | 4.70 -> 4.65 |
+
+The forecast was 2.8 times for the RTX 5070 Ti at 30,000 tokens; it is 1.65. It had taken the copies and the rest of a call for one after the other. They run side by side: the next layer's experts are copied during its attention and
+recurrence, and stood out of those by 2 s of 3.7. Now 0.5 s of copies stand behind 3.0 s of computing, so a wider call has nothing left to save there.
+
+**Not done.** A server for several requests keeps 4,096: a longer call holds up the others' decode, and whether that is worth it has to be measured. An automatic cache gains nothing yet. It could lend its memory to the prompt: putting 2 GiB of
+experts back takes 90 ms, and a prompt of 30,000 tokens saves seconds.
+
+**What would reverse it.** A model whose routing differs from one tile to the next by more experts than the staging holds: those are read in place, once a tile.
+
+## 340. The experts' cache lends its memory to a long prompt (31.12, #2335)
+
+**Question.** Decision 339 reads a prompt in wide calls where there is memory for them beside the cache. An automatic cache leaves none, and it is the usual start. Can it have both?
+
+**Decision.** The cache gives a part of its memory away for the time of one call. `ExpertCache::lend` points the experts of the slots at the front of its arena at the banks in host memory, the call runs in that memory, and `take_back`
+copies the experts into their slots again and sets the table entries back. The cache's books stay as they are: which expert a slot belongs to, and what its clock has seen. No other call runs in between, and a call as wide as a prompt's
+admits nothing into the cache.
+
+*What lies there* (`qwen3_5/program/lent_prompt.h`, one Program for all families): the call's workspace, the prompt's hidden states and the drafter's features, each as wide as the call. The start's own buffers keep their size, and so does
+the plan: a start holds as many experts, tokens and states as before. A family where anything else follows the chunk gets no wider call; Gemma 4's rings do not.
+
+*How wide.* The doubling of the start's chunk, up to 32,768 and to what the cache can lend, whose calls wait the shortest for copies. A call copies the experts without a slot and those that make room, beside its attention and its
+recurrences; what takes longer than those is waited for, and the copies back always are. So a prompt of one chunk lends nothing, nor does a cache that holds nearly all experts, nor a board that computes so slowly that it hides every copy.
+The part beside is 0.4 of the time the plan expects the prompt to take with every weight on the card (`EngineOptions::prompt_rate`). That share comes from three boards. Prompts of 30,000 tokens saved 1.24 s on an RTX 3090 (from the served rows
+of decision 339) and 0.77 s on an RTX 4070 Ti, where it gives 1.09 and 0.83; on an RTX 3060 it hides all of the copies.
+
+*The first rule counted bytes*, `calls x (missed + 2 x lent)`. It read 8,000 tokens on the RTX 3060 1.6 % slower: twice the bytes saved, but none of them had been waited for.
+
+*When.* While no request decodes, on servers for several requests too. An explicit `--prefill-chunk` is kept.
+
+**Served**, one request, `--expert-offload auto`, `--max-context 32768`, one binary with the lending off, on, on, off (off: `--prefill-chunk 4096`); prompt tokens a second, and a token of the answer in ms:
+
+| | cache | 2,000 tokens | 8,000 | 30,000 | decode |
+|---|---|---:|---:|---:|---:|
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 59 % | 4,771 -> 4,772 | 8,279 -> 10,054 | 7,338 -> 9,496 | 3.72 -> 3.71 |
+| Qwen4 35B UD-IQ3_XXS, RTX 4070 Ti | 50 % | 4,229 -> 4,240 | 6,717 -> 7,551 | 6,561 -> 7,924 | 5.50 -> 5.49 |
+| Gemma 4 26B NVFP4, RTX 4060 Ti, at the 8,192 of decision 339 | 78 % | 4,096 -> 4,080 | 4,454 -> 4,451 | 3,924 -> 3,998 | 7.28 -> 7.28 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3060, lends nothing | 50 % | 2,288 -> 2,282 | 3,104 -> 3,085 | 2,911 -> 2,897 | 7.92 -> 7.91 |
+| Qwen4 35B UD-Q4_K_M, RTX 3090, lends nothing | 93 % | 7,673 -> 7,665 | 8,515 -> 8,516 | 8,402 -> 8,399 | 3.41 -> 3.41 |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti, lends nothing | 93 % | 9,907 -> 9,887 | 10,729 -> 10,734 | 9,249 -> 9,249 | 2.61 -> 2.61 |
+
+The forecast for the RTX 5070 Ti was +22 % at 8,000 tokens and +27 % at 30,000.
+
+A server for four requests (the first row's, plain decode there): 8,000 tokens +5 %, 30,000 +14 %. A chat whose first question carries 25,000 tokens (Qwen4, RTX 4070 Ti): its first token after 3,250 ms, not 3,900; the four questions
+after it as before, 86 to 96 ms, and every answer the same.
+
+*The width of decision 339 stays.* A start that has memory left beside a cache of a given size keeps it for wide calls and copies nothing twice: against lending on the same start, 7,000 MiB on the RTX 5070 Ti, 8,000 tokens are read 6 %
+faster and 30,000 4 %.
+
+**Exact.** `ninferno_lent_prompt_real_test` gives a prompt of 12,000 tokens, one of 300 after it and one of 5,000 to a server that lends and to one that does not: the same answers with Qwen3.6 35B NVFP4, Gemma 4 26B UD-IQ3_XXS and
+Qwen4 35B UD-IQ2_XXS.
+
+**The price.** The round after such a prompt waits for the experts to come back: 3 GiB take 130 ms. The first token does not, it is read before.
+
+**What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
 
 ## 341. Under the expert offload a start's drafter is chosen by its price with the misses, each at the cache its own start has (31.12, servers on an RTX 5070 Ti and an RTX 4060 Ti)
 

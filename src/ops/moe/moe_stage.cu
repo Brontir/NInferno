@@ -529,6 +529,28 @@ __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) 
     copy_plan(a, static_cast<const StagePlan*>(a.plan));
 }
 
+// The table entries of the experts in the slots [first, first + count): the bank's planes while the
+// slots are lent, the slots' again when `back`, whose copies the plan then lists.
+__global__ __launch_bounds__(kStageThreads) void lend_kernel(StageArgs a, int first, int count,
+                                                             bool back) {
+    auto* plan = static_cast<StagePlan*>(a.plan);
+    if (back && threadIdx.x == 0) { plan->count = count; }
+    for (int x = threadIdx.x; x < count * a.planes; x += blockDim.x) {
+        const int i = x / a.planes, q = x % a.planes, slot = first + i;
+        std::uint8_t* const at  = a.cache.slot_base + static_cast<std::size_t>(slot) * a.slot_bytes;
+        const int e             = a.cache.expert_of[slot];
+        const std::uint8_t* own = e >= 0 && a.chunks[q] > 0 ? bank_plane(a, q, e) : nullptr;
+        if (back) {
+            // A slot no expert has taken yet: any expert's bytes, which no table names.
+            plan->src[i][q] = a.chunks[q] > 0 ? bank_plane(a, q, e >= 0 ? e : 0) : nullptr;
+            if (q == 0) { plan->dst[i] = at; }
+        }
+        if (e < 0) { continue; }
+        const std::uint8_t* const entry = back && own != nullptr ? at + a.at[q] : own;
+        const_cast<const std::uint8_t**>(a.tables[q / 3])[(q % 3) * a.experts + e] = entry;
+    }
+}
+
 // The file-backed path only. Up to eight groups share the original
 // grid's 128 KiB of in-flight reads. Each consumes a fixed stripe of
 // the completion queue. No CTA waits for work from another CTA.
@@ -678,6 +700,21 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
         throw std::invalid_argument("moe: a prefetch admits into the device cache only");
     }
     stage_plan_kernel<false><<<1, kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+    stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_lend(const StageArgs& args, int first, int count, cudaStream_t stream) {
+    lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, false);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_take_back(const StageArgs& args, int first, int count, int ctas, cudaStream_t stream) {
+    if (args.plan == nullptr) {
+        throw std::invalid_argument("moe: slots come back by a copy plan");
+    }
+    lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, true);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());

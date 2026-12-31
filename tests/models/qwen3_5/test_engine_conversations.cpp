@@ -502,31 +502,36 @@ void test_edits_in_a_long_chat(bool keyed) {
     edits_in_a_long_chat(false);
 }
 
-// One person is silent while another asks a last question again and again in other words, for so
-// long that what the silent one's state is expected to save has fallen below a copy of it. It is
-// the oldest state there is, and is still kept before the ends that nobody asks for, which take
-// every place many times over.
-void test_silent_beside_another(bool keyed) {
+// One person is silent while one or three others ask their last question again and again in other
+// words, for so long that what the silent one's state is expected to save has fallen below a copy
+// of it. It is the oldest state there is, and is still kept before the ends that nobody asks for,
+// which take every place many times over.
+void test_silent_beside_others(bool keyed) {
     if (keyed) { return; } // as above: a branch that a named session has left may come back
-    ninferno::EngineOptions options           = small_server(1, 2, 8);
-    options.context_cache.max_shared_prefixes = 20;
-    Server server("silent beside another", options, 8, 4096);
-    Chat silent{.id = 1}, busy{.id = 2};
-    for (const std::uint32_t tokens : {90U, 60U}) {
-        silent.question_of(tokens);
-        (void)server.computed(silent, "a turn of the silent one");
-    }
-    const std::uint32_t known = silent.question;
-    for (std::uint32_t turn = 0; turn < 1500; ++turn) {
-        if (busy.texts.size() < 5U) {
-            busy.question_of(100);
-        } else {
-            busy.other_question_of(100);
+    for (const std::uint32_t others : {1U, 3U}) {
+        ninferno::EngineOptions options           = small_server(1, 2, 8);
+        options.context_cache.max_shared_prefixes = 20;
+        Server server("silent beside " + std::to_string(others), options, 8, 4096);
+        Chat silent{.id = 1};
+        std::vector<Chat> busy;
+        for (std::uint32_t i = 0; i < others; ++i) { busy.push_back({.id = i + 2}); }
+        for (const std::uint32_t tokens : {90U, 60U}) {
+            silent.question_of(tokens);
+            (void)server.computed(silent, "a turn of the silent one");
         }
-        (void)server.computed(busy, "a question of the busy one");
+        const std::uint32_t known = silent.question;
+        for (std::uint32_t turn = 0; turn < 1500; ++turn) {
+            Chat& chat = busy[turn % others];
+            if (chat.texts.size() < 5U) {
+                chat.question_of(100);
+            } else {
+                chat.other_question_of(100);
+            }
+            (void)server.computed(chat, "a question of a busy one");
+        }
+        silent.question_of(70);
+        server.ask(silent, known, "the silent one's next turn");
     }
-    silent.question_of(70);
-    server.ask(silent, known, "the silent one's next turn");
 }
 
 // The same with states of 256 MiB, no pause and texts that go on from their answers: a request
@@ -761,7 +766,7 @@ int main() {
     test(test_copied_while_idle);
     test(test_long_chat);
     test(test_edits_in_a_long_chat);
-    test(test_silent_beside_another);
+    test(test_silent_beside_others);
     test(test_displaced_while_it_copies);
     test(test_mark_on_the_anchor);
     test(test_closed_in_a_capture);

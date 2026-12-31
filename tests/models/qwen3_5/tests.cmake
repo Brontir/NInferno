@@ -313,6 +313,16 @@ set_tests_properties(
   ninferno_engine_warm_up_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
+# A long prompt in the memory of the experts' cache, on NINFERNO_TEST_ARTIFACT of any family with
+# routed experts.
+ninferno_add_test(ninferno_lent_prompt_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_lent_prompt_real.cpp"
+  LIBRARIES ninferno_engine)
+
+set_tests_properties(
+  ninferno_lent_prompt_real_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
 # EngineOptions::plan_gate on NINFERNO_TEST_ARTIFACT (#1480): the gate sees the dry run's plan before
 # the warm-up, a declined plan leaves nothing behind, the built memory reads as the plan.
 ninferno_add_test(ninferno_qwen3_5_plan_gate_real_test LABELS real gpu
