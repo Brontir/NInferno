@@ -14475,7 +14475,7 @@ experts and neither could be copied alone. GGUF files of the model ran.
 expert's rows from 0, so no kernel changes, and the converted file does not either. Only a layer that is staged needs it: a cache with room for every expert puts the bank on the board as it is (decision 343). A tile's words are interleaved by blocks of
 32 rows, so experts of whole blocks move and others are still refused, with the number of rows. A host too small to pin the experts reads some layers from the file, expert by expert; such a layer is refused as before.
 
-**Cost.** 0.88 GiB more of page-locked host memory: the scales of 2,944 experts, 1,920 rows each for 1,856. The codes stay where they are. A slot of the cache is 0.2 % larger.
+**Cost.** 0.88 GiB more of page-locked host memory: the scales of 2,944 experts, 1,920 rows each for 1,856. The codes stay where they are. A slot of the cache is 0.2 % larger. The plan counts the scales with the banks (`PlanModelFacts::own_scale_bytes`): a host that can pin the banks alone puts layers in the file, which the start refuses for such experts (#2352). A cache that holds every expert lays out none.
 
 **Served.** One request, ten unrelated questions of 300 tokens, ms a token:
 
