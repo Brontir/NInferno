@@ -82,7 +82,7 @@ void expect(bool ok, const std::string& what) {
 // aside: the dispatch knows the calls of the boards it is built for best (route_query). Under
 // "steady exact" are the light formats at 16 bits, whose price is that much too low.
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
-constexpr double kMissRefitGain = 1.0;                   // the misses spread by 17 %
+constexpr double kMissRefitGain = 1.0;                    // the misses spread by 17 %
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
 
@@ -954,11 +954,11 @@ void exam_misses(bool full) {
         unseen += out * out * double(own.size());
     }
     unseen = std::sqrt(unseen / double(cells.size()));
-    std::printf("the experts a call misses, %zu cells of %zu starts: %.1f %% off, %.1f %% at a refit "
-                "(kOffloadMiss %.3f, kOffloadMissStreams %.3f, kOffloadMissRows %.3f), %.1f %% for a "
-                "start left out of it\n",
-                cells.size(), starts.size(), shipped, refit, best.miss, best.streams, best.rows,
-                unseen);
+    std::printf(
+        "the experts a call misses, %zu cells of %zu starts: %.1f %% off, %.1f %% at a refit "
+        "(kOffloadMiss %.3f, kOffloadMissStreams %.3f, kOffloadMissRows %.3f), %.1f %% for a "
+        "start left out of it\n",
+        cells.size(), starts.size(), shipped, refit, best.miss, best.streams, best.rows, unseen);
     for (const auto& [type, power] : best.power) {
         double sum = 0;
         int n      = 0;
@@ -969,8 +969,9 @@ void exam_misses(bool full) {
             }
         }
         if (full) {
-            std::printf("  %-20s power %.2f at a refit, %.2f shipped, %d cells %+.0f %% on the mean\n",
-                        type.c_str(), power, shipped_law.power.at(type), n, 100 * sum / n);
+            std::printf(
+                "  %-20s power %.2f at a refit, %.2f shipped, %d cells %+.0f %% on the mean\n",
+                type.c_str(), power, shipped_law.power.at(type), n, 100 * sum / n);
         }
         expect(std::abs(sum / n) < 0.12, "the misses of " + type + " are not its power's");
     }

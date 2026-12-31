@@ -545,7 +545,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
     price.streams    = static_cast<std::int32_t>(options_.max_concurrency);
     price.miss_power = spec::offload_miss_power(
-            product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
+        product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
     // The link's rate from its facts (generation and width), never a timing on this machine: the
     // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
     // 12.3-13.1 against 11.8 (DECISIONS 121).
@@ -595,9 +595,9 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
         "%.0f %% of a plain call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
         price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
-        100 * spec::offload_miss_share(price.cache_fraction, price.miss_power),
-        before.c_str(), choices().c_str(), bounds.empty() ? "none" : bounds.c_str(),
-        gains_before.c_str(), gains().c_str());
+        100 * spec::offload_miss_share(price.cache_fraction, price.miss_power), before.c_str(),
+        choices().c_str(), bounds.empty() ? "none" : bounds.c_str(), gains_before.c_str(),
+        gains().c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
     // The joint verify's priced gains a step (one-request gain times R_1 / R_C) at each stream

@@ -17,9 +17,9 @@
 //     not-fitted list below with the reason it is none: route_cost_constants.h (every definition
 //     tagged Provenance::Fitted), choice_constants.h (every definition), core/generation.h (every
 //     field of the row, and every field its own kind table names `fitted` or `preference` has a
-//     record), core/cost_constants.h, spec/round_cost.h, spec/moe_spread.h, spec/offload_price.h and
-//     ops/common/sm_wave_rules.h (every definition), and the plans of #718 whose definitions are
-//     all fitted or listed (the dynamic conv prepare, the Q4/Q5 GDN and attention inputs: every
+//     record), core/cost_constants.h, spec/round_cost.h, spec/moe_spread.h, spec/offload_price.h
+//     and ops/common/sm_wave_rules.h (every definition), and the plans of #718 whose definitions
+//     are all fitted or listed (the dynamic conv prepare, the Q4/Q5 GDN and attention inputs: every
 //     definition at the left margin);
 //   - every record's file is one specs() reads, so no record goes unchecked;
 //   - the tags are read from the compiled tables, not only from the text: every entry of

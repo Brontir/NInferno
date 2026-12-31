@@ -88,11 +88,11 @@ bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
 // plain step without misses in the profile's seconds; `units`: those seconds over this card's.
 double drafter_start_gain(const Profile& p, const RoundFacts& facts, const OffloadPrice& price,
                           double plain, double units) {
-    OffloadPrice alone    = price;
-    alone.cache_fraction  = price.plain_fraction;
-    const auto load       = facts_load(p);
-    double sum            = 0;
-    int loads             = 0;
+    OffloadPrice alone   = price;
+    alone.cache_fraction = price.plain_fraction;
+    const auto load      = facts_load(p);
+    double sum           = 0;
+    int loads            = 0;
     for (const std::int32_t streams : {1, 2, 4, 8}) {
         if (streams > std::max(1, price.streams)) { break; }
         const auto over = p.plain_step_scale.find(streams);
