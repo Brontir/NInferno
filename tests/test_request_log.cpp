@@ -647,7 +647,7 @@ int main() {
         closed.metrics.decode_seconds = 1.0;
         const std::string line        = render_request_done(context, closed).message;
         failures += check(line.find(" | decode 100") != std::string::npos,
-                          "the operational line's rate must count decoded tokens: " + line);
+                          ("the operational line's rate must count decoded tokens: " + line).c_str());
     }
     {
         GenerationOutcome plain                 = outcome;
