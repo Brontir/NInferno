@@ -14923,7 +14923,7 @@ Both depths pinned on the same start, tokens a second, two servers each with oth
 | 1 request | 167.9, 168.2 | 164.9, 168.0 | 2.45, 3.27 |
 | 4 requests | 122.9, 128.2 | 129.1, 129.7 | 2.43, 3.38 |
 
-The loss at four requests is not one of the misses. At the rows really run the law gives 20.0 a call where 20.0 were counted (four drafts), and 15.9 where 15.4 were (two). The price has the two depths level there, 1.02 and 1.02. Four drafts pay from 1.33 times the tokens of two on. These chats gave 1.39, the tune's mix of answers gives 1.28, for prose is 42 % of it.
+The loss at four requests is not one of the misses. At the rows really run the law gives 20.0 a call where 20.0 were counted (four drafts), and 15.9 where 15.4 were (two). The price has the two depths level there, 1.02 and 1.02. Four drafts pay from 1.33 times the tokens of two on. These chats gave 1.39. By kind of text they agree with the tune (code 1.45, mathematics 1.45, prose 1.22 served; 1.38, 1.45, 1.17 in the tune), and at the project's weights of the three they give 1.334: level, as the price has it. So the loss is one of these prompts, which hold more mathematics than that mix.
 
 **What it does not repair.** The drafter that is faster for Qwen4 here is DFlash2, by 11, 3 and 4 % at one, two and four requests (pinned on an RTX 4070 Ti; at eight MTP leads by 18 %). The price now has the time of its rounds right, but takes its tokens from a record made before 273 mended the feature the drafter reads. With DBlaze's own record it ranks the two the right way round at one request. That record comes with 338.
 
