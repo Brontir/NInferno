@@ -1318,7 +1318,8 @@ __global__ void __launch_bounds__(32 * kPacketWarps, 1) up_q8_packet_kernel(UpPa
                      q);
     };
 #if NINFERNO_HAS_PDL
-    // Immutable weight rows can arrive while Down runs. Keep the codes
+    // Immutable weight rows can arrive while Down runs: these matrices are bound in Device memory
+    // for the whole run (the expert offload moves the routed experts' banks alone). Keep the codes
     // packed across the wait. All residual and activation reads follow it.
     unsigned data[kUpChunks][2][2];
 #    pragma unroll

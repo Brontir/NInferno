@@ -2781,6 +2781,12 @@ Keep the original byte, gain and round-value acceptance.
   The frozen launcher checks, including controls, made 5,196 matching whole-workspace and
   output comparisons. The in-tree row_pairs case also crosses 128 to 129 words.
 
+- **Measured in the engine.** Four rows at 32K keys, us a call: 20.4 to 18.6 on an RTX 5070 Ti, 21.1
+  to 19.6 on an RTX 4090, 22.3 to 19.9 on an RTX 3090. Served with the scoring change below, Qwen4
+  35B UD-IQ2_XXS on the RTX 5070 Ti, one chat behind 58K tokens: +1.0 to +1.1 %.
+- **Decision.** Kept: [398](decisions/398.md).
+
+
 ## Rank the heat cache's slots with ordered comparison ranges
 
 - Regime: offload admission, a partial cache with at least one miss. This is the slot ranking of decision 344, independent of how misses get their destinations. The planner already publishes the heat array with empty slots below all residents and protected slots at positive infinity.
@@ -7692,6 +7698,11 @@ missed five percent. None lost time in the final run. All 16 widths
 passed the paired graph byte and dispatch checks on all four boards.
 These are kernel and graph measurements with synthetic activations.
 
+- **Measured in the engine.** RTX 3060, `exact`, a whole mix, us: 32.8 to 29.0 at 8 columns, 45.9 to
+  41.2 at 16. Served with offloaded experts: +0.7 % at two chats, +0.4 % at four.
+- **Decision.** Kept at 5 to 8 and 12 to 16 columns: [382](decisions/382.md).
+
+
 ## Pipeline the Q8 packets across a dependent hyper-connection mix
 
 - Regime. Exact Q8, four streams, rank 256, native BF16 tensor cores,
@@ -7777,6 +7788,12 @@ The Linux pre-wait audit found no undeclared loads in 116 kernels.
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
 
+- **Measured in the engine.** `exact`, a whole mix at 5 to 8 columns: 17 to 22 % less time on an RTX
+  5090, 14 % on an RTX 5070 Ti. Served, Qwen4 35B UD-IQ3_XXS on the RTX 5090: +0.7 % at one chat,
+  +1.4 % at two.
+- **Decision.** Kept at 5 to 8 columns: [385](decisions/385.md).
+
+
 ### Count the warps of the Q8 Up launch instead of hypothetical CTAs
 
 - **Regime.** Decision 367, 58d0d77c0, fast Q8 Combine, rank 256.
@@ -7841,7 +7858,14 @@ is specific to the four-warp projection. On the fresh seed the changed
 H=2048 widths gave 1.038×–1.286× in Up against the best control
 and 1.007×–1.218× in the mix against #2409. 21/28 met the 5% Up
 target. The separate reduction for T2–4 was exercised on RTX 3060.
-See decision 367 for the measured limits.
+See decision 383 for the measured limits.
+
+- **Measured in the engine.** RTX 3060, `fast`, a whole mix, us: 23.2 to 20.6 at one column, 26.1 to
+  21.6 at four, 25.6 to 23.3 at eight. Served with offloaded experts: +1.2 % at one chat, +0.4 % at
+  two.
+- **Decision.** Kept, for this entry and the one before it: [383](decisions/383.md).
+
+
 ## One page per warp for short Qwen4 QSA scores
 
 - **Regime and law.** Qwen4 decode and verification, BF16 tensor cores, 1–8 rows and
@@ -7895,6 +7919,12 @@ selection masks per run. The measured sm_120 build alone takes the
 short path. It drops a barrier, 16 KiB of shared keys and 18/42 registers per
 thread for R=2/8. Other builds keep their original code path. This performance
 restriction follows those misses and is separate from the frozen threshold.
+
+- **Measured in the engine.** Four rows, us a selection: at 64K keys 18.5 to 15.1 on an RTX 5070 Ti
+  and 14.2 to 12.4 on an RTX 5090, at 8K keys within a step of the clock. Served, one chat behind 58K
+  tokens on the RTX 5070 Ti: +0.4 %.
+- **Decision.** Kept on sm_120: [389](decisions/389.md).
+
 
 ### Prepare the two steps of a short Q8 HC Down in separate banks
 
@@ -7962,4 +7992,9 @@ to 1.115× on four boards and 1.015× to 1.016× on the RTX 4060 Ti.
 Full mix ratios ranged from 1.008× to 1.058×. Wider calls also
 improved through T8, with a smaller margin at seven and eight.
 SM120 lost time loading gamma directly. Leave dependent calls
-untouched. Decision 367 has the paired results.
+untouched. Decision 388 has the served results.
+
+- **Measured in the engine**, the two-step Down: RTX 4090, `fast`, a whole mix, 1 to 3 % less time at
+  one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
+- **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
+  [388](decisions/388.md).
