@@ -192,6 +192,7 @@ struct RequestRecord {
     std::optional<PreparedPrompt> preempt_source;
     // Preempted and queued again to resume its answer: its start, stream and queue wait stand.
     bool resumed = false;
+    std::uint32_t preemptions = 0;
     // Slot releases counted when it was preempted: it resumes after another request has left.
     std::uint64_t resume_after_releases = 0;
     EngineRequestState post_capture_state = EngineRequestState::Prefill;

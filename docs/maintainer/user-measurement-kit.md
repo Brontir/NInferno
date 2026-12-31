@@ -90,6 +90,8 @@ From a source tree or with options:
 8. **KLD terms** (`--kld`), per measured model: `ninferno-perplexity` on the lab's corpus (`eval/corpora/perplexity-1m`, `--quick`, context 4096, stride 2048).
    - The reference is the exact route with BF16 KV and an FP32 state (`--kld-out`).
    - Each switch alone is scored against it (`--kld`): INT8, FP8, K8V4 and NVFP4 KV under exact, and the fast activations with BF16 KV.
+   - Then the pair a default start of the model takes on this card, where it switches both (`pair`, e.g. `int8+fast`): the terms above never score the two together.
+   - Every term reports its worst token beside the mean: how far the token the measured model likes best lies under the reference's best (`worst_token`: nats, stream, position). One wrong product among thousands of tokens does not show in a mean. In a repository build `ninferno_fast_against_exact_real_test` asks the same of whole answers, for every KV format with fast.
    - Beside each term the run records the plan's term for the same switch (`--plan` with the switch pinned: its KLD, and whether a lab measured it).
    - It needs `ninferno-perplexity` beside `ninferno-serve` and the source tree's corpus: a build, not a release. The reference's logits file is deleted after the run.
    - Lab-only for now: a build's file is refused by P1, so a `--kld` file passes the validator only with `--any-build`, never the CI job of `docs/performance/user-runs/` ([validation-protocol.md](validation-protocol.md)).
@@ -97,11 +99,11 @@ From a source tree or with options:
 ## The result file: `ninferno-user-run/1.minor`
 
 One JSON object. An additive change bumps the minor version. The validator accepts the minors of
-major 1 it knows (0 to 4) and refuses a newer one, and any key `measure.py` does not write.
+major 1 it knows (0 to 5) and refuses a newer one, and any key `measure.py` does not write.
 
 | Field | What |
 |---|---|
-| `schema` | `"ninferno-user-run/1.4"` (1.1 added the spec and hard50 runs' fields below and `pci.device_id`; 1.2 the `routes` runs and `fetch_beside`; 1.3 `kit.models_file`; 1.4 `ninferno.build`, `ninferno.engine` and the `switch` and `kld` runs) |
+| `schema` | `"ninferno-user-run/1.5"` (1.1 added the spec and hard50 runs' fields below and `pci.device_id`; 1.2 the `routes` runs and `fetch_beside`; 1.3 `kit.models_file`; 1.4 `ninferno.build`, `ninferno.engine` and the `switch` and `kld` runs; 1.5 a `kld` run's `pair` term and `worst_token`) |
 | `kit` | `{version, models_version, models_sha256, models_file}`: `models_file` `"custom"` for a `--models-file` set (its name is not recorded: a file name can name the user; `models_sha256` identifies the set), `null` for the built-in set |
 | `created` | UTC time |
 | `ninferno` | `{version, build, engine}`: `version` the first line of `ninferno-serve --version`; `build` the build section of `ninferno-serve --build-manifest` from the engine that runs on the card (`version, git_commit, arch, arch_specific, cuda_architectures, embed_ptx, nvfp4, cudart`); `engine` `{tag, sha256}`, the SHA-256 of that engine's executable (validate.py's P1) |
@@ -134,7 +136,7 @@ A `hard50` run holds `hard50` (hard_set.py's summary and `wrong`, the ids answer
 
 A `switch` run holds a plain run's fields and `kv`, `activations` and `context`, the configuration
 it pinned. A `kld` run holds `reference` `{activations, kv, state, context, stride, corpus,
-perplexity}` and `terms[]`, each `{axis, value, kld, top1, p99_kld, perplexity, plan, error?}`,
+perplexity}` and `terms[]`, each `{axis, value, kld, top1, p99_kld, worst_token, perplexity, plan, error?}`,
 `plan` the plan's term for the switch `{value, kld, measured, transferred, evidence, source}`.
 
 A `routes` run holds `shapes`, the recorded problems. Its `passes[]` each hold:
@@ -188,7 +190,7 @@ tests the transfer rule, not this card's facts. Speculation and hard50 runs have
 | Rule | Rejects | When |
 |---|---|---|
 | R0 the file | the file | over the size cap (64 MiB) or not a regular file; not UTF-8 or not JSON, nested too deep, `NaN`, `Infinity` or a number too large to be finite, a key given twice |
-| R0 schema | the file | not `ninferno-user-run/1.N` with a minor the validator knows (0 to 4), or `card` not an object, or `runs` not a list of objects; a key `measure.py` does not write (the file's, `kit`'s, `ninferno`'s, a run's by its mode, an unknown mode); a value of another type where a rule reads it |
+| R0 schema | the file | not `ninferno-user-run/1.N` with a minor the validator knows (0 to 5), or `card` not an object, or `runs` not a list of objects; a key `measure.py` does not write (the file's, `kit`'s, `ninferno`'s, a run's by its mode, an unknown mode); a value of another type where a rule reads it |
 | P1 provenance | the file | with the release manifest: the build's version, its commit and the engine's SHA-256 are not one release's entry (a build of one's own, a modified engine, a file before 1.4) |
 | R1 identity | the file | the plan's device name differs from `nvidia-smi`'s |
 | R1 identity | the run | a start's `choice \|` line names KV or activations other than the plan's, or the passes started with different decision fingerprints. A start that reports no choice line or fingerprint is *unknown*: no verdict |
@@ -226,6 +228,10 @@ A KLD term is a model constant: no card rule applies.
 |---|---|---|
 | K1 the reference | the run | the reference is not the exact route with BF16 KV and an FP32 state at context 4096 and stride 2048, or the corpus is not the lab's: `<corpus_id>/quick`, the `corpus_id` of `eval/corpora/perplexity-1m/manifest.json` as `ninferno-perplexity` reports it |
 | K1 the term | the term | the scoring failed, or the KLD is not in 0..10 or the top-1 agreement not in 0..1 |
+
+A term whose worst token lies more than 3 nats under the reference's best (`WORST_TOKEN_NATS`) stays
+accepted with a note: the text there is to be read first, because a model may lose the thread under
+exact too (#2274). The `pair` term has no plan term to be held to.
 
 Verdict: against the plan's term of the same switch. A term a lab measured: within ±15 %
 (`KLD_TOLERANCE`, just above the up to 13 % two lab cards' terms of one switch differ by) it
