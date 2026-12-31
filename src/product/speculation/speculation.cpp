@@ -1087,9 +1087,17 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                        std::optional<spec::Mode> running, const ServedSpeculation* drafted,
                        std::optional<PoolSize> drafted_pool, const StreamPrice& prefill) {
     PoolDecision out;
-    if (with_drafter == 0 || with_drafter >= concurrency) { return out; }
+    const bool below = drafted_pool && drafted_pool->below_floor;
+    if (with_drafter == 0 || (with_drafter >= concurrency && !below)) { return out; }
     const PoolSize plain = plain_pool();
     out.plain            = plain.contexts;
+    // A drafter that cut an automatic context below the plan's floor, where plain decode holds the
+    // floor: prompts are refused with HTTP 400 that the server would answer without it, and no
+    // speed pays for that (#1597, decision 353). The MTP head takes its place where it holds the
+    // floor and pays, else plain decode. It turns back starts that drafted faster on a short
+    // context (RTX 5070 Ti, Qwen3.8-27B UD-IQ4_XS at --max-concurrency 8: mtp:5 on 5,760 tokens
+    // 463 tok/s, plain decode on 60,096 279).
+    const bool refuses = below && plain.contexts != 0 && !plain.below_floor;
     // No more whole contexts beside plain decode: the drafter stays, unless plain decode's pool
     // serves more of the streams by the requests its tokens hold (pool_slots), as the price below
     // weighs them. Whole contexts alone call every pool of a card near its line one context,
@@ -1099,33 +1107,28 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     const bool plain_serves_more =
         drafted_pool &&
         std::min(concurrency, pool_slots(plain)) > std::min(concurrency, pool_slots(*drafted_pool));
-    if (out.plain <= with_drafter && !plain_serves_more) { return out; }
+    if (out.plain <= with_drafter && !plain_serves_more && !refuses) { return out; }
     out.keep = PoolKeep::Plain;
-    // A drafter that cut an automatic context below the plan's floor to one request at a time,
-    // where plain decode holds the floor and more of the streams, serializes the server: plain
-    // decode, whatever the price (#1597: RTX 2080 SUPER, gemma-4-12b Q4_K_M at --max-concurrency
-    // 8, mtp:5 on 1,024 tokens priced to pay over plain decode's 11,072 at the mix, measured 145
-    // tok/s at C1, C4 and C8 against plain decode's 300 at C8). A drafter pool holding several
-    // requests is priced as any other (RTX 5070 Ti, Qwen3.8-27B UD-IQ4_XS: mtp:5 on 5,760 tokens
-    // ran 113 / 322 / 463 tok/s at C1 / C4 / C8, plain decode on 60,096 tokens 57 / 199 / 279).
-    if (drafted_pool && drafted_pool->below_floor && pool_slots(*drafted_pool) <= 1 &&
-        !plain.below_floor && std::min(concurrency, pool_slots(plain)) > 1) {
+    if (refuses) {
         out.weighed = "the drafter's " + std::to_string(drafted_pool->context) +
-                      " tokens, one request at a time below the plan's context floor, plain "
-                      "decode's " +
+                      " tokens, below the plan's context floor, plain decode's " +
                       std::to_string(plain.context);
-        return out;
     }
     // The head is the model's MTP standing in for a separate drafter (served_head_fallback): its
     // pool priced against plain decode's over the mix (pool_head_price).
     const spec::Profile& priced = head_priced_profile(subject);
     if (auto head = served_head_fallback(subject, per_request, running)) {
         // The build sets the table it runs (head_pool), so the head is priced at those depths.
-        const auto pool = head_pool(*head);
-        out.weighed     = "the head " + head->menu.primary.config.label() +
-                      (pool ? " in " + std::to_string(pool->contexts) + " contexts" +
-                                  (pool->survival ? " (a survival rung)" : "")
-                            : std::string(" does not fit"));
+        auto pool = head_pool(*head);
+        if (!out.weighed.empty()) { out.weighed += "; "; }
+        out.weighed += "the head " + head->menu.primary.config.label() +
+                       (pool ? " in " + std::to_string(pool->contexts) + " contexts" +
+                                   (pool->survival ? " (a survival rung)" : "")
+                             : std::string(" does not fit"));
+        if (refuses && pool && pool->below_floor) {
+            out.weighed += ", below the floor too";
+            pool.reset();
+        }
         // A head on a survival rung is priced as any other (#1389): its pool by the requests its
         // tokens hold, at every load the server runs.
         if (pool) {
@@ -1154,7 +1157,7 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
     // at 32K x 8: the built-in mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s at
     // C8 against plain decode's 255. #1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in 4.7 of 8
     // contexts, 308.7 at C8 against 278.6).
-    if (drafted != nullptr && drafted->menu.mode != spec::Mode::None && drafted_pool) {
+    if (drafted != nullptr && drafted->menu.mode != spec::Mode::None && drafted_pool && !refuses) {
         const std::string label = drafted->menu.primary.config.label();
         if (!out.weighed.empty()) { out.weighed += "; "; }
         out.weighed += "the running " + label + " in " + std::to_string(drafted_pool->contexts) +

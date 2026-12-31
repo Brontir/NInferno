@@ -418,7 +418,10 @@ load_price(const spec::Profile& priced, const ServedSpeculation& served, std::ui
 // 308.7 tok/s at C8 and 255.4 at C4 against plain decode's 278.6 and 192.6, which the rule served
 // when it weighed only an MTP). Where both the head and the drafter pay, the one of the greater
 // price stays (DECISIONS 322). One context always fits a drafter, so a server of one request never
-// loses it. A pool on a survival rung is priced as any other: no literal gives it way (#1389: the
+// loses it, but for one case, which speed does not decide: a drafter that cut an automatic context
+// below the plan's floor (PoolSize::below_floor) gives way at any number of requests to the head or
+// to plain decode, whichever holds the floor (DECISIONS 353). Above the floor a pool on a survival
+// rung is priced as any other: no literal gives it way (#1389: the
 // RTX 3060's Qwen3.8-27B dflash2:3 in 1 context, priced x1.237 and measured 20-29 % faster at C
 // 2-8, went plain on the rung alone). `plain_pool` is called only inside the rule's range,
 // `head_pool` only when plain decode holds more; each builds or plans its configuration as `fits`
