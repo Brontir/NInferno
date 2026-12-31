@@ -158,5 +158,4 @@ bool launch_iq2_parity(Stage stage, const GemmArgs& a, const MoeW4a8Activation& 
     return false;
 }
 
-
 } // namespace ninferno::ops::detail::moe
