@@ -903,6 +903,20 @@ std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& asked,
                              : best_columns(sections_of(profile, config), prices, config.k).sides;
 }
 
+std::optional<double> priced_copy_tokens(const Profile& profile, const SpecConfig& asked,
+                                         std::int32_t streams) {
+    SpecConfig config  = asked;
+    const auto* prices = column_prices(profile, config, streams);
+    const auto wide    = static_cast<std::size_t>(std::max(0, kCopyRoundDrafts - config.k));
+    const auto mix     = sections_of(profile, config);
+    if (prices == nullptr || wide == 0 || prices->size() < wide || mix.empty()) {
+        return std::nullopt;
+    }
+    const ColumnsServed own = columns_served(profile, config, streams);
+    const double dearer     = (*prices)[wide - 1] / own.over - 1.0;
+    return std::max(0.0, double(streams) * tokens_of(mix) * own.yield * dearer);
+}
+
 std::int32_t stopped_side_drafts(const Profile& profile, const SpecConfig& asked,
                                  std::int32_t drafts) {
     // Priced with the other head where not with its own, as column_prices.

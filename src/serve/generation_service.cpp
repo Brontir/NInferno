@@ -677,6 +677,11 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             product::priced_sure_chains(engine_options.speculative, speculation_subject());
         options_.speculative.sure_chains = engine_options.speculative.sure_chains;
     }
+    if (engine_options.speculative.backend != SpeculativeBackend::None) {
+        engine_options.speculative.copy_costs =
+            product::priced_copy_costs(engine_options.speculative, speculation_subject());
+        options_.speculative.copy_costs = engine_options.speculative.copy_costs;
+    }
     // An explicit --spec mtp or dflash2 takes its side drafts by the price of the model's own
     // rounds, as the served choice does (product::served_speculation).
     if (drafts_beside_chains(engine_options.speculative.backend) &&

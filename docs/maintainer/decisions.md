@@ -14005,3 +14005,47 @@ Each number is one server. Of the starts that decide otherwise than before none 
 some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 against 154 with the same two drafts in another run. Qwen4 UD-IQ2_XXS was served here from its upload of 4 December, whose MTP block Qwen replaced three days later: at three drafts it brings 2.42 tokens a round in mathematics where the present file brings 3.20 (#2317). So its rows show less for the drafter than a start of today's file has.
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
+
+## 332. A copy round pays by its price: the tokens its copies promise against the time of the wider round (#2314, 31.12, servers on four boards)
+
+**Question.** A round whose rows copy from their context verifies 15 drafts a row in place of two to five. Gemma 4 26B UD-IQ2_XXS on an RTX 3060, two requests, served 141.1 tokens a second a request without copies and 133.0 with them. When does the wider round pay?
+
+**What was wrong.** `copy_window_pays` asked for max(1.5, rows^2 / 2) tokens past the drafts of the round's own window. That stands for a round 30 % dearer at two requests and 50 % at four, with four tokens a row: dense models beside deep chains. A mixture beside a chain of two drafts takes three times as long.
+
+**Decision.** The wider round is taken where
+
+    extra tokens >= requests x tokens a round of the own window x (the wide round's price / the own round's - 1).
+
+- *Extra tokens* are those expected to be accepted, not the copy's length: each copied token holds with the chance `copy_miss_chance` gives it, from what this request's own copies did so far.
+- *The prices* are there already: `Profile::side_price` has every depth's round with m more columns a row, to 15 drafts. The tokens a round are the record's. No constant is new, and nothing is fitted.
+- The products fill `SpeculativeOptions::copy_costs` by depth and rows. The old rule stays where nobody priced the round: past 64 rows (`kMostPricedRows`), and behind the first DFlash. The copy window runs at one to four requests, so 64 rows is the most it takes.
+
+**Predicted before any code**, a copy round at two requests, against the servers' runs with and without copies:
+
+| Gemma 4 26B | own round, price | copy round, price | served |
+|---|---:|---:|---:|
+| RTX 3060, UD-IQ2_XXS, two drafts | 17.4 ms | 48.1 ms, x2.8 | 50.8 ms, x3.0 |
+| RTX 3090, UD-Q4_K_XL, four drafts | 12.4 ms | 23.0 ms, x1.9 | 25.1 ms, x2.1 |
+
+The rule asks for about 9 extra tokens on the first and 5 on the second, where 2 were enough before.
+
+**How far the price was timed.** Dense rounds of 16 rows a request at one, two and four requests are in the exam's cells. For mixtures there were none beyond one request, so Qwen3.6 35B UD-IQ3_XXS was timed behind DFlash on an RTX 4070 Ti SUPER: 16 rows a request take x1.28, x1.38 and x1.51 of 8 at one, two and four requests, priced x1.27, x1.40 and x1.55. The level there is 8 to 17 % too high, which the ratio does not see.
+
+**Served**, two servers a side in the order before, now, now, before. Chats: forty questions. Repeated context: answers that write a file again with a small edit, fill a JSON from a given one, or summarise with quotes. Tokens a second a request while it decodes, change in per cent at one, two and four requests:
+
+| | chats | | | repeated context | | |
+|---|---:|---:|---:|---:|---:|---:|
+| requests | 1 | 2 | 4 | 1 | 2 | 4 |
+| Gemma 4 26B UD-IQ2_XXS, RTX 3060 | 0.0 | +3.2 | 0.0 | +0.5 | +1.0 * | +4.5 |
+| Gemma 4 26B UD-Q4_K_XL, RTX 3090 | +0.2 | +0.3 | +0.3 | +0.2 | +0.6 | +0.5 |
+| Gemma 4 26B, RTX 4070 Ti SUPER | -0.4 | +1.3 | +0.2 | -0.2 * | -0.3 | -0.8 * |
+| Gemma 4 12B Q4_K_M, RTX 2080 Ti | 0.0 | +3.5 | +0.1 | -0.1 | +0.6 * | +1.8 |
+| Qwen3.5 9B Q4_K_M, RTX 3090 | -0.1 | +0.6 | -0.2 | -0.1 | -0.1 * | +0.6 * |
+
+\* 48 requests in place of twelve. With twelve, four of these cells had read between -1.1 and -2.1 %; served again with 48 they are inside 1 %.
+
+**Tried and not taken.** A request's copies start out doubted (`kCopyMiss` 2.0), though 0.61 fits the recorded copies best. The doubt was once set because chats lost at two requests, so it might have counted twice now. It does not: at 0.61 the RTX 3060's chats gain 2.2 % in place of 3.8, and at 1.2 the RTX 4070 Ti SUPER's 0.6 in place of 1.4. It stays.
+
+**Not touched.** The rule for one request's copy alone, up to 63 drafts (`copy_alone_pays`), has a fixed factor too. A rule by the price was worth under 0.5 % there when it was fitted.
+
+**What would reverse it.** A board where a copy round takes another multiple of the own round than its price says, by more than a third.

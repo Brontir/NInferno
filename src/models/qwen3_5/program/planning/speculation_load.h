@@ -251,7 +251,7 @@ launch_window_shapes(const SpeculativeOptions& speculative, std::uint32_t max_co
         speculative.ngram_draft_tokens != SpeculativeOptions::kCopyWindowAuto &&
         speculative.ngram_draft_tokens > depths.back()) {
         // At more rows than this the first pays only where most of them copy at once
-        // (copy_window_pays), and its graphs and workspace would cost every start their memory.
+        // (copy_window_cost), and its graphs and workspace would cost every start their memory.
         constexpr std::uint32_t kMostCopyRows = 4;
         const std::uint32_t drafts =
             std::min(speculative.ngram_draft_tokens, std::uint32_t{kMaximumRowDrafts});
@@ -311,7 +311,7 @@ template <class Window>
 // at most the step's bound per row (speculation_load_bound; 0 launches nothing), and takes the
 // window launch_window_of picks for its deepest row. Batches up to `batch_limit` (at most 32).
 // The copy windows (SpeculativeOptions::ngram_draft_tokens) run every batch they are for: a copy
-// round is not bounded by the load (copy_window_pays decides it). Nor is a chain that stops itself
+// round is not bounded by the load (copy_window_cost decides it). Nor is a chain that stops itself
 // (`chains`, SpeculativeOptions::sure_chains): its entry bounds it.
 [[nodiscard]] inline std::vector<std::uint32_t>
 launch_window_batches(const std::vector<LaunchWindowShape>& windows,

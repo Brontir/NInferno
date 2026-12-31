@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <span>
 
+#include "ninferno/types.h"
+
 namespace ninferno::models::qwen3_5::detail {
 
 // The tokens that followed an earlier occurrence of a history's last `match` tokens.
@@ -83,8 +85,13 @@ inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::si
     return {.tokens = take, .match = place.match};
 }
 
-// Whether a launch of `rows` rows takes the copy window, whose copies promise `gain` tokens in all
-// past the drafts of the launch's own window (copy_tokens at both widths). Every row verifies at
+// The tokens the copies of a launch of `rows` rows must promise in all past its own window's drafts
+// before it takes the copy window (copy_tokens at both widths): `costs`' entry for its rows and the
+// `depth` of its chains, or for the deepest chain below it that has one (chains that stop
+// themselves go deeper than the depths priced; the shallower round is the cheaper one and asks for
+// more).
+//
+// Where nobody priced the round (no entry), a fixed rule. Every row verifies at
 // that window's width, so the round is dearer for each: by 4 to 15 % of the own window's at one
 // request (a mixture of experts' by 44 to 61 %), by some 30 % at two and 50 % at four, of rounds
 // that bring about four tokens a row. One row's copy has to promise a token and a half: over the
@@ -94,9 +101,18 @@ inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::si
 // against the drafter alone, launches drawn from the rounds of Qwen3.8 27B at one, two and four
 // rows: files written again 2.68, 2.18 and 1.88, parts of one and diffs 1.32, 1.21 and 1.11, chats
 // 1.003, 1.001 and 1.001.
-[[nodiscard]] constexpr bool copy_window_pays(float gain, std::size_t rows) noexcept {
+[[nodiscard]] inline float copy_window_cost(std::span<const CopyCosts> costs, std::uint32_t depth,
+                                            std::size_t rows) noexcept {
+    const CopyCosts* found = nullptr;
+    for (const CopyCosts& entry : costs) {
+        if (entry.rows == rows && entry.draft_tokens <= depth &&
+            (found == nullptr || entry.draft_tokens > found->draft_tokens)) {
+            found = &entry;
+        }
+    }
+    if (found != nullptr) { return found->tokens; }
     const auto n = static_cast<float>(rows);
-    return gain >= std::max(1.5F, n * n / 2.0F);
+    return std::max(1.5F, n * n / 2.0F);
 }
 
 } // namespace ninferno::models::qwen3_5::detail
