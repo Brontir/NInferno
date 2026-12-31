@@ -1716,12 +1716,13 @@ int main(int argc, char** argv) {
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
-    // Short splits cross the 33- and 65-word boundaries. The long call also
-    // checks the result against the unchanged large-grid path.
+    // The short calls cross into words 33, 65 and 129. At L=16382 the first
+    // call counts one word per thread and the next counts two. Compare both
+    // against the same whole-row launch, including the partially filled tail.
     if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
         (only.empty() || only == "row_pairs"))
         for (const int heads : {16, 24})
-            for (const int L : {4223, 8191})
+            for (const int L : {4223, 8191, 16382})
                 failures +=
                     run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
                         ? 1
