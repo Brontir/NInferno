@@ -1867,19 +1867,20 @@ void prices_the_request_mix(const json& fixture) {
         const double answered = four.answer / ch::speed_of(b.model, b.card, b.quants[0], c, 4,
                                                            prompt + four.answer / 2.0, prompt)
                                                   .decode_per_stream;
-        const double whole = ch::single_request_seconds(b.model, b.card, b.quants[0], c, four, prompt);
+        const double whole =
+            ch::single_request_seconds(b.model, b.card, b.quants[0], c, four, prompt);
         return std::pair{whole - answered, answered};
     };
     const auto [short_prompt, short_answer] = parts(four.prompt);
     const auto [long_prompt, long_answer]   = parts(four.long_prompt());
-    const double requests = ch::kMixShortRequests + ch::kMixLongRequests;
-    const auto mean       = [&](double a, double z) {
+    const double requests                   = ch::kMixShortRequests + ch::kMixLongRequests;
+    const auto mean                         = [&](double a, double z) {
         return (ch::kMixShortRequests * a + ch::kMixLongRequests * z) / requests;
     };
     const double read = mean(short_prompt, long_prompt), said = mean(short_answer, long_answer);
-    const double among = std::exp(mean(std::log(short_prompt + short_answer),
-                                       std::log(long_prompt + long_answer))) *
-                         (4 * read + said) / (read + said);
+    const double among =
+        std::exp(mean(std::log(short_prompt + short_answer), std::log(long_prompt + long_answer))) *
+        (4 * read + said) / (read + said);
     check(std::abs(ch::request_seconds(b.model, b.card, b.quants[0], c, four) - among) <
               1e-9 * among,
           "four streams: a request waits for the prompts of the others");
