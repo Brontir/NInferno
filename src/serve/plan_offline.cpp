@@ -8,6 +8,7 @@
 #include "convert/gguf_headers.h"
 #include "convert/gguf_model.h"
 #include "convert/mtp_sidecar.h"
+#include "convert/safetensors.h"
 #include "convert/support.h"
 #include "core/quant_label.h"
 #include "product/plan/plan_cached.h"
@@ -98,6 +99,21 @@ std::uint64_t safetensors_bytes(const fs::path& dir) {
         }
     }
     return total;
+}
+
+// The facts of a checkpoint directory's or a hub repository's safetensors weights: from the tensors
+// their headers list (`visit` calls its argument with each), else, where one cannot be read, from
+// the files' size.
+template <class Visit>
+product::PlanSourceFacts checkpoint_facts(const Json& config, std::uint64_t file_bytes,
+                                          const Visit& visit) {
+    product::CheckpointBytes bytes;
+    try {
+        visit([&](const std::string& name, std::uint64_t size) { bytes.add(name, size); });
+    } catch (const std::exception&) { bytes = {}; }
+    return bytes.text > 0
+               ? product::plan_facts_of_config(config, bytes)
+               : product::plan_facts_of_config(config, file_bytes, runtime::WeightBasis::FileSize);
 }
 
 convert::FetchOptions fetch_options() {
@@ -334,8 +350,15 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
     }
     if (weights != nullptr) {
         const Json config = convert::fetch_config(spec, fetch);
-        out.facts         = product::plan_facts_of_config(config, weights->bytes,
-                                                          runtime::WeightBasis::FileSize);
+        out.facts         = checkpoint_facts(config, weights->bytes, [&](const auto& add) {
+            convert::FetchPlan files;
+            files.repo   = out.repo;
+            files.commit = out.commit;
+            files.files  = weights->paths();
+            convert::visit_safetensors(files, fetch,
+                                               [&](const std::string& name, const std::string&,
+                                           std::uint64_t bytes) { add(name, bytes); });
+        });
         // The files' MTP bytes, unless the facts price a converted MTP block (Qwen4's checkpoint
         // runs as its default recipe converts it).
         if (out.facts.model.mtp_bytes == 0) { out.facts.model.mtp_bytes = weights->mtp_bytes; }
@@ -386,8 +409,10 @@ ModelRead read_model(const ServeOptions& options) {
             std::ifstream in(path / "config.json");
             const Json config = Json::parse(in);
             out.kind          = "checkpoint";
-            out.facts         = product::plan_facts_of_config(config, safetensors_bytes(path),
-                                                              runtime::WeightBasis::FileSize);
+            out.facts = checkpoint_facts(config, safetensors_bytes(path), [&](const auto& add) {
+                const convert::Checkpoint files(path);
+                for (const auto& [name, tensor] : files.tensors()) { add(name, tensor.bytes); }
+            });
             // What the converter finds (convert::checkpoint_mtp): the weights' own MTP part, the
             // index, or the one weight file's header; else the declaration.
             out.facts.shape.builtin_mtp = convert::checkpoint_mtp(path, config);
