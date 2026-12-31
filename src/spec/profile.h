@@ -262,12 +262,6 @@ struct Profile {
     // drafts and m side drafts beside them, for k to kMostStoppedDrafts and k + m to 15. Priced
     // with joint_scale. Not written to a profile file; empty where nobody priced it.
     std::map<std::string, std::vector<std::vector<double>>> stopped_price;
-    // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
-    // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
-    // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
-    // share of the misses at two requests, the step's growth at eight), every error towards the
-    // deeper verify. Not written to a profile file.
-    double load_min_gain = 1.0;
     // Under the expert offload: what a start with the drafter serves over one without it, whose
     // cache holds more of the experts (price_expert_offload); 0: not weighed. Below 1 the profile
     // is plain. Not written to a profile file.
@@ -322,7 +316,7 @@ struct SelectOptions {
     // A default runs every section it covers, and one that loses to plain decode on any of them
     // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from
     // measurements; under the expert offload's price (an estimate of every round's misses) 0.90,
-    // the price's own margin (Profile::load_min_gain 1.10): on the RTX 3090 at a 6 GiB cache the
+    // the price's own margin: on the RTX 3090 at a 6 GiB cache the
     // priced prose section (gain 1.21 measured without misses) vetoed mtp:2 for every answer,
     // which runs one request 22 % slower than master's mtp:2 (#1570).
     double section_floor = 1.0;

@@ -128,8 +128,6 @@ int main() {
             // plain one's: 3.7 at C1, 3.2 at C4), so the price moves the joint scales less than the
             // one-request gains.
             const double g1 = gain4("mtp:1"), g2 = gain4("mtp:2"), g3 = gain4("mtp:3");
-            expect(joint.load_min_gain == 1.10 && Profile{}.load_min_gain == 1.0,
-                   "offload-priced load bounds keep a depth only at a 10 % gain");
             expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
                    "the bounds without the offload cap those with it");
             expect(joint.joint_scale != before && std::abs(g1 - 0.974) < 0.01 &&
