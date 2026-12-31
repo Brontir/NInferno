@@ -266,13 +266,13 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
     // A server of several streams runs every load up to them: the drafter it gains most with over
     // those loads is its default (#1412, DECISIONS 117). RTX 3090, Qwen3.5-9B-MTP Q4_K_M, 32K x 8:
     // the profile's dflash:7+head is best at one stream (330 tok/s against mtp:4's 312) and 8-13 %
-    // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. At
-    // one stream the profile's one-request choice stands (its measurement decides there).
+    // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. One
+    // stream is judged the same way, over the whole mix (DECISIONS 334): the profile's choice for a
+    // server that thinks rests on the corpus's thinking section alone, and runs for every request.
     const bool every_priced =
         std::all_of(out.load_price.begin(), out.load_price.end(),
                     [](const std::optional<double>& price) { return price.has_value(); });
-    if (concurrency >= 2 && out.default_drafter != 0 && out.load_price.size() >= 2 &&
-        every_priced) {
+    if (out.default_drafter != 0 && out.load_price.size() >= 2 && every_priced) {
         out.by_load = true;
         double best = *out.load_price[out.default_drafter - 1];
         for (std::size_t i = 0; i < out.load_price.size(); ++i) {
