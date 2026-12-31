@@ -678,6 +678,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // done with the plane (land). A plane at a time: 32 registers a thread.
     constexpr bool Ahead = Volta && !Partial && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
+    // Where the four values of a row lie that begin at a dim: the fours of a row change places by the
+    // row, so that the 16 rows a warp reads of the keys, and the four rows by four fours it reads of
+    // the values, lie in banks of their own.
+    [[maybe_unused]] const auto four_of = [](int row) { return ((row & 3) << 2) | ((row >> 2) & 3); };
+    [[maybe_unused]] const auto at_four = [&](int row, int dim) {
+        return Ahead ? row * D + (((dim >> 2) ^ four_of(row)) << 2)
+                                 : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
+    };
     // A pair to f16 toward zero: a finite value past f16's range stops at its last one, as
     // bf16x2_to_f16x2 has it stop with two comparisons a value, a quarter of the loop.
     [[maybe_unused]] const auto f16_of = [](unsigned v) {
@@ -693,8 +701,11 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int row   = chunk / RowChunks;
                 const int col   = chunk - row * RowChunks;
                 const uint4 v   = ahead[i];
-                store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
-                          make_uint4(f16_of(v.x), f16_of(v.y), f16_of(v.z), f16_of(v.w)));
+                const uint2 a   = make_uint2(f16_of(v.x), f16_of(v.y));
+                const uint2 b   = make_uint2(f16_of(v.z), f16_of(v.w));
+                const int swap  = four_of(row) & 1; // four_of(row) ^ (2 * col), its pair in order
+                store_vec(dst + row * D + ((((2 * col) ^ four_of(row)) & ~1) << 2),
+                          swap ? make_uint4(b.x, b.y, a.x, a.y) : make_uint4(a.x, a.y, b.x, b.y));
             }
         }
     };
@@ -919,14 +930,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
                     float c[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
                     const int key   = nt2 * 16 + 8 * (vq >> 1) + vj;
-                    const __half* k = kt + key * D;
 #pragma unroll
                     for (int ks = j * PartKS; ks < (j + 1) * PartKS; ++ks) {
 #pragma unroll
                         for (int kk = 0; kk < 4; ++kk) {
                             const int dim = wc * Geo::Slice + ks * 16 + kk * 4;
-                            const uint2 b = *reinterpret_cast<const uint2*>(
-                                k + ((((dim >> 3) ^ (key & 7))) << 3) + (dim & 7));
+                            const uint2 b =
+                                *reinterpret_cast<const uint2*>(kt + at_four(key, dim));
                             mma_m8n8k4_f16(c, qv[ks][kk][0], qv[ks][kk][1], b.x, b.y);
                         }
                     }
@@ -1170,8 +1180,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
                     for (int kk = 0; kk < 4; ++kk) {
                         const int key = pk * 16 + kk * 4 + (lane & 3);
-                        const uint2 b = *reinterpret_cast<const uint2*>(
-                            vt + key * D + ((((dim >> 3) ^ (key & 7))) << 3) + (dim & 7));
+                        const uint2 b = *reinterpret_cast<const uint2*>(vt + at_four(key, dim));
                         mma_m8n8k4_f16_row_b(c, pv[pk][kk][0], pv[pk][kk][1], b.x, b.y);
                     }
                 }
