@@ -5934,6 +5934,130 @@ This retains the selector's existing price for GGML preparation.
   1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
   live steps measured 1.035× and 1.024×. Smaller groups can gain
   little or lose slightly. There is no change to the native path.
+### One K step at a time in grouped IQ3_S GateUp
+
+- **Regime.** A16 grouped register MMA, GateUp only, 16 rows per
+  CTA, eight K warps, one eight-slot job, K a multiple of 2048.
+  The Qwen4-35B-A3B UD-IQ3_XXS GGUF e1bd2361e113 has IQ3_S in
+  both routed projections of layers 8 through 39. In exact mode
+  the invariant profile selects schedule 0 through T272 for
+  E256 top-8 H2048 F512. R8 rounds use another kernel.
+- **Counted work.** A complete slab gives each warp two K steps.
+  Each lane decodes two projections of two rows with eight groups
+  per step, 64 sign applications in all. There are 512 grid words
+  per CTA or two per lane. Compare staging pairs of exact BF16 or
+  FP16 words once to converting every lookup. This saves two
+  permutations and two packed subtractions per lookup but doubles
+  the table traffic. Also test a compact biased grid like the
+  existing IQ3_S Down. Expand a sign nibble to four byte masks
+  with one multiply and a sign-extending permutation. Combining
+  the grid with bits 1 through 6 of those masks changes a biased
+  magnitude 64+m to 64-m when m is odd in [1,15] and its sign is negative.
+- **Before timing.** Test each against today's full GateUp on
+  e06a7eb41. Also test the shared IQ3 GateUp slab without a new
+  decoder, and the compact Down decoder alone. Predict 1.08–1.25×
+  for complete slabs with a spread epilogue, preserving warp 0,
+  +1 through +7 in that order. The compact masks may add 0–6%.
+  The larger table may lose up to 10% to bank conflicts.
+- **Acceptance.** Compare all bytes including relocated experts,
+  check guards and sample scalar FP64 products. Require at least
+  1.05× geometric mean against the current dispatch on each of
+  two boards over the primary T1,2,4,8,12,16,24,32 at the spread
+  of the model. Include repeated, scattered and wider controls,
+  real IQ3_S projections and a fresh independent replay
+  before changing production. Report losses. A decoder alone
+  needs a repeatable advantage relative to the same slab with
+  the existing decoder to justify extra code. No serving claim.
+- **Before independent replay.** Seed 69157 chose the compact
+  sign implementation already used on Down, shared with GateUp
+  by scaling the loader to the CTA width. At the primary spreads,
+  the full slab with these signs measured 1.528× on RTX 3090 and
+  1.248× on RTX 4090, versus 1.376× and 1.238× with the original
+  decoder. Test unchanged eligibility on seed 47561. Include
+  real K2048 F512 and generated K4096 F384, widths through 272,
+  resident and relocated pointers, scatter, repeated and synthetic
+  model-like spreads. On each board require 1.05× geometric mean
+  of the eight primary widths over the existing dispatch. Compare
+  the new slab with the existing decoder as an ablation.
+- **Refutation.** With a full pair live the sm_120a compiler
+  reported 136 spill bytes per thread in each direction. With
+  repeated experts RTX 5090 reached only 0.896×, 0.808× worst
+  case. Ampere and Ada did not have these spills.
+- **Second prediction.** Reducing the launch bound, moving a
+  load past a product, a warp fence and a single-step loop were
+  compared on seed 41783. One step at a time kept the register
+  target of two CTAs without spills. The eight resident widths
+  reached 1.387× on RTX 5090 and 1.273× on RTX 4090. Expect
+  1.10–1.40× on a new set of inputs. Use only one K step on
+  every native BF16 build. Keep the two-step IQ3_XXS entry.
+  Retain the full slab requirement and the same gates and test
+  matrix for seed 31027. Report all losses, including controls.
+- **Result.** Seed 31027. Boards tested were RTX 3080, RTX 3090, RTX 4080 SUPER, RTX 4090, RTX 5090.
+  On the primary widths with the real weight pair and generated
+  expert assignments the single-step variant achieved 1.3854×, 80/80 at least 1.05×, 0 slower.
+  Across all three patterns and widths up to 272, 1.3267×, 420/420 at least 1.05×, 0 slower
+  with those weights. Including generated K4096 F384, 1.2739×, 837/840 at least 1.05×, 0 slower.
+  The minimum, 1.0410×, was K4096 F384 on RTX 5090 with the
+  same experts for all 272 tokens and resident pointers.
+  Compared all output bytes on 792 launches per device and checked
+  selected outputs against scalar FP64 products. Routed
+  both resident banks and relocated pointers in device memory.
+  The measurement covers GateUp alone.
+
+### Process complete paired slabs on the split-K IQ3_XXS A16 gate
+
+- **Regime.** Qwen4 35B A3B UD-IQ3_XXS, exact mode, grouped A16
+  GateUp, 16 rows and eight warps along K, one subtile. H=2048
+  gives 16 K steps of 128, two per warp. The current grouped GEMM
+  tests partial rows, partial K steps, alternating loads and the
+  run-time subtile divisor. The short Down path works on one K
+  warp and is not applicable.
+- **Law.** A complete slab covers 8 × 2 × 128 weights per row.
+  Issue both steps before either is consumed, keep the same MMA
+  accumulation and remove the partial-case guards. Each of the 8
+  warps produces 2 × 4 × 32 FP32 values. The last 7 currently store
+  these in shared memory and only the first warp adds and projects
+  all columns. Test redistributing the final reads and activation to
+  one warp per pair of live columns. A stride of 33 places the four
+  values of each 8-lane row group on distinct shared banks. Retain
+  the order warp 0, then +warp 1 through +warp 7. Reuse BB's direct
+  masks as a separate control, with one table word per thread.
+- **Prediction before timing.** Expect 1.08–1.25× from guaranteed
+  complete slabs and direct masks, with an additional 0.96–1.12×
+  from spreading the final reduction. Test both separately and
+  together. A paired full-K slab can increase register demand. Gate
+  on no byte mismatches with the exact production kernel, selected
+  scalar reference outputs and a geometric mean of 1.05× on two
+  devices over all primary scatter T=2,4,8,12,16,24,32. Check
+  concentrated routing and other eligible shapes before merging.
+  Do not change any route or the ordered reduction.
+- **Measured.** The combined kernel exceeded the prediction on some
+  cards. At K=2048, F=512, 256 experts, top 8, use Qwen4 35B A3B
+  UD-IQ3_XXS block 0 gate and up weights, fragment order. Activations
+  and assignments are synthetic. Stock is the selected 1×8 split-K
+  A16 `moe_gemm_kernel` at e06a7eb41. For each primary T above, take
+  the median of 11 paired ABBA/BAAB CUDA Graph event samples, then
+  the geometric mean across T. Ratios use the paired samples.
+  The minimum is over all 360 confirmation groups per GPU.
+
+  | GPU | Stock µs | Combined µs | Speedup | Minimum |
+  |---|---:|---:|---:|---:|
+  | RTX 3090 | 142.19 | 82.94 | 1.716× | 1.381× |
+  | RTX 4080S | 115.63 | 81.54 | 1.418× | 1.261× |
+  | RTX 4090 | 76.67 | 61.15 | 1.254× | 1.115× |
+  | RTX 5090 | 55.23 | 42.36 | 1.304× | 1.098× |
+
+  A new seed covered both weight orders and direct and relocated
+  banks, scattered, repeated and 48-expert routing, T=1–64 and a
+  second synthetic shape K=4096, F=384. Checks through T=257 include
+  sparse expert IDs. Across 4 GPUs, 11,568 byte comparisons of
+  baseline and alternatives passed, with sampled FP64 reference
+  checks. The reduction stores 8,448 instead of 7,168 shared bytes.
+  On sm_120a the new kernels spilled 8–16 bytes each way. Only
+  complete one-subtile jobs on this A16 schedule are eligible.
+  These measurements cover the kernel only.
+- **Served (DECISIONS 371, 372).** Qwen4 35B UD-IQ3_XXS, `--activations exact`, both formats together: four chats +4.6% on RTX 5090, +5.7% on RTX 4090, +8.6% on RTX 3090; one chat +3.8, +3.5 and +4.6%.
+
 ### BB. Factor the grouped IQ3_XXS operand table into magnitudes and signs
 
 - **Regime.** Qwen4 35B UD-IQ2_XXS on RTX 4060 Ti, T=24. Eight
