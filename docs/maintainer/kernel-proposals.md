@@ -1954,6 +1954,34 @@ Unprofiled requests (BAAB) matched 2/2 output hashes and counters. Steady genera
 step measured C1 2.6520 → 2.6525 ms (0.9998×), C4 4.2185 → 4.2025 ms (1.0038×), C8 5.5445 →
 5.5230 ms (1.0039×). Prompt ratios were 1.0028×, 1.0019×.
 
+## Pack the two BF16 activation planes of a short Qwen4 HC up projection
+
+- Regime. The fused, rank-256 projection at 9 to 16 tokens, with four streams of FP32 residuals.
+  On the original Qwen4 35B-A3B NVFP4 graph at four requests it took 1.2 ms across 83 launches.
+  After decision 281 this arithmetic remains in the invariant profile and in some mixed-format
+  calls. The default BF16 pair now uses different tiles with one activation rounding.
+- Law. For each group of four channels at a token a scalar residual load uses half a sector.
+  Each step of K also reads two separate activation fragments per lane. Read the residuals as
+  aligned vectors, redistribute them within a warp and put the two high BF16 words and the
+  rounded remainder in one 16-byte packet. Keep the two MMAs in order and all sums unchanged.
+- Prediction before timing. A five percent median over the native BF16 up kernel on longer aligned
+  short tiles with exact BF16 results. Packets alone improved the two Blackwell cards but gave
+  mixed results elsewhere. For the residual variant require a five percent median against the
+  fastest existing variant. Test warm and rotating buffers, token tails, large residuals, an FP64
+  oracle and dependent launches separately.
+- Screen. Halving the CTA count can underfill the machine at H=512 and 1024 or leave a partial
+  second wave. Before the shuffled holdout fix H above 1024 and H/32 at most the SM count.
+- Holdout. Against the fastest of five controls in each cell, 300 of 320 admitted cells gained at
+  least five percent on seven boards in total including two negative controls. Median 1.214x,
+  minimum 1.000x. Forcing it outside the region lost 78 of 224 small cells and 120 of 800 beyond
+  one wave.
+- Refuted for dependent launches. On an RTX 5090 the two main four-request graphs took 1205 to
+  1216 and 1204 to 1218 us for up. Start of down to end of up changed by at most one percent
+  there. Retain the old kernel when dependent launches are available. This restriction came
+  after the graph test. The serial subset gained at least five percent in 150 of 160 cells
+  against the fastest control, median 1.273x and minimum 1.026x.
+- Independent serial recheck with CUDA 12.8. The packet beat the fastest of five controls by at least 5% in 48/48 eligible cells on RTX 3090 and 96/96 on RTX 4090, with byte equality. At H=2048 the control and packet medians were 11.984 to 8.608 and 8.896 to 7.104 us. This measures the fused Up only.
+
 ### AB. Qwen4 hyper-connection mix, two fused kernels a mix (`src/ops/qwen4_hc/qwen4_hc.cu`)
 - **Regime.** Qwen4-35B-A3B decode and verify, T 1-8 (16), one card (RTX 5090 first). Each of the
   82 sublayers and the head runs an HC mix (`ninferno/ops/qwen4_hc.h`): combine of the previous

@@ -199,6 +199,11 @@ generic::ring::ring_kernel< 12,24,32,40,76,80,84,248,252,?
 # output, injects, gamma and the partial sums are read after it.
 ninferno::ops::(down|up)(_mma|_wide)?_kernel<\(ninferno::ops::hc::Fmt\) 0,8,16,24,32,40
 
+# Serial BF16 packet variant of up. It is also compiled in PDL builds,
+# where only immutable codes (0), row stride (24) and hidden width (40)
+# address loads before the wait.
+ninferno::ops::up_packet_kernel< 0,24,40
+
 # Its int8 form (int8_mix.cu; the parameters begin with Int8Mix: down 0, up 40). The down CTA loads
 # its weight rows, the inject rows with their scales and gamma (136) before the wait, all placed by
 # its slices in turn (168), some through the row count (84), the hidden width (88) or, on sm_120a, a

@@ -679,6 +679,11 @@ int main() {
     for (const auto& f : formats) {
         const Pair p = pair(f.down, f.up, Lr + S);
         for (int t : {1, 8, 17}) { failures += mix_case(p, Qwen4HcEntry::Combine, t, 6000 + t); }
+        if (f.up == QType::BF16) {
+            for (int t : {9, 12, 15, 16}) {
+                failures += mix_case(p, Qwen4HcEntry::Combine, t, 6400 + t, true, Form::Fused);
+            }
+        }
         for (int t : {3, 40}) {
             failures += mix_case(p, Qwen4HcEntry::Combine, t, 6200 + t, true, Form::Prompt);
         }

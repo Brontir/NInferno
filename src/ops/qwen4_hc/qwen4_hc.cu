@@ -35,6 +35,7 @@
 #include <cuda_fp16.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -1217,6 +1218,108 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
     }
 }
 
+// The last short tile has two eight-token MMA fragments. Load a full
+// four-channel residual group at once and publish its normalized values
+// to the same warp in token-pair order. The activation tile similarly puts
+// the two BF16 words and the two words of the rounded remainder in one
+// aligned packet for the reader. Both use the existing MMA reduction.
+constexpr int kPacketWarps    = 8;
+constexpr int kPacketChannels = 4 * kPacketWarps;
+
+__device__ __forceinline__ uint4 activation_packet(float4 a) {
+    const auto hi0 = __floats2bfloat162_rn(a.x, a.y);
+    const auto hi1 = __floats2bfloat162_rn(a.z, a.w);
+    const float2 b = __bfloat1622float2(hi0);
+    const float2 c = __bfloat1622float2(hi1);
+    return make_uint4(*reinterpret_cast<const unsigned*>(&hi0),
+                      *reinterpret_cast<const unsigned*>(&hi1), bf16_pair(a.x - b.x, a.y - b.y),
+                      bf16_pair(a.z - c.x, a.w - c.y));
+}
+
+template <bool>
+__global__ void __launch_bounds__(32 * kPacketWarps, 1) up_packet_kernel(UpParams p) {
+    constexpr int NT = 2, packets = L / 4, pitch = packets + 4;
+    constexpr int stride = 12; // Eight tokens, plus four to offset alternate streams by 16 banks.
+    constexpr auto F     = Fmt::Bf16;
+    __shared__ uint4 sh[8 * NT][pitch];
+    __shared__ float4 co[NT][kPacketWarps][S][stride];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
+    const int c0 = (int(blockIdx.x) * kPacketWarps + warp) * 4, c = c0 + (g & 3);
+    const int sa = g >> 2, sb = sa + 2, ra = sa * p.hidden + c, rb = sb * p.hidden + c;
+    const auto fetch = [&](int i) {
+        return mdecode<F>(MHead<F>{}, MHead<F>{}, load_mchunk<F>(p.w, ra, i * 32, q),
+                          load_mchunk<F>(p.w, rb, i * 32, q), i * 32);
+    };
+    // Stage only two chunks up front to bound the number of live weight fragments.
+    MDec early[2] = {fetch(0), fetch(1)};
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+
+    const int stream_id = lane >> 3, ix = lane & 7;
+    const int row = stream_id * p.hidden + c0;
+    float4 residual[NT];
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t  = min(8 * nt + 2 * (ix & 3) + (ix >> 2), p.tokens - 1);
+        residual[nt] = __ldcg(reinterpret_cast<const float4*>(p.res + (t * S) * p.hidden + row));
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t    = min(8 * nt + 2 * (ix & 3) + (ix >> 2), p.tokens - 1);
+        const float rs = __ldcg(p.rstd + t * S + stream_id);
+        const auto ga  = __ldg(reinterpret_cast<const float4*>(p.gamma + row));
+        const auto r   = residual[nt];
+        co[nt][warp][stream_id][ix] =
+            make_float4(r.x * rs * ga.x, r.y * rs * ga.y, r.z * rs * ga.z, r.w * rs * ga.w);
+    }
+    // A duplicated final column only fills otherwise unused MMA lanes.
+    constexpr int rounds = 8 * NT * packets / (kPacketWarps * 32);
+    float4 lo[rounds];
+    const int j = (warp & 1) * 32 + lane;
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        const int t = min((warp >> 1) + i * (kPacketWarps / 2), p.tokens - 1);
+        lo[i]       = __ldcg(reinterpret_cast<const float4*>(p.lo) + t * packets + j);
+    }
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        sh[(warp >> 1) + i * (kPacketWarps / 2)][j] = activation_packet(lo[i]);
+    }
+    __syncthreads();
+
+    float acc[NT][4] = {};
+#pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+        const auto di = i < 2 ? early[i < 2 ? i : 0] : fetch(i);
+#pragma unroll
+        for (int nt = 0; nt < NT; ++nt) {
+            float dp[4] = {};
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const auto x  = sh[8 * nt + g][i * 8 + 4 * h + q];
+                const auto* a = di.a[h];
+                mma_bf16_full_range(dp[0], dp[1], dp[2], dp[3], a[0], a[1], a[2], a[3], x.x, x.y);
+                mma_bf16_full_range(dp[0], dp[1], dp[2], dp[3], a[0], a[1], a[2], a[3], x.z, x.w);
+            }
+#pragma unroll
+            for (int t = 0; t < 4; ++t) acc[nt][t] = fmaf(1.0F, dp[t], acc[nt][t]);
+        }
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const auto* a = reinterpret_cast<const float*>(&co[nt][warp][sa][q + 4 * r]);
+            const auto* b = reinterpret_cast<const float*>(&co[nt][warp][sb][q + 4 * r]);
+            float m       = a[g & 3] * sigmoidf_(acc[nt][r]) + b[g & 3] * sigmoidf_(acc[nt][2 + r]);
+            m += __shfl_xor_sync(0xffffffffU, m, 16);
+            const int t = nt * 8 + 2 * q + r;
+            if (lane < 16 && t < p.tokens)
+                p.out[t * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
+        }
+    }
+}
+
 // The up projection of a wide call. A warp has the m16 tile of up_mma_kernel, four channels by four
 // streams, a CTA sixteen warps, and it keeps the weights of its 64 channels decoded in registers
 // while it takes units of sixteen columns one after another. What the next unit needs is loaded and
@@ -2156,6 +2259,24 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
                 device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
             if (!cl) { fn = down_mma_for<false, Mma>(fd, tb); }
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
+            // On builds with dependent launches the earlier weight reads of up_mma_kernel
+            // overlap the down projection. The packet wins only in serial measurements.
+            if (!pdl::supported()) {
+                const auto aligned = [](const void* q) {
+                    return reinterpret_cast<std::uintptr_t>(q) % 16 == 0;
+                };
+                // A packet CTA takes twice as many channels. Avoid a partial second wave and
+                // the small H=512/1024 grids where halving the CTA count lost parallelism.
+                if (fu == Fmt::Bf16 && tokens > 8 && tokens <= 16 && hidden > 1024 &&
+                    hidden % kPacketChannels == 0 &&
+                    hidden / kPacketChannels <= device_class().sms &&
+                    hidden <= std::numeric_limits<int>::max() / (16 * S) && aligned(u.res) &&
+                    aligned(u.lo) && aligned(u.gamma) && device_class().features.mma_bf16_native) {
+                    launch_decode(up_packet_kernel<Mma>, dim3(hidden / kPacketChannels),
+                                  dim3(32 * kPacketWarps), 0, stream, u);
+                    return;
+                }
+            }
             launch_decode(up_mma_for<Mma>(fu, tb),
                           dim3((hidden + 4 * kUpWarps - 1) / (4 * kUpWarps)), dim3(32 * kUpWarps),
                           0, stream, u);
