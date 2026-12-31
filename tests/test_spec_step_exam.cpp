@@ -1011,6 +1011,79 @@ void exam_misses(bool full) {
            "(h_offload_misses, core/fitted_holdouts.h)");
 }
 
+// The experts a copy round misses beyond the round of the chains near it
+// (tests/fixtures/round_cost/expert_copies.json), against spec/offload_price.h: those its rows add
+// by the law of a call's distinct experts, times what the cache lacks to the model's `copied`
+// power, times the growth with the requests. Judged by the misses' count, for they are most of what
+// such a round takes.
+void exam_copies(bool full) {
+    struct CopyCell {
+        std::string type;
+        double held = 0, missed = 0, added = 0; // missed and added: experts a call
+        std::int32_t streams = 1;
+
+        // The power that gives this count, and the logarithm the power stands on.
+        [[nodiscard]] double lacks() const { return std::log(1 - held); }
+
+        [[nodiscard]] double left() const {
+            return std::log(missed / added) - sp::kOffloadMissStreams * std::log(double(streams));
+        }
+    };
+
+    std::map<std::string, std::vector<CopyCell>> models;
+    const auto counted = fixture("expert_copies.json");
+    for (const auto& row : counted.at("rows")) {
+        const double used = row.at("used").get<double>();
+        const double pick = used / row.at("experts").get<double>();
+        CopyCell c{.type    = row.at("type").get<std::string>(),
+                   .held    = row.at("held").get<double>(),
+                   .missed  = row.at("missed").get<double>(),
+                   .streams = row.at("streams").get<std::int32_t>()};
+        c.added = used * (sp::moe_call_spread(pick, 1.0 + sp::kCopyRoundDrafts, c.streams) -
+                          sp::moe_call_spread(pick, 1.0 + row.at("drafts").get<double>(),
+                                              c.streams));
+        models[c.type].push_back(std::move(c));
+    }
+    const auto power_of = [](const std::vector<CopyCell>& cells, double without) {
+        double of = 0, on = 0;
+        for (const auto& c : cells) {
+            if (c.held == without) { continue; }
+            of += c.left() * c.lacks();
+            on += c.lacks() * c.lacks();
+        }
+        return on > 0 ? of / on : 0.0;
+    };
+    double unseen = 0;
+    int n         = 0;
+    for (const auto& [type, cells] : models) {
+        const double ours = sp::offload_misses(type).copied, best = power_of(cells, -1);
+        double sum = 0;
+        for (const auto& c : cells) {
+            sum += c.left() - ours * c.lacks();
+            const double off = c.left() - power_of(cells, c.held) * c.lacks();
+            unseen += off * off;
+            ++n;
+        }
+        const double mean = sum / double(cells.size());
+        if (full) {
+            std::printf("  %-20s copied %.2f at a refit, %.2f shipped, %zu cells %+.0f %% on the "
+                        "mean\n",
+                        type.c_str(), best, ours, cells.size(), 100 * mean);
+        }
+        expect(std::abs(best - ours) < 0.06,
+               "the misses of a copy round of " + type + " are not what the price takes");
+    }
+    unseen = 100 * std::sqrt(unseen / double(std::max(1, n)));
+    std::printf("the experts a copy round misses, %d cells of %zu models: %.0f %% off for a cache "
+                "left out of the fit\n",
+                n, models.size(), unseen);
+    const double recorded =
+        std::atof(std::string(ninferno::fitted::h_offload_copies.error).c_str());
+    expect(std::abs(unseen - recorded) < 1.0,
+           "the holdout record of a copy round's misses states another error (h_offload_copies, "
+           "core/fitted_holdouts.h)");
+}
+
 } // namespace
 
 // The experts side drafts add to a call (tests/fixtures/round_cost/expert_sides.json), over those
@@ -1363,6 +1436,7 @@ int main(int argc, char** argv) {
     exam_spread(full);
     exam_side_rows();
     exam_misses(full);
+    exam_copies(full);
     exam_activations();
     exam_widths();
     exam_formats();
