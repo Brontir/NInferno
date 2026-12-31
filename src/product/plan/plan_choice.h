@@ -92,8 +92,14 @@ struct DrafterAxis {
     std::vector<std::optional<double>> load_price;
 };
 
-[[nodiscard]] DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
-                                       std::uint32_t concurrency = 1);
+//
+// `offload`: under the expert offload each option is priced with its misses at the cache its own
+// start has, against the plain step of a start without a drafter (offload_price, DECISIONS 341): a
+// drafter's round is ranked by what it takes on this machine, not by the DRAM's rate alone.
+[[nodiscard]] DrafterAxis
+drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
+             std::uint32_t concurrency                                                 = 1,
+             const std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>& offload = {});
 
 // One KV codec as a start of this model would take it (--kv-dtype): allowed or why not, from the
 // engine's own rules: the family's codecs (choice::allowed_axes; the ring decoders, Gemma 4 and

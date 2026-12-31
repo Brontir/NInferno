@@ -16,6 +16,7 @@
 #include "spec/engine_support.h"
 #include "spec/manifest.h"
 #include "spec/menu.h"
+#include "spec/offload_price.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
 
@@ -131,6 +132,29 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
 
 [[nodiscard]] std::optional<ServedSpeculation> served_speculation(const SpeculationSubject& subject,
                                                                   bool thinking, bool per_request);
+
+// The expert offload (EngineOptions::expert_offload) as a start's speculation is priced with it.
+struct OffloadStart {
+    // What a start of a subject speculates with.
+    std::function<SpeculativeOptions(const SpeculationSubject&)> speculation;
+    // The expert cache of a start that speculates so, MiB; throws where there is no such start.
+    std::function<std::uint32_t(const SpeculativeOptions&)> cache_mib;
+    bool other_drafters = false; // the drafter is not asked for: the others and none are sized too
+    std::string model_type;      // whose misses (spec::offload_misses)
+    double link_bytes_per_s = 0; // core::pcie_copy_bytes_per_s of the board's link
+    std::int32_t streams    = 1;
+};
+
+// The price of the misses for every drafter the subject may start with, each with the cache its own
+// start has: an MTP block's experts take slots, a DFlash drafter has none, and each drafter's
+// weights leave the cache different room (DECISIONS 341). nullopt: no routed experts, no round
+// facts, no link, or no start with the served speculation.
+[[nodiscard]] std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subject,
+                                                              const OffloadStart& start);
+// The subject's profile with the misses in it, chosen again (spec::price_expert_offload); false:
+// left as it was.
+bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
+                   const spec::GpuKey& gpu);
 
 // The load table a server runs `profile` under with `primary` as the Engine's default (#1350): with
 // a per-request choice (`per_request`) each choice runs its own depth under the profile's table

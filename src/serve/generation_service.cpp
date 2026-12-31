@@ -504,20 +504,9 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         !subject.resolved->found() || !subject.resolved->facts) {
         return;
     }
-    const spec::RoundFacts& facts = *subject.resolved->facts;
-    if (facts.target.expert_bytes <= 0) { return; }
-    // What the cache of `cache_mib` holds in a start with this drafter: its slots are split over
-    // the target's experts and the drafter's own (Qwen4's MTP layer is offloaded with the
-    // trunk's), not over those of a drafter it does not load.
-    const auto held = [&](std::uint32_t cache_mib, const std::string& drafter) {
-        const auto own      = facts.drafters.find(drafter);
-        const double routed = facts.target.expert_bytes +
-                              (own != facts.drafters.end() ? own->second.pass.expert_bytes : 0.0);
-        return std::min(1.0, double(std::uint64_t{cache_mib} << 20) / routed);
-    };
-    std::uint32_t mib = options_.expert_cache_mib, plain_mib = mib;
-    // What a start of `drafting` speculates with: the profile's choice, else what was asked for.
-    const auto speculative_of = [&](const product::SpeculationSubject& drafting) {
+    const int device = ninferno::resolve_device(options_.device);
+    product::OffloadStart start;
+    start.speculation = [&](const product::SpeculationSubject& drafting) {
         if (options_.speculation_from_profile) {
             if (const auto served =
                     product::served_speculation(drafting, options_.enable_thinking.value_or(true),
@@ -527,61 +516,25 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         }
         return options_.speculative;
     };
-    const SpeculativeOptions served = speculative_of(subject);
-    const std::string served_with   = product::speculative_backend_name(served.backend);
-    std::map<std::string, std::uint32_t> drafter_mib;
-    if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
-        // Sized as a start sizes it: with its speculation (the drafter's weights and its verify
-        // widths' workspace take device memory from the cache). The price may move the depth
-        // within a drafter, which moves the workspace only.
+    // Sized as the start sizes it: with its speculation (the drafter's weights and its verify
+    // widths' workspace take device memory from the cache). The price may move the depth within a
+    // drafter, which moves the workspace only.
+    start.cache_mib = [&](const SpeculativeOptions& speculative) {
         ninferno::EngineOptions sized = engine_options_of(options_);
-        const auto asked_table        = sized.host_table;
-        const auto cache_with         = [&](const SpeculativeOptions& speculative) {
-            sized.speculative = speculative;
-            sized.host_table  = asked_table;
-            sized.host_table  = product::plan_host_table(sized);
-            return product::plan_expert_cache(sized);
-        };
-        try {
-            mib = plain_mib = cache_with(served);
-            if (options_.speculation_from_profile) { // what a start without the drafter gives it
-                plain_mib = cache_with({});
-            }
-        } catch (const std::exception&) {
-            return; // the start sizes it and says why; the profile stays unpriced
-        }
-        // Every other drafter the price may turn to.
-        for (const spec::Mode mode : {spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2}) {
-            const std::string name = spec::mode_name(mode);
-            if (!options_.speculation_from_profile || name == served_with ||
-                !facts.drafters.contains(name)) {
-                continue;
-            }
-            const auto drafting = product::subject_of_mode(subject, mode);
-            if (!drafting.resolved ||
-                !spec::drafting_modes(drafting.resolved->profile).contains(mode)) {
-                continue;
-            }
-            try {
-                drafter_mib[name] = cache_with(speculative_of(drafting));
-            } catch (const std::exception&) {} // no such start: the served one's cache
-        }
-    }
-    const int device = ninferno::resolve_device(options_.device);
-    spec::OffloadPrice price;
-    price.cache_fraction = held(mib, served_with);
-    for (const auto& [mode, drafter] : facts.drafters) {
-        const auto own               = drafter_mib.find(mode);
-        price.drafter_fraction[mode] = held(own != drafter_mib.end() ? own->second : mib, mode);
-    }
-    if (options_.speculation_from_profile) { price.plain_fraction = held(plain_mib, ""); }
-    price.streams = static_cast<std::int32_t>(options_.max_concurrency);
-    price.misses  = spec::offload_misses(
-        product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
+        sized.speculative             = speculative;
+        sized.host_table              = product::plan_host_table(sized);
+        return product::plan_expert_cache(sized); // --expert-offload MIB: that size
+    };
+    start.other_drafters = options_.speculation_from_profile;
+    start.model_type     = product::plan_facts_of_artifact(options_.artifact_path).model.model_type;
     // The link's rate from its facts (generation and width), never a timing on this machine: the
     // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
     // 12.3-13.1 against 11.8 (DECISIONS 121).
-    price.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    start.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    start.streams          = static_cast<std::int32_t>(options_.max_concurrency);
+    const auto offloaded   = product::offload_price(subject, start);
+    if (!offloaded) { return; } // the start says why; the profile stays unpriced
+    const spec::OffloadPrice& price = *offloaded;
     spec::Profile& profile = subject.resolved->profile;
     const auto choices     = [&] {
         return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
@@ -606,16 +559,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     };
     const std::string before       = choices();
     const std::string gains_before = gains();
-    spec::SelectOptions select_options;
-    select_options.portable_within = 0;
-    select_options.served          = subject.support;
-    if (!spec::price_expert_offload(profile, facts,
-                                    spec::card_rates(spec::gpu_identity(device).key), price,
-                                    select_options)) {
-        return;
-    }
-    // A table derived from the facts is derived again for the new choices (as subject_of_mode).
-    if (profile.load_basis == "facts") { profile.load = spec::facts_load(profile); }
+    if (!product::price_offload(subject, price, spec::gpu_identity(device).key)) { return; }
     std::string bounds;
     for (const auto& b : profile.load) {
         bounds +=
