@@ -4407,7 +4407,7 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 
 **Measured.** The decode counters are split from prefill's (#1584) and read after each stream count of one server that takes C = 1, 2, 4, 8 in turn, as it serves; a fresh server per count put a deep verify's misses 15-30 % low. Data: 150 cells on six cards, Qwen4 and Gemma 4 26B-A4B, depths 0-3, cache fractions 0.21-0.45.
 - **The distinct routed experts a call reads.** Over experts_used this is g(C (1 + 0.649 (rows - 1))), with g(n) = (1 - (1 - v)^n) / v and v = min(0.99, 0.719 u^0.577), u = experts_used / experts. Routing is skewed: rows and requests share the popular experts. rms 4.1 %.
-- **The share of those a decode call misses** (fitted again by the model in 326). This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
+- **The share of those a decode call misses** (fitted again by the model in 326, and to new counts in 355). This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
 - **The link rate.** A miss copies at the link's rate from its facts, 0.75 of its generation's lane rate times its width (`pcie_copy_bytes_per_s`): 23.6 GB/s on PCIe 4 x16, 11.8 on PCIe 3 x16. Nothing is timed on the user's machine. The staging copy's own shape (one CTA an SM) reads idle hosts at 21-23 GB/s on PCIe 4 x16 (RTX 3090, 3060, 5070 Ti, 5090) and 12.3-13.1 on PCIe 3 x16 (Quadro GV100, RTX 4070 Ti SUPER). One host is below its link: the RTX 4090's reads 12 GB/s on PCIe 4 x16, so its misses are priced about 2x too cheap (a known gap).
 - **The time model holds once its misses are right.** Fed the measured misses, the joint verify's price gives the measured gain: RTX 5090, d1 at C 2, 1.906 against 1.90. At C 2 a step is about 80 % copies, so an 18 % miss error is a 19 % gain error. That is why the rules below hold a margin at load.
 
@@ -14462,7 +14462,7 @@ A lab build that logs every round shows what it takes, on an RTX 4070 Ti SUPER a
 | 51 % | 13.1 ms | 55.9 ms | 34 % |
 | 30 % | 20.5 ms | 93.8 ms | 60 % |
 
-- *Its rows miss far more often than drafts do.* The share goes with what the cache lacks: `copy_share` (1 - c)^`copy_power` times C^0.331 for C requests, two numbers a model (`OffloadMisses`), of the experts that the law of a call's distinct experts adds for 16 rows. Counted at three cache sizes each, one and two requests (`tests/fixtures/round_cost/expert_copies.json`): Qwen4 1.17 and 1.56, Qwen3.6 0.529 and 2.01, Gemma 4 26B 0.343 and 2.92. With one cache size left out of the fit the others give it within 25 % on the root mean square, and Gemma, whose copies cost little, is the worst of the three.
+- *Its rows miss far more often than drafts do.* The share goes with what the cache lacks: `copy_share` (1 - c)^`copy_power` times C^0.331 (the model's own growth since 355) for C requests, two numbers a model (`OffloadMisses`), of the experts that the law of a call's distinct experts adds for 16 rows. Counted at three cache sizes each, one and two requests (`tests/fixtures/round_cost/expert_copies.json`): Qwen4 1.17 and 1.56, Qwen3.6 0.529 and 2.01, Gemma 4 26B 0.343 and 2.92. With one cache size left out of the fit the others give it within 25 % on the root mean square, and Gemma, whose copies cost little, is the worst of the three.
 - *It is the model's habit.* Where a model mostly copies what it goes on to write, the experts are those of the text before and are held. Where its copies break, they are another text's. A model that nobody counted takes Qwen4's numbers, the dearest.
 - *The rounds after a copy owe it nothing.* They miss more than the average round, but so do the rounds before one: it is the text. Against the eight rounds before each of 128 copies, those after missed fewer.
 
@@ -14488,7 +14488,7 @@ The width is as before: 16 rows a request at one to four requests, and at one re
 **Over 648 planned starts** under the offload, 324 of them with both kinds of drafter, one changes its drafter: Qwen4 UD-IQ1_S on an RTX 2080 Ti for four requests, from MTP to DFlash2. It was not served.
 
 **Open.**
-- *The misses are overpriced for verify calls.* The counts behind the law were taken with copies on, so copy rounds are in them, and the MTP block's calls, which miss two to three times as often, are counted with the target's. An automatic Qwen4 start for eight requests on an RTX 4070 Ti SUPER (5,000 MiB) therefore serves without a drafter: 150 tokens a second at one request, where MTP makes 182 and DFlash2 223. All counts here, the copies' too, were taken with the eviction before decision 344. The recount with the new one follows.
+- *The misses are overpriced for verify calls* (settled in 355). The counts behind the law were taken with copies on, so copy rounds are in them, and the MTP block's calls, which miss two to three times as often, are counted with the target's. An automatic Qwen4 start for eight requests on an RTX 4070 Ti SUPER (5,000 MiB) therefore serves without a drafter: 150 tokens a second at one request, where MTP makes 182 and DFlash2 223. All counts here, the copies' too, were taken with the eviction before decision 344. The recount with the new one follows.
 - *The width of a copy.* See above: the 64-row copy of a lone request is taken by a factor that knows no misses.
 - *A board named in a plan* that is not in the machine is priced at sixteen lanes of its link; an RTX 4060 Ti has eight.
 
@@ -14862,3 +14862,69 @@ half of plain decode's context. Without the flag none of 256 starts changes, eig
 **What it costs.** It turns back one measured case that was kept on purpose: Qwen3.8 27B UD-IQ4_XS on an RTX 5070 Ti at eight requests, 463 tokens a second in 5,760 tokens for all of them, 279 in 60,096. A chat ends there at 5,760 tokens; `--spec mtp` keeps the drafter.
 
 **What would reverse it.** A way to answer a prompt longer than the context the drafter leaves, for example by giving the drafter's memory back while such a request runs.
+
+## 355. The misses of the expert offload, counted again under the eviction of 344: a request's further rows miss little more than its first, an MTP block's calls twice as often (31.12, six models on an RTX 4070 Ti SUPER)
+
+**Question.** The law of the misses (326) was fitted to counts that had copy rounds in them, under the eviction before 344, with the calls of an MTP block among the target's. An automatic Qwen4 start for eight requests with 5,000 MiB of cache on an RTX 4070 Ti SUPER dropped its drafter for it, at 165 tokens a second where drafts bring it past 220. What do the calls miss, each kind by itself?
+
+**Counted.** Qwen4, Qwen3.6, Gemma 4 26B, Nemotron 3.5, Inkling 2 and gpt-oss, two or three cache sizes each, 20 to 75 % of the experts held, one to eight sampled chats at a constant number, no draft to three: 173 counts (`tests/fixtures/round_cost/expert_misses.json`). No copies of the context and no side drafts, whose calls have prices of their own (341). The server counts the calls of a drafter's own layer apart now (`ninferno_expert_cache_drafter_*` at `/metrics`).
+
+**Decision.** Of the experts a call of C requests routes to, the cache misses
+
+    C^growth · share · (what it lacks)^power · ((1 - a) + a · 1.27 · C^0.27),
+
+a being the part that only the further rows route to. Share, power and growth are the model's.
+
+- *Further rows.* They had a rate of their own, one for all models, which put a verify call of one request at twice its misses: four rows of Qwen4 with half its experts held miss 4.3 % of them, where 10.3 % were priced. A single request's drafts go to the experts its text is using. Beside other requests they miss more, and the factor grows with them. The form has as many constants as before.
+- *A drafter's own block.* Qwen4's misses 2.25 times what the target's first row does at the same cache, Qwen3.6's 1.08 times. The draft it goes on from is wrong more often than the text; how far that moves the experts is the model's habit. A model that nobody counted takes Qwen4's.
+- *The growth with the requests is the model's.* One exponent for all put Gemma 4 too dear at one request and too cheap at four, and Nemotron the other way round: C^0.74 for Gemma 4, C^0.06 for Nemotron, C^0.31 to C^0.49 for the others.
+- *Nemotron's MTP block is a file of its own.* Its experts stay on the board and nothing of them is copied. The price had charged for them, and had split the cache over them.
+
+The error of a step's price from its misses, percent, rms; a model's share, power and growth, and its block's factor:
+
+| | counts | before | now | |
+|---|---:|---:|---:|---|
+| Gemma 4 26B | 27 | 18.3 | 5.7 | 0.31, 2.86, 0.74 |
+| Inkling 2 Mini | 9 | 9.4 | 4.4 | 0.384, 2.71, 0.49 |
+| gpt-oss 20B | 5 | 6.5 | 4.7 | 0.596, 2.25, 0.48 |
+| Nemotron 3.5 30B | 16 | 9.1 | 5.5 | 0.55, 1.65, 0.06 |
+| Qwen3.6 35B | 35 | 8.8 | 6.3 | 0.39, 2.41, 0.31 |
+| its MTP block | 21 | 5.2 | 5.6 | 1.08 |
+| Qwen4 35B | 36 | 12.6 | 3.7 | 0.25, 2.32, 0.35 |
+| its MTP block | 24 | 33.4 | 4.6 | 2.25 |
+| all | 173 | 16.5 | 5.2 | 6.7 for a start left out of the fit |
+
+A first refit kept the old form for the further rows. Its error over all counts was 6.1 %, and it still had the calls of one request at twice their misses: a small share weighs little in that mean. It priced Gemma 4 out of its drafts from two requests on, and that is what gave it away.
+
+**Copies** miss under the new eviction what they missed under the old, to within 3 points in 12 of the 14 cells counted under both. With the growth of the model in their law too, a cache size left out of their fit is 13.8 % off, 24.8 before. Qwen4 1.146 and 1.625, Qwen3.6 0.528 and 2.0, Gemma 4 0.219 and 2.92.
+
+**The start this began with,** Qwen4 35B UD-IQ2_XXS, 5,000 MiB, a server for eight requests, sampled chats at a constant number, tokens a second:
+
+| requests | old | new | |
+|---|---:|---:|---:|
+| 1 | 168.3 | 221.7 | +32 % |
+| 2 | 238.8 | 265.4 | +11 % |
+| 4 | 292.0 | 289.6 | -0.8 % |
+| 8 | 315.4 | 322.7 | +2.3 % |
+
+**Other starts it moves.** Of 285 starts planned under the offload that have a drafter (ten files, eight boards, four cache sizes) 186 move, most by a depth or a load bound. 48 change the drafter: Qwen4 from none to MTP (21), Qwen3.6 from MTP to DFlash (11) and back (9), Nemotron from MTP to none (7). Gemma 4 26B UD-Q4_K_XL on an RTX 4090 (up to five drafts at one request before and four now; at four requests four before and two now):
+
+| requests | old | new | |
+|---|---:|---:|---:|
+| 1 | 178.3, 178.3 | 176.5, 176.4 | -1.0 % |
+| 2 | 148.9, 146.5 | 160.2, 160.9 | +8.7 % |
+| 4 | 121.4, 125.3, 121.9 | 119.4, 120.4, 120.0 | -2.4 % |
+| 8 | 119.9, 124.6 | 132.1, 136.6 | +10 % |
+
+Both depths pinned on the same start, tokens a second, one server each:
+
+| | two drafts | four drafts | tokens a round |
+|---|---:|---:|---:|
+| 1 request | 167.9 | 164.9 | 2.42, 3.18 |
+| 4 requests | 122.9 | 129.1 | 2.42, 3.39 |
+
+The loss at four requests is not one of the misses. At the rows really run the law gives 20.0 a call where 20.0 were counted (four drafts), and 15.9 where 15.4 were (two). The price has the two depths level there, 1.02 and 1.02. Four drafts pay from 1.33 times the tokens of two on. These chats gave 1.40, the tune's mix of answers gives 1.28, for prose is 42 % of it.
+
+**What it does not repair.** The drafter that is faster for Qwen4 here is DFlash2, by 11, 3 and 4 % at one, two and four requests (pinned on an RTX 4070 Ti; at eight MTP leads by 18 %). The price now has the time of its rounds right, but takes its tokens from a record made before 273 mended the feature the drafter reads. With DBlaze's own record it ranks the two the right way round at one request. That record comes with 338.
+
+**What would reverse it.** Another eviction: the law is one of this cache.
