@@ -2656,6 +2656,59 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
   over 30 S4 calls per graph at T3,4,7,8. Four matched groups in
   B/A/A/B order. No whole-request speed claim.
 
+### Single-tile Q8 HC up for a short fast call
+
+- **Regime.** AP, the rank-256 hyper-connection mix of a Qwen4 35B-A3B
+  layer, Combine entry, RowSplit Q8 up on the int8 form. Test H2048 and
+  T1 through T16. Rank 320, a separate inject projection, the invariant
+  route and the BF16 kernels use other paths.
+- **Law.** A 2048-channel mix has only 32 CTAs of 16 warps. Even if each
+  lands on a distinct SM, a 128-SM board can use at most one quarter of
+  its SMs. A lane asks for two rows of eight codes and their scales in
+  each of eight steps. The row scales occupy 16 bytes a row, yet take
+  sixteen scalar loads for the two rows, eight shared writes by one lane
+  in four and eight shared reads. The final cross-stream sum is between
+  lanes 16 apart in the same warp, but takes a second CTA barrier.
+- **Variant.** One tile, both scale vectors in registers, the same IMMA
+  products, high/low code correction and FP32 accumulation order. Compare
+  the shared epilogue, a warp exchange and tiles of 16, 8 and 4 warps.
+  Keep the reduce work inside the CTA wherever it fits. If reduction
+  becomes a separate launch, include that launch in the comparison.
+  Retain the current down grid, cut and PDL dependency.
+- **Forecast before timing.** Cutting the scale loads 16 to 2 and removing
+  their shared round trip should save 5–12% on a narrow call. Shorter
+  blocks expose 64 or 128 independent CTAs, for a combined 12–30% gain
+  at 82–170 SMs. Losing half or more of the L2 reuse of the reduction can
+  erase the gain at T3–4. A separate reduction can cost a launch.
+- **Acceptance.** Measure a forced production control for each width,
+  randomized reversed pairs, cold independent layers and warm replay.
+  Keep bitwise equality of the residual, mixed BF16 and any inject
+  output. Include controls on both sides of any narrower rule and report
+  all losses. Require at least 1.05× over the faster existing valid
+  control on the switched cases on multiple devices and check a fresh
+  sample before proposing dispatch. No inference speed claim.
+- **Refutation.** The first replay on real Q8 weights (seed 921367)
+  rejected the broad form. T2 with four warps on RTX 5090 was 1.294×
+  in isolation but 0.879× when launched under the preceding mix's tail.
+  On RTX 3090 two tiles per call overfilled the board and T16 fell to
+  0.933× in isolation.
+- **Before independent replay.** One tile of up, no early launches.
+  Stage all eight columns of codes in four warps. If up also reduces
+  down's partials, use at least four warps per live column, rounded
+  up to a power of two. Retain the shared epilogue. Do not send more
+  than two of the smallest CTAs to an SM. Require aligned rank-256
+  Q8 rows and the Combine entry. Predict at least a 5% median gain on
+  affected isolated up calls and a positive median on chained mixes
+  against the faster production control. Repeat all widths 1 to 16
+  with seed 286951. Check the full down, reduce and up sequence for
+  identical bytes on the changed and unchanged routes.
+- **Confirmation.** Seed 286951. For the changed Up cases, 1.1120×
+  median over the faster control across 32 runs, 27 at least 1.05×,
+  minimum 1.0430×. The complete mixes reached 1.0599× median,
+  minimum 1.0162×. Replayed 83 distinct addresses, cycling eight
+  pairs of Qwen4 35B-A3B weights with generated block outputs. Compared
+  residual, inject and mixed bytes, including unchanged widths 9–16.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
