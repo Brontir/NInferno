@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <future>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <set>
@@ -503,53 +504,37 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         !subject.resolved->found() || !subject.resolved->facts) {
         return;
     }
-    const spec::RoundFacts& facts = *subject.resolved->facts;
-    // The routed experts the cache splits its slots over: the target's and its drafters' (Qwen4's
-    // MTP layer is offloaded with the trunk's).
-    double routed = facts.target.expert_bytes;
-    for (const auto& [mode, drafter] : facts.drafters) { routed += drafter.pass.expert_bytes; }
-    if (routed <= 0) { return; }
-    std::uint32_t mib = options_.expert_cache_mib, plain_mib = mib;
-    if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
-        try {
-            ninferno::EngineOptions sized = engine_options_of(options_);
-            // Sized as the start sizes it: with the speculation the profile serves (its drafter's
-            // weights and its verify widths' workspace take device memory from the cache). The
-            // price may move the depth within that drafter, which moves the workspace only.
-            if (options_.speculation_from_profile) {
-                if (const auto served = product::served_speculation(
-                        subject, options_.enable_thinking.value_or(true),
-                        options_.per_request_speculation)) {
-                    sized.speculative =
-                        product::with_given_settings(served->engine, options_.speculative);
-                }
-            }
-            sized.host_table = product::plan_host_table(sized);
-            mib              = product::plan_expert_cache(sized);
-            plain_mib        = mib;
-            if (options_.speculation_from_profile) { // what a start without the drafter gives it
-                sized.speculative = {};
-                sized.host_table  = product::plan_host_table(sized);
-                plain_mib         = product::plan_expert_cache(sized);
-            }
-        } catch (const std::exception&) {
-            return; // the start sizes it and says why; the profile stays unpriced
-        }
-    }
     const int device = ninferno::resolve_device(options_.device);
-    spec::OffloadPrice price;
-    price.cache_fraction = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
-    if (options_.speculation_from_profile) {
-        price.plain_fraction =
-            std::min(1.0, double(std::uint64_t{plain_mib} << 20) / facts.target.expert_bytes);
-    }
-    price.streams = static_cast<std::int32_t>(options_.max_concurrency);
-    price.misses  = spec::offload_misses(
-        product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
+    product::OffloadStart start;
+    start.speculation = [&](const product::SpeculationSubject& drafting) {
+        if (options_.speculation_from_profile) {
+            if (const auto served =
+                    product::served_speculation(drafting, options_.enable_thinking.value_or(true),
+                                                options_.per_request_speculation)) {
+                return product::with_given_settings(served->engine, options_.speculative);
+            }
+        }
+        return options_.speculative;
+    };
+    // Sized as the start sizes it: with its speculation (the drafter's weights and its verify
+    // widths' workspace take device memory from the cache). The price may move the depth within a
+    // drafter, which moves the workspace only.
+    start.cache_mib = [&](const SpeculativeOptions& speculative) {
+        ninferno::EngineOptions sized = engine_options_of(options_);
+        sized.speculative             = speculative;
+        sized.host_table              = product::plan_host_table(sized);
+        return product::plan_expert_cache(sized); // --expert-offload MIB: that size
+    };
+    start.other_drafters = options_.speculation_from_profile;
+    start.model_type     = product::plan_facts_of_artifact(options_.artifact_path).model.model_type;
     // The link's rate from its facts (generation and width), never a timing on this machine: the
     // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
     // 12.3-13.1 against 11.8 (DECISIONS 121).
-    price.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    start.link_bytes_per_s = ninferno::pcie_copy_bytes_per_s(ninferno::query_pcie_link(device));
+    start.streams          = static_cast<std::int32_t>(options_.max_concurrency);
+    const auto offloaded   = product::offload_price(subject, start);
+    if (!offloaded) { return; } // the start says why; the profile stays unpriced
+    const spec::OffloadPrice& price = *offloaded;
     spec::Profile& profile = subject.resolved->profile;
     const auto choices     = [&] {
         return profile.overall.config.label() + ", thinking " + profile.thinking.config.label() +
@@ -574,27 +559,24 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     };
     const std::string before       = choices();
     const std::string gains_before = gains();
-    spec::SelectOptions select_options;
-    select_options.portable_within = 0;
-    select_options.served          = subject.support;
-    if (!spec::price_expert_offload(profile, facts,
-                                    spec::card_rates(spec::gpu_identity(device).key), price,
-                                    select_options)) {
-        return;
-    }
-    // A table derived from the facts is derived again for the new choices (as subject_of_mode).
-    if (profile.load_basis == "facts") { profile.load = spec::facts_load(profile); }
+    if (!product::price_offload(subject, price, spec::gpu_identity(device).key)) { return; }
     std::string bounds;
     for (const auto& b : profile.load) {
         bounds +=
             (bounds.empty() ? "" : ",") + std::to_string(b.lanes) + ":" + std::to_string(b.depth);
     }
+    std::string by_drafter;
+    for (const auto& [mode, fraction] : price.drafter_fraction) {
+        char one[48];
+        std::snprintf(one, sizeof one, ", %.0f %% with %s", 100 * fraction, mode.c_str());
+        by_drafter += one;
+    }
     char note[2048];
     std::snprintf(
         note, sizeof note,
-        "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
+        "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts%s, "
         "%.0f %% of a plain call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
-        price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
+        price.link_bytes_per_s / 1e9, 100 * price.cache_fraction, by_drafter.c_str(),
         100 * spec::offload_miss_share(price.cache_fraction, price.misses), before.c_str(),
         choices().c_str(), bounds.empty() ? "none" : bounds.c_str(), gains_before.c_str(),
         gains().c_str());

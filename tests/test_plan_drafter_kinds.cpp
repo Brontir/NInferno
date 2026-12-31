@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -773,6 +774,70 @@ void test_drafter_kind_over_loads() {
     }
 }
 
+// Under the expert offload the axis prices each drafter's misses at the cache a start with it has
+// (DECISIONS 341): what one drafter's cache holds moves its own price and no other's, and a drafter
+// whose misses cost more than its drafts bring gives way to the other.
+void test_drafter_kind_under_offload() {
+    pr::PlanSourceFacts moe;
+    moe.model.model_type        = "qwen3_5_moe_text";
+    moe.model.architecture      = "qwen35moe";
+    moe.model.hidden            = 2048;
+    moe.shape.hidden_size       = 2048;
+    moe.shape.num_hidden_layers = 40;
+    moe.shape.vocab_size        = 248320;
+    moe.shape.experts           = 256;
+    moe.shape.experts_per_token = 8;
+    moe.shape.builtin_mtp       = true;
+    moe.shape.base_models       = {"Qwen/Qwen3.6-35B-A3B"};
+    std::string error;
+    const auto device = pr::plan_device_of_board("5070 Ti,linux,headless", &error);
+    check(device.has_value(), "5070 Ti: " + error);
+    const spec::GpuKey gpu = device ? pr::gpu_key_of(*device) : spec::GpuKey{};
+    const pr::SpeculationSubject subject =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+                                              .facts         = moe,
+                                              .gguf          = true,
+                                              .with_drafters = true,
+                                              .quant         = "UD-IQ3_XXS",
+                                              .commit = "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d"},
+                            gpu);
+    check(subject.resolved && subject.resolved->planned_facts &&
+              subject.resolved->planned_facts->target.expert_bytes > 0,
+          "the lab pair's round facts, with its experts");
+    pr::SpeculationAsk ask;
+    ask.per_request_from_profile = true;
+    // The load price of a drafter where a start with MTP holds `mtp` of the experts, one with
+    // DFlash `dflash`, one without 0.66; the default's label last.
+    const auto priced = [&](double mtp, double dflash) {
+        spec::OffloadPrice price;
+        price.cache_fraction       = mtp;
+        price.drafter_fraction     = {{"mtp", mtp}, {"dflash", dflash}};
+        price.plain_fraction       = 0.66;
+        price.link_bytes_per_s     = 23.6e9;
+        price.misses               = spec::offload_misses("qwen3_5_moe_text");
+        const pr::DrafterAxis axis = pr::drafter_axis(subject, ask, 1, std::pair{price, gpu});
+        std::map<std::string, double> out;
+        for (std::size_t i = 0; i < axis.options.size(); ++i) {
+            const std::string& label              = axis.options[i].label;
+            out[label.substr(0, label.find(':'))] = axis.load_price.at(i).value_or(0);
+        }
+        const std::string chosen =
+            axis.default_drafter == 0 ? "plain" : axis.options.at(axis.default_drafter - 1).label;
+        std::cout << "35B offloaded, " << mtp << " held with MTP, " << dflash
+                  << " with DFlash: MTP x" << out["mtp"] << ", DFlash x" << out["dflash"] << ", "
+                  << chosen << '\n';
+        return std::pair{out, chosen};
+    };
+    auto [level, level_pick]   = priced(0.59, 0.59);
+    auto [own, own_pick]       = priced(0.59, 0.62);
+    auto [little, little_pick] = priced(0.30, 0.62);
+    check(level["mtp"] > 0 && level["dflash"] > 0, "both drafters are priced under the offload");
+    check(own["mtp"] == level["mtp"] && own["dflash"] > level["dflash"],
+          "a larger cache with DFlash moves DFlash's price alone");
+    check(little["mtp"] < level["mtp"] && little_pick.rfind("dflash:", 0) == 0,
+          "MTP whose start holds half as many experts gives way: " + little_pick);
+}
+
 // A target not converted yet is priced at the draft head rows its conversion will keep
 // (spec::ResolvedSpeculation::planned_rows), as the converted file then is: at others a first start
 // may take a drafter that the converted file's next one does not. unsloth's Qwen3.5-9B-MTP
@@ -1304,6 +1369,7 @@ int main() {
     test_pool_rule_lab_runs();
     test_one_configuration_tables();
     test_drafter_kind_over_loads();
+    test_drafter_kind_under_offload();
     test_subject_in_another_mode();
     test_planned_draft_head();
     test_named_and_fine_tune_provenance();

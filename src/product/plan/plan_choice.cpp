@@ -136,8 +136,10 @@ Json candidate_json(const choice::Candidate& c) {
 
 } // namespace
 
-DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
-                         std::uint32_t concurrency) {
+DrafterAxis
+drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
+             std::uint32_t concurrency,
+             const std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>& offload) {
     DrafterAxis out;
     if (!subject.resolved || subject.resolved->profile.disabled) { return out; }
     const auto base = served_speculation(subject, ask.thinking, per_request_of(ask, &subject));
@@ -163,8 +165,15 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         modes.insert(drafts.begin(), drafts.end());
     }
     for (const spec::Mode mode : modes) {
-        const SpeculationSubject one = subject_of_mode(subject, mode);
-        const spec::Profile& p       = one.resolved->profile;
+        SpeculationSubject one = subject_of_mode(subject, mode);
+        if (offload) {
+            // One plain step for all of them: that of a start without a drafter.
+            spec::OffloadPrice price = offload->first;
+            if (price.plain_fraction > 0) { price.cache_fraction = price.plain_fraction; }
+            price.plain_fraction = 0;
+            price_offload(one, price, offload->second);
+        }
+        const spec::Profile& p = one.resolved->profile;
         // Per request or not as the server of this mode decides it (its own profile's
         // per_request_pays), which may differ from the root subject's.
         const bool per_request = per_request_of(ask, &one);
@@ -261,6 +270,11 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         if (base && base->engine.backend != SpeculativeBackend::None && base->menu.mode == mode) {
             out.default_drafter = out.options.size();
         }
+    }
+    // The profile's own drafter no longer pays under the offload: another one that does stands in.
+    if (offload && out.default_drafter == 0 && !out.options.empty() && base &&
+        base->engine.backend != SpeculativeBackend::None) {
+        out.default_drafter = 1;
     }
     out.profile_drafter = out.default_drafter;
     // A server of several streams runs every load up to them: the drafter it gains most with over
@@ -647,6 +661,45 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
     return quant;
 }
 
+// The expert offload's price for the drafters of a start planned by `inputs`; nullopt without the
+// offload or where nothing prices it.
+std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>
+offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
+    const EngineOptions& options = inputs.options;
+    if (options.expert_offload == ExpertOffload::Off || inputs.subject == nullptr ||
+        !inputs.ask.automatic) {
+        return std::nullopt;
+    }
+    OffloadStart start;
+    start.speculation = [&](const SpeculationSubject& drafting) {
+        const auto served = served_speculation(drafting, inputs.ask.thinking,
+                                               per_request_of(inputs.ask, &drafting));
+        return served ? with_given_settings(served->engine, inputs.ask.given) : inputs.ask.given;
+    };
+    start.cache_mib = [&](const SpeculativeOptions& speculative) {
+        if (options.expert_offload != ExpertOffload::Auto) { return options.expert_cache_mib; }
+        EngineOptions planned = options;
+        planned.speculative   = speculative;
+        const auto plan       = runtime::dry_run_plan(facts.model, inputs.device, planned);
+        if (!plan.expert_cache_mib) { throw std::runtime_error("no routed experts to offload"); }
+        return *plan.expert_cache_mib;
+    };
+    start.other_drafters = true;
+    start.model_type     = facts.model.model_type;
+    // A board that is not in this machine: its link at all sixteen lanes.
+    const PcieLink link =
+        inputs.device.cuda_device >= 0
+            ? query_pcie_link(inputs.device.cuda_device)
+            : PcieLink{
+                  static_cast<unsigned>(runtime::plan_device_class(inputs.device).facts.pcie_gen),
+                  16};
+    start.link_bytes_per_s = pcie_copy_bytes_per_s(link);
+    start.streams = static_cast<std::int32_t>(std::max<std::uint32_t>(options.max_concurrency, 1));
+    const auto price = offload_price(*inputs.subject, start);
+    if (!price) { return std::nullopt; }
+    return std::pair{*price, inputs.gpu};
+}
+
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
                                               const std::string& label, OwnContext memory,
@@ -679,7 +732,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     DrafterAxis axis;
     if (inputs.subject != nullptr) {
         axis = drafter_axis(*inputs.subject, inputs.ask,
-                            std::max<std::uint32_t>(inputs.options.max_concurrency, 1));
+                            std::max<std::uint32_t>(inputs.options.max_concurrency, 1),
+                            offload_price_of(facts, idle));
     }
     if (!axis.options.empty() && !inputs.ask.automatic) {
         std::optional<std::size_t> pinned;
