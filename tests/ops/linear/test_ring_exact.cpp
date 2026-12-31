@@ -516,9 +516,9 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     }
 }
 
-// Calls of many passes, whose activation one launch quantizes for several (ring_batch_passes): the
-// reference's bytes too, so those of the calls of one pass. Of each kind of the last pass and of
-// the passes before it: a batch cut short, whole ones, one pass between two launches.
+// Calls of many passes, several to a launch (RingLaunch::passes): the reference's bytes too, so
+// those of the calls of one pass. Of each kind of the last pass and of the passes before it: a
+// launch cut short, whole ones, one pass between two launches.
 void check_long_calls(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
                       int tokens, int turn, std::mt19937& rng) {
     const int n = packed.weight.n, k = packed.weight.k;
@@ -533,6 +533,7 @@ void check_long_calls(const std::string& name, const qw::PackedWeight& packed, c
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
     for (const int t : {64, 96, 128, 305, 500, tokens}) {
+        if (t > tokens) break;
         check_call(s, static_cast<Op>(turn % 3), pick(rng, 0, tokens - t), t, cut_of(turn, rng),
                    rng);
         ++turn;
@@ -689,6 +690,15 @@ int main() {
             const Bits x = activation(rng, kLong, kLongK, kLongK);
             check_long_calls(name, weight_of(q, 2 * pick(rng, 20, 60), kLongK, rng()), x, kLong,
                              turn, rng);
+            // And of a K past 12288, whose passes quantize their activation themselves on an
+            // RTX 40.
+            if (q == QType::GGML_Q4_K || q == QType::Q8_G32_FP16) {
+                constexpr int kWideTokens = 305, kWideK = 49 * kStage;
+                std::mt19937 wide(20270101U);
+                check_long_calls(name, weight_of(q, 2 * pick(wide, 70, 130), kWideK, wide()),
+                                 activation(wide, kWideTokens, kWideK, kWideK), kWideTokens, turn,
+                                 wide);
+            }
             // Rows enough for tiles that CTAs share on every board.
             check_arena_kept(name, weight_of(q, 1024, kLongK, rng()),
                              activation(rng, 160, kLongK, kLongK), 160, rng);

@@ -124,16 +124,16 @@ static_assert(ring_next_pass(kRingExact, 48) == 48 && ring_next_pass(kRingExact,
               ring_last_pass(kRingExact, 96) == 32 && ring_last_pass(kRingA8, 130) == 2 &&
               ring_next_pass(kRingA8, 65) == 64);
 
-// The passes of a 16-bit call that one launch quantizes at most, each into planes of its own, as
-// the tiles read them one by one. A prompt has a pass every 32 tokens, and a launch before each
-// took a fifth of the tiles' time beside them (RTX 4090, Qwen3.6 35B Q4_K_M, 23 thousand tokens:
-// 217 ms and 964). Eight leave an eighth of the launches, and more ask for more workspace than that
-// costs.
+// The passes of a 16-bit call that go together at most: one launch quantizes them, each into planes
+// of its own, and one multiplies them (ring_passes_together). A prompt has a pass every 32 tokens,
+// and their launches were a quarter of its time (RTX 4090, 23 thousand tokens: the quantizer's 217
+// ms beside 964 of the tiles in Qwen3.6 35B Q4_K_M, and of a tile's launch 5 us whatever its
+// weight). Eight leave an eighth of them, and more ask for more workspace than that costs.
 inline constexpr int kRingBatchPasses = 8;
 
 // Those of the next launch, of a call with `tokens` to go: whole passes before the call's last one,
 // or that one alone. As many as the board's L2 holds the planes of, `pass_bytes` a pass
-// (ring_pass_bytes): the tiles read them back once the launch is done. One where the L2 is not
+// (ring_pass_bytes): the tile reads them back once the quantizer is done. One where the L2 is not
 // known.
 [[nodiscard]] constexpr int ring_batch_passes(int schedule, int tokens, std::size_t pass_bytes,
                                               std::size_t l2_bytes) noexcept {
@@ -1052,6 +1052,56 @@ inline constexpr double kRingCutSaves = 0.97;
     grid.ahead = ring_reads_ahead(codec, work, tile, board);
     return grid;
 }
+
+// The passes of a 16-bit call that one launch of the tile multiplies, and its CTAs: a share of the
+// weight has one for each pass (generic_ring.cuh PassArgs).
+struct RingTogether {
+    int passes = 1, ctas = 0;
+};
+
+// The units a CTA has time for while it starts, reads its first one and ends: what a launch takes
+// whatever its weight. By the calls of a launch a pass over their weights (Q4_K, 18 to 54 MiB,
+// 1,024 tokens): 4 units on an RTX 4070 Ti, 5 on an RTX 4090, 10 on an RTX 3090.
+inline constexpr int kRingLaunchUnits = 6;
+
+// Those of up to `most_passes` passes for the grid of one (`one`) on a board that runs `most_ctas`:
+// the fewest units a pass, those of the largest share and a launch's, over the passes. More of them
+// are fewer launches, but the SMs that are left when each share has its CTAs have no work: of an
+// RTX 4070 Ti's 60, eight passes leave four and six none.
+[[nodiscard]] constexpr RingTogether ring_passes_together(const RingGrid& one, int most_ctas,
+                                                          int most_passes) noexcept {
+    const int units = one.tiles * one.steps;
+    // As in ring_grid: a tile's sums come from kRingMostShares shares at most.
+    const int cuts = one.tiles * (one.steps < kRingMostShares ? one.steps : kRingMostShares);
+    RingTogether best{1, one.ctas};
+    double least = 0.0;
+    for (int passes = most_passes; passes > 1; --passes) {
+        const int room   = most_ctas / passes;
+        const int shares = room < cuts ? room : cuts;
+        if (shares < 1) continue;
+        const double cost =
+            static_cast<double>((units + shares - 1) / shares + kRingLaunchUnits) / passes;
+        if (best.passes == 1 || cost < least) {
+            best  = {passes, passes * shares};
+            least = cost;
+        }
+    }
+    return best;
+}
+
+static_assert([] {
+    const auto is = [](RingTogether t, int passes, int ctas) {
+        return t.passes == passes && t.ctas == ctas;
+    };
+    // A gate and up of 24576 x 4096 in tiles of 64 rows, on the 128 SMs of an RTX 4090 and the 60
+    // of an RTX 4070 Ti; in tiles of 128 on the 82 of an RTX 3090. A matrix of two tiles.
+    const RingGrid ada{384, 16, 60}, ampere{192, 16, 82}, small{2, 16, 30};
+    return is(ring_passes_together(ada, 128, 8), 8, 128) &&
+           is(ring_passes_together(ada, 60, 8), 6, 60) &&
+           is(ring_passes_together(ampere, 82, 8), 8, 80) &&
+           is(ring_passes_together(small, 128, 8), 8, 128) &&
+           is(ring_passes_together(ada, 128, 1), 1, 60);
+}());
 
 // Whether a 16-bit call has `quarters` quarters of a unit or more for each CTA the board's SMs have
 // memory and DRAM for, by the mean: a CTA reads a unit while it multiplies the one before, so its
