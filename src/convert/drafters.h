@@ -26,6 +26,7 @@
 #include "convert/fetch.h"
 #include "core/hub_revision.h"
 #include "ninferno/types.h"
+#include "spec/fingerprint.h"
 #include "spec/registry.h"
 
 #include <nlohmann/json.hpp>
@@ -54,6 +55,10 @@ struct DrafterTarget {
     std::uint64_t layer_visits   = 0;
     std::uint64_t sliding_window = 0;
     std::string fingerprint;             // vocabulary fingerprint ("" when no tokenizer.json)
+    // The ids whose token the model's publisher took back (spec::VocabFingerprint::pruned): a
+    // drafter is compared as if they were taken back in it too, and the registry's fingerprints,
+    // which may be older, do not tell this model from another.
+    std::vector<std::uint64_t> pruned_tokens;
     bool builtin_mtp = false;            // the checkpoint carries MTP layers
     std::vector<std::string> components; // an artifact's components (text, mtp, dflash, ...)
     std::optional<nlohmann::json> declaration; // ninferno_speculation.json of the bundle
@@ -478,11 +483,11 @@ check_named_drafter(const DrafterTarget& target, const NamedDrafter& named,
 // The vocabulary fingerprint (spec::vocab_fingerprint) of a hub model before its weights are
 // downloaded, as its conversion will carry it: a checkpoint's tokenizer.json; a GGUF model's its
 // first base model's (`base_models`: what the conversion takes, AcquireOptions::
-// base_tokenizer_files), else the one rebuilt from quantization `quant`'s header. "" unreadable.
-[[nodiscard]] std::string hub_vocab_fingerprint(const std::string& spec, const std::string& quant,
-                                                bool gguf,
-                                                const std::vector<std::string>& base_models,
-                                                const FetchOptions& fetch);
+// base_tokenizer_files), else the one rebuilt from quantization `quant`'s header. Its value is ""
+// unreadable.
+[[nodiscard]] spec::VocabFingerprint
+hub_vocab_fingerprint(const std::string& spec, const std::string& quant, bool gguf,
+                      const std::vector<std::string>& base_models, const FetchOptions& fetch);
 
 // Puts a checked named drafter into the plan: the declared drafter it is (named.same_as, else
 // registry_equivalent by repository) is kept as declared, required and noted; otherwise every
