@@ -11,7 +11,7 @@
 //                         [--passes 3]
 //                         [--flush-mib 256] [--graph 0|1] [--stages 0|1] [--a8 0|1]
 //                         [--shared F] [--shared-format q6_k] [--cold-code 0|1]
-//                         [--frag 0|1] [--waits 0|1] [--ctas n]
+//                         [--frag 0|1] [--waits 0|1] [--ctas n] [--exact 0|1]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
 // q2_k q2_0 iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s iq1_s iq1_m and the 32-value q4_0 q4_1 q5_0
@@ -44,6 +44,8 @@
 // the kernels between two calls of a model's step do: an SM keeps up to 128 KiB of code, and the
 // CTA that routes runs 40 KiB of it once.
 // --ctas n has an SM hold n CTAs of the W4A8 tiles, 0 as many as fit (moe_w4a8_ctas chooses).
+// --exact 1 times the plans of the invariant profile (--activations exact), which splits K in every
+// stage.
 //
 // Every row ends with a digest of the plan's output (one eager call): two builds whose digests
 // match computed bit-identical outputs.
@@ -444,6 +446,7 @@ int main(int argc, char** argv) {
             waits_us = mean(alone);
         }
         const ops::ScopedPrefillRoutes profile(prefill);
+        const ops::ScopedInvariantRoutes invariant(a.count("exact") && a["exact"] == "1");
         if (a.count("ctas")) moe::set_w4a8_ctas(std::stoi(a["ctas"]));
 
         const double expert_bytes =
