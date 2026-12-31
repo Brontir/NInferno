@@ -24,7 +24,7 @@ inline constexpr int kGemma4PromptTileKeys   = 32;
 inline constexpr int kGemma4PromptBlockTiles = 64;
 inline constexpr int kGemma4PromptBlockKeys  = kGemma4PromptBlockTiles * kGemma4PromptTileKeys;
 inline constexpr int kGemma4PromptCutHeadDim = 512; // of the full layers
-inline constexpr int kGemma4PromptCapability = 80;  // the first build with the kernel
+inline constexpr int kGemma4PromptCapability = 75;  // the first build with the kernel
 
 // The most columns of the decode kernels' calls: outside a prefill a wider one is the prompt
 // kernel's, or the prefill's where that does not serve the layer.
