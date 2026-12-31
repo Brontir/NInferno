@@ -7993,3 +7993,56 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+### Qwen4 HC Up K-quant code expansion
+
+- Before any measurements, parent #2449 at 20db25429. On the exact
+  fused path for up to 16 columns the K formats expand every code to
+  FP32 then pack BF16 pairs. Instead form four codes at once with masks
+  on whole bytes. Interleave them with 0x43 and subtract 128 for Q4_K
+  and Q5_K, or 160 for Q6_K. All operands and results are exact BF16
+  integers. Preserve each MMA, scale, minimum and accumulator order.
+- This includes the Q4_K Up calls in decision 281. In the public
+  unsloth/Qwen4-35B-A3B-GGUF revision e1bd2361, the UD-IQ2_XXS and
+  UD-IQ2_XS trunks actually have Q8_0 Up, with Q4_K in the draft layer.
+  UD-IQ2_S and UD-IQ2_M have Q6_K Up for all 80 trunk calls. The fast
+  int8 form uses another kernel when it takes the weights.
+- Predict 5 to 18 percent on Q4_K and 10 to 30 percent on Q6_K at
+  H=2048, T=4 through 16. Test Q5_K too. Compare to the deployed tile
+  as well as a reduced residency floor that may spare register spills.
+  No model names in the dispatch. Require matching BF16 words, guards,
+  and separate checks of the expanded operands. Measure both rotating
+  and resident weights. If PDL is enabled, verify the whole mix before
+  adopting a different placement of work around the dependency wait.
+
+### Confirm the exact Q6_K HC Up tile
+
+- First screen at H=2048, T=1,2,4,6,8. A 64-register limit on SM8x
+  spilled Q6_K weights. Removing the eight-CTA launch bound and expanding
+  the packed Q6_K codes together gained 22 to 54 percent over the current
+  rotating bank on RTX 3090 and 4090, and at least 5 percent over the
+  better of the original and the uncapped tiles. Q4_K gained little
+  over changing the limit alone. Q5_K has no confirmed trunk in the
+  headers read here. Wider tiles had regressions. The initial 5080 screen
+  used RDC and is exploratory only. Use the full non-RDC build next.
+- Limit the proposal to Q6_K Up through eight tokens. Compare to the
+  parent kernel and uncapped four- and eight-warp alternatives. Predict
+  at least 12 percent over the parent and 5 over the best control on
+  SM8x for the single kernel. Check for 5 percent over the parent on
+  SM120a, where the bound is already relaxed. Include both real
+  projections, their Q8_0 down matrices and norms, and a dependent
+  Down plus Up benchmark with the deployment's launch attributes.
+
+### Keep the Q6_K change on the serial launch
+
+- Pinned UD-IQ2_S block 20, both real HC matrices and their norms,
+  generated input, T=1 through 8. On rotating weights the Q6_K Up
+  kernel gained 31.6, 22.0 and 28.1 percent on RTX 3090, 4070 Ti and
+  4090, by geometric mean. The two-kernel mix gained 13.2, 9.2 and
+  11.3 percent. Against the best unmodified expansion across launch
+  bounds and warp counts, Up gained 10.7, 9.5 and 6.8 percent. One
+  loss of 5.1 percent against eight warps on RTX 3090 at T=5.
+- On RTX 5080 the full non-RDC build lost 5.6 percent for Up and
+  2.6 percent for the pair. Keep the early PDL decode unchanged. A
+  second seed on RTX 3060, 3080 and 4070 Ti checks the serial choice.
+  Compare complete code sections on the parent and proposed builds.
