@@ -615,6 +615,17 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "the verify widths, 32 columns a launch; past them a prefill's, whose bytes the tiled route "
      "gives at every width",
      ""},
+    {"kVoltaBf16MaxTokens", Basis::Measured, "generic_gemm_internal.h",
+     "inline constexpr std::int32_t kVoltaBf16MaxTokens = 32;", 32, "gv100:80sm", "Quadro GV100",
+     "17..32 columns, every route timed on nine shapes of 128..8192 rows: the register MMA ahead "
+     "of "
+     "the decoded copy on CUTLASS at every one, 1.07x (8192 x 2048, 32 columns) to 6x (128 x "
+     "2048); "
+     "nothing was timed past 32",
+     ""},
+    {"kVoltaBf16EightWarpWaves", Basis::Fitted, "generic_select.cpp",
+     "constexpr double kVoltaBf16EightWarpWaves = 3.0;", 3, "gv100:80sm", "Quadro GV100",
+     "34 calls: 1.033 of the best (geomean) with 3, 1.037 with 2, 1.034 with 4", ""},
     // --- The vector kernel's verify widths ---
     {"kVecRuleMaxTokens", Basis::PlacedBetweenMeasured, "generic_select.cpp",
      "constexpr std::int32_t kVecRuleMaxTokens = 4;", 4,

@@ -2391,6 +2391,13 @@ bool volta_hmma_band(const Weight& weight, std::int32_t tokens, bool speed) {
            weight.k % volta_hmma_k_multiple(codec_of(weight)) == 0;
 }
 
+// A BF16 call of 17..kVoltaBf16MaxTokens tokens outside a prefill and the invariant profile: the
+// register MMA keeps it (volta_bf16_route).
+bool volta_bf16_band(const Weight& weight, std::int32_t tokens, bool speed) {
+    return speed && tokens >= kPrefillBandMinTokens && tokens <= kVoltaBf16MaxTokens &&
+           weight.qtype == QType::BF16 && !current_features().mma_tensor && supports(weight);
+}
+
 } // namespace
 
 std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy,
@@ -2409,6 +2416,8 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
     // Only under the speed profile (verify): a prefill chunk (and the invariant profile) of 17
     // tokens or more takes the tiled route, so the prefill width invariance still starts at 17.
     if (volta_hmma_band(weight, tokens, speed)) return std::nullopt;
+    // So does BF16 with the register MMA, through the widths it was timed at (volta_bf16_route).
+    if (volta_bf16_band(weight, tokens, speed)) return std::nullopt;
     if (volta_cutlass_only(codec_of(weight))) {
         // From 17 tokens, as the tiled formats: a prefill token's bytes do not depend on its call's
         // width (a narrower call on another route summed in another order).
@@ -2427,7 +2436,28 @@ std::optional<Route> volta_tiled_route(const Weight& weight, LinearPolicy policy
 bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t tokens,
                         bool speed) {
     return volta_tiled_route(weight, policy, tokens, speed).has_value() ||
-           volta_hmma_band(weight, tokens, speed);
+           volta_hmma_band(weight, tokens, speed) || volta_bf16_band(weight, tokens, speed);
+}
+
+// The waves of the SMs up to which that call's CTAs keep eight warps along K; sixteen up to one.
+constexpr double kVoltaBf16EightWarpWaves = 3.0;
+
+// Volta's BF16 matrices in a verify of 17 to 32 columns (kVoltaBf16MaxTokens). The tiled route
+// decodes a copy of the weight and multiplies in tiles of 128 columns by 128 rows: a gate or a
+// projection of a few hundred rows is one CTA that waits for its chain of K. The register MMA
+// splits K over a CTA's warps. Quadro GV100, every route timed, nine shapes of 128 to 8192 rows,
+// us at 24 columns: 128 x 2048 11.5 against 67.6, 1024 x 2048 31.6 against 83.0, 4096 x 2048 97.9
+// against 137.6, 8192 x 2048 183.6 against 215.0. Its MMA is emulated there, so a padded column
+// costs what a real one does: eight columns a CTA, and the fewer warps along K the more waves the
+// grid takes. 1.033 of the best (geomean of 34 calls), 1.21 at the worst (32 columns, 4096 rows
+// and more). DECISIONS 345.
+std::optional<Route> volta_bf16_route(const Problem& problem, const Weight& weight,
+                                      std::int32_t tokens, bool speed) {
+    if (!volta_bf16_band(weight, tokens, speed)) return std::nullopt;
+    const double waves = speed_waves(problem.n, tokens, 16, 8);
+    const int split    = waves <= 1.0 ? 16 : waves <= kVoltaBf16EightWarpWaves ? 8 : 4;
+    const Route r{Family::RegisterMma, static_cast<std::uint8_t>(rmma_index(1, split, 1, 1))};
+    return route_admits(r, weight, problem.policy) ? std::optional(r) : std::nullopt;
 }
 
 // Without tensor mma.sync (Volta) a call of up to volta_hmma_max_tokens() tokens of a format the
