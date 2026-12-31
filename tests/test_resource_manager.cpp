@@ -1284,6 +1284,8 @@ public:
 
     [[nodiscard]] FakePhysicalUsage physical_usage() const noexcept { return usage; }
 
+    [[nodiscard]] ninferno::TransferWork state_copy_work() const noexcept { return {}; }
+
     void invalidate_resources() noexcept { advance_revision(); }
 
     std::vector<std::pair<std::uint32_t, std::vector<FakeTargetDecision>>> owner_decisions;

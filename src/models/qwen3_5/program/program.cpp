@@ -542,6 +542,8 @@ runtime::ProgramResourceRevision Program::resource_revision() const noexcept {
 
 PhysicalUsageSnapshot Program::physical_usage() const noexcept { return impl_->physical_usage(); }
 
+TransferWork Program::state_copy_work() const noexcept { return impl_->state_copy_work(); }
+
 void Program::report_expert_cache(RuntimeStats& out) const noexcept {
     impl_->model.report_expert_cache(out);
 }

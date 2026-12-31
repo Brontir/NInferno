@@ -39,6 +39,9 @@ struct MaterializationOwnerPolicy {
     std::uint64_t last_hit_epoch           = 0;
     std::uint32_t expected_uses            = 0; // of a private owner (conversation_pace.h)
     bool explicit_shared_credit            = false;
+    // What it costs to evict it or to drop a checkpoint of it, beside what these are expected to
+    // save.
+    std::uint64_t giving_up_ns = 0;
 };
 
 // The planner reads no clock: its search counts work units (materialization_budget.h) and it
@@ -283,7 +286,7 @@ public:
         if (!identity_best) { telemetry->search_started(); }
         const std::uint64_t search_units_before = allowance.spent();
         MaterializationSearchBudget search_budget(allowance, search_units_before,
-                                                  incumbent.cost.total_ns);
+                                                  incumbent.cost.total_ns, !identity_best);
         const auto initial_cost_ns = incumbent.cost.total_ns;
         bool first_improvement_reported      = false;
         std::uint32_t incumbent_improvements = 0;
@@ -1108,6 +1111,7 @@ private:
         // Both lists follow the order of the outcomes: what is left of them.
         std::span<const PressureOwnerRecoveryGuidance> estimates = guidance.recovery_estimates;
         std::span<const PressureCheckpointLoss> losses           = guidance.checkpoint_losses;
+        std::uint64_t given_up_ns                                = 0;
         for (const PressureOwnerOutcome& outcome : guidance.owner_outcomes) {
             const std::size_t place = portfolio_loss_.place_of(outcome.owner);
             if (place == owner_policies.size()) {
@@ -1116,6 +1120,9 @@ private:
             const MaterializationOwnerPolicy& policy = owner_policies[place];
             const bool evicted = outcome.disposition == VictimDisposition::Evicted;
             if (evicted) { ++cost.owner_evictions; }
+            if (evicted || outcome.dropped_checkpoints != 0) {
+                given_up_ns = saturating_add(given_up_ns, policy.giving_up_ns);
+            }
             if (evicted || outcome.dropped_checkpoints != 0 || outcome.degradation_units != 0) {
                 cost.affected_selected_hits =
                     saturating_add(cost.affected_selected_hits, policy.selected_hit_count);
@@ -1163,8 +1170,9 @@ private:
             throw std::logic_error("pressure guidance does not follow the order of its owners");
         }
         const ContextPortfolioLoss::Loss loss = portfolio_loss_.take();
-        cost.estimated_total_ns               = saturating_add(priced.immediate_ns, loss.ns);
-        cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, loss.ns);
+        const std::uint64_t lost_ns           = saturating_add(loss.ns, given_up_ns);
+        cost.estimated_total_ns               = saturating_add(priced.immediate_ns, lost_ns);
+        cost.optimistic_total_ns = saturating_add(priced.optimistic_request_ns, lost_ns);
         cost.recovery_complete   = guidance.recovery_estimate_complete && !loss.saturated;
         return cost;
     }
@@ -1189,13 +1197,18 @@ private:
         cost.target_ordinal          = assessment.stable_target_ordinal;
         cost.checkpoint_drops        = assessment.dropped_checkpoints;
 
+        std::uint64_t given_up_ns = 0;
         for (const PressureOwnerOutcome& outcome : assessment.owner_outcomes) {
             const MaterializationOwnerPolicy* policy =
                 owner_policy_for(owner_policies, outcome.owner);
             if (policy == nullptr) {
                 throw std::logic_error("pressure target references an unknown logical owner");
             }
-            if (outcome.disposition == VictimDisposition::Evicted) { ++cost.owner_evictions; }
+            const bool evicted = outcome.disposition == VictimDisposition::Evicted;
+            if (evicted) { ++cost.owner_evictions; }
+            if (evicted || outcome.dropped_checkpoints != 0) {
+                given_up_ns = saturating_add(given_up_ns, policy->giving_up_ns);
+            }
         }
 
         impact_scratch_.clear();
@@ -1268,6 +1281,7 @@ private:
                     : 0;
             cost.future_loss_ns =
                 saturating_add(cost.future_loss_ns, portfolio.private_transition_loss);
+            cost.future_loss_ns = saturating_add(cost.future_loss_ns, given_up_ns);
         }
         cost.total_ns = cost.now_ns;
         cost.total_ns       = saturating_add(cost.total_ns, cost.future_loss_ns);

@@ -127,11 +127,16 @@ struct PlanningAllowance {
 // bound.
 class MaterializationSearchBudget {
 public:
+    // `fallback`: the search begins with the plan that gives everything up. That one is no choice
+    // but a last resort, so another is looked for even where time has nothing to gain: a capture
+    // whose victims nobody is expected to ask for costs nothing, one of them or all.
     MaterializationSearchBudget(PlanningAllowance allowance, std::uint64_t started,
-                                std::uint64_t initial_cost_ns) noexcept
+                                std::uint64_t initial_cost_ns, bool fallback = false) noexcept
         : allowance_(allowance), started_(started),
-          granted_(std::min({PlanningWork::kInitialGrant, economic(initial_cost_ns),
-                             allowance.remaining(started)})) {}
+          granted_(std::min(
+              {PlanningWork::kInitialGrant,
+               std::max(economic(initial_cost_ns), fallback ? PlanningWork::kDiscoveryGrant : 0U),
+               allowance.remaining(started)})) {}
 
     [[nodiscard]] bool allow(std::uint64_t spent, std::uint64_t next_operation,
                              std::uint64_t completion, std::uint64_t gain_ns,
