@@ -851,24 +851,27 @@ inline constexpr GemmaAttentionCost kGemmaAttentionCost[] = {
     {"volta", 615, 805, 1}};
 
 // Gemma 4's prompt kernels over one-byte rows under fast activations (gemma4/prompt.cuh from sm_89
-// on, DECISIONS 139, 155 and 170; gemma4/prompt_int8.cuh on RTX 30, DECISIONS 144), their CTAs
-// dealt as the launch deals them (gemma4/prompt_cut.h). An SM of full work gives each of its CTAs
-// `start` SM-clocks and `key` a key, for the heads of 256 (sliding) and of 512 (full). A CTA of the
-// first fills half of an SM and takes `lone` times that with nothing beside it. Of the second a
-// sweep takes `turn` more for every key block after its first. A CTA of 16 rows has an SM to itself
-// and takes `narrow` times the clocks of one of 64. No call is shorter than the reads of its keys
-// and values, once each at kGemmaPromptDramShare of the DRAM's rate: a few tokens over many KV
-// heads are. fit_gemma_prompt.py.
+// on, DECISIONS 139, 155 and 170; gemma4/prompt_int8.cuh on RTX 20 and 30, DECISIONS 144 and 360),
+// their CTAs dealt as the launch deals them (gemma4/prompt_cut.h). An SM of full work gives each of
+// its CTAs `start` SM-clocks and `key` a key, for the heads of 256 (sliding) and of 512 (full). A
+// CTA of the first fills half of an SM and takes `lone` times that with nothing beside it. Of the
+// second a sweep takes `turn` more for every key block after its first. A CTA of 16 rows has an SM
+// to itself and takes `narrow` times the clocks of one of 64; `pairs`: two of the sliding layer's
+// share an SM as the wide ones do (Turing's hold one tile). No call is shorter than the reads of
+// its keys and values, once each at kGemmaPromptDramShare of the DRAM's rate: a few tokens over
+// many KV heads are. fit_gemma_prompt.py.
 struct GemmaPromptCost {
     std::string_view generation;
     double sliding_start, sliding_key, sliding_lone, sliding_narrow;
     double full_start, full_key, full_turn, full_narrow;
     int cards;
+    bool pairs = false;
 };
 
 inline constexpr double kGemmaPromptLaunchSeconds   = 5e-6;
 inline constexpr double kGemmaPromptDramShare       = 0.9;
 inline constexpr GemmaPromptCost kGemmaPromptCost[] = {
+    {"turing", 21110, 79.8, 1.446, 0.601, 33540, 157.8, 47070, 0.697, 1, true},
     {"ga10x", 8360, 56.0, 1.32, 0.484, 18390, 102.8, 24320, 0.428, 2},
     {"ada", 13350, 75.8, 1.25, 0.354, 19930, 153.3, 31470, 0.355, 3},
     {"gb20x", 14860, 57.9, 1.34, 0.410, 16490, 126.0, 41880, 0.411, 2}};
@@ -977,7 +980,9 @@ inline constexpr KvReadFactor kKvReadFactor[] = {
 // nsys census of one stream's decode at 8K and 32K, the full layer's per-call time between them
 // over the 24576 tokens' rows, 2 x (512 + 2) = 1028 B a token (the planner's vector bytes, as the
 // row is priced; the FP32 scale makes it 1032 in memory), 2026-11-18): 256.1 us for 25.3 MB, 98.7
-// GB/s (16 % of 616), 0.94 a reference SM-clock; its BF16 full layer in the same census 185.8 us
+// GB/s (16 % of 616), 0.94 a reference SM-clock, which `--activations exact` keeps; since DECISIONS
+// 360 the codes are multiplied as they lie, 509 GB/s and 4.84 between the same two
+// (ninferno_gemma4_attention_bench, 2026-12-31). Its BF16 full layer in the same census 185.8 us
 // for 50.3 MB, 271 GB/s (2.58, 3.4 % under the 2.67 row above).
 //
 // Those of RTX 30 at the family's three geometries: a decode call multiplies the codes as they lie
@@ -1009,8 +1014,9 @@ inline constexpr KvSmRate kKvSmRate[] = {
     {"turing", "qwen3_5_text", KvCacheStorage::Fp8E4M3Row256, 256, 16, 4, 2.34, 1},
     {"turing", "qwen3_5_text", KvCacheStorage::Fp8KeyNvfp4Value, 256, 16, 4, 1.83, 1},
     {"turing", "qwen3_5_text", KvCacheStorage::Nvfp4Group16, 256, 16, 4, 1.365, 1},
-    {"turing", "gemma4_text", KvCacheStorage::BFloat16, 512, 16, 1, 2.67, 1},      // Gemma 4 12B
-    {"turing", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 0.94, 1}, // its int8 rows
+    {"turing", "gemma4_text", KvCacheStorage::BFloat16, 512, 16, 1, 2.67, 1}, // Gemma 4 12B
+    {"turing", "gemma4_text", KvCacheStorage::Fp8E4M3Row256, 512, 16, 1, 4.84, 1,
+     0.94}, // its int8 rows
     // The dense family's D128 full layer (16 heads, 4 KV heads; SmolLM3-3B), RTX 2080 Ti (#991
     // item 3): nsys of ninferno-dense bench at 8K and 32K, master d6bb01198, the decode kernel
     // gemma4_volta_decode_tiled_kernel<128, 4> between them over the 24576 tokens' rows. BF16
