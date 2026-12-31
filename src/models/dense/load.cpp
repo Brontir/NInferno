@@ -328,7 +328,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         // up.
         const bool plain = c.moe->op.activation == ops::MoeActivation::SwiGlu;
         model->expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, backing.materialized,
                               {.absent = plain ? "" : "this model's activation's"});
     }
     return model;

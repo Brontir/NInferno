@@ -31,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 
 } // namespace
 
-ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
+ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only,
+                         std::size_t bytes, bool cpu_asked,
                          const artifact::MaterializedArtifact* backing, bool relu2,
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
@@ -330,10 +331,13 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         prestage_.fork       = prestage_events_[0];
         prestage_.join       = prestage_events_[1];
         prestage_.stream     = prestage_stream_;
+        // None for a block that computes no experts in a prompt's call: nobody would take the
+        // copies, and the next round's graph would read the staging while they write it.
+        const std::size_t computed = layers_.size() - std::min(keys_only, layers_.size());
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             auto* w          = layers_[i].weights;
             w->prestage      = &prestage_;
-            w->prestage_next = i + 1 < layers_.size() ? layers_[i + 1].weights : nullptr;
+            w->prestage_next = i + 1 < computed ? layers_[i + 1].weights : nullptr;
         }
     }
     // The device-side cache (ops::MoeDeviceCache): a staged call admits the misses it copies,
@@ -370,7 +374,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             std::ranges::copy(l.bank, c.bank);
             std::ranges::copy(l.slot.plane, c.plane);
             dev_caches_.push_back(c);
-            l.weights->device_cache = &dev_caches_.back();
+            l.weights->device_cache = l.device_cache = &dev_caches_.back();
         }
     }
     // The fills and uploads above run on the legacy stream at load; settle them before any
@@ -534,18 +538,30 @@ DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
     if (lent_ != 0) { throw std::logic_error("expert cache: its memory is lent already"); }
     if (bytes == 0 || bytes > lendable_) { return {}; }
     lent_ = bytes;
-    lent_layers([&](const Layer& l, int count) { ops::moe_lend(*l.weights, 0, count, stream); });
+    lent_layers([&](const Layer& l, int count) {
+        // A short call beside a wide one (a chat's turn ends between them) would copy experts into
+        // slots that hold the borrower's data.
+        l.device_cache->admit_assignments = 0;
+        ops::moe_lend(*l.weights, 0, count, stream);
+    });
     return {arena_.p, bytes};
 }
 
 void ExpertCache::take_back(cudaStream_t stream) {
-    lent_layers(
-        [&](const Layer& l, int count) { ops::moe_take_back(*l.weights, 0, count, stream); });
+    lent_layers([&](const Layer& l, int count) {
+        ops::moe_take_back(*l.weights, 0, count, stream);
+        l.device_cache->admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+    });
     lent_ = 0;
 }
 
 void ExpertCache::between_rounds(cudaStream_t stream) {
     if (stats_host_ == nullptr) { return; } // no call is staged (place_banks)
+    if (prestage_.pending != nullptr) {
+        // A prompt call that ended early, or one of a request without the drafter.
+        CUDA_CHECK(cudaStreamWaitEvent(stream, prestage_.join, 0));
+        prestage_.pending = nullptr;
+    }
     ++round_;
     // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
     // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.
