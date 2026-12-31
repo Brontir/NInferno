@@ -5,6 +5,8 @@ follows rules derived from chip facts; measurements check those rules rather tha
 needed a judgement call, or a measurement disagreed with the model, the reasoning is recorded here under
 a stable number. Source comments cite these entries as `DECISIONS <n>`.
 
+**New entries are files of their own in [decisions/](decisions/README.md)**, not lines at the end of this log.
+
 Entries 29-53 are summaries; 54 onwards are kept as written at the time, including the open questions.
 Dates are 2026. Card names refer to the lab's own GPUs (see [docs/performance](../performance/README.md)).
 The fit scripts these entries mention live in [`tools/fits`](../../tools/fits/). Measurement scripts named
