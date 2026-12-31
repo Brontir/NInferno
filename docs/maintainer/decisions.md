@@ -14117,6 +14117,7 @@ mix 0.7 % slower. The rest of the workspace is the attention's and the recurrenc
 |---|---|---:|---:|---:|---:|
 | Nemotron 3.5 30B UD-Q4_K_XL, RTX 5090 | 38 % | 3,093 -> 3,100 | 5,989 -> 10,372 | 5,683 -> 19,598 | 13.35 -> 13.33 |
 | Qwen3.6 35B NVFP4, RTX 5070 Ti | 40 % | 3,642 -> 3,637 | 6,432 -> 9,530 | 5,958 -> 9,808 | 5.20 -> 5.19 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | 42 % | 3,887 -> 3,899 | 6,570 -> 8,079 | 6,201 -> 8,347 | 4.70 -> 4.65 |
 
 The forecast was 2.8 times for the RTX 5070 Ti at 30,000 tokens; it is 1.65. It had taken the copies and the rest of a call for one after the other. They run side by side: the next layer's experts are copied during its attention and
 recurrence, and stood out of those by 2 s of 3.7. Now 0.5 s of copies stand behind 3.0 s of computing, so a wider call has nothing left to save there.
