@@ -161,8 +161,8 @@ void Pass::mamba(DeviceArena& work, const Layer& layer, const Tensor& input, con
 void attention_block(DeviceArena& work, const Config& c, const AttentionWeights& a,
                      const Tensor& input, const Tensor& pos, const ops::Gemma4KvLayer& kv,
                      std::int32_t batch, ops::Gemma4AttentionEnvelope envelope, Tensor& residual,
-                     cudaStream_t s, const IndexerWeights* indexer,
-                     const ops::DsaIndexCache* index) {
+                     cudaStream_t s, const IndexerWeights* indexer, const ops::DsaIndexCache* index,
+                     bool store) {
     const std::int32_t t   = input.ne[1];
     const std::int32_t d   = c.head_dim;
     const std::int32_t qr  = c.query_heads * d;
@@ -258,7 +258,12 @@ void attention_block(DeviceArena& work, const Config& c, const AttentionWeights&
                                   c.attention_scale, envelope, scratch, context_rows, s);
         }
     }
-    project_add(work, context.view({qr, t}), a.output, residual, s);
+    const Tensor heads = context.view({qr, t});
+    if (store) {
+        project(heads, a.output, residual);
+    } else {
+        project_add(work, heads, a.output, residual, s);
+    }
 }
 
 void Pass::attention(DeviceArena& work, const Layer& layer, const Tensor& input, const Tensor& pos,

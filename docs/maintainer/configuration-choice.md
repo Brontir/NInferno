@@ -262,7 +262,8 @@ which was the largest (`rule_code` `best_worth`). Only where every supported row
 a row of unknown bits has no place on the curve and would look exact. With the gate open, on the RTX 4090 and 4070 Ti
 Qwen3.5-9B takes UD-Q5_K_XL where the largest that fits is UD-Q8_K_XL or Q8_0: Q8_0 costs about
 26 % more time per request than Q6_K for 0.003 KLD, and Q4_K_M saves 20 % for 0.012 more. Elsewhere
-the rule's largest stands.
+the rule's largest stands, but of two files with the same estimate, UD-Q8_K_XL and Q8_0 on every
+curve, `fast` takes the smaller (DECISIONS 364).
 
 The ring and the recurrent state follow the KV codec and the activations (`coupled_storages`, the
 owner's rule): the sliding rings in the KV cache's kind (FP8 under any narrower KV codec where the
@@ -305,7 +306,8 @@ count and its scale, or says the gain is a ceiling. Reach, stated plainly: a cou
 C = 2..`spec::kPricedStreams` (8) streams where `streams x (depth + 1) <= spec::kMostPricedRows`
 (64), so any depth up to 7 at 8 streams. The price is the law of a step (`spec/round_cost.h`,
 DECISIONS 193): the matrices of every pass at the route analyzer's price over the rows it decodes,
-the experts its rows read, and a few constants that are the same for every card and model. It is
+the experts its rows read, a shared expert beside them and not after them (DECISIONS 327), and a few
+constants that are the same for every card and model. It is
 taken on the asking card's rates and the target's own facts, whatever card and quantization the
 profile was measured on, so a profile selected on another card's record carries it too. A card whose
 rates are not known, or one without tensor cores (the GTX 16 boards), has no price, and there the

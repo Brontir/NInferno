@@ -123,6 +123,8 @@ struct QuantAsk {
     std::uint32_t context     = 0; // the pinned context (automatic: 0)
     std::uint32_t concurrency = 1;
     std::uint32_t native      = 0;
+    // --activations exact: of two files at the same error the one with more bits stays.
+    bool exact = false;
 };
 
 // The own-context targets in order: pinned {X}; automatic {min(native, 32K), min(native, 16K),
@@ -165,10 +167,10 @@ struct QuantPick {
 // the later ones (automatic), Shared, OwnBelowFloor at the targets, SharedBelowFloor, Desktop; the
 // shared ones and Desktop at the longest step their longest request holds: the targets, then halves
 // of the last. Within a step the order of quant_ranks_above, but a candidate there over rougher
-// storages gives way to a smaller one over finer ones that is no less exact in all. One that holds
-// a target past the first only by what is taken for room does not outrank for the floor's sake:
-// OwnBelowFloor at the first target, held without that, comes before it. `fits[i]` is candidate
-// i's.
+// storages gives way to a smaller one over finer ones that is no less exact in all, and any to a
+// smaller one of the same error, but under `exact` (DECISIONS 364). One that holds a target past
+// the first only by what is taken for room does not outrank for the floor's sake: OwnBelowFloor at
+// the first target, held without that, comes before it. `fits[i]` is candidate i's.
 [[nodiscard]] std::optional<QuantPick>
 largest_fitting_quant(const std::vector<QuantCandidate>& candidates,
                       const std::vector<QuantFit>& fits, const QuantAsk& ask);

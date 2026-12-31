@@ -262,8 +262,10 @@ std::optional<spec::ProposalRows> planned_rows(const PlanSourceFacts& facts,
 
 } // namespace
 
-SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& gpu) {
+SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& start) {
     const PlanSourceFacts& facts = target.facts;
+    spec::GpuKey gpu             = start;
+    gpu.thinks                   = start.thinks && facts.shape.thinks;
     SpeculationSubject out;
     out.components = own_components(facts);
     out.support    = spec::engine_support(facts.model.model_type);
@@ -304,7 +306,7 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
             target.repo.empty() || target.commit.empty()
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
-            planned_rows(facts, out), facts.round_facts);
+            planned_rows(facts, out), facts.round_facts, facts.model.model_type);
         // The drafters the conversion will give the short head, as proposal_head_drafters reads
         // them from an artifact; none without the ranking, which leaves no rows planned.
         if (out.resolved->planned_rows) {
@@ -316,10 +318,14 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
+    // The drafters it carries, or the one its profile serves: a GGUF's DFlash drafter is a file of
+    // its own, no component of the target.
+    const bool serves_drafter = out.resolved && out.resolved->profile.overall.config.enabled();
     if (out.support.proposal_head &&
-        std::any_of(out.components.begin(), out.components.end(), [](const std::string& name) {
-            return name == "mtp" || name == "dflash" || name == "dflash2";
-        })) {
+        (serves_drafter ||
+         std::any_of(out.components.begin(), out.components.end(), [](const std::string& name) {
+             return name == "mtp" || name == "dflash" || name == "dflash2";
+         }))) {
         out.ranking_found = convert::resolve_ranking(convert::kDefaultProposalRanking,
                                                      std::filesystem::current_path())
                                 .has_value();

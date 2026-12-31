@@ -379,8 +379,31 @@ class ShippedPairs(unittest.TestCase):
                 self.assertRegex(pair["lab_board"], r"^0x[0-9A-Fa-f]{4}$", pair.get("target_repo"))
 
 
+    def test_no_chain_yields_more_by_stopping(self):
+        path = Path(__file__).resolve().parents[1] / "src/spec/data/drafter_registry.json"
+        for pair in json.loads(path.read_text(encoding="utf-8"))["pairs"]:
+            self.assertEqual(registry_add.impossible_chains(pair["tune"])[0], [],
+                             f"{pair['target_repo']} on {pair.get('lab_board')}")
+
+
 class PairTest(unittest.TestCase):
     """--pair: a lab measurement of one target and its drafters as the registry's pair."""
+
+    def test_a_chain_that_yields_more_by_stopping_is_refused(self):
+        def tune(whole: int, stopped: int) -> dict:
+            cut = lambda floor, accepted, rounds: {"floor": floor, "accepted": accepted, "rounds": rounds}
+            return {"measurements": [{"config": "mtp:5+head", "family": "prose", "tokens": 2050,
+                                      "rounds": 1000}],
+                    "chains": {"prose": [cut(0.2, whole, [100, 100, 100, 100, 600, 0, 0, 0, 0]),
+                                         cut(0.5, stopped, [400, 200, 100, 100, 200, 0, 0, 0, 0])]}}
+
+        self.assertEqual(registry_add.impossible_chains(tune(1050, 1100)), ([], []))  # the noise
+        self.assertEqual([len(x) for x in registry_add.impossible_chains(tune(1050, 1310))], [1, 0])
+        # Qwen4 35B on an RTX 5090: another text of the same seeds, 2.31 for 2.05, twice.
+        easier = tune(1310, 1200)
+        self.assertEqual([len(x) for x in registry_add.impossible_chains(easier)], [0, 1])
+        with self.assertRaises(SystemExit):
+            registry_add.pair_of({**self.tune, **tune(1050, 1310)}, {"engine": "e"}, "r", "q", ["0" * 64])
 
     tune = {"key": {"engine": "ninferno-spec-1", "gpu": "ad104:60sm"},
             "measurements": [{"config": "plain"}, {"config": "dflash:7"}]}
@@ -507,6 +530,25 @@ class RoundFactsTest(unittest.TestCase):
         self.assertEqual(facts["drafters"]["dflash"], dict(block, rows=16))
         drafter["meta"] = {}
         self.assertIsNone(round_facts.round_facts(dense, tables, {}))  # no block_size: no DFlash facts
+
+    def test_the_shared_expert_and_the_router_are_told_apart(self):
+        # Same shapes, another time of the step: the shared expert runs beside the routed ones.
+        def of(table: dict, model: str = "") -> dict:
+            names = {n: (1, d[0] * d[1]) for n, (_, d) in table.items()}
+            t = dict(self.table(names, {"general.architecture": model or "qwen35moe"}), shapes=table)
+            return {(g["n"], g.get("moe")): g["count"] for g in round_facts.linears(t, ("body",))}
+
+        gguf = {"blk.0.ffn_gate_inp.weight": ["gguf:F32", [2048, 256]],
+                "blk.0.ffn_gate_shexp.weight": ["gguf:Q6_K", [2048, 512]],
+                "blk.0.ffn_up_shexp.weight": ["gguf:Q6_K", [2048, 512]],
+                "blk.0.attn_k.weight": ["gguf:Q6_K", [2048, 512]]}
+        self.assertEqual(of(gguf), {(256, "router"): 1, (512, "shared"): 2, (512, None): 1})
+        self.assertEqual(of(gguf, "nemochonk"), {(256, None): 1, (512, None): 3})
+        part = round_facts.moe_part
+        self.assertEqual(part("model.layers.0.mlp.gate.weight", {}), "router")
+        self.assertEqual(part("backbone.layers.1.mixer.shared_experts.up_proj.weight", {}), "shared")
+        self.assertEqual(part("model.layers.0.mlp.shared_expert.gate_proj.weight", {}), "shared")
+        self.assertEqual(part("model.layers.0.mlp.gate_proj.weight", {}), "")
 
     def test_nemotron_sidecar_counts_its_nextn_layer(self):
         meta = {"general.architecture": "nemotron_h_moe", "nemotron_h_moe.expert_count": 8,
@@ -694,7 +736,8 @@ class RoundFactsTest(unittest.TestCase):
         facts = round_facts.round_facts(self.pair(["dflash:7"], {"dflash": "z/d@2"}), tables, registry)
         head = {"format": "nvfp4", "n": 1000, "k": 256, "count": 1, "head": True, "expert": False}
         self.assertEqual(facts["target"]["linears"], [
-            {"format": "bf16", "n": 8, "k": 256, "count": 1, "head": False, "expert": False},
+            {"format": "bf16", "n": 8, "k": 256, "count": 1, "head": False, "expert": False,
+             "moe": "router"},
             {"format": "nvfp4", "n": 512, "k": 256, "count": 1, "head": False, "expert": False},
             {"format": "bf16", "n": 256, "k": 128, "count": 8, "head": False, "expert": True},
             {"format": "mxfp4", "n": 128, "k": 256, "count": 8, "head": False, "expert": True}, head])

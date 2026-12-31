@@ -15,7 +15,8 @@
 // fetch_gguf_header of each) and prints {quant: {"path", "file_bytes", "tensors", "tokens",
 // "keys"}}; with QUANT --model-header (BYTES the quantization), its header as the conversion reads
 // it (fetch_model_header): {"tensors", "joined_bytes", "blocks", "mtp_layers"}; with --config,
-// fetch_config(SPEC).
+// fetch_config(SPEC). With QUANT --tensors, the safetensors files list_quants(SPEC) names as
+// visit_safetensors reads them: {name: [dtype, bytes]}.
 #include "convert/fetch.h"
 
 #include <nlohmann/json.hpp>
@@ -97,6 +98,21 @@ int main(int argc, char** argv) {
                                              : nlohmann::json(nullptr)},
                               {"keys", header.file.metadata.size()}};
             }
+            std::printf("%s\n", out.dump().c_str());
+            return 0;
+        }
+        if (std::string(argv[2]) == "--tensors") {
+            const auto listing = ninferno::convert::list_quants(argv[1], options);
+            ninferno::convert::FetchPlan plan;
+            plan.repo          = argv[1];
+            plan.commit        = listing.commit;
+            plan.files         = listing.quants.at(0).paths();
+            nlohmann::json out = nlohmann::json::object();
+            ninferno::convert::visit_safetensors(
+                plan, options,
+                [&](const std::string& name, const std::string& dtype, std::uint64_t bytes) {
+                    out[name] = {dtype, bytes};
+                });
             std::printf("%s\n", out.dump().c_str());
             return 0;
         }

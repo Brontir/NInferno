@@ -29,6 +29,7 @@ python3 tools/bench/run_ninferno_bench_matrix.py --preset core             # run
 | `steady_rounds.py` | The time of a decode step on a running server under a steady load of 1 to 8 requests, none reading its prompt meanwhile: the rows of `tests/fixtures/round_cost/steady.json`, which the price of a step is held to (DECISIONS 193). |
 | `step_kernels.py` | A plain decode step of an nsys capture, split by its kernels: how long its matrices run and what stands beside them: the rows of `tests/fixtures/round_cost/beside.json` (DECISIONS 193). |
 | `same_start.py` | Whether the servers of a comparison started alike, from their logs: file, KV, chunk, drafter, bounds, context ([below](#two-builds-served-in-pairs)). |
+| `thinking_share.py` | How much of a model's chats is thinking, on a running server: 48 questions, no limit on the answer. A row of `src/spec/thinking_share.h` comes from it (DECISIONS 346). |
 | `run_serve_ttft_campaign.py`, `run_serve_ttft.py`, `summarize_serve_ttft.py` | External Serve TTFT benchmark ([ttft/README.md](ttft/README.md)). |
 | `make_bench_corpus.py` | Bake the token-id corpus used by `ninferno_bench`. |
 | `build_text_examples.py` | Build the long-context and long-decode CLI examples ([examples/cli](../../examples/cli/README.md)) from recent public-domain text and new problems. |

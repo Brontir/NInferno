@@ -1177,6 +1177,19 @@ void test_rule() {
         {stored(32768, 0.0100, 0.004), stored(32768, 0.0110, 0.006), stored(32768, 0.0126, 0.010)},
         auto1);
     check(down && eight[down->index].label == "Q5_K_M", "and so on down");
+    // At the same error the smaller file, whatever its bits (DECISIONS 364: Gemma 4 E4B, four on an
+    // RTX 2080 Ti: UD-Q8_K_XL, 0.0039, 11 % slower than Q8_0, 0.0039); an unknown error is none.
+    const auto same = [&](double q6, double q8, bool exact = false) {
+        auto ask     = auto1;
+        ask.exact    = exact;
+        const auto p = rt::largest_fitting_quant(
+            eight, {none, stored(65536, q6, 0.0039), stored(65536, q8, 0.0039)}, ask);
+        return p ? eight[p->index].label : std::string("none");
+    };
+    check(same(0.0039, 0.0039) == "Q6_K" && same(0.0040, 0.0039) == "Q8_0" &&
+              same(0, 0) == "Q8_0" && same(0.0039, 0) == "Q8_0",
+          "of two with the same known error the smaller file");
+    check(same(0.0039, 0.0039, true) == "Q8_0", "under exact the one with more bits");
     // Nor does one there by a narrower prompt chunk or a KV codec the choice does not weigh outrank
     // for the floor's sake at a shorter step: Qwen3.8 27B on an RTX 3060, UD-IQ3_S with 9,280
     // tokens over NVFP4 at a chunk of 128 against UD-IQ3_XXS with 34,176 over INT8.

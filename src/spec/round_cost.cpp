@@ -38,6 +38,9 @@ Json pass_json(const PassFacts& p) {
             groups.push_back(Json{{"format", g.format}, {"n", g.n}, {"k", g.k}, {"count", g.count},
                                   {"head", g.head}, {"expert", g.expert}});
             if (g.a16 != g.head) { groups.back()["a16"] = g.a16; }
+            if (g.moe != MoePart::None) {
+                groups.back()["moe"] = g.moe == MoePart::Router ? "router" : "shared";
+            }
         }
         out["linears"] = std::move(groups);
     }
@@ -68,6 +71,10 @@ PassFacts parse_pass(const Json& doc) {
             l.head   = g.value("head", false);
             l.expert = g.value("expert", false);
             l.a16    = g.value("a16", l.head);
+            const auto part = g.value("moe", std::string());
+            l.moe           = part == "router"   ? MoePart::Router
+                              : part == "shared" ? MoePart::Shared
+                                                 : MoePart::None;
             if (l.format.empty() || l.n < 1 || l.k < 1 || l.count < 1) {
                 throw std::runtime_error("round facts: a linear's format, rows, columns or count are malformed");
             }
@@ -284,6 +291,15 @@ std::shared_ptr<Matrices> dense_of(const PassFacts& pass, const CardRates& card)
     return matrices_of(std::move(groups), card);
 }
 
+// The matrices of `part` alone, each `size` times as many rows: null where the pass lists none.
+std::shared_ptr<Matrices> part_of(const PassFacts& pass, MoePart part, std::int64_t size,
+                                  const CardRates& card) {
+    auto groups = pass.linears;
+    std::erase_if(groups, [&](const LinearGroup& g) { return g.moe != part; });
+    for (LinearGroup& g : groups) { g.n *= size; }
+    return matrices_of(std::move(groups), card);
+}
+
 // `size` of each layer's routed experts as one matrix a bank: null where the pass lists no bank.
 std::shared_ptr<Matrices> experts_of(const PassFacts& pass, std::int64_t size,
                                      const CardRates& card) {
@@ -297,6 +313,10 @@ std::shared_ptr<Matrices> experts_of(const PassFacts& pass, std::int64_t size,
 }
 
 } // namespace
+
+double joint_seconds(double one, double one_work, double other, double other_work) noexcept {
+    return std::max({one, other, one_work + other_work});
+}
 
 void set_linear_price(LinearPriceNs price) {
     linear_price() = std::move(price);
@@ -331,9 +351,11 @@ struct StepPrices::Impl {
              std::int32_t rows, std::int32_t streams, double times, std::int32_t sides = 0) const {
         const auto dense = matrices ? matrices->over(rows) : std::nullopt;
         if (!dense) { return false; }
-        const double routed = pass.experts > 0 ? experts(pass, rows, streams, sides) : 0.0;
-        step.matrices += times * (*dense + routed);
-        step.experts += times * routed;
+        const Chain routed = pass.experts > 0 ? experts(pass, rows, streams, sides) : Chain{};
+        const double saved = pass.experts > 0 ? beside(pass, rows, routed) : 0.0;
+        step.matrices += times * (*dense + routed.seconds - saved);
+        step.experts += times * routed.seconds;
+        step.beside += times * saved;
         step.launches += times * launches(pass) * node;
         const double weights = routed_weights(pass);
         step.row_work += times * double(rows) * (pass.params + weights) / clocks_per_s();
@@ -344,13 +366,41 @@ struct StepPrices::Impl {
 
     [[nodiscard]] double clocks_per_s() const { return double(card.sms) * card.clock_hz; }
 
-    // The routed experts a call of `rows` rows reads, seconds. A call reads and decodes each once a
+    // Kernels that follow one another: their seconds, and what of them is work (joint_seconds).
+    struct Chain {
+        double seconds = 0;
+        double work    = 0;
+    };
+
+    // The matrices of `part` over `rows` rows. A price is a launch and a rate past it, so what
+    // twice the matrix takes more is the matrix's work.
+    [[nodiscard]] Chain part(const PassFacts& pass, MoePart of, std::int32_t rows) const {
+        const auto once  = part_of(pass, of, 1, card);
+        const auto one   = once ? once->over(rows) : std::nullopt;
+        const auto twice = one ? part_of(pass, of, 2, card)->over(rows) : std::nullopt;
+        if (!twice) { return {}; }
+        return {.seconds = *one, .work = std::clamp(*twice - *one, 0.0, *one)};
+    }
+
+    // What a pass saves by its shared expert beside `routed`, the experts of its rows. The router
+    // comes before the experts on their stream; the shared expert waits for neither.
+    [[nodiscard]] double beside(const PassFacts& pass, std::int32_t rows,
+                                const Chain& routed) const {
+        const Chain shared = part(pass, MoePart::Shared, rows);
+        if (shared.seconds <= 0) { return 0; }
+        const Chain router = part(pass, MoePart::Router, rows);
+        const double chain = router.seconds + routed.seconds;
+        return chain + shared.seconds -
+               joint_seconds(chain, router.work + routed.work, shared.seconds, shared.work);
+    }
+
+    // The routed experts a call of `rows` rows reads. A call reads and decodes each once a
     // tile of the rows routed to it, so they are priced as one matrix of them all over the rows of
     // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
     // asked at the powers of two beside their number: a price is a launch and a rate past it, and
     // every width of a round reads another number of them.
-    [[nodiscard]] double experts(const PassFacts& pass, std::int32_t rows, std::int32_t streams,
-                                 std::int32_t sides) const {
+    [[nodiscard]] Chain experts(const PassFacts& pass, std::int32_t rows, std::int32_t streams,
+                                std::int32_t sides) const {
         const double share =
             moe_read_fraction(pass, moe_chain_rows(rows / streams, sides), streams);
         const double read  = std::max(1.0, share * pass.experts);
@@ -371,8 +421,12 @@ struct StepPrices::Impl {
             static_cast<std::int64_t>(std::bit_floor(static_cast<std::uint64_t>(read)));
         const double few  = seconds(below);
         const double more = few > 0 ? seconds(2 * below) : 0;
-        return more > 0 ? std::lerp(few, more, read / double(below) - 1)
-                        : share * pass.expert_bytes / card.dram_bytes_per_s;
+        if (more <= 0) {
+            const double bytes = share * pass.expert_bytes / card.dram_bytes_per_s;
+            return {.seconds = bytes, .work = bytes};
+        }
+        const double all = std::lerp(few, more, read / double(below) - 1);
+        return {.seconds = all, .work = std::clamp((more - few) * read / double(below), 0.0, all)};
     }
 
     // A pass's matrices, its routed experts apart.
