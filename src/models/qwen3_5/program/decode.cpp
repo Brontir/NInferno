@@ -1593,6 +1593,13 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
                 request.judged_rounds += 1;
                 request.judged_accepted += static_cast<std::uint32_t>(accepted_i);
             }
+            if (keep_chains && stops && !copy_round && extent <= sequence.mtp_choice_count) {
+                ChainRound& kept = request.speculative_stats.chains.emplace_back();
+                kept.accepted    = static_cast<std::uint32_t>(accepted_i);
+                for (std::uint32_t i = 0; i < extent; ++i) {
+                    kept.chances.push_back(sequence.mtp_choices[i].probabilities[0]);
+                }
+            }
             request.speculative_stats.drafted_tokens += extent;
             request.speculative_stats.accepted_tokens += static_cast<std::uint32_t>(accepted_i);
             request.speculative_stats.side_drafted_tokens += side_count;

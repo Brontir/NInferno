@@ -57,6 +57,8 @@ constexpr std::string_view kInflightColumns = " ldg_peak ldg_peak_bytes";
 // The register-MMA rows' weight loads in flight after the schedule (schema 5; kernel_facts.py
 // SCHEMA_COLUMNS, sass_counts.py STREAM_FIELDS; #1196).
 constexpr std::string_view kStreamColumns = " wldg_peak wldg_peak_bytes wglb_waits wglb_gap";
+// A lone warp's chain of DRAM latencies after them (schema 6; sass_counts.py weight_chain; #1310).
+constexpr std::string_view kChainColumn = " wldg_chain";
 // The w4a8 section's producer warps' loop after the wait classes (kernel_facts.py
 // Family.producer, sass_counts.py PRODUCER_FIELDS; #613 PR-6).
 constexpr std::string_view kProducerColumns =
@@ -128,7 +130,8 @@ const SectionFamily* section_family(std::string_view name) {
 // What a snapshot's rows carry past the resources, by its columns line.
 // Resources: schema 1; Schedule: schema 4 (and every section's loop columns); ScheduleStreamed:
 // schema 5, the register-MMA rows with their weight loads in flight (#1196).
-enum class Columns { Resources, Schedule, ScheduleStreamed };
+// ScheduleChained: schema 6, those with a lone warp's chain of latencies (#1310).
+enum class Columns { Resources, Schedule, ScheduleStreamed, ScheduleChained };
 
 // The K loop's counts and the static schedule (schema 4) of a row, from `fields` at the loop's
 // first column; the pipe counts after them where `pipes`, and the wait classes where `waits`.
@@ -295,9 +298,10 @@ Snapshot parse(std::string_view text) {
             if (*columns != Columns::Resources)
                 f.loop = read_loop(fields, false, false, false, line);
             // Schema 5: the K loop's weight loads in flight a lane after the schedule (#1196).
-            if (*columns == Columns::ScheduleStreamed) {
+            if (*columns == Columns::ScheduleStreamed || *columns == Columns::ScheduleChained) {
                 StreamCounts w;
                 fields >> w.loads >> w.bytes >> w.waits >> w.gap;
+                if (*columns == Columns::ScheduleChained) fields >> w.chain.emplace();
                 if (!fields) {
                     throw std::runtime_error("kernel facts: malformed weight loads in flight: " +
                                              line);
@@ -328,6 +332,9 @@ Snapshot parse(std::string_view text) {
                     columns = Columns::Schedule;
                 else if (rest == std::string(kColumns) + std::string(kStreamColumns))
                     columns = Columns::ScheduleStreamed;
+                else if (rest == std::string(kColumns) + std::string(kStreamColumns) +
+                                     std::string(kChainColumn))
+                    columns = Columns::ScheduleChained;
                 else if (rest == kColumns.substr(0, kResourceColumnsLength))
                     columns = Columns::Resources;
                 else
@@ -432,21 +439,27 @@ std::string projection_sha256(std::string_view arch) {
     for (const auto& snapshot : embedded::kKernelFactsSnapshots) {
         if (snapshot.arch != arch) continue;
         // The global source line covers all ops, including unrelated expert kernels.
-        // Keep the build flags, compiler, section metadata and every dense fact row.
+        // Keep the build flags, compiler, section metadata and every dense fact row, but for the
+        // column of schema 6: it reads more out of the same kernels, and a race of theirs stays
+        // one of theirs.
         std::string kept;
-        bool dense = true; // the leading register-MMA section
+        bool dense   = true; // the leading register-MMA section
+        bool chained = false;
         auto text  = snapshot.text;
         while (!text.empty()) {
             const auto nl   = text.find('\n');
             const auto line = text.substr(0, nl);
             text.remove_prefix(nl == text.npos ? text.size() : nl + 1);
+            if (line.starts_with("columns ") && line.ends_with(kChainColumn)) { chained = true; }
             if (line.starts_with("family ")) {
+                chained           = false; // the sections after it have columns of their own
                 const auto family = line.substr(7);
                 dense = family == "mmq" || family == "w4a8" || family == "r8" || family == "vec" ||
                         family == "vecmma";
             }
             if (dense && !line.empty() && line.front() != '#' && !line.starts_with("source ")) {
-                kept.append(line);
+                const bool row = line.starts_with("rmma ") || line.starts_with("columns ");
+                kept.append(chained && row ? line.substr(0, line.rfind(' ')) : line);
                 kept += '\n';
             }
         }

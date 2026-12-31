@@ -179,7 +179,7 @@ struct ModelEntry;
     const std::set<std::string>& components, const GpuKey& gpu, const std::filesystem::path& label,
     std::string_view weights = {}, std::string_view quant = {}, std::string_view engine = {},
     std::string_view repo = {}, const std::optional<ProposalRows>& rows = {},
-    std::shared_ptr<const RoundFacts> facts = {});
+    std::shared_ptr<const RoundFacts> facts = {}, std::string_view model_type = {});
 
 // Why the tune at `tune` would not serve the artifact `artifact_id` on GPU class `gpu_class` (the
 // device's full class id, as resolve_speculation checks it; empty: the GPU is not checked, for a
