@@ -173,6 +173,8 @@ void launch_fp8_row_a8(int schedule, Epilogue epilogue, const GemmArgs& a, bool 
             return launch.template operator()<Fp8A8TmaMmaSchedule<128, 256, 128, 2, 4, 2, 1>>();
         if (schedule == 2)
             return launch.template operator()<Fp8A8TmaMmaSchedule<64, 64, 128, 2, 2, 3, 2>>();
+        if (schedule == 3)
+            return launch.template operator()<Fp8A8TmaMmaSchedule<32, 128, 128, 1, 4, 2, 2>>();
         throw std::invalid_argument("generic FP8 row tile: unknown schedule");
     };
     if (kernel_describe_target() != nullptr) return tile({});

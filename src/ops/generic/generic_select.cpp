@@ -716,16 +716,24 @@ int heuristic_w4a4(const Problem& p, std::int32_t tokens) {
 // The FP8 tile of a row-scaled weight. A call takes as many turns as its grid has times the CTAs
 // the SMs hold at once. The 64 x 64 tile, two an SM, steps through K twice as fast as the wider
 // ones and carries a quarter of the products: it runs the calls it takes no more turns for, and the
-// row counts the wider tiles do not divide. A turn of 256 rows is priced at 13/7 turns of 128:
-// twice the products for the same read of the activations.
+// row counts the wider tiles do not divide. Half of it is empty in a call of up to 32 tokens: once
+// its grid is above one CTA an SM such a call runs on 32 x 128, the same products in half the CTAs
+// (64 x 64 filled the seats of an RTX 4070 Ti SUPER at 8448 rows, and 128 rows more cost 36 -> 45
+// us). A turn of 256 rows is priced at 13/7 turns of 128: twice the products for the same read of
+// the activations.
 int heuristic_fp8_block(const Problem& p, std::int32_t tokens) {
     if (!fp8_row_scaled(p.qtype)) return 0;
-    const int rows   = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
-    const auto turns = [&](int schedule) {
+    const int rows  = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
+    const auto ctas = [&](int schedule) {
         const auto s = fp8_block_schedule_info(schedule);
-        return div_up(div_up(rows, s.block_n) * div_up(tokens, s.block_m), s.per_sm * sm_count());
+        return div_up(rows, s.block_n) * div_up(tokens, s.block_m);
     };
-    if (rows % fp8_block_schedule_info(0).block_n != 0 || turns(2) <= turns(0)) return 2;
+    const auto turns = [&](int schedule) {
+        return div_up(ctas(schedule), fp8_block_schedule_info(schedule).per_sm * sm_count());
+    };
+    if (rows % fp8_block_schedule_info(0).block_n != 0) return 2;
+    if (tokens <= fp8_block_schedule_info(3).block_m && ctas(2) > sm_count()) return 3;
+    if (turns(2) <= turns(0)) return 2;
     return rows % fp8_block_schedule_info(1).block_n == 0 && 13 * turns(1) <= 7 * turns(0) ? 1 : 0;
 }
 
@@ -2009,8 +2017,8 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
 }
 
 namespace {
-constexpr std::array<Fp8BlockScheduleInfo, 3> kFp8BlockSchedules{
-    {{128, 128, 1}, {128, 256, 1}, {64, 64, 2}}};
+constexpr std::array<Fp8BlockScheduleInfo, 4> kFp8BlockSchedules{
+    {{128, 128, 1}, {128, 256, 1}, {64, 64, 2}, {32, 128, 2}}};
 } // namespace
 
 int fp8_block_schedule_count() noexcept { return static_cast<int>(kFp8BlockSchedules.size()); }

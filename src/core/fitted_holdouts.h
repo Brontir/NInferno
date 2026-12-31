@@ -720,6 +720,12 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
          "all four boards are its fit: none left out; it names the fastest depth of every "
          "cell within the bench's 2 us clock",
          "docs/maintainer/decisions.md, decision 335")},
+    {kRouteRules, "heuristic_fp8_block: a call of up to 32 tokens",
+     Holdout::none(
+         "four FP8 shapes at 32 tokens, 32 x 128 against 64 x 64, on the same four boards",
+         "all four boards are its fit: none left out; the tile it names is within 2 us of "
+         "the faster one in all 16 cells",
+         "docs/maintainer/decisions.md, decision 335")},
     {kRouteRules, "heuristic_rmma: Q4_K tall tile", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: token tile ladder", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: stream regime tiles", h_speed_rule_edge},

@@ -963,6 +963,14 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "the turns; the 64 x 64 tile takes the calls of one or two turns (32 and 64 tokens); no "
      "held-out board",
      ""},
+    {"heuristic_fp8_block: a call of up to 32 tokens", Basis::Fitted, "generic_select.cpp",
+     "if (tokens <= fp8_block_schedule_info(3).block_m && ctas(2) > sm_count()) return 3;", 0,
+     "ad102:128sm, ad103:66sm, gb202:170sm, gb203:70sm",
+     "RTX 4090, RTX 4070 Ti SUPER, RTX 5090, RTX 5070 Ti",
+     "32 x 128 against 64 x 64 at 32 tokens, [9216,2048], [12288,2048], [2048,4096] and "
+     "[5120,6144]: 0.73 to 1.00 of the time where the 64 x 64 grid is above the SM count (9 "
+     "cells), 0.90 to 1.25 below it (7 cells); no held-out board",
+     ""},
     {"invariant_rmma: token tiles", Basis::Unknown, "generic_select.cpp",
      "const int n_tiles = tokens <= 8 ? 1 : 4;", 8, kUnknown, kUnknown,
      "eight tokens per CTA through T = 8, where decode batches live; 32 above, so a prefill chunk "

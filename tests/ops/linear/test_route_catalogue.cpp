@@ -156,7 +156,7 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlMmq, 1, one_schedule},
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
-    {Family::Fp8BlockMma, 3, fp8_block_schedules},
+    {Family::Fp8BlockMma, 4, fp8_block_schedules},
     {Family::RingMma, 3, generic::ring_schedule_count},
     {Family::WideMma, 1, generic::wide_schedule_count},
 };
