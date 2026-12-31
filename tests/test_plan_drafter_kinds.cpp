@@ -890,33 +890,13 @@ void test_drafter_kind_under_offload() {
     const auto offload              = pr::offload_price_of(moe, inputs);
     check(offload.has_value(), "the plan prices the offload");
     if (offload) {
-        const auto bounds = [](const ninferno::SpeculativeOptions& of) {
-            std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
-            for (const auto& bound : of.load) { out.emplace_back(bound.lanes, bound.draft_tokens); }
-            return out;
-        };
-        const auto served_by = [&](const pr::SpeculationSubject& by) {
-            return pr::served_speculation(by, ask.thinking, pr::per_request_of(ask, &by));
-        };
         pr::SpeculationSubject start = subject;
         (void)pr::price_offload(start, offload->first, offload->second);
-        const auto unpriced = served_by(subject), served = served_by(start);
-        const auto planned = pr::plan_model(moe, inputs).speculation.engine;
-        check(unpriced && served && bounds(unpriced->engine) != bounds(served->engine),
-              "the misses move the load bounds of this start");
-        const auto told = [&](const ninferno::SpeculativeOptions& of) {
-            std::string out = std::to_string(static_cast<int>(of.backend)) + ":" +
-                              std::to_string(of.draft_tokens);
-            for (const auto& [lanes, depth] : bounds(of)) {
-                out += " " + std::to_string(lanes) + ":" + std::to_string(depth);
-            }
-            return out;
-        };
-        check(served && planned.backend == served->engine.backend &&
-                  planned.draft_tokens == served->engine.draft_tokens &&
-                  bounds(planned) == bounds(served->engine),
-              "the plan reports the speculation that its start runs: " + told(planned) + ", not " +
-                  (served ? told(served->engine) : "none"));
+        const auto& priced = start.resolved->profile.joint_scale;
+        check(!priced.empty() && priced != subject.resolved->profile.joint_scale,
+              "the misses are in the joint rounds' prices");
+        check(pr::plan_model(moe, inputs).speculation.joint_scale == priced,
+              "the plan reports the prices that its start runs by");
     }
 }
 
