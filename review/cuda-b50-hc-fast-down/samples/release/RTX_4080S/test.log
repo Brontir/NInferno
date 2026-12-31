@@ -1,0 +1,172 @@
+NVIDIA GeForce RTX 4080 SUPER sms=80 seed=1856471 turns=36 depth=84
+occupancy T=1 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=1 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=1 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=1 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=1 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=1 mode=down arm=route edges=0
+PDL T=1 mode=down arm=w16 edges=0
+PDL T=1 mode=down arm=w8 edges=0
+PDL T=1 mode=down arm=w4 edges=0
+PDL T=1 mode=down arm=pair edges=0
+PDL T=1 mode=chain arm=route edges=0
+PDL T=1 mode=chain arm=w16 edges=0
+PDL T=1 mode=chain arm=w8 edges=0
+PDL T=1 mode=chain arm=w4 edges=0
+PDL T=1 mode=chain arm=pair edges=0
+scratch T=1 shared PASS
+T=1 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=2 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=2 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=2 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=2 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=2 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=2 mode=down arm=route edges=0
+PDL T=2 mode=down arm=w16 edges=0
+PDL T=2 mode=down arm=w8 edges=0
+PDL T=2 mode=down arm=w4 edges=0
+PDL T=2 mode=down arm=pair edges=0
+PDL T=2 mode=chain arm=route edges=0
+PDL T=2 mode=chain arm=w16 edges=0
+PDL T=2 mode=chain arm=w8 edges=0
+PDL T=2 mode=chain arm=w4 edges=0
+PDL T=2 mode=chain arm=pair edges=0
+scratch T=2 shared PASS
+T=2 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=3 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=3 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=3 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=3 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=3 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=3 mode=down arm=route edges=0
+PDL T=3 mode=down arm=w16 edges=0
+PDL T=3 mode=down arm=w8 edges=0
+PDL T=3 mode=down arm=w4 edges=0
+PDL T=3 mode=down arm=pair edges=0
+PDL T=3 mode=chain arm=route edges=0
+PDL T=3 mode=chain arm=w16 edges=0
+PDL T=3 mode=chain arm=w8 edges=0
+PDL T=3 mode=chain arm=w4 edges=0
+PDL T=3 mode=chain arm=pair edges=0
+scratch T=3 shared PASS
+T=3 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=4 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=4 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=4 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=4 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=4 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=4 mode=down arm=route edges=0
+PDL T=4 mode=down arm=w16 edges=0
+PDL T=4 mode=down arm=w8 edges=0
+PDL T=4 mode=down arm=w4 edges=0
+PDL T=4 mode=down arm=pair edges=0
+PDL T=4 mode=chain arm=route edges=0
+PDL T=4 mode=chain arm=w16 edges=0
+PDL T=4 mode=chain arm=w8 edges=0
+PDL T=4 mode=chain arm=w4 edges=0
+PDL T=4 mode=chain arm=pair edges=0
+scratch T=4 shared PASS
+T=4 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=5 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=5 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=5 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=5 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=5 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=5 mode=down arm=route edges=0
+PDL T=5 mode=down arm=w16 edges=0
+PDL T=5 mode=down arm=w8 edges=0
+PDL T=5 mode=down arm=w4 edges=0
+PDL T=5 mode=down arm=pair edges=0
+PDL T=5 mode=chain arm=route edges=0
+PDL T=5 mode=chain arm=w16 edges=0
+PDL T=5 mode=chain arm=w8 edges=0
+PDL T=5 mode=chain arm=w4 edges=0
+PDL T=5 mode=chain arm=pair edges=0
+scratch T=5 shared PASS
+T=5 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=6 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=6 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=6 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=6 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=6 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=6 mode=down arm=route edges=0
+PDL T=6 mode=down arm=w16 edges=0
+PDL T=6 mode=down arm=w8 edges=0
+PDL T=6 mode=down arm=w4 edges=0
+PDL T=6 mode=down arm=pair edges=0
+PDL T=6 mode=chain arm=route edges=0
+PDL T=6 mode=chain arm=w16 edges=0
+PDL T=6 mode=chain arm=w8 edges=0
+PDL T=6 mode=chain arm=w4 edges=0
+PDL T=6 mode=chain arm=pair edges=0
+scratch T=6 shared PASS
+T=6 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=7 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=7 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=7 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=7 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=7 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=7 mode=down arm=route edges=0
+PDL T=7 mode=down arm=w16 edges=0
+PDL T=7 mode=down arm=w8 edges=0
+PDL T=7 mode=down arm=w4 edges=0
+PDL T=7 mode=down arm=pair edges=0
+PDL T=7 mode=chain arm=route edges=0
+PDL T=7 mode=chain arm=w16 edges=0
+PDL T=7 mode=chain arm=w8 edges=0
+PDL T=7 mode=chain arm=w4 edges=0
+PDL T=7 mode=chain arm=pair edges=0
+scratch T=7 shared PASS
+T=7 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=8 name=route W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=8 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=8 name=w8 W=8 grid=32 resident=1 regs=151 smem=20928 local=0
+occupancy T=8 name=w4 W=4 grid=64 resident=3 regs=155 smem=20928 local=0
+occupancy T=8 name=pair W=8 grid=32 resident=1 regs=155 smem=8640 local=0
+PDL T=8 mode=down arm=route edges=0
+PDL T=8 mode=down arm=w16 edges=0
+PDL T=8 mode=down arm=w8 edges=0
+PDL T=8 mode=down arm=w4 edges=0
+PDL T=8 mode=down arm=pair edges=0
+PDL T=8 mode=chain arm=route edges=0
+PDL T=8 mode=chain arm=w16 edges=0
+PDL T=8 mode=chain arm=w8 edges=0
+PDL T=8 mode=chain arm=w4 edges=0
+PDL T=8 mode=chain arm=pair edges=0
+scratch T=8 shared PASS
+T=8 PASS 5 arms NT=1 bands=4 W=8
+occupancy T=12 name=route W=8 grid=64 resident=1 regs=151 smem=20928 local=0
+occupancy T=12 name=w16 W=16 grid=32 resident=1 regs=128 smem=20928 local=0
+occupancy T=12 name=w8 W=8 grid=64 resident=1 regs=151 smem=20928 local=0
+occupancy T=12 name=w4 W=4 grid=128 resident=3 regs=155 smem=20928 local=0
+occupancy T=12 name=pair W=8 grid=64 resident=1 regs=151 smem=20928 local=0
+PDL T=12 mode=down arm=route edges=0
+PDL T=12 mode=down arm=w16 edges=0
+PDL T=12 mode=down arm=w8 edges=0
+PDL T=12 mode=down arm=w4 edges=0
+PDL T=12 mode=down arm=pair edges=0
+PDL T=12 mode=chain arm=route edges=0
+PDL T=12 mode=chain arm=w16 edges=0
+PDL T=12 mode=chain arm=w8 edges=0
+PDL T=12 mode=chain arm=w4 edges=0
+PDL T=12 mode=chain arm=pair edges=0
+scratch T=12 shared PASS
+T=12 PASS 5 arms NT=1 bands=2 W=8
+occupancy T=16 name=route W=8 grid=64 resident=1 regs=151 smem=20928 local=0
+occupancy T=16 name=w16 W=16 grid=32 resident=1 regs=128 smem=20928 local=0
+occupancy T=16 name=w8 W=8 grid=64 resident=1 regs=151 smem=20928 local=0
+occupancy T=16 name=w4 W=4 grid=128 resident=3 regs=155 smem=20928 local=0
+occupancy T=16 name=pair W=8 grid=64 resident=1 regs=151 smem=20928 local=0
+PDL T=16 mode=down arm=route edges=0
+PDL T=16 mode=down arm=w16 edges=0
+PDL T=16 mode=down arm=w8 edges=0
+PDL T=16 mode=down arm=w4 edges=0
+PDL T=16 mode=down arm=pair edges=0
+PDL T=16 mode=chain arm=route edges=0
+PDL T=16 mode=chain arm=w16 edges=0
+PDL T=16 mode=chain arm=w8 edges=0
+PDL T=16 mode=chain arm=w4 edges=0
+PDL T=16 mode=chain arm=pair edges=0
+scratch T=16 shared PASS
+T=16 PASS 5 arms NT=1 bands=2 W=8
+PASS all 10 widths

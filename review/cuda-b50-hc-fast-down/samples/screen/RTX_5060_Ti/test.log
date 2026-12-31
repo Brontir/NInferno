@@ -1,0 +1,250 @@
+NVIDIA GeForce RTX 5060 Ti sms=36 seed=151171 turns=20 depth=83
+occupancy T=1 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=1 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=1 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=1 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=1 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=1 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=1 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=1 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=1 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=1 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=1 mode=down arm=route edges=82
+PDL T=1 mode=down arm=w4 edges=82
+PDL T=1 mode=down arm=w8 edges=82
+PDL T=1 mode=down arm=w16 edges=82
+PDL T=1 mode=down arm=fixed4 edges=82
+PDL T=1 mode=down arm=banks4 edges=82
+PDL T=1 mode=down arm=direct4 edges=82
+PDL T=1 mode=down arm=fixed8 edges=82
+PDL T=1 mode=down arm=banks8 edges=82
+PDL T=1 mode=down arm=direct8 edges=82
+PDL T=1 mode=chain arm=route edges=165
+PDL T=1 mode=chain arm=w4 edges=165
+PDL T=1 mode=chain arm=w8 edges=165
+PDL T=1 mode=chain arm=w16 edges=165
+PDL T=1 mode=chain arm=fixed4 edges=165
+PDL T=1 mode=chain arm=banks4 edges=165
+PDL T=1 mode=chain arm=direct4 edges=165
+PDL T=1 mode=chain arm=fixed8 edges=165
+PDL T=1 mode=chain arm=banks8 edges=165
+PDL T=1 mode=chain arm=direct8 edges=165
+T=1 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=2 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=2 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=2 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=2 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=2 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=2 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=2 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=2 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=2 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=2 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=2 mode=down arm=route edges=82
+PDL T=2 mode=down arm=w4 edges=82
+PDL T=2 mode=down arm=w8 edges=82
+PDL T=2 mode=down arm=w16 edges=82
+PDL T=2 mode=down arm=fixed4 edges=82
+PDL T=2 mode=down arm=banks4 edges=82
+PDL T=2 mode=down arm=direct4 edges=82
+PDL T=2 mode=down arm=fixed8 edges=82
+PDL T=2 mode=down arm=banks8 edges=82
+PDL T=2 mode=down arm=direct8 edges=82
+PDL T=2 mode=chain arm=route edges=248
+PDL T=2 mode=chain arm=w4 edges=248
+PDL T=2 mode=chain arm=w8 edges=248
+PDL T=2 mode=chain arm=w16 edges=248
+PDL T=2 mode=chain arm=fixed4 edges=248
+PDL T=2 mode=chain arm=banks4 edges=248
+PDL T=2 mode=chain arm=direct4 edges=248
+PDL T=2 mode=chain arm=fixed8 edges=248
+PDL T=2 mode=chain arm=banks8 edges=248
+PDL T=2 mode=chain arm=direct8 edges=248
+T=2 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=3 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=3 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=3 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=3 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=3 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=3 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=3 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=3 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=3 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=3 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=3 mode=down arm=route edges=82
+PDL T=3 mode=down arm=w4 edges=82
+PDL T=3 mode=down arm=w8 edges=82
+PDL T=3 mode=down arm=w16 edges=82
+PDL T=3 mode=down arm=fixed4 edges=82
+PDL T=3 mode=down arm=banks4 edges=82
+PDL T=3 mode=down arm=direct4 edges=82
+PDL T=3 mode=down arm=fixed8 edges=82
+PDL T=3 mode=down arm=banks8 edges=82
+PDL T=3 mode=down arm=direct8 edges=82
+PDL T=3 mode=chain arm=route edges=248
+PDL T=3 mode=chain arm=w4 edges=248
+PDL T=3 mode=chain arm=w8 edges=248
+PDL T=3 mode=chain arm=w16 edges=248
+PDL T=3 mode=chain arm=fixed4 edges=248
+PDL T=3 mode=chain arm=banks4 edges=248
+PDL T=3 mode=chain arm=direct4 edges=248
+PDL T=3 mode=chain arm=fixed8 edges=248
+PDL T=3 mode=chain arm=banks8 edges=248
+PDL T=3 mode=chain arm=direct8 edges=248
+T=3 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=4 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=4 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=4 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=4 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=4 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=4 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=4 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=4 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=4 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=4 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=4 mode=down arm=route edges=82
+PDL T=4 mode=down arm=w4 edges=82
+PDL T=4 mode=down arm=w8 edges=82
+PDL T=4 mode=down arm=w16 edges=82
+PDL T=4 mode=down arm=fixed4 edges=82
+PDL T=4 mode=down arm=banks4 edges=82
+PDL T=4 mode=down arm=direct4 edges=82
+PDL T=4 mode=down arm=fixed8 edges=82
+PDL T=4 mode=down arm=banks8 edges=82
+PDL T=4 mode=down arm=direct8 edges=82
+PDL T=4 mode=chain arm=route edges=248
+PDL T=4 mode=chain arm=w4 edges=248
+PDL T=4 mode=chain arm=w8 edges=248
+PDL T=4 mode=chain arm=w16 edges=248
+PDL T=4 mode=chain arm=fixed4 edges=248
+PDL T=4 mode=chain arm=banks4 edges=248
+PDL T=4 mode=chain arm=direct4 edges=248
+PDL T=4 mode=chain arm=fixed8 edges=248
+PDL T=4 mode=chain arm=banks8 edges=248
+PDL T=4 mode=chain arm=direct8 edges=248
+T=4 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=5 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=5 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=5 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=5 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=5 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=5 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=5 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=5 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=5 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=5 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=5 mode=down arm=route edges=82
+PDL T=5 mode=down arm=w4 edges=82
+PDL T=5 mode=down arm=w8 edges=82
+PDL T=5 mode=down arm=w16 edges=82
+PDL T=5 mode=down arm=fixed4 edges=82
+PDL T=5 mode=down arm=banks4 edges=82
+PDL T=5 mode=down arm=direct4 edges=82
+PDL T=5 mode=down arm=fixed8 edges=82
+PDL T=5 mode=down arm=banks8 edges=82
+PDL T=5 mode=down arm=direct8 edges=82
+PDL T=5 mode=chain arm=route edges=248
+PDL T=5 mode=chain arm=w4 edges=248
+PDL T=5 mode=chain arm=w8 edges=248
+PDL T=5 mode=chain arm=w16 edges=248
+PDL T=5 mode=chain arm=fixed4 edges=248
+PDL T=5 mode=chain arm=banks4 edges=248
+PDL T=5 mode=chain arm=direct4 edges=248
+PDL T=5 mode=chain arm=fixed8 edges=248
+PDL T=5 mode=chain arm=banks8 edges=248
+PDL T=5 mode=chain arm=direct8 edges=248
+T=5 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=6 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=6 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=6 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=6 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=6 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=6 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=6 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=6 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=6 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=6 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=6 mode=down arm=route edges=82
+PDL T=6 mode=down arm=w4 edges=82
+PDL T=6 mode=down arm=w8 edges=82
+PDL T=6 mode=down arm=w16 edges=82
+PDL T=6 mode=down arm=fixed4 edges=82
+PDL T=6 mode=down arm=banks4 edges=82
+PDL T=6 mode=down arm=direct4 edges=82
+PDL T=6 mode=down arm=fixed8 edges=82
+PDL T=6 mode=down arm=banks8 edges=82
+PDL T=6 mode=down arm=direct8 edges=82
+PDL T=6 mode=chain arm=route edges=248
+PDL T=6 mode=chain arm=w4 edges=248
+PDL T=6 mode=chain arm=w8 edges=248
+PDL T=6 mode=chain arm=w16 edges=248
+PDL T=6 mode=chain arm=fixed4 edges=248
+PDL T=6 mode=chain arm=banks4 edges=248
+PDL T=6 mode=chain arm=direct4 edges=248
+PDL T=6 mode=chain arm=fixed8 edges=248
+PDL T=6 mode=chain arm=banks8 edges=248
+PDL T=6 mode=chain arm=direct8 edges=248
+T=6 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=7 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=7 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=7 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=7 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=7 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=7 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=7 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=7 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=7 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=7 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=7 mode=down arm=route edges=82
+PDL T=7 mode=down arm=w4 edges=82
+PDL T=7 mode=down arm=w8 edges=82
+PDL T=7 mode=down arm=w16 edges=82
+PDL T=7 mode=down arm=fixed4 edges=82
+PDL T=7 mode=down arm=banks4 edges=82
+PDL T=7 mode=down arm=direct4 edges=82
+PDL T=7 mode=down arm=fixed8 edges=82
+PDL T=7 mode=down arm=banks8 edges=82
+PDL T=7 mode=down arm=direct8 edges=82
+PDL T=7 mode=chain arm=route edges=248
+PDL T=7 mode=chain arm=w4 edges=248
+PDL T=7 mode=chain arm=w8 edges=248
+PDL T=7 mode=chain arm=w16 edges=248
+PDL T=7 mode=chain arm=fixed4 edges=248
+PDL T=7 mode=chain arm=banks4 edges=248
+PDL T=7 mode=chain arm=direct4 edges=248
+PDL T=7 mode=chain arm=fixed8 edges=248
+PDL T=7 mode=chain arm=banks8 edges=248
+PDL T=7 mode=chain arm=direct8 edges=248
+T=7 PASS 10 arms NT=1 bands=2 W=8
+occupancy T=8 name=route W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=8 name=w4 W=4 grid=64 resident=3 regs=166 smem=20928 local=0
+occupancy T=8 name=w8 W=8 grid=32 resident=1 regs=166 smem=20928 local=0
+occupancy T=8 name=w16 W=16 grid=16 resident=1 regs=128 smem=20928 local=0
+occupancy T=8 name=fixed4 W=4 grid=64 resident=3 regs=168 smem=8256 local=0
+occupancy T=8 name=banks4 W=4 grid=64 resident=3 regs=167 smem=10688 local=0
+occupancy T=8 name=direct4 W=4 grid=64 resident=2 regs=182 smem=8640 local=0
+occupancy T=8 name=fixed8 W=8 grid=32 resident=1 regs=166 smem=8256 local=0
+occupancy T=8 name=banks8 W=8 grid=32 resident=1 regs=166 smem=10688 local=0
+occupancy T=8 name=direct8 W=8 grid=32 resident=1 regs=175 smem=8640 local=0
+PDL T=8 mode=down arm=route edges=82
+PDL T=8 mode=down arm=w4 edges=82
+PDL T=8 mode=down arm=w8 edges=82
+PDL T=8 mode=down arm=w16 edges=82
+PDL T=8 mode=down arm=fixed4 edges=82
+PDL T=8 mode=down arm=banks4 edges=82
+PDL T=8 mode=down arm=direct4 edges=82
+PDL T=8 mode=down arm=fixed8 edges=82
+PDL T=8 mode=down arm=banks8 edges=82
+PDL T=8 mode=down arm=direct8 edges=82
+PDL T=8 mode=chain arm=route edges=248
+PDL T=8 mode=chain arm=w4 edges=248
+PDL T=8 mode=chain arm=w8 edges=248
+PDL T=8 mode=chain arm=w16 edges=248
+PDL T=8 mode=chain arm=fixed4 edges=248
+PDL T=8 mode=chain arm=banks4 edges=248
+PDL T=8 mode=chain arm=direct4 edges=248
+PDL T=8 mode=chain arm=fixed8 edges=248
+PDL T=8 mode=chain arm=banks8 edges=248
+PDL T=8 mode=chain arm=direct8 edges=248
+T=8 PASS 10 arms NT=1 bands=2 W=8
+PASS all 8 widths
