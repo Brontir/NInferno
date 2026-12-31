@@ -14764,7 +14764,13 @@ chosen for the drafter and which plain decode keeps when it takes over.
 With the flag, the choice included: 8 of the 722 starts below 8,192 tokens before, none now, and 22 instead of 60 with a drafter on less than
 half of plain decode's context. Without the flag none of 256 starts changes, eight files on eight boards at 1, 2, 4 and 8 requests.
 
-**On a board.** Real starts of Qwen3.6 35B UD-IQ2_XXS on an RTX 4070 Ti at two requests, 704 to 1,088 MiB kept free in seven steps. The old server drafted at 704 and 768 on 8,192 tokens and decoded plainly from 832 on; the new one drafts at 704. Where both decode plainly the context is as long as before from 960 on, and 62,720 and 55,104 tokens instead of 28,736 and 22,144 at 832 and 896; at 768 it is 71,424 without the drafter. Where the drafter has room nothing moves: with 640 MiB kept free 387.6 and 587.2 tokens a second at one and two chats before, 387.7 and 587.6 now.
+**On a board.** Real starts of Qwen3.6 35B UD-IQ2_XXS on an RTX 4070 Ti at two requests.
+
+- With another program really holding 640 to 1,152 MiB, six steps, the server serves the same before and after: plain decode, 57,536 to 1,024
+  tokens. Its rule had turned the drafter away already. For this file the change is the plan's word, not the server's.
+- With the same sizes kept free by the flag the choice counts them now. At 704 and 768 MiB: DFlash 7 on 8,192 tokens before, plain decode on 81,344
+  and 88,704 now; at 832 and 896, 28,736 and 22,144 before, 88,704 now; from 960 on as long or longer. At 640 MiB it is a trade: DFlash 7 on 17,088
+  tokens at 388 tokens a second before, plain decode on 77,888 now at about 260. The choice makes the same trade on a board that is smaller by as much.
 
 **What it costs.** It turns back one measured case that was kept on purpose: Qwen3.8 27B UD-IQ4_XS on an RTX 5070 Ti at eight requests, 463 tokens a second in 5,760 tokens for all of them, 279 in 60,096. A chat ends there at 5,760 tokens; `--spec mtp` keeps the drafter.
 
