@@ -27,6 +27,7 @@ namespace ninferno::runtime {
 class PromptBox {
 public:
     virtual ~PromptBox() = default;
+    [[nodiscard]] virtual std::span<const TokenId> token_ids() const noexcept = 0;
 };
 
 struct PreparedBox {
