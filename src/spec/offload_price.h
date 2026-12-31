@@ -21,8 +21,8 @@ struct OffloadMisses {
 inline constexpr OffloadMisses kOffloadMisses{0.51, 2.4};
 // The growth with the requests, and the further rows of a request: drafts, half of which are not
 // what the target answers, route to experts that the cache holds less often.
-inline constexpr double kOffloadMissStreams = 0.326;
-inline constexpr double kOffloadMissAdded = 0.709;
+inline constexpr double kOffloadMissStreams    = 0.326;
+inline constexpr double kOffloadMissAdded      = 0.709;
 inline constexpr double kOffloadMissAddedPower = 0.908; // times the model's
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.

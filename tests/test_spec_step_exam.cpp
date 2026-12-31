@@ -958,7 +958,7 @@ void exam_misses(bool full) {
                    .held    = row.at("held").get<double>(),
                    .missed  = row.at("missed").get<double>(),
                    .streams = row.at("streams").get<std::int32_t>()};
-        const auto rows = row.at("rows").get<std::int32_t>();
+        const auto rows   = row.at("rows").get<std::int32_t>();
         const double pick = row.at("used").get<double>() / row.at("experts").get<double>();
         c.added           = 1 - sp::moe_call_spread(pick, 1, c.streams) /
                           sp::moe_call_spread(pick, rows, c.streams);
