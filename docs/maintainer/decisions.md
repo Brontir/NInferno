@@ -9822,7 +9822,7 @@ Beside a companion the rounds leave the duel next to nothing. Without one it sti
 
 A start took 15 to 41 of its hundred turns again, waited 0.16 to 0.35 s in all for the pace, and left none to two calls to the next start (eight in the six starts, so 15 calls were timed in all six). The five calls that still differ are not the timer's: two starts on the quiet board differ in four of the 21 as well (routes within 1 to 2 % of each other, which a lead over the call's own route does not order among themselves), and the head's two routes lie as far apart as a winner has to lead, 2 %, which under a load is nothing (decision 206). On the quiet boards the pace costs a row of 0.2 ms beside every row timed: 76 calls of Qwen3.8-27B on an RTX 3090 take 1.1 s where they took 0.8, one turn of 288 was taken again in two starts of four, and no call was left; an RTX 4090 and an RTX 5090 took no turn again.
 
-The pace is not proof against another program on the board. Beside copies in video memory that took half of the RTX 2080 Ti's time (the device test's other work, run beside three starts of the server), the turns taken again left only 65 to 85 of 300 to 420 rows lengthened, which the rule of decision 125 (a fifth) calls busy in one start of three. But 14 to 18 of the 21 duels lost the pace, and the three or four that kept one were timed 1.4 to 1.9 times too long, one route more than another, with another winner than the quiet board's in two: the pace they kept was the other program's. So the share of duels off the pace is a second sign of a busy board: over a fifth, and the start keeps nothing. The hot board alone lost the pace in two duels of 21 at most.
+The pace is not proof against another program on the board. Beside copies in video memory that took half of the RTX 2080 Ti's time (the device test's other work, run beside three starts of the server), the turns taken again left only 65 to 85 of 300 to 420 rows lengthened, which the rule of decision 125 (a fifth) calls busy in one start of three. But 14 to 18 of the 21 duels lost the pace, and the three or four that kept one were timed 1.4 to 1.9 times too long, one route more than another, with another winner than the quiet board's in two: the pace they kept was the other program's. So the share of duels off the pace is a second sign of a busy board: over a fifth, and the start keeps nothing. The hot board alone lost the pace in two duels of 21 at most. A program that loads the board evenly, in periods much shorter than a row, is not seen at all, since the start does not know the quiet pace; in nine of nine such starts on an RTX 5090 the winner was the quiet board's (#2349).
 
 **What a first start spends on its timing.** Seconds from the launch of `ninferno-serve` to the answer of a first short request (Qwen3.8-27B UD-Q4_K_S with its drafter, default flags, every first start on an empty cache of its own, the arms in turn, two rounds; master is the branch's merge base 0ddafe777):
 
@@ -13725,6 +13725,69 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
+
+## 320. A token convicts `fast` only where the model does not stand on an edge, and a release run asks every family for it (30.12, Qwen4 35B, Gemma 4 26B and Qwen3.6 35B on an RTX 5090, against llama.cpp)
+
+**Question.** A start pairs `fast` activations with a narrow KV format, and nothing scored the two together. A mean hides one wrong token among thousands: Gemma 4 12B wrote an audio marker into a list of rivers (#2279).
+A test that reports the worst token would have found it. But what does one bad token prove?
+
+**Measured.** About 1600 tokens a model, each model's own `exact` answers to five prompts, the same token ids in llama.cpp a956a852c. The figure is the mean change of a token's log probability in nats at open places,
+where `exact` gives the token p < 0.9:
+
+| | KV format changed, ours under `exact` | the same in llama.cpp | round width changed, ours under `fast` | batch width in llama.cpp |
+|---|---:|---:|---:|---:|
+| Qwen4 35B UD-Q4_K_M | 0.25 | 0.25 | 0.27 | 0.27 |
+| Gemma 4 26B UD-Q4_K_XL | 0.22 | 0.30 | 0.21 | 0.22 |
+| Qwen3.6 35B UD-IQ3_XXS | 0.06 | 0.06 | 0.07 | 0.05 |
+
+The disturbance is `fp8` against `int8` for the two Qwens, `fp8` against `bf16` for Gemma and F16 against Q8_0 in llama.cpp. So Qwen4 and Gemma 26B amplify a small difference three to four times as much as Qwen3.6, in
+either engine. Some of their tokens stand on an edge. At one place of a Qwen4 UD-IQ3_XXS answer llama.cpp gives the same token anything from p = 0.98 to p = 0.09, on the same file and text, by its batch width and KV
+format alone (#2297).
+
+**Decision.** `ninferno_fast_against_exact_real_test` takes `exact`'s own greedy answers. At each token `fast` names the one it would take, with every KV format, and `exact` scores it. The worst may lie 3 nats under
+`exact`'s best. A place is left out, and printed with its figures, where
+
+- `exact` with another KV format puts the token more than 1 nat elsewhere, or
+- the token is over 3 nats, but `fast` takes `exact`'s own at a round of 2, 4 or 8 tokens.
+
+At most one token in a hundred may be left out of a text. Two edges at which `fast` is wrong at one and the same width alone fail the test: that is a kernel. A text without a judged token over 1 nat says that it judged
+nothing.
+
+`ninferno_cache_paths_real_test` sends each conversation down four paths: computed, from the cache on the card, back from the host, after a preemption. Under `exact` the answers are equal byte for byte. Under `fast` the first
+token that differs is judged by the first rule; one in ten may be left out, or one of fewer than ten, never all of them. The KLD tool and the measurement kit report the worst token too, and the kit scores the pair a default start takes.
+
+**What it cannot see.** A single wrong token of a kernel that is wrong at one width only. The operators' tests against FP64 references at every width are for that.
+
+**Seven families on an RTX 5090 (31.12).** Fast against exact: 1565 to 1600 tokens a KV format, the worst one in nats under `exact`'s best. Four paths: every answer took its path, and the largest gap of the first token that differs from the cold answer. KLD: raw text, about 100 to 260 thousand tokens of the kit's corpus, `fast` against `exact`, both with a BF16 KV, and beside it what `exact` with an FP8 KV makes:
+
+| | the worst token of `fast`, by KV format | left out | four paths, the largest gap | mean KLD of `fast`, its worst token | the same for an FP8 KV |
+|---|---|---:|---:|---:|---:|
+| Qwen4 35B UD-IQ3_XXS | bf16 2.63, fp8 2.25, int8 0.75 | 3 | 1.13 | | |
+| Qwen3.8 27B NVFP4 | nvfp4 1.50, k8v4 0.63, bf16 and int8 0.38, fp8 0.25 | 0 | 0.50 | 0.0171, 15.6 | 0.0011, 17.4 |
+| Gemma 4 26B UD-Q4_K_XL | fp8 1.63, bf16 1.25 | 0 | 0.75 | 0.55, 29.9 | 0.42, 27.5 |
+| Nemotron 3.5 Lightning NVFP4 | bf16 1.25, fp8 0.63 | 0 | 0.38 | 0.0024, 7.9 | 0.0056, 13.1 |
+| gpt-oss 20B MXFP4 | fp8 0.50, bf16 0.38 | 0 | 0.38 | 0.0447, 9.8 | 0.0442, 12.5 |
+| Inkling 2 Mini Q4_K_M | bf16 0.50 | 0 | 0.50 | | |
+| Muse Glimmer 1.5 NVFP4 | bf16 and fp8 0.25 | 0 | 0.25 | 0.0165, 9.6 | 0.0008, 4.2 |
+
+Raw text judges a model only where it reads raw text well. gpt-oss moves as far for an FP8 KV as for `fast`. So does Gemma 4: it is tuned to talk, and plain text says nothing of its answers (decision 135). For these two the
+two tests are the measure. gpt-oss's figures are from an RTX 5070 Ti, Gemma's from an RTX 4090.
+
+**What four bits buy.** Two of these files read a prompt with four-bit activations on RTX 50, Qwen3.8 27B NVFP4 and Muse Glimmer 1.5, and their mean stands out, as that of Qwen3.6 35B NVFP4 does (0.022, decision 335). For Glimmer
+the prompt's activations are all of it: with them in 16 bits (`--prefill-route a16`) the rest of `fast` gives 0.0004, with 99.4 % of the top tokens the same. RTX 5090, one request, no drafter, the first token of new prompts, the median of seven, ms:
+
+| | mean KLD | top-1 | 2,260 tokens | 8,562 tokens |
+|---|---:|---:|---:|---:|
+| `fast`, four bits | 0.0165 | 95.0 % | 260 | 1,016 |
+| `fast --prefill-route a16` | 0.0004 | 99.4 % | 933 | 3,559 |
+| `exact` | the reference | | 1,013 | 3,822 |
+
+`fast` keeps the four bits: they read a prompt 3.5 times as fast. Who wants the reference has `exact`.
+
+**Refuted on the way.** That `fast`'s 8-bit activations make Qwen4 rough: with every weight at 16 bits 0.23 of its 0.27 nats remain, and no part of the model takes the spread away. That its 3-bit file does: UD-IQ3_XXS
+moves by 0.15, less than UD-Q4_K_M.
+
+**What would reverse it.** A family on which `exact` holds everywhere and `fast` still has edges: then they are ours.
 
 ## 321. A prompt's experts on the 16-bit tile take its columns by the rows an expert has, and the codebook formats in fragment order stay on it (30.12, prompts of 64 to 21,700 tokens on six boards, one layer in seven formats on two)
 
