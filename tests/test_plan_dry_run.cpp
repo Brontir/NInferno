@@ -2253,6 +2253,88 @@ void test_start_widens_a_narrowed_chunk() {
     }
 }
 
+// What a user keeps free (--kv-auto-headroom-mib) is kept free of every row of the table: a file
+// whose start has no room beside it is no pick (#2343: UD-IQ2_M of Qwen3.6-35B-A3B on an RTX 4070
+// Ti with 1,280 MiB kept free, "32,768 tokens for each" and refused at the start).
+void test_rows_count_kept_memory() {
+    pr::PlanSourceFacts facts;
+    facts.model                      = qwen27b(15 * kGiB);
+    const rt::PlanDeviceFacts device = card(24, 89);
+    std::vector<pr::QuantListing> listing;
+    for (int i = 0; i < 12; ++i) {
+        listing.push_back({.quant  = "F" + std::to_string(i),
+                           .format = "gguf",
+                           .bytes  = static_cast<std::uint64_t>((17.5 + 0.5 * i) * kGiB),
+                           .bits   = 5});
+    }
+    std::uint64_t last_pick = 0;
+    for (const std::uint64_t kept : {0ULL, 1ULL, 2ULL, 3ULL}) {
+        pr::DryRunInputs inputs;
+        inputs.device                 = device;
+        inputs.gpu                    = pr::gpu_key_of(device);
+        const pr::LaunchPlanOptions o = pr::launch_options({.max_concurrency = 2, .spec = "none"});
+        inputs.options                = o.options;
+        inputs.ask                    = o.ask;
+        if (kept != 0) {
+            inputs.options.kv_capacity = ninferno::KvCapacityPolicy::automatic(kept * kGiB);
+        }
+        const pr::QuantPlan plan = pr::plan_quants(facts, listing, inputs);
+        const std::string at     = " with " + std::to_string(kept) + " GiB kept free";
+        for (const pr::QuantRow& row : plan.rows) {
+            check(row.fit.state != rt::QuantFitState::Own || row.planned.plan.fits,
+                  row.listing.quant + at + ": a context for each and no start");
+        }
+        check(plan.pick.has_value(), "a pick" + at);
+        if (!plan.pick) { continue; }
+        const pr::QuantRow& pick = plan.rows[plan.pick->index];
+        check(pick.planned.plan.fits, "the pick starts" + at);
+        check(last_pick == 0 || pick.weight_bytes < last_pick, "a smaller file" + at);
+        last_pick = pick.weight_bytes;
+    }
+}
+
+// Under --max-context-cap the floor is the cap: a drafter that cuts the context below it gives way
+// where plain decode holds it, as below 8,192 tokens elsewhere (decision 353).
+void test_capped_context_before_drafter() {
+    pr::PlanSourceFacts facts;
+    facts.model                   = qwen27b(15 * kGiB);
+    facts.shape.hidden_size       = 5120;
+    facts.shape.num_hidden_layers = 64;
+    facts.shape.vocab_size        = 248320;
+    facts.shape.builtin_mtp       = true;
+    facts.shape.active_params     = 27e9;
+    int drafted = 0, gave_way = 0;
+    for (int step = 0; step < 120; ++step) {
+        pr::DryRunInputs inputs;
+        inputs.device            = card(24, 89);
+        inputs.device.free_bytes = 15 * kGiB + static_cast<std::uint64_t>(step) * 32 * (1U << 20);
+        inputs.gpu               = pr::gpu_key_of(inputs.device);
+        inputs.gpu.streams       = 2;
+        const pr::SpeculationSubject subject = pr::planned_subject(
+            pr::PlannedTarget{.repo = "unsloth/Qwen3.8-27B-GGUF", .facts = facts, .gguf = true},
+            inputs.gpu);
+        const auto plan = [&](const std::string& spec) {
+            pr::DryRunInputs at = inputs;
+            const pr::LaunchPlanOptions o =
+                pr::launch_options({.max_concurrency = 2, .spec = spec});
+            at.options = o.options;
+            at.ask     = o.ask;
+            at.subject = &subject;
+            return pr::plan_model(facts, pr::under_context_cap(at, 4096));
+        };
+        const pr::PlannedSpeculation bare = plan("none"), served = plan("auto");
+        const auto* without = bare.plan.chosen();
+        const auto* with    = served.plan.chosen();
+        if (without == nullptr || without->rung.survival) { continue; }
+        check(with != nullptr && !with->rung.survival,
+              "a drafter cut a capped context, step " + std::to_string(step));
+        const bool drafts = served.speculation.engine.backend != ninferno::SpeculativeBackend::None;
+        ++(drafts ? drafted : gave_way);
+    }
+    std::cout << "capped at 4,096: " << drafted << " draft, " << gave_way << " gave way\n";
+    check(drafted > 0 && gave_way > 0, "both sides of the edge");
+}
+
 // Speculation by default in the quantization pick (#1437): under --spec auto, where the rule's
 // largest decodes plainly at the asked streams while a quantization of its tier drafts there, the
 // pick is the largest that drafts, and the rule says so; where none drafts, the largest stands.
@@ -4280,6 +4362,8 @@ int main() {
     test_choice_activations();
     test_launch_ceiling();
     test_launch_takes_ceiling();
+    test_rows_count_kept_memory();
+    test_capped_context_before_drafter();
     test_rule_line_names_longer_pools();
     test_start_widens_a_narrowed_chunk();
     test_properties();
