@@ -38,7 +38,7 @@ NOTE = ("us: the least median time of one layer's sparse attention in a prompt's
         "`keys`, 16 query heads, the rows' choices far apart, int8's alike (ninferno_qwen4_qsa_test --bench-prefill); "
         "fit_qwen4_prompt.py")
 GENERATIONS = {86: "ga10x", 89: "ada", 120: "gb20x"}
-STORAGES = {"bf16": ("BFloat16", 64), "int8": ("Int8Group64", 128), "fp8": ("Fp8E4M3Row256", 128)}
+STORAGES = {"bf16": ("BFloat16", 128), "int8": ("Int8Group64", 128), "fp8": ("Fp8E4M3Row256", 128)}
 HEADS, OWN = 16, 2052
 
 
