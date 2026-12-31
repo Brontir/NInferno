@@ -14923,6 +14923,9 @@ all, two servers each. For eight requests the start takes one-byte rows before a
 | 4 | 322.0, 327.4 | 337.0, 343.7 |
 | 8 | 467.2, 468.3 | 512.2, 514.9 |
 
+Two more on the same board, the mean of two servers each, at 1 / 2 / 4 / 8 requests: Gemma 4 26B-A4B UD-IQ2_XXS (`mtp:4`) 240 / 342 / 436 / 535 → 251 / 351 / 460 / 567,
+E4B Q4_K_M (`mtp:5`, BF16 rows before) 232 / 385 / 590 / 753 → 242 / 407 / 628 / 822.
+
 RTX 30 runs what it ran: its nine kernels in `prompt.cu` are the same machine code, command by command. A first version was not (the address of a tile
 taken by a remainder, not by a bit) and took 0.3 to 1.1 % longer over a full layer on the RTX 3060.
 
