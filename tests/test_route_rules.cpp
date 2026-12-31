@@ -905,7 +905,7 @@ const std::vector<NotRule>& not_rules() {
         {"generic_volta_hmma.cuh", "kMin", 11,
          "a template parameter of a kernel (does the codec carry a min)"},
         {"generic_volta_hmma.cuh", "kWarpRows", 1, "a kernel's rows per warp (a tile shape)"},
-        {"generic_w4a4.cuh", "kSharedBytes", 1, "a kernel's shared memory use (counted)"},
+        {"generic_tile_finish.cuh", "kSharedBytes", 1, "a kernel's shared memory use (counted)"},
         {"generic_w4a8.cuh", "kBufferBytes", 1, "a kernel's shared buffer size"},
         {"generic_w4a8.cuh", "kBytes", 3, "a kernel's layout size in bytes (counted)"},
         {"generic_w4a8.cuh", "kGroupBytes", 1, "a codec's group size (a layout fact)"},

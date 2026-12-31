@@ -151,7 +151,7 @@ __device__ __forceinline__ void nvfp4_tma_load_2d(void* destination, const CUten
 // The consumer warps alone: the producer thread has left the CTA.
 template <class Schedule>
 __device__ __forceinline__ void nvfp4_tma_consumer_barrier() {
-    asm volatile("bar.sync 1, %0;" ::"r"(Schedule::kConsumerThreads) : "memory");
+    consumer_threads_barrier<Schedule::kConsumerThreads>();
 }
 
 template <class Schedule, class Epilogue, class OutputPolicy, class Rows>

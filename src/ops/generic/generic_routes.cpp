@@ -221,8 +221,10 @@ std::string route_name(Route route) {
         const auto s = i8_schedule_info(route.schedule);
         return "i8." + std::to_string(s.block_m) + "x" + std::to_string(s.block_n);
     }
-    case Family::Fp8BlockMma:
-        return "fp8b.128x128";
+    case Family::Fp8BlockMma: {
+        const auto s = fp8_block_schedule_info(route.schedule);
+        return "fp8b." + std::to_string(s.block_m) + "x" + std::to_string(s.block_n);
+    }
     case Family::RingMma:
         return route.schedule == kRingSplit   ? "ring.rows"
                : route.schedule == kRingExact ? "ring.exact"
@@ -272,7 +274,6 @@ std::optional<Route> parse_route(std::string_view name) {
     if (name == "ggml_mmq") return Route{Family::GgmlMmq, 0};
     if (name == "ggml_vec") return Route{Family::GgmlVec, 0};
     if (name == "ggml_vec.mma") return Route{Family::GgmlVec, 1};
-    if (name == "fp8b.128x128") return Route{Family::Fp8BlockMma, 0};
     if (name == "ring") return Route{Family::RingMma, kRingA8};
     if (name == "ring.rows") return Route{Family::RingMma, kRingSplit};
     if (name == "ring.exact") return Route{Family::RingMma, kRingExact};
@@ -285,6 +286,10 @@ std::optional<Route> parse_route(std::string_view name) {
     // refuses them on a build without the kernels.
     for (int i = 0; i < w4a4_schedule_names(); ++i) {
         const Route r{Family::W4a4Mma, static_cast<std::uint8_t>(i)};
+        if (route_name(r) == name) return r;
+    }
+    for (int i = 0; i < fp8_block_schedule_count(); ++i) {
+        const Route r{Family::Fp8BlockMma, static_cast<std::uint8_t>(i)};
         if (route_name(r) == name) return r;
     }
     for (int i = 0; i < tiled_schedule_count(); ++i) {
@@ -434,7 +439,8 @@ std::optional<RouteTraffic> route_traffic(Route route, const Weight& weight, con
         x_bytes = 1.0 + 8.0 / 64.0;
         x_t     = i8_padded_tokens(tokens);
     } else if (route.family == Family::Fp8BlockMma) {
-        x_bytes = 1.0 + 4.0 / 128.0; // an E4M3 code a value, an FP32 scale a 128
+        // An E4M3 code a value, an FP32 scale a 128 (a row-scaled weight's call: a token).
+        x_bytes = 1.0 + 4.0 / 128.0;
     }
     const double weight_reads = cdiv(t, tile->tokens);
     // The register MMA holds its operands in registers: each of a CTA's row warps loads the

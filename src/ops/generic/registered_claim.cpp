@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/weight_walk.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
@@ -133,8 +134,12 @@ void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* works
     }
 }
 
-std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
+std::size_t registered_workspace_bytes(const Problem& asked, std::int32_t min_tokens,
                                        std::int32_t max_tokens) {
+    Problem problem = asked;
+    // The generic path has no A8 route of FP8 with a multiplier a row but the prompts' tile
+    // (generic_fp8_row.cu), and a registered shape's prompts run on its own kernels.
+    if (fp8_row_scaled(problem.qtype)) problem.policy = LinearPolicy::A16Only;
     const bool every = invariant_routes_active();
     const bool ring  = ring_verify_min_tokens(device_class(), problem.qtype).has_value();
     // The formats the rule leaves to the shape's own kernels: a duel holds the ring against them.

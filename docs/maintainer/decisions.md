@@ -14167,6 +14167,82 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
 
+## 335. FP8 matrices of any shape read a prompt's activations in eight bits where the experts read theirs in four: Qwen3.6-35B-A3B NVFP4 reads a prompt a third faster on an RTX 5090 (31.12, a call's time on four boards, a real model on three)
+
+**Question.** NVIDIA's NVFP4 file of Qwen3.6-35B-A3B keeps its attention and GDN projections in FP8 with one FP32 multiplier a row: `[12288,2048]`, `[9216,2048]` and `[2048,4096]`. [Decision 284](#284-fp8-weights-with-fp32-row-scales-run-on-the-fp8-kernels-qwen38-27b-nvfp4-reads-prompts-17x-as-fast-on-an-rtx-5090-13x-on-an-rtx-4090-2912-a-calls-time-on-four-boards-a-real-model-on-two) has kernels for the shapes of the 27B only. These three ran on the register MMA with BF16 activations and took 39 to 54 % of a prompt's kernel time on an RTX 5090, at 168 to 181 TFLOP/s in a call of 4,096 tokens, where the 27B's kernels make 669 to 695.
+
+**The ground.** The publisher validated eight-bit activations on exactly these matrices: the 130 targets of `group_0` in the file's quantization config (8-bit float, static) are its 130 FP8 matrices, one for one.
+
+**Decision.** One tile for any N and K. The 27B's `fp8_a8_tma_mma_kernel` takes K at run time, any first row, and the epilogue the W4A4 tile already had, moved to `generic_tile_finish.cuh` for both. It joins the family of the block-scaled FP8 tile (`fp8b`, prompts only; a round stays on the register MMA). It answers ahead of the route table, whose bands for this format were measured among 16-bit routes.
+
+**Where it runs.** Where `fast` reads the same file's experts in four bits. The loader hands a file's FP8 matrices the policy of its NVFP4 ones (`share_four_bit_policy`), and the tile asks for that policy on a build and a board that run W4A4 (`fp8_row_a8_policy`). That is a condition by cause, from the divergence from the exact mode (mean KL, 64,077 tokens of mixed text: articles, stories, code; the exact mode did not change):
+
+| | before | on the tile | top-1 |
+|---|---:|---:|---:|
+| RTX 5090, experts in four bits | 0.02140 | 0.02213 (+3.4 %) | 93.95 -> 93.82 % |
+| RTX 4090, experts in eight bits | 0.00507 | 0.00789 (+56 %) | 97.56 -> 96.72 % |
+
+Beside the experts' four bits this step is small, beside their eight bits it is not. So on Ada these matrices keep 16 bits, and its numbers are those of before to the last digit. A file with no four-bit matrix keeps its policies too, and Qwen3.8-27B NVFP4, whose shapes have kernels of their own, gives the same divergence to the last digit on an RTX 5090.
+
+*The limit.* The first one, set before any run, was 0.003 for the divergence itself and 0.2 points of top-1. The code before this change was already over 0.003 on both boards, which nobody had measured. The growth over master is judged instead, at most 10 %, the rule small gains had before; the 0.2 points stayed. Read by either rule the RTX 4090 fails.
+
+*Decision 284's step is another case.* It took the 27B from 0.00103 to 0.00221 on the RTX 4090 under another rule, on a much smaller base, and stands as it was.
+
+**A call**, us, quantizer included, before -> now (`ninferno_linear_bench --qtype fp8r32 --policy a8 --prefill`):
+
+| | tokens | RTX 5090 | RTX 5070 Ti |
+|---|---:|---:|---:|
+| `[12288,2048]` | 32 | 33 -> 23 | 45 -> 37 |
+| | 64 | 35 -> 23 | 53 -> 39 |
+| | 4,096 | 1,225 -> 332 | 2,620 -> 663 |
+| `[9216,2048]` | 4,096 | 870 -> 242 | 1,972 -> 512 |
+| `[2048,4096]` | 64 | 47 -> 16 | 43 -> 18 |
+| | 4,096 | 379 -> 141 | 801 -> 264 |
+
+**Which tile.** A call takes as many turns as its grid has times the CTAs the SMs hold at once. Long calls take 128 tokens by 256 rows, or by 128 where the turns say so; calls of few turns take 64 by 64. In a call of up to 32 tokens half of that one is empty. On an RTX 4070 Ti SUPER, 66 SMs with two seats each, 8448 rows are 132 CTAs and took 36 us; 128 rows more took 45. There 32 by 128, the same products in half the CTAs, takes 38 us at 9216 rows where 64 by 64 took 52 and the register MMA 42. It is chosen where the 64 by 64 grid is above one CTA an SM. The rule was fitted on four boards, the two of Ada among them; none was left out.
+
+**First token**, no speculation, servers in the order before, now, now, before, ms:
+
+| prompt | RTX 5090 | RTX 5070 Ti, experts in system RAM |
+|---:|---:|---:|
+| 447 tokens | 20.3 -> 15.8 (-22 %) | 293.7 -> 292.9 |
+| 1,716 | 48.4 -> 29.8 (-38 %) | 346 -> 343 (-1 %) |
+| 7,911 | 218.7 -> 130.2 (-40 %) | 846 -> 821 (-3 %) |
+| 20,983 | 685 -> 449 (-34 %) | 2,593 -> 2,460 (-5 %) |
+
+Behind an offload the copies of the experts take the time.
+
+**Decode**, RTX 5090, 24 questions of 300 tokens. Without speculation, four servers a side: 475.7 -> 473.2 tokens a second, and the runs of both fall into the same two groups, near 483 and near 470. That is the measure of the rounds, whose kernels did not change. With the automatic start, three a side, 805 -> 813 (+0.9 %), each side repeating itself within 0.1 %. That one is the texts': a round gave 2.72 tokens for 2.66 and took 3.35 ms for 3.32. Other questions would move it either way.
+
+**Answers.** A passphrase hidden at three depths of prompts of 1,800, 8,000 and 23,600 tokens (RTX 5090): nine of nine before, nine of nine now.
+
+**The 27B's kernels stay**, and take the time they took (four shapes at 32, 64 and 4,096 tokens on the RTX 5090, 0.1 % apart at 4,096). Against them the general tile takes 0.5 to 1.6 % more at 4,096 tokens on the RTX 5090 and 5070 Ti, and 3 to 9 % more at 64 on the RTX 5090. They would have gone at 1 %.
+
+**Tried and not taken**, from the profiles of the same prompts (Gemma 4 26B and Qwen3.6-35B-A3B NVFP4, RTX 5090 and RTX 4090, 45 to 20,600 tokens):
+
+- *Experts in FP8, BF16 or Q8 by tiles of 256 rows.* FP8 was timed in decision 302: 3.4 to 4.9 times slower. BF16 experts exist in the MTP blocks only, about 1 % of a prompt by arithmetic. Q8 was not timed.
+- *The small steps of the MoE path.* Adding the experts' outputs back takes 2.9 to 5.2 % of a prompt of 3,600 tokens and already moves about 2 TB/s, more than the memory does; halving its slices costs 128 us a layer for 58 saved. Gathering and quantizing take 1.0 to 2.2 %, the assignment 0.7 to 1.2 %. None gives 4 % of a prompt.
+- *The router* alone has something left, on the RTX 4090 with short prompts: 4 to 6 % at 45 tokens, about 2 % at 510.
+- *One kind of matrix alone on Ada.* The rule was fixed before the numbers: choose on the text above, judge on a second one, both limits on both. On the first the GDN's input costs +25.6 % and 0.46 points on the RTX 4090, the output +23.5 % and 0.45, the attention's q, k and v +7.8 % and 0.15. On the second, 82,606 tokens of chat questions, the attention alone costs +21.0 % and 0.22 points (0.00501 -> 0.00606): refused.
+
+**What the four bits cost.** With `--activations int8`, the experts in eight bits and these matrices in 16, the RTX 5090 is at 0.00514 and 97.49 %, as the RTX 4090. So three quarters of its divergence before this change, 0.0163 of 0.0214, are the experts' four bits. They buy speed. One build, the RTX 5090, one request:
+
+| | `--activations int8` | `fast`, before this change | `fast` now |
+|---|---:|---:|---:|
+| mean KL divergence | 0.0051 | 0.0214 | 0.0221 |
+| top-1 | 97.49 % | 93.95 % | 93.82 % |
+| tokens scored a second | 8,674 | 12,937 | 18,263 |
+| first token, 447 tokens | 26.8 ms | 20.3 | 16.0 |
+| 1,716 | 73.8 ms | 48.4 | 29.8 |
+| 7,911 | 326 ms | 219 | 130 |
+| 20,983 | 974 ms | 685 | 446 |
+| decode without speculation, tokens a second | 485.3 | 478.5 | 479.5 |
+| decode of the automatic start | 806.6 | 805.2 | 812.6 |
+
+**Left.** A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
+
+**What would reverse it.** A text on which the divergence of the RTX 5090 grows by more than 10 %, or a file whose FP8 matrices weigh more beside its four-bit ones than here.
+
 ## 339. A wide prompt call of offloaded experts copies them once and computes in tiles (31.12, #1608)
 
 **Question.** Under `--expert-offload` a prompt was read 4,096 tokens a call, and each call copied every expert the cache lacks over PCIe. A prompt of 30,000 tokens copied them eight times: with 40 % of Qwen3.6 35B's experts cached 3.7 s of
