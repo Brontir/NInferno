@@ -1,0 +1,7 @@
+edge K5120 T64 matched signals restored
+edge K4096 T64 matched signals restored
+edge K5120 T96 matched signals restored
+edge K4096 T96 matched signals restored
+edge K5120 T256 matched signals restored
+edge K4096 T256 matched signals restored
+all stages restored signals, canaries intact and outputs identical

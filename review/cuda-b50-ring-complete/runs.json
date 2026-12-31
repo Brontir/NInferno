@@ -1,0 +1,121 @@
+{
+  "kits": {
+    "pilot": "62e1ebc08c4f161903ea30a42d4295af2c3dd2bcf7db10685ec3d95a1812e704",
+    "proof": "e83a48e08ccda351db291863a19417244af30283dcd84525b723989df97a75d3",
+    "gdn": "bb8e016763d34809364bedd11dd76f054919172ce4056c86b1b5438145b723fc"
+  },
+  "runs": [
+    {
+      "run": "pilot",
+      "kit": "pilot",
+      "gpu": "RTX_3090",
+      "turns": 9,
+      "seed": 615311
+    },
+    {
+      "run": "pilot",
+      "kit": "pilot",
+      "gpu": "RTX_4070_Ti",
+      "turns": 9,
+      "seed": 615311
+    },
+    {
+      "run": "pilot",
+      "kit": "pilot",
+      "gpu": "RTX_4090",
+      "turns": 9,
+      "seed": 615311
+    },
+    {
+      "run": "pilot",
+      "kit": "pilot",
+      "gpu": "RTX_5080",
+      "turns": 9,
+      "seed": 615311
+    },
+    {
+      "run": "proof",
+      "kit": "proof",
+      "gpu": "RTX_3090",
+      "turns": 11,
+      "seed": 934567
+    },
+    {
+      "run": "proof",
+      "kit": "proof",
+      "gpu": "RTX_4070_Ti",
+      "turns": 11,
+      "seed": 934567
+    },
+    {
+      "run": "proof",
+      "kit": "proof",
+      "gpu": "RTX_4090",
+      "turns": 11,
+      "seed": 934567
+    },
+    {
+      "run": "proof",
+      "kit": "proof",
+      "gpu": "RTX_5080",
+      "turns": 11,
+      "seed": 934567
+    },
+    {
+      "run": "proof",
+      "kit": "proof",
+      "gpu": "RTX_5090",
+      "turns": 11,
+      "seed": 934567
+    },
+    {
+      "run": "repeat",
+      "kit": "proof",
+      "gpu": "RTX_4070_Ti",
+      "turns": 11,
+      "seed": 934619
+    },
+    {
+      "run": "repeat",
+      "kit": "proof",
+      "gpu": "RTX_4090",
+      "turns": 11,
+      "seed": 934619
+    },
+    {
+      "run": "gdn",
+      "kit": "gdn",
+      "gpu": "RTX_3090",
+      "turns": 11,
+      "seed": 934653
+    },
+    {
+      "run": "gdn",
+      "kit": "gdn",
+      "gpu": "RTX_5080",
+      "turns": 11,
+      "seed": 934653
+    },
+    {
+      "run": "gdn",
+      "kit": "gdn",
+      "gpu": "RTX_4070_Ti",
+      "turns": 11,
+      "seed": 934653
+    },
+    {
+      "run": "gdn2",
+      "kit": "gdn",
+      "gpu": "RTX_3090",
+      "turns": 11,
+      "seed": 934653
+    },
+    {
+      "run": "gdn2",
+      "kit": "gdn",
+      "gpu": "RTX_4090",
+      "turns": 11,
+      "seed": 934653
+    }
+  ]
+}
