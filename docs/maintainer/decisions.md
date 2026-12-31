@@ -14954,12 +14954,13 @@ The shared loads met 4.3 ways of one bank, the stores 3.9.
 | before | 15,070 | 1,400 |
 | each warp reads its chunks of the next tile into registers before it works on this one, and stores them after the barrier | 8,990 | 1,070 |
 | BF16 to FP16 toward zero: a value past FP16's range stops at its last by itself, without two comparisons | 8,919 | 1,021 |
-| Volta: the fours of a row change places by the row, so no two lanes of an `m8n8k4` read one bank | 7,767 | 935 |
+| Volta: the rows of a tile begin 8 bytes (keys) or 32 (values) further apart than they are long: no two lanes of an `m8n8k4` read one bank, and every address is the lane's own plus a constant; the sums of the products side by side | 6,864 | 800 |
 
-Side by side sums of the products in the source did nothing (15,045 us): the compiler had them so.
+The same banks by an XOR of the row, with three integer operations an address, took 7,767 and 935. The sums side by side alone, before
+the reads were out of the way, did nothing (15,045 us).
 
 **All five geometries,** 16 to 1,024 tokens at the start of a prompt and after 4,096, the order master, new, new, master: less time in
-each of the 40 cells of either board, 7 to 49 % on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
+each of the 40 cells of either board, @GV@ on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
 one-byte rows since 360).
 
 **Served.** @SERVED@
@@ -14967,7 +14968,7 @@ one-byte rows since 360).
 **What differs.** Toward zero differs from to nearest only for magnitudes under 2^-14, which FP16 holds with fewer bits than BF16. The
 kernels of RTX 30 and newer are the same machine code.
 
-**The price.** Volta's share in `kPrefillAttentionEta` goes from 0.100 to 0.155, by the bench at the length of its census. Turing's row
+**The price.** Volta's share in `kPrefillAttentionEta` goes from 0.100 to 0.180, by the bench at the length of its census. Turing's row
 is Qwen's int8 route; its Gemma prompts under `exact` are priced too dear by a third of the attention, which decides nothing there today.
 
 **Not done.** One-byte rows under `exact` on Turing still widen every tile between two barriers.
