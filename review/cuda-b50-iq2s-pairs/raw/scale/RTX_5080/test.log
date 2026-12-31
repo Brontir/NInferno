@@ -1,0 +1,279 @@
+ptxas info    : 40979 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers
+ptxas info    : Compile time = 2.624 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 1 barriers, 12544 bytes smem
+ptxas info    : Compile time = 35.187 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 1 barriers, 12544 bytes smem
+ptxas info    : Compile time = 34.115 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 125 registers, used 1 barriers, 12544 bytes smem
+ptxas info    : Compile time = 33.031 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEEEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 12544 bytes smem
+ptxas info    : Compile time = 34.203 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 125 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 31.979 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 32.875 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 16704 bytes smem
+ptxas info    : Compile time = 31.728 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16704 bytes smem
+ptxas info    : Compile time = 32.789 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 31.547 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 32.928 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 42.351 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 33.478 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 36.743 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic19GgmlIq2SFragDecoderELi256EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16640 bytes smem
+ptxas info    : Compile time = 33.406 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 1 barriers, 11520 bytes smem
+ptxas info    : Compile time = 32.652 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 125 registers, used 1 barriers, 11520 bytes smem
+ptxas info    : Compile time = 35.018 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 126 registers, used 1 barriers, 11520 bytes smem
+ptxas info    : Compile time = 32.389 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10CompactIq2INS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEEEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 11520 bytes smem
+ptxas info    : Compile time = 34.803 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 30.182 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi4EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 31.908 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 13632 bytes smem
+ptxas info    : Compile time = 30.506 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi3EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 1 barriers, 13632 bytes smem
+ptxas info    : Compile time = 31.393 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 31.251 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi2EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 32.018 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 31.175 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_10ExactScaleINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi1EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 30.888 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 31.199 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8Iq2SignsINS1_7generic16GgmlIq2XsDecoderELi256EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 13568 bytes smem
+ptxas info    : Compile time = 30.774 ms
+ptxas info    : Function properties for _ZN37_INTERNAL_58607bb5_7_main_cu_94f9b0198ninferno3ops6detail3moe8moe_situEffff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe11compare_allINS1_7generic19GgmlIq2SFragDecoderEEEvPj' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe11compare_allINS1_7generic19GgmlIq2SFragDecoderEEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers
+ptxas info    : Compile time = 1.134 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe11compare_allINS1_7generic16GgmlIq2XsDecoderEEEvPj' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe11compare_allINS1_7generic16GgmlIq2XsDecoderEEEvPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers
+ptxas info    : Compile time = 1.084 ms
+verified gate.bin 85983232 b5d8179b0db3a2656e90876107ecbfb11424845ec6a9c39ca2016cf09af6e39d
+verified up.bin 85983232 64373bdc798026f812759ab9c557d7dfd223e1773e331bf19bbdd5a5e91cfa7f
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=1 pdl=1
+PASS 1015808 finite scales x 3 arithmetic variants
+cases=48 checks=288 mismatches=0
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=22 hist 21 0 1 0 0 0 0 0
+T=4 jobs=31 hist 30 1 0 0 0 0 0 0
+T=8 jobs=57 hist 50 7 0 0 0 0 0 0
+T=16 jobs=105 hist 85 17 3 0 0 0 0 0
+T=32 jobs=159 hist 89 51 12 6 1 0 0 0
+cases=6 checks=66 mismatches=0
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=26 hist 21 4 1 0 0 0 0 0
+T=8 jobs=39 hist 21 11 7 0 0 0 0 0
+T=16 jobs=46 hist 11 12 9 9 1 3 1 0
+T=32 jobs=49 hist 1 2 9 4 10 9 8 6
+cases=6 checks=72 mismatches=0
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+cases=6 checks=72 mismatches=0
+verified gate.bin 77594624 8dea1efc0e9eee961b80a867def98dd4717005fd13bdfe641af27874ed308699
+verified up.bin 77594624 16cdbf3039b7ed9be64027b9de2f119932f328fb7053ee4d69fee3ddd268771a
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=1 pdl=1
+PASS 1015808 finite scales x 3 arithmetic variants
+cases=48 checks=288 mismatches=0
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=22 hist 21 0 1 0 0 0 0 0
+T=4 jobs=31 hist 30 1 0 0 0 0 0 0
+T=8 jobs=57 hist 50 7 0 0 0 0 0 0
+T=16 jobs=105 hist 85 17 3 0 0 0 0 0
+T=32 jobs=159 hist 89 51 12 6 1 0 0 0
+cases=6 checks=66 mismatches=0
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=26 hist 21 4 1 0 0 0 0 0
+T=8 jobs=39 hist 21 11 7 0 0 0 0 0
+T=16 jobs=46 hist 11 12 9 9 1 3 1 0
+T=32 jobs=49 hist 1 2 9 4 10 9 8 6
+cases=6 checks=72 mismatches=0
+device=NVIDIA GeForce RTX 5080 sm=120 arms=MBLFCX samples=7
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+cases=6 checks=72 mismatches=0
+PASS scales
