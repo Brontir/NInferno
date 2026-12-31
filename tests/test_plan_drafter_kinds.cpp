@@ -890,6 +890,11 @@ void test_drafter_kind_under_offload() {
     const auto offload              = pr::offload_price_of(moe, inputs);
     check(offload.has_value(), "the plan prices the offload");
     if (offload) {
+        const auto bounds = [](const ninferno::SpeculativeOptions& of) {
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> out;
+            for (const auto& bound : of.load) { out.emplace_back(bound.lanes, bound.draft_tokens); }
+            return out;
+        };
         const auto served_by = [&](const pr::SpeculationSubject& by) {
             return pr::served_speculation(by, ask.thinking, pr::per_request_of(ask, &by));
         };
@@ -897,11 +902,11 @@ void test_drafter_kind_under_offload() {
         (void)pr::price_offload(start, offload->first, offload->second);
         const auto unpriced = served_by(subject), served = served_by(start);
         const auto planned = pr::plan_model(moe, inputs).speculation.engine;
-        check(unpriced && served && unpriced->engine.load != served->engine.load,
+        check(unpriced && served && bounds(unpriced->engine) != bounds(served->engine),
               "the misses move the load bounds of this start");
         check(served && planned.backend == served->engine.backend &&
                   planned.draft_tokens == served->engine.draft_tokens &&
-                  planned.load == served->engine.load,
+                  bounds(planned) == bounds(served->engine),
               "the plan reports the speculation that its start runs");
     }
 }
