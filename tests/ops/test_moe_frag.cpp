@@ -582,9 +582,9 @@ int main() {
         failures += check_iq2_a8_prompts(
             {"IQ2 XS prompt", QType::GGML_IQ2_XS, QType::GGML_IQ2_XS, 4, 4, 2048, 512, A::SwiGlu},
             seed += 100);
-        failures += check_iq2_a8_prompts({"IQ2 mixed prompt", QType::GGML_IQ2_XXS, QType::GGML_IQ2_XS,
-                                       4, 4, 2048, 512, A::SwiGlu},
-                                      seed += 100);
+        failures += check_iq2_a8_prompts({"IQ2 mixed prompt", QType::GGML_IQ2_XXS,
+                                          QType::GGML_IQ2_XS, 4, 4, 2048, 512, A::SwiGlu},
+                                         seed += 100);
         for (const auto q :
              {QType::GGML_IQ3_S, QType::GGML_IQ4_XS, QType::GGML_IQ4_NL, QType::GGML_Q4_K}) {
             const int k = q == QType::GGML_IQ4_NL ? 704 : 512;
