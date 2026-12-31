@@ -2049,8 +2049,9 @@ struct RuntimeStats {
     // 64 decode rounds) counted since start: its Device slots, the MoE calls it staged, the
     // experts those calls routed (each distinct expert of a call once) and of those the ones read
     // over PCIe (copied or prestaged) and the ones the CPU computed. Held = the rest. The calls the
-    // cache admits from (decode and verify: ops::MoeDeviceCache::admit_assignments routed rows at
-    // most) apart from the wider ones (prefill, prefill_*), whose misses it does not admit.
+    // cache admits from (a decode's, and a prompt's of ops::MoeDeviceCache::admit_assignments
+    // routed rows at most) apart from the wider ones of a prompt (prefill_*), whose misses it does
+    // not admit.
     bool expert_cache                       = false; // offload on (its cache may have 0 slots)
     std::uint64_t expert_cache_slots        = 0;
     std::uint64_t expert_cache_staged_calls = 0;

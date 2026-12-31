@@ -541,7 +541,7 @@ DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
     lent_layers([&](const Layer& l, int count) {
         // A short call beside a wide one (a chat's turn ends between them) would copy experts into
         // slots that hold the borrower's data.
-        l.device_cache->admit_assignments = 0;
+        l.device_cache->lent = true;
         ops::moe_lend(*l.weights, 0, count, stream);
     });
     return {arena_.p, bytes};
@@ -550,7 +550,7 @@ DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
 void ExpertCache::take_back(cudaStream_t stream) {
     lent_layers([&](const Layer& l, int count) {
         ops::moe_take_back(*l.weights, 0, count, stream);
-        l.device_cache->admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+        l.device_cache->lent = false;
     });
     lent_ = 0;
 }
