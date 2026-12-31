@@ -13639,6 +13639,56 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
 
+## 320. One request's price counts the chains a start really runs, and the recorded chains choose where they stop (31.12, five pairs with chains, the step exam, 600 plans, served on five boards)
+
+**Question.** An MTP drafter's chain at one request stops itself where the drafter grows unsure (274). The price did not know that: it took one request for rounds of a fixed depth. So MTP was priced slower than it is, and a start took DFlash where MTP is faster. Two served cells showed it: Qwen3.6 35B on the RTX 4070 Ti SUPER, where DFlash was served 9 % behind MTP, and Qwen3.5 9B on the RTX 4070 Ti.
+
+**The price is right for the chain it ranks. It ranks the wrong chain.**
+
+**Decision.**
+
+1. *A tune records its chains.* It lets them run as long as they can (to nine drafts) and replays the same text cut at nine floors, 0.2 to 0.95: how many rounds of each length, and how many drafts held (`chains` in the registry, `spec/chain_cuts.h`). Where a chain ends is the card's matter, what the text gives is not, so one record serves every board.
+2. *The price of one request* takes each length at this card's price and the share of the rounds that have it. The tokens a floor costs are read inside the chains' own run.
+3. *The floor* is the one of least time among the nine. The law `(c E / 0.7)^0.4` stays for pairs without a record.
+4. *The depth* of such a drafter is what two requests and more draft, for one request does not use it. It is chosen by whole chains.
+
+**What the recorded floor is worth.** It keeps the price and the server at one and the same floor, and it cannot run off a scale. In speed it is level with the law so far (sampled chats, two or more servers a side):
+
+| | law | recorded | | never stopping |
+|---|---:|---:|---:|---:|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | 442.7 tok/s at 0.62 | 443.6 at 0.40 | +0.2 % | |
+| the same, greedy | 442.9 | 450.0 | +1.6 % | |
+| Qwen3.8 27B UD-IQ2_XXS, RTX 2080 Ti | 75.0 at 0.85 | 73.6 at 0.60 | -1.8 % | 73.0 |
+
+The law was found where one more draft costs a twentieth of a round. On the RTX 2080 Ti it costs a quarter, and there the law had run to its end: a floor of 0.95 was 2.9 % slower than never to stop. With 317's prices the same law gives 0.85 and is no longer behind. Its rounds are shorter (2.42 tokens in 31.5 ms for 2.59 in 34.4), and which floor is ahead is within what two texts differ by. A start's log says when a floor stands at the end of the scale.
+
+**A record that cannot be true is refused.** Chains that stop earlier cannot yield more tokens a round than the same chains left alone. `registry_add.py` checks that by section, inside the chains' own run, with three standard errors of room. Against the run of a fixed depth it only notes a difference: that run wrote another text. Qwen4 on the RTX 5090 is the case, 2.31 tokens a round in prose for 2.05, and 2.36 for 2.07 when it was measured again over twice the text.
+
+**Records.** Qwen3.5 4B and 9B, Qwen3.6 35B and Qwen3.8 27B keep their times and get their chains (27B's from the same weights on an RTX 4090), Gemma 4 12B too. Qwen4's file of 27 December has two new records, RTX 3090 and RTX 5090. The others keep the law until they are measured again. Nemotron's chains do not stop themselves.
+
+**The step exam** passes, no limit moved. With 317 and 327 beside it: 2.80 % off within a group, a board left out loses 0.22 %. One question in it had to change. It asked what a start's depth loses at one request, but a request whose chains stop themselves runs the same rounds at every depth. Gemma 4 12B on the RTX 3060 "lost" 4.9 % so, the scatter of the depths' times. Such a drafter now has one gain there, the mean of what its depths say.
+
+**The plans.** Fifteen files on ten boards at one, two, four and eight requests, against 317 and 327: 12 of 600 move what they serve, 53 a load bound alone.
+
+**Served,** sampled chats of 384 tokens (512 at eight requests), two servers a side in both orders, tok/s:
+
+| | requests | before | after | |
+|---|---:|---|---|---:|
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti | 1 | DFlash 7: 242.3, 244.4 | MTP: 255.1, 256.1 | +5.0 % |
+| the same, RTX 3090 | 2 | MTP 4: 641.5, 638.6 | MTP 5: 651.6, 638.0 | +0.7 % |
+| | 8 | MTP 4: 1,654.9, 1,652.2 | MTP 5: 1,691.4, 1,698.9 | +2.5 % |
+| Qwen3.6 35B MTP UD-IQ3_XXS, RTX 4090 | 1 | DFlash 7: 599.0, 598.8 | MTP: 622.6, 622.8 | +4.0 % |
+| Qwen3.8 27B UD-Q4_K_S, RTX 4090 | 8 | DFlash2 7: 822.7, 803.3 | MTP 5: 809.3, 807.3 | -0.6 % |
+| Qwen4 35B UD-IQ3_XXS, RTX 5090 | 1 | MTP: 649.8, 649.7 | DFlash2 7: 633.1, 632.9 | **-2.6 %** |
+| | 2 | MTP 3: 939.1, 935.5 | MTP 4: 933.1, 939.4 | -0.1 % |
+| | 8 | MTP 3: 1,866, 1,868 | MTP 4: 1,894, 1,892 | +1.4 % |
+
+**One start gets worse,** Qwen4 on the RTX 5090 at one request. The price has it right: over the whole mix MTP gains 1.82 and DFlash2 1.71. But one request's drafter is chosen by the thinking section alone, and there this record gives DFlash2 with seven drafts 3.29 tokens a round. The chats thought at 2.9. With five drafts DFlash2 is level with MTP (643.4 and 642.5). What the choice at one request should weigh is #2269.
+
+**How much two runs of the same chats differ.** The same drafter at the same floor made 649.7 and 642.5 tok/s in two of these pairs, each twice, for it wrote other texts. A difference of 1 % between two drafters says nothing here.
+
+**What would reverse it.** More pairs like the RTX 2080 Ti's, where the law's floor is ahead of the recorded one: then the replay misses something, and the law is the shorter code.
+
 ## 322. The MTP head that stands in for a drafter keeps its price, and the pool rule takes the better of the two (30.12, Qwen3.8 27B on six boards; #2301)
 
 **Question.** Qwen3.8 27B UD-IQ3_XXS on an RTX 4060 Ti, 16K contexts, eight requests: DFlash2 leaves the pool 4 of 8 contexts, so the model's own `mtp:3+head` ran, with load bounds of `2:0`. From two requests on that
