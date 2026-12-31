@@ -26,12 +26,12 @@ double offload_call_spread(const PassFacts& pass, double rows, std::int32_t stre
 double offload_miss_power(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr std::array<std::pair<std::string_view, double>, 6> kPowers{{
-        {"gemma4_text", 2.5},
-        {"inkling2_text", 2.5},
-        {"moe_decoder", 1.67},
-        {"nemotron_h", 1.47},
-        {"qwen3_5_moe_text", 2.34},
-        {"qwen4_moe_text", 2.93},
+        {"gemma4_text", 2.39},
+        {"inkling2_text", 2.55},
+        {"moe_decoder", 1.57},
+        {"nemotron_h", 1.5},
+        {"qwen3_5_moe_text", 2.55},
+        {"qwen4_moe_text", 2.72},
     }};
     for (const auto& [type, power] : kPowers) {
         if (type == model_type) { return power; }

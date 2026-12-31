@@ -82,7 +82,7 @@ void expect(bool ok, const std::string& what) {
 // aside: the dispatch knows the calls of the boards it is built for best (route_query). Under
 // "steady exact" are the light formats at 16 bits, whose price is that much too low.
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
-constexpr double kMissRefitGain = 1.0;                    // the misses spread by 17 %
+constexpr double kMissRefitGain = 0.3; // of the misses' error in a step's price
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
 
@@ -864,10 +864,17 @@ void exam_spread(bool full) {
 // The share of a call's experts the offload's cache misses
 // (tests/fixtures/round_cost/expert_misses.json), against spec/offload_price.h: one constant, the
 // powers of the requests and the rows, and a power of what the cache lacks for each model type.
+// Judged by what a wrong share does to the price of a step: its error times the copies' part of the
+// step's time, which is half of it where kEvenMiss of the experts are missed (Qwen3.6 35B NVFP4 on
+// PCIe 4 x16; a little less on PCIe 3).
+constexpr double kEvenMiss = 0.15;
+
 struct MissCell {
     std::string type, start; // the model type; the server's start the cell is of
     double held = 0, missed = 0;
     std::int32_t streams = 1, rows = 1;
+
+    [[nodiscard]] double weight() const { return missed / (missed + kEvenMiss); }
 };
 
 struct MissLaw {
@@ -876,9 +883,10 @@ struct MissLaw {
 
     [[nodiscard]] double off(const MissCell& c) const {
         const auto own = power.find(c.type);
-        return std::log(c.missed / miss) -
-               (own != power.end() ? own->second : sp::kOffloadMissPower) * std::log(1 - c.held) -
-               streams * std::log(double(c.streams)) - rows * std::log(double(c.rows));
+        return c.weight() *
+               (std::log(c.missed / miss) -
+                (own != power.end() ? own->second : sp::kOffloadMissPower) * std::log(1 - c.held) -
+                streams * std::log(double(c.streams)) - rows * std::log(double(c.rows)));
     }
 };
 
@@ -904,8 +912,9 @@ MissLaw fit_misses(const std::vector<MissCell>& cells) {
         x[2]                 = std::log(double(c.rows));
         x[column.at(c.type)] = std::log(1 - c.held);
         x[n]                 = std::log(c.missed);
+        const double weight = c.weight() * c.weight() / double(count[c.type]);
         for (std::size_t a = 0; a < n; ++a) {
-            for (std::size_t b = 0; b <= n; ++b) { m[a][b] += x[a] * x[b] / double(count[c.type]); }
+            for (std::size_t b = 0; b <= n; ++b) { m[a][b] += weight * x[a] * x[b]; }
         }
     }
     for (std::size_t a = 0; a < n; ++a) {
@@ -955,7 +964,7 @@ void exam_misses(bool full) {
     }
     unseen = std::sqrt(unseen / double(cells.size()));
     std::printf(
-        "the experts a call misses, %zu cells of %zu starts: %.1f %% off, %.1f %% at a refit "
+        "the experts a call misses, %zu cells of %zu starts: a step's price %.1f %% off, %.1f %% at a refit "
         "(kOffloadMiss %.3f, kOffloadMissStreams %.3f, kOffloadMissRows %.3f), %.1f %% for a "
         "start left out of it\n",
         cells.size(), starts.size(), shipped, refit, best.miss, best.streams, best.rows, unseen);
@@ -973,7 +982,7 @@ void exam_misses(bool full) {
                 "  %-20s power %.2f at a refit, %.2f shipped, %d cells %+.0f %% on the mean\n",
                 type.c_str(), power, shipped_law.power.at(type), n, 100 * sum / n);
         }
-        expect(std::abs(sum / n) < 0.12, "the misses of " + type + " are not its power's");
+        expect(std::abs(sum / n) < 0.05, "the misses of " + type + " are not its power's");
     }
     expect(shipped - refit < kMissRefitGain,
            "the constants of spec/offload_price.h are not these cells' fit (--fit prints it)");

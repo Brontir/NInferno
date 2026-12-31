@@ -602,14 +602,12 @@ inline constexpr Holdout h_moe_sides = Holdout::checked(
 
 // The share of a call's experts the offload's cache misses: a power of what it lacks for each model
 // type, the rest in common.
-inline constexpr Holdout h_offload_misses =
-    Holdout::checked("the decode calls of servers with their experts offloaded, seven model files "
-                     "on five boards, one "
-                     "to eight requests, no draft to three, 17 to 90 % of the experts held "
-                     "(tests/fixtures/round_cost/expert_misses.json)",
-                     "each start of a server in turn left out of the fit",
-                     "experts missed over those routed / the law's, rms over the starts' cells",
-                     "24.8 %", "tests/test_spec_step_exam.cpp");
+inline constexpr Holdout h_offload_misses = Holdout::checked(
+    "the decode calls of servers with their experts offloaded, one to eight requests, no draft to "
+    "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
+    "each start of a server in turn left out of the fit",
+    "the price of a step by the misses counted / by the law's, rms over the starts' cells",
+    "8.8 %", "tests/test_spec_step_exam.cpp");
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},

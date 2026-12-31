@@ -12,10 +12,10 @@
 namespace ninferno::spec {
 
 // The miss law's constants (offload_miss_share).
-inline constexpr double kOffloadMiss        = 0.45;
-inline constexpr double kOffloadMissPower   = 2.42; // of a model never counted
-inline constexpr double kOffloadMissStreams = 0.32;
-inline constexpr double kOffloadMissRows    = 0.243;
+inline constexpr double kOffloadMiss        = 0.485;
+inline constexpr double kOffloadMissPower   = 2.47; // of a model never counted
+inline constexpr double kOffloadMissStreams = 0.287;
+inline constexpr double kOffloadMissRows    = 0.187;
 
 // How fast a model's misses fall as the cache holds more of its experts: how much its layers have
 // favourites. The model's own, counted once for its model type on any board; kOffloadMissPower for
