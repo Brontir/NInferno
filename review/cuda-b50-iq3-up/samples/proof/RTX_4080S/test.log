@@ -1,0 +1,145 @@
+verified up.bin 282591232 b7c1ff72d0cb793fcdc1ea971fd87a8fbcfd6c8fc334f2aaac09feb6cf98b467
+ptxas info    : 33811 bytes gmem
+ptxas info    : Function properties for _ZN42_INTERNAL_5856775a_7_main_cu_2abbf240_12348ninferno3ops6detail3moe12moe_soft_capEff
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Compile time = 2.520 ms
+ptxas info    : Function properties for _ZN42_INTERNAL_5856775a_7_main_cu_2abbf240_12348ninferno3ops6detail3moe8moe_situEffff
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Compile time = 4.407 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 0.898 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic17GgmlIq3XxsDecoderEEELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic17GgmlIq3XxsDecoderEEELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 90 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 63.236 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic17GgmlIq3XxsDecoderEEELb1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic17GgmlIq3XxsDecoderEEELb1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 48.494 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 912 bytes cmem[0], 48 bytes cmem[2]
+ptxas info    : Compile time = 124.712 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 48 bytes cmem[2]
+ptxas info    : Compile time = 125.362 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 912 bytes cmem[0], 192 bytes cmem[2]
+ptxas info    : Compile time = 322.669 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic17GgmlIq3XxsDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 181 registers, used 1 barriers, 912 bytes cmem[0], 192 bytes cmem[2]
+ptxas info    : Compile time = 317.298 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 912 bytes cmem[0], 48 bytes cmem[2]
+ptxas info    : Compile time = 115.928 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 912 bytes cmem[0], 48 bytes cmem[2]
+ptxas info    : Compile time = 135.480 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 912 bytes cmem[0], 192 bytes cmem[2]
+ptxas info    : Compile time = 292.705 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi1ELi8ELi1ELi4ELi1EEELNS2_5StageE3EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 181 registers, used 1 barriers, 912 bytes cmem[0], 192 bytes cmem[2]
+ptxas info    : Compile time = 307.840 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELb0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 47.121 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELb1EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe6iq3_upINS2_8Iq3SignsINS1_7generic21GgmlIq3XxsFragDecoderEEELb1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 88 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 54.721 ms
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BW samples=9
+gapped=1 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=52 checks=208 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BW samples=9
+gapped=1 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=52 checks=208 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BW samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=52 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=26 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=26 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=26 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BW samples=9
+gapped=1 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=52 checks=208 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BW samples=9
+gapped=1 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=52 checks=208 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=BW samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=52 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=26 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=26 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+Loaded 282591232 IQ3 tensor bytes, synthetic activation and routing
+cases=13 checks=26 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=B samples=9
+gapped=0 pdl_capability=0
+cases=3 checks=6 mismatches=0
