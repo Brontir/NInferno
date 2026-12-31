@@ -1189,6 +1189,43 @@ void chooses(const json& fixture) {
               "of the codecs that give them: " +
                   bare.why);
     }
+    {
+        // Half of plain decode's request is the ladder's rung for it, not the token count (#2324):
+        // the RTX 3090 at four requests, a drafter with room at a chunk of 256 alone. INT8 leaves
+        // 62,720 tokens of 125,504, FP8 a rung more: INT8 is the sooner and the more exact.
+        Bench b                 = nine_b(fixture, "RTX 3090");
+        b.model.drafters        = {ch::DrafterOption{"dflash2:5", "dflash2", 1.68, 2, "measured"}};
+        b.model.default_drafter = 1;
+        ch::Task four           = task;
+        four.contexts           = {32768, 16384, 8192};
+        four.concurrency        = 4;
+        const auto serves       = [&](std::uint32_t int8_longest) {
+            const ch::OwnContextFn own = [&](const ch::Candidate& c) {
+                ch::OwnContext out(0);
+                if (c.kv == KvCacheStorage::BFloat16) { return out; }
+                const bool int8 = c.kv == KvCacheStorage::Int8Group64;
+                if (c.drafter == 0) {
+                    out         = ch::OwnContext(int8 ? 32768 : 24576);
+                    out.longest = int8 ? 125504 : 115072;
+                } else if (c.chunk == 256) {
+                    out         = ch::OwnContext(16384);
+                    out.longest = int8 ? int8_longest : 65536;
+                }
+                return out;
+            };
+            return ch::choose(b.model, b.card, b.quants[0],
+                                    ch::allowed_axes(b.model, KvCacheStorage::Int8Group64), {}, four,
+                                    own);
+        };
+        const ch::Choice half = serves(62720), less = serves(60096);
+        check(half.chosen && chosen(half).candidate.drafter == 1 &&
+                  chosen(half).candidate.chunk == 256 &&
+                  chosen(half).candidate.kv == KvCacheStorage::Int8Group64,
+              "the half rung keeps the drafter in the default codec: " + half.why);
+        check(less.chosen && chosen(less).candidate.drafter == 1 &&
+                  chosen(less).candidate.kv != KvCacheStorage::Int8Group64,
+              "a rung below half does not: " + less.why);
+    }
 }
 
 // What a decision may read: every board of a generation prices on its reference card, so the
