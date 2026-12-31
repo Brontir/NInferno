@@ -1097,6 +1097,13 @@ void test_rule() {
           "one bit down by the label, however many a weight");
     check(stands_in(1, none, large, own(32768, QuantDrafter::Kept)) == "Q4_K_M",
           "a larger one that shares a shorter pool beside its drafter");
+    // Half in whole pages, as the ladder's rungs are: 62,720 tokens are the half of 125,504
+    // (#2324).
+    check(stands_in(2, none, own(62720, QuantDrafter::Kept), own(125504, QuantDrafter::NoRoom)) ==
+                  "Q3_K_M" &&
+              stands_in(2, none, own(60096, QuantDrafter::Kept),
+                        own(125504, QuantDrafter::NoRoom)) == "none",
+          "the rung that halves the longest request keeps half of it, the next shorter does not");
     near[0] = {.label = "Q2_K_L", .bytes = 12 * kGiB, .label_bits = 2, .bits_per_weight = 3.1};
     check(stands_in(2, kept, none, large) == "none" && stands_in(1, kept, large, none) == "Q2_K_L",
           "from Q3 to Q2, not from Q4");
