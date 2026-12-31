@@ -1,0 +1,239 @@
+balance RTX_3090
+  ptxas (registers, spill stores, loads) changed {(8, 0, 0): {'old': (115, 0, 0), 'new': (113, 0, 0)}} of 8 kernels
+  all changed paths  264 31.816 -> 27.877 us 1.14139x min 1.00685 losses 0 (>1% 0) >=5% 220
+  worst RTX_3090 long 16 4 4 32768 0 9
+  one   24 10.932 -> 9.255 us 1.18148x min 1.13289 losses 0 (>1% 0) >=5% 24
+  dense   24 60.750 -> 54.121 us 1.12208x min 1.03028 losses 0 (>1% 0) >=5% 19
+  long  216 33.341 -> 29.272 us 1.13918x min 1.00685 losses 0 (>1% 0) >=5% 177
+  unchanged   12 12.264 -> 12.259 us 1.00140x min 1.00000 losses 0 (>1% 0) >=5% 0
+  mask 0   72 35.867 -> 32.841 us 1.09230x min 1.00685 losses 0 (>1% 0) >=5% 44
+  mask 5   72 34.560 -> 28.357 us 1.21888x min 1.03110 losses 0 (>1% 0) >=5% 67
+  mask 6   72 29.901 -> 26.932 us 1.11039x min 1.04233 losses 0 (>1% 0) >=5% 66
+  heads 16  108 30.720 -> 27.005 us 1.13781x min 1.00685 losses 0 (>1% 0) >=5% 80
+  heads 24  108 36.186 -> 31.729 us 1.14056x min 1.02597 losses 0 (>1% 0) >=5% 97
+  batch 1  108 17.602 -> 14.442 us 1.21860x min 1.10197 losses 0 (>1% 0) >=5% 108
+  batch 4   72 49.777 -> 46.517 us 1.07057x min 1.00685 losses 0 (>1% 0) >=5% 47
+  batch 8   36 101.664 -> 96.509 us 1.05378x min 1.01331 losses 0 (>1% 0) >=5% 22
+  W3 B1 K8192 through 10 layers: 20.74 us (18.69 to 20.99)
+  W4 B1 K8192 through 10 layers: 20.48 us (19.20 to 23.30)
+  W3 B4 K8192 through 10 layers: 16.13 us (14.34 to 17.92)
+  W4 B4 K8192 through 10 layers: 13.06 us (4.61 to 18.69)
+  W3 B1 K16419 through 10 layers: 22.53 us (19.46 to 29.44)
+  W4 B1 K16419 through 10 layers: 23.04 us (21.50 to 25.86)
+  W3 B4 K16419 through 10 layers: 20.48 us (19.46 to 22.02)
+  W4 B4 K16419 through 10 layers: 14.59 us (5.63 to 23.04)
+  W3 B1 K32768 through 10 layers: 23.55 us (18.69 to 39.94)
+  W4 B1 K32768 through 10 layers: 23.30 us (20.22 to 35.33)
+  W3 B4 K32768 through 10 layers: 19.20 us (17.41 to 28.67)
+  W4 B4 K32768 through 10 layers: 18.94 us (3.84 to 23.81)
+  W3 B1 K65536 through 10 layers: 23.81 us (19.46 to 57.09)
+  W4 B1 K65536 through 10 layers: 23.30 us (20.48 to 52.48)
+  W3 B4 K65536 through 10 layers: 20.85 us (15.73 to 34.74)
+  W4 B4 K65536 through 10 layers: 19.38 us (4.39 to 32.18)
+  W3 B1 K131072 through 10 layers: 25.09 us (21.25 to 74.24)
+  W4 B1 K131072 through 10 layers: 24.58 us (22.53 to 66.82)
+  W3 B4 K131072 through 10 layers: 23.04 us (19.63 to 52.91)
+  W4 B4 K131072 through 10 layers: 20.48 us (7.68 to 49.49)
+  W3 B1 K262144 through 10 layers: 25.23 us (24.14 to 81.92)
+  W4 B1 K262144 through 10 layers: 25.23 us (24.14 to 77.53)
+  W3 B4 K262144 through 10 layers: 25.60 us (13.20 to 64.00)
+  W4 B4 K262144 through 10 layers: 30.72 us (20.48 to 69.12)
+balance RTX_4090
+  ptxas (registers, spill stores, loads) changed {(8, 0, 0): {'old': (115, 0, 0), 'new': (113, 0, 0)}} of 8 kernels
+  all changed paths  264 19.152 -> 16.567 us 1.15607x min 1.00781 losses 0 (>1% 0) >=5% 204
+  worst RTX_4090 long 16 4 8 131072 0 9
+  one   24 7.847 -> 6.685 us 1.17421x min 1.12322 losses 0 (>1% 0) >=5% 24
+  dense   24 31.259 -> 28.480 us 1.09752x min 1.01408 losses 0 (>1% 0) >=5% 13
+  long  216 20.027 -> 17.254 us 1.16075x min 1.00781 losses 0 (>1% 0) >=5% 167
+  unchanged   12 8.217 -> 8.219 us 1.00070x min 1.00000 losses 0 (>1% 0) >=5% 0
+  mask 0   72 22.219 -> 20.285 us 1.09534x min 1.00781 losses 0 (>1% 0) >=5% 45
+  mask 5   72 20.981 -> 16.429 us 1.27746x min 1.02065 losses 0 (>1% 0) >=5% 58
+  mask 6   72 17.231 -> 15.414 us 1.11769x min 1.02078 losses 0 (>1% 0) >=5% 64
+  heads 16  108 18.725 -> 16.091 us 1.16364x min 1.00781 losses 0 (>1% 0) >=5% 76
+  heads 24  108 21.420 -> 18.501 us 1.15787x min 1.00794 losses 0 (>1% 0) >=5% 91
+  batch 1  108 11.354 -> 9.203 us 1.23378x min 1.08314 losses 0 (>1% 0) >=5% 108
+  batch 4   72 28.255 -> 25.707 us 1.09903x min 1.00858 losses 0 (>1% 0) >=5% 45
+  batch 8   36 55.226 -> 51.231 us 1.07822x min 1.00781 losses 0 (>1% 0) >=5% 14
+  W3 B1 K8192 through 10 layers: 11.52 us (11.26 to 17.92)
+  W4 B1 K8192 through 10 layers: 10.50 us (9.73 to 16.13)
+  W3 B4 K8192 through 10 layers: 6.14 us (3.33 to 6.14)
+  W4 B4 K8192 through 10 layers: 12.80 us (11.52 to 16.13)
+  W3 B1 K16419 through 10 layers: 12.29 us (11.52 to 24.58)
+  W4 B1 K16419 through 10 layers: 14.85 us (11.78 to 19.97)
+  W3 B4 K16419 through 10 layers: 5.89 us (4.35 to 5.89)
+  W4 B4 K16419 through 10 layers: 17.41 us (13.31 to 18.69)
+  W3 B1 K32768 through 10 layers: 13.06 us (11.78 to 31.74)
+  W4 B1 K32768 through 10 layers: 17.15 us (11.01 to 26.11)
+  W3 B4 K32768 through 10 layers: 5.12 us (4.35 to 6.66)
+  W4 B4 K32768 through 10 layers: 16.90 us (13.82 to 24.58)
+  W3 B1 K65536 through 10 layers: 14.59 us (12.54 to 46.34)
+  W4 B1 K65536 through 10 layers: 16.38 us (11.01 to 40.70)
+  W3 B4 K65536 through 10 layers: 8.05 us (2.93 to 9.14)
+  W4 B4 K65536 through 10 layers: 18.65 us (16.09 to 33.65)
+  W3 B1 K131072 through 10 layers: 16.38 us (13.82 to 56.58)
+  W4 B1 K131072 through 10 layers: 19.20 us (13.82 to 56.32)
+  W3 B4 K131072 through 10 layers: 15.36 us (5.97 to 49.49)
+  W4 B4 K131072 through 10 layers: 30.72 us (23.89 to 71.68)
+  W3 B1 K262144 through 10 layers: 17.19 us (16.46 to 61.44)
+  W4 B1 K262144 through 10 layers: 16.82 us (16.09 to 65.46)
+  W3 B4 K262144 through 10 layers: 23.04 us (20.48 to 61.44)
+  W4 B4 K262144 through 10 layers: 33.28 us (30.72 to 81.92)
+balance RTX_5070_Ti
+  ptxas (registers, spill stores, loads) changed none of 8 kernels
+  all changed paths  264 22.660 -> 19.381 us 1.16930x min 1.00901 losses 0 (>1% 0) >=5% 237
+  worst RTX_5070_Ti long 16 4 8 65536 0 9
+  one   24 7.804 -> 6.492 us 1.20200x min 1.14655 losses 0 (>1% 0) >=5% 24
+  dense   24 41.153 -> 35.919 us 1.14623x min 1.03369 losses 0 (>1% 0) >=5% 22
+  long  216 23.874 -> 20.435 us 1.16831x min 1.00901 losses 0 (>1% 0) >=5% 191
+  unchanged   12 7.845 -> 7.845 us 1.00000x min 1.00000 losses 0 (>1% 0) >=5% 0
+  mask 0   72 27.250 -> 24.645 us 1.10542x min 1.00901 losses 0 (>1% 0) >=5% 51
+  mask 5   72 24.652 -> 19.533 us 1.26227x min 1.03670 losses 0 (>1% 0) >=5% 68
+  mask 6   72 20.254 -> 17.726 us 1.14286x min 1.07560 losses 0 (>1% 0) >=5% 72
+  heads 16  108 22.187 -> 18.885 us 1.17477x min 1.00901 losses 0 (>1% 0) >=5% 90
+  heads 24  108 25.688 -> 22.112 us 1.16189x min 1.02277 losses 0 (>1% 0) >=5% 101
+  batch 1  108 12.564 -> 10.310 us 1.21875x min 1.10044 losses 0 (>1% 0) >=5% 108
+  batch 4   72 35.941 -> 31.785 us 1.13048x min 1.01349 losses 0 (>1% 0) >=5% 59
+  batch 8   36 72.268 -> 65.755 us 1.09920x min 1.00901 losses 0 (>1% 0) >=5% 24
+  W3 B1 K8192 through 10 layers: 15.87 us (12.29 to 17.41)
+  W4 B1 K8192 through 10 layers: 16.38 us (13.82 to 18.94)
+  W3 B4 K8192 through 10 layers: 19.97 us (15.87 to 26.11)
+  W4 B4 K8192 through 10 layers: 15.87 us (13.82 to 23.04)
+  W3 B1 K16419 through 10 layers: 19.46 us (13.31 to 24.06)
+  W4 B1 K16419 through 10 layers: 20.48 us (13.31 to 20.99)
+  W3 B4 K16419 through 10 layers: 17.41 us (14.85 to 24.58)
+  W4 B4 K16419 through 10 layers: 13.82 us (11.26 to 26.11)
+  W3 B1 K32768 through 10 layers: 20.48 us (12.29 to 31.23)
+  W4 B1 K32768 through 10 layers: 19.97 us (12.80 to 25.60)
+  W3 B4 K32768 through 10 layers: 24.58 us (11.78 to 25.60)
+  W4 B4 K32768 through 10 layers: 16.90 us (9.98 to 23.55)
+  W3 B1 K65536 through 10 layers: 19.46 us (12.80 to 44.03)
+  W4 B1 K65536 through 10 layers: 19.46 us (13.31 to 40.96)
+  W3 B4 K65536 through 10 layers: 23.41 us (7.31 to 34.38)
+  W4 B4 K65536 through 10 layers: 24.87 us (6.58 to 32.18)
+  W3 B1 K131072 through 10 layers: 19.97 us (13.31 to 57.34)
+  W4 B1 K131072 through 10 layers: 20.48 us (13.82 to 49.66)
+  W3 B4 K131072 through 10 layers: 34.13 us (11.95 to 66.56)
+  W4 B4 K131072 through 10 layers: 34.13 us (8.53 to 40.96)
+  W3 B1 K262144 through 10 layers: 17.55 us (15.36 to 60.71)
+  W4 B1 K262144 through 10 layers: 16.82 us (14.63 to 55.59)
+  W3 B4 K262144 through 10 layers: 76.80 us (76.80 to 133.12)
+  W4 B4 K262144 through 10 layers: 87.04 us (81.92 to 128.00)
+balance RTX_5080
+  ptxas (registers, spill stores, loads) changed none of 8 kernels
+  all changed paths  264 21.393 -> 18.222 us 1.17402x min 1.01282 losses 0 (>1% 0) >=5% 234
+  worst RTX_5080 long 16 4 8 131072 0 9
+  one   24 7.914 -> 6.628 us 1.19399x min 1.13000 losses 0 (>1% 0) >=5% 24
+  dense   24 38.741 -> 33.714 us 1.14868x min 1.03237 losses 0 (>1% 0) >=5% 20
+  long  216 22.367 -> 19.041 us 1.17467x min 1.01282 losses 0 (>1% 0) >=5% 190
+  unchanged   12 7.937 -> 7.937 us 1.00000x min 1.00000 losses 0 (>1% 0) >=5% 0
+  mask 0   72 24.744 -> 22.479 us 1.10077x min 1.01282 losses 0 (>1% 0) >=5% 48
+  mask 5   72 23.349 -> 18.040 us 1.29430x min 1.04129 losses 0 (>1% 0) >=5% 70
+  mask 6   72 19.368 -> 17.024 us 1.13767x min 1.07595 losses 0 (>1% 0) >=5% 72
+  heads 16  108 20.750 -> 17.504 us 1.18541x min 1.01282 losses 0 (>1% 0) >=5% 91
+  heads 24  108 24.110 -> 20.713 us 1.16402x min 1.01705 losses 0 (>1% 0) >=5% 99
+  batch 1  108 11.982 -> 9.771 us 1.22631x min 1.10185 losses 0 (>1% 0) >=5% 108
+  batch 4   72 33.689 -> 29.721 us 1.13334x min 1.01455 losses 0 (>1% 0) >=5% 59
+  batch 8   36 64.126 -> 57.836 us 1.10911x min 1.01282 losses 0 (>1% 0) >=5% 23
+  W3 B1 K8192 through 10 layers: 12.29 us (12.29 to 16.90)
+  W4 B1 K8192 through 10 layers: 12.80 us (12.29 to 18.94)
+  W3 B4 K8192 through 10 layers: 17.92 us (9.73 to 27.14)
+  W4 B4 K8192 through 10 layers: 25.60 us (14.85 to 26.62)
+  W3 B1 K16419 through 10 layers: 14.34 us (12.29 to 24.58)
+  W4 B1 K16419 through 10 layers: 19.46 us (12.29 to 25.09)
+  W3 B4 K16419 through 10 layers: 19.46 us (9.73 to 24.58)
+  W4 B4 K16419 through 10 layers: 19.46 us (11.26 to 27.65)
+  W3 B1 K32768 through 10 layers: 15.87 us (10.75 to 32.26)
+  W4 B1 K32768 through 10 layers: 19.46 us (12.29 to 32.26)
+  W3 B4 K32768 through 10 layers: 18.43 us (11.78 to 26.11)
+  W4 B4 K32768 through 10 layers: 21.50 us (9.98 to 27.14)
+  W3 B1 K65536 through 10 layers: 16.38 us (12.29 to 47.10)
+  W4 B1 K65536 through 10 layers: 18.94 us (12.29 to 46.08)
+  W3 B4 K65536 through 10 layers: 19.75 us (7.31 to 33.65)
+  W4 B4 K65536 through 10 layers: 27.06 us (8.78 to 35.11)
+  W3 B1 K131072 through 10 layers: 17.92 us (12.80 to 60.93)
+  W4 B1 K131072 through 10 layers: 18.43 us (14.34 to 59.90)
+  W3 B4 K131072 through 10 layers: 34.13 us (8.53 to 75.09)
+  W4 B4 K131072 through 10 layers: 30.72 us (6.83 to 71.68)
+  W3 B1 K262144 through 10 layers: 16.82 us (14.63 to 64.37)
+  W4 B1 K262144 through 10 layers: 17.55 us (14.63 to 62.17)
+  W3 B4 K262144 through 10 layers: 56.32 us (56.32 to 117.76)
+  W4 B4 K262144 through 10 layers: 71.68 us (71.68 to 122.88)
+balance RTX_5090
+  ptxas (registers, spill stores, loads) changed none of 8 kernels
+  all changed paths  264 15.679 -> 13.194 us 1.18832x min 1.00648 losses 0 (>1% 0) >=5% 249
+  worst RTX_5090 long 16 4 8 65536 0 7
+  one   24 7.798 -> 6.528 us 1.19348x min 1.13131 losses 0 (>1% 0) >=5% 24
+  dense   24 22.860 -> 19.847 us 1.15156x min 1.03018 losses 0 (>1% 0) >=5% 22
+  long  216 16.249 -> 13.634 us 1.19191x min 1.00648 losses 0 (>1% 0) >=5% 203
+  unchanged   12 7.911 -> 7.911 us 1.00006x min 0.99886 losses 1 (>1% 0) >=5% 0
+  mask 0   72 16.943 -> 15.045 us 1.12650x min 1.00648 losses 0 (>1% 0) >=5% 62
+  mask 5   72 17.539 -> 13.401 us 1.30907x min 1.02795 losses 0 (>1% 0) >=5% 69
+  mask 6   72 14.439 -> 12.570 us 1.14824x min 1.07141 losses 0 (>1% 0) >=5% 72
+  heads 16  108 15.147 -> 12.549 us 1.20714x min 1.00648 losses 0 (>1% 0) >=5% 98
+  heads 24  108 17.432 -> 14.813 us 1.17687x min 1.01294 losses 0 (>1% 0) >=5% 105
+  batch 1  108 10.689 -> 8.524 us 1.25404x min 1.13035 losses 0 (>1% 0) >=5% 108
+  batch 4   72 20.235 -> 17.874 us 1.13200x min 1.03983 losses 0 (>1% 0) >=5% 68
+  batch 8   36 36.813 -> 32.461 us 1.13457x min 1.00648 losses 0 (>1% 0) >=5% 27
+  W3 B1 K8192 through 10 layers: 12.29 us (12.29 to 20.48)
+  W4 B1 K8192 through 10 layers: 12.80 us (12.80 to 20.48)
+  W3 B4 K8192 through 10 layers: 16.38 us (14.78 to 17.85)
+  W4 B4 K8192 through 10 layers: 15.45 us (11.22 to 16.90)
+  W3 B1 K16419 through 10 layers: 14.34 us (12.29 to 27.65)
+  W4 B1 K16419 through 10 layers: 13.31 us (12.74 to 26.62)
+  W3 B4 K16419 through 10 layers: 14.91 us (8.71 to 17.22)
+  W4 B4 K16419 through 10 layers: 12.29 us (7.69 to 16.90)
+  W3 B1 K32768 through 10 layers: 14.34 us (12.74 to 32.85)
+  W4 B1 K32768 through 10 layers: 14.85 us (12.80 to 32.76)
+  W3 B4 K32768 through 10 layers: 15.86 us (12.29 to 17.97)
+  W4 B4 K32768 through 10 layers: 10.77 us (10.74 to 17.86)
+  W3 B1 K65536 through 10 layers: 14.35 us (12.80 to 47.10)
+  W4 B1 K65536 through 10 layers: 15.87 us (12.80 to 47.09)
+  W3 B4 K65536 through 10 layers: 15.36 us (14.63 to 24.13)
+  W4 B4 K65536 through 10 layers: 15.47 us (12.43 to 20.48)
+  W3 B1 K131072 through 10 layers: 15.87 us (13.82 to 57.34)
+  W4 B1 K131072 through 10 layers: 17.42 us (13.73 to 56.25)
+  W3 B4 K131072 through 10 layers: 13.87 us (13.68 to 54.61)
+  W4 B4 K131072 through 10 layers: 13.65 us (10.24 to 47.95)
+  W3 B1 K262144 through 10 layers: 14.63 us (14.63 to 58.53)
+  W4 B1 K262144 through 10 layers: 17.59 us (15.37 to 61.44)
+  W3 B4 K262144 through 10 layers: 40.96 us (36.48 to 61.44)
+  W4 B4 K262144 through 10 layers: 41.04 us (40.88 to 65.44)
+balance pooled
+  all changed paths 1320 21.535 -> 18.474 us 1.16571x min 1.00648 losses 0 (>1% 0) >=5% 1144
+  worst RTX_5090 long 16 4 8 65536 0 7
+  one  120 8.380 -> 7.047 us 1.18899x min 1.12322 losses 0 (>1% 0) >=5% 120
+  dense  120 36.985 -> 32.640 us 1.13302x min 1.01408 losses 0 (>1% 0) >=5% 96
+  long 1080 22.521 -> 19.302 us 1.16684x min 1.00648 losses 0 (>1% 0) >=5% 928
+  unchanged   60 8.693 -> 8.693 us 1.00043x min 0.99886 losses 1 (>1% 0) >=5% 0
+  mask 0  360 24.652 -> 22.330 us 1.10400x min 1.00648 losses 0 (>1% 0) >=5% 250
+  mask 5  360 23.599 -> 18.556 us 1.27202x min 1.02065 losses 0 (>1% 0) >=5% 332
+  mask 6  360 19.635 -> 17.355 us 1.13127x min 1.02078 losses 0 (>1% 0) >=5% 346
+  heads 16  540 20.925 -> 17.831 us 1.17353x min 1.00648 losses 0 (>1% 0) >=5% 435
+  heads 24  540 24.240 -> 20.895 us 1.16018x min 1.00794 losses 0 (>1% 0) >=5% 493
+  batch 1  540 12.632 -> 10.268 us 1.23023x min 1.08314 losses 0 (>1% 0) >=5% 540
+  batch 4  360 32.171 -> 28.909 us 1.11280x min 1.00685 losses 0 (>1% 0) >=5% 278
+  batch 8  180 62.554 -> 57.163 us 1.09463x min 1.00648 losses 0 (>1% 0) >=5% 110
+  W3 B1 K8192 through 10 layers: 15.87 us (11.26 to 20.99)
+  W4 B1 K8192 through 10 layers: 16.13 us (9.73 to 23.30)
+  W3 B4 K8192 through 10 layers: 16.13 us (3.33 to 27.14)
+  W4 B4 K8192 through 10 layers: 15.45 us (4.61 to 26.62)
+  W3 B1 K16419 through 10 layers: 19.46 us (11.52 to 29.44)
+  W4 B1 K16419 through 10 layers: 19.97 us (11.78 to 26.62)
+  W3 B4 K16419 through 10 layers: 17.22 us (4.35 to 24.58)
+  W4 B4 K16419 through 10 layers: 14.59 us (5.63 to 27.65)
+  W3 B1 K32768 through 10 layers: 18.69 us (10.75 to 39.94)
+  W4 B1 K32768 through 10 layers: 19.97 us (11.01 to 35.33)
+  W3 B4 K32768 through 10 layers: 17.41 us (4.35 to 28.67)
+  W4 B4 K32768 through 10 layers: 16.90 us (3.84 to 27.14)
+  W3 B1 K65536 through 10 layers: 19.46 us (12.29 to 57.09)
+  W4 B1 K65536 through 10 layers: 19.46 us (11.01 to 52.48)
+  W3 B4 K65536 through 10 layers: 15.73 us (2.93 to 34.74)
+  W4 B4 K65536 through 10 layers: 19.38 us (4.39 to 35.11)
+  W3 B1 K131072 through 10 layers: 19.97 us (12.80 to 74.24)
+  W4 B1 K131072 through 10 layers: 20.48 us (13.73 to 66.82)
+  W3 B4 K131072 through 10 layers: 23.04 us (5.97 to 75.09)
+  W4 B4 K131072 through 10 layers: 30.72 us (6.83 to 71.68)
+  W3 B1 K262144 through 10 layers: 17.55 us (14.63 to 81.92)
+  W4 B1 K262144 through 10 layers: 17.59 us (14.63 to 77.53)
+  W3 B4 K262144 through 10 layers: 56.32 us (13.20 to 133.12)
+  W4 B4 K262144 through 10 layers: 69.12 us (20.48 to 128.00)
