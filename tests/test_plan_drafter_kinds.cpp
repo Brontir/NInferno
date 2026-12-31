@@ -417,11 +417,20 @@ void test_head_resolution() {
               std::string(board) + ": a DFlash2 server takes the MTP head's measurements from the "
                                    "model's sibling pair, priced on the card's facts where it has "
                                    "them");
-        // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570).
-        check(!priced.round_price_one.empty() &&
-                  std::all_of(priced.round_price_one.begin(), priced.round_price_one.end(),
-                              [](const auto& kv) { return kv.second > 1.0 && kv.second < 3.0; }),
-              std::string(board) + ": a one-request round's price is a round in plain steps");
+        // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570), for
+        // the tokens a chain of its depth yields. One request's chain that stops itself goes on
+        // past a depth of one draft, and brings more tokens for little more time (DECISIONS 320).
+        check(!priced.round_price_one.empty(), std::string(board) + ": rounds priced");
+        for (const auto& [label, price] : priced.round_price_one) {
+            const bool longer = !priced.chains.empty() && spec::SpecConfig::parse(label).k == 1;
+            check(price > (longer ? 0.5 : 1.0) && price < 3.0,
+                  std::string(board) + ": a one-request round of " + label + " takes " +
+                      std::to_string(price) + " plain steps");
+            if (price <= 1.0) {
+                std::cout << board << " " << label << ": " << price
+                          << " plain steps for a chain's own tokens\n";
+            }
+        }
         check(&pr::head_priced_profile(subject) == &subject.resolved->profile,
               std::string(board) + ": a subject that measured MTP prices the head from its own");
 
