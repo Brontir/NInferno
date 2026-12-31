@@ -14322,3 +14322,36 @@ Qwen4 35B UD-IQ2_XXS.
 **The price.** The round after such a prompt waits for the experts to come back: 3 GiB take 130 ms. The first token does not, it is read before.
 
 **What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
+
+## 343. Offload costs nothing where every expert is held, and less where a call's are (31.12, #1572)
+
+**What it was.** Under `--expert-offload` each layer's call launched a plan and a copy before its experts, whether it missed one or not. With all 10,240 experts of Qwen3.6 35B in the cache of an RTX 4070 Ti a token took 4.29 to 4.35 ms,
+without the offload 4.03.
+
+**Every expert held.** The cache then lays the banks on the board as a model without an offload has them, and no call is staged (`ExpertCache::place_banks`). Two things kept a start from it:
+- *The plan rounded the cache down to whole MiB.* 7,857 MiB for all experts became 7,856 and a fraction, one expert less in each layer: Gemma 4 26B held 3,810 of 3,840 with memory to spare. The MiB begun counts now.
+- *The staging's memory.* A cache that holds everything stages nothing, so under `auto` its place goes to the last experts. Not where the CPU computes misses or the host cannot pin the banks.
+
+**A call's experts held.** The plan kernel first asks whether any expert of the call is missed, a thread an assignment. If none is, it writes the call's tables and is done; the scans and barriers that place a miss are skipped. An RTX 4070 Ti
+takes 4.3 us for it in the mean of all calls, not 6.2, at 92 % of the experts held.
+
+**Served**, ms a token, one request, old and new in both orders, the answers the same to the byte:
+
+| | held | old | new |
+|---|---|---:|---:|
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | all | 4.290 | 4.028 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | all | 5.322 | 5.030 |
+| Gemma 4 26B UD-IQ2_XXS, RTX 4070 Ti | 3,810 of 3,840, now all | 5.130 | 5.117 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | 66 % | 5.67 | 5.60 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 52 % | 5.49 | 5.45 |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | 58 % | 5.41 and 5.26 | 5.34 and 5.36 |
+| the same | 92 % | 4.35 | 4.33 |
+| the same with DFlash 7 | 92 % | 2.87 | 2.84 |
+
+Prompts read 2 % faster where every expert is held (Qwen4 35B, RTX 3090: 7,792 to 7,924 tokens a second at 2,000 tokens, 8,454 to 8,594 at 30,000). With one, two and four chats at once, 92 % held and DFlash 7, the sides are level (360 and 362, 532 and 536, 719 and 718 tokens a second, RTX 4070 Ti).
+
+Gemma's dense half runs beside the experts and hid most of the staging already.
+
+**Expected and not met.** 2.5 % at 92 % held; it was 0.5. The kernel got as much shorter as thought, but most of its time already ran beside the shared expert.
+
+**What is left.** The copy's launch, 2.6 us a layer where nothing is missed. Folding it into the plan's kernel was slower on three boards (#1572).
