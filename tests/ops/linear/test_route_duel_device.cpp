@@ -89,10 +89,15 @@ void capture(const std::vector<Layer>& layers, cudaStream_t stream, Launch&& lau
 }
 
 // Another program's work on the board while it lives: a copy in video memory and kernels on every
-// multiprocessor, then as long a pause, by the board's clock. By the host's it slept too long
-// beside a build on every thread of the machine. Both are shorter than a row of the duel, so that
-// no two rows meet the same work: beside a millisecond of each, a row was all inside the work or
-// all outside, and a route whose rows all were inside showed nothing.
+// multiprocessor, one to eight times over in no order, then a pause, by the board's clock. By the
+// host's it slept too long beside a build on every thread of the machine.
+//
+// A row is told as lengthened by the fastest of its kind, so no two rows may meet the same work.
+// With a millisecond of work and one of pause a row was all inside the work or all outside, and a
+// route whose rows all were inside showed nothing. With 100 us of each every row of an RTX 5090
+// held two or three of both: all took 2.7 times as long, none was longer than another, and 16
+// starts of 40 took the board for a quiet one (#2349). They kept the winner of the quiet board,
+// nine of the nine looked at. Beside work of no one length none of 32 starts did so.
 //
 // The copy alone takes the memory and leaves the multiprocessors to the duel: beside it an RTX
 // 2080 Ti at the clocks of its work kept its pace in all 16 duels of a start and showed 1 to 20 %
@@ -123,9 +128,15 @@ private:
             int turn = 0;
             for (; !stop_; started_ = true) {
                 turns.set_lead_us(turns.median_us([&](cudaStream_t s) {
-                    cuda_check(cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, s),
-                               "copy");
-                    turns.evict(turn++ % 2);
+                    // The top three bits of a multiplicative hash of the turn.
+                    const auto times =
+                        1U + (static_cast<std::uint32_t>(turn++) * 2654435761U >> 29U);
+                    for (std::uint32_t i = 0; i < times; ++i) {
+                        cuda_check(
+                            cudaMemcpyAsync(to.p, from.p, kBytes, cudaMemcpyDeviceToDevice, s),
+                            "copy");
+                        turns.evict(static_cast<int>(i % 2));
+                    }
                 }));
             }
         }
