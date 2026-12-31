@@ -89,20 +89,55 @@ struct Iq2Signs : Base {
     }
 };
 
-template <class Decoder>
+// Keep the schedule dependent until the body is instantiated. The MSVC
+// CUDA front end otherwise diagnoses the zero-sized split-K scratch
+// inside the discarded WK > 1 branch of this one-warp-K launch.
+template <class Decoder, class Schedule = Iq2DownTile>
 __global__ __launch_bounds__(Iq2DownTile::kThreads,
                              Iq2DownTile::kMinBlocks) void iq2_down_moe_gemm_kernel(GemmArgs a) {
-    using Schedule                = Iq2DownTile;
+    static_assert(std::is_same_v<Schedule, Iq2DownTile>);
     constexpr Stage S             = Stage::Down;
     constexpr bool kRelocated     = false;
     constexpr bool kSingleSubtile = true;
 #include "ops/moe/moe_gemm_body.inc"
 }
 
+// IQ2_S: each qh byte supplies two successive index bytes with their high
+// two bits. Interleave even bytes with qh and odd bytes with qh >> 4.
+// Each fixed byte permute then supplies two 10-bit indices. Shift the
+// sign word once per four groups and fold signs()' final shift into the
+// multiplier, putting the four sign selectors directly in bits 5,13,21,29.
+template <class Base, int Threads>
+struct Iq2SPairs : Iq2Signs<Base, Threads> {
+    using Parent = Iq2Signs<Base, Threads>;
+    using Run    = typename Base::Run;
+    static_assert(!Parent::kParity && !Base::kF16);
+
+    __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+        const unsigned side = threadIdx.x & 1U;
+        const unsigned x    = j < 4 ? r.idx.x : r.idx.y;
+        const unsigned high = r.qh >> (4 * (j & 1));
+        const unsigned bytes =
+            j < 4 ? ((j & 1) ? 0x5341U : 0x5240U) : ((j & 1) ? 0x7361U : 0x7260U);
+        const unsigned two   = __byte_perm(x, high, bytes) & 0x03ff03ffU;
+        const unsigned idx   = j & 2 ? two >> 16 : two & 1023U;
+        const unsigned word  = (j < 4 ? r.sg.x : r.sg.y) >> (4 * side);
+        const unsigned signs = (word >> (8 * (j & 3))) & 15U;
+        const unsigned sel =
+            Parent::table()[2 * idx + side] | ((signs * 0x04081020U) & 0x20202020U);
+        lo = __byte_perm(0x002cc800U, 0xc2c14241U, sel);
+        hi = __byte_perm(0x002cc800U, 0xc2c14241U, sel >> 16);
+    }
+};
+
 template <class Base>
 struct Iq2Steps {
+    // Use the build target in both host and device passes. Base::kF16
+    // describes only the device pass on Turing and cannot select a kernel.
+    static constexpr bool kBytePairs =
+        NINFERNO_BUILD_ARCH >= 80 && !std::is_same_v<Base, generic::GgmlIq2XsDecoder>;
     template <int Threads>
-    using At = Iq2Signs<Base, Threads>;
+    using At = std::conditional_t<kBytePairs, Iq2SPairs<Base, Threads>, Iq2Signs<Base, Threads>>;
 };
 
 template <class Base>
@@ -111,6 +146,15 @@ void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
     using Steps = Iq2Steps<Base>;
     if constexpr (kStepPairs && std::is_same_v<Base, generic::GgmlIq2XsDecoder>) {
         if (launch_step_tile<Steps, kStepGateUp, true>(stage, schedule, args, grid, stream)) return;
+    }
+    if constexpr (Steps::kBytePairs) {
+        // With two projections, a final round that leaves some warps idle
+        // can lose on full eight-column jobs. Keep its original decoder.
+        if (stage == Stage::GateUp && args.w.k % (8 * kStepValues<Base>) != 0) {
+            using Partial = StepDecoder<Iq2Signs<Base, StepTile<8>::kThreads>>;
+            if (launch_step_tile<Partial, kStepGateUp>(stage, schedule, args, grid, stream)) return;
+            return launch_moe<Base>(stage, schedule, args, grid, stream);
+        }
     }
     if (launch_step_tile<Steps, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args, grid,
                                                                    stream)) {
