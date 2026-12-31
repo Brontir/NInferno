@@ -29,7 +29,7 @@ Bf16KvCausalPlan make_bf16_kv_causal_plan(int heads, int kv_heads, int width, in
     const int group     = heads / kv_heads;
     const int visible   = envelope.max_visible_keys;
     const bool invariant = invariant_routes_active();
-    if (width > kBf16KvGroupedMaxWidth && !invariant) {
+    if (width > bf16_kv_grouped_max_width(batch) && !invariant) {
         // NINFERNO-SPECIAL(geometry:16/2): 128-row tiles measured only for Qwen3.5 group 8.
         const auto instance = heads == 16 && kv_heads == 2 && width >= kTiled128MinWidth &&
                                       width % 128 == 0 && visible - width >= kTiled128MinPastKeys
@@ -87,7 +87,8 @@ std::size_t bf16_kv_workspace_bytes(int heads, int kv_heads, int batch, int min_
                                     int max_width, CausalAttentionExecutionEnvelope envelope,
                                     int multiprocessor_count) {
     const auto prompt = [&](int width) {
-        return causal_prompt_takes(KvCacheStorage::BFloat16, batch, width, kBf16KvGroupedMaxWidth);
+        return causal_prompt_takes(KvCacheStorage::BFloat16, batch, width,
+                                   bf16_kv_grouped_max_width(batch));
     };
     return std::max(prompt(max_width) ? causal_prompt_workspace_bytes(heads, kv_heads, max_width,
                                                                       envelope.max_visible_keys,
@@ -104,7 +105,7 @@ std::size_t bf16_kv_plan_workspace_bytes(int heads, int kv_heads, int batch, int
                                          int multiprocessor_count) {
     std::size_t maximum = 0;
     const auto widths   = causal_grouped_workspace_widths(
-        min_width, max_width, kBf16KvGroupedMaxWidth, invariant_routes_active());
+        min_width, max_width, bf16_kv_grouped_max_width(batch), invariant_routes_active());
     for (int width = widths.first; width <= widths.last; ++width) {
         const auto plan = make_bf16_kv_causal_plan(heads, kv_heads, width, batch, envelope,
                                                    multiprocessor_count);

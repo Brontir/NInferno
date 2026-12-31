@@ -595,6 +595,12 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
+// Whether a call admits its misses into the layer's device cache: a decode's round at any width,
+// for the next one routes to most of the same experts; a prompt's where it is short.
+bool call_admits(const MoeDeviceCache& cache, int assignments) {
+    return !cache.lent && (!prefill_routes_active() || assignments <= cache.admit_assignments);
+}
+
 // What a staged copy of `w`'s experts reads of the layer: its tables, its cache and an expert's
 // planes. Whether each plane is whole 16-byte chunks, which the copies move.
 bool stage_layer(StageArgs& s, const MoeWeights& w, int experts) {
@@ -1631,6 +1637,7 @@ StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g
         }
         s.ids         = static_cast<const int*>(ids.data);
         s.assignments = a;
+        s.admits      = call_admits(s.cache, a);
         for (int bank = 0; bank < s.planes / 3; ++bank) {
             s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
         }
@@ -2448,11 +2455,12 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     detail::moe::StageArgs s;
     if (!detail::moe::stage_layer(s, w, g.experts)) { return false; }
     if (g.experts > detail::moe::kStageMaxExperts ||
-        assignments > w.device_cache->admit_assignments) {
+        !detail::moe::call_admits(*w.device_cache, assignments)) {
         return false;
     }
     s.ids         = ids;
     s.assignments = assignments;
+    s.admits      = true;
     s.plan        = w.prefetch_plan;
     detail::moe::launch_prefetch(s, ctas > 0 ? ctas : std::max(16, device_class().sms / 4), stream);
     return true;

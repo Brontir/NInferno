@@ -15,4 +15,8 @@ __device__ __forceinline__ unsigned bf16x2_to_f16x2_rz(unsigned v) {
     return *reinterpret_cast<const unsigned*>(&h);
 }
 
+__device__ __forceinline__ float2 f16x2_floats(unsigned v) {
+    return __half22float2(*reinterpret_cast<const __half2*>(&v));
+}
+
 } // namespace ninferno::ops
