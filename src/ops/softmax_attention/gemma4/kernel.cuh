@@ -681,7 +681,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // tile (DECISIONS 361). So they ask for its chunks before they work on the tile in hand (stage:
     // into `ahead`), and store them once every warp is done with the plane (land). A plane at a
     // time: 32 registers a thread.
-    constexpr bool Ahead = (Volta || kStagedF16) && !Partial && !Fp8;
+    constexpr bool Ahead = (Volta || kStagedF16) && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
     // Where the four values of a row lie that begin at a dim. Volta: the rows of a plane begin 8
     // (K) or 32 bytes (V) further apart than they are long, so that the 16 rows a warp reads of the
