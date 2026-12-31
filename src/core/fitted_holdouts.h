@@ -606,8 +606,8 @@ inline constexpr Holdout h_offload_misses = Holdout::checked(
     "the decode calls of servers with their experts offloaded, one to eight requests, no draft to "
     "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
     "each start of a server in turn left out of the fit",
-    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "8.8 %",
-    "tests/test_spec_step_exam.cpp");
+    "the price of a step by the misses counted / by the law's, rms over the starts' cells",
+    "8.0 %", "tests/test_spec_step_exam.cpp");
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},
@@ -618,10 +618,10 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kMoeSpread, "kMoePopularity", h_moe_spread},
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},
-    {kOffloadPrice, "kOffloadMiss", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissPower", h_offload_misses},
+    {kOffloadPrice, "kOffloadMisses", h_offload_misses},
     {kOffloadPrice, "kOffloadMissStreams", h_offload_misses},
-    {kOffloadPrice, "kOffloadMissRows", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAddedPower", h_offload_misses},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {

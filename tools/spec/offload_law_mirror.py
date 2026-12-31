@@ -5,9 +5,9 @@ and the joint verify's gains at four requests, the numbers the test expects. Rer
 change to the law's constants and copy its output into the test (never type them by hand)."""
 import math
 def spread(used, E, rows, C): u=used/E; v=min(0.99,0.719*u**0.577); n=C*(1+0.649*max(0,rows-1)); return (1-(1-v)**n)/v
-A,POWER,STREAMS,ROWS=0.485,2.47,0.287,0.187 # src/spec/offload_price.h kOffloadMiss, kOffloadMissPower, kOffloadMissStreams, kOffloadMissRows
-def share(c, C, rows): return 0 if c>=1 else min(1, A*(1-c)**POWER*C**STREAMS*rows**ROWS)
-def callbytes(xb, E, used, rows, C, c): s=spread(used,E,rows,C); return xb/E*used*s*share(c,C,rows)
+SHARE,POWER,STREAMS,ADDED,ADDEDPOWER=0.48,2.4,0.31,0.705,0.946 # src/spec/offload_price.h kOffloadMisses, kOffloadMissStreams, kOffloadMissAdded, kOffloadMissAddedPower
+def share(c, C, added): return 0 if c>=1 else min(1, C**STREAMS*((1-added)*SHARE*(1-c)**POWER+added*ADDED*(1-c)**(ADDEDPOWER*POWER)))
+def callbytes(xb, E, used, rows, C, c): s=spread(used,E,rows,C); return xb/E*used*s*share(c,C,1-spread(used,E,1,C)/s)
 T=dict(b=1.6e9,p=2.8e9,xb=21.15e9,xp=32.2e9,E=256,u=8); M=dict(xb=0.53e9,E=256,u=8)
 plain=3.7e-3 # the test's plain step, in this card's seconds
 def miss_s(k, C, c, link, drafted=None):

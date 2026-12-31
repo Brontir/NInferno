@@ -11,16 +11,21 @@
 
 namespace ninferno::spec {
 
-// The miss law's constants (offload_miss_share).
-inline constexpr double kOffloadMiss        = 0.485;
-inline constexpr double kOffloadMissPower   = 2.47; // of a model never counted
-inline constexpr double kOffloadMissStreams = 0.287;
-inline constexpr double kOffloadMissRows    = 0.187;
+// How a model's misses fall as the cache holds more of its experts (offload_miss_share): how much
+// its layers have favourites.
+struct OffloadMisses {
+    double share = 0, power = 0;
+};
+// Of a model that nobody counted: the medians of those counted.
+inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4};
+// The growth with the requests, and the further rows of a request: drafts, half of which are not
+// what the target answers, route to experts that the cache holds less often.
+inline constexpr double kOffloadMissStreams = 0.31;
+inline constexpr double kOffloadMissAdded = 0.705;
+inline constexpr double kOffloadMissAddedPower = 0.946; // times the model's
 
-// How fast a model's misses fall as the cache holds more of its experts: how much its layers have
-// favourites. The model's own, counted once for its model type on any board; kOffloadMissPower for
-// another.
-[[nodiscard]] double offload_miss_power(std::string_view model_type) noexcept;
+// The model's own, counted for its model type on any board; kOffloadMisses for another.
+[[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
 
 // The expert offload (EngineOptions::expert_offload, #1570): a round's routed experts that the
 // Device cache does not hold are copied over PCIe first, at the link's rate, not read at DRAM's.
@@ -29,7 +34,7 @@ inline constexpr double kOffloadMissRows    = 0.187;
 struct OffloadPrice {
     double cache_fraction   = 0; // the Device cache's slots over the routed experts (0..1)
     double link_bytes_per_s = 0; // core::pcie_copy_bytes_per_s of the board's link
-    double miss_power       = kOffloadMissPower; // the model's (offload_miss_power)
+    OffloadMisses misses    = kOffloadMisses; // the model's (offload_misses)
     // The same share of a start without the drafter, whose weights and experts leave the cache that
     // much more room; 0: not weighed.
     double plain_fraction = 0;
@@ -52,10 +57,13 @@ struct OffloadPrice {
 // spec/moe_spread.h, which the round's price takes).
 [[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
                                          std::int32_t streams) noexcept;
-// The share of those the cache misses at a cache holding `cache_fraction` of the experts:
-// kOffloadMiss (1 - c)^power C^kOffloadMissStreams rows^kOffloadMissRows, at most 1.
-[[nodiscard]] double offload_miss_share(double cache_fraction, double power = kOffloadMissPower,
-                                        std::int32_t streams = 1, double rows = 1) noexcept;
+// The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
+// `added` of them are routed to by the further rows of the requests alone: C^kOffloadMissStreams
+// ((1 - added) share (1 - c)^power + added kOffloadMissAdded (1 - c)^(kOffloadMissAddedPower
+// power)), at most 1.
+[[nodiscard]] double offload_miss_share(double cache_fraction,
+                                        const OffloadMisses& misses = kOffloadMisses,
+                                        std::int32_t streams = 1, double added = 0) noexcept;
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each

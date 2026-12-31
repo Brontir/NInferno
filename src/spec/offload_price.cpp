@@ -23,29 +23,30 @@ double offload_call_spread(const PassFacts& pass, double rows, std::int32_t stre
     return pool >= 1 ? 1.0 : (1 - std::pow(1 - pool, n)) / pool;
 }
 
-double offload_miss_power(std::string_view model_type) noexcept {
+OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
-    constexpr std::array<std::pair<std::string_view, double>, 6> kPowers{{
-        {"gemma4_text", 2.39},
-        {"inkling2_text", 2.55},
-        {"moe_decoder", 1.57},
-        {"nemotron_h", 1.5},
-        {"qwen3_5_moe_text", 2.55},
-        {"qwen4_moe_text", 2.72},
+    constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
+        {"gemma4_text", {0.544, 2.56}},
+        {"inkling2_text", {0.457, 2.46}},
+        {"moe_decoder", {0.582, 1.86}},
+        {"nemotron_h", {0.509, 1.59}},
+        {"qwen3_5_moe_text", {0.433, 2.44}},
+        {"qwen4_moe_text", {0.302, 2.28}},
     }};
-    for (const auto& [type, power] : kPowers) {
-        if (type == model_type) { return power; }
+    for (const auto& [type, misses] : kCounted) {
+        if (type == model_type) { return misses; }
     }
-    return kOffloadMissPower;
+    return kOffloadMisses;
 }
 
-double offload_miss_share(double cache_fraction, double power, std::int32_t streams,
-                          double rows) noexcept {
-    const double c = std::clamp(cache_fraction, 0.0, 1.0);
-    if (c >= 1) { return 0; }
-    return std::min(1.0, kOffloadMiss * std::pow(1 - c, power) *
-                             std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
-                             std::pow(std::max(1.0, rows), kOffloadMissRows));
+double offload_miss_share(double cache_fraction, const OffloadMisses& misses, std::int32_t streams,
+                          double added) noexcept {
+    const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
+    if (lacks <= 0) { return 0; }
+    const double first   = misses.share * std::pow(lacks, misses.power);
+    const double further = kOffloadMissAdded * std::pow(lacks, kOffloadMissAddedPower * misses.power);
+    return std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+                             ((1 - added) * first + added * further));
 }
 
 namespace {
@@ -58,8 +59,10 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
-    return pass.expert_bytes * routed * offload_call_spread(pass, rows, streams) *
-           offload_miss_share(price.cache_fraction, price.miss_power, streams, rows);
+    const double read   = offload_call_spread(pass, rows, streams);
+    const double added  = 1 - offload_call_spread(pass, 1, streams) / read;
+    return pass.expert_bytes * routed * read *
+           offload_miss_share(price.cache_fraction, price.misses, streams, added);
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:

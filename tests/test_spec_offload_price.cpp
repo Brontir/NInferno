@@ -34,20 +34,22 @@ int main() {
     {
         using namespace ninferno::spec;
         const double share = offload_miss_share(0.416);
-        expect(std::abs(share - kOffloadMiss * std::pow(0.584, kOffloadMissPower)) < 1e-12 &&
+        expect(std::abs(share - kOffloadMisses.share * std::pow(0.584, kOffloadMisses.power)) <
+                       1e-12 &&
                    offload_miss_share(1.0) == 0 &&
-                   std::abs(offload_miss_share(-1) - kOffloadMiss) < 1e-12 &&
-                   offload_miss_share(0.0, kOffloadMissPower, 64, 4) == 1.0,
+                   std::abs(offload_miss_share(-1) - kOffloadMisses.share) < 1e-12 &&
+                   offload_miss_share(0.0, kOffloadMisses, 64, 0.5) == 1.0,
                "offload miss share: a power of what the cache lacks, over a clamped fraction, at "
                "most 1");
-        expect(std::abs(offload_miss_share(0.416, kOffloadMissPower, 4) / share -
+        expect(std::abs(offload_miss_share(0.416, kOffloadMisses, 4) / share -
                         std::pow(4.0, kOffloadMissStreams)) < 1e-12 &&
-                   std::abs(offload_miss_share(0.416, kOffloadMissPower, 1, 4) / share -
-                            std::pow(4.0, kOffloadMissRows)) < 1e-12,
-               "more requests or more rows: more misses");
-        expect(offload_miss_power("qwen4_moe_text") > offload_miss_power("nemotron_h") &&
-                   offload_miss_power("nobody_counted") == kOffloadMissPower,
-               "a model's own power, the common one for a model nobody counted");
+                   std::abs(offload_miss_share(0.416, kOffloadMisses, 1, 1) -
+                            kOffloadMissAdded * std::pow(0.584, kOffloadMissAddedPower *
+                                                                    kOffloadMisses.power)) < 1e-12,
+               "more requests: more misses; the rows of drafts at a rate of their own");
+        expect(offload_misses("qwen4_moe_text").power > offload_misses("nemotron_h").power &&
+                   offload_misses("nobody_counted").power == kOffloadMisses.power,
+               "a model's own misses, the common ones for a model nobody counted");
         const PassFacts routed{0, 0, 1e9, 1e9, 256, 8, {}};
         const double v = 0.719 * std::pow(8.0 / 256, 0.577);
         expect(std::abs(offload_call_spread(routed, 1, 1) - 1) < 1e-12 &&
@@ -129,7 +131,7 @@ int main() {
                 return m->tokens_per_round() / joint.round_price_one.at(label) *
                        joint.joint_scale.at(label).at(4);
             };
-            // tools/spec/offload_law_mirror.py: 1.089, 1.078, 1.019. Four requests' misses grow
+            // tools/spec/offload_law_mirror.py: 1.055, 1.053, 1.013. Four requests' misses grow
             // less with the depth than one's (RTX 4090 6 GiB served, a d3 call's misses over a
             // plain one's: 3.7 at C1, 3.2 at C4), so the price moves the joint scales less than the
             // one-request gains.
@@ -138,8 +140,8 @@ int main() {
                    "offload-priced load bounds keep a depth only at a 10 % gain");
             expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
                    "the bounds without the offload cap those with it");
-            expect(joint.joint_scale != before && std::abs(g1 - 1.089) < 0.01 &&
-                       std::abs(g2 - 1.078) < 0.01 && std::abs(g3 - 1.019) < 0.01,
+            expect(joint.joint_scale != before && std::abs(g1 - 1.055) < 0.01 &&
+                       std::abs(g2 - 1.053) < 0.01 && std::abs(g3 - 1.013) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
             // Where rounds choose their columns a round's price is over what they add to its tokens

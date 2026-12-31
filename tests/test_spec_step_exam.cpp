@@ -862,31 +862,34 @@ void exam_spread(bool full) {
 }
 
 // The share of a call's experts the offload's cache misses
-// (tests/fixtures/round_cost/expert_misses.json), against spec/offload_price.h: one constant, the
-// powers of the requests and the rows, and a power of what the cache lacks for each model type.
-// Judged by what a wrong share does to the price of a step: its error times the copies' part of the
-// step's time, which is half of it where kEvenMiss of the experts are missed (Qwen3.6 35B NVFP4 on
-// PCIe 4 x16; a little less on PCIe 3).
+// (tests/fixtures/round_cost/expert_misses.json), against spec/offload_price.h: what the cache
+// lacks to a power, a factor and a power for each model type; the growth with the requests, and the
+// factor and the power of the experts that further rows add, in common. Judged by what a wrong
+// share does to the price of a step: its error times the copies' part of the step's time, which is
+// half of it where kEvenMiss of the experts are missed (Qwen3.6 35B NVFP4 on PCIe 4 x16; a little
+// less on PCIe 3).
 constexpr double kEvenMiss = 0.15;
 
 struct MissCell {
     std::string type, start; // the model type; the server's start the cell is of
-    double held = 0, missed = 0;
-    std::int32_t streams = 1, rows = 1;
+    double held = 0, missed = 0, added = 0;
+    std::int32_t streams = 1;
 
     [[nodiscard]] double weight() const { return missed / (missed + kEvenMiss); }
 };
 
 struct MissLaw {
-    double miss = sp::kOffloadMiss, streams = sp::kOffloadMissStreams, rows = sp::kOffloadMissRows;
-    std::map<std::string, double> power;
+    double streams = sp::kOffloadMissStreams, added = sp::kOffloadMissAdded,
+           added_power = sp::kOffloadMissAddedPower;
+    std::map<std::string, sp::OffloadMisses> models;
 
     [[nodiscard]] double off(const MissCell& c) const {
-        const auto own = power.find(c.type);
-        return c.weight() *
-               (std::log(c.missed / miss) -
-                (own != power.end() ? own->second : sp::kOffloadMissPower) * std::log(1 - c.held) -
-                streams * std::log(double(c.streams)) - rows * std::log(double(c.rows)));
+        const auto& own    = models.at(c.type);
+        const double lacks = 1 - c.held;
+        const double share = std::pow(double(c.streams), streams) *
+                             ((1 - c.added) * own.share * std::pow(lacks, own.power) +
+                              c.added * added * std::pow(lacks, added_power * own.power));
+        return c.weight() * std::log(c.missed / std::min(1.0, share));
     }
 };
 
@@ -896,42 +899,51 @@ double rms(const std::vector<MissCell>& cells, const MissLaw& law) {
     return cells.empty() ? 0 : 100 * std::sqrt(sum / double(cells.size()));
 }
 
-// Least squares on the logarithms, every model type of the same weight.
-MissLaw fit_misses(const std::vector<MissCell>& cells) {
-    std::map<std::string, std::size_t> column, count;
-    for (const auto& c : cells) {
-        column.try_emplace(c.type, 3 + column.size());
-        ++count[c.type];
-    }
-    const std::size_t n = 3 + column.size();
-    std::vector<std::vector<double>> m(n, std::vector<double>(n + 1, 0));
-    for (const auto& c : cells) {
-        std::vector<double> x(n + 1, 0);
-        x[0]                 = 1;
-        x[1]                 = std::log(double(c.streams));
-        x[2]                 = std::log(double(c.rows));
-        x[column.at(c.type)] = std::log(1 - c.held);
-        x[n]                 = std::log(c.missed);
-        const double weight  = c.weight() * c.weight() / double(count[c.type]);
+// Gauss-Newton from `law`, every model type of the same weight.
+MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
+    constexpr double step = 1e-4;
+    std::map<std::string, std::size_t> count;
+    for (const auto& c : cells) { ++count[c.type]; }
+    for (int round = 0; round < 12; ++round) {
+        std::vector<double*> at{&law.streams, &law.added, &law.added_power};
+        for (auto& [type, own] : law.models) {
+            if (count.contains(type)) {
+                at.push_back(&own.share);
+                at.push_back(&own.power);
+            }
+        }
+        const std::size_t n = at.size();
+        std::vector<std::vector<double>> m(n, std::vector<double>(n + 1, 0));
+        std::vector<double> y;
+        for (const auto& c : cells) { y.push_back(law.off(c)); }
+        std::vector<std::vector<double>> slope(n);
         for (std::size_t a = 0; a < n; ++a) {
-            for (std::size_t b = 0; b <= n; ++b) { m[a][b] += weight * x[a] * x[b]; }
+            const double was = *at[a];
+            *at[a]           = was + step;
+            for (std::size_t i = 0; i < cells.size(); ++i) {
+                slope[a].push_back((y[i] - law.off(cells[i])) / step);
+            }
+            *at[a] = was;
+        }
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            const double weight = 1 / double(count[cells[i].type]);
+            for (std::size_t a = 0; a < n; ++a) {
+                for (std::size_t b = 0; b < n; ++b) { m[a][b] += weight * slope[a][i] * slope[b][i]; }
+                m[a][n] += weight * slope[a][i] * y[i];
+            }
+        }
+        for (std::size_t a = 0; a < n; ++a) { // elimination: the matrix is positive definite
+            if (!(m[a][a] > 0)) { return law; }
+            for (std::size_t b = 0; b < n; ++b) {
+                if (b == a) { continue; }
+                const double by = m[b][a] / m[a][a];
+                for (std::size_t c = a; c <= n; ++c) { m[b][c] -= by * m[a][c]; }
+            }
+        }
+        for (std::size_t a = 0; a < n; ++a) {
+            *at[a] += std::clamp(m[a][n] / m[a][a], -0.3, 0.3);
         }
     }
-    for (std::size_t a = 0; a < n; ++a) {
-        std::size_t pivot = a;
-        for (std::size_t b = a + 1; b < n; ++b) {
-            if (std::abs(m[b][a]) > std::abs(m[pivot][a])) { pivot = b; }
-        }
-        std::swap(m[a], m[pivot]);
-        for (std::size_t b = 0; b < n; ++b) {
-            if (b == a || m[a][a] == 0) { continue; }
-            const double by = m[b][a] / m[a][a];
-            for (std::size_t c = a; c <= n; ++c) { m[b][c] -= by * m[a][c]; }
-        }
-    }
-    const auto at = [&](std::size_t a) { return m[a][n] / m[a][a]; };
-    MissLaw law{.miss = std::exp(at(0)), .streams = at(1), .rows = at(2), .power = {}};
-    for (const auto& [type, a] : column) { law.power[type] = at(a); }
     return law;
 }
 
@@ -945,31 +957,36 @@ void exam_misses(bool full) {
                    .start   = {},
                    .held    = row.at("held").get<double>(),
                    .missed  = row.at("missed").get<double>(),
-                   .streams = row.at("streams").get<std::int32_t>(),
-                   .rows    = row.at("rows").get<std::int32_t>()};
+                   .streams = row.at("streams").get<std::int32_t>()};
+        const auto rows = row.at("rows").get<std::int32_t>();
+        sp::PassFacts routed;
+        routed.experts      = row.at("experts").get<std::int32_t>();
+        routed.experts_used = row.at("used").get<std::int32_t>();
+        c.added = 1 - sp::offload_call_spread(routed, 1, c.streams) /
+                          sp::offload_call_spread(routed, rows, c.streams);
         c.start = row.at("model").get<std::string>() + " " + std::to_string(c.held) + " " +
-                  std::to_string(c.rows);
+                  std::to_string(rows);
         starts.insert(c.start);
-        shipped_law.power[c.type] = sp::offload_miss_power(c.type);
+        shipped_law.models[c.type] = sp::offload_misses(c.type);
         cells.push_back(std::move(c));
     }
-    const MissLaw best   = fit_misses(cells);
+    const MissLaw best   = fit_misses(cells, shipped_law);
     const double shipped = rms(cells, shipped_law), refit = rms(cells, best);
     double unseen = 0;
     for (const auto& start : starts) {
         std::vector<MissCell> own, others;
         for (const auto& c : cells) { (c.start == start ? own : others).push_back(c); }
-        const double out = rms(own, fit_misses(others));
+        const double out = rms(own, fit_misses(others, best));
         unseen += out * out * double(own.size());
     }
     unseen = std::sqrt(unseen / double(cells.size()));
     std::printf(
         "the experts a call misses, %zu cells of %zu starts: a step's price %.1f %% off, %.1f %% "
-        "at a refit "
-        "(kOffloadMiss %.3f, kOffloadMissStreams %.3f, kOffloadMissRows %.3f), %.1f %% for a "
-        "start left out of it\n",
-        cells.size(), starts.size(), shipped, refit, best.miss, best.streams, best.rows, unseen);
-    for (const auto& [type, power] : best.power) {
+        "at a refit (kOffloadMissStreams %.3f, kOffloadMissAdded %.3f, kOffloadMissAddedPower "
+        "%.3f), %.1f %% for a start left out of it\n",
+        cells.size(), starts.size(), shipped, refit, best.streams, best.added, best.added_power,
+        unseen);
+    for (const auto& [type, own] : best.models) {
         double sum = 0;
         int n      = 0;
         for (const auto& c : cells) {
@@ -979,11 +996,13 @@ void exam_misses(bool full) {
             }
         }
         if (full) {
-            std::printf(
-                "  %-20s power %.2f at a refit, %.2f shipped, %d cells %+.0f %% on the mean\n",
-                type.c_str(), power, shipped_law.power.at(type), n, 100 * sum / n);
+            const auto& ours = shipped_law.models.at(type);
+            std::printf("  %-20s {%.3f, %.2f} at a refit, {%.3f, %.2f} shipped, %d cells %+.0f %% "
+                        "on the mean\n",
+                        type.c_str(), own.share, own.power, ours.share, ours.power, n,
+                        100 * sum / n);
         }
-        expect(std::abs(sum / n) < 0.05, "the misses of " + type + " are not its power's");
+        expect(std::abs(sum / n) < 0.05, "the misses of " + type + " are not what the price takes");
     }
     expect(shipped - refit < kMissRefitGain,
            "the constants of spec/offload_price.h are not these cells' fit (--fit prints it)");
