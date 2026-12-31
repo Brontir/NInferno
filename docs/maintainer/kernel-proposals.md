@@ -2786,7 +2786,6 @@ Keep the original byte, gain and round-value acceptance.
   35B UD-IQ2_XXS on the RTX 5070 Ti, one chat behind 58K tokens: +1.0 to +1.1 %.
 - **Decision.** Kept: [398](decisions/398.md).
 
-
 ## Rank the heat cache's slots with ordered comparison ranges
 
 - Regime: offload admission, a partial cache with at least one miss. This is the slot ranking of decision 344, independent of how misses get their destinations. The planner already publishes the heat array with empty slots below all residents and protected slots at positive infinity.
@@ -7702,7 +7701,6 @@ These are kernel and graph measurements with synthetic activations.
   41.2 at 16. Served with offloaded experts: +0.7 % at two chats, +0.4 % at four.
 - **Decision.** Kept at 5 to 8 and 12 to 16 columns: [382](decisions/382.md).
 
-
 ## Pipeline the Q8 packets across a dependent hyper-connection mix
 
 - Regime. Exact Q8, four streams, rank 256, native BF16 tensor cores,
@@ -7793,7 +7791,6 @@ The Linux pre-wait audit found no undeclared loads in 116 kernels.
   +1.4 % at two.
 - **Decision.** Kept at 5 to 8 columns: [385](decisions/385.md).
 
-
 ### Count the warps of the Q8 Up launch instead of hypothetical CTAs
 
 - **Regime.** Decision 367, 58d0d77c0, fast Q8 Combine, rank 256.
@@ -7865,7 +7862,6 @@ See decision 383 for the measured limits.
   two.
 - **Decision.** Kept, for this entry and the one before it: [383](decisions/383.md).
 
-
 ## One page per warp for short Qwen4 QSA scores
 
 - **Regime and law.** Qwen4 decode and verification, BF16 tensor cores, 1–8 rows and
@@ -7924,7 +7920,6 @@ restriction follows those misses and is separate from the frozen threshold.
   and 14.2 to 12.4 on an RTX 5090, at 8K keys within a step of the clock. Served, one chat behind 58K
   tokens on the RTX 5070 Ti: +0.4 %.
 - **Decision.** Kept on sm_120: [389](decisions/389.md).
-
 
 ### Prepare the two steps of a short Q8 HC Down in separate banks
 
