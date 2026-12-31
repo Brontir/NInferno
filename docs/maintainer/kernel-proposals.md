@@ -7433,6 +7433,59 @@ The five-percent test applies to the kernel only.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
 
+## Fit the serial Q8 Up grid on smaller devices
+
+- Regime. Exact BF16 MMA, Q8 HC Up, four streams at H2048 and rank 256.
+  The current short-tile dispatcher introduced in #2409 keeps stock Up
+  below 64 SMs at H2048 even when more than one CTA can reside on an SM. Keep
+  widths up to four and early launches outside this experiment.
+- Count. There are 512 warps of four channels at H2048. Four warps per
+  CTA give a grid of 128, eight give 64. One CTA per SM is a sufficient
+  condition, not the occupancy limit. A four-warp tile using 101 or
+  135 registers per thread can admit several CTAs on 65,536 registers.
+  The 8-column tile stages 8,704 activation bytes plus 768 bytes per
+  warp. The 16-column tile doubles that allocation. Two submitted
+  eight-warp blocks can also fit one SM for the shorter tile. Packet
+  loads remove repeated scale reads at both widths. More concurrent
+  work can still lose from tails, register pressure or repeated staging.
+- Screen existing kernels on widths 5–16, rotating and repeated weight
+  addresses. Compare 4, 8 and 16 warps with stock and extra MMA controls.
+  Predict 1.08–1.35× for a fitting packet over stock, with 4 warps the
+  better candidate at the high register count. No benefit presumed from
+  a 16-warp tile. A new dispatch must demonstrate at least 1.05× over
+  the fastest existing control per affected width band as a geometric
+  mean on two or more GPU classes in a fresh run, a positive paired
+  Down/Up result, and identical bytes. Record all losses and the
+  observed register, shared-memory and residency limits.
+
+The screen picked four warps when the eight-warp grid already exceeds
+the SM count. At that point the one-block-per-SM argument for eight
+warps no longer applies. Keep the four-warp grid of the fallback, so
+the change there is how Q8 is read and staged. Keep existing one-wave
+choices. Confirm the rule on fresh inputs and check H1536 through H4608
+as well as the unchanged boundary cases.
+
+The first confirmation beat the band targets but did not clear the
+per-width reversal check in decision 368. On the 60-SM device at 9–11
+columns with repeated weights the chain ratios were 0.963, 0.969 and
+0.994. The screen showed the same losses. Keep that failed result.
+For a separate confirmation, keep stock when less than half of the
+second eight-column packet is live on the newly covered grids only.
+Do not change existing single-block-per-SM choices. Retest all 12
+widths including the discarded ones with a fresh seed. Require the
+same floors for each retained band, and no repeated chain reversal
+on either cache regime in the newly selected widths.
+
+On fresh Qwen4 35B UD-IQ3_XXS tensor replays, the retained 5–8 and
+12–16 bands cleared 1.05× on each board. Equal-weight geometric means
+over both bands and cache regimes, relative to the fastest non-packet
+control per cell, were 1.483× on RTX 3060, 1.327× on RTX 3060 Ti,
+1.207× on RTX 4060 Ti and 1.228× on RTX 4070 Ti. The paired Down and
+Up graph improved 1.105–1.328× over stock. Six of 72 isolated cells
+missed five percent. None lost time in the final run. All 16 widths
+passed the paired graph byte and dispatch checks on all four boards.
+These are kernel and graph measurements with synthetic activations.
+
 ## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
 
 - Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.

@@ -2358,12 +2358,18 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             const auto aligned = [](const void* q) {
                 return reinterpret_cast<std::uintptr_t>(q) % 16 == 0;
             };
+            const int sms         = device_class().sms;
+            const bool multi_wave = hidden / 32 > sms;
+            // A second packet stages eight columns even if only one is live. When the
+            // eight-warp grid already exceeds one CTA per SM, keep the old kernel
+            // until at least half the second packet is useful.
+            const bool filled = tokens <= 8 || tokens >= 12;
             if (fu == Fmt::Q8 && !pdl::supported() && tokens > 4 && tokens <= 16 && hidden > 1024 &&
-                hidden % 32 == 0 && hidden / 32 <= device_class().sms && u.w.row_stride == L &&
+                hidden % 32 == 0 && (!multi_wave || filled) && u.w.row_stride == L &&
                 u.w.blocks == kUpChunks && aligned(u.w.scales) && aligned(u.res) && aligned(u.lo) &&
                 aligned(u.gamma)) {
-                // Choose the smaller CTA that finishes in one wave.
-                const bool four_warps = hidden / 16 <= device_class().sms;
+                // Double the CTA only when that makes the grid fit one block per SM.
+                const bool four_warps = hidden / 16 <= sms || multi_wave;
                 const int warps       = four_warps ? 4 : 8;
                 const UpFn packet =
                     four_warps
