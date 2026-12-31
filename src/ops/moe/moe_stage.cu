@@ -48,7 +48,7 @@ struct StagePlan {
     int count;
     int parts;
     int pad[2];
-    const std::uint8_t* src[kStageMaxExperts][6];
+    const std::uint8_t* src[kStageMaxExperts][kExpertPlanes];
     std::uint8_t* dst[kStageMaxExperts];
 };
 
@@ -286,8 +286,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             const int e   = s_expert[j];
             const int old = c.expert_of[victim];
             auto* slot    = s_dst[j];
-#pragma unroll
-            for (int q = 0; q < 6; ++q) {
+            for (int q = 0; q < a.planes; ++q) {
                 auto** t      = const_cast<const std::uint8_t**>(a.tables[q / 3]);
                 const int row = (q % 3) * a.experts;
                 if (old >= 0) { t[row + old] = bank_plane(a, q, old); }
@@ -312,8 +311,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     }
     // The call's tables: a held expert keeps its entries, a copied one its destination's, a CPU
     // one the zero expert's (its GPU share of the sum is zero). The copy plan.
-    for (int x = tid; x < n * 6; x += blockDim.x) {
-        const int i = x / 6, q = x % 6;
+    for (int x = tid; x < n * a.planes; x += blockDim.x) {
+        const int i = x / a.planes, q = x % a.planes;
         const int e    = s_expert[i];
         const int bank = q / 3, plane = q % 3;
         const std::uint8_t* src = bank_plane(a, q, e);
@@ -437,8 +436,7 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
         const int sl    = held ? -1 : a.prestage_slot_of[e];
         if (held && a.cache.slots > 0) { a.cache.ref[a.cache.slot_of[e]] = 1; }
         if (!held) ++missed;
-#pragma unroll
-        for (int q = 0; q < 6; ++q) {
+        for (int q = 0; q < a.planes; ++q) {
             const int row   = (q % 3) * a.experts + e;
             const auto* ptr = a.tables[q / 3][row];
             if (sl >= 0) {
@@ -486,7 +484,7 @@ __global__ __launch_bounds__(kStageThreads) void prestage_plan_kernel(StageArgs 
             continue;
         }
         std::uint8_t* dst = a.staging + static_cast<std::size_t>(k) * a.slot_bytes;
-        for (int q = 0; q < 6; ++q) plan->src[k][q] = bank_plane(a, q, e);
+        for (int q = 0; q < a.planes; ++q) plan->src[k][q] = bank_plane(a, q, e);
         plan->dst[k] = dst;
         slot_of[e]   = k++;
     }
@@ -565,7 +563,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_fetch_kernel(StageArgs a)
         __syncthreads(); // no overwrite until the whole CTA took this ticket
         const int m             = work / parts;
         const std::int64_t base = (work % parts) * host_moe::kFetchRange;
-        for (int q = 0; q < 6; ++q) {
+        for (int q = 0; q < a.planes; ++q) {
             // Plane boundaries and offsets are multiples of 16 bytes.
             const auto begin = base - static_cast<std::int64_t>(a.at[q]);
             const auto end   = begin + host_moe::kFetchRange;

@@ -77,9 +77,9 @@ So you do not find out after the download:
 
 - **One GPU per process.** No tensor or pipeline parallelism yet; pipeline parallelism across a few
   consumer cards is on the [roadmap](#roadmap).
-- **The model must fit in GPU memory.** No offload of layers or experts to system RAM yet (also on the
-  roadmap). The one exception is Qwen4's engram table, a lookup table read from pinned system RAM
-  when the card has no room for it.
+- **A dense model must fit in GPU memory.** A mixture of experts need not: `--expert-offload auto` keeps its
+  experts in system RAM and the most used ones on the GPU (slower than whole on the card, the same
+  answers). Qwen4's engram table, a lookup table, is read from system RAM when the card has no room.
 - **One to eight concurrent requests**, fixed at startup. It is built for a person or a small team,
   not for serving hundreds of users.
 - **NVIDIA only**, on Linux and Windows (a native engine; WSL 2 works too, but Windows does not need it). No AMD, Apple, Intel or CPU-only
@@ -184,7 +184,7 @@ The server and the local page listen on `127.0.0.1` only unless you pass `--host
 | gpt-oss | gpt-oss-20b (MoE) | DFlash | text |
 | Nemotron 3.5 | Nemotron 3.5 Lightning 30B-A3B (MoE) | MTP | text |
 | Muse Glimmer | Muse Glimmer 30B | DFlash | text |
-| Inkling 2 | [Inkling-2-Mini](#inkling-2-mini) (MoE) | none yet ([#1421](https://github.com/Brontir/NInferno/issues/1421)) | text |
+| Inkling 2 | [Inkling-2-Mini](#inkling-2-mini) (MoE) | DFlash2 | text |
 | Mistral 5 | Mistral 5 Nano (NemoChonk-Nano-95B-A7B, MoE; its GGUF files, on a card they do not fit with `--expert-offload auto`) | none yet ([#1608](https://github.com/Brontir/NInferno/issues/1608)) | text |
 
 - **Weights:** each model runs as published on Hugging Face (GGUF, NVFP4, MXFP4, FP8, AWQ,
@@ -393,10 +393,9 @@ with `--quant`. Each line was started for real on the card named (master 0f28044
 | 24 GB | `ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M` | 16.61 GB | 177,472 (RTX 4090), 230,144 (RTX 3090) |
 | 32 GB | `ninferno-serve unsloth/Inkling-2-Mini-GGUF --quant UD-Q4_K_M` | 16.61 GB | 460,352 (RTX 5090), 502,016 (Quadro GV100) |
 
-- **Speculation: none yet, so it decodes plain.** `--spec auto` finds no drafter for Inkling 2 and
-  runs every token through the full model; `--with-drafters` adds nothing. Two drafters are
-  published but not read yet: the checkpoint's own block drafter (`mtp.safetensors`, which unsloth
-  ships as `dspark-Inkling-2-Mini-*.gguf`) and `incoai/Inkling-2-Mini-DFlash2`
+- **Speculation:** `--spec auto` runs `incoai/Inkling-2-Mini-DFlash2` (`--with-drafters` downloads it). The
+  checkpoint's own block drafter (`mtp.safetensors`, which unsloth ships as
+  `dspark-Inkling-2-Mini-*.gguf`) is not read yet
   ([#1421](https://github.com/Brontir/NInferno/issues/1421)).
 - **KV cache: BF16 only.** The context per gigabyte is about half of what other families get with
   FP8 or int8 KV.
@@ -704,9 +703,9 @@ The larger ones are [above](#what-it-does-not-do). In detail:
    people actually own, fix what breaks, and keep the published numbers current.
 2. **New models first** *(ongoing)*. Support new open models that fit in one GPU's memory soon after
    their release.
-3. **Bigger models and longer contexts on one GPU** *(planned)*. Compute part of a
-   MoE model's experts outside the GPU, so larger MoE models and contexts fit, while keeping the
-   speed of one to four concurrent users.
+3. **Bigger models and longer contexts on one GPU** *(ongoing)*. A MoE model's
+   experts can live in system RAM today (`--expert-offload`); next, more speed where few of them fit
+   the GPU.
 4. **Several GPUs** *(planned)*. Pipeline parallelism across two to six cards for models that do not
    fit one. Consumer GPUs lack the interconnect tensor parallelism needs, so NInferno will not go
    that way.

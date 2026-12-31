@@ -52,6 +52,15 @@ public:
     }
     [[nodiscard]] models::LoadOptions load_options() const override;
 
+    // The expert offload's cache (models/common/expert_cache.h), as Gemma 4's.
+    void between_rounds(cudaStream_t stream) const override {
+        if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
+    }
+
+    void report_expert_cache(RuntimeStats& out) const noexcept override {
+        if (ExpertCache* cache = model_.expert_cache()) { cache->report(out); }
+    }
+
     // The drafter's backend, None without one.
     [[nodiscard]] SpeculativeBackend speculative_backend() const noexcept {
         return rounds_ ? rounds_->backend() : SpeculativeBackend::None;

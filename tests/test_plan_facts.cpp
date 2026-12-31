@@ -302,13 +302,12 @@ int gguf_qwen35() {
                               read->policy == rt::PlanExpertPolicy::AllowA8 && read->layers == 2 &&
                               read->bytes == 640,
                           "routed layers: Q4_K gate/up over Q6_K down, two layers, int8 kept");
-        failures += check(
-            halves->layers == 1 && halves->bytes == 320 && halves->gate_up_format == "ggml_q4_k" &&
-                halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
-                halves->down_format == "ggml_q6_k" &&
-                halves->policy == rt::PlanExpertPolicy::AllowA8 &&
-                rt::experts_of_two_formats(pr::plan_facts_of_gguf(kinds, 999999).model),
-            "routed layers: gate and up of two formats are named each");
+        failures += check(halves->layers == 1 && halves->bytes == 320 &&
+                              halves->gate_up_format == "ggml_q4_k" &&
+                              halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
+                              halves->down_format == "ggml_q6_k" &&
+                              halves->policy == rt::PlanExpertPolicy::AllowA8,
+                          "routed layers: gate and up of two formats are named each");
     }
     // The GGUF banks' policy (gguf_expert_policy): MXFP4 kept as stored (AllowA8, qwen3_5's and
     // moe_recipe's); NVFP4 without an activation divisor at BF16 inputs; NVFP4 with one

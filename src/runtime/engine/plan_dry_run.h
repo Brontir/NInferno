@@ -491,12 +491,6 @@ struct PlanModelFacts {
     friend bool operator==(const PlanModelFacts&, const PlanModelFacts&) = default;
 };
 
-// Whether a layer keeps its experts' gates and ups in two formats (PlanExpertLayers::up_format).
-[[nodiscard]] inline bool experts_of_two_formats(const PlanModelFacts& model) {
-    return std::any_of(model.expert_layers.begin(), model.expert_layers.end(),
-                       [](const PlanExpertLayers& l) { return !l.up_format.empty(); });
-}
-
 struct PlanDeviceFacts {
     std::string name;
     std::string source; // "GPU 0" | "named board" ...
