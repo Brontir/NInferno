@@ -130,8 +130,12 @@ public:
         const std::uint64_t baseline  = input.private_baseline_immediate_ns;
         const std::uint64_t immediate = saturating_multiply(now > baseline ? now - baseline : 0U,
                                                             1ULL + input.blocked_runnable_requests);
-        const std::uint64_t cost =
-            saturating_add(immediate, found->diagnostics.predicted_future_loss_ns);
+        std::uint64_t cost = saturating_add(immediate, found->diagnostics.predicted_future_loss_ns);
+        for (const OwnerPolicy& policy : input.owner_policies) {
+            if (input.direct_shared_victim == policy.owner) {
+                cost = saturating_add(cost, policy.giving_up_ns);
+            }
+        }
         if (gain <= cost) { return std::nullopt; }
         return Result{
             .pressure                = std::move(found->plan),

@@ -769,6 +769,11 @@ Where the next turns of an idle conversation count for a prefix of others, its o
 goes on from it (\(s_p\)), and count for no more than that prefix would save: while they are there, a lost system prompt costs these turns nothing; once
 they are gone, the turns ask for it; and their own loss is the private loss alone.
 
+To give up an owner's state costs, beside this loss, nothing for the oldest one and between one and two copies of a state to
+Host for the others, the newest most, shared prefixes and private states in one order (`giving_up`). The ends of a chat's old
+turns and the branches it has left are mostly worth 0, and between two losses of 0 a copy decided: the newest state, still on
+the Device, went and the oldest stayed on Host (decision 324).
+
 \(u_o\) is the number of uses expected of the conversation among the next 32 requests, as the public value counts the uses of a prefix among the last
 32 (`conversation_pace.h`):
 
@@ -996,7 +1001,9 @@ only how much optional planning a boundary does.
 The Engine provides an optional quota shared across the admission boundary: one ledger that the head and every backfill
 inspection charge, so none of them resets it. It is 50 000 units when no other request is runnable and 10 000 when others
 wait (the former 50 ms and 10 ms at the nominal unit, and at most 250 and 50 assessments). The mandatory identity assessments are charged to it too. The planner
-first searches with a window of at most 5 000 units, then decides whether to extend it from the expected improvement still
+first searches with a window of at most 5 000 units, whole where the only plan so far is the one that gives everything
+up: a capture has no prompt left to read, and its victims may be priced at nothing, so a share of its price allowed no step
+and the last resort was carried out (#2307). It then decides whether to extend it from the expected improvement still
 obtainable and the completion cost: a search may spend a twentieth of the predicted saving, at 1 000 predicted device
 nanoseconds a unit, shared by the affected requests. Every extension after the first also needs a better plan found since the
 one before it; until there is any, work alone will do. An incomplete prediction gets only one exploration episode of at most

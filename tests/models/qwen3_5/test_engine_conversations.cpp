@@ -421,6 +421,73 @@ void test_copied_while_idle(bool keyed) {
     }
 }
 
+// One person whose chat outgrows what a server keeps, its states or its places for shared prefixes.
+// A turn gives up the oldest end of a turn, not every one there is (#2307) and not the newest, so a
+// question six turns back can be put in other words: from the end of the turn before it.
+void long_chat(bool keyed, std::uint32_t lanes, std::uint32_t states, std::uint32_t prefixes) {
+    constexpr std::uint32_t kTurns = 45, kBack = 6, kTurn = 300;
+    ninferno::EngineOptions options           = small_server(lanes, 2, states - 2);
+    options.context_cache.max_shared_prefixes = prefixes;
+    Server server(with("a long chat", keyed), options, 8);
+    Chat chat{.id = 1, .keyed = keyed};
+    std::uint32_t kept = 0;
+    for (std::uint32_t turn = 1; turn <= kTurns; ++turn) {
+        chat.question_of(100 + turn);
+        (void)server.computed(chat, "a turn");
+        const ninferno::RuntimeStats stats = server.stats();
+        const std::uint32_t now =
+            stats.device_state_occupied_slots + stats.host_state_occupied_slots;
+        if (now + 2U < kept) {
+            throw std::runtime_error(with("a long chat", keyed) + ": turn " + std::to_string(turn) +
+                                     " leaves " + std::to_string(now) + " states of " +
+                                     std::to_string(kept));
+        }
+        kept = std::max(kept, now);
+    }
+    chat.texts.resize(chat.texts.size() - 2U * kBack);
+    chat.other_question_of(80);
+    const std::uint32_t computed = server.computed(chat, "an earlier question in other words");
+    if (computed > kTurn) {
+        throw std::runtime_error(with("a long chat", keyed) + ": the question " +
+                                 std::to_string(kBack) + " turns back computes " +
+                                 std::to_string(computed) + " of " + std::to_string(chat.prompt) +
+                                 " tokens");
+    }
+}
+
+void test_long_chat(bool keyed) {
+    long_chat(keyed, 1, 10, 20);
+    long_chat(keyed, 1, 20, 20);
+    long_chat(keyed, 4, 26, 32);
+    long_chat(keyed, 4, 10, 9);
+}
+
+// The same person goes back three questions every five turns, and on from there: at most two turns
+// are read again. A named session keeps the branches it has left, as conversations that may come
+// back, and those fill the server.
+void test_edits_in_a_long_chat(bool keyed) {
+    if (keyed) { return; }
+    constexpr std::uint32_t kTwoTurns         = 600;
+    ninferno::EngineOptions options           = small_server(1, 2, 8);
+    options.context_cache.max_shared_prefixes = 20;
+    Server server(with("edits in a long chat", keyed), options, 8);
+    Chat chat{.id = 1, .keyed = keyed};
+    for (std::uint32_t turn = 1; turn <= 60; ++turn) {
+        chat.question_of(100 + turn);
+        (void)server.computed(chat, "a turn");
+        if (turn < 10 || turn % 5 != 0) { continue; }
+        chat.texts.resize(chat.texts.size() - 6U);
+        chat.other_question_of(80);
+        const std::uint32_t computed = server.computed(chat, "an earlier question in other words");
+        if (computed > kTwoTurns) {
+            throw std::runtime_error(with("edits in a long chat", keyed) + ": after turn " +
+                                     std::to_string(turn) + " one computes " +
+                                     std::to_string(computed) + " of " +
+                                     std::to_string(chat.prompt) + " tokens");
+        }
+    }
+}
+
 // The same with states of 256 MiB, no pause and texts that go on from their answers: a request
 // comes while the state it displaces, where its owner goes on, is still on its way to Host. It
 // takes the image only when that copy has ended, so everyone's next turn finds what their last one
@@ -651,6 +718,8 @@ int main() {
     test(test_page_on_the_host);
     test(test_copied_ahead);
     test(test_copied_while_idle);
+    test(test_long_chat);
+    test(test_edits_in_a_long_chat);
     test(test_displaced_while_it_copies);
     test(test_mark_on_the_anchor);
     test(test_closed_in_a_capture);

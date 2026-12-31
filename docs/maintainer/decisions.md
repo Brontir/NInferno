@@ -13701,3 +13701,57 @@ longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A rea
 **What moves.** 21 models on nine boards at 1, 2, 4 and 8 requests, contexts of 16K and 32K, 1,512 plans: eleven, all of Qwen3.8 27B, all from the MTP head to DFlash2.
 
 **What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.
+
+## 324. The end of an old turn costs at least a copy to give up, the oldest nothing (31.12, #2307)
+
+**Question.** One person, a long chat, all places for states taken. On a server of one lane a turn then gave up every earlier checkpoint of the chat at once, eight or nine of them. With four lanes one went at a time, the newest. Either way a question edited a few turns back was read from far below it, or from the first token.
+
+**Cause.** Nobody is expected to ask for the end of an old turn, so the planner priced it at 0. Three things followed:
+
+- The oldest ends are on Host by then and the newest is still on the card. Giving up the newest frees an image at once, giving up the oldest costs a copy as well. Between two losses of 0 the copy decided, for the newest, or for all of them.
+- A capture's search begins with the plan that gives everything up and may spend a twentieth of that plan's price on looking for a better one. A capture has no prompt left to read, so the price was 0, and so was the budget.
+- The end of a prompt that the engine itself proposes may only use spare states. A full server therefore kept no new end at all, until a turn gave up nine and made room.
+
+**Answer.**
+
+- To give up an owner's state costs, beside the requests expected to ask for it, nothing for the oldest one and between one and two copies of a state for the others, the newest most (`giving_up`). Shared prefixes and private states stand in one order, by the request that left them; a prefix that several conversations have asked for comes after all of them. So the oldest goes and one moves to Host, as at every turn before the places were full.
+- While a search has only the last resort, it gets the window of 5 000 units an unknown forecast gets, within the boundary's allowance.
+- An end the engine proposes may take the state of an earlier one that never served anybody and is worth nothing, as it could take its slot (#462), or that of a branch its chat has left.
+
+Prompt tokens computed by the engine over a model that is nothing but its state, before and now, without session keys. One edit: at the end of a chat of 17 to 45 turns, the mean of five. Edits: 60 turns, three questions back every five turns; beside the chat the count holds its turns as well. Four people: three streams of 130 requests in no order, some of them edits:
+
+| lanes, states on the card + Host | one edit, 3 back | one edit, 6 back | edits, and on from there | edits beside the chat | four people |
+|---|---:|---:|---:|---:|---:|
+| 1, 2 + 8 | 691 → **183** | 4,462 → **183** | 35,614 → **2,013** | 22,536 → **21,495** | 119,471 → 119,285 |
+| 1, 2 + 18 | 1,615 → **183** | 2,156 → **183** | 17,283 → **2,013** | 19,679 → 20,149 | 115,023 → 115,254 |
+| 4, 2 + 24 | 1,297 → **183** | 1,164 → **183** | 11,176 → **2,013** | 22,177 → **16,970** | 111,916 → 110,255 |
+| 4, 8 + 8 | 1,615 → **183** | 2,156 → **183** | 17,283 → **2,013** | 23,362 → **21,960** | 115,412 → 116,134 |
+
+Without states on Host nothing changes, nor does a token for eight and sixteen people.
+
+Served, one person, 60 turns, every five turns a question three back asked in other words and gone on from; the time to that answer's first token, mean and worst of eleven:
+
+| | places on Host | before | now |
+|---|---|---:|---:|
+| Qwen3.5 9B Q4_K_M, RTX 2080 Ti, one lane | 8 | 1,437 / 2,168 ms | **71 / 73 ms** |
+| | the server's own choice | 690 / 2,022 ms | **71 / 73 ms** |
+| the same, four lanes | the server's own choice | 160 / 1,104 ms | **67 / 69 ms** |
+| Qwen3.8 27B UD-Q4_K_XL, RTX 4090, one lane | 8 | 98 / 136 ms | **59 / 62 ms** |
+| | the server's own choice (18) | 73 / 137 ms | **59 / 62 ms** |
+| the same, four lanes | the server's own choice (24) | 68 / 126 ms | **58 / 60 ms** |
+
+The turns between the edits are as fast as before. With edits beside the chat the 4090 takes 215 ms in the mean instead of 308, and as long as before from the fortieth turn on.
+
+Eight people on four lanes of the RTX 4090, ten turns each with some edits: 27,424 prompt tokens computed instead of 26,991 (15 pairs of starts that differ by 4 % among themselves), 24 turns each: 70,977 instead of 70,577 (three pairs). In short chats the old engine kept everybody's first turns and an edit went back to one of them.
+
+**Not taken.**
+
+- The share of edits, one in sixteen for each question back, as the price: from the third question on it is below a copy, and the newest would go as before.
+- A last resort that any other plan replaces, and victims offered oldest first, without a price: the copy still decided.
+- The price for shared prefixes alone: they then outlived the branch a chat had just left, and a turn that came back to it read 1,200 tokens (389 ms on an RTX 4090). The price of the newest for every private state: branches left long ago outlived the ends of the chat (33,029 tokens where it is 2,013 now).
+
+**What else spends a share of a price.** Nothing else in `src/`. The two other uses of `economic_planning_units` are right at 0: an admission that fits as it is gives nothing up, and a search under way has had its window.
+
+**Left.** A named session keeps the branches it has left as conversations that may come back. After some edits they fill a small server, and an edit reads the chat from its beginning, as it did. In `ninferno-serve` only a router's hold names a session.
+
+**What would reverse it.** A load where the copies hold the lanes, or a count of edits that shows nobody goes back further than one question.

@@ -78,6 +78,13 @@ int main() {
         require(cheap.granted_units() == 1'000, "cheap request received the full initial grant");
         require(!cheap.allow(1'000, 20'000, 20'000, 1'000 * unit_gain, false, 1),
                 "discovery ignored the economic cap for a cheap request");
+        MaterializationSearchBudget last_resort(idle, 0, 0, true);
+        require(
+            last_resort.granted_units() == PlanningWork::kDiscoveryGrant &&
+                last_resort.allow(0, 1, PlanningWork::kAssessment, 0, true, 0),
+            "a search that has only the plan which gives everything up may not look for another");
+        require(MaterializationSearchBudget(idle, 0, 0).granted_units() == 0,
+                "a plan that costs nothing and gives nothing up is searched on");
         MaterializationSearchBudget saturated(idle, 0, UINT64_MAX);
         require(saturated.granted_units() == 0 &&
                     !saturated.allow(0, 1'000, 1'000, UINT64_MAX, true, 1),

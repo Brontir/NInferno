@@ -756,6 +756,7 @@ public:
         // The inactive portfolio every capture scenario is priced against: each catalogued owner
         // not held by an active edge, with its checkpoints' rebuild and recovery costs.
         const auto build_portfolio = [&] {
+            const GivingUp giving_up_costs = giving_up(program, demands);
             owner_policies.reserve(catalog_count_ + shared_catalog_count_);
             checkpoint_policies.reserve(prefix_index_.size());
             capture_owner_records.reserve(catalog_count_ + shared_catalog_count_);
@@ -799,6 +800,7 @@ public:
                 owner_policies.push_back(typename CapturePlanner::OwnerPolicy{
                     .owner         = owner,
                     .expected_uses = uses_beside_running(entry),
+                    .giving_up_ns  = giving_up_costs.private_ns[slot],
                 });
                 if (entry.summary.endpoint) {
                     append_private_checkpoint(owner, slot, *entry.summary.endpoint);
@@ -831,6 +833,7 @@ public:
                 owner_policies.push_back(typename CapturePlanner::OwnerPolicy{
                     .owner                  = owner,
                     .explicit_shared_credit = entry.explicit_credit,
+                    .giving_up_ns           = giving_up_costs.shared_ns[slot],
                 });
                 checkpoint_policies.push_back(typename CapturePlanner::CheckpointPolicy{
                     .owner       = owner,
@@ -864,17 +867,21 @@ public:
                        candidate.shortlist_key;
             });
         // One capture scenario through the planner. Without pressure evidence the scenario may
-        // only use spare capacity (no victims); with it every eligible inactive owner may be
-        // demoted or evicted when the complete post-state has strictly positive net value.
+        // only use spare capacity (no victims), and an end of a prompt that the engine proposes
+        // also the room of those before it that never paid back and are worth nothing, and of
+        // branches that nobody is expected to come back to; with evidence every eligible inactive
+        // owner may be demoted or evicted when the complete post-state has strictly positive net
+        // value.
+        enum class Victims : std::uint8_t { None, WorthNothing, All };
         const auto plan_scenario =
-            [&](const CaptureScenario& scenario, bool consider_victims,
-                std::uint32_t candidate_uses, std::uint64_t baseline_immediate_ns,
+            [&](const CaptureScenario& scenario, Victims victims, std::uint32_t candidate_uses,
+                std::uint64_t baseline_immediate_ns,
                 std::uint64_t budget) -> std::optional<typename CapturePlanner::Result> {
             std::vector<const ContinuationHandle*> private_owners;
             std::vector<PlanningOwnerId> private_owner_ids;
             std::vector<const SharedPrefixHandle*> shared_owners;
             std::vector<PlanningOwnerId> shared_owner_ids;
-            if (consider_victims) {
+            if (victims != Victims::None) {
                 private_owners.reserve(catalog_count_);
                 private_owner_ids.reserve(catalog_count_);
                 shared_owners.reserve(shared_catalog_count_);
@@ -882,7 +889,9 @@ public:
                 for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
                     const CatalogEntry& entry = catalog_[slot];
                     if (entry.state != CatalogState::Catalogued || !entry.handle ||
-                        private_has_active_edge(slot)) {
+                        private_has_active_edge(slot) ||
+                        (victims == Victims::WorthNothing &&
+                         entry.retention != RetentionClass::Disposable)) {
                         continue;
                     }
                     private_owners.push_back(&*entry.handle);
@@ -893,7 +902,9 @@ public:
                     const SharedCatalogEntry& entry = shared_catalog_[slot];
                     if (entry.state != SharedCatalogState::Catalogued || !entry.handle ||
                         entry.transaction_pins != 0 || shared_active_edge_count(slot) != 0 ||
-                        entry.id == scenario.replacement_id) {
+                        entry.id == scenario.replacement_id ||
+                        (victims == Victims::WorthNothing &&
+                         (!shared_entry_unproven(slot) || shared_worth_ns(demands, entry) != 0))) {
                         continue;
                     }
                     shared_owners.push_back(&*entry.handle);
@@ -984,13 +995,18 @@ public:
                 break;
             }
             // An engine-proposed candidate (the automatic prompt end, the leading instructions)
-            // has no pressure evidence of its own, so it never moves owners. With every slot
-            // taken it may still take over a slot that never paid back (shared_entry_unproven):
-            // a conversation's own prompt ends fill the slots one turn at a time, and the first
-            // request of a new system prompt otherwise finds none free (#462).
-            const bool take_unproven_slot =
-                !pressure_evidence && scenarios.empty() &&
-                engine_proposed_shared_candidate(candidate.shared_evidence);
+            // has no pressure evidence of its own, so it never moves owners that are worth
+            // something. With every slot taken it may still take over a slot that never paid back
+            // (shared_entry_unproven): a conversation's own prompt ends fill the slots one turn at
+            // a time, and the first request of a new system prompt otherwise finds none free
+            // (#462). With every state taken it may take the state of one: a long chat otherwise
+            // keeps the ends of its first turns and none of its last (#2307).
+            const bool engine_proposed =
+                !pressure_evidence && engine_proposed_shared_candidate(candidate.shared_evidence);
+            const bool take_unproven_slot = engine_proposed && scenarios.empty();
+            const Victims victims         = pressure_evidence ? Victims::All
+                                            : engine_proposed ? Victims::WorthNothing
+                                                              : Victims::None;
             if (pressure_evidence || take_unproven_slot) {
                 for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
                     SharedCatalogEntry& entry = shared_catalog_[slot];
@@ -1024,7 +1040,7 @@ public:
             for (CaptureScenario& scenario : scenarios) {
                 if (work >= shared_work) { break; }
                 std::optional<typename CapturePlanner::Result> planned = plan_scenario(
-                    scenario, pressure_evidence,
+                    scenario, victims,
                     scenario.assessment.publishes_private ? private_candidate_uses : 0U,
                     private_baseline_immediate_ns, (shared_work - work + 1U) / 2U);
                 work += capture_planner_.last_work();
@@ -1053,7 +1069,7 @@ public:
                 .stable_ordinal = 0,
             };
             std::optional<typename CapturePlanner::Result> planned =
-                plan_scenario(scenario, true, private_candidate_uses, 0U,
+                plan_scenario(scenario, Victims::All, private_candidate_uses, 0U,
                               CapturePlanner::kDecisionWork - std::min(work, shared_work));
             if (planned) {
                 selected.emplace(SelectedCapture{
@@ -1672,6 +1688,7 @@ private:
     struct SharedCatalogEntry {
         SharedCatalogState state = SharedCatalogState::Vacant;
         std::uint64_t id         = 0;
+        std::uint64_t born       = 0; // the continuation id of the request that left it
         std::uint64_t revision   = 1;
         SharedPrefixSummary summary;
         std::optional<SharedPrefixHandle> handle;
@@ -1976,24 +1993,30 @@ private:
                            });
     }
 
+    [[nodiscard]] static bool asked_by_two(const Demands& demands,
+                                           const PrefixShortlistKey& key) noexcept {
+        const PrefixDemandRecord* first = nullptr;
+        return std::any_of(demands.records.begin(), demands.records.end(),
+                           [&](const PrefixDemandRecord* demand) {
+                               if (!demand_matches(*demand, key)) { return false; }
+                               if (first == nullptr) { first = demand; }
+                               return demand->pace.first != first->pace.first;
+                           });
+    }
+
     // Those that `key` serves. What two conversations have asked for word for word is a shared
     // beginning, behind their question too.
     [[nodiscard]] static PortfolioDemandMask demand_mask(const Demands& demands,
                                                          const PrefixShortlistKey& key) noexcept {
         PortfolioDemandMask matched = 0, asked = 0;
-        const PrefixDemandRecord* last = nullptr;
-        bool asked_by_two              = false;
         for (std::size_t index = 0; index < demands.records.size(); ++index) {
             const PrefixDemandRecord& demand = *demands.records[index];
             if (!demand_matches(demand, key)) { continue; }
             const PortfolioDemandMask bits = begin_bit(index) | next_turns_bit(index);
             matched |= bits;
             if (&demand == demands.planned || asks_for(demand, key)) { asked |= bits; }
-            asked_by_two =
-                asked_by_two || (last != nullptr && last->pace.first != demand.pace.first);
-            last = &demand;
         }
-        return (asked_by_two ? matched : asked) & demands.counted;
+        return (asked_by_two(demands, key) ? matched : asked) & demands.counted;
     }
 
     [[nodiscard]] static std::uint64_t uses_of(const Demands& demands,
@@ -2003,6 +2026,45 @@ private:
             uses += demands.uses.of[static_cast<std::size_t>(std::countr_zero(mask))];
         }
         return uses;
+    }
+
+    // What it costs to give up an owner's state, beside the requests expected to ask for it. Nobody
+    // is expected at the ends of a chat's old turns nor at a branch it has left, and priced at
+    // nothing the newest went, or all of them, to save one copy to Host: the oldest is there by
+    // then, the newest still on the Device. A question a few turns back that was put in other words
+    // was read from far below it. So the oldest costs nothing, and every later one more than that
+    // copy, the newest most. A shared prefix that several conversations have asked for comes after
+    // all of them: a system prompt is older than every chat that begins with it.
+    struct GivingUp {
+        std::vector<std::uint64_t> private_ns, shared_ns; // by slot
+    };
+
+    [[nodiscard]] GivingUp giving_up(const Program& program, const Demands& demands) const {
+        GivingUp out{.private_ns = std::vector<std::uint64_t>(catalog_count_, 0U),
+                     .shared_ns  = std::vector<std::uint64_t>(shared_catalog_count_, 0U)};
+        // By the request that left it, which ends after its prompt's checkpoints.
+        std::vector<std::tuple<bool, std::uint64_t, bool, std::uint32_t>> owners;
+        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+            if (catalog_[slot].state == CatalogState::Catalogued) {
+                owners.emplace_back(false, catalog_[slot].id, true, slot);
+            }
+        }
+        for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
+            if (shared_catalog_[slot].state == SharedCatalogState::Catalogued) {
+                const SharedCatalogEntry& entry = shared_catalog_[slot];
+                owners.emplace_back(asked_by_two(demands, entry.summary.checkpoint.shortlist_key),
+                                    entry.born, false, slot);
+            }
+        }
+        std::sort(owners.begin(), owners.end());
+        const std::uint64_t copy_ns = cost_model_.transfer_ns(
+            ContextTransferDirection::DeviceToHost, program.state_copy_work());
+        for (std::size_t age = 1; age < owners.size(); ++age) {
+            const auto [common, born, is_private, slot] = owners[age];
+            (is_private ? out.private_ns : out.shared_ns)[slot] =
+                copy_ns + copy_ns * age / owners.size();
+        }
+        return out;
     }
 
     // What a shared prefix saves the requests that are expected to ask for it.
@@ -2805,7 +2867,8 @@ private:
 
         bool pressure_inputs_built       = false;
         const auto build_pressure_inputs = [&]() -> typename Planner::PressureInputs {
-            const Demands demands = demands_of_window(&provisional_demand);
+            const Demands demands          = demands_of_window(&provisional_demand);
+            const GivingUp giving_up_costs = giving_up(program, demands);
             if (pressure_inputs_built) {
                 throw std::logic_error("materialization pressure inputs requested twice");
             }
@@ -2883,6 +2946,7 @@ private:
                         left ? expected_uses(left_retention(entry), left_branch_pace(entry.pace),
                                              next_continuation_id_, usual_pace_)
                              : expected_uses_of(entry),
+                    .giving_up_ns = giving_up_costs.private_ns[slot],
                 });
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
@@ -2914,6 +2978,7 @@ private:
                     .selected_hit_count     = entry.observation.selected_hit_count,
                     .last_hit_epoch         = entry.observation.last_hit_epoch,
                     .explicit_shared_credit = entry.explicit_credit,
+                    .giving_up_ns           = giving_up_costs.shared_ns[slot],
                 });
                 checkpoint_policies.push_back(MaterializationCheckpointPolicy{
                     .owner              = owner,
@@ -4095,6 +4160,7 @@ private:
             publication.state = SharedCatalogState::Catalogued;
             publication.id    = next_shared_prefix_id_++;
             if (publication.id == 0) { publication.id = next_shared_prefix_id_++; }
+            publication.born                      = active_[record->lane.value].continuation_id;
             publication.summary                   = result.shared->summary;
             publication.summary.active_references = 0;
             publication.handle.emplace(std::move(result.shared->handle));
