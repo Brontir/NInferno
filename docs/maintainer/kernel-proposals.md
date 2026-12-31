@@ -7532,3 +7532,62 @@ H=2048 widths gave 1.038×–1.286× in Up against the best control
 and 1.007×–1.218× in the mix against #2409. 21/28 met the 5% Up
 target. The separate reduction for T2–4 was exercised on RTX 3060.
 See decision 367 for the measured limits.
+
+### Let the PDL Up CTAs finish the short Q8 reduction
+
+- **Regime.** Decision 367, fast Q8 Combine, rank 256, one tile of 1–8
+  columns. On dependent-launch GPUs, the earlier 4-warp CTA saved 21–27%
+  of isolated Up at 2048 channels but lost up to 13% in the chain on
+  RTX 5090. The issue is how it overlaps the neighboring launches.
+- **Counted law.** Every mix has two large projections and a reduction
+  of just 1–8 CTAs between them. Each projection issues 2 MiB of
+  code loads before waiting. At 1–4 columns, folding the middle node
+  into the waiting Up CTAs removes one dependency and one launch,
+  leaving two instead of three per mix. It replicates a 16 KiB
+  reduction per column across 32–128 CTAs. A four-warp reducer per
+  column limits the CTA count and the replicated work to about
+  2 MiB of L2 reads. At 5–8 columns, keep the separate reduction.
+- **Ablations.** Try the smallest legal 4/8/16-warp CTA and the
+  original 16 warps, setting the signal to the next Down before or
+  after the dependency wait and after staging the activation. Keep
+  the wait ahead of every producer-owned read. Compare to the old
+  grid and direct scale loads, and vary the Down bands independently
+  to test whether packing both projections can preserve overlap.
+- **Prediction before timing.** If the launch is exposed, expect
+  1.06–1.14× in the first four columns of a whole mix and 1.05–1.16×
+  in Down's reduction + Up. At 5–8, expect 0.96–1.03× in the mix,
+  a rejected extension. If the PDL launch was already hidden, the
+  chain can lose despite faster Up.
+- **Acceptance.** Real eight Q8 mixes cycled over 83 weight addresses,
+  actual PDL graph edges and all output bytes, guards, scalar oracle.
+  A candidate needs 1.05× in the charged portion against the fastest
+  existing control and positive chained gains, across devices and a
+  held-out seed. Report the losses. No change to other paths.
+
+### PDL Q8 Up where every active activation fits one lane
+
+- **Regime.** First two columns, up to 512 activation values for a
+  512-thread Up CTA. Same Q8 Combine and 4 independent partials.
+- **Counted law.** The first screen's 16-warp two-row fold removed
+  a launch and improved the standalone charged section on 5090 at
+  T1 and T2, with only 1.052× and 1.015× left in the mix. Each half
+  warp still exchanges four maxima, holding two rows a lane. A lane
+  can take just one row for these widths, using a single native
+  warp max and scalar loads instead. Leave the 16-warp grid and
+  the pre-wait trigger unchanged. Try the vector scales and original
+  shared-scale path to distinguish the reduction from its prefetch.
+- **Prediction.** Another 1.02–1.05× in the mix at T1–2 over the
+  two-row fold if the reduction latency is exposed. T3+ cannot take
+  one row a lane in a single pass and stays unchanged. Same controls,
+  acceptance, byte checks and PDL graph checks as above.
+
+**Outcome.** The charged reduction plus Up improved by 1.061×–1.180×
+at one column on four SM120 boards. The initial 1.06×–1.14× mix
+prediction held on the middle two boards. RTX 5060 Ti and RTX 5090
+returned 1.010× and 1.053×. The 16-warp two-row screen lost at
+three and four columns, down to 0.929× on 5090. At two columns
+it gave 0.997× on 5060 Ti. The one-row variant failed its prediction
+at one column, with 1.087× on RTX 5070 Ti against 1.097× for two
+rows and less than 0.3% difference elsewhere. Keep the two-row
+fold for a single column. Decision 367 has the alternate-Down
+control and scope.

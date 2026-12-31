@@ -737,7 +737,10 @@ __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
         stage.rstd[tid / S][tid % S] = column_rstd(a, tid / S, tid % S, splits);
     }
     __syncthreads();
-    two.add(stage.rstd[column]);
+    // The dependent path reduces exactly one column. The remaining
+    // whole warps have no rstd or output and skip this helper.
+    if (kEarly && !live) { return; }
+    two.add(stage.rstd[kEarly ? 0 : column]);
     if (injects) {
         apart.add(stage.rstd[tid / (S / 2)]);
         reinterpret_cast<float2*>(m.inject_out)[tid] = make_float2(apart.y[0], apart.y[1]);
@@ -992,6 +995,20 @@ void launch(Params a, int bands, cudaStream_t stream) {
     }
     if (bands == 2) { down(std::integral_constant<int, kWarps / 2>{}); }
     if (bands == 1) { down(std::integral_constant<int, kWarps>{}); }
+    // A single column has four independent partials per stream.
+    // Keep the 16-warp CTA and its early trigger, but skip the
+    // one-block middle grid. Wider calls keep a separate reduction.
+    if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine && kEarly &&
+                  NINFERNO_BUILD_ARCH == 120) {
+        if (tokens == 1 && a.slices == 1 && a.splits() == 4 && a.mix.up.blocks == kChunks &&
+            a.mix.up.row_stride == L &&
+            reinterpret_cast<std::uintptr_t>(a.mix.up.scales) % 16 == 0) {
+            CUDA_CHECK(pdl::launch_dependent(
+                {dim3(groups), dim3(32 * kWarps), offsetof(Up, row_scale), stream},
+                up_kernel<F, NT, E, 4, kWarps>, a));
+            return;
+        }
+    }
     constexpr bool q8 = D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
                         !kEarly && NINFERNO_BUILD_ARCH >= 80;
     const auto tile = [&] {
