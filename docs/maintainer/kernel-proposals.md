@@ -7608,3 +7608,75 @@ The five-percent test applies to the kernel only.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+## D256 prompt QK, software E4M3 widening on sm_80 through sm_88
+
+Gap-map regime of decision 375, FP8 and K8V4 under fast. Before sm_89
+a warp widens eight query steps of four packed words plus eight pairs
+of key words each, 320 half2 conversions even with all query reuse.
+Each pair takes a zero-fill byte permute, a shift and two masks with
+an OR. Sign-extend both bytes with selectors 0x9180 or 0xb3a2, then
+shift by seven and AND 0xbf80bf80, dropping one integer instruction
+per pair. This is the contiguous low/high pair of Q and K operands,
+different from the even/odd V pairs of #2434. The same f16 MMA order,
+codes, scale fold, masks, schedule and merge remain. Compare adjacent
+x4 key matrix loads as a secondary control, 32 instead of 64.
+
+Base 6a3f5211a. Compare A current and B #2434 applied to that base,
+C signed QK, D both, E and F C and D with adjacent x4 loads too.
+Expect 4–10% for signed QK in long prompts, another 0–3% for x4,
+with pressure on registers the main risk. Prefer a simple common
+change. Require exact raw-code expansion for all 65,536 low/high
+pairs including sign combinations, identical BF16 results on direct
+and padded calls, and ≥5% over the strongest relevant control on
+multiple boards for the affected path. Include full launch and
+merge. No CUDA execution on other families changes.
+
+## Ampere D256 query preparation, round directly from binary32
+
+The previous signed QK screen still used CUDA's software E4M3 conversion
+of 128 values per thread per CTA, before the first tile. Before sm_89
+the toolkit fallback goes through binary64, even for an in-range
+normalized query. Round normals once with an integer bias of one less
+than half an ULP plus the retained low bit, then rebase and saturate.
+For magnitudes below 2^-6 add 2^14 in binary32, whose ULP is 2^-9,
+giving the exact same tie-to-even result by construction. Preserve
+signed zero, inverse-scale-zero, infinity and CUDA's canonical NaN.
+
+Expect 5–20% over signed QK on one to four key tiles and 1–5% over
+16 or more. Reject unless all 2^32 float bit patterns match CUDA and
+direct output, scratch and guard comparisons hold. A current, B #2434
+on this base, C signed QK alone, D compact query alone, E C+D, F
+C+D plus #2434 as a separate overlapping control. Target ≥5% vs
+the strongest existing route on multiple Ampere boards. No code change
+for sm_89 or later.
+
+## Ampere confirmation on production sources
+
+Carry forward C+D from the compact screen (arm E), without the
+overlapping #2434 value change. Test the production helper and direct
+launcher against A at 6a3f5211a and B at #2434 applied to that base.
+Keep all 2^32 float patterns and every low/high code pair, full scratch
+and output checks. Expect 5–15% over current on long calls, 10–40%
+on shorter calls. Require at least 5% over the faster control on
+multiple boards for each storage type. Report all losses, including
+any padded-column mismatch.
+
+Measured on CUDA 12.8 with synthetic shuffled KV pages. Signed QK alone
+in the first screen gave 1.0634× for FP8 and 1.0542× for K8V4, but a
+K8V4 cell dropped to 0.8008×. Adjacent x4 reads were inconsistent.
+In the next screen the two changes alone gave 1.0602× and 1.1954×
+for FP8, 1.0560× and 1.1703× for K8V4. Together they gave 1.2755×
+and 1.2370×. Also applying #2434 gave 1.3176× and 1.2378×.
+
+The production launcher and merge on RTX 3060, 3070 and 3080 with
+all four D256 head pairs across the set gave 555.28 → 428.09 µs
+for FP8 (1.2963×) and 613.63 → 491.80 for K8V4 (1.2464×).
+The empty-prefix cases exceeded the predicted gain at 1.6073×
+and 1.4730×. At least 1,024 tokens after 12,288 or 24,576 keys
+gave 1.1115× and 1.0951×. All 384 timed cases beat the faster
+of current and #2434 applied to this base by over 5% (minimum
+1.0574×). Per case, median of nine paired ratios averaging
+random order and its reverse, then geometric mean. The reserved
+NaN codes keep the existing QK bit layout. All float bit patterns,
+code pairs, BF16 outputs and scratch matched. No serving claim.

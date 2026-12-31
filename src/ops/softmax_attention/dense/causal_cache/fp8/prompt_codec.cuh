@@ -27,6 +27,36 @@ __device__ __forceinline__ void fp8_prompt_decode_pair(unsigned codes, unsigned 
     odd              = load_vec<unsigned>(&vo);
 }
 
+// Two adjacent codes at the QK scale of 2^-8. PRMT copies a byte i and its
+// sign (selector 8+i) into each half. Keep its sign and seven magnitude
+// bits, dropping both the extra sign bit and any carry from the low half.
+template <unsigned Selector>
+__device__ __forceinline__ unsigned fp8_prompt_pair(unsigned codes) {
+    unsigned pair;
+    asm("prmt.b32 %0,%1,%1,%2;" : "=r"(pair) : "r"(codes), "n"(Selector));
+    return (pair << 7) & 0xbf80bf80u;
+}
+
+// The same saturating E4M3 conversion where the toolkit would go through double.
+__device__ __forceinline__ std::uint8_t fp8_prompt_query_code(float x, float inverse) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+    if (inverse == 0.0f) return 0;
+    const unsigned bits = __float_as_uint(x * inverse);
+    const unsigned sign = (bits >> 24) & 0x80u;
+    const unsigned mag  = bits & 0x7fffffffu;
+    // Subnormals are multiples of 2^-9, one ULP at 2^14. The sum rounds to
+    // even, including the carry into the smallest normal (code 8).
+    const unsigned tiny = __float_as_uint(__fadd_rn(__uint_as_float(mag), 0x1p14f)) & 15u;
+    // Round away 20 fraction bits, ties to even. Rebase the exponent by
+    // (127 - 7) * 8 and saturate infinities too. CUDA canonicalizes NaNs.
+    const unsigned rounded = (mag + 0x7ffffu + ((mag >> 20) & 1u)) >> 20;
+    const unsigned code    = mag < 0x3c800000u ? tiny : min(rounded - 960u, 126u);
+    return static_cast<std::uint8_t>(mag > 0x7f800000u ? 0x7fu : sign | code);
+#else
+    return kv_cache_fp8_quant_code(x, inverse);
+#endif
+}
+
 // E4M3 x E4M3 summed in FP16, as causal_prompt_add_half takes it, in units of
 // kFp8PromptHalfUnit: tensor cores before RTX 50 sum it in FP32 at half the rate (there
 // mma_fp8_e4m3 has a form that does not lose it). Before sm_89 the codes are read as FP16 of their
@@ -45,14 +75,8 @@ __device__ __forceinline__ void fp8_prompt_mma_acc16(unsigned (&c)[2], const uns
                  : "+r"(c[0]), "+r"(c[1])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 #else
-    const auto low = [](unsigned x) {
-        const unsigned h = __byte_perm(x, 0u, 0x1404);
-        return (h & 0x80008000u) | ((h >> 1) & 0x3f803f80u);
-    };
-    const auto high = [](unsigned x) {
-        const unsigned h = __byte_perm(x, 0u, 0x3424);
-        return (h & 0x80008000u) | ((h >> 1) & 0x3f803f80u);
-    };
+    const auto low  = [](unsigned x) { return fp8_prompt_pair<0x9180>(x); };
+    const auto high = [](unsigned x) { return fp8_prompt_pair<0xb3a2>(x); };
     mma_f16_acc16(c[0], c[1], low(a[0]), low(a[1]), high(a[0]), high(a[1]), low(b0), high(b0));
     mma_f16_acc16(c[0], c[1], low(a[2]), low(a[3]), high(a[2]), high(a[3]), low(b1), high(b1));
 #endif
@@ -123,7 +147,7 @@ struct Fp8PromptCodec {
 #pragma unroll
         for (int k = 0; k < 8; ++k)
             causal_store_query_code(q_fp8, row, lane + 32 * k,
-                                    kv_cache_fp8_quant_code(q_values[k], inv));
+                                    fp8_prompt_query_code(q_values[k], inv));
         if ((lane >> 2) == (row & 7)) { queries.scale[(row & 15) >> 3] = qs; }
     }
 

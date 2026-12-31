@@ -7,6 +7,10 @@
 #include "ops/common/fp8_e4m3.cuh"
 #include "ops/linear/fp8/fp8_a16_gemv.cuh"
 
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+#    include "ops/softmax_attention/dense/causal_cache/fp8/prompt_codec.cuh"
+#endif
+
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
@@ -38,6 +42,28 @@ __global__ void widen_all(std::uint32_t* bits, std::uint32_t* dispatched, std::u
                        __float_as_uint(got.y) == __float_as_uint(want.y);
 }
 
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+// Every E4M3 pair, including the reserved bytes. The top 16 bits of
+// binary32 include every rounding midpoint. Test its neighbors too.
+__global__ void prompt_codes(std::uint32_t* matches) {
+    using namespace ninferno::ops::detail;
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    const auto bits  = [](unsigned pair) {
+        const auto half = [](unsigned c) { return ((c & 128u) << 8) | ((c & 127u) << 7); };
+        return half(pair) | (half(pair >> 8) << 16);
+    };
+    const unsigned x = i | (~i << 16);
+    bool ok = fp8_prompt_pair<0x9180>(x) == bits(i) && fp8_prompt_pair<0xb3a2>(x) == bits(~i);
+    for (int delta = -1; delta <= 1; ++delta) {
+        const float q = __uint_as_float((i << 16) + delta);
+        ok            = ok &&
+             fp8_prompt_query_code(q, 1.0f) == __nv_cvt_float_to_fp8(q, __NV_SATFINITE, __NV_E4M3);
+        ok = ok && fp8_prompt_query_code(q, 0.0f) == 0;
+    }
+    matches[i] = ok;
+}
+#endif
+
 bool nan_code(std::uint32_t code) { return (code & 0x7fU) == 0x7fU; }
 
 } // namespace
@@ -58,6 +84,19 @@ int main() {
         std::printf("FAIL: kernel or copy\n");
         return 1;
     }
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
+    prompt_codes<<<kPairs / 256, 256>>>(device);
+    std::vector<std::uint32_t> matches(kPairs);
+    if (cudaMemcpy(matches.data(), device, kPairs * sizeof(std::uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess)
+        return 1;
+    for (unsigned i = 0; i < kPairs; ++i) {
+        if (!matches[i]) {
+            std::printf("FAIL prompt codes 0x%04x\n", i);
+            return 1;
+        }
+    }
+#endif
     cudaFree(device);
 
     const char* kNames[2] = {"bit form", "dispatched"};
