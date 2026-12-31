@@ -532,7 +532,7 @@ void check_long_calls(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    for (const int t : {64, 96, 128, 305, 500, tokens}) {
+    for (const int t : {63, 64, 65, 95, 96, 97, 128, 256, 305, 500, tokens}) {
         if (t > tokens) break;
         check_call(s, static_cast<Op>(turn % 3), pick(rng, 0, tokens - t), t, cut_of(turn, rng),
                    rng);
@@ -558,7 +558,16 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    const Cut whole    = cut_of(0, rng);
+    const Cut whole = cut_of(0, rng);
+    // A caller sized for one token more needs room for the previous
+    // width's full group. Reuse an arena of precisely that bound.
+    for (const int t : {64, 96, 128}) {
+        const auto capacity =
+            generic::ring_workspace_bytes(generic::kRingExact, generic::codec_of(s.weight), k, n,
+                                          generic::Epilogue::Store, t + 1);
+        DeviceArena held(capacity);
+        check_call(s, Op::Store, 0, t, whole, rng, &held);
+    }
     const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
     std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
     for (const int t : widths) {

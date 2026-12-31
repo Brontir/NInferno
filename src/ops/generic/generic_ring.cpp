@@ -232,8 +232,11 @@ std::size_t ring_workspace_bytes(int schedule, WeightCodec codec, std::int32_t k
     // activation is less than the sums of a few CTAs more (ring_passes_together).
     const int last = ring_last_pass(schedule, tokens), whole = ring_next_pass(schedule, tokens);
     std::size_t most = pass_bytes(last);
-    for (int i = 1; i <= std::min((tokens - last) / whole, kRingBatchPasses); ++i) {
-        most = std::max(most, pass_bytes(last + i * whole));
+    if (tokens <= ring_pass_tokens(schedule)) return most;
+    // Include every possible whole-pass group, even when the last pass
+    // of this call is not whole. A capacity for 65 must also hold 64.
+    for (int i = 1; i <= std::min(tokens / whole, kRingBatchPasses); ++i) {
+        most = std::max(most, pass_bytes(i * whole));
     }
     return most;
 }
