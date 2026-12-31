@@ -1958,6 +1958,7 @@ std::mutex& tail_calls_mutex() {
     static std::mutex mutex;
     return mutex;
 }
+
 std::map<std::string, std::optional<runtime::PromptShape>>& tail_calls_counted() {
     static std::map<std::string, std::optional<runtime::PromptShape>> counted;
     return counted;

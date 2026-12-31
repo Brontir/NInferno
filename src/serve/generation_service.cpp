@@ -518,8 +518,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
             // price may move the depth within that drafter, which moves the workspace only.
             if (options_.speculation_from_profile) {
                 if (const auto served = product::served_speculation(
-                        subject, chats_think(),
-                        options_.per_request_speculation)) {
+                        subject, chats_think(), options_.per_request_speculation)) {
                     sized.speculative =
                         product::with_given_settings(served->engine, options_.speculative);
                 }
@@ -668,8 +667,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         std::string source;
         const SpeculativeBackend backend = engine_options.speculative.backend;
         const auto& resolved             = speculation_subject().resolved;
-        if (const auto depth = product::profile_depth(speculation_subject(), backend,
-                                                      chats_think(), &source)) {
+        if (const auto depth =
+                product::profile_depth(speculation_subject(), backend, chats_think(), &source)) {
             engine_options.speculative.draft_tokens = *depth;
             draft_depth_source_                     = "the model's profile (" + source + ")";
         } else {
@@ -701,9 +700,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             product::per_request_pays(speculation_subject(), chats_think());
     }
     if (options_.speculation_from_profile) {
-        served_speculation_ = product::served_speculation(
-            speculation_subject(), chats_think(),
-            options_.per_request_speculation);
+        served_speculation_ = product::served_speculation(speculation_subject(), chats_think(),
+                                                          options_.per_request_speculation);
         if (served_speculation_) {
             engine_options.speculative =
                 product::with_given_settings(served_speculation_->engine, options_.speculative);

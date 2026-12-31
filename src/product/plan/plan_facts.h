@@ -203,12 +203,14 @@ void set_prompt_shape_source(PromptShapeSource source);
 // given, else the artifact's own template (true where nothing reads it). spec::GpuKey::thinks.
 [[nodiscard]] bool chats_think(const std::filesystem::path& artifact,
                                std::optional<bool> enable_thinking);
+
 // The same for a GGUF, which plan_facts_of_gguf reads before any conversion: its frontend's files
 // rebuilt from the GGUF's metadata (convert::gguf_frontend_resources, what the conversion writes),
 // counted by the registered reader (runtime::prompt_shape_of_files); unset, the count stays 0.
 struct PromptFrontendFiles {
     std::string tokenizer_json, tokenizer_config_json, chat_template_jinja, generation_config_json;
 };
+
 using PromptShapeFilesSource =
     std::function<std::optional<runtime::PromptShape>(const PromptFrontendFiles&)>;
 void set_prompt_shape_files_source(PromptShapeFilesSource source);

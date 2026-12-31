@@ -87,6 +87,7 @@ struct Over {
     // accepted tokens, then the sections weigh as above.
     double fine_tune_speed = 0;
 };
+
 std::optional<Over> over(const Sums& table, const std::string& label,
                          const std::vector<std::string>& families, double thinking) {
     double cost = 0, plain_cost = 0, rounds = 0, drafted = 0, accepted = 0;
@@ -1427,12 +1428,11 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
     const ThinkingShare* share = thinking_share_of(options.model_type, engine);
     if (gpu != nullptr && !gpu->thinks) {
         served.thinking_share = 0;
-        weighed               = "chats do not think here, so the thinking section counts for nothing";
+        weighed = "chats do not think here, so the thinking section counts for nothing";
     } else if (gpu != nullptr && share != nullptr) {
         served.thinking_share = share->share;
-        weighed               = "chats taken to be " +
-                  std::to_string(std::lround(100 * share->share)) + " % thinking (measured on " +
-                  std::string(share->measured_on) +
+        weighed = "chats taken to be " + std::to_string(std::lround(100 * share->share)) +
+                  " % thinking (measured on " + std::string(share->measured_on) +
                   (share->own ? ")" : ", the nearest model measured)");
     }
 

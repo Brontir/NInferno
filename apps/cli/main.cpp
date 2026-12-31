@@ -250,7 +250,8 @@ int main(int argc, char** argv) {
     ninferno::product::set_prompt_shape_files_source(
         [](const ninferno::product::PromptFrontendFiles& f) {
             return ninferno::runtime::prompt_shape_of_files_or_warn(
-                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja, f.generation_config_json},
+                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja,
+                 f.generation_config_json},
                 "the GGUF's frontend", {}, false);
         });
     // The plan without the weights sizes a family's workspace as a start does (#302), and its MoE
@@ -302,7 +303,8 @@ int main(int argc, char** argv) {
     ninferno::product::set_prompt_shape_files_source(
         [chat_template = cli.chat_template_path](const ninferno::product::PromptFrontendFiles& f) {
             return ninferno::runtime::prompt_shape_of_files_or_warn(
-                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja, f.generation_config_json},
+                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja,
+                 f.generation_config_json},
                 "the GGUF's frontend", chat_template, false);
         });
     // A removed NINFERNO_* decision variable changes nothing: say so once.
@@ -487,8 +489,7 @@ int main(int argc, char** argv) {
                 ninferno::spec::GpuKey gpu = ninferno::spec::gpu_identity(cli.device).key;
                 gpu.activations            = engine_options.activations;
                 gpu.stop_chains            = engine_options.speculative.stop_chains;
-                gpu.thinks =
-                    ninferno::product::chats_think(cli.artifact_path, cli.enable_thinking);
+                gpu.thinks = ninferno::product::chats_think(cli.artifact_path, cli.enable_thinking);
                 subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {

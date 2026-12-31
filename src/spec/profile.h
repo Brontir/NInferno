@@ -57,12 +57,12 @@ inline constexpr const char* kSpecEngineVersion = "ninferno-spec-3";
 // their answers of a few hundred tokens alike). Code (Python, CUDA, TypeScript, a code review,
 // CSV/JSONL/SQL output) 7, math (three long derivations, a Jacobian counterexample) 4, prose
 // (stories, translations, chat) 8, thinking (a logic grid) 1; the needle-in-a-haystack tasks
-// answer in one line and are left out. Equal weights overstated a mixed workload's speed 1.2-1.5 times:
-// prose gains least and our tasks are mostly prose (DECISIONS 50). 0 for another name.
-// The thinking section's weight is that of its task there only where nothing says how much of a
-// chat is thinking (kCorpusThinking, a tune's own choices); a start weighs it at `thinking`, the
-// part of its chats' tokens (Profile::thinking_share), and the others keep their proportions. Never
-// quite 0: a choice for thinking requests alone weighs that section alone.
+// answer in one line and are left out. Equal weights overstated a mixed workload's speed 1.2-1.5
+// times: prose gains least and our tasks are mostly prose (DECISIONS 50). 0 for another name. The
+// thinking section's weight is that of its task there only where nothing says how much of a chat is
+// thinking (kCorpusThinking, a tune's own choices); a start weighs it at `thinking`, the part of
+// its chats' tokens (Profile::thinking_share), and the others keep their proportions. Never quite
+// 0: a choice for thinking requests alone weighs that section alone.
 inline constexpr double kCorpusThinking = 0.05;
 [[nodiscard]] double section_weight(std::string_view family, double thinking = kCorpusThinking);
 

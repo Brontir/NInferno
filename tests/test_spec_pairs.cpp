@@ -378,8 +378,7 @@ int main() {
                                        split.target_bits, {}, {}, "", &card);
             };
             const auto thinking = at_share(true), quiet = at_share(false);
-            expect(thinking && quiet &&
-                       thinking->profile.overall.config.mode == sp::Mode::DFlash &&
+            expect(thinking && quiet && thinking->profile.overall.config.mode == sp::Mode::DFlash &&
                        quiet->profile.overall.config.mode == sp::Mode::Mtp,
                    "a start's drafter follows how much of its chats is thinking");
             expect(thinking->source.find(" % thinking (measured on ") != std::string::npos &&
@@ -431,9 +430,9 @@ int main() {
                "the other sections keep their weights");
         // Every model an Engine drafts for has a share, by its own type; one whose type is not read
         // has that of its engine's first.
-        for (const char* type : {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text",
-                                 "nemotron_h", "nemochonk", "dense_decoder", "moe_decoder",
-                                 "inkling2_text"}) {
+        for (const char* type :
+             {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_moe_text", "gemma4_text", "nemotron_h",
+              "nemochonk", "dense_decoder", "moe_decoder", "inkling2_text"}) {
             const auto* own = sp::thinking_share_of(type, sp::engine_family_of(type));
             expect(own != nullptr && own->model_type == type && own->share > 0 && own->share < 1 &&
                        !own->measured_on.empty(),

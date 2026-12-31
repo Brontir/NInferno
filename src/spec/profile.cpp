@@ -191,9 +191,7 @@ std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& 
         cost += weighted_cost(m, profile.thinking_share);
         const double share = section_weight(key.second, profile.thinking_share);
         weight += share;
-        if (m.rounds > 0) {
-            round_cost += share * m.seconds / double(m.rounds);
-        }
+        if (m.rounds > 0) { round_cost += share * m.seconds / double(m.rounds); }
         rounds += double(m.rounds);
         drafted += double(m.drafted);
         accepted += double(m.accepted);
@@ -212,7 +210,7 @@ void select(Profile& profile, const SelectOptions& options) {
     if (options.thinking_share) { profile.thinking_share = *options.thinking_share; }
     const double thinking = profile.thinking_share;
     const auto table = aggregate(profile.measurements);
-    const auto get   = [&](const std::string& label,
+    const auto get        = [&](const std::string& label,
                          const std::string& family) -> const Measurement* {
         const auto it = table.find({label, family});
         return it == table.end() || it->second.tokens == 0 ? nullptr : &it->second;
@@ -351,7 +349,8 @@ void select(Profile& profile, const SelectOptions& options) {
                     const Measurement deep = whole_chains(*m);
                     c.whole_cost += weighted_cost(deep, thinking) / served;
                     if (m->rounds > 0) {
-                        c.round_cost += section_weight(f, thinking) * deep.seconds / double(m->rounds);
+                        c.round_cost +=
+                            section_weight(f, thinking) * deep.seconds / double(m->rounds);
                     }
                     c.rounds += double(m->rounds);
                     c.drafted += double(m->drafted);
@@ -401,8 +400,8 @@ void select(Profile& profile, const SelectOptions& options) {
             return best;
         };
         // Chats that do not think have no thinking section to gain on.
-        out.overall = thinking > 0 ? group({"math", "code", "prose", "thinking"})
-                                   : group({"math", "code", "prose"});
+        out.overall      = thinking > 0 ? group({"math", "code", "prose", "thinking"})
+                                        : group({"math", "code", "prose"});
         out.non_thinking = group({"math", "code", "prose"});
         out.thinking     = group({"thinking"});
 
