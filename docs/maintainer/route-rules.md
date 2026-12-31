@@ -7,7 +7,7 @@ branch's gate and its rules, the Turing and Volta rules), `w4a8_ws_wins` and its
 `kVecRuleMaxTokens` (its generation caps are `format_rules.h` rows, below) and the R8 and
 vector verify edges, the speed profile's width bands (`kRmmaMidMinTokens`, `kTiledSpeedMinTokens`,
 `kStagedSpeedMinTokens`, `kW4a8WideMinTokens`, `kSpeedFill`), the literals inside
-`heuristic_rmma` (its speed ladder included), `rmma_k_split_fit`, `rmma_wide_rule`, `heuristic_w4a8`, `heuristic_w4a4`, `staged_speed_route`,
+`heuristic_rmma` (its speed ladder included), `rmma_k_split_fit`, `rmma_wide_rule`, `heuristic_w4a8`, `heuristic_w4a4`, `heuristic_fp8_block`, `staged_speed_route`,
 `tiled_speed_pays`, `nvfp4_tiled_route`, the two of a prompt's small BF16 matrices (`kFewRows`,
 `kStagedMinK`), the half-the-L2 rule for NVFP4 (`nvfp4_half_l2` in
 `route_authorities.cpp`, with its weight-bytes factor) and, in the same file, the R8 table's

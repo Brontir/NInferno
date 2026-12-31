@@ -21,13 +21,14 @@
 // docs/maintainer/route-rules.md, which lists the guard's known gaps).
 //
 // What the list covers: the named constants that bound a route, the threshold comparisons of
-// rules_r8, w4a8_ws_wins, heuristic_rmma, heuristic_w4a8, heuristic_w4a4, staged_speed_route,
-// tiled_speed_pays, nvfp4_tiled_route, the NVFP4 half-the-L2 rule (nvfp4_half_l2 and its weight
-// bytes, route_authorities.cpp), the R8 table's one-token gate and the narrow register-MMA
-// fallback tiles (route_authorities.cpp), the vector and R8 verify edges and spread_smem, and the
-// table of boards that decides spread_smem. What it does not: see docs/maintainer/route-rules.md,
-// which names the literals knowingly left out (among them the comparators at uses of named
-// constants and the order of the three authority arrays, held by the selector goldens only).
+// rules_r8, w4a8_ws_wins, heuristic_rmma, heuristic_w4a8, heuristic_w4a4,
+// heuristic_fp8_block, staged_speed_route, tiled_speed_pays, nvfp4_tiled_route, the NVFP4
+// half-the-L2 rule (nvfp4_half_l2 and its weight bytes, route_authorities.cpp), the R8 table's
+// one-token gate and the narrow register-MMA fallback tiles (route_authorities.cpp), the vector and
+// R8 verify edges and spread_smem, and the table of boards that decides spread_smem. What it does
+// not: see docs/maintainer/route-rules.md, which names the literals knowingly left out (among them
+// the comparators at uses of named constants and the order of the three authority arrays, held by
+// the selector goldens only).
 //
 // Fields:
 //   name       the rule as the code names it (`symbol` or a short name for a literal inside one);
@@ -951,6 +952,16 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "where the call is one turn, 1.61 to 1.79 over many): over 103 calls (T 64 to 4096, ten "
      "shapes) the tile it names costs 0.07 % more than the better one on average, 4.6 % at most; "
      "at a tie the RTX 5090 wants 256 and the RTX 5070 Ti 128; no held-out board",
+     ""},
+    {"heuristic_fp8_block: turns of a 256-row tile", Basis::Fitted, "generic_select.cpp",
+     "return rows % fp8_block_schedule_info(1).block_n == 0 && 13 * turns(1) <= 7 * turns(0) ? 1 : "
+     "0;",
+     0, "ad102:128sm, ad103:66sm, gb202:170sm, gb203:70sm",
+     "RTX 4090, RTX 4070 Ti SUPER, RTX 5090, RTX 5070 Ti",
+     "a turn of the 256-row FP8 tile priced at 13/7 turns of the 128-row one: over five shapes at "
+     "4096 tokens 256 rows take 0.90 to 0.99 of the time of 128 on all four boards, always at half "
+     "the turns; the 64 x 64 tile takes the calls of one or two turns (32 and 64 tokens); no "
+     "held-out board",
      ""},
     {"invariant_rmma: token tiles", Basis::Unknown, "generic_select.cpp",
      "const int n_tiles = tokens <= 8 ? 1 : 4;", 8, kUnknown, kUnknown,

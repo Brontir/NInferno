@@ -585,6 +585,11 @@ void check_known() {
         // a route probe forcing quantized activations times that tile too, not the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
+        // and the tile of a weight with a multiplier a row, sm_89 on
+        {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
+            "fp8-block-rule", "", "fp8b.128x256"},
+        {"rtx3090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
+            "rmma-rule"},
     };
     // A round of several sequences: the ring answers ahead of the matrix kernel's rule for them.
     {

@@ -3884,10 +3884,11 @@ int main() {
             failures += check_fp8_a8(fp8, op, 256, 512, 32, false, 311U);
         }
     }
-    // Both depths of the row-scaled tile give a token the same bytes, whatever the call's width.
+    // Every depth of the row-scaled tile gives a token the same bytes, whatever the call's width.
     if (current_device_class().features.mma_fp8) {
         const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 0},
-                                                   {generic::Family::Fp8BlockMma, 1}};
+                                                   {generic::Family::Fp8BlockMma, 1},
+                                                   {generic::Family::Fp8BlockMma, 2}};
         for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
                 failures += check_invariance(format_of(fp8), op, 256, 640,

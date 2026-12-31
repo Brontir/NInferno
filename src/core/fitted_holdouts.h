@@ -713,6 +713,13 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
                    "both boards are its fit: none left out; the tile it names costs 0.07 % more "
                    "than the better one on average, 4.6 % at most",
                    "docs/maintainer/decisions.md, decision 285")},
+    {kRouteRules, "heuristic_fp8_block: turns of a 256-row tile",
+     Holdout::none(
+         "five FP8 shapes at 32, 64 and 4096 tokens at the tile's three depths on the RTX "
+         "4090, RTX 4070 Ti SUPER, RTX 5090 and RTX 5070 Ti",
+         "all four boards are its fit: none left out; it names the fastest depth of every "
+         "cell within the bench's 2 us clock",
+         "docs/maintainer/decisions.md, decision 335")},
     {kRouteRules, "heuristic_rmma: Q4_K tall tile", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: token tile ladder", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: stream regime tiles", h_speed_rule_edge},

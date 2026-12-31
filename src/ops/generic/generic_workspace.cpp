@@ -60,7 +60,7 @@ ActivationPlanes activation_planes(Route route, std::int32_t k, std::int32_t tok
         const auto t = static_cast<std::size_t>(tokens);
         return {t * static_cast<std::size_t>(k / 2), nvfp4_a4_scale_bytes(tokens, k), 0};
     }
-    case Family::Fp8BlockMma: { // an E4M3 code a value, an FP32 scale a 128 (generic_fp8_block.cu)
+    case Family::Fp8BlockMma: { // an E4M3 code a value, at most an FP32 scale a 128
         const auto t = static_cast<std::size_t>(tokens);
         return {t * static_cast<std::size_t>(k),
                 t * static_cast<std::size_t>(k / kFp8BlockK) * sizeof(float), 0};

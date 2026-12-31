@@ -389,15 +389,17 @@ ResolvedRoute resolve_route(Route asked, const Weight& w, const CallLayout& call
         return x16 ? auto_route(problem, w, call.tokens, true) : Route{Family::Scalar, 0};
     };
     // The FP8 tile stores whole tiles of rows (SwiGLU: half gate and half up rows) from a
-    // tile-aligned first row and up offset (segments through store_output), and quantizes x in
-    // 8-byte reads of a token stride of whole 4-value runs (fp8_block_a8_shape); another call
-    // runs the prefill band's A16 route.
+    // tile-aligned first row and up offset (segments through store_output; a row-scaled weight's
+    // tile starts at any row), and quantizes x in 8-byte reads of a token stride of whole 4-value
+    // runs (fp8_block_a8_shape); another call runs the prefill band's A16 route.
     if (route.family == Family::Fp8BlockMma) {
         const int tile  = fp8_block_schedule_info(route.schedule).block_n;
         const int align = call.epilogue == Epilogue::SwiGlu ? tile / 2 : tile;
-        if (call.rows <= 0 || (call.rows % align) != 0 || (call.row_begin % align) != 0 ||
-            (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0) ||
-            !call.x_aligned8 || (call.ldx % 4) != 0) {
+        const bool cut  = !fp8_row_scaled(w.qtype) &&
+                         ((call.row_begin % align) != 0 ||
+                          (call.epilogue == Epilogue::SwiGlu && (call.up_offset % align) != 0));
+        if (call.rows <= 0 || (call.rows % align) != 0 || cut || !call.x_aligned8 ||
+            (call.ldx % 4) != 0) {
             demote(prefill_a16(), Demotion::Fp8Layout);
         }
     }
