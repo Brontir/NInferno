@@ -420,6 +420,11 @@ void ranking_dirs_for_test(std::optional<std::vector<std::filesystem::path>> dir
 // learns whether a path exists). Throws std::invalid_argument for anything else.
 [[nodiscard]] NamedDrafter parse_hub_drafter(const std::string& text);
 
+// The checkpoint config that llama.cpp converted a GGUF drafter from, by the file's header (`path`:
+// its name, for messages). Throws where the header is no drafter's, or the mapping needs bytes of a
+// tensor.
+[[nodiscard]] nlohmann::json gguf_drafter_config(const GgufFile& header, const std::string& path);
+
 // The drafter kind (mtp, gemma4_assistant, dflash, dflash2, nemotron_h_mtp, ...) of a drafter
 // checkpoint's config.json (or a GGUF drafter's metadata mapped to one) by its architecture; ""
 // when the architecture is no drafter the registry knows.
