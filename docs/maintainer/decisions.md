@@ -14392,3 +14392,44 @@ Gemma's dense half runs beside the experts and hid most of the staging already.
 **Expected and not met.** 2.5 % at 92 % held; it was 0.5. The kernel got as much shorter as thought, but most of its time already ran beside the shared expert.
 
 **What is left.** The copy's launch, 2.6 us a layer where nothing is missed. Folding it into the plan's kernel was slower on three boards (#1572).
+
+
+## 345. A BF16 verify of 17 to 32 columns stays on the register MMA on Volta (31.12, eleven shapes raced at up to five widths on a Quadro GV100)
+
+**Question.** From 17 columns on, a call of a format without a kernel of its own on Volta's tensor cores takes the prefill's route: the weight is decoded into a copy and multiplied by CUTLASS. For BF16 that also holds for a verify. In a trace of Qwen4 35B UD-IQ3_XXS with six requests and two drafts, a round of 18 rows ran 64 such calls, 4.5 of its 42 ms. A narrower round ran the same matrices on the register MMA in 0.75 ms. Does the width call for the change?
+
+**Measured.** Every route of a call, eleven shapes, us at 32 columns (nine of them):
+
+| rows x K | columns | register MMA, the best | copy and CUTLASS |
+|---|---:|---:|---:|
+| 128 x 2048 | 32 | 11.5 | 67.6 |
+| 128 x 4096 | 32 | 19.2 | 117.6 |
+| 512 x 2048 | 32 | 19.3 | 71.0 |
+| 1024 x 2048 | 32 | 34.7 | 85.0 |
+| 2048 x 2048 | 32 | 60.3 | 104.1 |
+| 2048 x 4096 | 32 | 115.1 | 195.2 |
+| 4096 x 1024 | 32 | 60.0 | 76.5 |
+| 4096 x 2048 | 32 | 108.5 | 137.9 |
+| 8192 x 2048 | 32 | 202.0 | 216.3 |
+
+At 17 to 24 columns the register MMA is further ahead still. A gate of a few hundred rows is one CTA on the CUTLASS tile of 128 rows, and it waits for its chain along K; the register MMA splits K over the warps of a CTA.
+
+**Decision.** Outside a prefill a BF16 call of 17 to 32 columns keeps the register MMA (`volta_bf16_route`). Volta emulates that MMA, so a padded column costs as much as a real one, and the tiles the other boards take from 17 columns are 1.0 to 2.0 times the best here. The rule:
+
+- Eight columns a CTA. Sixteen only past 24 columns, where the call fills them all, and only while that grid fills the SMs by the bound of the other boards' rule (`kSpeedFill`).
+- K over sixteen warps while the grid fits one wave of the SMs, over eight beyond.
+
+Over 42 calls that is 1.7 % slower than the best on the mean, 16 % at the worst (1024 rows, 32 columns). Four warps instead of eight on large grids would bring another 0.5 %, for one more constant; not taken.
+
+A prefill keeps its route, so a token's bytes still do not depend on its chunk's width. Past 32 columns nothing was timed, and nothing changes.
+
+**Served.** Qwen4 35B UD-IQ3_XXS with two drafts, Quadro GV100, a constant number of chats, 30 seconds a count, servers in the order old, new, new, old, tokens a second in all:
+
+| requests | before | after |
+|---:|---:|---:|
+| 4 | 291.6, 292.1 | 289.4, 295.1 |
+| 6 | 281.4, 284.7 | 307.9, 310.9 |
+
+At six requests a round takes 42.4 ms for 46.0, the time between them included. Four requests make rounds of 12 columns, which nothing here touches.
+
+**What would reverse it.** A BF16 matrix of more than 8192 rows in a verify: there the two routes come close.
