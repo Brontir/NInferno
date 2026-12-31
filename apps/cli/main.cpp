@@ -244,12 +244,12 @@ void print_generation_summary(const ninferno::GenerationResult& result,
 int main(int argc, char** argv) {
     // The prefill's tail calls come from the artifact's frontend (DECISIONS 62); the parsed
     // options below name the served chat template.
-    ninferno::product::set_prompt_tail_calls_source([](const std::filesystem::path& artifact) {
-        return ninferno::runtime::prompt_tail_calls_or_warn(artifact, {}, false);
+    ninferno::product::set_prompt_shape_source([](const std::filesystem::path& artifact) {
+        return ninferno::runtime::prompt_shape_or_warn(artifact, {}, false);
     });
-    ninferno::product::set_prompt_tail_calls_files_source(
+    ninferno::product::set_prompt_shape_files_source(
         [](const ninferno::product::PromptFrontendFiles& f) {
-            return ninferno::runtime::prompt_tail_calls_of_files_or_warn(
+            return ninferno::runtime::prompt_shape_of_files_or_warn(
                 {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja, f.generation_config_json},
                 "the GGUF's frontend", {}, false);
         });
@@ -294,14 +294,14 @@ int main(int argc, char** argv) {
         std::cout << ninferno::cli::usage_text(argv[0]);
         return 0;
     }
-    ninferno::product::set_prompt_tail_calls_source(
+    ninferno::product::set_prompt_shape_source(
         // One CLI request captures nothing (its context cache is off, below).
         [chat_template = cli.chat_template_path](const std::filesystem::path& artifact) {
-            return ninferno::runtime::prompt_tail_calls_or_warn(artifact, chat_template, false);
+            return ninferno::runtime::prompt_shape_or_warn(artifact, chat_template, false);
         });
-    ninferno::product::set_prompt_tail_calls_files_source(
+    ninferno::product::set_prompt_shape_files_source(
         [chat_template = cli.chat_template_path](const ninferno::product::PromptFrontendFiles& f) {
-            return ninferno::runtime::prompt_tail_calls_of_files_or_warn(
+            return ninferno::runtime::prompt_shape_of_files_or_warn(
                 {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja, f.generation_config_json},
                 "the GGUF's frontend", chat_template, false);
         });
@@ -403,6 +403,7 @@ int main(int argc, char** argv) {
             product::DryRunInputs inputs;
             gpu.streams                = engine_options.max_concurrency;
             gpu.activations            = engine_options.activations;
+            gpu.thinks                 = cli.enable_thinking.value_or(true);
             inputs.device              = device;
             inputs.gpu                 = gpu;
             inputs.options             = engine_options;
@@ -484,6 +485,8 @@ int main(int argc, char** argv) {
                 // Its rounds priced in the activation mode the engine runs, as the server's.
                 ninferno::spec::GpuKey gpu = ninferno::spec::gpu_identity(cli.device).key;
                 gpu.activations            = engine_options.activations;
+                gpu.thinks =
+                    ninferno::product::chats_think(cli.artifact_path, cli.enable_thinking);
                 subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {
@@ -495,7 +498,8 @@ int main(int argc, char** argv) {
                     }
                 }
                 profiled = ninferno::product::served_speculation(
-                    *subject, cli.enable_thinking.value_or(true), false);
+                    *subject,
+                    ninferno::product::chats_think(cli.artifact_path, cli.enable_thinking), false);
                 if (profiled) {
                     for (const auto& note : profiled->notes) {
                         logger->info("speculation: {}", note);

@@ -525,8 +525,12 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
                                                      options.speculation_from_profile &&
                                                      !options.per_request_given,
                                                  .depth_from_profile = options.draft_tokens_from_model};
+    // A chat thinks where the model's template does and the server does not switch it off.
+    out.inputs.ask.thinking = out.inputs.ask.thinking && model.facts.shape.thinks;
+    out.inputs.gpu.thinks   = out.inputs.ask.thinking;
     if (!model.artifact.empty()) {
-        out.subject = product::speculation_subject(model.artifact, gpu, options.spec_profile);
+        out.subject =
+            product::speculation_subject(model.artifact, out.inputs.gpu, options.spec_profile);
         // A drafter in a file of its own is uploaded beside the artifact: the one given
         // (--drafter), or the model's, which an explicit --spec takes as the start does.
         SpeculativeOptions& given = out.inputs.ask.given;
@@ -710,6 +714,7 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     }
     gpu.streams     = options.max_concurrency; // the start's streams (spec::GpuKey::streams)
     gpu.activations = options.activations;
+    gpu.thinks      = options.enable_thinking.value_or(true);
     ModelRead model = read_model(options);
     if (weight_bytes && !model.gguf) {
         model.facts = product::with_weights(model.facts, *weight_bytes, runtime::WeightBasis::FileSize);
@@ -1249,6 +1254,7 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
         spec::GpuKey gpu                      = spec::gpu_identity(options.device).key;
         gpu.streams                           = options.max_concurrency;
         gpu.activations                       = options.activations;
+        gpu.thinks                            = options.enable_thinking.value_or(true);
         const ModelRead model                 = read_model(options);
         if (!model.gguf || !model.facts.model.known()) { return false; }
         Planning planning       = planning_of(options, model, device, gpu);
@@ -1284,6 +1290,7 @@ choose_served_axes(const ServeOptions& options, const std::function<void(const s
         gpu         = spec::gpu_identity(options.device).key;
         gpu.streams = options.max_concurrency;
         gpu.activations = options.activations;
+        gpu.thinks      = options.enable_thinking.value_or(true);
     } catch (const std::exception& e) {
         if (log) { log(std::string("not planned (no GPU facts: ") + e.what() + ")"); }
         return std::nullopt;

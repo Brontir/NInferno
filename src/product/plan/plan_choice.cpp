@@ -1114,6 +1114,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
                            const std::filesystem::path& spec_profile) {
     ArtifactPlan out;
     out.facts         = plan_facts_of_artifact(artifact);
+    inputs.ask.thinking = inputs.ask.thinking && out.facts.shape.thinks;
+    inputs.gpu.thinks   = inputs.ask.thinking;
     out.subject       = std::make_unique<SpeculationSubject>(
         speculation_subject(artifact, inputs.gpu, spec_profile));
     inputs.subject    = out.subject.get();
@@ -1284,6 +1286,8 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
+        inputs.ask.thinking               = ask.thinking && facts.shape.thinks;
+        inputs.gpu.thinks                 = inputs.ask.thinking;
         const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);

@@ -73,7 +73,9 @@ double seconds_per_token(const Measurement& m) {
 }
 
 // A section's seconds per token weighted by its share of the mix (section_weight).
-double weighted_cost(const Measurement& m) { return section_weight(m.family) * seconds_per_token(m); }
+double weighted_cost(const Measurement& m, double thinking) {
+    return section_weight(m.family, thinking) * seconds_per_token(m);
+}
 
 Choice plain_choice(double plain_tok_s) {
     Choice c;
@@ -164,11 +166,15 @@ std::optional<Choice> fit_fallback_from(const Json& doc) {
 
 } // namespace
 
-double section_weight(std::string_view family) {
+double section_weight(std::string_view family, double thinking) {
     if (family == "code") { return 7.0; }
     if (family == "math") { return 4.0; }
     if (family == "prose") { return 8.0; }
-    if (family == "thinking") { return 1.0; }
+    if (family == "thinking") {
+        if (thinking == kCorpusThinking) { return 1.0; }
+        const double share = std::clamp(thinking, 1e-9, 0.99);
+        return (7.0 + 4.0 + 8.0) * share / (1.0 - share);
+    }
     return 0.0;
 }
 
@@ -183,11 +189,12 @@ std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& 
         const auto it = table.find({label, key.second});
         if (it == table.end() || it->second.tokens == 0) { return std::nullopt; }
         const Measurement& m = it->second;
-        plain_cost += weighted_cost(plain);
-        cost += weighted_cost(m);
-        weight += section_weight(key.second);
+        plain_cost += weighted_cost(plain, profile.thinking_share);
+        cost += weighted_cost(m, profile.thinking_share);
+        const double share = section_weight(key.second, profile.thinking_share);
+        weight += share;
         if (m.rounds > 0) {
-            round_cost += section_weight(key.second) * m.seconds / double(m.rounds);
+            round_cost += share * m.seconds / double(m.rounds);
         }
         rounds += double(m.rounds);
         drafted += double(m.drafted);
@@ -204,6 +211,8 @@ std::optional<Choice> measured_choice(const Profile& profile, const SpecConfig& 
 }
 
 void select(Profile& profile, const SelectOptions& options) {
+    if (options.thinking_share) { profile.thinking_share = *options.thinking_share; }
+    const double thinking = profile.thinking_share;
     const auto table = aggregate(profile.measurements);
     const auto get   = [&](const std::string& label, const std::string& family) -> const Measurement* {
         const auto it = table.find({label, family});
@@ -297,8 +306,8 @@ void select(Profile& profile, const SelectOptions& options) {
             if (members.empty()) { return best; }
             double plain_cost = 0, weight = 0;
             for (const auto& f : members) {
-                plain_cost += weighted_cost(*get("plain", f));
-                weight += section_weight(f);
+                plain_cost += weighted_cost(*get("plain", f), thinking);
+                weight += section_weight(f, thinking);
             }
             best = plain_choice(weight / plain_cost);
             struct Candidate {
@@ -321,10 +330,11 @@ void select(Profile& profile, const SelectOptions& options) {
                         complete = false;
                         break;
                     }
-                    c.cost += weighted_cost(*m) / served;
-                    c.one_cost += weighted_cost(*m);
+                    c.cost += weighted_cost(*m, thinking) / served;
+                    c.one_cost += weighted_cost(*m, thinking);
                     if (m->rounds > 0) {
-                        c.round_cost += section_weight(f) * m->seconds / double(m->rounds);
+                        c.round_cost +=
+                            section_weight(f, thinking) * m->seconds / double(m->rounds);
                     }
                     c.rounds += double(m->rounds);
                     c.drafted += double(m->drafted);
@@ -365,7 +375,9 @@ void select(Profile& profile, const SelectOptions& options) {
                     : 0.0;
             return best;
         };
-        out.overall      = group({"math", "code", "prose", "thinking"});
+        // Chats that do not think have no thinking section to gain on.
+        out.overall = thinking > 0 ? group({"math", "code", "prose", "thinking"})
+                                   : group({"math", "code", "prose"});
         out.non_thinking = group({"math", "code", "prose"});
         out.thinking     = group({"thinking"});
 
@@ -626,7 +638,7 @@ double per_request_gain(const Profile& profile, bool thinking_default) {
         for (const auto& f : sections) {
             const auto it = table.find({config.enabled() ? config.label() : std::string("plain"), f});
             if (it == table.end() || it->second.tokens == 0) { return 0.0; }
-            out += weighted_cost(it->second);
+            out += weighted_cost(it->second, profile.thinking_share);
         }
         return out;
     };
@@ -651,8 +663,8 @@ std::optional<double> measured_gain(const Profile& profile, const SpecConfig& co
         if (p == table.end() || p->second.tokens == 0) { continue; }
         const auto c = table.find({config.label(), f});
         if (c == table.end() || c->second.tokens == 0) { return std::nullopt; }
-        plain += weighted_cost(p->second);
-        at += weighted_cost(c->second);
+        plain += weighted_cost(p->second, profile.thinking_share);
+        at += weighted_cost(c->second, profile.thinking_share);
     }
     if (plain <= 0 || at <= 0) { return std::nullopt; }
     return plain / at;
@@ -755,8 +767,8 @@ std::optional<double> priced_gain(const Profile& profile, const SpecConfig& conf
         const double tokens =
             k.drafted > 0 ? 1.0 + double(deeper->k) * k.acceptance() : k.tokens_per_round();
         const double shallow = geometric_tokens(geometric_rate(tokens, deeper->k), config.k);
-        plain += weighted_cost(p->second);
-        at += weighted_cost(k) * tokens / shallow * price_ratio;
+        plain += weighted_cost(p->second, profile.thinking_share);
+        at += weighted_cost(k, profile.thinking_share) * tokens / shallow * price_ratio;
     }
     if (plain <= 0 || at <= 0) { return std::nullopt; }
     return plain / at;
@@ -816,7 +828,7 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
     }
     if (nearest.enabled()) {
         for (const auto& [key, m] : aggregate(profile.measurements)) {
-            const double weight = section_weight(key.second);
+            const double weight = section_weight(key.second, profile.thinking_share);
             if (key.first != nearest.label() || m.rounds <= 0 || weight <= 0) { continue; }
             out.push_back(chain_rounds(chain_tokens(m), nearest.k, config, weight));
         }
@@ -830,7 +842,7 @@ std::vector<ChainRounds> sections_of(const Profile& profile, const SpecConfig& c
             out.push_back(chain_rounds(c.tokens_per_round, c.config.k, config, weight));
         }
     };
-    add(runs.thinking, section_weight("thinking"));
+    add(runs.thinking, section_weight("thinking", profile.thinking_share));
     add(runs.non_thinking,
         section_weight("math") + section_weight("code") + section_weight("prose"));
     if (out.empty()) { add(runs.overall, 1.0); }
