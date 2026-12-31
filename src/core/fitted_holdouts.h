@@ -609,6 +609,14 @@ inline constexpr Holdout h_offload_misses = Holdout::checked(
     "the price of a step by the misses counted / by the law's, rms over the starts' cells", "9.5 %",
     "tests/test_spec_step_exam.cpp");
 
+// What a copy round's rows miss of the experts they add: a share and a power for each model type.
+inline constexpr Holdout h_offload_copies = Holdout::checked(
+    "copy rounds of servers with their experts offloaded, one and two requests, three models at "
+    "21 to 72 % of the experts held (tests/fixtures/round_cost/expert_copies.json)",
+    "each cache size of a model in turn left out of the fit",
+    "misses counted / the law's, rms over the cells, small shares weighed less", "24.8 %",
+    "tests/test_spec_step_exam.cpp");
+
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},
     {kRoundCost, "kLaunches", h_launches},
