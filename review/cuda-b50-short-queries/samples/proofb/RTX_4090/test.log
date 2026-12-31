@@ -1,0 +1,407 @@
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(964): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+stock/kernel.cuh(906): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+
+overlay/kernel.cuh(971): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(964): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+          detected during instantiation of "void ninferno::ops::detail::with_causal_geometry(int, int, F &&) [with F=lambda []()->auto]" at line 13 of src/ops/softmax_attention/dense/causal_cache/bf16/prompt_launch.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+stock/kernel.cuh(906): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::stock::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::stock::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::stock::Bf16PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 92 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::launch<Arm>() [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>, Arm=0]" at line 99 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 115 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 159 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 181 of main.cu
+
+overlay/kernel.cuh(971): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::overlay::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::overlay::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::overlay::Bf16PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 95 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::launch<Arm>() [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>, Arm=3]" at line 102 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 115 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 159 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 4>]" at line 181 of main.cu
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 28.569 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 43.422 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 304.135 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 377.900 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 192.835 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 448.398 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 26.951 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 43.304 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 304.467 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 393.428 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 191.376 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 446.291 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 26.525 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 46.868 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 312.249 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 28 bytes spill stores, 24 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 395.930 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 192.641 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 481.931 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 34.312 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 54.877 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 338.856 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 408.803 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_16CausalPromptPairINS2_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 191.617 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7overlay20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 448.769 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 445.377 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 26.177 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 48.597 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 319.142 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 397.056 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 453.642 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 437.519 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 26.091 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 48.020 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 322.937 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 389.660 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 444.064 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 36 bytes spill stores, 32 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 451.325 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 26.726 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 50.123 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 328.371 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 28 bytes spill stores, 24 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 406.682 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 471.293 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi2ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 453.295 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb0ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 27.624 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb1ELb0EEEvNS2_20CausalPromptPartialsENS2_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 44.141 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 308.426 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 384.863 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail5stock20causal_prompt_kernelINS2_17CausalPromptShapeINS2_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS2_20CausalPromptMetadataEPKifPSA_iNS2_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 443.279 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 200.380 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 26.485 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi4EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 48.828 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 311.280 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 394.891 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 447.066 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 190.022 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 25.433 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi8ELi2EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 47.125 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 310.761 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 383.164 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi8ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 443.272 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 193.172 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 27.193 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi16ELi2EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 47.200 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 56 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 309.538 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 386.527 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi16ELi2EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 441.219 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_16CausalPromptPairINS1_14Bf16PromptTileILb1EEEEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 230 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 191.313 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 36.409 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 57.103 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    24 bytes stack frame, 24 bytes spill stores, 20 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 305.170 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb1EEELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    24 bytes stack frame, 28 bytes spill stores, 24 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 391.221 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Bf16PromptTileILb0EEELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS9_iNS1_18CausalPromptBlocksE
+    32 bytes stack frame, 36 bytes spill stores, 68 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 488 bytes cmem[0]
+ptxas info    : Compile time = 456.850 ms
+device=NVIDIA GeForce RTX 4090 sms=128 sm=89 samples=9 seed=62047
+PASS 16/4 heads, 24 timed, 53 audits, 231 byte comparisons of all outputs, workspace and guard words
+PASS 24/4 heads, 24 timed, 53 audits, 231 byte comparisons of all outputs, workspace and guard words
+PASS 8/2 heads, 24 timed, 53 audits, 231 byte comparisons of all outputs, workspace and guard words
+PASS 16/2 heads, 24 timed, 53 audits, 231 byte comparisons of all outputs, workspace and guard words
