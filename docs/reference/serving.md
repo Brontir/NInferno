@@ -1101,6 +1101,8 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
   its first assistant turn; a restart forgets the dates.
 - Messages enter the selected template in their input order. The maintained Qwen templates keep
   system/developer messages at their original positions.
+- A `developer` message reaches the template as a `system` message: templates know that role, and
+  the official Qwen ones refuse any other.
 - A stock template that refuses a system or developer message after the first ("System message must
   be at the beginning.") renders the conversation again, with each of them after the first as a
   user message. This also applies when several open the conversation (two system messages; a

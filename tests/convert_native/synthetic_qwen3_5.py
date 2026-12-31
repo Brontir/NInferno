@@ -26,7 +26,8 @@ import tempfile
 
 try:
     import torch
-except ImportError:
+except ImportError as missing:
+    print(f"NOT PREPARED: {missing} (tests/convert_native/requirements.txt)")
     sys.exit(77)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
