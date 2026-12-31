@@ -99,7 +99,7 @@ public:
         });
     }
 
-    // The expert offload's cache (NemoChonk; models/common/expert_cache.h), as Gemma 4's.
+    // The expert offload's cache (models/common/expert_cache.h), as Gemma 4's.
     void between_rounds(cudaStream_t stream) const override {
         if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
     }
@@ -109,14 +109,12 @@ public:
     }
 
     [[nodiscard]] models::LoadOptions load_options() const override {
-        const ExpertOffloadLoad& offload = model_.expert_offload();
-        return {.purpose            = purpose_,
-                .speculative        = mtp_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
-                .activations        = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
-                .experts_mapped     = offload.mapped,
-                .expert_cache_mib   = offload.cache_mib,
-                .expert_file_layers = offload.file_layers,
-                .expert_cpu         = offload.cpu};
+        models::LoadOptions out{
+            .purpose     = purpose_,
+            .speculative = mtp_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+            .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
+        model_.expert_offload().write(out);
+        return out;
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {

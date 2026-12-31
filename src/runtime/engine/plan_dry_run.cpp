@@ -829,16 +829,18 @@ bool same_options(const std::vector<Bound>& a, const std::vector<Bound>& b) {
 
 bool same_options(const SpeculativeOptions& a, const SpeculativeOptions& b) {
     const auto& [backend, draft_tokens, request_draft_tokens, ngram_draft_tokens, ngram_min_match,
-                 side_draft_tokens, side_drafts, stop_chains, sure_chains, proposal_head,
-                 draft_width, drafter, acceptance_floor, step_down, load, context_limit,
-                 watchdog_window, watchdog_min_rounds, shared_trip_floor, decision_sources] = a;
+                 copy_costs, side_draft_tokens, side_drafts, stop_chains, sure_chains,
+                 proposal_head, draft_width, drafter, acceptance_floor, step_down, load,
+                 context_limit, watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                 decision_sources] = a;
     return std::tie(backend, draft_tokens, request_draft_tokens, ngram_draft_tokens,
-                    ngram_min_match, side_draft_tokens, side_drafts, stop_chains, sure_chains,
-                    proposal_head, draft_width, drafter, acceptance_floor, context_limit,
-                    watchdog_window, watchdog_min_rounds, shared_trip_floor, decision_sources) ==
+                    ngram_min_match, copy_costs, side_draft_tokens, side_drafts, stop_chains,
+                    sure_chains, proposal_head, draft_width, drafter, acceptance_floor,
+                    context_limit, watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                    decision_sources) ==
                std::tie(b.backend, b.draft_tokens, b.request_draft_tokens, b.ngram_draft_tokens,
-                        b.ngram_min_match, b.side_draft_tokens, b.side_drafts, b.stop_chains,
-                        b.sure_chains, b.proposal_head, b.draft_width, b.drafter,
+                        b.ngram_min_match, b.copy_costs, b.side_draft_tokens, b.side_drafts,
+                        b.stop_chains, b.sure_chains, b.proposal_head, b.draft_width, b.drafter,
                         b.acceptance_floor, b.context_limit, b.watchdog_window,
                         b.watchdog_min_rounds, b.shared_trip_floor, b.decision_sources) &&
            same_options(step_down, b.step_down) && same_options(load, b.load);
@@ -1439,6 +1441,10 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 // than the rung's allowance (RTX 4070 Ti, Qwen4 UD-Q4_K_M, --max-concurrency 8: 608 MiB kept
 // against a 64 MiB allowance moved the plan from rung 133 to 164).
 constexpr std::uint32_t kExpertOffloadContext   = 32768;
+// The KV tokens the pool holds for each lane beside the cache: the longest request of the mix the
+// pool rule weighs a drafter by. With one full context for four lanes, the rule dropped the MTP
+// head of Qwen3.6 35B on an RTX 5070 Ti, whose KV of 16,384 tokens takes a hundredth of the card.
+constexpr std::uint32_t kExpertOffloadLaneTokens = 16384;
 constexpr std::uint64_t kExpertOffloadSlack     = std::uint64_t{256} << 20;
 constexpr std::uint64_t kExpertOffloadSlackLane = std::uint64_t{80} << 20;
 
@@ -1449,7 +1455,7 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
 // routed experts live in mapped host memory and the Device holds the expert cache and its staging
 // slots in their place. Returns the cache's bytes (0 without offload) and leaves `model` as the
 // Device holds it. The cache: expert_cache_mib under Fixed; under Auto what the plan leaves free
-// beside a rung of kExpertOffloadContext tokens.
+// beside a rung of kExpertOffloadContext tokens a request and kExpertOffloadLaneTokens a lane.
 std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts& device,
                                    const EngineOptions& options) {
     if (options.expert_offload == ExpertOffload::Off) { return 0; }
@@ -1488,13 +1494,21 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             probe.axes.context_ceiling != 0
                 ? std::min(kExpertOffloadContext, probe.axes.context_ceiling)
                 : kExpertOffloadContext;
+        const std::uint64_t lanes = static_cast<std::uint64_t>(plan_context_pages(
+                                        std::min(target, kExpertOffloadLaneTokens))) *
+                                    std::max(1U, probe.axes.concurrency);
         std::optional<std::uint64_t> needed;
-        for (const auto& r : probe.ladder) {
-            if (r.rung.survival || r.rung.max_context < target ||
-                r.rung.prefill_chunk < std::min(options.prefill_chunk, probe.axes.prefill_chunk)) {
-                continue;
+        // A pool pinned smaller has no rung with every lane's tokens: then any.
+        for (const std::uint64_t pool : {lanes, std::uint64_t{0}}) {
+            for (const auto& r : probe.ladder) {
+                if (r.rung.survival || r.rung.max_context < target || r.rung.kv_pages < pool ||
+                    r.rung.prefill_chunk <
+                        std::min(options.prefill_chunk, probe.axes.prefill_chunk)) {
+                    continue;
+                }
+                needed = needed ? std::min(*needed, r.needed) : r.needed;
             }
-            needed = needed ? std::min(*needed, r.needed) : r.needed;
+            if (needed) { break; }
         }
         const std::uint64_t slack =
             kExpertOffloadSlack + kExpertOffloadSlackLane * std::max(1U, options.max_concurrency);

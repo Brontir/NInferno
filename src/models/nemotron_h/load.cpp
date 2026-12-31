@@ -1,12 +1,12 @@
 #include "models/common/loading.h"
 #include "models/nemotron_h/load_moe.h"
-#include "models/common/expert_cache.h"
+#include "models/common/expert_offload.h"
 #include "models/nemotron_h/model.h"
 
 #include "artifact/reader.h"
 #include "core/weight_view.h"
-#include "runtime/contract/expert_offload.h"
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <optional>
@@ -95,9 +95,6 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         build_nemochonk(*model, reader, device, profile, offload);
         return model;
     }
-    if (offload.mapped) {
-        throw std::invalid_argument(runtime::expert_offload_refusal("nemotron_h"));
-    }
     const auto& c  = model->config_;
     const auto h   = static_cast<std::uint64_t>(c.hidden_size);
     const auto v   = static_cast<std::uint64_t>(c.vocab_size);
@@ -118,6 +115,10 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
     const Id head       = demands.matrix("text/output_head", {v, h}, "text/final_hidden");
     const Id final_norm = demands.direct("text/final_norm", {h}, QType::BF16);
     std::vector<LayerIds> ids(c.layers);
+    // Under the expert offload the routed experts live in host memory, those of the last
+    // offload.file_layers routed layers in the file (#1574).
+    const auto routed_layers = static_cast<std::uint32_t>(std::ranges::count(c.blocks, Block::Moe));
+    std::uint32_t routed_index = 0;
     for (std::int32_t i = 0; i < c.layers; ++i) {
         const std::string p  = "text/layers/" + std::to_string(i) + "/";
         const std::string in = p + "mixer_input";
@@ -140,17 +141,19 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             l.value  = demands.matrix(p + "attention/value", {kvr, h}, in);
             l.output = demands.matrix(p + "attention/output", {h, qr}, p + "attention/context");
             break;
-        case Block::Moe:
+        case Block::Moe: {
+            const auto at    = offload.residency(routed_index++, routed_layers);
             l.router         = demands.matrix(p + "mlp/router", {e, h}, in);
             l.selection_bias = demands.direct(p + "mlp/selection_bias", {e}, QType::FP32);
             for (std::uint64_t x = 0; x < e; ++x) {
                 const std::string ep = p + "mlp/experts/" + std::to_string(x) + "/";
-                l.up.push_back(demands.matrix(ep + "up", {f, up_k}, in));
-                l.down.push_back(demands.matrix(ep + "down", {h, f}, p + "mlp/expert_product"));
+                l.up.push_back(demands.matrix(ep + "up", {f, up_k}, in, at));
+                l.down.push_back(demands.matrix(ep + "down", {h, f}, p + "mlp/expert_product", at));
             }
             l.shared_up   = demands.matrix(p + "mlp/shared_up", {fs, h}, in);
             l.shared_down = demands.matrix(p + "mlp/shared_down", {h, fs}, p + "mlp/shared_product");
             break;
+        }
         }
     }
 
@@ -209,6 +212,16 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
         }
+    }
+    model->offload_ = offload;
+    if (device != nullptr) {
+        std::vector<ops::MoeWeights*> offloaded;
+        for (auto& layer : w.layers) {
+            if (layer.moe) { offloaded.push_back(&*layer.moe); }
+        }
+        model->expert_cache_ =
+            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+                              {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
     return model;
 }
