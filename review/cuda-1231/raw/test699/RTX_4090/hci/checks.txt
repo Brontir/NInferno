@@ -1,0 +1,2 @@
+GPU NVIDIA GeForce RTX 4090, SMs 128
+HC scoped public mix_case cases=37 failures=0

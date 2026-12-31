@@ -1,0 +1,17 @@
+PASS B 0 production all-hit graphs 24 shapes
+PASS T 0 production all-hit graphs 24 shapes
+PASS M 0 production all-hit graphs 24 shapes
+PASS D 0 production all-hit graphs 24 shapes
+PASS D 1 production all-hit graphs 24 shapes
+PASS M 1 production all-hit graphs 24 shapes
+PASS T 1 production all-hit graphs 24 shapes
+PASS B 1 production all-hit graphs 24 shapes
+PASS T 2 production all-hit graphs 24 shapes
+PASS D 2 production all-hit graphs 24 shapes
+PASS B 2 production all-hit graphs 24 shapes
+PASS M 2 production all-hit graphs 24 shapes
+PASS M 3 production all-hit graphs 24 shapes
+PASS B 3 production all-hit graphs 24 shapes
+PASS D 3 production all-hit graphs 24 shapes
+PASS T 3 production all-hit graphs 24 shapes
+PASS 16 isolated processes, 24 all-hit groups each

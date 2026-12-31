@@ -1,0 +1,12 @@
+HC down seed=317071 turns=20 mode=1
+stock max_abs=1.02812e-06 simt max_abs=5.16672e-08 paired max_abs=1.02812e-06 exact ok H=2048 T=9 entry=0 seed=317080
+stock max_abs=6.06929e-07 simt max_abs=4.91688e-08 paired max_abs=6.06929e-07 exact ok H=2048 T=16 entry=0 seed=317087
+stock max_abs=1.04753e-06 simt max_abs=4.18959e-08 paired max_abs=1.04753e-06 exact ok H=2048 T=10 entry=0 seed=317081
+stock max_abs=7.3953e-07 simt max_abs=5.15813e-08 paired max_abs=7.3953e-07 exact ok H=2048 T=11 entry=0 seed=317082
+stock max_abs=7.01289e-07 simt max_abs=5.67085e-08 paired max_abs=7.01289e-07 exact ok H=2048 T=12 entry=0 seed=317083
+stock max_abs=9.8299e-07 simt max_abs=4.76492e-08 paired max_abs=9.8299e-07 exact ok H=2048 T=13 entry=0 seed=317084
+stock max_abs=1.29015e-06 simt max_abs=5.57286e-08 paired max_abs=1.29015e-06 exact ok H=2048 T=14 entry=0 seed=317085
+stock max_abs=1.14782e-06 simt max_abs=6.46064e-08 paired max_abs=1.14782e-06 exact ok H=2048 T=15 entry=0 seed=317086
+stock max_abs=7.6844e-07 simt max_abs=7.62303e-08 paired max_abs=7.6844e-07 exact ok H=2048 T=13 entry=1 seed=317172
+stock max_abs=7.86755e-07 simt max_abs=5.65982e-08 paired max_abs=7.86755e-07 exact ok H=2048 T=13 entry=2 seed=317173
+stock max_abs=7.98925e-07 simt max_abs=5.52752e-08 paired max_abs=7.98925e-07 exact ok H=2048 T=13 entry=3 seed=317174

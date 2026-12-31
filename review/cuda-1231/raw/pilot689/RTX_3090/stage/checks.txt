@@ -1,0 +1,1 @@
+PASS test_moe_staging.cpp, production moe_stage.cu, compact harness

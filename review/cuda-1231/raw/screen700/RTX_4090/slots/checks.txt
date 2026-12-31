@@ -1,0 +1,1 @@
+PASS 92 slot groups x seven arms, host oracle and GPU payloads

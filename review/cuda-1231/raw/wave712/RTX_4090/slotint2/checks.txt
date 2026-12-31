@@ -1,0 +1,2 @@
+PASS test_moe_staging.cpp, production moe_stage.cu, compact harness
+PASS 30 admission cases with mapped CPU mailbox or single-range in-memory fetch
