@@ -1622,8 +1622,8 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model, std::uint6
         return;
     }
     out.expert_fetch_bounce_bytes = largest;
-    const std::uint64_t beside = table + scales + largest;
-    const std::uint64_t budget = *limit > beside ? *limit - beside : std::uint64_t{0};
+    const std::uint64_t beside    = table + scales + largest;
+    const std::uint64_t budget    = *limit > beside ? *limit - beside : std::uint64_t{0};
     std::uint32_t pinned = 0;
     for (const auto bytes : layers) {
         if (out.expert_pinned_bytes + bytes > budget) { break; }
