@@ -1624,7 +1624,7 @@ names, grids, blocks and call counts and average two run medians per arm.
     unchanged (24.71 tok/s).
   - The prediction was wrong on the low side: the A16 register MMA was further from its peak at
     prefill than the law assumed, and the FP8 tile runs 2.1-2.4x it.
-- **Byte rule.** Bounded error, not exact (E4M3 activations): `check_fp8_block_a8` bounds the
+- **Byte rule.** Bounded error, not exact (E4M3 activations): `check_fp8_a8` bounds the
   relative error at 0.05 (SwiGLU 0.07), activation magnitudes from 2^-4 to 2^4 a block. KLD of
   the model on the quick corpus (`ninferno-perplexity`, Qwen3-8B-FP8, context 4096, stride
   2048; RTX 4060 Ti at 56589ea44, this tile against the exact reference): mean KLD 0.0031,
@@ -7286,3 +7286,14 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): at least 3 % on each of the three prompts on the RTX 5090, else it is not finished. No group of 1, 4 or 8 requests with rounds more than 1 % longer. KLD of a prompt at most 10 % higher than before on either board.
 - A/B (29.12, one artifact, automatic starts in ABBA): prompts of 1.3K, 8K and 32K tokens +7.8, +8.7 and +7.2 % on an RTX 5090 and +3.3, +3.5 and +3.3 % on an RTX 4090: accepted, at the lower edge of the prediction or just below it. A round 0.6, 0.6 and 0.5 % shorter at 1, 4 and 8 requests on the RTX 5090 (less than predicted at 4 and 8), 0.6, 0.0 and 0.2 % on the RTX 4090. One kind of one cell broke the bound of 1 %: mathematics at four requests on the RTX 4090, rounds 1.1 % longer. KLD of a prompt +1.5 % and +0.7 %.
 - Decision: decisions.md 292.
+
+## Row-scaled FP8 at any N and K on the E4M3 tile
+
+- Regime: `fp8_e4m3fn_row_f32` and `row_bf16` at shapes no FP8 kernel is registered for, a prompt's calls from 17 tokens. NVIDIA's `Qwen3.6-35B-A3B-NVFP4` stores its attention and GDN projections this way: `[12288,2048]`, `[9216,2048]`, `[2048,4096]`.
+- Weight: 39 to 54 % of a prompt's kernel time of that model on an RTX 5090, 33 to 44 % on an RTX 4090 (520 to 20,600 tokens).
+- Law: the register MMA multiplies BF16 activations, at most 226 TFLOP/s on an RTX 5090 and 174 on an RTX 4090, and reached 0.69 to 0.75 and 0.49 to 0.58 of that. The registered FP8 kernels multiply E4M3 ones at 670 to 725 and 172 to 294.
+- Variant: `fp8_a8_tma_mma_kernel` with K at run time, any first row and the generic epilogue; tiles of 128 x 256, 128 x 128, 64 x 64 and 32 x 128 (tokens x rows).
+- Prediction (frozen 2026-12-31): `[12288,2048]` at 4,096 tokens 330 us on the RTX 5090, 780 on the 5070 Ti, 800 on the 4090, 1,550 on the 4070 Ti SUPER; `[2048,4096]` 135 on the 5090, 310 on the 4090. First token on the RTX 5090 -30 % at 500 tokens, -38 at 2K, -39 at 8K, -36 at 24K. Mean KLD from the exact mode at most +0.0005 on sm_120 and +0.0010 on Ada.
+- Acceptance / refutation (frozen, the KLD limit changed once, see the decision): KLD at most 10 % above master's, top-1 at most 0.2 points lower, decode within 0.5 %.
+- A/B: 332, 663, 806 and 1,508 us; 141 and 278. First token -22, -38, -40, -34 %. KLD +0.0007 on the RTX 5090 (+3.4 %), accepted; +0.0028 on the RTX 4090 (+56 %, top-1 -0.84 points), refuted there: Ada keeps 16-bit activations. Not predicted: 12 CTAs without a seat cost a 32-token call a second turn on 66 SMs, which the 32 x 128 tile was added for.
+- Decision: decisions.md 335.

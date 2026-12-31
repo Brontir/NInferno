@@ -3,7 +3,7 @@
 // (fp8_a8_tma_mma.cuh) with K, the first row and the epilogue of a generic call. Built beside the
 // W4A4 kernels, the only place a call takes it (fp8_block_a8_admits).
 //
-// An output is one sum over K in order at either depth of the tile, so a token's bytes do not
+// An output is one sum over K in order at every depth of the tile, so a token's bytes do not
 // depend on the call's width.
 
 #include "core/device.h"
