@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/context_clock.h"
@@ -985,7 +986,7 @@ void ProgramImpl::stage_engram(
 
 std::uint32_t ProgramImpl::launch_ordinary(const LaunchRows& part, runtime::MaskedUnit& masks,
                                            std::uint32_t steps) {
-    model.between_rounds(device.stream);
+    if (ExpertCache* cache = model.expert_cache()) { cache->between_rounds(device.stream); }
     std::uint32_t maximum_frontier = 0;
     // Every step of a round executes one more position of every row; a row that stops mid-round
     // keeps a prefix, and its executed rows past it must leave nothing a later row reads.
@@ -1143,7 +1144,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     if (speculative_backend != SpeculativeBackend::Mtp || !io.mtp_decode) {
         throw std::logic_error("MTP batch execution requires the MTP backend");
     }
-    model.between_rounds(device.stream);
+    if (ExpertCache* cache = model.expert_cache()) { cache->between_rounds(device.stream); }
     // The launch window: the smallest captured depth that covers every row's depth, each capped
     // by the step's load bound (itself a captured window).
     // Where chains stop themselves it covers what each row has drafted: a chain the device let go
@@ -1326,7 +1327,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     if (!is_masked_draft_backend(speculative_backend) || !io.dflash_decode || !dflash) {
         throw std::logic_error("DFlash batch execution requires the DFlash backend");
     }
-    model.between_rounds(device.stream);
+    if (ExpertCache* cache = model.expert_cache()) { cache->between_rounds(device.stream); }
     // The launch window: the smallest captured depth that covers every row's depth (capped by the
     // step's load bound, itself a captured window), or a copy window.
     std::uint32_t deepest = 1;

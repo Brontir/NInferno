@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
@@ -5,6 +6,7 @@
 #include "models/qwen3_5/execution/qwen4.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "core/device_class.h"
 #include "core/debug_poison.h"
 #include "core/startup.h"
 #include "core/device.h"
@@ -156,6 +158,14 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         decoder->text_kv.execution_tables().logical_page_capacity());
     state_images =
         std::make_unique<qwen3_5::StateImageDevicePool>(backing, plan.persistent.state_images);
+    if (const ExpertCache* cache = model.expert_cache();
+        cache != nullptr && cache->missed_bytes() > 0 && plan.prefill_chunk_automatic &&
+        !causal_scoring) {
+        lent_prompt_widths = lent_widths(plan);
+        lent_prompt_prices = {.missed_bytes = cache->missed_bytes(),
+                              .link_rate    = pcie_copy_bytes_per_s(query_pcie_link(plan.device)),
+                              .prompt_rate  = plan.prompt_rate};
+    }
     // Qwen4: its per-slot state plane (the PLE convolution history, then the aux row of the
     // token history and the QSA tails; startup.cpp qwen3_5_state_shape), every Qwen4 program.
     if (state_images->history().data != nullptr) {
@@ -175,8 +185,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                     "decode: a DFlash round drafts inside the round, past the host's staging");
             }
             const std::uint32_t verify_columns = speculative_round_columns(plan);
-            const std::uint32_t max_columns =
-                std::max({prefill_chunk, verify_columns, max_concurrency});
+            const std::uint32_t max_columns    = std::max(
+                {lent_prompt_widths.empty() ? prefill_chunk : lent_prompt_widths.back().tokens,
+                 verify_columns, max_concurrency});
             const std::uint64_t cache_rows =
                 q4->ple_file->rows * plan.features.host_table_cache_percent / 100U;
             engram_stage = std::make_unique<execution::Qwen4EngramStage>(
@@ -887,6 +898,11 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
                                                  .allowance_bytes = window.graph_bytes});
     }
     out.prefill_chunk                = prefill_chunk;
+    if (const ExpertCache* cache = model.expert_cache(); !lent_prompt_widths.empty()) {
+        const LentWidth* wide  = lent_width(lent_prompt_widths, lent_prompt_prices,
+                                            cache->lendable_bytes(), prefill_chunk, capacity);
+        out.lent_prompt_tokens = wide != nullptr ? wide->tokens : 0;
+    }
     out.kv_payload_bytes             = kv_payload_bytes;
     if (host_state_images) {
         out.host_state_capacity_slots = host_state_images->capacity();

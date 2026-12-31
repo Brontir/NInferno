@@ -99,6 +99,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         slot_count_ += n;
     }
     slot_bytes_ = arena;
+    // A slot lent comes back from its bank in host memory, which a layer in the file has not.
+    lendable_ = arena;
+    for (std::size_t i = layers_.size(); i-- > 0;) {
+        if (layers_[i].remote) { lendable_ = offset[i]; }
+    }
     if (arena > 0) { arena_ = DeviceBuffer(arena); }
     for (std::size_t i = 0; i < layers_.size(); ++i) {
         layers_[i].slot_base = static_cast<std::uint8_t*>(arena_.p) + offset[i];
@@ -428,6 +433,40 @@ void ExpertCache::fill_slot(const Layer& l, int expert, int slot) const {
         if (bytes == 0) { continue; }
         CUDA_CHECK(cudaMemcpy(dst + l.slot.at[q], l.bank[q] + e * bytes, bytes, cudaMemcpyDefault));
     }
+}
+
+template <class F>
+void ExpertCache::lent_layers(const F& f) const {
+    for (const Layer& l : layers_) {
+        const auto at =
+            static_cast<std::size_t>(l.slot_base - static_cast<std::uint8_t*>(arena_.p));
+        if (at >= lent_) { break; }
+        const std::size_t count =
+            std::min(l.expert_of.size(), (lent_ - at + l.slot.bytes - 1) / l.slot.bytes);
+        if (count > 0) { f(l, static_cast<int>(count)); }
+    }
+}
+
+std::size_t ExpertCache::missed_bytes() const noexcept {
+    std::size_t bytes = 0;
+    for (const Layer& l : layers_) {
+        bytes += (static_cast<std::size_t>(l.experts) - l.expert_of.size()) * l.slot.bytes;
+    }
+    return bytes;
+}
+
+DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
+    if (lent_ != 0) { throw std::logic_error("expert cache: its memory is lent already"); }
+    if (bytes == 0 || bytes > lendable_) { return {}; }
+    lent_ = bytes;
+    lent_layers([&](const Layer& l, int count) { ops::moe_lend(*l.weights, 0, count, stream); });
+    return {arena_.p, bytes};
+}
+
+void ExpertCache::take_back(cudaStream_t stream) {
+    lent_layers(
+        [&](const Layer& l, int count) { ops::moe_take_back(*l.weights, 0, count, stream); });
+    lent_ = 0;
 }
 
 void ExpertCache::between_rounds(cudaStream_t stream) {

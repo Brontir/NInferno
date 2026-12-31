@@ -529,16 +529,19 @@ std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& o
 
 } // namespace
 
-std::function<std::optional<double>(std::uint32_t chunk)>
-prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
-                       const spec::GpuKey& gpu, const choice::Candidate& storages) {
+namespace {
+
+// One request's plain decode at the short prompt of DECISIONS 73, by its chunk.
+std::function<std::optional<choice::Speed>(std::uint32_t chunk)>
+one_stream_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+              const spec::GpuKey& gpu, const choice::Candidate& storages) {
     choice::ModelFacts model = choice_model_of(facts);
     with_moe_routes(model, facts, device);
     with_prefill_routes(model, device);
     choice::Candidate base = storages;
     base.drafter           = 0;
     return [model = std::move(model), card = choice_card_of(gpu), quant = quant_option_of(facts),
-            base](std::uint32_t chunk) -> std::optional<double> {
+            base](std::uint32_t chunk) -> std::optional<choice::Speed> {
         if (chunk == 0) { return std::nullopt; }
         choice::Candidate plain    = base;
         plain.chunk                = chunk;
@@ -546,8 +549,29 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
         const choice::Speed speed  = choice::speed_of(model, card, quant, plain, 1,
                                                       prompt + choice::kRequestAnswer / 2.0, prompt);
         if (!(speed.prefill > 0) || !(speed.decode_per_stream > 0)) { return std::nullopt; }
-        return speed.decode_per_stream / speed.prefill;
+        return speed;
     };
+}
+
+} // namespace
+
+std::function<std::optional<double>(std::uint32_t chunk)>
+prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                       const spec::GpuKey& gpu, const choice::Candidate& storages) {
+    return [speed_at = one_stream_of(facts, device, gpu, storages)](
+               std::uint32_t chunk) -> std::optional<double> {
+        const auto speed = speed_at(chunk);
+        if (!speed) { return std::nullopt; }
+        return speed->decode_per_stream / speed->prefill;
+    };
+}
+
+double prompt_rate_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                      const spec::GpuKey& gpu, const EngineOptions& options) {
+    const auto speed = one_stream_of(facts, device, gpu,
+                                     candidate_storages_of(facts, options, gpu.compute_capability))(
+        options.prefill_chunk);
+    return speed ? speed->prefill : 0;
 }
 
 choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
