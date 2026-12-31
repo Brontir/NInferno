@@ -695,13 +695,6 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         return Ahead ? row * ValueRow + dim
                      : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
     };
-    // A pair to f16 toward zero: a finite value past f16's range stops at its last one, as
-    // bf16x2_to_f16x2 has it stop with two comparisons a value, a quarter of the loop.
-    [[maybe_unused]] const auto f16_of = [](unsigned v) {
-        const __half2 h = __halves2half2(__float2half_rz(__uint_as_float(v << 16)),
-                                         __float2half_rz(__uint_as_float(v & 0xffff0000U)));
-        return *reinterpret_cast<const unsigned*>(&h);
-    };
     [[maybe_unused]] const auto land = [&](bool value_plane) {
         if constexpr (Ahead) {
             __half* dst =
@@ -712,8 +705,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int row   = chunk / RowChunks;
                 const int col   = chunk - row * RowChunks;
                 const uint4 v   = ahead[i];
-                const uint2 a   = make_uint2(f16_of(v.x), f16_of(v.y));
-                const uint2 b   = make_uint2(f16_of(v.z), f16_of(v.w));
+                const uint2 a   = make_uint2(bf16x2_to_f16x2_rz(v.x), bf16x2_to_f16x2_rz(v.y));
+                const uint2 b   = make_uint2(bf16x2_to_f16x2_rz(v.z), bf16x2_to_f16x2_rz(v.w));
                 if constexpr (Volta) {
                     if (value_plane) {
                         store_vec(dst + row * ValueRow + col * 8, make_uint4(a.x, a.y, b.x, b.y));
