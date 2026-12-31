@@ -201,25 +201,8 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
     const GgufHeader header = fetch_gguf_header(d.decl.repo, drafter_fetch(d, options));
     commit                  = header.commit;
     file                    = fs::path(header.path).filename().string();
-    std::map<std::string, TensorInfo> tensors;
-    for (const auto& tensor : header.file.tensors) {
-        TensorInfo info;
-        info.name       = tensor.name;
-        info.shape      = tensor.shape();
-        info.bytes      = tensor.bytes;
-        info.ggml_type  = tensor.type;
-        info.dtype_name = ggml::type_name(tensor.type);
-        tensors.emplace(tensor.name, std::move(info));
-    }
-    const StoredLookup lookup = [&](const std::string& name) -> const TensorInfo* {
-        const auto it = tensors.find(name);
-        return it == tensors.end() ? nullptr : &it->second;
-    };
-    const StoredRead read = [](const TensorInfo& tensor, std::uint64_t, std::uint64_t, void*) {
-        throw std::runtime_error(tensor.name + ": its bytes are not in the metadata");
-    };
     try {
-        config = Json::parse(map_gguf_model(header.file, lookup, read, header.path).config.dump());
+        config = gguf_drafter_config(header.file, header.path);
     } catch (const std::exception& error) {
         // A refusal by name (a DSpine file) stands: the whole file would only be fetched to be
         // refused again.
@@ -433,6 +416,27 @@ std::vector<std::string> readme_base_models(const fs::path& readme) {
         }
     }
     return out;
+}
+
+nlohmann::json gguf_drafter_config(const GgufFile& header, const std::string& path) {
+    std::map<std::string, TensorInfo> tensors;
+    for (const auto& tensor : header.tensors) {
+        TensorInfo info;
+        info.name       = tensor.name;
+        info.shape      = tensor.shape();
+        info.bytes      = tensor.bytes;
+        info.ggml_type  = tensor.type;
+        info.dtype_name = ggml::type_name(tensor.type);
+        tensors.emplace(tensor.name, std::move(info));
+    }
+    const StoredLookup lookup = [&](const std::string& name) -> const TensorInfo* {
+        const auto it = tensors.find(name);
+        return it == tensors.end() ? nullptr : &it->second;
+    };
+    const StoredRead read = [](const TensorInfo& tensor, std::uint64_t, std::uint64_t, void*) {
+        throw std::runtime_error(tensor.name + ": its bytes are not in the metadata");
+    };
+    return Json::parse(map_gguf_model(header, lookup, read, path).config.dump());
 }
 
 nlohmann::json DrafterPlan::to_json() const {
