@@ -992,15 +992,21 @@ void launch(Params a, int bands, cudaStream_t stream) {
     }
     if (bands == 2) { down(std::integral_constant<int, kWarps / 2>{}); }
     if (bands == 1) { down(std::integral_constant<int, kWarps>{}); }
+    constexpr bool q8 = D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
+                        !kEarly && NINFERNO_BUILD_ARCH >= 80;
+    const auto tile = [&] {
+        if constexpr (q8) {
+            if (tokens <= 8 && a.mix.up.blocks == kChunks && a.mix.up.row_stride == L &&
+                reinterpret_cast<std::uintptr_t>(a.mix.up.scales) % 16 == 0) {
+                return q8_tile(hidden, tokens, a.splits(), device_class().sms);
+            }
+        }
+        return Q8Tile::Generic;
+    }();
     const auto up = [&](auto reduces) {
         constexpr int Reduction = decltype(reduces)::value;
-        if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
-                      Reduction != 0 && !kEarly && NINFERNO_BUILD_ARCH >= 80) {
-            // At most two small CTAs an SM. Splitting a wider call or a
-            // grid that overlaps down can delay the following kernel.
-            if (tokens <= 8 && hidden / 16 <= 2 * device_class().sms &&
-                a.mix.up.blocks == kChunks && a.mix.up.row_stride == L &&
-                reinterpret_cast<std::uintptr_t>(a.mix.up.scales) % 16 == 0) {
+        if constexpr (q8 && Reduction != 0) {
+            if (tile != Q8Tile::Generic) {
                 const auto narrow = [&](auto warps) {
                     constexpr int W = decltype(warps)::value;
                     CUDA_CHECK(pdl::launch_dependent(
@@ -1023,7 +1029,7 @@ void launch(Params a, int bands, cudaStream_t stream) {
             kernel, a));
     };
     if constexpr (NT == 1 && kReducedColumns > 0) {
-        if (tokens <= kReducedColumns) {
+        if (tokens <= kReducedColumns && tile != Q8Tile::Separate) {
             // Without K-quant unpacking, Init and Plain spend more time on
             // this reduction with fixed splits. Keep those two layouts dynamic.
             if constexpr ((F != Fmt::Q8 && F != Fmt::Bf16) || E == Qwen4HcEntry::Combine ||

@@ -7466,3 +7466,69 @@ The five-percent test applies to the kernel only.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+### Count the warps of the Q8 Up launch instead of hypothetical CTAs
+
+- **Regime.** Decision 367, 58d0d77c0, fast Q8 Combine, rank 256.
+  No early launch. The active tile is 4 warps for T1, 8 for T2,
+  16 for T3–4, then 4 for T5–8 where the reduction is separate.
+- **Counted law.** Every warp projects four channels. At H=2048
+  there are 512 warps, whether grouped as 128, 64 or 32 CTAs. A
+  limit of two four-warp CTAs per SM rejects every width below
+  64 SM. The observed 128, 128 and 125 registers per thread on
+  sm_89 fit 16 warps per SM. A 16-warp budget gives four, two
+  or one CTA per SM depending on the tile, moving the one-wave
+  boundary to 32 SM. Shared and thread requirements also fit.
+  This is a geometric bound, not a measured runtime calibration.
+  Validate actual occupancy on each tested build.
+- **Prediction before timing.** T1–2 and T5–8 gain 1.05–1.14×
+  on eligible smaller boards in isolated Up, with a 1.01–1.07×
+  gain in the chained mixes. T3–4 retain a 16-warp CTA and only
+  save the scale round trip. Expect 1.02–1.06×. Lower-SM GPUs
+  outside one wave can lose. As alternative controls test wider
+  tiles, separating the reduction, and the published CTA test
+  applied to the actual grid. No board names or model keys.
+- **Acceptance.** Graph capture of stock and experimental dispatch
+  including rejection and boundary cases, byte equality of all
+  outputs and independent scalar checks. Compare each structural
+  regime above with the fastest stock control. Require 1.05× on
+  isolated Up and positive chained gain on multiple eligible small
+  GPUs, and a fresh seed for any candidate. Report all losses,
+  including forced variants outside their proposed region. Keep
+  unverified regimes unchanged.
+
+### Split the short mix only when the smaller Up can fit more of the grid
+
+- **Regime.** Follow-up to the above screen. Keep every accepted
+  #2394 route. The remaining calls face 32 16-warp CTAs at H=2048
+  and SM counts under 64. Each folded CTA repeats a complete reduction
+  of 4 streams × 4 slices × 256 values for every token.
+- **Counted law.** One explicit reduction eliminates 31 of these
+  repeats at T3–4 and allows 128 CTAs of 4 warps. In this build
+  a standalone CTA uses 94 registers per thread, allocated as 96,
+  and 13,536 B shared. Five such CTAs fit under 65,536 registers
+  and 100 KiB, versus four for a 128-register folding kernel. The
+  28-SM screen had five resident and recovered 12% of the chained
+  time at T3–4 over the separate control. Use this five-CTA budget
+  as a geometric limit, preserving folded reduction where it fits
+  and wins. Exclude all dynamic short reductions.
+- **Prediction before confirming.** At H=2048 outside the existing
+  two-CTA limit, expect 1.15–1.28× in isolated Up on a partial second
+  wave, 1.05–1.15× with a full-width grid already in one wave, with
+  corresponding 1.04–1.12× in the mix. Include every explicit reduction
+  in both timings. Wider repeated weights can limit gains.
+- **Acceptance.** Same as the original entry. Keep unchanged regimes
+  as controls and include positive and negative width cases, additional
+  H=512…4096 shapes, and all larger H on which a board can change,
+  at all 8 T. Wider and narrower shapes use synthetic repetitions or
+  truncations of the per-stream tensors. A slowdown there rejects the
+  broad extension.
+
+**Outcome.** The four-CTA screen missed the largest gain. At 28 SMs
+the five-CTA variant removes a second wave. At 60 SMs, moving the
+reduction out at T3 cost 1.5% in isolated Up, so the one-wave extension
+is specific to the four-warp projection. On the fresh seed the changed
+H=2048 widths gave 1.038×–1.286× in Up against the best control
+and 1.007×–1.218× in the mix against #2409. 21/28 met the 5% Up
+target. The separate reduction for T2–4 was exercised on RTX 3060.
+See decision 367 for the measured limits.
