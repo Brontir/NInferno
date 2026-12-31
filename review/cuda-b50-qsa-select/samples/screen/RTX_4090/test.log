@@ -1,0 +1,213 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 185.395 ms
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 59 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 132.903 ms
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 118.110 ms
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 105.892 ms
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 106.308 ms
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 101.546 ms
+ptxas info    : Compiling entry function '_ZN1F17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1F17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 99.276 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 182.413 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 148.309 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 125.668 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 49 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 114.791 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 111.337 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 114.862 ms
+ptxas info    : Compiling entry function '_ZN1E17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1E17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 272 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 105.016 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 164.432 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 57 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 119.787 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 105.347 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 98.553 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 95.401 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 93.316 ms
+ptxas info    : Compiling entry function '_ZN1D17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1D17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 92.013 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 169.144 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 131.190 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 118.680 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 103.458 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 102.454 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 106.557 ms
+ptxas info    : Compiling entry function '_ZN1C17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1C17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 122.334 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 158.720 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 53 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 141.054 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 49 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 108.877 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 101.092 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 94.720 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 97.480 ms
+ptxas info    : Compiling entry function '_ZN1B17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1B17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 91.162 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi16ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 165.275 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi8ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 125.912 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi4ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 45 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 106.885 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi2ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 101.365 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi2ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 96.597 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi1ELb0EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 99.522 ms
+ptxas info    : Compiling entry function '_ZN1A17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView' for 'sm_89'
+ptxas info    : Function properties for _ZN1A17qsa_select_kernelILi1ELb1EEEv8RowsView13SelectionView
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 144 bytes smem, 448 bytes cmem[0]
+ptxas info    : Compile time = 93.851 ms
+device=NVIDIA GeForce RTX 4090 sm=89 sms=128 seed=81877 rounds=7
+PASS 144 audits 144 timed 3456 bitmap comparisons
