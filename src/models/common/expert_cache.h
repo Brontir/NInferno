@@ -8,10 +8,11 @@
 // are data, so a captured graph follows them.
 //
 // The cache lives on the device (ops::MoeDeviceCache): a staged call (ops/moe/moe_stage.cu)
-// copies each missed expert over PCIe straight into the slot a CLOCK hand frees and rewrites its
-// table entries, so a miss crosses the bus once and no host decision sits between rounds (CLOCK
-// with this fetch admission held 83 % of a call's experts where Strata's host rule held 75 %,
-// +11..29 % tok/s on RTX 3060/3090/4090/5090). Misses beyond the cache's slots (prefill) go to
+// copies each missed expert over PCIe straight into the slot of the coldest expert it does not
+// route and rewrites its table entries, so a miss crosses the bus once and no host decision sits
+// between rounds (with a CLOCK's hand for the choice this fetch admission held 83 % of a call's
+// experts where Strata's host rule held 75 %, +11..29 % tok/s on RTX 3060/3090/4090/5090; by heat
+// 4 to 17 % fewer are missed, decision 344). Misses beyond the cache's slots (prefill) go to
 // staging slots; with `cpu`, the CPU computes a share of them (ops/host_moe). Where an expert is
 // read from changes no arithmetic: without the CPU the output is the same bytes as with every
 // expert in Device memory.
@@ -122,7 +123,7 @@ private:
     std::unique_ptr<ExpertFetch> fetch_;        // the file-resident layers' readers
     DeviceBuffer fetch_state_;
     DeviceBuffer zero_, state_;
-    DeviceBuffer clock_ints_, clock_bytes_;
+    DeviceBuffer books_, heat_; // the layers' ops::MoeDeviceCache
     std::vector<ops::MoeDeviceCache> dev_caches_;
     DeviceBuffer stage_plan_;                  // ops::MoeWeights::stage_plan
     DeviceBuffer prefetch_plan_;               // ops::MoeWeights::prefetch_plan

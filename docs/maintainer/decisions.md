@@ -14392,3 +14392,76 @@ Gemma's dense half runs beside the experts and hid most of the staging already.
 **Expected and not met.** 2.5 % at 92 % held; it was 0.5. The kernel got as much shorter as thought, but most of its time already ran beside the shared expert.
 
 **What is left.** The copy's launch, 2.6 us a layer where nothing is missed. Folding it into the plan's kernel was slower on three boards (#1572).
+
+## 344. The experts' cache gives up the expert routed least, a token 24 tokens ago counting half (31.12, #1572)
+
+**Question.** With half the experts of a mixture on the board 4 to 9 % of a call's experts are missed, and copying them takes up to a third of a token's time: 40 us an expert of 0.9 MB on PCIe 4.0 x16, with the link full. A miss that does not
+happen is the only cheap one. A CLOCK chose what makes room: the first expert not routed since its hand last passed. It remembers one bit an expert.
+
+**How it was chosen.** A lab build wrote down which experts each call routes, on two models and two loads: twelve chats of 11,000 tokens in four languages (code, sums, prose), and ten unrelated questions of 300 tokens each. A simulation ran rules over
+the records. Experts missed against the CLOCK, one token a call:
+
+| | held | CLOCK misses | half after 8 | 16 | **24** | 32 | 64 tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3.6 35B, long chats | 33 % | 16.9 % of a call's | -6 % | -9 % | **-11 %** | -11 % | -10 % |
+| | 50 % | 8.2 % | -6 % | -7 % | **-9 %** | -10 % | -11 % |
+| | 75 % | 2.1 % | -6 % | -6 % | **-7 %** | -8 % | -11 % |
+| Qwen3.6 35B, ten questions | 33 % | 17.1 % | -6 % | -7 % | **-9 %** | -9 % | -6 % |
+| | 50 % | 8.5 % | -5 % | -6 % | **-7 %** | -7 % | -6 % |
+| Gemma 4 26B, long chats | 33 % | 12.1 % | -13 % | -17 % | **-17 %** | -17 % | -15 % |
+| | 50 % | 4.0 % | -10 % | -13 % | **-14 %** | -15 % | -12 % |
+| Gemma 4 26B, ten questions | 33 % | 13.5 % | -11 % | -13 % | **-13 %** | -12 % | -7 % |
+| | 50 % | 5.0 % | -6 % | -6 % | **-4 %** | -2 % | +9 % |
+| | 60 % | 2.9 % | -3 % | -2 % | **+1 %** | +4 % | +15 % |
+
+A call of three tokens gains as much, within 3 points. The least recently routed expert as the victim saves 3 to 8 %. The best rule possible, which knows what comes, would miss about half as much.
+
+*64 tokens came first*, chosen on the long chats alone. Served on the ten questions it missed more of Gemma's experts than the CLOCK (3.6 % for 3.4) and took 1.2 % longer a token. A replay of the ten questions gave the same two numbers, so the kernel did
+what the simulation said and the load was the difference. 24 tokens has the best worst case of the four records.
+
+*The simulation was wrong once too.* A prompt's last call can route more experts than there are slots, and the simulated cache grew by the rest: at a third held it promised 55 % fewer misses where the server had 12. The table is from the mended one, which
+gives the server's own counts to 0.2 points (Gemma, 37 % held: 9.96 and 8.84 % for the server's 9.9 and 8.7).
+
+*No better:* two half-lives summed (six pairs), what a prompt routed as a head start, leaving a rare expert out of the cache.
+
+**Decision.** `MoeDeviceCache::heat`, a number an expert, and the count of assignments it is measured against. A call adds to its experts' heat; what it adds doubles every 192 assignments (24 tokens of eight experts), so nothing has to be scaled in
+each call. The time is counted in tokens, not in calls: by calls the best half was four times shorter at six tokens a call. The misses take the slots of the coldest experts the call does not route. A thread ranks a slot against all others, where the
+CLOCK's walk was one thread's. Calls that admit nothing (a prompt's, but for its last one where that has up to 256 assignments) and prefetches change no heat.
+
+**Under 32 KiB of shared memory.** The plan kernel's first form held two more arrays and had 38 KiB where it had 30. On an RTX 4070 Ti tokens then took 1 % longer with Qwen3.6 and 2 % with Gemma than with the same rule in 30 KiB, more than the
+rule saved; on an RTX 5070 Ti the two forms are alike. The new arrays now share the old ones' room.
+
+**Served**, `--expert-offload` with a cache of a given size, one request, the ten questions, old, new, new, old, ms a token; the answers are the same to the byte:
+
+| | experts held | speculation | old | new | |
+|---|---:|---|---:|---:|---:|
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 52 % | none | 5.429 | 5.336 | -1.7 % |
+| | 48 % | MTP 2 | 4.776 | 4.601 | -3.7 % |
+| Qwen3.6 35B UD-Q4_K_M, RTX 4090 | 48 % | none | 5.844 | 5.734 | -1.9 % |
+| | | DFlash 3 | 4.789 | 4.642 | -3.1 % |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | 58 % | none | 4.850 | 4.842 | -0.2 % |
+| | | DFlash 3 | 3.608 | 3.461 | -4.1 % |
+| Gemma 4 26B UD-IQ2_XXS, RTX 4070 Ti | 57 % | none | 5.570 | 5.569 | 0.0 % |
+| | | MTP 4 | 3.876 | 3.817 | -1.5 % |
+| | 37 % | none | 6.716 | 6.551 | -2.5 % |
+| Gemma 4 26B UD-IQ2_XXS, RTX 2080 Ti | 51 % | MTP 4 | 6.179 | 6.033 | -2.4 % |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 2080 Ti | 58 % | DFlash 3 | 5.189 | 5.124 | -1.3 % |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 3060 | 58 % | DFlash 3 | 5.761 | 5.727 | -0.6 % |
+
+With speculation a call routes the experts of several tokens and copies more of them, so it gains more.
+
+Several chats at once gain more still: Qwen3.6 35B UD-Q4_K_M with DFlash 3 on the RTX 4090, 48 % held, twelve sampled chats replaced as they end, tok/s in all, two servers of each kind:
+
+| chats | old | new | |
+|---:|---:|---:|---:|
+| 1 | 210.3, 210.3 | 217.8, 217.9 | +3.6 % |
+| 2 | 221.4, 216.2 | 227.9, 228.3 | +4.3 % |
+| 4 | 222.0, 221.2 | 233.4, 233.7 | +5.4 % |
+
+The same with UD-IQ2_XXS on the RTX 3060, 58 % held: +0.3 % with one chat (172.9 to 173.4), +3.0 % with two (225.0 to 231.7), +1.8 % with four (271.6 to 276.5).
+
+**Checked.** `ninferno_moe_staging_test` runs 400 calls of a layer with 9 slots for 40 experts against the same rule on the host: slots, tables, copies and the scaling down.
+
+**Counted and not built.** Computing the held experts beside the copies: it hides 12 us in the quarter of the calls that copy and costs every call another launch, 3 us each way.
+
+**What would reverse it.** A load on which it misses more than the CLOCK did, beyond Gemma's 1 % above.
