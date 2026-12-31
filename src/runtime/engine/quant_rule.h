@@ -19,7 +19,7 @@
 //     (a survival rung: the server starts it with a warning), by the same steps.
 // Declared constants, no measurement.
 
-#include "core/paged_kv_cache.h"
+#include "runtime/engine/kv_capacity.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -58,8 +58,8 @@ inline constexpr double kPlanDraftingBitsSaturation = 8.5;
 inline constexpr std::uint32_t kDrafterKeepsRequest = 65536;
 
 [[nodiscard]] constexpr std::uint32_t drafter_keeps(std::uint32_t plain_request) noexcept {
-    constexpr std::uint32_t page = kPagedKVPageSize;
-    return std::min(kDrafterKeepsRequest, plain_request / 2 / page * page);
+    return std::min(kDrafterKeepsRequest,
+                    plain_request / 2 / kAutomaticContextGrain * kAutomaticContextGrain);
 }
 
 struct QuantCandidate {
