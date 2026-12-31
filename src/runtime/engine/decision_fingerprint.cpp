@@ -429,6 +429,10 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     if (o.prefill_chunk_narrowed_from != 0) {
         out["prefill_chunk_narrowed_from"] = number(o.prefill_chunk_narrowed_from);
     }
+    // Only under the expert offload, which prices a prompt.
+    if (o.prompt_rate != 0) {
+        out["prompt_rate"] = number(static_cast<std::uint64_t>(o.prompt_rate));
+    }
     out["kv_lease_window"]           = number(o.kv_lease_window);
     // Only where the rings are not whole: every other start's fingerprint stays as it was.
     if (o.ring_pages != 0) { out["ring_pages"] = number(o.ring_pages); }

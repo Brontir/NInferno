@@ -64,6 +64,12 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
                                                       const ninferno::EngineOptions& options,
                                                       int compute_capability);
 
+// EngineOptions::prompt_rate for an Engine built with `options`: the rate of the same price, at its
+// chunk and with all weights in Device memory; 0 where the choice has none.
+[[nodiscard]] double prompt_rate_of(const PlanSourceFacts& facts,
+                                    const runtime::PlanDeviceFacts& device, const spec::GpuKey& gpu,
+                                    const ninferno::EngineOptions& options);
+
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements
 // (a lab pair's, a local tune's) chooses each mode again over that mode's measurements alone; one

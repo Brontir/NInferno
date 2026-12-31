@@ -2369,6 +2369,34 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     return true;
 }
 
+namespace {
+
+detail::moe::StageArgs lent_layer(const MoeWeights& w, int first, int count) {
+    if (w.device_cache == nullptr || w.gate_up_experts == nullptr || w.stage_plan == nullptr ||
+        w.fetch_box != nullptr || first < 0 || count < 1 || first + count > w.device_cache->slots ||
+        count > detail::moe::kStageMaxExperts) {
+        throw std::invalid_argument("moe: a layer lends slots of a device cache over banks in host "
+                                    "memory");
+    }
+    detail::moe::StageArgs s;
+    if (!detail::moe::stage_layer(s, w, w.router.n)) {
+        throw std::invalid_argument("moe: a layer lends slots of whole 16-byte planes");
+    }
+    s.plan = w.stage_plan;
+    return s;
+}
+
+} // namespace
+
+void moe_lend(const MoeWeights& w, int first, int count, cudaStream_t stream) {
+    detail::moe::launch_lend(lent_layer(w, first, count), first, count, stream);
+}
+
+void moe_take_back(const MoeWeights& w, int first, int count, cudaStream_t stream) {
+    detail::moe::launch_take_back(lent_layer(w, first, count), first, count,
+                                  std::min(device_class().sms, 32), stream);
+}
+
 LinearPolicy moe_policy(LinearPolicy gate_up, LinearPolicy down) {
     if (!allows_a8(gate_up) || !allows_a8(down)) { return LinearPolicy::A16Only; }
     return allows_a4(gate_up) || allows_a4(down) ? LinearPolicy::AllowA4 : LinearPolicy::AllowA8;
