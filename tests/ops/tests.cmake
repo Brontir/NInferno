@@ -5,6 +5,7 @@ set(ninferno_op_tests
   suppress_tokens
   pruned_head
   dense_fused
+  moe_projected
   gemma4_fused
   inkling2
   qwen4_hc

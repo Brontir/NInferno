@@ -14606,6 +14606,32 @@ At six requests a round takes 42.4 ms for 46.0, the time between them included. 
 
 **What would reverse it.** A BF16 matrix of more than 8192 rows in a verify: there the two routes come close.
 
+## 347. Experts of any whole number of 32 rows move alone: Nemotron 3.5 NVFP4 runs with its experts in host memory (31.12)
+
+**Question.** NVIDIA's NVFP4 file of Nemotron 3.5 Lightning 30B takes 22 GB. On a board of 12 or 16 GB `--expert-offload` refused it: an NVFP4 scale tile holds 128 rows, an expert of that model has 1,856, so every other tile holds the scales of two
+experts and neither could be copied alone. GGUF files of the model ran.
+
+**Decision.** The codes of an expert already are one run of memory. Its scales are laid out anew at the start, in host memory: every expert's in tiles of its own, the last one filled up (`ops::moe_own_scale_tiles`). The relocated kernels count an
+expert's rows from 0, so no kernel changes, and the converted file does not either. Only a layer that is staged needs it: a cache with room for every expert puts the bank on the board as it is (decision 343). A tile's words are interleaved by blocks of
+32 rows, so experts of whole blocks move and others are still refused, with the number of rows. A host too small to pin the experts reads some layers from the file, expert by expert; such a layer is refused as before.
+
+**Cost.** 0.88 GiB more of page-locked host memory: the scales of 2,944 experts, 1,920 rows each for 1,856. The codes stay where they are. A slot of the cache is 0.2 % larger. The plan counts the scales with the banks (`PlanModelFacts::own_scale_bytes`): a host that can pin the banks alone puts layers in the file, which the start refuses for such experts (#2352). A cache that holds every expert lays out none.
+
+**Served.** One request, ten unrelated questions of 300 tokens, ms a token:
+
+| Board | Experts held | No speculation | With the start's own drafter |
+|---|---:|---:|---:|
+| RTX 4090, no offload | all | 3.40 | 2.29 (MTP 4) |
+| RTX 4090, 12,000 MiB | 76 % | 5.42 | 4.37 (MTP 2) |
+| RTX 4090, 6,000 MiB | 38 % | 11.41 | 10.92 (MTP 2) |
+| RTX 4070 Ti, `auto` (7,459 MiB) | 47 % | 12.45 | not measured |
+
+On the RTX 4090 the answers under offload are those without it, to the byte. With `--activations exact` the RTX 4070 Ti gives the RTX 4090's answers too, at 7,400 and at 5,000 MiB; under `fast` the two boards differ, as they pick other kernels.
+
+**Checked.** `ninferno_moe_test`: experts of 192 and 320 rows, squared ReLU, 1 to 40 tokens, on every path: the same bytes from moved experts as from the bank, whose memory is overwritten first.
+
+**What would reverse it.** Nothing measured speaks against it; a converter that writes such banks in tiles of their own would make the step at the start needless.
+
 ## 349. No copy of experts that a prompt's call started runs into the next round (31.12, #2359)
 
 **Seen.** Qwen4 35B UD-IQ2_XXS with its MTP block, `--expert-offload 5000`, four requests at a time that repeat their context, RTX 4070 Ti and 4060 Ti: the first round after a prompt's call that checked copied text for three requests (48 rows) came back with a NaN. Without the offload all 48 requests were answered, and with `--ngram-draft-tokens 0` too.
@@ -14680,3 +14706,28 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 **Left as it is.** A round over FP8 keys costs 6 to 13 us a layer more than over INT8 at four tokens: it leaves most SMs empty, and this law does not hold for it.
 
 **What would reverse it.** An FP8 or BF16 kernel that reads the chosen keys alone.
+
+## 350. Mistral 5 Nano's gate scores go to the selection as they are: 5 % less time a token (31.12, #1882)
+
+**Question.** Nano's gate reads the 3,072-wide stream, its experts a latent of 768. The MoE Op knew one way to route, its own router matrix times the experts' input. So the gate's 512 scores were laid into a zeroed column of 768 and multiplied by an identity matrix. What does that detour cost?
+
+**Decision.** `MoeConfig::router_input_logits`: the scores are the router's input and are only widened to FP32 before the selection. The same launch quantizes the experts' input where a stage reads eight bits, as the router did. A layer has a `memset` and a 2D copy less. The scores are the same BF16 values, so every token is the same.
+
+**Served**, RTX 5090, the published GGUF (24.8 GiB of weights), one request, no speculation (Nano's default there), servers in turned order, three runs of 1,519 tokens each, ms a token. All texts are the same to the byte:
+
+| start | master, by server | scores as they are | |
+|---|---|---|---:|
+| no flag, all weights on the board | 3.295, 3.301, 3.301 | 3.134, 3.133 | -5.0 % |
+| `--expert-offload auto`, every expert held | 3.463, 3.401, 3.405 | 3.294, 3.312, 3.234 | -4.2 % |
+
+**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart.
+
+**No other model has it.** Nano alone brings its scores; the others route inside the Op, whose way did not change: the router's 76 other kernels in two object files are the same to the byte. Nor are there other places like it in the most used models. Memory nodes in the graph of a plain round on the RTX 4090: Qwen3.6 35B 1, Qwen4 35B 3, Gemma 4 26B 2, gpt-oss 20B 2.
+
+**A mistake on the way.** The first port refused prompts past 4,096 tokens of offloaded experts: such a call routes first and computes in tiles, which bring no scores of their own. The test had stopped at 64 tokens. It runs 4,097 now.
+
+**Checked.** `ninferno_moe_projected_test`: 1 to 4,097 tokens, ties, the refusals of a missing input, a wrong shape and a router with a bias.
+
+**What is left.** Eight layers with attention still zero their output before they add to it.
+
+**What would reverse it.** Nothing foreseen: it is work left out.

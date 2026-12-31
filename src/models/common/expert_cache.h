@@ -51,7 +51,9 @@ public:
     // every layer's experts, whole ones); where that is all of them, the banks themselves lie there
     // and no call is staged. `cpu`: the CPU computes a share of a staged call's misses
     // (EngineOptions:: expert_cpu; refused, with a line, for 3-bit-or-below IQ banks and builds
-    // without CPU dots). Throws when a bank cannot relocate (ops::moe_expert_plane_bytes).
+    // without CPU dots). Throws when a bank cannot relocate (ops::moe_expert_plane_bytes). The
+    // scales of an NVFP4 bank whose experts share scale tiles are laid out anew in host memory,
+    // each expert's in its own (ops::moe_own_scale_tiles).
     // `backing`: the artifact a layer's banks were bound from; a layer whose banks it left in the
     // file (artifact::Residency::Remote, #1574) has its misses read from there (ExpertFetch).
     // `relu2` / `relu2_clamp`: the experts' activation for the CPU pool (ops::host_moe::Layer);
@@ -100,6 +102,8 @@ private:
         // An expert's planes and their places in a slot, and the mapped banks' plane bases.
         ops::MoeExpertSlot slot;
         const std::uint8_t* bank[ops::kExpertPlanes] = {};
+        // The planes of the whole bank: its experts' as a rule.
+        std::array<std::size_t, ops::kExpertPlanes> whole{};
         std::uint8_t* slot_base                      = nullptr; // this layer's slots in the arena
         std::size_t table_at                         = 0;       // its first entry in the tables
         std::vector<int> slot_of;                               // expert -> slot or -1
@@ -115,10 +119,12 @@ private:
     void write_entry(std::vector<const std::uint8_t*>& tables, int layer, int expert) const;
     void fill_slot(const Layer& l, int expert, int slot) const;
     [[nodiscard]] std::size_t planes_bytes() const noexcept;
+    void own_scale_tiles();
     void place_banks(const artifact::MaterializedArtifact* backing);
     void place_divisors(const artifact::MaterializedArtifact* backing);
 
     std::vector<Layer> layers_;
+    std::optional<PinnedHostBuffer> scale_tiles_; // own_scale_tiles
     std::size_t slot_count_ = 0, expert_count_ = 0, slot_bytes_ = 0;
     std::size_t lendable_ = 0; // of the arena's front: the layers before the first in the file
     std::size_t lent_     = 0; // of them, now

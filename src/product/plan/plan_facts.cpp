@@ -2194,6 +2194,41 @@ PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact) {
 
 namespace {
 
+// PlanModelFacts::own_scale_bytes: an NVFP4 bank keeps the scales of 128 rows in a tile, and an
+// expert that ends inside one shares it with the next.
+std::uint64_t own_scale_bytes(const artifact::Directory& dir,
+                              const std::vector<std::optional<std::string>>& routed) {
+    // The experts of each object, by the part of a name up to their number; a stacked bank
+    // (experts, rows, columns) has one name.
+    std::map<std::size_t, std::set<std::string>> experts;
+    for (const auto& [name, binding] : dir.bindings) {
+        constexpr std::string_view kExperts = "/experts/";
+        const auto at                       = name.find(kExperts);
+        if (at == std::string::npos) { continue; }
+        for (const auto& piece : binding.parts) {
+            const std::size_t i = piece.object.index;
+            if (i < routed.size() && routed[i]) {
+                experts[i].insert(name.substr(0, name.find('/', at + kExperts.size())));
+            }
+        }
+    }
+    constexpr std::uint64_t kTileRows = 128;
+    std::uint64_t out                 = 0;
+    for (const auto& [i, of] : experts) {
+        const auto* tensor = std::get_if<artifact::TensorObject>(&dir.objects[i]);
+        if (tensor == nullptr || tensor->format != "nvfp4") { continue; }
+        const auto& shape = tensor->shape;
+        if (shape.size() != 2 && shape.size() != 3) { continue; }
+        const std::uint64_t count = shape.size() == 3 ? shape[0] : of.size();
+        const std::uint64_t rows  = shape.size() == 3 ? shape[1] : shape[0] / count;
+        if (rows % kTileRows == 0) { continue; }
+        // A byte for 16 columns.
+        const std::uint64_t k = (shape.back() + 63) / 64 * 64;
+        out += count * ((rows + kTileRows - 1) / kTileRows) * kTileRows * (k / 16);
+    }
+    return out;
+}
+
 PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::string& where) {
     const auto text = dir.components.find("text");
     if (text == dir.components.end()) {
@@ -2361,6 +2396,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     out.model.expert_prefill_int8 = expert_routes.route(true);
     out.model.expert_layers       = expert_routes.layers(artifact_geometry.ffn_matrices != 2);
     out.model.routed_layer_bytes      = expert_routes.ordered_bytes();
+    out.model.own_scale_bytes         = own_scale_bytes(dir, routed);
     out.shape.input_table_bytes = input_table_bytes;
     out.model.weight_elements   = elements;
     // The source quantization the converter recorded (a GGUF file name's label), where the
