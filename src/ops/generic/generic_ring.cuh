@@ -859,15 +859,20 @@ __global__ __maxnreg__(ring_registers(shared_of<C>(), WorkOf<C>::value,
     const Lane l = lane_of(thread - half * kHalfThreads);
     // The half's part of a unit: its superblock, or its first row.
     const int block_at = kPair ? half : 0, row_at = kPair ? 0 : half * M::kHalfRows;
-    const int mine        = static_cast<int>(gridDim.x - 1 - blockIdx.x); // the CTA's share
+    unsigned rank = blockIdx.x, shares = gridDim.x;
+    if constexpr (requires { a.choose_pass(x, shares); }) {
+        shares = static_cast<unsigned>(grid.ctas);
+        rank   = a.choose_pass(x, shares);
+    }
+    const int mine        = static_cast<int>(shares - 1 - rank); // the CTA's share
     const int superblocks = a.k / kRingStageK;
     // The first unit of share i, and the share that holds a unit.
     const auto units = static_cast<unsigned>(grid.tiles * grid.steps);
     const auto share = [&](int i) {
-        return static_cast<int>(static_cast<unsigned>(i) * units / gridDim.x);
+        return static_cast<int>(static_cast<unsigned>(i) * units / shares);
     };
     const auto share_of = [&](int unit) {
-        return static_cast<int>((static_cast<unsigned>(unit + 1) * gridDim.x - 1) / units);
+        return static_cast<int>((static_cast<unsigned>(unit + 1) * shares - 1) / units);
     };
     const int first = share(mine), end = share(mine + 1);
     const auto stage_of = [&](int slot) {

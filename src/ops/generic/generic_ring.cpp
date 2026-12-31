@@ -137,7 +137,8 @@ RingBoard ring_board(const DeviceClass& board) {
 
 RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int32_t rows,
                        Epilogue epilogue, std::int32_t tokens) {
-    const RingBoard board = ring_board(device_class());
+    const auto& device    = device_class();
+    const RingBoard board = ring_board(device);
     RingLaunch out{.codec = ring_codec(codec), .plane_bytes = plane_bytes_of(codec)};
     out.tile        = ring_schedule_tile(out.codec, schedule, ring_columns(schedule, tokens), k);
     out.grid        = ring_grid(out.codec, ring_work(codec), out.tile,
@@ -147,6 +148,9 @@ RingLaunch ring_launch(int schedule, WeightCodec codec, std::int32_t k, std::int
     out.direct = ring_direct(out.tile) &&
                  (out.tile.planes == 2 ||
                   ring_hides_quantizer(out.codec, ring_work(codec), out.tile, board));
+    if (codec == WeightCodec::GgmlQ4K && epilogue == Epilogue::SwiGlu && !out.direct) {
+        out.adjacent = ring_adjacent_passes(out.codec, out.tile, rows, k, class_l2_bytes(device));
+    }
     return out;
 }
 
@@ -174,7 +178,8 @@ RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes) {
             .scales = stages * static_cast<std::size_t>(ring_scale_bytes(tile.planes)),
             .sums   = stages * static_cast<std::size_t>(ring_sum_bytes(launch.codec)),
             .parts  = static_cast<std::size_t>(launch.grid.ctas) * columns *
-                     static_cast<std::size_t>(tile.rows) * sizeof(float)};
+                     static_cast<std::size_t>(tile.rows) * sizeof(float) *
+                     static_cast<std::size_t>(launch.adjacent ? passes : 1)};
 }
 
 int ring_launch_passes(const RingLaunch& launch, std::int32_t k, int schedule,

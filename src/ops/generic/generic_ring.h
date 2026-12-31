@@ -62,6 +62,8 @@ struct RingLaunch {
     // The shared memory a CTA asks for (ring_block_bytes): the tile's, or what leaves an SM room
     // for the CTAs it is to have and no more.
     int block_bytes = 0;
+    // Whether multiple passes share one grid. Each keeps its own partials.
+    bool adjacent = false;
 };
 
 // The current device as the tile's geometry takes a board (RingBoard).
@@ -87,8 +89,8 @@ struct RingPlanes {
     std::size_t codes = 0, scales = 0, sums = 0, parts = 0;
 };
 
-// Of `passes` passes, one after another in each plane but the parts: a tile of several leaves them
-// missing again, so the next pass has them.
+// One plane per pass, except the partials. Passes in a grid each get
+// their own, then the next grid finds them missing again.
 [[nodiscard]] RingPlanes ring_planes(const RingLaunch& launch, std::int32_t k, int passes = 1);
 // The passes of its tile one launch quantizes on the current device, of a call with `tokens` to go
 // (ring_batch_passes).

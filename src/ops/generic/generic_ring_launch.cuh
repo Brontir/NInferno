@@ -179,6 +179,46 @@ private:
     }
 };
 
+// Adjacent CTAs read one weight share for different 32-token passes of
+// the same quantizer. Flatten by share then pass. Each pass still has
+// the original cut positions and sees every producer at a lower block
+// index. The partials of different passes cannot meet.
+struct AdjacentPasses : CallArgs<true> {
+    static constexpr int kEach = kRingAdjacentTile.columns / 2;
+
+    __device__ __forceinline__ unsigned choose_pass(Activation& x, unsigned shares) {
+        constexpr int columns       = kRingAdjacentTile.columns;
+        constexpr int rows_per_tile = kRingAdjacentTile.rows;
+        constexpr int mins          = Q45K<4>::kMins;
+        const unsigned count        = static_cast<unsigned>(tokens) / kEach;
+        const unsigned pass         = blockIdx.x % count;
+        const auto first            = static_cast<std::size_t>(pass);
+        const auto stage            = first * (k / kRingStageK);
+        x.codes += first * columns * k;
+        x.scales += stage * kEach;
+        x.sums += stage * columns * (2 * mins);
+        x.parts += first * shares * columns * (rows_per_tile / 4);
+        tokens = kEach;
+        offset = static_cast<int>(pass) * kEach;
+        return blockIdx.x / count;
+    }
+
+    int offset = 0;
+
+    template <class Sums>
+    __device__ __forceinline__ void store(int r, const Lane& lane, const Sums& sums) const {
+        auto shifted = static_cast<const CallArgs<true>&>(*this);
+#pragma unroll
+        for (int s = 0; s < kMaxSegments; ++s) {
+            if (s < segments) {
+                shifted.out[s] =
+                    static_cast<std::uint16_t*>(out[s]) + static_cast<std::size_t>(offset) * ld[s];
+            }
+        }
+        shifted.store(r, lane, sums);
+    }
+};
+
 } // namespace ring
 
 // The quantizer of the launch, into `x`, of whose parts it sets the first `parts` missing
@@ -239,17 +279,19 @@ bool tables_aligned(Kernel kernel) {
     return true;
 }
 
-template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, bool Gated>
-void launch_tile(const ring::CallArgs<Gated>& a, const ring::Activation& x, const RingLaunch& l,
+template <class C, int Columns, int Rows, int Superblocks, int Planes, bool Direct, class Args>
+void launch_tile(const Args& a, const ring::Activation& x, const RingLaunch& l,
                  cudaStream_t stream) {
-    const auto kernel =
-        ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, ring::CallArgs<Gated>>;
+    const auto kernel = ring::ring_kernel<C, Columns, Rows, Superblocks, Planes, Direct, Args>;
     // What the launch's geometry asks for (ring_block_bytes): the tile's bytes at least.
     const auto shared = static_cast<std::size_t>(l.block_bytes);
     if (l.block_bytes < ring_shared_bytes(ring::shared_of<C>(), l.tile)) {
         throw std::logic_error("generic ring: a block smaller than its tile");
     }
-    const dim3 grid(static_cast<unsigned>(l.grid.ctas));
+    dim3 grid(static_cast<unsigned>(l.grid.ctas));
+    if constexpr (std::is_same_v<Args, ring::AdjacentPasses>) {
+        grid.x *= static_cast<unsigned>(a.tokens) / ring::AdjacentPasses::kEach;
+    }
     if (KernelResources* described = kernel_describe_target()) {
         cudaFuncAttributes attributes{};
         CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
@@ -327,18 +369,30 @@ void launch_kernel(const ring::CallArgs<Gated>& a, const ring::Activation& x, co
 
 // The passes of the call that go together (ring_batch_passes), most often one: the tile alone where
 // it quantizes its activation itself, else the quantizer of them all into the workspace, then a
-// tile a pass. The parts are the arena's signals where the tile sets them back. In an arena without
-// as many an int8 tile runs after the quantizer, and one of 16 bits, which has no such form, on
-// parts of the workspace set here once: a pass finds them as the one before it left them.
+// tile a pass or, for adjacent blocks of a gated Q4_K weight, one grid of them all. The parts are
+// the arena's signals where the tile sets them back. In an arena without as many an int8 tile runs
+// after the quantizer, and one of 16 bits, which has no such form, on parts of the workspace set
+// here once: a pass finds them as the one before it left them.
 template <class C, bool Gated>
 void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* workspace,
                  cudaStream_t stream) {
     const std::make_integer_sequence<int, kRingMaxExactColumns / 8> eights{};
     const int each   = l.tile.columns / l.tile.planes;
     const int passes = (a.tokens + each - 1) / each;
-    // The tile of pass i, on its planes.
+    // A companion follows individual calls. Keep their order and marks.
+    l.adjacent = Gated && std::is_same_v<C, ring::Q45K<4>> && l.adjacent && passes > 1 &&
+                 a.tokens == passes * each && !WeightWalk::follows(stream);
+    // The tile of pass i, or all the passes, on their planes.
     const RingPlanes p = ring_planes(l, a.k);
     const auto launch  = [&](const ring::Activation& x, int i) {
+        if constexpr (Gated && std::is_same_v<C, ring::Q45K<4>> &&
+                      ring_schedule_tile(ring::shared_of<C>(), kRingExact, 64, 2 * kRingStageK) ==
+                          kRingAdjacentTile) {
+            if (l.adjacent) {
+                launch_tile<C, 64, 64, 1, 2, false>(ring::AdjacentPasses{a}, x, l, stream);
+                return;
+            }
+        }
         ring::CallArgs<Gated> pass = a;
         static_cast<GemmArgs&>(pass) =
             token_slice(a, i * each, std::min(each, a.tokens - i * each));
@@ -349,8 +403,9 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
         return;
     }
     if (workspace == nullptr) throw std::invalid_argument("generic ring: no workspace");
+    const RingPlanes all = ring_planes(l, a.k, passes);
     const bool signals =
-        ring_sets_back(l.tile, l.direct) && p.parts <= workspace->page().signal_bytes;
+        ring_sets_back(l.tile, l.direct) && all.parts <= workspace->page().signal_bytes;
     auto* const held = static_cast<uint4*>(workspace->page().signals);
     if (l.direct && signals) {
         const ring::Activation own{.parts = held};
@@ -362,17 +417,20 @@ void launch_pass(const ring::CallArgs<Gated>& a, RingLaunch l, WorkspaceArena* w
         return bytes > 0 ? workspace->alloc_bytes(bytes, 256).data : nullptr;
     };
     ring::Activation x;
-    const RingPlanes all = ring_planes(l, a.k, passes);
-    x.codes              = static_cast<std::uint8_t*>(allocate(all.codes));
-    x.scales             = static_cast<float*>(allocate(all.scales));
-    x.sums               = static_cast<std::uint16_t*>(allocate(all.sums));
-    x.parts              = signals ? held : static_cast<uint4*>(allocate(all.parts));
-    l.direct             = l.direct && l.tile.planes == 2;
+    x.codes  = static_cast<std::uint8_t*>(allocate(all.codes));
+    x.scales = static_cast<float*>(allocate(all.scales));
+    x.sums   = static_cast<std::uint16_t*>(allocate(all.sums));
+    x.parts  = signals ? held : static_cast<uint4*>(allocate(all.parts));
+    l.direct = l.direct && l.tile.planes == 2;
     if (l.direct) {
         CUDA_CHECK(cudaMemsetAsync(x.parts, 0xff, all.parts, stream));
     } else {
         launch_ring_quantizer(a, l, {C::kPair, C::kOrder, C::kMins}, x,
                               signals ? 0 : static_cast<int>(all.parts / sizeof(uint4)), stream);
+    }
+    if (l.adjacent) {
+        launch(x, 0);
+        return;
     }
     for (int i = 0; i < passes; ++i) {
         const auto at = static_cast<std::size_t>(i);

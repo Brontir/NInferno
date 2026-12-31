@@ -557,7 +557,35 @@ void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, c
              .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
              .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
     s.x.copy_from_host(x.data(), s.x.bytes);
-    const Cut whole    = cut_of(0, rng);
+    const Cut whole = cut_of(0, rng);
+    if (s.weight.qtype == QType::GGML_Q4_K) {
+        // Retain three passes of activation, but less than one weight.
+        // On the four-warp tile this forces an interleaved grid, followed
+        // by the original one-pass calls. Check both kinds of workspace.
+        const auto launch = generic::ring_launch(generic::kRingExact, generic::codec_of(s.weight),
+                                                 k, n / 2, generic::Epilogue::SwiGlu, 32);
+        if (launch.tile == generic::kRingAdjacentTile) {
+            DeviceClass board = device_class();
+            board.l2_bytes    = 3 * generic::ring_pass_bytes(launch.codec, launch.tile, k);
+            const ScopedDeviceClass substitute(board);
+            const auto joined =
+                generic::ring_launch(generic::kRingExact, generic::codec_of(s.weight), k, n / 2,
+                                     generic::Epilogue::SwiGlu, 32);
+            const auto parts = generic::ring_planes(joined, k, 3).parts;
+            if (!joined.adjacent ||
+                generic::ring_launch_passes(joined, k, generic::kRingExact, tokens) != 3 ||
+                parts != 3 * generic::ring_planes(joined, k).parts) {
+                fail(name + ": grid or partials of three passes");
+            }
+            const auto bytes =
+                generic::ring_workspace_bytes(generic::kRingExact, generic::codec_of(s.weight), k,
+                                              n / 2, generic::Epilogue::SwiGlu, tokens);
+            for (const auto signals : {std::size_t{0}, parts}) {
+                DeviceArena gated(bytes, signals);
+                check_call(s, Op::SwiGlu, 0, tokens, whole, rng, &gated);
+            }
+        }
+    }
     const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
     std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
     for (const int t : widths) {

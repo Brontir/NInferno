@@ -80,10 +80,10 @@ class Family:
         """A kernel's line in a list."""
         def field(m):
             value = match.group(m.group(1))
-            if m.group(2) is None:
+            if m.group(2) is None or value is None:
                 return value or ""
             words = m.group(2).split(",")
-            return words[int(value)] if value is not None and int(value) < len(words) else "?"
+            return words[int(value)] if int(value) < len(words) else "?"
         return FIELD.sub(field, self.line)
 
     def opcodes(self, match):

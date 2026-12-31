@@ -243,6 +243,17 @@ inline constexpr RingExactForm kRingExactBlackwell[] = {{16, kRingAnyK, 32, 2, t
            (kRingStageK + ring_scale_bytes(tile.planes) + ring_sum_bytes(codec));
 }
 
+// A gated Q4_K weight larger than the L2 cannot be reused across
+// separate launches. Neighboring blocks can still share it. Limit this
+// to the split-row tile with four warps and a separate quantizer.
+inline constexpr RingTile kRingAdjacentTile{64, 64, 1, 2};
+
+[[nodiscard]] constexpr bool ring_adjacent_passes(const RingCodec& codec, const RingTile& tile,
+                                                  int rows, int k, std::size_t l2_bytes) noexcept {
+    const auto weight = 2 * static_cast<std::size_t>(rows) * (k / kRingStageK) * codec.row_bytes;
+    return tile == kRingAdjacentTile && l2_bytes != 0 && weight > l2_bytes;
+}
+
 // The slots of the activation: two, one filled while the products run on the other. A 16-bit tile
 // that quantizes its own has one, and writes a unit's once the products of the last one are done:
 // a barrier more a unit, and at 16 columns a CTA more an SM.

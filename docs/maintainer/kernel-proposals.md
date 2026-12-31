@@ -7788,3 +7788,74 @@ also improved in every case. These are isolated kernel results.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+### Batched exact ring launches with private accumulation slots
+
+- Before measurements on c970cec5d, issue #2447. A Q4_K weight with
+  24576 rows and K=4096 has 56623104 bytes. Each 32-token pass on
+  RTX 4070 Ti takes 137 us in the trace, about 413 GB/s of weights
+  alone. At a nominal 504 GB/s the cold read takes 112 us. Eight
+  consecutive passes can read one weight eight times. The schedule
+  splits 384 tiles of 16 stages over 60 CTAs, at most 103 stages
+  instead of 102.4. The last wave and seven starts saved at a nominal
+  1 us each account for less than two percent. The hoped-for gain is
+  from sharing weight lines while they are hot.
+- After the existing exact quantizer, try one grid with neighboring
+  CTAs on the same row share and different passes. Compare to the
+  same launch with passes in separate groups. Give each pass its own
+  partial slots and keep the original integer reductions, cuts and
+  overflow checks. On RTX 4090 the same case has 128 shares, each of
+  three whole tiles. On 4070 Ti there are 48 internal cuts. A whole
+  tile per CTA without those cuts could alter overflow behavior.
+- Expect 5 to 18 percent on 4 to 8 passes of weights larger than L2,
+  less on resident ones. Include the cost of clearing the new slots
+  and record the space required. Check raw bytes including boundaries
+  and outliers. Do not change single-pass code or call order for a
+  graph recording weight progress.
+
+### Two packed products for a 6-bit group scale
+
+- Independently of launch grouping in #2447, try trading long
+  chains of integer multiply-adds for another MMA stream. Split a
+  Q4_K group's scale as a + 8b, 0 <= a,b <= 7. A byte of codes is
+  at most 15. Packed products therefore never carry across bytes
+  and stay within signed int8. Accumulate both products by MMA,
+  then combine them in the integer domain. Both totals and their
+  combination have magnitude at most 256*128*15*63 < 2^25,
+  keeping both int32 sums identical before the two conversions.
+- A 64-column tile does 64 MMAs and 256 scalar scales per lane per
+  unit. Add 64 MMAs but remove those 256 operations, paying for
+  64 packed multiplies, extraction and 32 final adds with shift.
+  The risk is 32 more registers, frame traffic or tensor throughput.
+  Compare unrestricted loads to four chunks at a time. Expect 5-12%
+  on matrices resident in cache if not limited by weight reads.
+  Keep all cuts, partial sentinels and transfer arithmetic intact.
+
+### Reuse across passes where a Q4_K SwiGLU exceeds L2
+
+- The generated screen of adjacent passes gained on the 100 MB
+  Qwen3.6-shaped weight on two boards, but lost on a resident one
+  on RTX 4090. Test actual Q4_K_M weights (Qwen3.6 27B and
+  Qwen3.5 9B). Keep evidence on the latter as a guard control
+  even for boards that can fit it. Test all passes, groups of two
+  and groups of four, with the same logical K cuts and per-wave
+  workspace clear. Expect two passes together to cut traffic
+  enough to matter, while cutting peak scratch from eight passes
+  to two. Require 5% or better on out-of-L2 weights over an
+  unmodified baseline whose signals need no clearing.
+
+- Result of the probes. Keep all the passes of a quantizer together
+  on the 64 by 64 Q4_K SwiGLU tile if the two weights together exceed
+  L2, at most eight passes, with a private plane of partials for each.
+  Grouping by pass instead of by share lost 6 to 8 percent on
+  RTX 4070 Ti. The packed scale split had the same bytes but cost
+  more tensor instructions and lost over 15 percent on the large
+  shapes on RTX 3090 and RTX 5080. The 128-row tile and weights that
+  fit in L2 keep their launch order. Move the output address change
+  to the epilogue to leave the unit loop fewer pointers to carry.
+- The selected launches include the existing exact quantizer, clearing
+  all the extra partials. Eight full passes of a Qwen3.5 9B Q4_K_M
+  SwiGLU took 1066.33 to 851.63 us on RTX 4070 Ti. A Qwen3.6 27B Q4_K_M
+  SwiGLU took 1087.49 to 1009.32 us on RTX 5080. These are isolated grids
+  with the published weights and generated BF16 inputs. Final partial
+  passes, activation policies and the companion's marks are unchanged.

@@ -130,6 +130,13 @@ class FamiliesTest(unittest.TestCase):
         self.assertEqual((family.name, family.key(match)), OWN_KEY)
         self.assertEqual(family.opcodes(match), ["LDGSTS", "FMNMX"])
         self.assertIsNone(fr.family_of(families, "_ZN8ninferno3ops6detail4rmma11rmma_kernelEv"))
+        # A grid of neighboring passes has the same hot loop and no gate argument.
+        adjacent = (LAUNCH.replace("ELi128E", "ELi64E")
+                    .replace("8CallArgsILb0EE", "14AdjacentPassesE"))
+        family, match = fr.family_of(families, adjacent)
+        self.assertEqual((family.name, family.key(match)),
+                         ("ring", "Q45K4 64x1 64 columns 16 bits launch AdjacentPasses"))
+        self.assertEqual(family.opcodes(match), ["LDGSTS"])
         # A codec without a template argument of its own has no number in its name.
         plain = LAUNCH.replace("4Q45KILi4EE", "3Q6K")
         family, match = fr.family_of(families, plain)
