@@ -85,10 +85,10 @@ struct Iq2Down : Base {
     }
 };
 
-template <class Decoder>
+// Keep the schedule dependent so nvcc discards split-K scratch for WK == 1.
+template <class Decoder, class Schedule = Iq2DownTile>
 __global__ __launch_bounds__(Iq2DownTile::kThreads,
                              Iq2DownTile::kMinBlocks) void iq2_down_moe_gemm_kernel(GemmArgs a) {
-    using Schedule                = Iq2DownTile;
     constexpr Stage S             = Stage::Down;
     constexpr bool kRelocated     = false;
     constexpr bool kSingleSubtile = true;

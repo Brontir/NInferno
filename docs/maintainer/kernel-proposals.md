@@ -7379,3 +7379,103 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
+
+### Superseded forecast for a W4A8 IQ2_S GateUp job
+
+- Original assumption. GateUp under fast on a wide prompt, IQ2_S in the fragment
+  and published layouts, native int8 MMA and cp.async. The 37K Qwen3.6
+  35B UD-IQ3_XXS trace on RTX 4070 Ti SUPER in #2416 spends 27% in
+  IQ2_S GateUp. All 40 gate and up pairs use IQ2_S.
+  A 256-expert top-8 layer reaches over 32 slots per expert at T>1024.
+- Count. The current CTA holds two 20 KiB stages. It outputs 64 slots
+  by 32 gated rows from 64 weight rows in four warps. At two resident
+  CTAs each SM has eight issue warps. Each thread holds 32 FP32
+  accumulators and loads two 32-value weight blocks per visit. IQ2_S
+  has two separately scaled k16 integer products per 32 values. Each
+  four-code weight block asks for four magnitude lookups and four
+  signed selector expansions by three integer multiplies and masks.
+  The scale4 flavor can keep 48 extra floats live before those MMAs.
+- Test eight warps, split 2 x 4 and 4 x 2. That gives the same CTA
+  output, shared footprint and 256 weight loads, but 16 accumulators
+  and one loaded block per thread. Extra warp-local activation or
+  weight reads can erase the gain. Compare loading scales on demand,
+  overlapping two visits, and replacing the sign multiplies with a
+  256-entry lookup. Keep all k16 dots and ordered FP32 updates. A
+  fallback control with only a flavor change isolates that benefit.
+- Before timing. Expect 1.08 to 1.25 times the production tile's
+  speed from the best wide variant on Ampere/Ada/Blackwell, more
+  likely at complete jobs. A second visit or a shared sign grid may
+  lose when its barriers or register pressure take back the gains.
+  Require a five percent gain on multiple boards, no repeatable losses
+  over two percent and exact BF16 bytes. The served opportunity clears
+  a 0.3% prompt budget at full exposure with only 1.012x kernel speed.
+  Compare against all applicable shipped controls at matched job width.
+  Recheck real weights and both adjacent and spread expert jobs before
+  proposing a change. Leave short jobs' 16/32-column kernels untouched.
+- Withdrawn before testing. The layout check below ruled out this
+  assumption for the default fragment-order bank. No W4A8 change.
+
+### Complete IQ2_S GateUp steps for register-MMA prompt tiles
+
+- Route correction, before timing. The W4A8 proposal is relevant to
+  explicitly published planes. The default conversion uses GgmlFrag
+  for both IQ2_S and IQ3_XXS (expert_layout.cpp), a layout admitted
+  for W4A8 only for Q4_0 and Q4_K (ggml_frag.cpp). Thus in the fast
+  profile the targeted wide IQ2_S prompt is a register-MMA job.
+  Test that path first. A 64-column job uses schedule 5 above 32 slots
+  per expert, e.g. Qwen3.6 at T > 1024. The 27% trace share from
+  #2416 establishes potential leverage only.
+- Count. Each warp has two sets of eight four-float fragments, 64
+  persistent FP32 accumulators. The two-slot ring nominally carries
+  another 56 words for four IQ2_S rows in each of two K visits,
+  plus eight activation pointers. K is a multiple of 256. A single
+  visit suffices for the 128 values a warp needs before its eight
+  independently scaled k16 MMAs. Each group dequantizes four row
+  operands for eight activation columns per lane. Reuse the Down
+  decoder's staged byte pairs, keeping sign, scale, ordered FP32
+  updates and SwiGLU rounding exactly. A shorter 32-column subtile
+  reduces live accumulators at the cost of reading each row twice.
+- Forecast before timing. A one-visit GateUp with staged selectors
+  should reach 1.10 to 1.40 times the speed of schedule 5 at full
+  jobs on Ampere/Ada/Blackwell. The controls are the original 64-
+  and 32-column tiles with the same jobs and the selector-only
+  variant. Compare exact BF16 bytes, reject any difference. Keep a
+  variant only with at least 5% measured speed over the strongest
+  applicable existing schedule on multiple device generations and
+  no repeatable losses over 2%. Check a dense middle expert layer,
+  edge columns, real and generated weights before proposing a change.
+
+### More room for IQ2_S prompt activation fragments
+
+- Before the second probe. In a local sm_89 build of the first kit
+  the default 64-column tile held 255 registers, 52 spill-store bytes
+  and 76 spill-load bytes. One visit and selector staging still left
+  255 registers and 40 spill bytes each way. A 32-column subtile used
+  204 registers with no spills, but has to read these weights twice.
+- Four warps read the same eight 16-value activation groups of 64
+  slots. Each visit therefore issues 64 KiB of activation reads per
+  CTA for 16 KiB of unique addresses. Compare cooperative copies into
+  two 18 KiB padded stages, arriving ahead of each step. A pitch of
+  144 BF16 values offsets four consecutive rows by 32 bytes per row
+  modulo 128, matching a quad of lanes reading a uint2 each.
+- Separate a branch-free SwiGLU epilogue for the common no-bias case
+  from that staging change. Also try grouping visits into halves of a
+  warp's column tile to cut live activation state. Preserve each MMA,
+  scale and FP32 addition. Expect 1.03 to 1.15 times the plain
+  selector loop's performance if registers or activation requests
+  limit it. A barrier and two 18 KiB stages may cost more than the L1
+  traffic they save. Require equality on every output and reject a
+  new specialization unless it beats the simpler path consistently.
+- Measured in the standalone confirmation on 4 GPUs across Ampere,
+  Ada and Blackwell. Use a single 32-slot visit tile with a minimum
+  of three CTAs per SM. A second CTA handles the other half of a
+  64-slot job. Four CTAs fell to 0.822x on balanced 4096-token jobs
+  on a 5070 Ti. Staging and specializing SwiGLU did not consistently
+  improve the simpler kernel. The local sm89 build used 167 registers
+  per thread with no spills.
+- On real IQ2_S banks from Qwen3.6, Gemma 4 and Inkling 2 Mini with
+  generated BF16 inputs and top-eight routes, 84 cells gave a geometric
+  mean of 1.349x over the best measured schedule of 3, 4 and 5, minimum
+  1.143x. All 964 full BF16 comparisons matched across candidates
+  and controls. The 36864-token Qwen probe ran at 1.132 to 1.388 times
+  the original speed. Full served prompt throughput remains unmeasured.
