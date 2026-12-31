@@ -127,6 +127,7 @@ std::optional<RouteAnswer> volta_tiled(const Ask& ask, const Problem& problem,
     auto r           = volta_tiled_route(weight, problem.policy, ask.tokens, speed);
     if (!r && ask.tokens >= kPrefillBandMinTokens)
         r = volta_hmma_route(problem, weight, ask.tokens, speed);
+    if (!r) r = volta_bf16_route(problem, weight, ask.tokens, speed);
     if (!r) return std::nullopt;
     if (ask.tokens >= kPrefillPinMinTokens && route_pins().prefill != PrefillRoute::Auto) {
         note_prefill_pin(route_pins().prefill == PrefillRoute::A16, family_bit(PrefillRoute::A16));
