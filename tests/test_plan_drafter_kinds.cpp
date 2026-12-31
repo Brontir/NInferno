@@ -723,11 +723,11 @@ void test_one_configuration_tables() {
 
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
-// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. The
-// profile's choice for a server that thinks, by the thinking section alone, is DFlash on an RTX
-// 3090 and MTP on an RTX 2070, where a column more costs most and MTP's chains stop themselves
-// (DECISIONS 320). Over the whole mix MTP prices above DFlash on both, at one stream (DECISIONS
-// 334) and over the loads of eight, and is the default.
+// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. MTP,
+// whose chains stop themselves (DECISIONS 320), prices above DFlash on both boards: by the thinking
+// section alone, the profile's choice for a server that thinks (read from whole thoughts, DECISIONS
+// 346; from their openings it was DFlash on the RTX 3090), and over the whole mix, at one stream
+// (DECISIONS 334) and over the loads of eight.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -761,8 +761,7 @@ void test_drafter_kind_over_loads() {
         const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
         check(one.options.size() == 2 && many.options.size() == 2,
               name + ": the axis offers DFlash and MTP");
-        const std::string alone = board == "3090" ? "dflash:" : "mtp:";
-        check(label_of(one, one.profile_drafter).rfind(alone, 0) == 0 &&
+        check(label_of(one, one.profile_drafter).rfind("mtp:", 0) == 0 &&
                   label_of(one, one.default_drafter).rfind("mtp:", 0) == 0,
               name + " at one stream: " + label_of(one, one.default_drafter) +
                   " for the profile's " + label_of(one, one.profile_drafter));
@@ -776,7 +775,7 @@ void test_drafter_kind_over_loads() {
                      other  = *many.load_price[2 - many.default_drafter];
         std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
                   << " x" << chosen << ", the other drafter x" << other << '\n';
-        check(label_of(many, many.profile_drafter).rfind(alone, 0) == 0 &&
+        check(label_of(many, many.profile_drafter).rfind("mtp:", 0) == 0 &&
                   label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
               name + " at C8: the default is " + label_of(many, many.default_drafter));
         check(chosen > other, name + " at C8: the default prices above the other over the loads");
