@@ -3184,10 +3184,18 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
             settled                = own != 0 ? own : served_of(out.scored[last]);
             return last;
         };
-        if (const auto bare = best_of(plain)) { plain_reach = reach(out.scored[*bare]); }
+        std::uint32_t row_step = 0;
+        if (const auto bare = best_of(plain)) {
+            plain_reach = reach(out.scored[*bare]);
+            // The quantization rule reads a file at the first step that holds it, whatever holds it
+            // there (Task::first_step): a drafter on a shorter one would let a smaller file win as
+            // the largest that fits. The start of the file it picks takes the drafter, or one
+            // within a step stands in (runtime::drafting_stand_in, #2326).
+            if (task.first_step) { row_step = own_step(out.scored[*bare]); }
+        }
         // An explicit --spec has no plain decode beside it: it stays with what it holds.
         const auto drafting = [&](const Scored& s) {
-            return !plain(s) && (!only || weighed(s)) &&
+            return !plain(s) && (!only || weighed(s)) && own_step(s) >= row_step &&
                    reach(s) >= runtime::drafter_keeps(plain_reach);
         };
         std::optional<std::size_t> room;
