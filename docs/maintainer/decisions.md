@@ -14628,3 +14628,55 @@ A lab build found such a copy still running in all seven rounds that followed a 
 **Checked.** The same server, repaired: 37 and 39 requests at four and two at a time until the time limit and 48 of 48 at one, none failed. `ninferno_moe_test --part cache` holds the copies behind a host function and asks whether a round waits; it fails without the repair.
 
 **Which versions.** Master since #1580. No release up to v0.1.0-beta.3 has the offload.
+
+## 348. A prompt's sparse attention in Qwen4 is priced by the keys that its kernel goes through (31.12, #2333, one layer's calls on eight boards, a served pair on an RTX 3090)
+
+**Question.** On an RTX 3090 a Qwen4 start with FP8 keys was priced 0.4 % slower than one with INT8, and served 3 % slower. Where does the time go, and why does the price not see it?
+
+**The cause.** Past 2,051 keys a row of Qwen4 attends to the 2,052 it chose. Over INT8 keys a kernel reads just those ([decision 142](#142-qwen4-in-the-exact-mode-every-row-of-the-sparse-attention-reads-its-own-blocks-and-the-hyper-connections-have-one-arithmetic-at-every-width-2412-eight-boards-a-real-qwen4-on-four)).
+Over FP8 and BF16 keys a prompt's call multiplies every key behind the row and masks the rest. One layer, a prompt of 14,336 tokens in calls of 1,024, ms:
+
+| Board | INT8 | FP8 |
+|---|---:|---:|
+| RTX 3060 | 42.1 | 99.9 |
+| RTX 3090 | 14.8 | 35.0 |
+| RTX 5090 | 5.9 | 7.2 |
+| RTX 2080 Ti | 92.2 | 90.5 |
+
+The price of the prompt kernel (`kAttentionPromptCost`) was for the Qwen 3.5 families alone. Qwen4 took the share that prices any attention, the same for every format.
+
+**Decision.** `prefill_attention_tiled_seconds` prices Qwen4 too. The rows that see up to 2,051 keys take the prompt kernel's schedule as before. A row past that costs the keys that its kernel goes through, each so many times the prompt kernel's own key
+of that format and generation (`kQwen4PromptCost`):
+
+| Keys | Kernel | A row goes through |
+|---|---|---|
+| INT8 | the row kernel | 3.37 x its 2,052 |
+| FP8, to about 16K | the dense kernel with a mask | 1.09 x all behind it + 1.14 x its 2,052 |
+| FP8, past that | the union of eight rows, in BF16 products | 2.02 x what the eight chose |
+| BF16, to about 50K | the dense kernel with a mask | 1.22 x all behind it + 0.61 x its 2,052 |
+| BF16, past that | the pairs | 4.68 x what the two chose |
+
+No figure belongs to a board or a generation. Which kernel a call runs is now one rule for the launch and the price, `ops/qwen4_qsa/prompt_paths.h`. What neighbours choose together depends on the text: six rows chose 2.3 to 2.8 times the keys of one in
+decision 142, and the price takes n rows for n^0.52.
+
+**Turing** has no prompt kernel and no row kernel. BF16 goes through every key, INT8 and FP8 through those of eight rows, both alike, as measured. The figures above over its own BF16 key (4.0 clocks, one board) are 14 to 34 % high for BF16 and 17 to 60 %
+for the other two where rows choose far apart. Volta keeps the share for every format; it was not timed.
+
+**Exam.** Seven boards, each by the figures of the others: at most 29 % off, but for one call of 51 %. What the price is for is the order of two formats: of 806 pairs of prompts it ranks 29 the wrong way round. 21 of those are
+BF16 against FP8, 6 prefer FP8 to INT8, 2 INT8 to FP8. The dearest with INT8 in it: 5,120 tokens on an RTX 4070 Ti, FP8 2.45 ms a layer, INT8 1.75, about 7 ms of the prompt over the ten layers.
+
+**Served**, RTX 3090, UD-IQ3_XXS, chunks of 1,024, one request, no drafter, the first token of real text, ms. The figures were fixed before the INT8 server ran:
+
+| Tokens | INT8 | FP8 | FP8 more | by the price | BF16 | BF16 more | by the price |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2,300 | 355 | 357 | 2 | 2 | 355 | 0 | 1 |
+| 8,580 | 1,261 | 1,325 | 64 | 63 | 1,326 | 64 | 49 |
+| 14,410 | 2,106 | 2,302 | 197 | 213 | 2,316 | 210 | 193 |
+| 31,299 | 4,574 | 5,181 | 607 | 547 | 5,810 | 1,236 | 1,149 |
+
+**What moves.** No planned start of Qwen4: 103 of three files on nine boards at one to eight requests, with an automatic context and 32,768. For Qwen4 a start does not weigh the formats at all: the family has no measured accuracy of its formats (`kKldTerms`),
+so it takes INT8, its default, and asks others only where INT8 lacks room. The start of #2333 lost INT8 that way, by 32 tokens, and has it back since #2325.
+
+**Left as it is.** A round over FP8 keys costs 6 to 13 us a layer more than over INT8 at four tokens: it leaves most SMs empty, and this law does not hold for it.
+
+**What would reverse it.** An FP8 or BF16 kernel that reads the chosen keys alone.
