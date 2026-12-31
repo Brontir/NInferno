@@ -7,6 +7,8 @@
 #include "spec/round_cost.h"
 
 #include <cstdint>
+#include <map>
+#include <string>
 #include <string_view>
 
 namespace ninferno::spec {
@@ -15,15 +17,21 @@ namespace ninferno::spec {
 // its layers have favourites.
 struct OffloadMisses {
     double share = 0, power = 0;
+    // Of the experts that a copy round's rows (kCopyRoundDrafts) add to the chain's, those missed:
+    // C^kOffloadMissStreams copy_share (1 - c)^copy_power, at most 1. Where a model mostly copies
+    // what it goes on to write they are held like any other; where its copies break, they are
+    // another text's.
+    double copy_share = 0, copy_power = 0;
 };
 
-// Of a model that nobody counted: the medians of those counted.
-inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4};
+// Of a model that nobody counted: the medians of those counted, and the dearest copies.
+inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4, 1.17, 1.56};
 // The growth with the requests, and the further rows of a request: drafts, half of which are not
 // what the target answers, route to experts that the cache holds less often.
 inline constexpr double kOffloadMissStreams    = 0.331;
 inline constexpr double kOffloadMissAdded      = 0.684;
 inline constexpr double kOffloadMissAddedPower = 0.94; // times the model's
+
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
@@ -40,6 +48,10 @@ struct OffloadPrice {
     // much more room; 0: not weighed.
     double plain_fraction = 0;
     std::int32_t streams  = 1; // the requests the server takes at once
+    // The share where it depends on the drafter, by its mode's name: an MTP block brings experts of
+    // its own into the cache, a DFlash drafter none, and their weights leave it different room. A
+    // round of another drafter, and a plain step, has cache_fraction's.
+    std::map<std::string, double> drafter_fraction;
 };
 
 // The miss law (DECISIONS 326): one decode call of `streams` requests of `rows` rows each misses
@@ -66,6 +78,11 @@ struct OffloadPrice {
 [[nodiscard]] double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
                                            const OffloadPrice& price, std::int32_t streams = 1,
                                            double drafted = -1);
+// The seconds the copy round of the same requests spends on it beyond that: kCopyRoundDrafts copied
+// tokens a row in place of its `drafted` ones.
+[[nodiscard]] double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
+                                          const OffloadPrice& price, std::int32_t streams,
+                                          double drafted);
 // Adds each measurement's misses (offload_round_seconds of each round, or of each token of a
 // plain decode) in the profile's seconds (its plain step over this card's by the price: 1 of a
 // profile priced here, and where nothing prices the step), prices

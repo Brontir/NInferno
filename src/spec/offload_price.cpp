@@ -19,12 +19,12 @@ namespace ninferno::spec {
 OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.506, 2.46}},
-        {"inkling2_text", {0.427, 2.31}},
-        {"moe_decoder", {0.574, 1.97}},
-        {"nemotron_h", {0.546, 1.69}},
-        {"qwen3_5_moe_text", {0.449, 2.5}},
-        {"qwen4_moe_text", {0.331, 2.47}},
+        {"gemma4_text", {0.506, 2.46, 0.343, 2.92}},
+        {"inkling2_text", {0.427, 2.31, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
+        {"moe_decoder", {0.574, 1.97, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
+        {"nemotron_h", {0.546, 1.69, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
+        {"qwen3_5_moe_text", {0.449, 2.5, 0.529, 2.01}},
+        {"qwen4_moe_text", {0.331, 2.47, 1.17, 1.56}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -47,7 +47,7 @@ namespace {
 
 // The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
-// of a drafter's experts as of the target's.
+// of a drafter's experts as of the target's: each layer has its part of the slots.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
                           const OffloadPrice& price) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
@@ -59,10 +59,18 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
            offload_miss_share(price.cache_fraction, price.misses, streams, added);
 }
 
+// The cache's share for a round of `config`.
+double cache_fraction_of(const OffloadPrice& price, const SpecConfig& config) {
+    const auto own = config.enabled() ? price.drafter_fraction.find(mode_name(config.mode))
+                                      : price.drafter_fraction.end();
+    return own != price.drafter_fraction.end() ? own->second : price.cache_fraction;
+}
+
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
 // config {}): the verify's 1 + `drafted` rows, each drafter pass its own rows.
-double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
-                            const OffloadPrice& price, std::int32_t streams, double drafted) {
+double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, OffloadPrice price,
+                            std::int32_t streams, double drafted) {
+    price.cache_fraction = cache_fraction_of(price, config);
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
     double missed =
@@ -74,9 +82,14 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
     return missed / price.link_bytes_per_s;
 }
 
+// Not where every start holds all it routes to: nothing is missed then. One drafter's experts may
+// not fit where a plain start's do.
 bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
+    const bool misses =
+        price.cache_fraction < 1 ||
+        std::ranges::any_of(price.drafter_fraction, [](const auto& own) { return own.second < 1; });
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
-           price.link_bytes_per_s > 0 && price.cache_fraction < 1;
+           price.link_bytes_per_s > 0 && misses;
 }
 
 // The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
@@ -128,6 +141,20 @@ double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
     return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted);
 }
 
+double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
+                            const OffloadPrice& price, std::int32_t streams, double drafted) {
+    if (!offload_priced(facts, price)) { return 0; }
+    const PassFacts& verify = facts.target;
+    const double routed     = double(verify.experts_used) / double(verify.experts);
+    const double further = std::max(0.0, moe_call_spread(routed, 1.0 + kCopyRoundDrafts, streams) -
+                                             moe_call_spread(routed, 1.0 + drafted, streams));
+    const double lacks   = 1 - std::clamp(cache_fraction_of(price, config), 0.0, 1.0);
+    const double missed =
+        std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+                          price.misses.copy_share * std::pow(lacks, price.misses.copy_power));
+    return verify.expert_bytes * routed * further * missed / price.link_bytes_per_s;
+}
+
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
                           const OffloadPrice& price, const SelectOptions& options) {
     if (!offload_priced(facts, price)) { return false; }
@@ -148,83 +175,135 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         if (!here || *here <= 0) { return false; }
         units = plain / *here;
     }
-    for (auto& m : p.measurements) {
-        if (!step.contains(m.family)) { continue; }
-        const double drafted =
-            m.config.enabled() && m.rounds > 0 ? double(m.drafted) / double(m.rounds) : -1.0;
-        m.seconds += units * offload_round_seconds(facts, m.config, price, 1, drafted) *
-                     double(m.config.enabled() ? m.rounds : m.tokens);
-    }
-    // The joint verify's scale at C streams (R_1 / R_C, the load table's input) with the misses of
-    // C requests in both: their distinct experts grow with the requests, and so does the share the
-    // cache misses. Each configuration's drafted rows a round as the profile measured them (pooled
-    // over its sections); its depth where it measured none.
-    std::map<std::string, std::pair<double, double>> drafted_of;
+    // What the misses of one round take, in those seconds: its verify's 1 + `drafted` rows with
+    // `sides` side drafts beside them.
+    const auto missed = [&](const SpecConfig& config, std::int32_t streams, double drafted,
+                            std::int32_t sides = 0) {
+        return units * offload_round_seconds(facts, config, price, streams,
+                                             moe_chain_rows(drafted + sides, sides));
+    };
+    // Each configuration's drafted rows a round as the profile measured them (pooled over its
+    // sections); its depth where it measured none.
+    std::map<std::string, std::pair<double, double>> measured;
     for (const auto& m : p.measurements) {
         if (m.config.enabled() && m.rounds > 0) {
-            auto& d = drafted_of[m.config.label()];
+            auto& d = measured[m.config.label()];
             d.first += double(m.drafted);
             d.second += double(m.rounds);
         }
     }
-    // A round's price there is over what its columns add to the chain's tokens
-    // (Profile::round_price_one), and so are its misses.
-    const auto miss = [&](const SpecConfig& config, std::int32_t streams, double drafted) {
-        return units * offload_round_seconds(facts, config, price, streams, drafted) /
-               columns_served(p, config, streams).yield;
+    const auto drafted_of = [&](const SpecConfig& config) {
+        const auto d = measured.find(config.label());
+        return d != measured.end() ? d->second.first / d->second.second : double(config.k);
     };
-    for (auto& [label, by_streams] : p.joint_scale) {
+    const auto plain_step = [&](std::int32_t streams) {
+        const auto over = p.plain_step_scale.find(streams);
+        return plain * (streams > 1 && over != p.plain_step_scale.end() ? over->second : 1.0);
+    };
+    // The round of the chains alone without misses, by label and streams: a price holds the
+    // columns a server gives the round, over what they add to the chain's tokens
+    // (Profile::round_price_one). They are chosen anew below, for a side draft misses experts too.
+    std::map<std::string, std::map<std::int32_t, double>> chains;
+    for (const auto& [label, by_streams] : p.joint_scale) {
         const auto one = p.round_price_one.find(label);
         if (one == p.round_price_one.end() || one->second <= 0) { continue; }
         const SpecConfig config = SpecConfig::parse(label);
-        const auto measured     = drafted_of.find(label);
-        const double drafted    = measured != drafted_of.end() && measured->second.second > 0
-                                      ? measured->second.first / measured->second.second
-                                      : double(config.k);
-        const double r1 =
-            (one->second * plain + miss(config, 1, drafted)) / (plain + miss(SpecConfig{}, 1, 0));
+        const auto chain        = [&](std::int32_t streams, double round) {
+            const ColumnsServed columns = columns_served(p, config, streams);
+            chains[label][streams] = round * plain_step(streams) * columns.yield / columns.over;
+        };
+        chain(1, one->second);
+        for (const auto& [streams, scale] : by_streams) {
+            if (scale > 0) { chain(streams, one->second / scale); }
+        }
+    }
+    std::vector<ColumnsServed> was;
+    for (const auto& m : p.measurements) {
+        was.push_back(m.config.enabled() ? columns_served(p, m.config, 1, &m) : ColumnsServed{});
+    }
+    for (auto& [label, by_streams] : p.side_price) {
+        const SpecConfig config = SpecConfig::parse(label);
+        const double drafted    = drafted_of(config);
+        for (auto& [streams, over] : by_streams) {
+            const auto chain = chains[label].find(streams);
+            if (chain == chains[label].end()) { continue; }
+            const double alone = chain->second + missed(config, streams, drafted);
+            // Copies verify kCopyRoundDrafts drafts a row (priced_copy_tokens).
+            if (const auto wide = std::size_t(std::max(0, kCopyRoundDrafts - config.k));
+                wide > 0 && wide <= over.size()) {
+                const double further =
+                    units * offload_copy_seconds(facts, config, price, streams, drafted);
+                p.copy_price[label][streams] =
+                    (over[wide - 1] * chain->second + missed(config, streams, drafted) + further) /
+                    alone;
+            }
+            for (std::size_t i = 0; i < over.size(); ++i) {
+                over[i] = (over[i] * chain->second +
+                           missed(config, streams, drafted, static_cast<std::int32_t>(i) + 1)) /
+                          alone;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < p.measurements.size(); ++i) {
+        Measurement& m = p.measurements[i];
+        if (!step.contains(m.family)) { continue; }
+        if (!m.config.enabled()) {
+            m.seconds += double(m.tokens) * missed(m.config, 1, 0);
+            continue;
+        }
+        const double drafted =
+            m.rounds > 0 ? double(m.drafted) / double(m.rounds) : double(m.config.k);
+        const ColumnsServed columns = columns_served(p, m.config, 1, &m);
+        m.seconds = (m.seconds / was[i].over + double(m.rounds) * missed(m.config, 1, drafted)) *
+                    columns.over;
+        m.tokens = std::llround(double(m.tokens) * columns.yield / was[i].yield);
+    }
+    // The joint verify's scale at C streams (R_1 / R_C, the load table's input) with the misses of
+    // C requests in both: their distinct experts grow with the requests, and so does the share the
+    // cache misses.
+    for (auto& [label, by_streams] : p.joint_scale) {
+        const auto own = chains.find(label);
+        if (own == chains.end()) { continue; }
+        const SpecConfig config = SpecConfig::parse(label);
+        const double drafted    = drafted_of(config);
+        const auto alone        = [&](std::int32_t streams) {
+            return own->second.at(streams) + missed(config, streams, drafted);
+        };
+        const auto cost = [&](std::int32_t streams) {
+            const ColumnsServed columns = columns_served(p, config, streams);
+            return alone(streams) * columns.over / columns.yield /
+                   (plain_step(streams) + missed(SpecConfig{}, streams, 0));
+        };
         // A draft more decodes experts too, whose misses are in both rounds' price.
-        const auto next     = p.next_draft.find(label);
-        const auto one_more = [&](std::int32_t streams, double round) {
-            if (next == p.next_draft.end()) { return; }
-            const auto over = next->second.find(streams);
-            if (over == next->second.end()) { return; }
+        if (const auto next = p.next_draft.find(label); next != p.next_draft.end()) {
             SpecConfig longer = config;
             ++longer.k;
-            over->second = ((1.0 + over->second) * round + miss(longer, streams, drafted + 1.0)) /
-                               (round + miss(config, streams, drafted)) -
-                           1.0;
-        };
-        one_more(1, one->second * plain);
+            for (auto& [streams, over] : next->second) {
+                if (!own->second.contains(streams)) { continue; }
+                over = ((1.0 + over) * own->second.at(streams) +
+                        missed(longer, streams, drafted + 1.0)) /
+                           alone(streams) -
+                       1.0;
+            }
+        }
         // So does a column beside a chain that stopped itself.
         if (const auto stopped = p.stopped_price.find(label); stopped != p.stopped_price.end()) {
-            const ColumnsServed columns = columns_served(p, config, 1);
-            const double round          = one->second * plain * columns.yield / columns.over;
-            const auto missed           = [&](const SpecConfig& c, double verified) {
-                return units * offload_round_seconds(facts, c, price, 1, verified);
-            };
-            const double whole = round + missed(config, drafted);
             for (std::size_t k = 0; k < stopped->second.size(); ++k) {
                 SpecConfig chain = config;
                 chain.k          = static_cast<std::int32_t>(k) + 1;
                 for (std::size_t m = 0; m < stopped->second[k].size(); ++m) {
                     double& over = stopped->second[k][m];
-                    over         = (over * round +
-                            missed(chain, moe_chain_rows(double(k + 1 + m), double(m)))) /
-                           whole;
+                    over         = (over * own->second.at(1) +
+                            missed(chain, 1, double(chain.k), static_cast<std::int32_t>(m))) /
+                           alone(1);
                 }
             }
         }
+        const double one = cost(1);
         for (auto& [streams, scale] : by_streams) {
-            if (scale <= 0) { continue; }
-            const auto ps        = p.plain_step_scale.find(streams);
-            const double plain_c = plain * (ps != p.plain_step_scale.end() ? ps->second : 1.0);
-            one_more(streams, one->second / scale * plain_c);
-            const double rc = (one->second / scale * plain_c + miss(config, streams, drafted)) /
-                              (plain_c + miss(SpecConfig{}, streams, 0));
-            scale = r1 / rc;
+            if (scale > 0) { scale = one / cost(streams); }
         }
-        one->second = r1;
+        p.round_price_one.at(label) = one;
     }
     // Each depth weighed at its gain's mean over one to eight requests where that is above its
     // one-request gain (SelectOptions::load_mean): under offload a deeper verify's misses grow
