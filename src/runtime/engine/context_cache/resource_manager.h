@@ -409,10 +409,9 @@ public:
                         session_index_[*current_session_cell].owner_id == entry.id &&
                         session_index_[*current_session_cell].revision == entry.revision;
                     const auto add_candidate = [&](bool keeps_source, bool takes_checkpoint) {
-                        std::optional<AdmissionCandidate> plan =
-                            program.inspect_admission(prompt, base, *destination, &*entry.handle,
-                                                      nullptr, index.checkpoint, keeps_source,
-                                                      takes_checkpoint);
+                        std::optional<AdmissionCandidate> plan = program.inspect_admission(
+                            prompt, base, *destination, &*entry.handle, nullptr, index.checkpoint,
+                            keeps_source, takes_checkpoint);
                         if (!plan) { return true; }
                         const auto& identity = plan->identity_assessment();
                         if (plan->summary().reusable_prompt_tokens == 0 ||
@@ -448,7 +447,7 @@ public:
                     // Without room for both the request goes on in that state itself, and a third
                     // time begins at the anchor before the question.
                     const bool leaves_branch = index.checkpoint.kind == CheckpointKind::LongAnchor;
-                    const bool asks_again    = index.checkpoint.kind == CheckpointKind::TurnClosure ||
+                    const bool asks_again = index.checkpoint.kind == CheckpointKind::TurnClosure ||
                                             index.checkpoint.kind == CheckpointKind::ResponseReplay;
                     const bool fits = add_candidate(retain || leaves_branch, false);
                     if (!fits && !retain && (leaves_branch || asks_again)) {

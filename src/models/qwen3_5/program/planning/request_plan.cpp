@@ -508,13 +508,11 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
     return RequestBasePlan(std::move(base));
 }
 
-std::optional<AdmissionCandidate>
-ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
-                          const RequestBasePlan& base_plan, const SequenceState* source,
-                          const SharedPrefixState* shared_source,
-                          std::optional<runtime::CheckpointRef> checkpoint,
-                          bool must_retain_private_source, bool truncated_endpoint,
-                          bool takes_checkpoint) {
+std::optional<AdmissionCandidate> ProgramImpl::inspect_lane(
+    std::uint32_t lane, const PreparedPromptData& prompt, const RequestBasePlan& base_plan,
+    const SequenceState* source, const SharedPrefixState* shared_source,
+    std::optional<runtime::CheckpointRef> checkpoint, bool must_retain_private_source,
+    bool truncated_endpoint, bool takes_checkpoint) {
     if (lane >= max_concurrency) { throw std::out_of_range("request lane is out of range"); }
     const RequestControl& request = requests[lane];
     if (request.lifecycle != Lifecycle::Empty) {

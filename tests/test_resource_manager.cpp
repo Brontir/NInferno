@@ -1330,7 +1330,7 @@ public:
     std::vector<ContextTransferObservation> transfer_observations;
 
     std::uint64_t admission_inspections       = 0;
-    std::uint64_t checkpoint_takeovers        = 0; // inspections that take the question's end
+    std::uint64_t checkpoint_takeovers              = 0; // inspections that take the question's end
     std::uint64_t pressure_planning_sessions  = 0;
     std::uint64_t pressure_target_assessments = 0;
     std::uint64_t start_calls                 = 0;

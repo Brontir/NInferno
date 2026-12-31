@@ -235,11 +235,12 @@ std::vector<float> Program::causal_score(PreparedPrompt&& prompt, std::uint32_t 
                                detail);
 }
 
-std::optional<AdmissionCandidate> Program::inspect_admission(
-    const PreparedPrompt& prompt, const RequestBasePlan& base, runtime::LaneId destination,
-    const ContinuationHandle* source, const SharedPrefixHandle* shared_source,
-    std::optional<runtime::CheckpointRef> checkpoint, bool must_retain_private_source,
-    bool takes_checkpoint) {
+std::optional<AdmissionCandidate>
+Program::inspect_admission(const PreparedPrompt& prompt, const RequestBasePlan& base,
+                           runtime::LaneId destination, const ContinuationHandle* source,
+                           const SharedPrefixHandle* shared_source,
+                           std::optional<runtime::CheckpointRef> checkpoint,
+                           bool must_retain_private_source, bool takes_checkpoint) {
     return impl_->inspect_admission(PreparedPromptAccess::view(prompt), base, destination, source,
                                     shared_source, checkpoint, must_retain_private_source, false,
                                     takes_checkpoint);
