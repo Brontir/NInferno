@@ -1,11 +1,14 @@
 // Generic MoE grouped GEMM, ggml_q5_1 weights: every compiled schedule and stage.
 #define NINFERNO_MOE_HALVES
-#include "ops/moe/moe_gemm.cuh"
+#include "ops/moe/moe_step_tile.cuh"
 
 namespace ninferno::ops::detail::moe {
 
 void launch_gemm_ggml_q51(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                         cudaStream_t stream) {
+    if (launch_step_tile<StepDecoder<generic::GgmlQ51Decoder>, kStepGateUp | kStepUp | kStepDown>(
+            stage, schedule, args, grid, stream))
+        return;
     launch_moe<generic::GgmlQ51Decoder>(stage, schedule, args, grid, stream);
 }
 

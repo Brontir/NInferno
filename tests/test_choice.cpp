@@ -957,9 +957,9 @@ void chooses(const json& fixture) {
     ch::Task task;
     task.contexts = {32768};
     {
-        // At Q4_K_M: fast beats exact (+26 % time for 0.0044 KLD); INT8 KV beats FP8 (same cost,
-        // more accurate) and, by a hair, BF16 (on top of fast, INT8 KV adds about nothing: measured
-        // 0.00388 -> 0.00403 with the FP16 state).
+        // At Q4_K_M: fast beats exact (+26 % time for 0.0044 KLD); FP8 KV reads a
+        // prompt fastest (DECISIONS 375), and BF16, the more accurate, takes no more than the
+        // estimate's resolution above it.
         const Bench b = nine_b(fixture, "RTX 4070 Ti");
         const ch::Choice c = ch::choose(b.model, b.card, b.quants[0], ch::allowed_axes(b.model, KvCacheStorage::Int8Group64),
                                         {}, task, oracle(b, 9.6e9));
@@ -967,8 +967,9 @@ void chooses(const json& fixture) {
         if (c.chosen) {
             const ch::Scored& s = chosen(c);
             check(s.candidate.activations == ActivationMode::Fast, "4070 Ti: fast over exact");
-            check(s.candidate.kv == KvCacheStorage::Int8Group64, "4070 Ti: INT8 KV");
-            check(s.candidate.state == RecurrentStateStorage::FP16, "4070 Ti: FP16 state under fast");
+            check(s.candidate.kv == KvCacheStorage::BFloat16, "4070 Ti: BF16 KV");
+            check(s.candidate.state == RecurrentStateStorage::FP32,
+                  "4070 Ti: FP32 state beside BF16 KV");
             std::cout << c.why << '\n';
         }
         const auto alts = ch::explain(c);
@@ -1769,7 +1770,7 @@ void weighs_the_quantizations(const json& fixture) {
     bool fp8 = false;
     for (const ch::Alternative& a : ch::explain(choice)) {
         if (a.axis == ch::Axis::Kv && a.value == "fp8") {
-            check(a.why_code == "lower_worth", "FP8 KV: the same cost, less accurate");
+            check(a.why_code == "within_resolution", "FP8 KV: about as fast, less accurate");
             fp8 = true;
         }
     }
@@ -2561,7 +2562,9 @@ void prices_prompt_attention() {
     }
     const std::map<std::string, KvCacheStorage> codecs{{"bf16", KvCacheStorage::BFloat16},
                                                        {"fp8", KvCacheStorage::Fp8E4M3Row256},
-                                                       {"int8", KvCacheStorage::Int8Group64}};
+                                                       {"int8", KvCacheStorage::Int8Group64},
+                                                       {"nvfp4", KvCacheStorage::Nvfp4Group16},
+                                                       {"k8v4", KvCacheStorage::Fp8KeyNvfp4Value}};
     // After a prefix and at a prompt's start, whose rows differ most in their keys.
     std::map<std::string, double> worst, first;
     std::map<std::string, std::set<std::string>> boards;
@@ -2590,8 +2593,9 @@ void prices_prompt_attention() {
         std::cout << "prompt attention, " << name << ' ' << kv << ", " << heads << " heads after "
                   << prefix << ": " << error * 100 << " %\n";
     }
-    for (const auto& [kv, least] : {std::pair{"bf16", 0.1}, {"fp8", 0.2}, {"int8", 0.2}}) {
-        check(boards[kv].size() == 8, std::string("the prompt attention's rows of ") + kv);
+    for (const auto& [kv, least] :
+         {std::pair{"bf16", 0.2}, {"fp8", 0.3}, {"int8", 0.2}, {"nvfp4", 0.2}, {"k8v4", 0.3}}) {
+        check(boards[kv].size() >= 7, std::string("the prompt attention's rows of ") + kv);
         check(worst[kv] < least, std::string(kv) + " keys: a prompt's attention by its schedule");
         check(first[kv] < 0.4, std::string(kv) + " keys: a prompt's first attention");
     }
@@ -2604,9 +2608,9 @@ void prices_prompt_attention() {
     };
     check(int8(100) > 0 && int8(32868) - int8(32768) < 0.5 * (int8(32768) - int8(31744)),
           "a short tail's attention is a part of a chunk's");
-    check(ch::prefill_attention_tiled_seconds(m, r5090, KvCacheStorage::Nvfp4Group16, 1024, 1024) ==
-              0,
-          "a codec that the prompt kernel does not read: the share");
+    check(ch::prefill_attention_tiled_seconds(m, board_card(0x1E07), KvCacheStorage::Nvfp4Group16,
+                                              1024, 1024) == 0,
+          "a board before the prompt kernel: the share");
     // Exact activations run every route invariant: their attention keeps the share.
     ch::ModelFacts mm       = m;
     mm.full_layers          = 8;

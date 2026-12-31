@@ -115,6 +115,12 @@ void refuse_pins_off_device(const MaintainerOptions& m) {
 DeviceContext initialize_device(const EngineOptions& options, ProcessOptionsLease& lease) {
     StartupPhaseScope phase(options.startup_observer, StartupPhase::CudaInitialize);
     DeviceContext device(options.device, options.pacing.cuda_sync);
+    // The automatic wait: a CPU quota stops a thread that sleeps as well, so there the probes of
+    // RoundPacing choose.
+    if (options.pacing.cuda_sync == CudaSyncSchedule::Spin &&
+        options.pacing.wait == DecodeWait::Auto && !read_host_cpu_quota().set()) {
+        device.sleep_while_cores_are_busy();
+    }
     refuse_pins_off_device(options.maintainer);
     apply_maintainer_options(options.maintainer, device, lease.first());
     lease.applied();

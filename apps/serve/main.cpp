@@ -498,6 +498,7 @@ int run(int argc, char** argv) {
                     logger->info("choice | speculation: plain decode, the configuration choice's");
                 } else {
                     options.speculation_mode = axes->drafter;
+                    options.plain_axes       = axes->plain;
                 }
             }
         }

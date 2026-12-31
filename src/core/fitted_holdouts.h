@@ -244,7 +244,8 @@ inline constexpr FittedHoldout kRouteCostHoldouts[] = {
 
 // The prompt attention's schedule and its price, three codecs of one script: its --holdout line.
 inline constexpr std::string_view kPromptAttentionHeldOut =
-    "rms bf16 6.6 % and 0.1, fp8 7.6 % and 0.2, int8 9.3 % and 0.2";
+    "rms bf16 8.1 % and 0.6, fp8 7.7 % and 0.5, int8 7.1 % and 0.2, nvfp4 8.1 % and 0.5, k8v4 8.7 "
+    "% and 0.8";
 inline constexpr std::string_view kPromptAttentionFit =
     "tools/fits/prefill/fit_prompt_attention.py (DECISIONS 146)";
 inline constexpr Holdout h_prompt_schedule = Holdout::checked(
@@ -255,16 +256,18 @@ inline constexpr Holdout h_prompt_schedule = Holdout::checked(
     kPromptAttentionHeldOut, kPromptAttentionFit,
     "it picks one of the schedules that give the same bytes");
 // Qwen4's sparse attention in a prompt, the keys of each kernel's rows: its script's --holdout
-// line. The 51 % are one call; the other pairs lie within 6.
+// line. The 52 % are one call; the other pairs lie within 6.
 inline constexpr Holdout h_qwen4_prompt = Holdout::checked(
     "one layer's calls of 1024 and 4096 tokens over BF16, FP8 and INT8 keys after 2K to 61K on "
     "seven boards, the figures one for all",
     "each board by the fit of the others", "the error of a call's time",
-    "at most bf16 mask 28 %, bf16 pairs 51 %, fp8 mask 29 %, int8 rows 23 %, union of eight 18 %",
+    "at most bf16 mask 31 %, bf16 pairs 50 %, fp8 mask 27 %, int8 rows 23 %, union of eight 18 %",
     "tools/fits/prefill/fit_qwen4_prompt.py (DECISIONS 348)");
 inline constexpr Holdout h_prompt_half = Holdout::none(
-    "`half`: a sweep of CTAs of half the height against one of full ones: 65 and 66 % of a CTA's "
-    "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
+    "`half`: a sweep of CTAs of half the height against one of full ones: 65 % of a CTA's time "
+    "over "
+    "every format; `few_alone`: a CTA of 64 rows with an SM to itself, 40 to 50 % by the error of "
+    "BF16's calls on seven boards: 45",
     "one figure for every board: none left out", "prompt/schedule.h at CausalPromptCtas",
     "it picks one of the schedules that give the same bytes");
 
@@ -795,6 +798,8 @@ inline constexpr FittedHoldout kKernelHoldouts[] = {
     {kPromptSchedule, "kBf16PromptCtas", h_prompt_half},
     {kPromptSchedule, "kFp8PromptCtas", h_prompt_half},
     {kPromptSchedule, "kInt8PromptCtas", h_prompt_half},
+    {kPromptSchedule, "kNvfp4PromptCtas", h_prompt_half},
+    {kPromptSchedule, "kK8v4PromptCtas", h_prompt_half},
     {kRope, "kLargeBlockMaxTokens",
      Holdout::none("the RTX 5090 (its wave, 170 SMs x six CTAs: 1020) and the RTX 5080 (the "
                    "256-thread block equal or faster through 1020 tokens)",

@@ -892,6 +892,7 @@ public:
                 throw std::invalid_argument(
                     "media live-byte capacity cannot hold the maximum supported Vision prompt");
             }
+            resumable_media_bytes = (options.media_live_bytes - minimum_live) / kMaximumConcurrency;
             media_cache = std::make_shared<fi::MediaPreprocessCache>(
                 options.media_cache_bytes, options.media_live_bytes,
                 options.media_preprocess_threads, static_cast<std::size_t>(minimum_live));
@@ -997,6 +998,7 @@ public:
     std::shared_ptr<const OutputConventions> output;
     fi::ProcessorOptions processor;
     std::shared_ptr<fi::MediaPreprocessCache> media_cache;
+    std::size_t resumable_media_bytes = 0; // of one prompt (Frontend::resumable)
     // What earlier prompts of this model had tokenized, for those that carry it again.
     const std::unique_ptr<text::EncodedRuns> encoded_runs = std::make_unique<text::EncodedRuns>();
     const std::unique_ptr<fi::ConversationDates> conversation_dates =
@@ -1373,8 +1375,13 @@ MediaCacheSummary Frontend::media_cache_summary() const {
     };
 }
 
-bool Frontend::resumable(const PreparedPrompt& prompt) {
-    return !PreparedPromptAccess::view(prompt).has_media();
+bool Frontend::resumable(const PreparedPrompt& prompt) const {
+    std::size_t bytes = 0;
+    for (const auto& payload : PreparedPromptAccess::view(prompt).media_payloads) {
+        if (!payload) { return false; } // its pixels are gone
+        bytes += payload->span().size_bytes();
+    }
+    return bytes <= impl_->resumable_media_bytes;
 }
 
 PreparedPrompt Frontend::copy(const PreparedPrompt& prompt) {
