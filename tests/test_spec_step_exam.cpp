@@ -37,6 +37,7 @@
 #include "core/format_facts.h"
 #include "core/machine_facts.h"
 #include "spec/analyzer_price.h"
+#include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "spec/registry.h"
 #include "spec/round_cost.h"
@@ -81,6 +82,7 @@ void expect(bool ok, const std::string& what) {
 // aside: the dispatch knows the calls of the boards it is built for best (route_query). Under
 // "steady exact" are the light formats at 16 bits, whose price is that much too low.
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
+constexpr double kMissRefitGain = 1.0;                   // the misses spread by 17 %
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
 
@@ -859,6 +861,128 @@ void exam_spread(bool full) {
            "core/fitted_holdouts.h)");
 }
 
+// The share of a call's experts the offload's cache misses
+// (tests/fixtures/round_cost/expert_misses.json), against spec/offload_price.h: one constant, the
+// powers of the requests and the rows, and a power of what the cache lacks for each model type.
+struct MissCell {
+    std::string type, start; // the model type; the server's start the cell is of
+    double held = 0, missed = 0;
+    std::int32_t streams = 1, rows = 1;
+};
+
+struct MissLaw {
+    double miss = sp::kOffloadMiss, streams = sp::kOffloadMissStreams, rows = sp::kOffloadMissRows;
+    std::map<std::string, double> power;
+
+    [[nodiscard]] double off(const MissCell& c) const {
+        const auto own = power.find(c.type);
+        return std::log(c.missed / miss) -
+               (own != power.end() ? own->second : sp::kOffloadMissPower) * std::log(1 - c.held) -
+               streams * std::log(double(c.streams)) - rows * std::log(double(c.rows));
+    }
+};
+
+double rms(const std::vector<MissCell>& cells, const MissLaw& law) {
+    double sum = 0;
+    for (const auto& c : cells) { sum += law.off(c) * law.off(c); }
+    return cells.empty() ? 0 : 100 * std::sqrt(sum / double(cells.size()));
+}
+
+// Least squares on the logarithms, every model type of the same weight.
+MissLaw fit_misses(const std::vector<MissCell>& cells) {
+    std::map<std::string, std::size_t> column, count;
+    for (const auto& c : cells) {
+        column.try_emplace(c.type, 3 + column.size());
+        ++count[c.type];
+    }
+    const std::size_t n = 3 + column.size();
+    std::vector<std::vector<double>> m(n, std::vector<double>(n + 1, 0));
+    for (const auto& c : cells) {
+        std::vector<double> x(n + 1, 0);
+        x[0]                 = 1;
+        x[1]                 = std::log(double(c.streams));
+        x[2]                 = std::log(double(c.rows));
+        x[column.at(c.type)] = std::log(1 - c.held);
+        x[n]                 = std::log(c.missed);
+        for (std::size_t a = 0; a < n; ++a) {
+            for (std::size_t b = 0; b <= n; ++b) { m[a][b] += x[a] * x[b] / double(count[c.type]); }
+        }
+    }
+    for (std::size_t a = 0; a < n; ++a) {
+        std::size_t pivot = a;
+        for (std::size_t b = a + 1; b < n; ++b) {
+            if (std::abs(m[b][a]) > std::abs(m[pivot][a])) { pivot = b; }
+        }
+        std::swap(m[a], m[pivot]);
+        for (std::size_t b = 0; b < n; ++b) {
+            if (b == a || m[a][a] == 0) { continue; }
+            const double by = m[b][a] / m[a][a];
+            for (std::size_t c = a; c <= n; ++c) { m[b][c] -= by * m[a][c]; }
+        }
+    }
+    const auto at = [&](std::size_t a) { return m[a][n] / m[a][a]; };
+    MissLaw law{.miss = std::exp(at(0)), .streams = at(1), .rows = at(2), .power = {}};
+    for (const auto& [type, a] : column) { law.power[type] = at(a); }
+    return law;
+}
+
+void exam_misses(bool full) {
+    std::vector<MissCell> cells;
+    std::set<std::string> starts;
+    MissLaw shipped_law;
+    const auto counted = fixture("expert_misses.json");
+    for (const auto& row : counted.at("rows")) {
+        MissCell c{.type    = row.at("type").get<std::string>(),
+                   .start   = {},
+                   .held    = row.at("held").get<double>(),
+                   .missed  = row.at("missed").get<double>(),
+                   .streams = row.at("streams").get<std::int32_t>(),
+                   .rows    = row.at("rows").get<std::int32_t>()};
+        c.start = row.at("model").get<std::string>() + " " + std::to_string(c.held) + " " +
+                  std::to_string(c.rows);
+        starts.insert(c.start);
+        shipped_law.power[c.type] = sp::offload_miss_power(c.type);
+        cells.push_back(std::move(c));
+    }
+    const MissLaw best   = fit_misses(cells);
+    const double shipped = rms(cells, shipped_law), refit = rms(cells, best);
+    double unseen = 0;
+    for (const auto& start : starts) {
+        std::vector<MissCell> own, others;
+        for (const auto& c : cells) { (c.start == start ? own : others).push_back(c); }
+        const double out = rms(own, fit_misses(others));
+        unseen += out * out * double(own.size());
+    }
+    unseen = std::sqrt(unseen / double(cells.size()));
+    std::printf("the experts a call misses, %zu cells of %zu starts: %.1f %% off, %.1f %% at a refit "
+                "(kOffloadMiss %.3f, kOffloadMissStreams %.3f, kOffloadMissRows %.3f), %.1f %% for a "
+                "start left out of it\n",
+                cells.size(), starts.size(), shipped, refit, best.miss, best.streams, best.rows,
+                unseen);
+    for (const auto& [type, power] : best.power) {
+        double sum = 0;
+        int n      = 0;
+        for (const auto& c : cells) {
+            if (c.type == type) {
+                sum += shipped_law.off(c);
+                ++n;
+            }
+        }
+        if (full) {
+            std::printf("  %-20s power %.2f at a refit, %.2f shipped, %d cells %+.0f %% on the mean\n",
+                        type.c_str(), power, shipped_law.power.at(type), n, 100 * sum / n);
+        }
+        expect(std::abs(sum / n) < 0.12, "the misses of " + type + " are not its power's");
+    }
+    expect(shipped - refit < kMissRefitGain,
+           "the constants of spec/offload_price.h are not these cells' fit (--fit prints it)");
+    const double recorded =
+        std::atof(std::string(ninferno::fitted::h_offload_misses.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of the experts a call misses states another error "
+           "(h_offload_misses, core/fitted_holdouts.h)");
+}
+
 } // namespace
 
 // The experts side drafts add to a call (tests/fixtures/round_cost/expert_sides.json), over those
@@ -1210,6 +1334,7 @@ int main(int argc, char** argv) {
     exam_launches(full);
     exam_spread(full);
     exam_side_rows();
+    exam_misses(full);
     exam_activations();
     exam_widths();
     exam_formats();

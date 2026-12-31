@@ -5,14 +5,15 @@ and the joint verify's gains at four requests, the numbers the test expects. Rer
 change to the law's constants and copy its output into the test (never type them by hand)."""
 import math
 def spread(used, E, rows, C): u=used/E; v=min(0.99,0.719*u**0.577); n=C*(1+0.649*max(0,rows-1)); return (1-(1-v)**n)/v
-def share(c, u, C, rows, j=False): return 0 if c>=1 else min(1, (1.177 if j else 1)*0.377*(1-c)**2.883*(32*u)**0.477*C**0.336*rows**0.148)
-def callbytes(xb, E, used, rows, C, c, j=False): s=spread(used,E,rows,C); return xb/E*used*s*share(c,used/E,C,rows,j)
+A,POWER,STREAMS,ROWS=0.45,2.42,0.32,0.243 # src/spec/offload_price.h kOffloadMiss, kOffloadMissPower, kOffloadMissStreams, kOffloadMissRows
+def share(c, C, rows): return 0 if c>=1 else min(1, A*(1-c)**POWER*C**STREAMS*rows**ROWS)
+def callbytes(xb, E, used, rows, C, c): s=spread(used,E,rows,C); return xb/E*used*s*share(c,C,rows)
 T=dict(b=1.6e9,p=2.8e9,xb=21.15e9,xp=32.2e9,E=256,u=8); M=dict(xb=0.53e9,E=256,u=8)
 plain=3.7e-3 # the test's plain step, in this card's seconds
 def miss_s(k, C, c, link, drafted=None):
     d=k if drafted is None else drafted
-    m=callbytes(T['xb'],T['E'],T['u'],1+d if k>0 else 1,C,c,k>0)
-    if k>0: m+=k*callbytes(M['xb'],M['E'],M['u'],1,C,c,True)
+    m=callbytes(T['xb'],T['E'],T['u'],1+d if k>0 else 1,C,c)
+    if k>0: m+=k*callbytes(M['xb'],M['E'],M['u'],1,C,c)
     return m/link
 rows={0:(1,1),1:(1.75,1.15),2:(2.27,1.25),3:(2.59,1.35)}
 for c in (0.416,0.9,1.0):

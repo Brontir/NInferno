@@ -33,22 +33,21 @@ int main() {
     // step of 900 kernels. Depths 1-3 measured as a near-full cache runs them (d3 best).
     {
         using namespace ninferno::spec;
-        expect(std::abs(offload_miss_share(0.416) - 0.377 * std::pow(0.584, 2.883)) < 1e-12 &&
+        const double share = offload_miss_share(0.416);
+        expect(std::abs(share - kOffloadMiss * std::pow(0.584, kOffloadMissPower)) < 1e-12 &&
                    offload_miss_share(1.0) == 0 &&
-                   std::abs(offload_miss_share(-1) - 0.377) < 1e-12 &&
-                   offload_miss_share(0.0, 1.0 / 32, 64, 4) == 1.0,
-               "offload miss share: 0.377 (1 - c)^2.883 over a clamped fraction, at most 1");
-        expect(std::abs(offload_miss_share(0.416, 1.0 / 32, 4) / offload_miss_share(0.416) -
-                        std::pow(4.0, 0.336)) < 1e-12 &&
-                   std::abs(offload_miss_share(0.416, 1.0 / 32, 1, 4) / offload_miss_share(0.416) -
-                            std::pow(4.0, 0.148)) < 1e-12 &&
-                   std::abs(offload_miss_share(0.416, 1.0 / 16) / offload_miss_share(0.416) -
-                            std::pow(2.0, 0.477)) < 1e-12,
-               "more requests, more rows, or a model routing to more experts: more misses");
-        expect(std::abs(offload_miss_share(0.416, 1.0 / 32, 1, 2, true) /
-                            offload_miss_share(0.416, 1.0 / 32, 1, 2) -
-                        1.177) < 1e-12,
-               "a drafter reading routed experts of its own: 1.177x the trunk's share");
+                   std::abs(offload_miss_share(-1) - kOffloadMiss) < 1e-12 &&
+                   offload_miss_share(0.0, kOffloadMissPower, 64, 4) == 1.0,
+               "offload miss share: a power of what the cache lacks, over a clamped fraction, at "
+               "most 1");
+        expect(std::abs(offload_miss_share(0.416, kOffloadMissPower, 4) / share -
+                        std::pow(4.0, kOffloadMissStreams)) < 1e-12 &&
+                   std::abs(offload_miss_share(0.416, kOffloadMissPower, 1, 4) / share -
+                            std::pow(4.0, kOffloadMissRows)) < 1e-12,
+               "more requests or more rows: more misses");
+        expect(offload_miss_power("qwen4_moe_text") > offload_miss_power("nemotron_h") &&
+                   offload_miss_power("nobody_counted") == kOffloadMissPower,
+               "a model's own power, the common one for a model nobody counted");
         const PassFacts routed{0, 0, 1e9, 1e9, 256, 8, {}};
         const double v = 0.719 * std::pow(8.0 / 256, 0.577);
         expect(std::abs(offload_call_spread(routed, 1, 1) - 1) < 1e-12 &&
@@ -130,7 +129,7 @@ int main() {
                 return m->tokens_per_round() / joint.round_price_one.at(label) *
                        joint.joint_scale.at(label).at(4);
             };
-            // tools/spec/offload_law_mirror.py: 1.002, 1.011, 0.966. Four requests' misses grow
+            // tools/spec/offload_law_mirror.py: 1.056, 1.026, 0.957. Four requests' misses grow
             // less with the depth than one's (RTX 4090 6 GiB served, a d3 call's misses over a
             // plain one's: 3.7 at C1, 3.2 at C4), so the price moves the joint scales less than the
             // one-request gains.
@@ -139,8 +138,8 @@ int main() {
                    "offload-priced load bounds keep a depth only at a 10 % gain");
             expect(joint.load_cap == cap && Profile{}.load_cap.empty(),
                    "the bounds without the offload cap those with it");
-            expect(joint.joint_scale != before && std::abs(g1 - 1.002) < 0.01 &&
-                       std::abs(g2 - 1.011) < 0.01 && std::abs(g3 - 0.966) < 0.01,
+            expect(joint.joint_scale != before && std::abs(g1 - 1.056) < 0.01 &&
+                       std::abs(g2 - 1.026) < 0.01 && std::abs(g3 - 0.957) < 0.01,
                    "the misses of four requests price the joint verify as the mirror does: got " +
                        std::to_string(g1) + " " + std::to_string(g2) + " " + std::to_string(g3));
             // Where rounds choose their columns a round's price is over what they add to its tokens
@@ -167,6 +166,27 @@ int main() {
                             joint.joint_scale.at(label).at(4)) < 1e-9;
             }
             expect(same, "a round's misses are over what its columns yield, as its price is");
+        }
+        // A drafter whose weights and experts take the cache's room (OffloadPrice::plain_fraction):
+        // chosen where a start without it would cache no more, plain decode where the room it
+        // takes costs one to eight requests more than its drafts bring.
+        {
+            const auto chosen = [&](double plain_fraction, std::int32_t streams) {
+                Profile p          = profile_of();
+                p.joint_scale      = {{"mtp:1", {{2, 0.95}, {4, 0.85}, {8, 0.75}}},
+                                      {"mtp:2", {{2, 0.93}, {4, 0.80}, {8, 0.70}}},
+                                      {"mtp:3", {{2, 0.90}, {4, 0.75}, {8, 0.65}}}};
+                p.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+                p.plain_step_scale = {{2, 1.2}, {4, 1.5}, {8, 2.0}};
+                OffloadPrice at    = price;
+                at.plain_fraction  = plain_fraction;
+                at.streams         = streams;
+                (void)price_expert_offload(p, facts, card, at);
+                return p.overall.config.enabled();
+            };
+            expect(chosen(0, 8) && chosen(0.416, 8), "no room taken: the drafter stays");
+            expect(!chosen(0.65, 8) && !chosen(0.65, 1),
+                   "a start without the drafter holds half as many experts again: plain decode");
         }
         // A depth weighed over the served requests (SelectOptions::load_mean, #1570): mtp:2 gains
         // 1.016 at one request, under the 3 % plain decode needs, and 1.2x that on average over

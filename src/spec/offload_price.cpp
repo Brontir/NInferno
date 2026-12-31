@@ -4,10 +4,14 @@
 #include "spec/pairs.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace ninferno::spec {
 
@@ -19,27 +23,43 @@ double offload_call_spread(const PassFacts& pass, double rows, std::int32_t stre
     return pool >= 1 ? 1.0 : (1 - std::pow(1 - pool, n)) / pool;
 }
 
-double offload_miss_share(double cache_fraction, double routed, std::int32_t streams, double rows,
-                          bool drafter_experts) noexcept {
+double offload_miss_power(std::string_view model_type) noexcept {
+    // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
+    constexpr std::array<std::pair<std::string_view, double>, 6> kPowers{{
+        {"gemma4_text", 2.5},
+        {"inkling2_text", 2.5},
+        {"moe_decoder", 1.67},
+        {"nemotron_h", 1.47},
+        {"qwen3_5_moe_text", 2.34},
+        {"qwen4_moe_text", 2.93},
+    }};
+    for (const auto& [type, power] : kPowers) {
+        if (type == model_type) { return power; }
+    }
+    return kOffloadMissPower;
+}
+
+double offload_miss_share(double cache_fraction, double power, std::int32_t streams,
+                          double rows) noexcept {
     const double c = std::clamp(cache_fraction, 0.0, 1.0);
     if (c >= 1) { return 0; }
-    return std::min(1.0,
-                    0.377 * std::pow(1 - c, 2.883) * std::pow(std::max(1e-6, 32 * routed), 0.477) *
-                        std::pow(double(std::max(1, streams)), 0.336) *
-                        std::pow(std::max(1.0, rows), 0.148) * (drafter_experts ? 1.177 : 1.0));
+    return std::min(1.0, kOffloadMiss * std::pow(1 - c, power) *
+                             std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+                             std::pow(std::max(1.0, rows), kOffloadMissRows));
 }
 
 namespace {
 
 // The bytes one call of `pass` reads over PCIe: its distinct experts (offload_call_spread) times
-// the share the cache misses of them, at the pass's bytes an expert.
+// the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
+// of a drafter's experts as of the target's.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
-                          double cache_fraction, bool drafter_experts) {
+                          const OffloadPrice& price) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
     return pass.expert_bytes * routed * offload_call_spread(pass, rows, streams) *
-           offload_miss_share(cache_fraction, routed, streams, rows, drafter_experts);
+           offload_miss_share(price.cache_fraction, price.miss_power, streams, rows);
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
@@ -48,22 +68,57 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
                             const OffloadPrice& price, std::int32_t streams, double drafted) {
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
-    // A drafter reading routed experts of its own shares the cache with the trunk's layers.
-    const bool drafter_experts = d != facts.drafters.end() && d->second.pass.experts > 0 &&
-                                 d->second.pass.experts_used > 0 && d->second.pass.expert_bytes > 0;
-    double missed = offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams,
-                                       price.cache_fraction, drafter_experts);
+    double missed =
+        offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams, price);
     if (d != facts.drafters.end()) {
         const int passes = d->second.per_draft ? config.k : 1;
-        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams,
-                                              price.cache_fraction, drafter_experts);
+        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price);
     }
     return missed / price.link_bytes_per_s;
 }
 
 bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
     return facts.target.experts > 0 && facts.target.expert_bytes > 0 &&
-           price.link_bytes_per_s > 0 && offload_miss_share(price.cache_fraction) > 0;
+           price.link_bytes_per_s > 0 && price.cache_fraction < 1;
+}
+
+// The rate of a start that drafts by `p`, under its load bounds, over that of one without the
+// drafter and with the cache it leaves (OffloadPrice::plain_fraction): the mean of one, two, four
+// and eight requests as far as the server takes them, the loads the pool rule weighs. `plain`: a
+// plain step without misses in the profile's seconds; `units`: those seconds over this card's.
+double drafter_start_gain(const Profile& p, const RoundFacts& facts, const OffloadPrice& price,
+                          double plain, double units) {
+    OffloadPrice alone    = price;
+    alone.cache_fraction  = price.plain_fraction;
+    const auto load       = facts_load(p);
+    double sum            = 0;
+    int loads             = 0;
+    for (const std::int32_t streams : {1, 2, 4, 8}) {
+        if (streams > std::max(1, price.streams)) { break; }
+        const auto over = p.plain_step_scale.find(streams);
+        if (streams > 1 && over == p.plain_step_scale.end()) { continue; }
+        const double step = plain * (streams > 1 ? over->second : 1.0);
+        SpecConfig runs   = p.overall.config;
+        for (const LoadBound& b : load) {
+            if (b.lanes <= streams) { runs.k = std::min(p.overall.config.k, b.depth); }
+        }
+        double gain = 1;
+        if (runs.k > 0) {
+            const auto one   = measured_gain(p, runs, std::nullopt);
+            const auto scale = p.joint_scale.find(runs.label());
+            double joint     = 1;
+            if (streams > 1 && scale != p.joint_scale.end() && scale->second.contains(streams)) {
+                joint = scale->second.at(streams);
+            }
+            if (one) { gain = *one * joint; }
+        }
+        const auto step_with = [&](const OffloadPrice& at) {
+            return step + units * offload_miss_seconds(facts, SpecConfig{}, at, streams, 0);
+        };
+        sum += gain * step_with(alone) / step_with(price);
+        ++loads;
+    }
+    return loads > 0 ? sum / loads : 1.0;
 }
 
 } // namespace
@@ -195,6 +250,20 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     p.served.reset();
     p.portable.reset();
     select(p, served);
+    if (p.overall.config.enabled() && price.plain_fraction > price.cache_fraction &&
+        drafter_start_gain(p, facts, price, plain, units) < 1) {
+        served.min_gain = std::numeric_limits<double>::infinity();
+        p.served.reset();
+        p.portable.reset();
+        p.fit_fallback.reset();
+        select(p, served);
+        for (auto& drafter : p.drafters) {
+            if (drafter.status == "rejected") {
+                drafter.reason = "a start without it serves one to eight requests faster: its "
+                                 "weights and experts take the expert cache's room";
+            }
+        }
+    }
     // The fit fallback's cached speed and floor (gain_of prefers them to the measurements) from
     // the priced measurements too; one the profile did not measure keeps no cached speed, so its
     // gain is the priced measurements' (measured_gain).

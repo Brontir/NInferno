@@ -7,8 +7,20 @@
 #include "spec/round_cost.h"
 
 #include <cstdint>
+#include <string_view>
 
 namespace ninferno::spec {
+
+// The miss law's constants (offload_miss_share).
+inline constexpr double kOffloadMiss        = 0.45;
+inline constexpr double kOffloadMissPower   = 2.42; // of a model never counted
+inline constexpr double kOffloadMissStreams = 0.32;
+inline constexpr double kOffloadMissRows    = 0.243;
+
+// How fast a model's misses fall as the cache holds more of its experts: how much its layers have
+// favourites. The model's own, counted once for its model type on any board; kOffloadMissPower for
+// another.
+[[nodiscard]] double offload_miss_power(std::string_view model_type) noexcept;
 
 // The expert offload (EngineOptions::expert_offload, #1570): a round's routed experts that the
 // Device cache does not hold are copied over PCIe first, at the link's rate, not read at DRAM's.
@@ -17,18 +29,20 @@ namespace ninferno::spec {
 struct OffloadPrice {
     double cache_fraction   = 0; // the Device cache's slots over the routed experts (0..1)
     double link_bytes_per_s = 0; // core::pcie_copy_bytes_per_s of the board's link
+    double miss_power       = kOffloadMissPower; // the model's (offload_miss_power)
+    // The same share of a start without the drafter, whose weights and experts leave the cache that
+    // much more room; 0: not weighed.
+    double plain_fraction = 0;
+    std::int32_t streams  = 1; // the requests the server takes at once
 };
 
-// The miss law (#1570): one decode call of `streams` requests of `rows` rows each misses
+// The miss law (DECISIONS 326): one decode call of `streams` requests of `rows` rows each misses
 // expert_bytes * u * offload_call_spread * offload_miss_share bytes, u = experts_used / experts.
-// Both parts were fitted to the misses a call copies as a server sees them (the decode counters
-// after each stream count of one server taking C = 1, 2, 4, 8 in turn, #1584, CLOCK admission;
-// 16.12): Qwen4-35B-A3B (8 of 256) UD-Q4_K_M and UD-IQ3_XXS on RTX 5090, 4090, 5070 Ti, 4070 Ti
-// SUPER, 3090 and 3060, Gemma 4 26B-A4B (8 of 128) on RTX 5090, 4090, 5070 Ti and 3060; c 0.21 to
-// 0.45, depths 0-3: 150 cells, the spread (distinct experts a call) rms 4.1 %, the misses rms
-// 6.7 %, worst 18 %, a deep call's over a plain one's rms 7.7 %. (The previous fit, to a fresh
-// server per stream count, put that ratio 15-30 % low as a server sees it. Quadro GV100, whose
-// cache at 4-8 GiB holds nearly every expert a call reads, is left out.)
+// The share is fitted to the misses a server's decode counters show, one, two, four and eight chats
+// in turn (tests/fixtures/round_cost/expert_misses.json, examined by
+// tests/test_spec_step_exam.cpp): six model types on five boards, 17 to 90 % of the experts held,
+// no draft to three. The one before it was fitted to two models at 21 to 45 % and put the misses of
+// the others 1.3 to 6 times too low.
 //
 // The distinct routed experts a call of a server reads, over experts_used, as the misses were
 // fitted with it (the share below is of these): drawn from a pool of equals smaller than the layer,
@@ -38,15 +52,10 @@ struct OffloadPrice {
 // spec/moe_spread.h, which the round's price takes).
 [[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
                                          std::int32_t streams) noexcept;
-// The share of those the cache misses at a cache holding `cache_fraction` of the experts, a token
-// routing to `routed` of them: 0.377 (1 - c)^2.883 (32 routed)^0.477 C^0.336 rows^0.148, at most 1;
-// 1.177x that where the round's drafter reads routed experts of its own (Qwen4's MTP layer): its
-// experts take slots of the same cache, which a plain step leaves to the trunk's (a plain call's
-// share to a d1 call's: x1.34-1.49 measured with the MTP drafter, x1.16 with Gemma 4's dense
-// assistant; without the factor a Qwen4 d/d0 ratio was 10-25 % low, with it 7.7 % rms over all).
-[[nodiscard]] double offload_miss_share(double cache_fraction, double routed = 1.0 / 32,
-                                        std::int32_t streams = 1, double rows = 1,
-                                        bool drafter_experts = false) noexcept;
+// The share of those the cache misses at a cache holding `cache_fraction` of the experts:
+// kOffloadMiss (1 - c)^power C^kOffloadMissStreams rows^kOffloadMissRows, at most 1.
+[[nodiscard]] double offload_miss_share(double cache_fraction, double power = kOffloadMissPower,
+                                        std::int32_t streams = 1, double rows = 1) noexcept;
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each
@@ -59,7 +68,10 @@ struct OffloadPrice {
 // plain decode) in the profile's seconds (its plain step over this card's by the price: 1 of a
 // profile priced here, and where nothing prices the step), prices
 // them into the joint verify's scale at every stream count it holds (joint_scale,
-// round_price_one: the load table facts_load derives) and selects again with `options`. A profile
+// round_price_one: the load table facts_load derives) and selects again with `options`. A
+// drafter whose start serves one to eight requests slower on their mean than one without it is not
+// chosen (OffloadPrice::plain_fraction): what it adds at one request, the smaller cache takes from
+// every plain round under load. A profile
 // without a plain decode measurement, facts without routed experts or a price with no link are
 // left as they are (false).
 bool price_expert_offload(Profile& profile, const RoundFacts& facts, const CardRates& card,
