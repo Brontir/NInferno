@@ -5885,6 +5885,36 @@ This retains the selector's existing price for GGML preparation.
   24 affected launches averaged 1.176× in 13 matched groups.
   The eight IQ2_S fragment and eight IQ2_XS gates remain unchanged.
 
+### Short R8 GateUp with two-scale IQ2 banks
+
+- **Regime.** The Qwen4 35B-A3B UD-IQ2_XS tensor table has
+  24 IQ2_XS and 16 IQ2_S pairs, H=2048 F=512 E=256 top eight.
+  Only eight IQ2_XS pairs remain in UD-IQ2_XXS. Mixed half banks
+  stay separate. Do not change the NT=8 BF/BG cases.
+- **Counted law and prediction.** Two sets and four slots cost
+  40 butterfly shuffles per warp. BU's fold uses ten for a full
+  job and six for an occupied singleton. Each CTA reuses 512
+  or 1024 packed level words over 2048 lookups. A larger table
+  can reduce occupancy. Expect 1.04 to 1.18 times on spread jobs.
+  Compare fixed geometry, staging, the old AZ fixed butterfly,
+  pairing without a staged table, and the original and paired
+  production entries. Require exact bytes and at least 1.05
+  against the better of the original and AZ on two devices at
+  T=3,4, without a repeated-job regression.
+- **Confirmation.** After the first screen predicted 1.08 to
+  1.22 times the throughput on the two Ampere devices. Alternate
+  11 ABBA or BAAB graph timing samples on layer 0 and 24 weights
+  and generated activation codes and assignments. At T=3,4
+  the IQ2_XS, IQ2_S and fragment IQ2_S geometric mean ratios
+  against the shipped entry were 1.208, 1.199, 1.195 on 3060
+  and 1.188, 1.147, 1.144 on 3090. The weakest against AZ or
+  stock was 1.080 on these boards. On 5090 the same layouts
+  gave 1.059, 1.148, 1.117 against the shipped entry. The
+  5090 IQ2_XS gain fell to 1.014 against the stronger control.
+  Rows can gain little or regress in neighboring configurations.
+  Keep T=1, non-GateUp stages and jobs beyond the near slots
+  unchanged. The two-scale dot products and plans do not change.
+
 ### BX. Reuse expert divisors and load the scale plane by row groups
 
 - **Regime.** The Gemma 4 26B NVFP4 4090 trace with eight streams
