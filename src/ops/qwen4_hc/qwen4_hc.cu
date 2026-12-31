@@ -2354,13 +2354,14 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
             // On the serial path each warp owns four adjacent channels. The 16-byte scale
             // and activation reads require contiguous groups and aligned input planes.
+            // Through four columns up_mma_kernel has a tile of four and stages half as much.
             const auto aligned = [](const void* q) {
                 return reinterpret_cast<std::uintptr_t>(q) % 16 == 0;
             };
-            if (fu == Fmt::Q8 && !pdl::supported() && tokens >= 3 && tokens <= 16 &&
-                hidden > 1024 && hidden % 32 == 0 && hidden / 32 <= device_class().sms &&
-                u.w.row_stride == L && u.w.blocks == kUpChunks && aligned(u.w.scales) &&
-                aligned(u.res) && aligned(u.lo) && aligned(u.gamma)) {
+            if (fu == Fmt::Q8 && !pdl::supported() && tokens > 4 && tokens <= 16 && hidden > 1024 &&
+                hidden % 32 == 0 && hidden / 32 <= device_class().sms && u.w.row_stride == L &&
+                u.w.blocks == kUpChunks && aligned(u.w.scales) && aligned(u.res) && aligned(u.lo) &&
+                aligned(u.gamma)) {
                 // Choose the smaller CTA that finishes in one wave.
                 const bool four_warps = hidden / 16 <= device_class().sms;
                 const int warps       = four_warps ? 4 : 8;
