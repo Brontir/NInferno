@@ -324,7 +324,7 @@ choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a meas
 being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
 the axis. The axis's default (what stands where the worth does not decide it) is the drafter whose price
 over the server's loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ...
-and C streams with every request held, each option at its own served table, over the whole mix;
+and C streams, C for half of it (352), with every request held, each option at its own served table, over the whole mix;
 DECISIONS 117, 334, #1412), where every option is priced at every load. Under `--expert-offload` each
 option's price has the misses of the expert cache a start with that drafter has (`product::offload_price`,
 DECISIONS 341). Where the worth decides the axis, it decides plain decode against

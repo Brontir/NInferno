@@ -955,15 +955,16 @@ int main() {
                                   pr::pool_loads(1) == std::vector<std::uint32_t>{1} &&
                                   pr::pool_loads(0).empty(),
                               "the pool rule's loads: the doubling ones below C, and C");
-            // Each load weighs the same in ln: the head's speed over plain decode's is the
-            // geometric mean of the loads' (the parts' weighted within each load). At one stream
+            // The load asked for weighs half in ln, the lighter ones the other half between them
+            // (choice::load_weight, 352): the head's speed over plain decode's is the loads'
+            // geometric mean so weighed (the parts' weighted within each load). At one stream
             // the head decodes x2 (ratio 1 / 2), at two x1.2 on either pool (1 / 1.2), from three
             // plainly (depth 0): a tie wherever both pools serve the load's streams.
-            // As many streams as plain decode at C = 4 (loads 1, 2, 4): kept, x(2 x 1.2 x 1)^(1/3).
+            // As many streams as plain decode at C = 4 (loads 1, 2, 4): kept, x(2 x 1.2)^(1/4).
             const auto same = rule(p, 3, 4, 5, 4);
             failures +=
                 check(same.keep == pr::PoolKeep::Head && same.head && same.head_price &&
-                          std::abs(*same.head_price - std::pow(2.0 * 1.2, 1.0 / 3.0)) < 1e-12,
+                          std::abs(*same.head_price - std::pow(2.0 * 1.2, 1.0 / 4.0)) < 1e-12,
                       "the head holding every stream asked: kept, its lighter loads won");
             // The issue's case: four of plain decode's five contexts at eight streams, at contexts
             // of one chat. At eight, five turns of four streams decoding plainly (5 x 1.06)
@@ -975,10 +976,10 @@ int main() {
             failures +=
                 check(fifths.keep == pr::PoolKeep::Head && fifths.head && fifths.head_price &&
                           std::abs(*fifths.head_price -
-                                   std::pow(2.0 * 1.2 * 4.32 / 5.3, 1.0 / 4.0)) < 1e-12,
+                                   std::pow(2.0 * 1.2, 1.0 / 6.0) * std::sqrt(4.32 / 5.3)) < 1e-12,
                       "four fifths of the contexts, won at the lighter loads: the head");
             // The same pools with a head that gains nothing at any load: ties at 1, 2 and 4, and
-            // at eight 4.32 / 5.3, so plain decode at x(4.32 / 5.3)^(1/4).
+            // at eight 4.32 / 5.3, so plain decode at x(4.32 / 5.3)^(1/2).
             {
                 const auto slower = pr::pool_head_price(
                     8, pool(4, chat), pool(5, chat),
@@ -986,7 +987,7 @@ int main() {
                     [](std::uint32_t c) { return std::optional<double>(1.0 + 0.02 * (c - 1)); });
                 failures += check(
                     !slower.pays && slower.over_plain &&
-                        std::abs(*slower.over_plain - std::pow(4.32 / 5.3, 1.0 / 4.0)) < 1e-12,
+                        std::abs(*slower.over_plain - std::sqrt(4.32 / 5.3)) < 1e-12,
                     "a head that gains nothing in fewer contexts: plain");
             }
             // #1531: a drafter on a survival rung (one context of 8192 tokens for eight streams,
@@ -1046,9 +1047,8 @@ int main() {
             failures +=
                 check(roomy.keep == pr::PoolKeep::Head && roomy.head_price &&
                           std::abs(*roomy.head_price -
-                                   std::pow(2.0 * 1.2 * long_at_four *
-                                                std::pow(1.10 / (1.08 + 1.0 / 2.0), 6.0 / 26.0),
-                                            1.0 / 4.0)) < 1e-12,
+                                   std::pow(2.0 * 1.2 * long_at_four, 1.0 / 6.0) *
+                                       std::pow(1.10 / (1.08 + 1.0 / 2.0), 3.0 / 26.0)) < 1e-12,
                       "four of five 32K contexts: the long requests by pages, every load, x" +
                           std::to_string(roomy.head_price.value_or(-1)) + " " + roomy.weighed);
             // At 64K contexts the same 4 and 5 hold 10 and 13 long requests: both serve every
@@ -1058,7 +1058,7 @@ int main() {
             failures +=
                 check(wide.keep == pr::PoolKeep::Head && wide.head_price &&
                           std::abs(*wide.head_price -
-                                   std::pow(2.0 * 1.2 * long_at_four, 1.0 / 4.0)) < 1e-12,
+                                   std::pow(2.0 * 1.2 * long_at_four, 1.0 / 6.0)) < 1e-12,
                       "four of five 64K contexts: every stream in both parts, x" +
                           std::to_string(wide.head_price.value_or(-1)) + " " + wide.weighed);
             // One context of two (loads 1 and 2): at two, twenty answers one at a time at x2 (10
@@ -1486,7 +1486,8 @@ int main() {
                     return std::optional<double>(1.0);
                 };
                 // The mix sent by each load's clients (#1389: the doubling loads below the
-                // server's streams and its streams), the loads weighing the same in ln.
+                // server's streams and its streams), the last for half of ln, the others for the
+                // other half (352).
                 const auto over_loads = [&]() -> std::optional<double> {
                     const std::vector<std::uint32_t> loads = pr::pool_loads(streams);
                     double log_ratio                       = 0;
@@ -1494,7 +1495,9 @@ int main() {
                         const auto at = speed_over(mix(load, head_pool, rate_at(gain, step)),
                                                    mix(load, plain_pool, rate_at(one, step)));
                         if (!at) { return std::nullopt; }
-                        log_ratio += std::log(*at) / double(loads.size());
+                        const double half = loads.size() == 1 ? 1.0 : 0.5;
+                        log_ratio += std::log(*at) *
+                                     (load == streams ? half : half / double(loads.size() - 1));
                     }
                     return std::exp(log_ratio);
                 };
