@@ -5579,6 +5579,14 @@ This retains the selector's existing price for GGML preparation.
   Run `ninferno_qwen4_qsa_test row_merge` to check the 15/16-word
   and 16/17-split transitions against a whole-row reference.
 
+## E4M3 prompt value expansion and query magnitudes
+
+- Regime. Single-row D256 fast prefill, sm_80 and later. The measurements use widths 128–4096, all above the grouped limit of 80.
+- Law. Each lane unpacks two pairs of codes per value fragment. Signed PRMT forms two sign-extended halfwords at once. A shift and mask put sign and magnitude at their original FP16 positions. A nonnegative query maximum uses one native unsigned warp reduction in place of five dependent shuffles and maxima.
+- Forecast. Initially 2–9% for native code conversion. Discarded despite 5.6–7.8% in the finite-input test because 0x7f and 0xff would give NaN instead of ±480. A fallback or minimum erased the gain. Signed PRMT alone predicted 0–4% and measured 2.35–4.32%. The combined forecast was 3–7% on native FP8 chips and less on Ampere. Require identical bytes on all raw patterns and 1.05× on two devices. The replay kits retain the pre-run entries.
+- Measurement. CUDA 12.8 with nine paired trials per cell, complete scheduled attention and merge from populated pages, two metadata forms, four head pairs. RTX 3090, 4090, 5070 Ti and 5080 reached 1.0183, 1.0409, 1.0606 and 1.0575× respectively. All 608 cells improved, 173 by at least 5%. The pooled gain was 4.42%, 5.84% on parallel work and 2.80% on pure sweeps. Some parallel kernels spilled up to 16 extra bytes of stores and 12 of loads.
+- Verification. 1,344 complete output and guard checks passed. All 256 raw value codes crossed with every half scale matched in each byte position. Query encodings matched all BF16 bit patterns, repeated or one outlier. Dispatch, precision, scale folding and MMA order stay intact.
+
 ## Share QK results between output-dimension warps in QSA INT8 rows
 
 - **Regime.** Qwen4 35B trace, INT8-G64 row kernel. In the most common captured

@@ -18,8 +18,14 @@ namespace ninferno::ops::detail {
 // FP16 of its value times 2^-8, exactly; `scales` are the keys' times 2^8.
 __device__ __forceinline__ void fp8_prompt_decode_pair(unsigned codes, unsigned scales,
                                                        unsigned& even, unsigned& odd) {
-    const unsigned e = ((codes << 8) & 0x80008000u) | ((codes << 7) & 0x3f803f80u);
-    const unsigned o = (codes & 0x80008000u) | ((codes >> 1) & 0x3f803f80u);
+    // PRMT with source selector 8+i repeats byte i's sign. Each lane is now
+    // two signed 16-bit integers. After the shift discard the extra sign bit
+    // at bit 14 and the low seven bits, including any carry from the low half.
+    unsigned pair0, pair1;
+    asm("prmt.b32 %0,%1,%1,0xA280;" : "=r"(pair0) : "r"(codes));
+    asm("prmt.b32 %0,%1,%1,0xB391;" : "=r"(pair1) : "r"(codes));
+    const unsigned e = (pair0 << 7) & 0xbf80bf80u;
+    const unsigned o = (pair1 << 7) & 0xbf80bf80u;
     const __half2 s2 = load_vec<__half2>(&scales);
     const __half2 ve = __hmul2(load_vec<__half2>(&e), s2);
     const __half2 vo = __hmul2(load_vec<__half2>(&o), s2);
@@ -74,9 +80,11 @@ struct Fp8PromptCodec {
         float largest = 0.0f;
 #pragma unroll
         for (int k = 0; k < 8; ++k) largest = fmaxf(largest, fabsf(q_values[k]));
-        const float absmax = warp_max(largest, 0xffffffffu);
-        const float qs     = absmax > 0.0f ? absmax / kKVCacheFp8MaxFinite : 0.0f;
-        const float inv    = qs > 0.0f ? 1.0f / qs : 0.0f;
+        // The running maximum starts at +0, so bitwise unsigned order agrees.
+        const float absmax =
+            __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(largest)));
+        const float qs  = absmax > 0.0f ? absmax / kKVCacheFp8MaxFinite : 0.0f;
+        const float inv = qs > 0.0f ? 1.0f / qs : 0.0f;
 #pragma unroll
         for (int k = 0; k < 8; ++k)
             causal_store_query_code(q_fp8, row, lane + 32 * k,
