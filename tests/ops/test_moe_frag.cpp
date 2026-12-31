@@ -547,6 +547,9 @@ int main() {
         failures += check_iq3s_gate_up({"iq3s GeGLU prompt", QType::GGML_IQ3_S, QType::GGML_Q4_0, 4,
                                         4, 2816, 704, A::GeGluTanh},
                                        seed + 4);
+        for (const auto q :
+             {QType::GGML_IQ3_S, QType::GGML_IQ4_XS, QType::GGML_IQ4_NL, QType::GGML_Q4_K}) {
+            const int k = q == QType::GGML_IQ4_NL ? 704 : 512;
             failures += check_down_pairs({"paired Down " + std::to_string(static_cast<int>(q)),
                                           QType::GGML_Q4_0, q, 4, 4, 512, k, A::SwiGlu},
                                          seed += 100);
