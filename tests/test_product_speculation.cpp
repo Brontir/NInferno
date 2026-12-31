@@ -827,12 +827,36 @@ int main() {
                                           cut.weighed);
                     failures += check(both.weighed.find("context floor") == std::string::npos,
                                       "the floor decided where plain decode is below it too");
-                    // 5,760 tokens hold two requests of the mix: priced, not refused by the floor
-                    // (RTX 5070 Ti, Qwen3.8-27B UD-IQ4_XS at 8 streams).
+                    // Also where its pool holds several requests, each to its cut context, and
+                    // so where it holds one for every stream: a longer prompt is refused
+                    // whatever the speed (decision 353).
                     const auto several = floor_rule(true, false, 5760);
-                    failures += check(several.weighed.find("context floor") == std::string::npos,
-                                      "the floor decided a drafter pool of several requests: " +
+                    failures += check(several.keep == pr::PoolKeep::Plain && !several.head_price,
+                                      "a drafter's 5,760 tokens kept beside plain decode's "
+                                      "11,072: " +
                                           several.weighed);
+                    for (const std::uint32_t streams : {1U, 2U}) {
+                        pr::PoolSize cut_pool{
+                            .contexts = streams, .tokens = 1024ULL * streams, .context = 1024};
+                        const auto rule = [&](bool below) {
+                            cut_pool.below_floor = below;
+                            return pr::pool_rule(
+                                subject_of(p), false, streams, streams,
+                                [] {
+                                    return pr::PoolSize{
+                                        .contexts = 1, .tokens = 40640, .context = 40640};
+                                },
+                                [](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                    return std::nullopt;
+                                },
+                                sp::Mode::Mtp, &*as_head, cut_pool);
+                        };
+                        failures += check(rule(true).keep == pr::PoolKeep::Plain,
+                                          "a cut context for every stream kept its drafter: " +
+                                              rule(true).weighed);
+                        failures += check(rule(false).keep == pr::PoolKeep::Drafter,
+                                          "a whole context for every stream lost its drafter");
+                    }
                 }
             } else {
                 failures += check(false, "no head to price the running MTP's pool as");
@@ -869,6 +893,24 @@ int main() {
                                           starved.priced == "the MTP head",
                                       "a drafter with one chat's pool kept over the head: " +
                                           starved.weighed);
+                    // Below the plan's context floor the drafter gives way to a head that holds
+                    // it, and where the head is below it too, to plain decode (decision 353).
+                    const auto floor = [&](bool head_below) {
+                        auto cut = pool(3, chat), kept = pool(4, chat);
+                        cut.below_floor  = true;
+                        kept.below_floor = head_below;
+                        return pr::pool_rule(
+                            subject, false, 3, 4, [&] { return pool(4, chat); },
+                            [&](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                                return kept;
+                            },
+                            sp::Mode::DFlash2, &*drafter, cut);
+                    };
+                    failures +=
+                        check(floor(false).keep == pr::PoolKeep::Head,
+                              "a head that holds the floor is not served: " + floor(false).weighed);
+                    failures += check(floor(true).keep == pr::PoolKeep::Plain,
+                                      "a head below the floor is served: " + floor(true).weighed);
                 } else {
                     ++failures;
                 }
