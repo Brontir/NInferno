@@ -5,13 +5,23 @@ namespace ninferno::ops::detail::moe {
 
 namespace {
 
-// The two-scale codecs have separate eight-slot kernels. Pair only
-// the short jobs for which every activation row is staged.
+// Keep the dedicated eight-slot kernels for the levels layouts.
 template <class C>
 void launch_two_scale_iq2(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
                           cudaStream_t stream) {
-    // Pair only on SM8x. At four slots the additional grid staging
-    // lost time on SM120 with a spread of active experts.
+#if NINFERNO_BUILD_ARCH >= 80
+    // At eight slots the fragment kernel folds the four staged rows
+    // and the tail separately. Instantiate only this width on SM120.
+    if constexpr (std::is_same_v<C, W4a8Iq2SFrag>) {
+        if (stage == Stage::GateUp && schedule == 0 && slots > kR8NearSlots &&
+            slots <= kR8JobColumns && can_pair_moe_r8<C>(args)) {
+            return launch_moe_r8_slots<R8GatePair<C>, generic::R8Schedule<4, 1>, kR8JobColumns,
+                                       Stage::GateUp>(args, grid, stream);
+        }
+    }
+#endif
+    // At four slots the additional grid staging lost time on SM120
+    // with a spread of active experts.
 #if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 90
     if (slots <= kR8NearSlots) {
         return launch_paired_moe_r8<C>(stage, schedule, slots, args, grid, stream);

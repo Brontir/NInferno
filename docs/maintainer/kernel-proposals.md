@@ -5890,7 +5890,7 @@ This retains the selector's existing price for GGML preparation.
 - **Regime.** The Qwen4 35B-A3B UD-IQ2_XS tensor table has
   24 IQ2_XS and 16 IQ2_S pairs, H=2048 F=512 E=256 top eight.
   Only eight IQ2_XS pairs remain in UD-IQ2_XXS. Mixed half banks
-  stay separate. Do not change the NT=8 BF/BG cases.
+  stay separate. This first test left the NT=8 cases alone.
 - **Counted law and prediction.** Two sets and four slots cost
   40 butterfly shuffles per warp. BU's fold uses ten for a full
   job and six for an occupied singleton. Each CTA reuses 512
@@ -5912,15 +5912,39 @@ This retains the selector's existing price for GGML preparation.
   gave 1.059, 1.148, 1.117 against the shipped entry. The
   5090 IQ2_XS gain fell to 1.014 against the stronger control.
   Rows can gain little or regress in neighboring configurations.
-  Keep T=1, non-GateUp stages and jobs beyond the near slots
+  This test kept T=1, non-GateUp stages and longer jobs
   unchanged. The two-scale dot products and plans do not change.
 - **Native build follow-up.** With whole-program compilation on
   SM120, the held two-scale specialization lost to the original
   in 17/54 T3-4 cases across three devices. Changing the seed and
   adding a smaller device gave 18/54 losses at T3-4 and two at
   T2. Repeated experts can hide these losses on spread routes.
-  Keep the original launches outside SM8x. This intentionally
+  Keep the original short launches outside SM8x. This intentionally
   gives up some gains on the larger SM120 device.
+
+### Eight-slot extension for IQ2_S fragments
+
+- **Regime.** The Qwen3.6 35B MTP UD-IQ3_XXS upload has IQ2_S
+  GateUp on 39 of 41 banks. A trace on 3090 attributed 15.5% of
+  a single chat round and 31% with four chats to the eight-slot
+  kernel. The four-slot result above does not cover it.
+- **Prediction.** Fold the four staged slots and the four tail slots
+  separately and reuse the table across the four row warps. At K=2048
+  this costs 13,312 bytes of shared memory instead of 9,216. Expect
+  1.10–1.23× on Ampere and 5080 with scattered experts through T32,
+  1.00–1.05× on Ada and 1.05–1.25× at T48–80. Compare against the
+  original, pairing with no shared grid and two register tails.
+- **Confirmation.** Qwen3.6 MTP block 16 and Qwen4 UD-IQ2_XS
+  block 24, generated activations, 13 alternating ABBA or BAAB
+  samples per cell. All 396 median comparisons against the original
+  on six GPUs improved and 352 gained at least 5%. Geometric means
+  were 1.138× on scattered experts, 1.248× on a 48-expert pool and
+  1.436× on repeated experts. Against the fastest of all four
+  controls the ratios fell to 1.030×, 1.007× and 0.935×. The
+  register tails can win with concentrated routing. This extension
+  reuses existing device code without a runtime choice of tail.
+  The host keeps the original lane and table bounds. Published
+  order, mixed banks and the short-job rule remain as before.
 
 ### BX. Reuse expert divisors and load the scale plane by row groups
 

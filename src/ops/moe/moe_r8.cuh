@@ -952,15 +952,20 @@ struct R8GatePair : C {
 };
 
 template <class C>
-void launch_paired_moe_r8(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
-                          cudaStream_t stream) {
-    // A one-slot call has no slots to distribute across lanes.
+bool can_pair_moe_r8(const GemmArgs& args) {
     // All four row warps can reuse a small codebook. Keep the existing
     // route when it would no longer fit next to the staged activations.
     constexpr auto table = sizeof(std::uint32_t) * generic::r8_grid_words<C>();
-    if (stage == Stage::GateUp && slots > 1 && args.r8_lanes == 32 &&
-        (table == 0 ||
-         moe_r8_grid_offset<C>(kR8NearSlots, args.x_ld) + table <= kStaticSharedBytesPerBlock)) {
+    return args.r8_lanes == 32 &&
+           (table == 0 ||
+            moe_r8_grid_offset<C>(kR8NearSlots, args.x_ld) + table <= kStaticSharedBytesPerBlock);
+}
+
+template <class C>
+void launch_paired_moe_r8(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
+                          cudaStream_t stream) {
+    // A one-slot call has no slots to distribute across lanes.
+    if (stage == Stage::GateUp && slots > 1 && can_pair_moe_r8<C>(args)) {
         return launch_moe_r8_stage<R8GatePair<C>, Stage::GateUp>(schedule, slots, args, grid,
                                                                  stream);
     }
