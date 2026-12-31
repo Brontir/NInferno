@@ -78,16 +78,17 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
  * A row's chance to hold so far is the product of its drafts' probabilities, kept in held[b] from
  * step to step (written whole at done == 1). A row below `row_floor` ends its chain here, and all
  * end where the chances of the rows that go on come to less than `floor` a row: extents[b] becomes
- * `done`. Otherwise sets `next` (DecodeGraphDefinition::part). A row whose extents[b] <= done has
- * ended before.
+ * `done`. So it does for a row with caps[b] <= done, which wants no more drafts than that and adds
+ * nothing to the others' chances. Otherwise sets `next` (DecodeGraphDefinition::part). A row whose
+ * extents[b] <= done has ended before.
  *
  * Where run_all[0] is not 0, `next` is set in any case and the chains end as they would.
  *
  * probabilities is draft_choices' FP32 [kDraftChoices,B] of the last step; held FP32 and extents
- * I32 are contiguous [B], run_all I32 [1]. Deterministic.
+ * I32 are contiguous [B], caps I32 [B], run_all I32 [1]. Deterministic.
  */
 void draft_chain_continue(const Tensor& probabilities, std::int32_t done, float floor,
-                          float row_floor, const Tensor& run_all, Tensor& held, Tensor& extents,
-                          cudaGraphConditionalHandle next, cudaStream_t stream);
+                          float row_floor, const Tensor& caps, const Tensor& run_all, Tensor& held,
+                          Tensor& extents, cudaGraphConditionalHandle next, cudaStream_t stream);
 
 } // namespace ninferno::ops
