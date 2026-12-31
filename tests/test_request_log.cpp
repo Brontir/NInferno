@@ -641,6 +641,15 @@ int main() {
                           !done.at("speculative").contains("config"),
                       "a request without a speculation fallback must log fallback none");
     {
+        // The 19 tokens that closed the thinking were not decoded (#2329).
+        GenerationOutcome closed      = outcome;
+        closed.completion_tokens      = 120;
+        closed.metrics.decode_seconds = 1.0;
+        const std::string line        = render_request_done(context, closed).message;
+        failures += check(line.find(" | decode 100") != std::string::npos,
+                          "the operational line's rate must count decoded tokens: " + line);
+    }
+    {
         GenerationOutcome plain                 = outcome;
         plain.metrics.speculative_config        = "plain";
         plain.metrics.speculative_selection     = "fixed";

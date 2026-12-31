@@ -63,6 +63,12 @@ def is_commit(text):
     return bool(text) and 7 <= len(text) <= 40 and all(c in "0123456789abcdef" for c in text.lower())
 
 
+def decoded(usage, timings):
+    """The completion tokens the server decoded: the usage without those it says it committed itself to
+    close the thinking at its budget (timings.injected_n), which took no decode."""
+    return (usage.get("completion_tokens") or 0) - int((timings or {}).get("injected_n") or 0)
+
+
 class Server:
     def __init__(self, host, port, model_id=None, extra=None):
         self.base = f"http://{host}:{port}"
@@ -109,7 +115,7 @@ class Server:
         usage = out.get("usage") or {}
         if tally:
             self._tally(out.get("timings"))
-        return usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), elapsed
+        return usage.get("prompt_tokens", 0), decoded(usage, out.get("timings")), elapsed
 
     def chat_stream(self, prompt, max_tokens):
         """One streamed request: (completion tokens, seconds from the first generated token to the
@@ -122,8 +128,7 @@ class Server:
         request = urllib.request.Request(self.base + "/v1/chat/completions", json.dumps(body).encode(),
                                          {"Content-Type": "application/json"})
         first = last = None
-        completion = 0
-        timings = None
+        usage, timings = {}, None
         with urllib.request.urlopen(request, timeout=3600) as r:
             for raw in r:
                 line = raw.decode("utf-8", "replace").strip()
@@ -135,9 +140,7 @@ class Server:
                 event = json.loads(data)
                 if "error" in event:
                     raise RuntimeError(f"stream failed: {event['error']}")
-                usage = event.get("usage") or {}
-                if usage.get("completion_tokens"):
-                    completion = usage["completion_tokens"]
+                usage = event.get("usage") or usage
                 timings = event.get("timings") or timings
                 for choice in event.get("choices") or []:
                     delta = choice.get("delta") or {}
@@ -151,7 +154,7 @@ class Server:
                         last = now
         # The token count comes from the server (usage, else llama-server style timings); a count of
         # stream chunks would be wrong under speculation, where one chunk carries several tokens.
-        completion = completion or int((timings or {}).get("predicted_n") or 0)
+        completion = decoded(usage, timings) or int((timings or {}).get("predicted_n") or 0)
         self._tally(timings)
         if completion < 2 or first is None or last <= first:
             raise RuntimeError(f"stream gave no decode to time ({completion} tokens)")
