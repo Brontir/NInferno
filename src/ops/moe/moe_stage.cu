@@ -82,6 +82,44 @@ __device__ __forceinline__ int stage_prefix(int count, int* totals) {
     return count;
 }
 
+// A call of few assignments whose experts the cache holds, every one: nothing to place, nothing to
+// copy. A thread an assignment reads its expert's entries, all planes at once, and the CTA agrees;
+// an expert routed twice has two threads that write the same words. False, with nothing written,
+// where one is missed. `first`: whether the thread is the first to count its expert.
+__device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
+    const int tid    = static_cast<int>(threadIdx.x);
+    const bool takes = tid < a.assignments;
+    const int e      = takes ? a.ids[tid] : 0;
+    const std::uint8_t* entry[kExpertPlanes];
+#pragma unroll
+    for (int q = 0; q < kExpertPlanes; ++q) {
+        entry[q] = takes && q < a.planes ? a.tables[q / 3][(q % 3) * a.experts + e] : nullptr;
+    }
+    const bool missed = takes && !(entry[0] >= a.arena_begin && entry[0] < a.arena_end);
+    if (__syncthreads_or(missed) != 0) return false;
+    if (takes) {
+        a.cache.ref[a.cache.slot_of[e]] = 1;
+#pragma unroll
+        for (int q = 0; q < kExpertPlanes; ++q) {
+            if (q < a.planes && a.out[q / 3] != nullptr) {
+                a.out[q / 3][(q % 3) * a.experts + e] = entry[q];
+            }
+        }
+    }
+    if (a.stats != nullptr) {
+        const int experts = __syncthreads_count(first);
+        if (tid == 0) {
+            a.stats[0] += 1;
+            a.stats[1] += static_cast<unsigned long long>(experts);
+        }
+    }
+    if (tid == 0) {
+        static_cast<StagePlan*>(a.plan)->count = 0;
+        if (a.mailbox != nullptr) a.state[1] = 0;
+    }
+    return true;
+}
+
 // One CTA: which routed experts are held, copied (into the device cache's slot or a staging
 // slot) or the CPU's; the call's tables, the device cache's tables and state, the CPU's mailbox,
 // and the copy plan.
@@ -100,21 +138,29 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
     pdl::trigger_dependents();
+    const int tid = static_cast<int>(threadIdx.x);
+    for (int e = tid; e < a.experts; e += blockDim.x) {
+        s_cnt[e] = 0;
+        s_pos[e] = -1;
+    }
+    if (tid == 0) s_missed = s_prestaged = 0;
     pdl::wait_for_dependencies();
-    const int tid           = static_cast<int>(threadIdx.x);
     auto* plan              = static_cast<StagePlan*>(a.plan);
     const MoeDeviceCache& c = a.cache;
     // Every thread a share of the work: the assignments counted per expert, the distinct experts
     // laid out by id (a block scan), each one's table entry read and its slot marked routed. One
     // thread walking the assignments with a global read each cost ~20 us a call (RTX 5090: a
     // fully held cache 17 % under experts on the Device).
-    for (int e = tid; e < a.experts; e += blockDim.x) {
-        s_cnt[e] = 0;
-        s_pos[e] = -1;
-    }
-    if (tid == 0) s_missed = s_prestaged = 0;
     __syncthreads();
-    for (int i = tid; i < a.assignments; i += blockDim.x) atomicAdd(&s_cnt[a.ids[i]], 1);
+    bool counted_first = false;
+    for (int i = tid; i < a.assignments; i += blockDim.x) {
+        counted_first = atomicAdd(&s_cnt[a.ids[i]], 1) == 0;
+    }
+    if constexpr (Admit) {
+        if (a.assignments <= kStageThreads && a.fetch == nullptr && stage_held(a, counted_first)) {
+            return;
+        }
+    }
     __syncthreads();
     const int per   = (a.experts + kStageThreads - 1) / kStageThreads;
     const int first = tid * per, last = min(first + per, a.experts);
@@ -529,6 +575,28 @@ __global__ __launch_bounds__(kStageThreads) void stage_copy_kernel(StageArgs a) 
     copy_plan(a, static_cast<const StagePlan*>(a.plan));
 }
 
+// The table entries of the experts in the slots [first, first + count): the bank's planes while the
+// slots are lent, the slots' again when `back`, whose copies the plan then lists.
+__global__ __launch_bounds__(kStageThreads) void lend_kernel(StageArgs a, int first, int count,
+                                                             bool back) {
+    auto* plan = static_cast<StagePlan*>(a.plan);
+    if (back && threadIdx.x == 0) { plan->count = count; }
+    for (int x = threadIdx.x; x < count * a.planes; x += blockDim.x) {
+        const int i = x / a.planes, q = x % a.planes, slot = first + i;
+        std::uint8_t* const at  = a.cache.slot_base + static_cast<std::size_t>(slot) * a.slot_bytes;
+        const int e             = a.cache.expert_of[slot];
+        const std::uint8_t* own = e >= 0 && a.chunks[q] > 0 ? bank_plane(a, q, e) : nullptr;
+        if (back) {
+            // A slot no expert has taken yet: any expert's bytes, which no table names.
+            plan->src[i][q] = a.chunks[q] > 0 ? bank_plane(a, q, e >= 0 ? e : 0) : nullptr;
+            if (q == 0) { plan->dst[i] = at; }
+        }
+        if (e < 0) { continue; }
+        const std::uint8_t* const entry = back && own != nullptr ? at + a.at[q] : own;
+        const_cast<const std::uint8_t**>(a.tables[q / 3])[(q % 3) * a.experts + e] = entry;
+    }
+}
+
 // The file-backed path only. Up to eight groups share the original
 // grid's 128 KiB of in-flight reads. Each consumes a fixed stripe of
 // the completion queue. No CTA waits for work from another CTA.
@@ -678,6 +746,21 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream) {
         throw std::invalid_argument("moe: a prefetch admits into the device cache only");
     }
     stage_plan_kernel<false><<<1, kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+    stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_lend(const StageArgs& args, int first, int count, cudaStream_t stream) {
+    lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, false);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void launch_take_back(const StageArgs& args, int first, int count, int ctas, cudaStream_t stream) {
+    if (args.plan == nullptr) {
+        throw std::invalid_argument("moe: slots come back by a copy plan");
+    }
+    lend_kernel<<<1, kStageThreads, 0, stream>>>(args, first, count, true);
     CUDA_CHECK(cudaGetLastError());
     stage_copy_kernel<<<static_cast<unsigned>(std::max(1, ctas)), kStageThreads, 0, stream>>>(args);
     CUDA_CHECK(cudaGetLastError());

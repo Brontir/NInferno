@@ -131,6 +131,9 @@ public:
         ConversationPace pace;         // of its conversation, this turn the latest
         bool begins = true;            // a conversation, rather than go on with one
         std::optional<PrefixShortlistKey> question_end; // RequestBasePlan::question_end
+        // The question of its conversation before that one. This one may be asked in other words so
+        // often that the window no longer holds the request that asked it.
+        std::optional<PrefixShortlistKey> question_before;
         std::optional<PrefixShortlistKey> answer_end;   // once it is finished
         std::vector<PrefixShortlistKey> candidate_keys;
         std::vector<PrefixShortlistKey> exact_resident_keys;
@@ -155,9 +158,11 @@ public:
     struct EarlierTurns {
         ConversationPace pace;                  // up to its last turn
         bool asked = false;                     // the request begins with a question of it
+        std::optional<PrefixShortlistKey> question_before; // that question, the last one before its
         std::optional<CatalogCapability> entry; // the idle entry that holds what is left of it
         std::optional<bool> edit;               // tell_where_it_begins
         std::optional<bool> answered;           // the same
+        std::optional<bool> back;               // the same
     };
 
     class Choice {
@@ -801,6 +806,7 @@ public:
                     .owner         = owner,
                     .expected_uses = uses_beside_running(entry),
                     .giving_up_ns  = giving_up_costs.private_ns[slot],
+                    .left_by       = shares_state_with(entry),
                 });
                 if (entry.summary.endpoint) {
                     append_private_checkpoint(owner, slot, *entry.summary.endpoint);
@@ -834,6 +840,7 @@ public:
                     .owner                  = owner,
                     .explicit_shared_credit = entry.explicit_credit,
                     .giving_up_ns           = giving_up_costs.shared_ns[slot],
+                    .left_by                = shares_state_with(entry),
                 });
                 checkpoint_policies.push_back(typename CapturePlanner::CheckpointPolicy{
                     .owner       = owner,
@@ -1993,6 +2000,25 @@ private:
                            });
     }
 
+    // A conversation without the end of its answer has one state, the end of its question, and the
+    // prefix that the same request left there has the same: the number of that request for both. 0:
+    // the state is its own.
+    [[nodiscard]] static std::uint64_t shares_state_with(const CatalogEntry& entry) noexcept {
+        return entry.summary.rewrite && !entry.summary.endpoint ? entry.id : 0U;
+    }
+
+    [[nodiscard]] std::uint64_t shares_state_with(const SharedCatalogEntry& entry) const noexcept {
+        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+            const CatalogEntry& other = catalog_[slot];
+            if (other.state == CatalogState::Catalogued && other.id == entry.pace.latest &&
+                shares_state_with(other) != 0 &&
+                other.summary.rewrite->ref.frontier == entry.summary.checkpoint.ref.frontier) {
+                return other.id;
+            }
+        }
+        return 0;
+    }
+
     [[nodiscard]] static bool asked_by_two(const Demands& demands,
                                            const PrefixShortlistKey& key) noexcept {
         const PrefixDemandRecord* first = nullptr;
@@ -2033,7 +2059,8 @@ private:
     // nothing the newest went, or all of them, to save one copy to Host: the oldest is there by
     // then, the newest still on the Device. A question a few turns back that was put in other words
     // was read from far below it. So the one that is missed least costs nothing, and every other
-    // more than that copy, the one missed most the most.
+    // more than that copy, the one missed most the most, and the tokens expected to be read again
+    // without it: what a system prompt holds may be worth many copies.
     struct GivingUp {
         std::vector<std::uint64_t> private_ns, shared_ns; // by slot
     };
@@ -2048,8 +2075,11 @@ private:
             // for: these come after all others. Who has been silent for long has the oldest state
             // here, and so has a system prompt.
             bool lasting;
-            std::uint64_t frontier = 0; // 0: no beginning of the chat's last prompt, but left
+            std::uint64_t end = 0; // the tokens of its state
+            std::uint64_t frontier =
+                0; // the same, 0: no beginning of the chat's last prompt, but left
             double missed          = 0;
+            double read            = 0; // the tokens expected to be read again without it
         };
 
         std::vector<Owner> owners;
@@ -2080,6 +2110,7 @@ private:
                         .lasting    = entry.retention != RetentionClass::Disposable};
             for (const auto* checkpoint : {&entry.summary.rewrite, &entry.summary.endpoint}) {
                 if (*checkpoint) {
+                    owner.end = std::max<std::uint64_t>(owner.end, (*checkpoint)->ref.frontier);
                     owner.frontier = std::max(owner.frontier, reaches(owner, **checkpoint));
                 }
             }
@@ -2094,6 +2125,7 @@ private:
                         .is_private = false,
                         .slot       = slot,
                         .lasting    = asked_by_two(demands, checkpoint.shortlist_key)};
+            owner.end      = checkpoint.ref.frontier;
             owner.frontier = reaches(owner, checkpoint);
             owners.push_back(owner);
         }
@@ -2105,6 +2137,7 @@ private:
             return std::tie(a.pace.first, a.frontier, a.born) <
                    std::tie(b.pace.first, b.frontier, b.born);
         });
+        const double edit_share = turn_points_.edit.value() / (1.0 * kPaceUnit) / kPaceUnit;
         for (auto next = owners.begin(); next != owners.end();) {
             const std::uint64_t chat = next->pace.first;
             const auto end           = std::find_if(
@@ -2113,8 +2146,19 @@ private:
             for (auto owner = next; owner != end; ++owner) {
                 if (owner->pace.latest >= pace.latest) { pace = owner->pace; }
             }
-            const auto length = static_cast<double>(std::prev(end)->frontier);
-            const double turn = std::max(1.0, length / (pace.returns + 1.0));
+            // One turn's tokens. The turns that the chat has had are more than its prompt holds,
+            // once questions were asked in other words.
+            const PrefixDemandRecord* last = last_prompt(chat);
+            // Up to the question in hand, which has no state yet: the one below it is the first
+            // that an edit of it goes on from.
+            const auto length = static_cast<double>(std::max<std::uint64_t>(
+                std::prev(end)->frontier,
+                last != nullptr && last->question_end ? last->question_end->frontier : 0U));
+            const double turn =
+                last != nullptr && last->question_end && last->question_before
+                    ? std::max(1.0, static_cast<double>(last->question_end->frontier) -
+                                        static_cast<double>(last->question_before->frontier))
+                    : std::max(1.0, length / (pace.returns + 1.0));
             const auto before = [&](std::uint64_t frontier) { // the share of the edits up to there
                 return turn / (length - static_cast<double>(frontier) + turn);
             };
@@ -2122,15 +2166,28 @@ private:
                                                   next_continuation_id_, usual_pace_);
             // What the chat has left is not missed, unless others have asked for it. But the turn
             // before its last prompt may be the one it goes on from, after a question aside.
-            const PrefixDemandRecord* last  = last_prompt(chat);
             const std::uint64_t last_number = last != nullptr ? last->pace.latest : pace.latest;
             std::uint64_t before_last       = 0;
             for (auto owner = next; owner != end; ++owner) {
                 if (owner->born < last_number) { before_last = std::max(before_last, owner->born); }
             }
-            for (; next != end && next->frontier == 0; ++next) {
+            const auto kept =
+                std::find_if(next, end, [](const Owner& owner) { return owner.frontier != 0; });
+            for (; next != kept; ++next) {
                 next->lasting = next->born == before_last || (next->lasting && !next->is_private);
-                next->missed  = next->lasting ? turn * to_come : 0.0;
+                if (next->born != before_last) { continue; }
+                // If the chat goes back there, all that the two branches do not share is read
+                // again.
+                std::uint64_t common = 0;
+                for (auto owner = kept; owner != end; ++owner) {
+                    if (owner->born < next->born && owner->frontier < next->end) {
+                        common = owner->frontier;
+                    }
+                }
+                next->missed = turn * to_come;
+                next->read   = static_cast<double>(next->end - common) *
+                             std::min(1.0, to_come / kPaceUnit) * turn_points_.back.value() /
+                             kPaceUnit;
             }
             // An edit before its first state goes on from what it begins with like other chats.
             Owner* common = nullptr;
@@ -2148,13 +2205,17 @@ private:
             std::uint64_t below = 0;
             if (common != nullptr) {
                 below = common->frontier;
-                common->missed += before(next->frontier) * static_cast<double>(below) * to_come;
+                const double read = before(next->frontier) * static_cast<double>(below) * to_come;
+                common->missed += read;
+                common->read += read * edit_share;
             }
             for (; next != end; ++next) {
                 const auto above = std::next(next);
-                const double asks =
-                    (above == end ? 2.0 : before(above->frontier)) - before(next->frontier);
-                next->missed += asks * static_cast<double>(next->frontier - below) * to_come;
+                const double again = static_cast<double>(next->frontier - below) * to_come;
+                const double share =
+                    (above == end ? 1.0 : before(above->frontier)) - before(next->frontier);
+                next->read += share * again * edit_share;
+                next->missed += (share + (above == end ? 1.0 : 0.0)) * again;
                 below = next->frontier;
             }
         }
@@ -2164,12 +2225,17 @@ private:
         });
         const std::uint64_t copy_ns = cost_model_.transfer_ns(
             ContextTransferDirection::DeviceToHost, program.state_copy_work());
+        const double token_ns =
+            static_cast<double>(cost_model_.prefill_ns(PrefillWork{.tokens = 1024})) / 1024.0;
         GivingUp out{.private_ns = std::vector<std::uint64_t>(catalog_count_, 0U),
                      .shared_ns  = std::vector<std::uint64_t>(shared_catalog_count_, 0U)};
+        double read = 0; // no state costs less than one that is missed less
         for (std::size_t place = 1; place < owners.size(); ++place) {
             const Owner& owner = owners[place];
+            read               = std::max(read, owner.read);
             (owner.is_private ? out.private_ns : out.shared_ns)[owner.slot] =
-                copy_ns + copy_ns * place / owners.size();
+                copy_ns + copy_ns * place / owners.size() +
+                static_cast<std::uint64_t>(read * token_ns);
         }
         return out;
     }
@@ -2299,13 +2365,18 @@ private:
         const auto& cache = base.context_cache();
         if (cache.session_key && !cache.update_session_index) { return std::nullopt; }
         const PrefixDemandRecord* asked = nullptr; // its last question that the window tells of
+        std::optional<PrefixShortlistKey> question;
         for (const PrefixDemandRecord& demand : demand_window_) {
-            if (demand.session == request.session &&
-                (!request.session || demand.domain == request.domain) &&
-                begins_with(base, demand.question_end) &&
-                (asked == nullptr ||
-                 demand.question_end->frontier >= asked->question_end->frontier)) {
-                asked = &demand;
+            if (demand.session != request.session ||
+                (request.session && demand.domain != request.domain)) {
+                continue;
+            }
+            for (const auto* end : {&demand.question_before, &demand.question_end}) {
+                if (begins_with(base, *end) &&
+                    (!question || (*end)->frontier >= question->frontier)) {
+                    asked    = &demand;
+                    question = *end;
+                }
             }
         }
         const CatalogEntry* found = nullptr;
@@ -2327,6 +2398,10 @@ private:
             out.pace = asked->pace;
         }
         out.asked = asked != nullptr && asked->pace.first == out.pace.first;
+        if (out.asked) {
+            out.question_before =
+                question == request.question_end ? asked->question_before : question;
+        }
         for (const PrefixDemandRecord& demand : demand_window_) {
             if (demand.pace.first == out.pace.first && demand.pace.latest > out.pace.latest) {
                 out.pace = demand.pace;
@@ -2343,16 +2418,21 @@ private:
 
     // Whether the request asks a question of the conversation in other words: it begins with an
     // earlier one, but not with the last. And if not, whether it begins with the last answer as it
-    // was generated. None when the window does not tell.
+    // was generated. And if its last question had been put in other words itself, whether it goes
+    // back to where the conversation stood before. None when the window does not tell.
     void tell_where_it_begins(EarlierTurns& conversation, const RequestBasePlan& base) const {
-        const PrefixDemandRecord* last = nullptr;
-        bool earlier                   = false;
+        const PrefixDemandRecord* last        = nullptr;
+        const PrefixDemandRecord* before_last = nullptr;
+        bool earlier                          = false;
         for (const PrefixDemandRecord& demand : demand_window_) {
             if (demand.pace.first != conversation.pace.first) { continue; }
             if (demand.publication == conversation.pace.latest) {
                 last = &demand;
             } else {
                 earlier = earlier || begins_with(base, demand.question_end);
+                if (before_last == nullptr || demand.publication > before_last->publication) {
+                    before_last = &demand;
+                }
             }
         }
         if (last == nullptr || !last->question_end) { return; }
@@ -2361,6 +2441,11 @@ private:
             if (last->answer_end) { conversation.answered = begins_with(base, last->answer_end); }
         } else if (earlier) {
             conversation.edit = true;
+        }
+        if (before_last != nullptr && before_last->question_end &&
+            last->question_before != before_last->question_end) {
+            conversation.back = !begins_with(base, last->question_end) &&
+                                begins_with(base, before_last->question_end);
         }
     }
 
@@ -2390,6 +2475,7 @@ private:
     void observe_turn(const EarlierTurns& earlier) noexcept {
         if (earlier.edit) { turn_points_.edit.observe(*earlier.edit); }
         if (earlier.answered) { turn_points_.answer_end.observe(*earlier.answered); }
+        if (earlier.back) { turn_points_.back.observe(*earlier.back); }
     }
 
     [[nodiscard]] std::uint32_t capture_use_share(const CaptureAssessment& capture) const noexcept {
@@ -2949,7 +3035,10 @@ private:
                          PrefixDemandRecord& provisional_demand, PlanningAllowance allowance) {
         std::optional<EarlierTurns> earlier =
             cache_enabled_ ? earlier_turns_of(base, provisional_demand) : std::nullopt;
-        if (earlier) { provisional_demand.pace.first = earlier->pace.first; }
+        if (earlier) {
+            provisional_demand.pace.first      = earlier->pace.first;
+            provisional_demand.question_before = earlier->question_before;
+        }
         std::vector<typename Planner::CandidateInput> candidate_inputs;
         std::vector<const ContinuationHandle*> private_owners;
         std::vector<PlanningOwnerId> private_owner_ids;
@@ -3054,6 +3143,7 @@ private:
                                              next_continuation_id_, usual_pace_)
                              : expected_uses_of(entry),
                     .giving_up_ns = giving_up_costs.private_ns[slot],
+                    .left_by      = shares_state_with(entry),
                 });
             }
             for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
@@ -3086,6 +3176,7 @@ private:
                     .last_hit_epoch         = entry.observation.last_hit_epoch,
                     .explicit_shared_credit = entry.explicit_credit,
                     .giving_up_ns           = giving_up_costs.shared_ns[slot],
+                    .left_by                = shares_state_with(entry),
                 });
                 checkpoint_policies.push_back(MaterializationCheckpointPolicy{
                     .owner              = owner,

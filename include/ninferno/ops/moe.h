@@ -315,6 +315,14 @@ struct MoeConfig {
 bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
                   int assignments, int ctas, cudaStream_t stream);
 
+/// The slots [first, first + count) of a layer's device cache lent to other work (#2335): their
+/// experts' table entries point at the bank until moe_take_back, which copies them into their slots
+/// again (`ctas` copy CTAs) and puts the entries right. Between the two no call may admit into the
+/// cache (MoeDeviceCache::admit_assignments): the slots stay their experts' to its clock. Both run
+/// in the stream's order. For a layer with a device cache whose banks are in host memory.
+void moe_lend(const MoeWeights& weights, int first, int count, cudaStream_t stream);
+void moe_take_back(const MoeWeights& weights, int first, int count, cudaStream_t stream);
+
 /**
  * Op: moe
  *

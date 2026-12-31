@@ -153,10 +153,13 @@ struct UsualPace {
 // and the client. One that hands the answer back as it was generated goes on from its end, one that
 // leaves the reasoning out never does, and which it is shows at the first turns.
 //
-// Or an anchor before one of the questions, when that question is asked in other words.
+// Or an anchor before one of the questions, when that question is asked in other words. The turn
+// after that goes on with the new question, or, `back`, from where the chat stood before it: a
+// question aside, as some clients ask for a title.
 struct TurnPoints {
     TurnShare answer_end{2U};
     TurnShare edit{16U};
+    TurnShare back{2U};
 
     // Of the turns, those that go back `questions` questions.
     [[nodiscard]] std::uint32_t edits(std::uint32_t questions) const noexcept {
