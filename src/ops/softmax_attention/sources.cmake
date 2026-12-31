@@ -48,7 +48,7 @@ ninferno_target_sources(${codec_kernels} PRIVATE
 )
 
 if(NINFERNO_BUILD_ARCH GREATER_EQUAL 75)
-  # Prompt tiles whose products are summed in FP16 (gemma4/fp16_prompt.h, kGemma4Fp16Prompt).
+  # Prompt tiles whose products are summed in FP16 (gemma4/fp16_prompt.h, kGemma4Fp16Full).
   ninferno_target_sources(ninferno_ops PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/gemma4/fp16_prompt.cu"
   )

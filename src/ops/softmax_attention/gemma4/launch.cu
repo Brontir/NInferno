@@ -751,7 +751,8 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
             const std::int32_t group      = args.q_heads / args.kv_heads;
             const std::int32_t block_rows = (16 * WR / group) * group;
             const std::int32_t blocks     = div_up(args.tokens * group, block_rows) + 1;
-            // A full layer of a geometry with a tile of its own for it (no chain below D=256).
+            // A full layer of a geometry with a tile of its own for it, or one of a wide window (no
+            // chain below D=256).
             const auto full = [&]<int FullWR, int Keys>() {
                 constexpr int FullBc = kPrefillBc<TileGeo, FullWR, Keys, !Bf16Only>;
                 const dim3 full_grid(
@@ -764,7 +765,8 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
             };
             if constexpr (Geo::Parts == 1 &&
                           (kGemma4VoltaHmma || kGemma4Fp16Full<Geo, kGemma4BuildArch>)) {
-                if (args.window == 0 && (kGemma4VoltaHmma || !invariant_routes_active())) {
+                if (gemma4_tall_window(args.window) &&
+                    (kGemma4VoltaHmma || !invariant_routes_active())) {
                     full.template operator()<kGemma4TallWarpRows, kGemma4TallKeys>();
                     return;
                 }

@@ -24,6 +24,10 @@ inline constexpr bool kGemma4Fp16Sliding = Geo::Parts == 1 && (Arch == 75 || Arc
 inline constexpr int kGemma4TallWarpRows = 8;
 inline constexpr int kGemma4TallKeys     = 64;
 
+// Whether a layer's window is wide enough for it, as Glimmer's of 2048 keys is: its 128 rows see
+// 127 keys more between them than one does. gpt-oss's of 128 keys is not.
+constexpr bool gemma4_tall_window(int window) { return window == 0 || window >= 1024; }
+
 template <class Geo, int WR, int Bc, bool Fp8>
 [[nodiscard]] Gemma4AttentionKernel gemma4_fp16_prompt_kernel();
 
