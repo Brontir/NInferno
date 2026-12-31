@@ -2033,10 +2033,11 @@ ScheduleRefusal fp8_block_refusal(int index, const Weight& w, LinearPolicy polic
     if (!supports(w) || !(rows || (w.qtype == QType::FP8_E4M3FN_B128_F32 && index == 0))) {
         return ScheduleRefusal::Format;
     }
+    if (rows && !kNativeNvfp4) return ScheduleRefusal::NotCompiled; // built beside W4A4
     // --activations exact, or a probe of the A16 path: the E4M3 activations are not the policy's.
     if (!allows_a8(policy) || route_probe_state.quantized_act == 0) return ScheduleRefusal::Policy;
     if (rows && !fp8_row_a8_policy(policy)) {
-        return kNativeNvfp4 ? ScheduleRefusal::Policy : ScheduleRefusal::NotCompiled;
+        return allows_a4(policy) ? ScheduleRefusal::Instruction : ScheduleRefusal::Policy;
     }
     const Route route{Family::Fp8BlockMma, static_cast<std::uint8_t>(index)};
     if (!has_features(current_features(), route_requires(route))) {
