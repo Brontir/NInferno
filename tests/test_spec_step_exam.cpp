@@ -1325,12 +1325,12 @@ void exam_activations() {
 // holds them.
 void exam_mix() {
     const auto mix = [](const char* key, std::int64_t n, std::int64_t k, sp::MixPart part,
-                        const json& pair, std::uint32_t board, int columns) {
+                        const nlohmann::json& pair, std::uint32_t board, int columns) {
         return matrix_ns(
             {.format = pair.at(key).get<std::string>(), .n = n, .k = k, .count = 1, .mix = part},
             board, ninferno::ActivationMode::Exact, columns);
     };
-    const json bench = fixture("mix.json");
+    const auto bench = fixture("mix.json");
     const auto board = bench.at("board").get<std::uint32_t>();
     double squares = 0, worst = 0, open = 0;
     int judged = 0, left = 0;
@@ -1358,7 +1358,7 @@ void exam_mix() {
     expect(rms < kMixOff && std::abs(worst) < kMixWorst, "the price of Qwen4's mix");
     expect(open / left < -kMixWorst, "the mix at five to eight columns: judge it with the others");
     // Another board's mix keeps the price of the calls of its shapes.
-    const json& pair = bench.at("pairs").front();
+    const auto& pair = bench.at("pairs").front();
     expect(mix("down", 260, 8192, sp::MixPart::Down, pair, 0x2684, 4) ==
                mix("down", 260, 8192, sp::MixPart::None, pair, 0x2684, 4),
            "an RTX 4090's mix as the call of its shape");
