@@ -125,7 +125,12 @@ std::optional<std::string> script_holdout(const std::string& script,
 
 // Why a Checked record's script does not reproduce the record's error; empty where it does.
 std::string reproduction_gap(const std::string& script, std::string_view error) {
-    const auto score = script_holdout(script);
+    // Several records may name one script: it runs once.
+    static std::map<std::string, std::optional<std::string>> scores;
+    const auto found  = scores.find(script);
+    const auto& score = found != scores.end()
+                            ? found->second
+                            : scores.emplace(script, script_holdout(script)).first->second;
     if (!score) return "`python " + script + " --holdout` failed or printed no `holdout: ` line";
     if (*score != error) {
         return "`python " + script + " --holdout` prints \"" + *score + "\", the record says \"" +
