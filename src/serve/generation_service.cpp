@@ -599,8 +599,10 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     if (profile.drafter_start > 0) {
         std::fprintf(stderr,
                      "speculation | expert offload: a start with the drafter serves %.2f of one "
-                     "without it, whose cache holds %.0f %% of the experts\n",
-                     profile.drafter_start, 100 * price.plain_fraction);
+                     "without it over the loads, %.3f at the requests asked for; that one's cache "
+                     "holds %.0f %% of the experts\n",
+                     profile.drafter_start, profile.drafter_start_asked,
+                     100 * price.plain_fraction);
     }
 }
 
