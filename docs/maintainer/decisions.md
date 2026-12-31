@@ -14393,12 +14393,12 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 
 | | master, on the new cells | now | bound |
 |---|---:|---:|---:|
-| **a board left out of the fit: off within a group, in its level** | **3.04, 5.48 %** | **2.78, 5.24 %** | |
-| the 1,055 cells judged: within a group, level | 2.91, 5.91 | 2.61, 5.38 | |
-| tunes: within, level, worst cell | 2.4, **6.9**, **28.3** | 2.2, 5.5, 21.5 | 2.7, 5.6, 23 |
-| steady: within, level, worst cell | 3.1, 5.9, **29.1** | 2.7, 5.6, 21.2 | 4.1, 6.7, 27 |
-| steady, exact: within, level, worst cell | 3.9, 8.9, **33.7** | 3.4, 6.4, 23.7 | 4.6, 16.6, 25 |
-| choices under load, exact: mean and worst loss | 0.51, **6.2** | 0.34, 3.9 | 0.8, 4.4 |
+| **a board left out of the fit: off within a group, in its level** | **3.02, 5.43 %** | **2.77, 5.20 %** | |
+| the 1,075 cells judged: within a group, level | 2.90, 5.85 | 2.60, 5.32 | |
+| tunes: within, level, worst cell | 2.3, **6.9**, **28.3** | 2.2, 5.5, 21.5 | 2.7, 5.6, 23 |
+| steady: within, level, worst cell | 3.1, 5.9, **29.1** | 2.7, 5.5, 21.2 | 4.1, 6.7, 27 |
+| steady, exact: within, level, worst cell | 3.8, 8.5, **33.7** | 3.3, 6.2, 23.7 | 4.6, 16.6, 25 |
+| choices under load, exact: mean and worst loss | 0.55, **6.2** | 0.40, 3.9 | 0.8, 4.4 |
 | choices of a start: mean and worst loss | 0.37, **5.2** | 0.30, 4.7 | 0.6, 4.9 |
 
 In bold what is over its bound.
@@ -14424,6 +14424,8 @@ What it does not mend: over all formats the raced calls scatter as before (8.4 %
 **Two rows stay open** (#2338 has the races), both of Qwen3.8 27B UD-IQ3_XXS and both at four requests, where MTP 3 is taken:
 - RTX 5070 Ti, fast: it loses 5.6 % to DFlash2 5 (bound 4.8). The int8 tile of up to 16 columns is priced too low there, IQ3_S most.
 - RTX 4070 Ti SUPER, exact: it loses 8.3 % to DFlash2 6, whose tokens are derived (bound 7.2). Rounds of 13 to 20 rows take about the same time, and the price climbs. Its codebook blocks jump from 12 to 16 tokens (IQ3_XXS 17408 x 5120: 71.9 to 82.2 us), and the price has half of that.
+
+It looks like one fault in two tiles. Each runs two warps on a partition of an SM, and the price takes it that they hide each other's waits. Of IQ3_S on the RTX 5070 Ti they issue in 54 % of the clocks (17408 x 5120, 16 int8 tokens). The formats of four bits and more have it too and do not show it, because their calls wait for the DRAM: 57 % of the stalls sampled under Q4_K, 12 % under IQ3_S. In IQ3_S and IQ3_XXS the SM's work takes about as long as the read. Raced under `exact` on the RTX 40, where the price has the two sides within a quarter of each other, two warps a partition and up to 32 tokens: measured over priced +13 % for those two formats, +4 for the others. A profile of the served rounds of the RTX 4070 Ti SUPER says the same: the ring's calls take 24.4 ms at 12 rows, 28.4 at 16 and 27.9 at 28, and of the step from 12 to 16 half is IQ3_S and IQ3_XXS. That it is one fault is shown when one term mends both.
 
 The exam prints both rows and judges them by nothing. It asks for the mark back once the time and the choices hold their bounds with them. The rows that were open under #1310 are judged again.
 
