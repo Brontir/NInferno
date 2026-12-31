@@ -2289,6 +2289,7 @@ void test_rows_count_kept_memory() {
         const pr::QuantRow& pick = plan.rows[plan.pick->index];
         check(pick.planned.plan.fits, "the pick starts" + at);
         check(last_pick == 0 || pick.weight_bytes < last_pick, "a smaller file" + at);
+        std::cout << at << ": " << plan.rule << "\n";
         last_pick = pick.weight_bytes;
     }
 }
