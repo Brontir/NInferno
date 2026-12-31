@@ -700,6 +700,13 @@ int gemma4_small() {
     failures += same(f.model.weight_bytes, 50000 + 1000 + 4 * 100 + 2 * 21,
                      "gemma4 e2b: the keys and values of the last two layers are not converted");
     failures += check(pr::has_host_table(f.model), "gemma4 e2b: a host table");
+    // Of a larger file whose header was not read: the table's share of the elements, not the
+    // smallest file's bytes.
+    pr::QuantRow row;
+    row.weight_bytes = 2 * (512 * 1024 + 256 * 1024 + 4 * 256 * 256 + 4 * 256 * 256 + 2 * 256);
+    failures += same(pr::row_host_table(f, row), 2ULL * 512 * 1024, "gemma4 e2b: a table in BF16");
+    row.weight_bytes = f.model.weight_bytes;
+    failures += same(pr::row_host_table(f, row), 50000, "gemma4 e2b: the smallest file's own");
     // A checkpoint's table as published, in BF16.
     const json config = {{"model_type", "gemma4_text"},
                          {"hidden_size", 256},
