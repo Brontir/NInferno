@@ -7379,3 +7379,37 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
+
+## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
+
+- Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.
+  A trace with Qwen4 35B UD-IQ3_XXS, four exact chats with drafts on an RTX 4090, gave 5.2 %
+  of the round to this Up projection. Its weights are Q8, unlike the BF16 packet of #2378.
+- Law. A warp takes sixteen rows of eight groups. At each group four lanes of a row issue
+  two loads of sixteen code bytes and read the group's scale again. Each thread requests
+  sixteen separate scales across its two rows and stages its BF16 activation in two planes.
+  A single aligned read of eight scales per row replaces those requests. Put both halves of
+  a four-value activation in one vector and share four-channel residual packets in a warp.
+  Measure changing the weight issue order and packing signed bytes by exact BF16 arithmetic
+  independently. Keep each product, the order over K, scales and the final reduction.
+- Prediction before timing. A gain of 20 to 30 percent over the selected Up kernel at
+  9 to 16 columns, at least five percent at 3 to 8. Require a median of at least five percent
+  over the fastest of existing MMA, SIMT and wide controls per admitted width band per GPU
+  in an independent run. Check each BF16 bit and tail guards against native MMA, verify
+  represented operands against FP64, and rerun with the paired Down of #2386. Include warm
+  and rotating weights, negative cases and the original bucket boundaries.
+- Measured on 628078d14 with the eight attention and FFN Up weights and norms of blocks
+  0, 1, 20 and 39 from Qwen4 35B-A3B UD-IQ3_XXS and generated activations, H 2048.
+  For each width 3 through 16 and each of repeated or rotating addresses take the median
+  of 20 graph trials. Median stock time divided by candidate time per cell at 9 to 16
+  was 1.597 on RTX 3090 and 1.238 on RTX 4090. Against the fastest control per cell,
+  including extra MMA tiles, the median ratios at 3 to 4, 5 to 8 and 9 to 16 were
+  1.183, 1.533 and 1.560 on 3090 and 1.106, 1.249 and 1.238 on 4090. Every band passed.
+  The warm 4090 at 3 columns gained only 1.7 % over the fastest control. With paired
+  Down unchanged, 83 Down and Up pairs at distinct addresses gained 23.6 % and 9.4 %
+  respectively. Repeating one address on 4090 at 3 columns lost 1.7 % for the pair.
+  All candidate outputs matched stock MMA bytes. These are isolated projection timings.
+- Boundary check with generated weights, H 512 to 4608. Of the 112 admitted width, cache
+  and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
+  control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
+  4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.

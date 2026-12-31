@@ -615,6 +615,13 @@ int main() {
         for (int t : {1, 8, 17}) { failures += mix_case(q8, Qwen4HcEntry::Init, t, 2000 + t); }
         for (int t : {2, 17}) { failures += mix_case(q8, Qwen4HcEntry::Widen, t, 3000 + t); }
         for (int t : {3, 17}) { failures += mix_case(q8, Qwen4HcEntry::Plain, t, 4000 + t); }
+        {
+            const ops::ScopedInvariantRoutes exact(true);
+            for (int t : {2, 3, 5, 8, 9, 12, 15, 16, 17}) {
+                failures += mix_case(q8, Qwen4HcEntry::Combine, t, 8100 + t);
+            }
+            failures += mix_case(q8, Qwen4HcEntry::Plain, 13, 8140, false);
+        }
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
         // A prompt's calls: the int8 form's tiles of 8, 16 and 32 columns, and each entry.
