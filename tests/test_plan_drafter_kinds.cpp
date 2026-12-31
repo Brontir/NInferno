@@ -4,6 +4,7 @@
 // carries resolves by itself, the drafter axis offers both, and the chosen one serves from its own
 // resolution. Rounds priced as a start prices them (spec/analyzer_price.h). CPU.
 
+#include "convert/drafters.h"
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -1260,6 +1261,47 @@ std::filesystem::path without_dflash2() {
     return path;
 }
 
+// A plan that does not find the token ranking the drafters' short output head is made by prices
+// them over the full one, as the start that converts without it serves them, and says so.
+void test_a_missing_ranking_is_said() {
+    std::string error;
+    const auto device = pr::plan_device_of_board("RTX 4090,linux,headless", &error);
+    check(device.has_value(), "RTX 4090: " + error);
+    if (!device) { return; }
+    const auto planned = [&] {
+        const pr::SpeculationSubject subject = qwen27b_on("RTX 4090");
+        pr::DryRunInputs inputs;
+        inputs.device  = *device;
+        inputs.gpu     = pr::gpu_key_of(*device);
+        inputs.subject = &subject;
+        return std::pair(pr::plan_model(qwen27b_facts(), inputs).speculation,
+                         subject.resolved ? subject.resolved->profile.round_price_one
+                                          : decltype(spec::Profile{}.round_price_one){});
+    };
+    const auto [found, short_head] = planned();
+    ninferno::convert::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
+    const auto [missing, whole_head] = planned();
+    ninferno::convert::ranking_dirs_for_test(std::nullopt);
+    const auto with = pr::to_json(found), without = pr::to_json(missing);
+    check(with.at("ranking_found") == true && with.at("full_head").is_null(),
+          "a plan says it found the ranking: " + with.at("full_head").dump());
+    check(without.at("ranking_found") == false && without.at("full_head").is_string() &&
+              without.at("full_head").get<std::string>().find("full output head") !=
+                  std::string::npos,
+          "and that it did not, and what the drafters then read: " +
+              without.at("full_head").dump());
+    const auto deepest = [](const auto& prices) {
+        double most = 0;
+        for (const auto& [label, price] : prices) {
+            if (label.starts_with("mtp:")) { most = std::max(most, price); }
+        }
+        return most;
+    };
+    check(deepest(short_head) > 0 && deepest(whole_head) > deepest(short_head),
+          "a round over the full head costs more: " + std::to_string(deepest(whole_head)) +
+              " for " + std::to_string(deepest(short_head)));
+}
+
 int main() {
     spec::register_analyzer_linear_price();
     spec::Registry::use_file(without_dflash2());
@@ -1276,6 +1318,7 @@ int main() {
     test_drafter_downloads_off();
     test_drafting_file_is_read();
     test_a_file_is_judged_by_its_start();
+    test_a_missing_ranking_is_said();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

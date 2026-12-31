@@ -1,5 +1,6 @@
 #include "product/plan/plan_speculation.h"
 
+#include "convert/cache.h"
 #include "convert/checks.h"
 #include "convert/drafters.h"
 #include "core/hub_revision.h"
@@ -301,6 +302,14 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
+    if (out.support.proposal_head &&
+        std::any_of(out.components.begin(), out.components.end(), [](const std::string& name) {
+            return name == "mtp" || name == "dflash" || name == "dflash2";
+        })) {
+        out.ranking_found = convert::resolve_ranking(convert::kDefaultProposalRanking,
+                                                     std::filesystem::current_path())
+                                .has_value();
+    }
     apply_builtin_default(out, gpu);
     out.at_activations = [target = std::make_shared<const PlannedTarget>(target),
                           gpu](ActivationMode mode) {
@@ -500,6 +509,17 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
     SpeculationReport& r            = out.speculation;
     const std::uint32_t concurrency = std::max(1U, options.max_concurrency);
     const bool per_request          = per_request_of(ask, subject);
+    if (subject != nullptr) {
+        r.ranking_found = subject->ranking_found;
+        if (!subject->artifact.empty()) {
+            r.full_head = convert::full_head_warning(subject->artifact);
+        } else if (!subject->ranking_found.value_or(true)) {
+            r.full_head = "warning: the drafters will read the model's full output head, which "
+                          "lengthens every round, and are priced so: " +
+                          convert::ranking_not_found(convert::kDefaultProposalRanking,
+                                                     std::filesystem::current_path());
+        }
+    }
     const auto plan_of              = [&](const SpeculativeOptions& speculative) {
         EngineOptions planned     = options;
         planned.speculative       = speculative;
@@ -868,6 +888,8 @@ Json to_json(const SpeculationReport& r) {
             {"sure_chains", sure_chains_label(r.sure_chains)},
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
+            {"ranking_found", r.ranking_found ? Json(*r.ranking_found) : Json(nullptr)},
+            {"full_head", r.full_head.empty() ? Json(nullptr) : Json(r.full_head)},
             {"round_cost", r.round_cost},
             // Only where the bounds come from this price (load_basis "facts"); else a scale priced
             // on the lab board's rates would sit beside a table it did not produce.
