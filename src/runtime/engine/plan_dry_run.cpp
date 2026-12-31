@@ -1464,6 +1464,7 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
     const std::uint64_t rest = model.weight_bytes - routed;
     // Staging (expert_cache.h, kExpertStagingSlots): a slot for each expert of the largest layer
     // (Qwen4-35B-A3B: 256, Gemma 4 26B-A4B: 128), that is one layer's bank, and the call tables.
+    // The trunk's: an MTP block with larger experts stages as many as fit (expert_cache.cpp).
     // Without the layers' facts (a split GGUF's part), Qwen4-35B-A3B's geometry: 41 x 256 experts.
     std::uint64_t bank = 256 * (routed / 10496 + 1536);
     if (!model.expert_layers.empty()) {

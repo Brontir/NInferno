@@ -1306,6 +1306,9 @@ true, otherwise the finish-reason chunk.
   token is committed. Generation time starts at that first token and ends at the last committed
   output token. Generation speed therefore uses `max(predicted_n - 1, 0)` token intervals: the first
   token belongs to prompt latency and is not counted again as a decode interval.
+- `predicted_n` counts decoded tokens. The text that closes the thinking at its budget is committed
+  at once, without a decode: its tokens are in `usage.completion_tokens`, and `injected_n`, present
+  where there are any, counts them, so `predicted_n + injected_n` equals the usage.
 - Zero-token, one-token, zero-duration, and exact-cache-hit cases report finite zero rates rather
   than `NaN` or infinity.
 - Speculative requests additionally include terminal `draft_n` and `draft_n_accepted` when draft work

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -122,15 +123,21 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     CUDA_CHECK(cudaMemcpy(tables_.p, tables.data(), tables_.bytes, cudaMemcpyHostToDevice));
     // The misses' staging (ops::MoeWeights::staging): slots of the largest expert, and the
     // call's tables for the most experts a layer has; shared by the layers, whose calls run one
-    // after another on the stream.
-    std::size_t largest = 0;
+    // after another on the stream. One layer larger than every other does not count: it stages as
+    // many of its experts as fit. The MTP block of an NVFP4 file has 16-bit experts, four times the
+    // trunk's: slots of its size took 1.6 GiB for one layer of 41 (Qwen3.6 35B), which the plan
+    // (place_expert_offload) does not count and the start did not have.
+    std::vector<std::size_t> sizes;
     int widest          = 0;
     bool any_remote     = false;
     for (const auto& l : layers_) {
-        largest    = std::max(largest, l.slot.bytes);
+        sizes.push_back(l.slot.bytes);
         widest     = std::max(widest, l.experts);
         any_remote = any_remote || l.remote;
     }
+    std::ranges::sort(sizes, std::greater{});
+    // Every miss of a layer in the file goes through a slot.
+    const std::size_t largest = sizes[!any_remote && sizes.size() > 2 ? 1 : 0];
     // Staging slots (kExpertStagingSlots, at most a layer's experts: a call misses no more): a
     // decode call's misses go to cache slots, so these serve prefill, whose misses beyond them
     // are read in place (256 against 64: prefill +2..+31 %). A file-resident layer's misses

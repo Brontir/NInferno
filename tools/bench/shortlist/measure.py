@@ -175,7 +175,7 @@ def batch(pool, endpoint, items, fixed):
         prompt_tokens = usage.get('prompt_tokens')
         timings = response['timings']
         require(timings['cache_n'] == 0 and timings['speculation']['config'] == 'plain'
-                and timings['predicted_n'] == tokens, 'unexpected request execution')
+                and timings['predicted_n'] + timings.get('injected_n', 0) == tokens, 'unexpected request execution')
         if credentials:
             require(type(prompt_tokens) is int and prompt_tokens > 0
                     and type(tokens) is int and tokens >= 0
