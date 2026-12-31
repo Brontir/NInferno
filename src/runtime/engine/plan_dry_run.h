@@ -196,8 +196,8 @@ struct PlanFamilyStorage {
 // A family's KV codec on a GPU of `compute_capability` (major * 10 + minor): FP8 rows fall back to
 // BF16 where the chip has no E4M3 instructions (the cvt the codec decodes with; DeviceFeatures::
 // mma_fp8 marks the same sm_89 instruction set, a fact of the chip). They stay where the card's
-// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_80 on;
-// DECISIONS 144): not in the exact mode, which reads them through BF16.
+// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_75 on;
+// DECISIONS 144 and 360): not in the exact mode, which reads them through BF16.
 [[nodiscard]] KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
                                            ActivationMode activations);
 
