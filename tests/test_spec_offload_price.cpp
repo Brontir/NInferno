@@ -275,7 +275,7 @@ int main() {
             const RoundFacts unlisted = facts;
             facts.target.linears = {{.format = "gguf:Q4_K", .n = 4096, .k = 4096, .count = 40}};
             set_linear_price([](const CardRates&, const LinearGroup&, std::int32_t rows) {
-                return std::optional<double>(5000.0 + 1000.0 * rows);
+                return 5000.0 + 1000.0 * rows;
             });
             const bool unpriced = !alone_at(0);
             const auto fast     = alone_at(price.link_bytes_per_s);
