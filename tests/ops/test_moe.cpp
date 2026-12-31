@@ -20,6 +20,7 @@
 #include "core/weight.h"
 #include "core/weight_view.h"
 #include "core/weight_walk.h"
+#include "models/common/expert_cache.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -1893,6 +1894,12 @@ int check_table_plans() {
             }
         }
         failures += check_invariant_profile(oss_like(), 86U);
+        // A router of 256 rows runs these widths on tiles of 8, 32 and 64 columns, by the board's
+        // SMs (moe.cpp router_tile): the same bytes on each.
+        Case routed    = qwen3_like();
+        routed.label   = "qwen3-moe-like nvfp4 E256 k8";
+        routed.experts = 256;
+        failures += check_invariance(routed, 88U);
     }
     ops::clear_route_table();
     return failures;
@@ -2501,6 +2508,14 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         const std::uint8_t* base[3] = {static_cast<const std::uint8_t*>(bank->qdata),
                                        static_cast<const std::uint8_t*>(bank->qhigh),
                                        static_cast<const std::uint8_t*>(bank->scales)};
+        std::vector<std::uint8_t> shared, own; // the bank's scales, and laid out expert by expert
+        if (ops::moe_shares_scale_tiles(*bank, c.experts)) {
+            shared.resize(ops::moe_expert_plane_bytes(*bank, 1)[2]);
+            own.resize(plane[2] * experts);
+            check(cudaMemcpy(shared.data(), base[2], shared.size(), cudaMemcpyDefault), "scales");
+            ops::moe_own_scale_tiles(*bank, c.experts, shared.data(), own.data());
+            base[2] = own.data();
+        }
         const std::size_t at[3]     = {0, align(plane[0]), align(plane[0]) + align(plane[1])};
         device.emplace_back(blob * experts);
         void* host = nullptr;
@@ -2568,11 +2583,11 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
     }
     // The banks no longer hold the experts: a stage that reads them shows.
     for (const Weight* bank : banks) {
-        const auto plane    = ops::moe_expert_plane_bytes(*bank, c.experts);
+        const auto plane    = ops::moe_expert_plane_bytes(*bank, 1); // all of them
         const void* base[3] = {bank->qdata, bank->qhigh, bank->scales};
         for (int q = 0; q < 3; ++q) {
             if (plane[q] != 0) {
-                check(cudaMemset(const_cast<void*>(base[q]), 0, plane[q] * experts), "zero plane");
+                check(cudaMemset(const_cast<void*>(base[q]), 0, plane[q]), "zero plane");
             }
         }
     }
@@ -2652,7 +2667,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         }
     };
     tiled(l, "staged");
-    // The device-side cache (MoeDeviceCache, CLOCK with fetch admission): banks contiguous in
+    // The device-side cache (MoeDeviceCache): banks contiguous in
     // mapped host memory, 12 slots; every call twice, the second finding experts the first
     // admitted. The slots and the tables must agree afterwards.
     {
@@ -2660,18 +2675,18 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
         std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
         DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
-            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
+            heat(experts * sizeof(float)), routed(sizeof(int)),
             stats(8 * sizeof(unsigned long long)); // admitting calls, then wider ones
         slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
         expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
-        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
-        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(heat.p, 0, heat.bytes), "heat");
+        check(cudaMemset(routed.p, 0, routed.bytes), "routed");
         check(cudaMemset(stats.p, 0, stats.bytes), "stats");
         ops::MoeDeviceCache dc;
         dc.slot_of    = static_cast<int*>(slot_of.p);
         dc.expert_of  = static_cast<int*>(expert_of.p);
-        dc.ref        = static_cast<unsigned char*>(ref.p);
-        dc.hand       = static_cast<int*>(hand.p);
+        dc.heat       = static_cast<float*>(heat.p);
+        dc.routed     = static_cast<int*>(routed.p);
         dc.slots      = slots;
         dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
         dc.slot_bytes = slot_bytes;
@@ -2717,7 +2732,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                 const auto p  = plan_of(calls[i]);
                 const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
-                    std::cerr << c.label << " clock cache pass " << pass << " T=" << calls[i].t
+                    std::cerr << c.label << " device cache pass " << pass << " T=" << calls[i].t
                               << (calls[i].w4a8 ? " W4A8" : "")
                               << ": bytes differ from the banks'\n";
                     ++failures;
@@ -2815,6 +2830,25 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             ops::moe_lend(l.weights, 0, lent, nullptr);
             check(cudaMemset(arena.p, 0xcc, lent * slot_bytes), "written over");
             tiled(l, "five slots lent");
+            // Nor does a short call between the wide ones take them: it admits nothing.
+            dc.admit_assignments = 0;
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const auto p  = plan_of(calls[i]);
+                const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+                    std::cerr << c.label << " beside lent slots T=" << calls[i].t
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+            dc.admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+            std::vector<unsigned char> held(lent * slot_bytes);
+            check(cudaMemcpy(held.data(), arena.p, held.size(), cudaMemcpyDeviceToHost), "lent");
+            if (std::ranges::count(held, 0xcc) != static_cast<std::ptrdiff_t>(held.size())) {
+                std::cerr << c.label << ": a call wrote into lent slots\n";
+                ++failures;
+            }
             ops::moe_take_back(l.weights, 0, lent, nullptr);
             tiled(l, "taken back");
         }
@@ -2831,20 +2865,21 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
         }
         if (after[2] != before[2] || after[1] == before[1]) {
-            std::cerr << c.label << " clock cache: a repeated call copied " << after[2] - before[2]
+            std::cerr << c.label << " device cache: a repeated call copied " << after[2] - before[2]
                       << " experts (want 0 of " << after[1] - before[1] << ")\n";
             ++failures;
         }
         // A call that finds all its experts held has a plan of its own (stage_held): the same
         // count.
         if (after[1] - before[1] != before[1] - start[1]) {
-            std::cerr << c.label << " clock cache: a repeated call counted " << after[1] - before[1]
-                      << " experts, the call " << before[1] - start[1] << "\n";
+            std::cerr << c.label << " device cache: a repeated call counted "
+                      << after[1] - before[1] << " experts, the call " << before[1] - start[1]
+                      << "\n";
             ++failures;
         }
         // An admitting call counts in words 0-3, never in a wider call's 4-7.
         if (after[0] != before[0] + 1 || after[4] != before[4] || after[5] != before[5]) {
-            std::cerr << c.label << " clock cache: a narrow call counted as "
+            std::cerr << c.label << " device cache: a narrow call counted as "
                       << after[0] - before[0] << " admitting and " << after[4] - before[4]
                       << " wider calls (want 1, 0)\n";
             ++failures;
@@ -2869,21 +2904,21 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                                static_cast<std::size_t>(sl) * slot_bytes;
             if (got_slot[static_cast<std::size_t>(e)] != sl ||
                 got_tables[static_cast<std::size_t>(e)] != want) {
-                std::cerr << c.label << " clock cache: slot " << sl << " and expert " << e
+                std::cerr << c.label << " device cache: slot " << sl << " and expert " << e
                           << " disagree\n";
                 ++failures;
             }
         }
         for (std::size_t e = 0; e < experts; ++e) {
             if (got_slot[e] < 0 && got_tables[e] != contiguous[e]) {
-                std::cerr << c.label << " clock cache: expert " << e
+                std::cerr << c.label << " device cache: expert " << e
                           << " is not held but its entry is not the bank's\n";
                 ++failures;
             }
         }
         const unsigned long long distinct = got_stats[1], copied = got_stats[2];
         if (held != slots || copied == 0) {
-            std::cerr << c.label << " clock cache: " << held << " slots used, " << copied << " of "
+            std::cerr << c.label << " device cache: " << held << " slots used, " << copied << " of "
                       << distinct << " experts copied (want every slot used and hits)\n";
             ++failures;
         }
@@ -2914,18 +2949,17 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         DeviceBuffer all_staging(experts * slot_bytes);
         std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
         DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
-            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
-            fetch_state(2 * sizeof(unsigned));
+            heat(experts * sizeof(float)), routed(sizeof(int)), fetch_state(2 * sizeof(unsigned));
         slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
         expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
-        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
-        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(heat.p, 0, heat.bytes), "heat");
+        check(cudaMemset(routed.p, 0, routed.bytes), "routed");
         check(cudaMemset(fetch_state.p, 0, fetch_state.bytes), "fetch state");
         ops::MoeDeviceCache dc;
         dc.slot_of    = static_cast<int*>(slot_of.p);
         dc.expert_of  = static_cast<int*>(expert_of.p);
-        dc.ref        = static_cast<unsigned char*>(ref.p);
-        dc.hand       = static_cast<int*>(hand.p);
+        dc.heat       = static_cast<float*>(heat.p);
+        dc.routed     = static_cast<int*>(routed.p);
         dc.slots      = slots;
         dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
         dc.slot_bytes = slot_bytes;
@@ -3252,6 +3286,111 @@ int check_prefill_columns() {
     return failures;
 }
 
+// A prompt's calls and the copies they start for the next layer (ops::MoePrestage) into the staging
+// of the experts' cache, whose next user may be a recorded round, which waits for none (#2359). Two
+// layers of a target and a drafter's block.
+int check_cache_prestage() {
+    Case c;
+    c.label          = "cache prestage q4 E32 k4 H256 F64";
+    c.experts        = 32;
+    c.top_k          = 4;
+    c.hidden         = 256;
+    c.inter          = 64;
+    c.shared_inter   = 0;
+    c.gate_up        = QType::Q4_G64_FP16;
+    c.down           = QType::Q4_G64_FP16;
+    c.config.top_k   = 4;
+    c.router_bias    = false;
+    c.selection_bias = false;
+    c.expert_scale   = false;
+    c.expert_bias    = false;
+    c.shared_gate    = false;
+    c.epilogue       = ops::MoeEpilogue::Store;
+    if (filtered_out(c.label)) { return 0; }
+    constexpr std::int32_t kWide = 128; // 16 assignments an expert: a prompt's call
+    const auto x = random_bf16(static_cast<std::size_t>(kWide) * c.hidden, 71, -1.0, 1.0);
+    std::vector<Layer> layers;
+    std::vector<std::vector<std::uint16_t>> want;
+    for (std::uint32_t i = 0; i < 3; ++i) { layers.push_back(make_layer(c, 81 + 20 * i)); }
+    for (const Layer& l : layers) { want.push_back(run_op(c, l, x, 0, kWide, {}).out); }
+    // The banks in mapped host memory, where the offload keeps them.
+    std::vector<PinnedHostBuffer> banks;
+    for (Layer& l : layers) {
+        for (Weight* w : {&l.weights.gate_up, &l.weights.down}) {
+            const auto plane  = ops::moe_expert_plane_bytes(*w, c.experts);
+            const auto mapped = [&](const void*& at, std::size_t bytes) {
+                if (bytes == 0) { return; }
+                PinnedHostBuffer& host = banks.emplace_back(bytes);
+                check(cudaMemcpy(host.data(), at, bytes, cudaMemcpyDeviceToHost), "bank");
+                at = host.device();
+            };
+            mapped(w->qdata, plane[0] * c.experts);
+            mapped(w->qhigh, plane[1] * c.experts);
+            mapped(w->scales, plane[2] * c.experts);
+        }
+    }
+    // Eight slots a layer.
+    const std::size_t slot = ops::moe_expert_slot(layers[0].weights, c.experts).bytes;
+    models::ExpertCache cache({&layers[0].weights, &layers[1].weights, &layers[2].weights},
+                              /*keys_only=*/1, 3 * 8 * slot);
+    int failures      = 0;
+    const auto expect = [&](bool ok, const char* what) {
+        if (ok) { return; }
+        std::cerr << c.label << ": " << what << '\n';
+        ++failures;
+    };
+    const ops::MoePrestage& pre = *layers[0].weights.prestage;
+    expect(run_op(c, layers[0], x, 0, kWide, {}).out == want[0], "the first layer: bytes differ");
+    expect(pre.pending == &layers[1].weights, "no copies for the target's next layer");
+    expect(run_op(c, layers[1], x, 0, kWide, {}).out == want[1], "with its copies: bytes differ");
+    expect(pre.pending == nullptr, "copies for a drafter's block, which no prompt call takes");
+
+    // A prompt call that ends before the layer its copies are for. They stand behind a host
+    // function here, as they do behind a slow link; the next round has to wait for them.
+    struct Hold {
+        std::atomic<bool> go{false};
+        cudaStream_t stream = nullptr;
+
+        ~Hold() {
+            go = true;
+            (void)cudaStreamSynchronize(stream);
+        }
+    } hold;
+
+    DeviceBuffer in(x.size() * 2), out(x.size() * 2);
+    in.copy_from_host(x.data(), in.bytes);
+    const Tensor tx(in.p, DType::BF16, {c.hidden, kWide});
+    Tensor tout(out.p, DType::BF16, {c.hidden, kWide});
+    DeviceArena workspace(ops::moe_workspace_bytes(layers[0].weights, c.config, kWide, kWide) +
+                          256);
+    cudaStream_t rounds = nullptr;
+    check(cudaStreamCreateWithFlags(&rounds, cudaStreamNonBlocking), "stream");
+    hold.stream = pre.stream;
+    check(cudaLaunchHostFunc(
+              pre.stream,
+              [](void* go) {
+                  while (!static_cast<std::atomic<bool>*>(go)->load()) {
+                      std::this_thread::yield();
+                  }
+              },
+              &hold.go),
+          "hold the copies");
+    ops::moe(tx, layers[0].weights, c.config, c.epilogue, tout, workspace, rounds);
+    check(cudaStreamSynchronize(rounds), "prompt call");
+    expect(pre.pending == &layers[1].weights, "no copies left behind: nothing tested");
+    cache.between_rounds(rounds);
+    expect(cudaStreamQuery(rounds) == cudaErrorNotReady && pre.pending == nullptr,
+           "a round does not wait for the copies left behind");
+    ops::moe(tx, layers[0].weights, c.config, c.epilogue, tout, workspace, rounds);
+    hold.go = true;
+    check(cudaStreamSynchronize(rounds), "round");
+    std::vector<std::uint16_t> got(x.size());
+    check(cudaMemcpy(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "download");
+    expect(got == want[0], "the round after them: bytes differ");
+    (void)cudaStreamDestroy(rounds);
+    return failures;
+}
+
 // Two MoE layers in flight on one GPU at once (#882), as two engines run them: each its own stream
 // and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The words
 // that a grid's CTAs leave one another (the SIMT router's logits, the tickets of the R8 down
@@ -3567,13 +3706,56 @@ int check_halves() {
     return failures;
 }
 
+// The scales of NVFP4 experts that end 32, 64 and 96 rows into a tile of 128, laid out expert by
+// expert: each row's are where an expert alone keeps them. The kernels' cases have matrices of
+// whole 64 columns, and so experts of whole 64 rows alone.
+int check_own_scale_tiles() {
+    constexpr std::uint64_t kExperts = 5, kColumns = 192;
+    const auto layout = default_weight_layout(QType::NVFP4);
+    int failures      = 0;
+    for (const std::uint64_t rows : {32U, 160U, 192U, 224U}) {
+        const auto geometry = [&](std::uint64_t n) {
+            const std::array<std::uint64_t, 2> shape{n, kColumns};
+            return weight_geometry(QType::NVFP4, layout, shape);
+        };
+        const auto all = geometry(kExperts * rows), one = geometry(rows);
+        std::vector<std::uint8_t> bank(all.scale_bytes);
+        for (std::size_t i = 0; i < bank.size(); ++i) {
+            bank[i] = static_cast<std::uint8_t>(i * 2654435761U >> 24U);
+        }
+        Weight w;
+        w.qtype                 = QType::NVFP4;
+        w.n                     = static_cast<std::int32_t>(kExperts * rows);
+        w.k                     = kColumns;
+        w.padded_shape[0]       = w.n;
+        w.padded_shape[1]       = w.k;
+        w.scales                = bank.data();
+        const std::size_t plane = ops::moe_expert_plane_bytes(w, kExperts)[2];
+        std::vector<std::uint8_t> own(kExperts * plane);
+        ops::moe_own_scale_tiles(w, kExperts, bank.data(), own.data());
+        bool same = ops::moe_shares_scale_tiles(w, kExperts) && plane == one.scale_bytes;
+        for (std::uint64_t row = 0; same && row < kExperts * rows; ++row) {
+            for (std::uint64_t group = 0; group < kColumns / 16; ++group) {
+                const auto at   = weight_scale_offset(all, row, group) - all.scale_offset;
+                const auto here = weight_scale_offset(one, row % rows, group) - one.scale_offset;
+                same            = same && own[row / rows * plane + here] == bank[at];
+            }
+        }
+        if (!same) {
+            std::cerr << "nvfp4: experts of " << rows << " rows have other scales alone\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
         part != "layers" && part != "mx8" && part != "int8" && part != "streams" &&
-        part != "halves") {
+        part != "halves" && part != "cache") {
         std::cerr << "usage: ninferno_moe_test "
-                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves]\n";
+                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves|cache]\n";
         return 2;
     }
     if (part == "halves") {
@@ -3591,6 +3773,23 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "moe halves: OK\n";
+        return 0;
+    }
+    if (part == "cache") {
+        if (!cuda_available()) return 77;
+        int failures = 0;
+        try {
+            failures += check_cache_prestage();
+        } catch (const std::exception& e) {
+            std::cerr << "cache: " << e.what() << '\n';
+            ++failures;
+        }
+        if (!filter_matched(part)) return 1;
+        if (failures != 0) {
+            std::cerr << "moe cache: " << failures << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "moe cache: OK\n";
         return 0;
     }
     if (part == "streams") {
@@ -3958,12 +4157,17 @@ int main(int argc, char** argv) {
                     failures += check_case(c, 97U, {1, 2, 4, 17, 40, 130});
                 }
             }
-            // The expert offload's tables over such banks: an expert of whole 128-row scale tiles
-            // moves, its divisors stay the bank's. One that ends inside a tile is refused.
-            for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu}) {
+            // The expert offload's tables over such banks: an expert moves, its divisors stay the
+            // bank's. One that ends inside a scale tile of 128 rows (relu2: up 192, down 320)
+            // has its scales laid out in tiles of its own.
+            for (const auto activation : {ops::MoeActivation::Situ, ops::MoeActivation::SwiGlu,
+                                          ops::MoeActivation::Relu2}) {
                 Case c;
                 const bool situ = activation == ops::MoeActivation::Situ;
-                c.label         = std::string("offload nvfp4 ") + (situ ? "situ" : "swiglu");
+                const bool ends = activation == ops::MoeActivation::Relu2;
+                c.label         = std::string("offload nvfp4 ") + (situ   ? "situ"
+                                                                   : ends ? "relu2, shared tiles"
+                                                                          : "swiglu");
                 c.experts       = 16;
                 c.top_k         = 4;
                 c.hidden        = 256;
@@ -3985,7 +4189,16 @@ int main(int argc, char** argv) {
                 c.expert_bias    = false;
                 c.shared_gate    = false;
                 c.epilogue       = ops::MoeEpilogue::Store;
-                failures += check_relocation(c, situ ? 98U : 99U, {1, 2, 5, 8, 24, 40});
+                if (ends) {
+                    c.hidden = 320; // and the down matrices' experts end inside a tile too
+                    c.inter  = 192;
+                }
+                failures += check_relocation(c,
+                                             situ   ? 98U
+                                             : ends ? 100U
+                                                    : 99U,
+                                             {1, 2, 5, 8, 24, 40});
+                if (ends) { failures += check_own_scale_tiles(); }
             }
             // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of
             // each kernel that adds them).
@@ -4010,7 +4223,7 @@ int main(int argc, char** argv) {
             {
                 Weight ends;
                 ends.qtype           = QType::NVFP4;
-                ends.n               = 8 * 192;
+                ends.n               = 8 * 200;
                 ends.k               = 320;
                 ends.padded_shape[0] = ends.n;
                 ends.padded_shape[1] = ends.k;
@@ -4020,7 +4233,7 @@ int main(int argc, char** argv) {
                     (void)ops::moe_expert_plane_bytes(ends, 8);
                 } catch (const std::invalid_argument&) { refused = true; }
                 if (!refused) {
-                    std::cerr << "nvfp4: an expert of 192 rows moved alone\n";
+                    std::cerr << "nvfp4: an expert of 200 rows moved alone\n";
                     ++failures;
                 }
             }

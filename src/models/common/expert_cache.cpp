@@ -31,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 
 } // namespace
 
-ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
+ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only,
+                         std::size_t bytes, bool cpu_asked,
                          const artifact::MaterializedArtifact* backing, bool relu2,
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
@@ -57,6 +58,15 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             if (l.slot.plane[q] == 0) { continue; }
             const Weight& bank = *banks[q / 3];
             const void* base   = q % 3 == 0 ? bank.qdata : q % 3 == 1 ? bank.qhigh : bank.scales;
+            l.whole[q]         = static_cast<std::size_t>(l.experts) * l.slot.plane[q];
+            if (q % 3 == 2 && ops::moe_shares_scale_tiles(bank, l.experts)) {
+                if (remote) {
+                    throw std::invalid_argument(
+                        "expert cache: the experts of an NVFP4 file end inside a scale tile of 128 "
+                        "rows, and a layer left in the file cannot lay its scales out anew");
+                }
+                l.whole[q] = ops::moe_expert_plane_bytes(bank, 1)[2]; // as one expert
+            }
             if (!remote) {
                 l.bank[q] = static_cast<const std::uint8_t*>(base);
                 continue;
@@ -94,6 +104,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         place_banks(backing);
         return;
     }
+    own_scale_tiles();
     std::size_t arena = 0;
     std::vector<std::size_t> offset(layers_.size());
     for (std::size_t i = 0; i < layers_.size(); ++i) {
@@ -320,26 +331,28 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         prestage_.fork       = prestage_events_[0];
         prestage_.join       = prestage_events_[1];
         prestage_.stream     = prestage_stream_;
+        // None for a block that computes no experts in a prompt's call: nobody would take the
+        // copies, and the next round's graph would read the staging while they write it.
+        const std::size_t computed = layers_.size() - std::min(keys_only, layers_.size());
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             auto* w          = layers_[i].weights;
             w->prestage      = &prestage_;
-            w->prestage_next = i + 1 < layers_.size() ? layers_[i + 1].weights : nullptr;
+            w->prestage_next = i + 1 < computed ? layers_[i + 1].weights : nullptr;
         }
     }
     // The device-side cache (ops::MoeDeviceCache): a staged call admits the misses it copies,
-    // CLOCK picks the slot.
+    // the coldest expert's slot takes them.
     if (slot_count_ > 0) {
-        std::size_t ints = 0, bytes = 0;
+        std::size_t ints = 0;
         for (const auto& l : layers_) {
             ints += static_cast<std::size_t>(l.experts) + l.expert_of.size() + 1;
-            bytes += l.expert_of.size();
         }
-        clock_ints_  = DeviceBuffer(ints * sizeof(int));
-        clock_bytes_ = DeviceBuffer(std::max<std::size_t>(bytes, 1));
-        CUDA_CHECK(cudaMemset(clock_bytes_.p, 0, clock_bytes_.bytes));
+        books_ = DeviceBuffer(ints * sizeof(int));
+        heat_  = DeviceBuffer(expert_count_ * sizeof(float));
+        CUDA_CHECK(cudaMemset(heat_.p, 0, heat_.bytes));
         dev_caches_.reserve(layers_.size());
-        auto* ip = static_cast<int*>(clock_ints_.p);
-        auto* bp = static_cast<unsigned char*>(clock_bytes_.p);
+        auto* ip   = static_cast<int*>(books_.p);
+        auto* heat = static_cast<float*>(heat_.p);
         for (auto& l : layers_) {
             ops::MoeDeviceCache c;
             c.slots   = static_cast<int>(l.expert_of.size());
@@ -351,17 +364,17 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             CUDA_CHECK(cudaMemcpy(ip, l.expert_of.data(), l.expert_of.size() * sizeof(int),
                                   cudaMemcpyHostToDevice));
             ip += l.expert_of.size();
-            c.hand = ip;
+            c.routed = ip;
             CUDA_CHECK(cudaMemset(ip, 0, sizeof(int)));
             ip += 1;
-            c.ref = bp;
-            bp += l.expert_of.size();
+            c.heat = heat;
+            heat += l.experts;
             c.slot_base  = l.slot_base;
             c.slot_bytes = l.slot.bytes;
             std::ranges::copy(l.bank, c.bank);
             std::ranges::copy(l.slot.plane, c.plane);
             dev_caches_.push_back(c);
-            l.weights->device_cache = &dev_caches_.back();
+            l.weights->device_cache = l.device_cache = &dev_caches_.back();
         }
     }
     // The fills and uploads above run on the legacy stream at load; settle them before any
@@ -381,11 +394,35 @@ ExpertCache::~ExpertCache() {
 std::size_t ExpertCache::planes_bytes() const noexcept {
     std::size_t bytes = 0;
     for (const Layer& l : layers_) {
-        for (const std::size_t plane : l.slot.plane) {
-            bytes += static_cast<std::size_t>(l.experts) * plane;
-        }
+        for (const std::size_t plane : l.whole) { bytes += plane; }
     }
     return bytes;
+}
+
+// The scales of the banks whose experts share scale tiles, each expert's in tiles of its own: what
+// the slots are filled from and what a missed expert is read from.
+void ExpertCache::own_scale_tiles() {
+    const auto each = [&](const auto& f) {
+        for (Layer& l : layers_) {
+            const Weight* const banks[] = {&l.weights->gate_up, &l.weights->down, &l.weights->up};
+            for (std::size_t q = 2; q < l.slot.plane.size(); q += 3) {
+                if (l.slot.plane[q] != 0 && ops::moe_shares_scale_tiles(*banks[q / 3], l.experts)) {
+                    f(l, *banks[q / 3], q, static_cast<std::size_t>(l.experts) * l.slot.plane[q]);
+                }
+            }
+        }
+    };
+    std::size_t bytes = 0;
+    each([&](Layer&, const Weight&, std::size_t, std::size_t n) { bytes += aligned(n); });
+    if (bytes == 0) { return; }
+    scale_tiles_.emplace(bytes);
+    std::size_t at = 0;
+    each([&](Layer& l, const Weight& bank, std::size_t q, std::size_t n) {
+        ops::moe_own_scale_tiles(bank, l.experts, l.bank[q],
+                                 static_cast<std::uint8_t*>(scale_tiles_->data()) + at);
+        l.bank[q] = static_cast<std::uint8_t*>(scale_tiles_->device()) + at;
+        at += aligned(n);
+    });
 }
 
 // Room for every expert: the banks lie on the Device as they do in host memory, and a call reads
@@ -400,7 +437,7 @@ void ExpertCache::place_banks(const artifact::MaterializedArtifact* backing) {
     for (const Layer& l : layers_) {
         Weight* const banks[] = {&l.weights->gate_up, &l.weights->down, &l.weights->up};
         for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
-            const std::size_t bytes = static_cast<std::size_t>(l.experts) * l.slot.plane[q];
+            const std::size_t bytes = l.whole[q];
             if (bytes == 0) { continue; }
             CUDA_CHECK(cudaMemcpy(at, l.bank[q], bytes, cudaMemcpyDefault));
             Weight& bank                                                      = *banks[q / 3];
@@ -501,18 +538,30 @@ DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
     if (lent_ != 0) { throw std::logic_error("expert cache: its memory is lent already"); }
     if (bytes == 0 || bytes > lendable_) { return {}; }
     lent_ = bytes;
-    lent_layers([&](const Layer& l, int count) { ops::moe_lend(*l.weights, 0, count, stream); });
+    lent_layers([&](const Layer& l, int count) {
+        // A short call beside a wide one (a chat's turn ends between them) would copy experts into
+        // slots that hold the borrower's data.
+        l.device_cache->admit_assignments = 0;
+        ops::moe_lend(*l.weights, 0, count, stream);
+    });
     return {arena_.p, bytes};
 }
 
 void ExpertCache::take_back(cudaStream_t stream) {
-    lent_layers(
-        [&](const Layer& l, int count) { ops::moe_take_back(*l.weights, 0, count, stream); });
+    lent_layers([&](const Layer& l, int count) {
+        ops::moe_take_back(*l.weights, 0, count, stream);
+        l.device_cache->admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+    });
     lent_ = 0;
 }
 
 void ExpertCache::between_rounds(cudaStream_t stream) {
     if (stats_host_ == nullptr) { return; } // no call is staged (place_banks)
+    if (prestage_.pending != nullptr) {
+        // A prompt call that ended early, or one of a request without the drafter.
+        CUDA_CHECK(cudaStreamWaitEvent(stream, prestage_.join, 0));
+        prestage_.pending = nullptr;
+    }
     ++round_;
     // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
     // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.

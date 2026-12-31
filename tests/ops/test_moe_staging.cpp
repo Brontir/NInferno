@@ -6,11 +6,14 @@
 #include "ops/op_tester.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <iostream>
 #include <cstring>
+#include <iostream>
 #include <numeric>
+#include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace ninferno;
@@ -61,21 +64,19 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
         a.tables[b] = static_cast<const Entry*>(table.p) + 3 * b * experts;
         a.out[b]    = static_cast<Entry*>(output.p) + 3 * b * experts;
     }
-    DeviceBuffer refs, locations;
-    std::vector<Byte> expected_refs(experts);
+    DeviceBuffer heat, calls, locations;
+    const std::vector<float> heats(experts, 2.5F);
     if (cached) {
         // An existing cache can stage a wide call without admitting new residents.
         std::vector<int> location(experts, -1);
-        for (int e = 0; e < experts; e += 3) {
-            location[e] = e;
-            if (count[e]) { expected_refs[e] = 1; }
-        }
-        refs = DeviceBuffer(experts);
-        refs.fill();
+        for (int e = 0; e < experts; e += 3) { location[e] = e; }
+        heat             = to_device(heats);
+        calls            = to_device_i32({9});
         locations        = to_device_i32(location);
         a.cache.slots    = experts;
         a.cache.slot_of  = static_cast<int*>(locations.p);
-        a.cache.ref      = static_cast<Byte*>(refs.p);
+        a.cache.heat     = static_cast<float*>(heat.p);
+        a.cache.routed   = static_cast<int*>(calls.p);
         a.cache.bank[0]  = static_cast<Entry>(bank.p);
         a.cache.bank[3]  = a.cache.bank[0] + 32;
         a.cache.plane[0] = a.cache.plane[3] = kSlot;
@@ -88,8 +89,9 @@ void check(DeviceContext& device, int experts, bool pre, bool cached = false) {
     }
     device.synchronize();
 
-    if (cached && from_device<Byte>(refs, experts) != expected_refs) {
-        throw std::runtime_error("incorrect reference state after wide call");
+    if (cached &&
+        (from_device<float>(heat, experts) != heats || from_device_i32(calls, 1)[0] != 9)) {
+        throw std::runtime_error("a wide call, which admits nothing, heats its experts");
     }
     std::vector<int> misses, slot(experts, -1);
     for (int e = 0; e < experts; ++e) {
@@ -252,64 +254,125 @@ void check_response(DeviceContext& device, int count) {
     }
 }
 
-// Three slots, one routed hit, and two more misses than can fit. Each unsuccessful
-// search still advances the hand once around the CLOCK plus one slot modulo its size.
-void check_clock(DeviceContext& device) {
-    constexpr int experts = 8, slots = 3;
+// 400 calls of a layer of 40 experts with 9 slots against the cache's rule on the host: a missed
+// expert takes the slot of the coldest one the call does not route. Every seventh is a prefetch,
+// which heats none. The count of the assignments begins where the heats are scaled down after 261
+// calls: 29 of the 40 then are of experts that call does not route.
+void check_heat(DeviceContext& device) {
+    constexpr int experts = 40, slots = 9, begin = 4500;
     std::vector<Byte> planes(experts * 16);
     for (int e = 0; e < experts; ++e)
         std::fill_n(planes.begin() + 16 * e, 16, static_cast<Byte>(e));
-    DeviceBuffer bank  = to_device(planes);
-    DeviceBuffer cache = to_device(std::vector<Byte>(planes.begin(), planes.begin() + 16 * slots));
-    auto* cached       = static_cast<Byte*>(cache.p);
+    DeviceBuffer bank = to_device(planes), cache(slots * 16), staging(experts * 16);
+    cache.fill();
+    auto* const cached = static_cast<Byte*>(cache.p);
+    const auto* banked = static_cast<Entry>(bank.p);
     std::vector<Entry> tables(6 * experts);
-    for (int e = 0; e < experts; ++e)
-        tables[e] = (e < slots ? cached : static_cast<Entry>(bank.p)) + 16 * e;
-    DeviceBuffer table     = to_device(tables), scratch(moe::kStagePlanBytes);
-    DeviceBuffer slot_of   = to_device_i32({0, 1, 2, -1, -1, -1, -1, -1}),
-                 expert_of = to_device_i32({0, 1, 2});
-    DeviceBuffer ref = to_device(std::vector<Byte>{1, 0, 1}), hand = to_device_i32({0});
+    std::vector<int> owner(slots, -1), location(experts, -1);
+    std::vector<float> heats(experts);
+    for (int e = 0; e < experts; ++e) { tables[e] = banked + 16 * e; }
+    DeviceBuffer table = to_device(tables), output(6 * experts * sizeof(Entry)),
+                 scratch(moe::kStagePlanBytes), slot_of = to_device_i32(location),
+                 expert_of = to_device_i32(owner), heat = to_device(heats),
+                 calls = to_device_i32({begin});
     moe::StageArgs a;
     a.experts     = experts;
     a.arena_begin = cached;
     a.arena_end   = cached + cache.bytes;
     a.plan        = scratch.p;
+    a.slot_bytes  = 16;
     a.chunks[0] = a.chunks_per_expert = 1;
     a.tables[0]                       = static_cast<const Entry*>(table.p);
     a.tables[1]                       = a.tables[0] + 3 * experts;
     a.cache.slots                     = slots;
-    a.cache.bank[0]                   = static_cast<Entry>(bank.p);
+    a.cache.bank[0]                   = banked;
     a.cache.plane[0] = a.cache.slot_bytes = 16;
     a.cache.slot_base                     = cached;
     a.cache.slot_of                       = static_cast<int*>(slot_of.p);
     a.cache.expert_of                     = static_cast<int*>(expert_of.p);
-    a.cache.ref                           = static_cast<Byte*>(ref.p);
-    a.cache.hand                          = static_cast<int*>(hand.p);
-    const auto step = [&](std::vector<int> ids, std::vector<int> owners, int cursor,
-                          std::vector<Byte> refs) {
+    a.cache.heat                          = static_cast<float*>(heat.p);
+    a.cache.routed                        = static_cast<int*>(calls.p);
+    std::mt19937 random(7);
+    int counted = begin;
+    for (int call = 0; call < 400; ++call) {
+        const bool prefetch = call % 7 == 6;
+        std::vector<int> ids(1 + random() % 12), count(experts);
+        for (int& e : ids) { // few experts often, all sometimes, and others often later
+            e = static_cast<int>(std::min(random() % experts, random() % experts) + call / 20) %
+                experts;
+            ++count[e];
+        }
         DeviceBuffer input = to_device_i32(ids);
         a.ids              = static_cast<int*>(input.p);
         a.assignments      = static_cast<int>(ids.size());
-        moe::launch_prefetch(a, 4, device.stream);
+        a.staging          = prefetch ? nullptr : static_cast<Byte*>(staging.p);
+        a.staging_slots    = prefetch ? 0 : experts;
+        a.out[0]           = prefetch ? nullptr : static_cast<Entry*>(output.p);
+        a.out[1]           = prefetch ? nullptr : a.out[0] + 3 * experts;
+        if (prefetch) {
+            moe::launch_prefetch(a, 4, device.stream);
+        } else {
+            moe::launch_stage(a, 4, false, device.stream);
+        }
         device.synchronize();
-        std::vector<int> location(experts, -1);
-        for (int e = 0; e < experts; ++e) tables[e] = static_cast<Entry>(bank.p) + 16 * e;
-        std::vector<Byte> contents(slots * 16);
+        // The rule on the host.
+        std::vector<int> misses, cold;
+        for (int e = 0; e < experts; ++e) {
+            if (count[e] == 0) { continue; }
+            if (!prefetch) {
+                heats[e] += std::exp2(static_cast<float>(counted) / ops::kExpertHeatHalf);
+            }
+            if (location[e] < 0) { misses.push_back(e); }
+        }
+        std::ranges::stable_sort(misses, [&](int x, int y) { return count[x] > count[y]; });
         for (int s = 0; s < slots; ++s) {
-            location[owners[s]] = s;
-            tables[owners[s]]   = cached + 16 * s;
-            std::fill_n(contents.begin() + 16 * s, 16, static_cast<Byte>(owners[s]));
+            if (owner[s] < 0 || count[owner[s]] == 0) { cold.push_back(s); }
         }
-        if (from_device_i32(hand, 1)[0] != cursor ||
-            from_device_i32(slot_of, experts) != location ||
-            from_device_i32(expert_of, slots) != owners || from_device<Byte>(ref, slots) != refs ||
-            from_device<Byte>(cache, contents.size()) != contents ||
+        const auto heat_of = [&](int s) { return owner[s] < 0 ? -1.0F : heats[owner[s]]; };
+        std::ranges::stable_sort(cold, [&](int x, int y) { return heat_of(x) < heat_of(y); });
+        std::vector<Entry> read(experts);
+        for (std::size_t i = 0; i < misses.size(); ++i) {
+            if (i >= cold.size()) {
+                read[misses[i]] = static_cast<Entry>(staging.p) + 16 * (i - cold.size());
+                continue;
+            }
+            const int s = cold[i];
+            if (owner[s] >= 0) {
+                location[owner[s]] = -1;
+                tables[owner[s]]   = banked + 16 * owner[s];
+            }
+            owner[s]            = misses[i];
+            location[misses[i]] = s;
+            tables[misses[i]]   = cached + 16 * s;
+        }
+        if (!prefetch) {
+            const float unit = std::exp2(static_cast<float>(counted) / ops::kExpertHeatHalf);
+            if (2 * unit > 0x1p32F) {
+                for (float& h : heats) { h /= unit; }
+                counted = 0;
+            }
+            counted += static_cast<int>(ids.size());
+        }
+        const auto bytes = from_device<Byte>(cache, slots * 16);
+        for (int s = 0; s < slots; ++s) {
+            if (owner[s] >= 0 && bytes[16 * s + 5] != owner[s]) {
+                throw std::runtime_error("a slot has another expert's bytes");
+            }
+        }
+        if (from_device_i32(slot_of, experts) != location ||
+            from_device_i32(expert_of, slots) != owner || from_device_i32(calls, 1)[0] != counted ||
             from_device<Entry>(table, tables.size()) != tables) {
-            throw std::runtime_error("incorrect CLOCK state or planes");
+            throw std::runtime_error("call " + std::to_string(call) +
+                                     ": another slot than the coldest was taken");
         }
-    };
-    step({0, 3, 4, 5, 6}, {0, 3, 4}, 2, {1, 1, 1});
-    step({1, 7}, {7, 3, 1}, 1, {1, 0, 1});
+        const auto out = from_device<Entry>(output, experts);
+        for (int e = 0; e < experts && !prefetch; ++e) {
+            if (count[e] != 0 && out[e] != (location[e] >= 0 ? tables[e] : read[e])) {
+                throw std::runtime_error("a call reads an expert from the wrong place");
+            }
+        }
+    }
+    if (counted >= begin) { throw std::runtime_error("the heats were never scaled down"); }
 }
 
 } // namespace
@@ -319,7 +382,7 @@ int main() {
         if (cuda_unavailable()) { return 77; }
         DeviceContext device;
         for (int n : {1023, 1024, 1025, 8192, 8193, 32768}) check_response(device, n);
-        check_clock(device);
+        check_heat(device);
         check_mailbox(device, 1, 8);
         check_mailbox(device, 5, 8);
         check_mailbox(device, 16, 8);

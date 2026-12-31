@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -526,6 +527,23 @@ MoeRouterKernel router_kernel(const MoeWeights& w, const Geometry& g, const MoeP
         return MoeRouterKernel::VoltaHmma;
     }
     return MoeRouterKernel::RegisterMma;
+}
+
+// The tile of a wide plan's router: the fewest columns (8, 32 or 64) whose grid takes at most half
+// the SMs (decision 342). A CTA multiplies every column of its tile, and a router has few rows: at
+// 44 tokens and 256 experts the 64 columns made four CTAs on the 128 SMs of an RTX 4090, 20 columns
+// of each empty. The three tiles sum in one order (WarpsK 1), so a token's logits do not depend on
+// the choice.
+int router_tile(const Geometry& g, int schedule, std::int32_t tokens) {
+    if (schedule != kPrefillSchedule) { return schedule; }
+    for (const int narrow : {3, 4}) {
+        const auto s = schedule_info(narrow);
+        if (2 * div_up(g.experts, s.rows_per_cta()) * div_up(tokens, s.tokens_per_cta()) <=
+            device_class().sms) {
+            return narrow;
+        }
+    }
+    return schedule;
 }
 
 template <class Arena>
@@ -1524,9 +1542,10 @@ void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geome
                               stream);
         return;
     }
-    const auto schedule = schedule_info(p.router_schedule);
+    const int tile      = router_tile(g, p.router_schedule, t);
+    const auto schedule = schedule_info(tile);
     launch_gemm(
-        generic::codec_of(w.router), false, Stage::Router, p.router_schedule, args,
+        generic::codec_of(w.router), false, Stage::Router, tile, args,
         dim3(blocks(g.experts, schedule.rows_per_cta()), blocks(t, schedule.tokens_per_cta())),
         stream);
 }
@@ -1677,6 +1696,24 @@ struct RoutedTokens {
     const StagedCall* staged = nullptr;
 };
 
+// What a call's router reads: x's shape beside it, or with router_input_logits the scores.
+void check_router_input(const MoeWeights& w, const MoeConfig& c, const Geometry& g, std::int32_t t,
+                        const Tensor* in) {
+    const auto fail = [](const char* what) {
+        throw std::invalid_argument(std::string("moe: ") + what);
+    };
+    const bool scores = c.router_input_logits;
+    if (scores && (in == nullptr || w.router_bias.data != nullptr)) {
+        fail("precomputed logits require router_input and no router bias");
+    }
+    if (in != nullptr && (in->data == nullptr || in->dtype != DType::BF16 || !in->is_contiguous() ||
+                          in->ne[0] != (scores ? g.experts : g.hidden) || in->ne[1] != t ||
+                          in->ne[2] != 1 || in->ne[3] != 1)) {
+        fail(scores ? "precomputed logits must be contiguous BF16 [E, T]"
+                    : "router_input must be contiguous BF16 [H, T] like x");
+    }
+}
+
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
@@ -1737,12 +1774,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         out.ne[1] != t || out.ne[2] != 1 || out.ne[3] != 1) {
         fail("out must be contiguous BF16 [H, T]");
     }
-    if (router_input != nullptr &&
-        (router_input->dtype != DType::BF16 || !router_input->is_contiguous() ||
-         router_input->ne[0] != g.hidden || router_input->ne[1] != t || router_input->ne[2] != 1 ||
-         router_input->ne[3] != 1)) {
-        fail("router_input must be contiguous BF16 [H, T] like x");
-    }
+    if (routed == nullptr) { check_router_input(w, c, g, t, router_input); }
     auto scope       = workspace.scope();
     Workspace ws     = allocate(workspace, g, c, t, p);
     if (routed != nullptr) {
@@ -1838,7 +1870,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // router and the shared expert's branch stream waited behind them (RTX 5090, Qwen3.6-35B C=4
     // -6.1 %); triggering at exit it is +1.1 % (#617 K). Its CTAs leave the logits for the one that
     // routes on the ticket page, and in the call's workspace, cleared first, where there is none.
-    const bool route_in_router = router_simt && short_route(g.experts, c.top_k);
+    // Scores that come ready (router_input_logits) are only widened: no router to route in.
+    const bool route_in_router =
+        router_simt && !c.router_input_logits && short_route(g.experts, c.top_k);
     float* const logits        = route_in_router && page != nullptr
                                      ? reinterpret_cast<float*>(page + arena_tickets::kMoeLogits)
                                      : static_cast<float*>(ws.logits.data);
@@ -1880,7 +1914,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_lanes  = r8_lanes(w.gate_up);
             args.xq_group  = r8_x_group(w.gate_up);
         }
-        if (router_simt) {
+        if (c.router_input_logits) {
+            launch_projected_router(args, stream);
+        } else if (router_simt) {
             if (route_in_router && page == nullptr) {
                 CUDA_CHECK(cudaMemsetAsync(
                     logits, 0, sizeof(float) * static_cast<std::size_t>(t) * g.experts, stream));
@@ -1896,7 +1932,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     } else if (route_in_router) {
         // Done by a CTA of the router's.
     } else if (t <= kPlanWarps) {
-        launch_select_plan(select, plan, stream, pdl && router_simt);
+        launch_select_plan(select, plan, stream, pdl && (router_simt || c.router_input_logits));
     } else {
         launch_select(select, stream);
         launch_plan(plan, stream);
@@ -2105,6 +2141,7 @@ void run_tiles(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpil
                const Tensor* router_input, const std::function<MoePlan(std::int32_t)>& plan_of) {
     const Geometry g        = validate(w, c);
     const std::int32_t t    = x.ne[1];
+    check_router_input(w, c, g, t, router_input);
     const bool pdl          = device_class().features.pdl && c.pdl;
     auto scope              = workspace.scope();
     Tensor ids              = workspace.alloc(DType::I32, {c.top_k, t});
@@ -2118,8 +2155,12 @@ void run_tiles(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpil
             const MoePlan p      = plan_of(n);
             const Tensor seen    = (router_input != nullptr ? *router_input : x).slice(1, at, n);
             auto* const values   = static_cast<float*>(logits.data);
-            launch_wide_router(router_kernel(w, g, p, n), w, g, p, n,
-                               router_args(w, g, seen.data, n, values, pdl), stream);
+            const GemmArgs args  = router_args(w, g, seen.data, n, values, pdl);
+            if (c.router_input_logits) {
+                launch_projected_router(args, stream);
+            } else {
+                launch_wide_router(router_kernel(w, g, p, n), w, g, p, n, args, stream);
+            }
             launch_select(select_args(w, c, g, n, values,
                                       static_cast<int*>(ids.slice(1, at, n).data),
                                       static_cast<float*>(weights.slice(1, at, n).data)),
@@ -2271,6 +2312,52 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 
+namespace {
+
+// The rows of an NVFP4 scale tile, and of the blocks its words are interleaved by: the scales of
+// row r, of 64 values a word, are 16 bytes from those of row r + 1 within a block, and the four
+// blocks lie a word apart.
+constexpr std::size_t kScaleTileRows  = 128;
+constexpr std::size_t kScaleTileBlock = 32;
+constexpr std::size_t kScaleTileBytes = 512;
+
+constexpr std::size_t scale_tile_rows(std::size_t rows) {
+    return (rows + kScaleTileRows - 1) / kScaleTileRows * kScaleTileRows;
+}
+
+} // namespace
+
+bool moe_shares_scale_tiles(const Weight& bank, std::int32_t experts) noexcept {
+    return bank.qtype == QType::NVFP4 && bank.scales != nullptr && experts > 0 &&
+           static_cast<std::size_t>(bank.n / experts) % kScaleTileRows != 0;
+}
+
+void moe_own_scale_tiles(const Weight& bank, std::int32_t experts, const std::uint8_t* scales,
+                         std::uint8_t* out) {
+    const std::size_t bytes = moe_expert_plane_bytes(bank, experts)[2]; // refuses what cannot move
+    const auto rows         = static_cast<std::size_t>(bank.n / experts);
+    const auto k =
+        static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
+    const std::size_t across = k / 64; // tiles
+    // Where the words of a block of 32 rows start in the tile `t` of its 128.
+    const auto word = [&](std::size_t row, std::size_t t) {
+        return (row / kScaleTileRows * across + t) * kScaleTileBytes +
+               row % kScaleTileRows / kScaleTileBlock * 4;
+    };
+    for (std::size_t e = 0; e < static_cast<std::size_t>(experts); ++e, out += bytes) {
+        std::memset(out, 0, bytes); // the rows that fill the last tile up
+        for (std::size_t row = 0; row < rows; row += kScaleTileBlock) {
+            for (std::size_t t = 0; t < across; ++t) {
+                const std::uint8_t* from = scales + word(e * rows + row, t);
+                std::uint8_t* to         = out + word(row, t);
+                for (std::size_t r = 0; r < kScaleTileBlock; ++r) {
+                    std::memcpy(to + r * 16, from + r * 16, 4);
+                }
+            }
+        }
+    }
+}
+
 std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32_t experts) {
     if (experts <= 0 || bank.n % experts != 0) {
         throw std::invalid_argument("moe_expert_plane_bytes: the bank is not whole experts");
@@ -2282,15 +2369,17 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
         return {rows * k * 2, 0, 0};
     }
     // NVFP4: codes [N, K/2], then a byte of scale per 16 values in tiles of 128 rows and 64 values,
-    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane.
-    // The divisors are the bank's (moe_expert_planes finds the expert's).
+    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane,
+    // and another's scales take tiles of its own (moe_own_scale_tiles). The divisors are the bank's
+    // (moe_expert_planes finds the expert's).
     if (bank.qtype == QType::NVFP4 && bank.scales != nullptr) {
-        if (rows % 128 != 0 || k % 64 != 0) {
-            throw std::invalid_argument("--expert-offload: this NVFP4 file's experts end "
-                                        "inside a scale tile of 128 rows and cannot be moved one "
+        if (rows % kScaleTileBlock != 0 || k % 64 != 0) {
+            throw std::invalid_argument("--expert-offload: the experts of this NVFP4 file have " +
+                                        std::to_string(rows) +
+                                        " rows, not whole blocks of 32, and cannot be moved one "
                                         "by one: drop it, or use a GGUF");
         }
-        return {rows * (k / 2), 0, rows * (k / 16)};
+        return {rows * (k / 2), 0, scale_tile_rows(rows) * (k / 16)};
     }
     // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
     // scale plane; an expert is its rows of each.

@@ -291,7 +291,7 @@ while that product is at least a floor (`SpeculativeOptions::sure_chains`, DECIS
   nothing.
 - **The floor** (`spec::priced_chain_floor`) comes from the pair's record where that keeps its chains
   (`Profile::chains`): the text of the tune replayed at nine floors, 0.2 to 0.95, each round's length
-  at this card's price, and the floor of the least time a token (DECISIONS 320). Without them it is
+  at this card's price, and the floor of the least time a token (DECISIONS 354). Without them it is
   `(c E / 0.7)^0.4`, `c` the price of one more draft over the round's and `E` the tokens a round
   yields. That law was found where `c` is a twentieth; at a quarter it ends at 0.95, too high, and the
   start's log says so.

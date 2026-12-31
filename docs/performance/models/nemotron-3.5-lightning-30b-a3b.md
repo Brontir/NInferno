@@ -2,6 +2,8 @@
 
 [`nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16`](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) · Nemotron-H hybrid MoE, 30B total, 3B active · [all GPUs and models](../README.md)
 
+The NVFP4 file, `--activations fast` against `exact` on an RTX 5090: a mean KL of 0.0024 nats a token. Muse Glimmer 1.5 NVFP4 has 0.0165. An FP8 KV cache under `exact` moves the model more, 0.0056.
+
 Measured with [`unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF`](https://huggingface.co/unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF). Fine-tunes and other checkpoints of the same architecture run the same way.
 
 Tokens per second, each column at its best setting: one stream, all streams (superscript = concurrent streams), prefill of a 24K-token prompt, one stream after it.

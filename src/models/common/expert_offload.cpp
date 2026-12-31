@@ -16,6 +16,7 @@ artifact::Residency ExpertOffloadLoad::residency(std::uint32_t index, std::uint3
 }
 
 std::unique_ptr<ExpertCache> make_expert_cache(std::vector<ops::MoeWeights*> layers,
+                                               std::size_t keys_only,
                                                const ExpertOffloadLoad& offload,
                                                const artifact::MaterializedArtifact& backing,
                                                const CpuExpertKind& kind) {
@@ -25,8 +26,8 @@ std::unique_ptr<ExpertCache> make_expert_cache(std::vector<ops::MoeWeights*> lay
                      std::string(kind.absent).c_str());
     }
     auto cache = std::make_unique<ExpertCache>(
-        std::move(layers), std::size_t{offload.cache_mib} << 20, offload.cpu && kind.absent.empty(),
-        &backing, kind.relu2, kind.relu2_clamp);
+        std::move(layers), keys_only, std::size_t{offload.cache_mib} << 20,
+        offload.cpu && kind.absent.empty(), &backing, kind.relu2, kind.relu2_clamp);
     std::fprintf(stderr, "expert cache | %s\n", cache->describe().c_str());
     return cache;
 }

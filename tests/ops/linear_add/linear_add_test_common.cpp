@@ -6,6 +6,7 @@
 #include "ops/direct_bf16_weight.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
+#include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/registered_claim.h"
 #include "ops/op_tester.h"
 #include "ops/quantized_weight.h"
@@ -444,6 +445,12 @@ int run_shape(std::string_view label, WeightFormat format, const ShapeCase& shap
         };
         bool covers_more =
             test::qx_query_covers_prefill_a8(qtype, t) || covers_duel(ops::LinearPolicy::A16Only);
+        // Volta's prefill of these widths decodes a copy of the weight, which a verify of them
+        // reads in place (volta_bf16_route); the query cannot know which one comes.
+        covers_more = covers_more || (qtype == QType::BF16 && t >= 17 &&
+                                      t <= ops::detail::generic::kVoltaBf16MaxTokens &&
+                                      ops::detail::generic::volta_prefill_workspace_bytes(
+                                          qtype, shape.n, shape.k, t, false) != 0);
         if (permissive) {
             for (const ops::LinearPolicy policy :
                  {ops::LinearPolicy::AllowA4, ops::LinearPolicy::AllowA8}) {

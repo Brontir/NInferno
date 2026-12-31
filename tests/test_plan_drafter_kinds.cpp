@@ -4,6 +4,7 @@
 // carries resolves by itself, the drafter axis offers both, and the chosen one serves from its own
 // resolution. Rounds priced as a start prices them (spec/analyzer_price.h). CPU.
 
+#include "convert/drafters.h"
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -65,25 +66,26 @@ void test_every_kind_carried() {
     facts.shape.num_hidden_layers = 64;
     facts.shape.vocab_size        = 248320;
     facts.shape.builtin_mtp       = true;
-    const spec::GpuKey gpu = pr::gpu_key_of(
+    const spec::GpuKey gpu        = pr::gpu_key_of(
         pr::plan_device_of_stats("NVIDIA GeForce RTX 4090", 24ULL << 30, 8, 9, false, 0x2684, 128));
-    const pr::SpeculationSubject subject = pr::planned_subject(
-        pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
-                          .facts         = facts,
-                          .gguf          = true,
-                          .with_drafters = true,
-                          .quant         = "UD-Q4_K_M",
-                          .commit        = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
-        gpu);
+    const pr::SpeculationSubject subject =
+        pr::planned_subject(pr::PlannedTarget{.repo          = "unsloth/Qwen3.8-27B-GGUF",
+                                              .facts         = facts,
+                                              .gguf          = true,
+                                              .with_drafters = true,
+                                              .quant         = "UD-Q4_K_M",
+                                              .commit = "4ca720788d1e01f1bff70c033e0d0028fd02e502"},
+                            gpu);
     check(subject.resolved && subject.resolved->source.find("registry sibling") == 0 &&
               drafts_with(subject.resolved->profile, spec::Mode::Mtp) &&
               !drafts_with(subject.resolved->profile, spec::Mode::DFlash2),
           "the sibling's pair, measured with the MTP layers alone (" +
               (subject.resolved ? subject.resolved->source : std::string("unresolved")) + ")");
     const bool dflash2 =
-        subject.resolved &&
-        std::any_of(subject.resolved->other_kinds.begin(), subject.resolved->other_kinds.end(),
-                    [](const auto& other) { return drafts_with(other.profile, spec::Mode::DFlash2); });
+        subject.resolved && std::any_of(subject.resolved->other_kinds.begin(),
+                                        subject.resolved->other_kinds.end(), [](const auto& other) {
+                                            return drafts_with(other.profile, spec::Mode::DFlash2);
+                                        });
     check(dflash2, "the DFlash2 drafter it carries, resolved alone");
 
     const pr::DrafterAxis axis = pr::drafter_axis(subject, pr::SpeculationAsk{});
@@ -419,7 +421,7 @@ void test_head_resolution() {
                                    "them");
         // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570), for
         // the tokens a chain of its depth yields. One request's chain that stops itself goes on
-        // past a shallow depth, and brings more tokens for little more time (DECISIONS 320).
+        // past a shallow depth, and brings more tokens for little more time (DECISIONS 354).
         check(!priced.round_price_one.empty(), std::string(board) + ": rounds priced");
         for (const auto& [label, price] : priced.round_price_one) {
             const bool longer = !priced.chains.empty() && spec::SpecConfig::parse(label).k < 5;
@@ -724,7 +726,7 @@ void test_one_configuration_tables() {
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
 // drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. MTP,
-// whose chains stop themselves (DECISIONS 320), prices above DFlash on both boards: by the thinking
+// whose chains stop themselves (DECISIONS 354), prices above DFlash on both boards: by the thinking
 // section alone, the profile's choice for a server that thinks (read from whole thoughts, DECISIONS
 // 346; from their openings it was DFlash on the RTX 3090), and over the whole mix, at one stream
 // (DECISIONS 334) and over the loads of eight.
@@ -838,6 +840,8 @@ void test_planned_draft_head() {
     check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
     check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
     check(rows.q4, "of a Q6_K head, in Q4");
+    check(subject.proposal_drafters.contains("mtp") && unread.proposal_drafters.empty(),
+          "the drafters planned with rows have the short head, as the converted file's");
     // A table that stays in host memory is read by the row, by no pass whole (Qwen4's per-layer
     // token embeddings): the file with one keeps the rows of the file without.
     pr::PlanSourceFacts with_table    = facts;
@@ -1270,6 +1274,64 @@ std::filesystem::path without_dflash2() {
     return path;
 }
 
+// A plan that does not find the token ranking the drafters' short output head is made by says so,
+// and that they then read the full one; one that finds it says neither.
+void test_a_missing_ranking_is_said() {
+    std::string error;
+    const auto device = pr::plan_device_of_board("RTX 4090,linux,headless", &error);
+    check(device.has_value(), "RTX 4090: " + error);
+    if (!device) { return; }
+    const auto facts   = qwen27b_facts();
+    const auto planned = [&](const pr::SpeculationSubject& subject) {
+        pr::DryRunInputs inputs;
+        inputs.device  = *device;
+        inputs.gpu     = pr::gpu_key_of(*device);
+        inputs.subject = &subject;
+        return pr::to_json(pr::plan_model(facts, inputs).speculation);
+    };
+    const auto with = planned(qwen27b_on("RTX 4090"));
+    ninferno::convert::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
+    const auto without = planned(qwen27b_on("RTX 4090"));
+    ninferno::convert::ranking_dirs_for_test(std::nullopt);
+    check(with.at("ranking_found") == true && with.at("full_head").is_null(),
+          "a plan says it found the ranking: " + with.at("full_head").dump());
+    check(without.at("ranking_found") == false && without.at("full_head").is_string() &&
+              without.at("full_head").get<std::string>().find("full output head") !=
+                  std::string::npos,
+          "and that it did not, and what the drafters then read: " +
+              without.at("full_head").dump());
+    pr::SpeculationSubject none = qwen27b_on("RTX 4090");
+    none.ranking_found.reset();
+    check(planned(none).at("ranking_found").is_null(), "nothing where no conversion asks for it");
+    // A GGUF without MTP layers serves its DFlash drafter from a file of its own, no component of
+    // the target: that drafter reads the ranking too.
+    pr::PlanSourceFacts moe;
+    moe.model.model_type        = "qwen3_5_moe_text";
+    moe.model.architecture      = "qwen35moe";
+    moe.model.hidden            = 2048;
+    moe.shape.hidden_size       = 2048;
+    moe.shape.num_hidden_layers = 40;
+    moe.shape.vocab_size        = 248320;
+    moe.shape.experts           = 256;
+    moe.shape.experts_per_token = 8;
+    moe.shape.base_models       = {"Qwen/Qwen3.6-35B-A3B"};
+    for (const bool with_drafters : {true, false}) {
+        const pr::SpeculationSubject separate = pr::planned_subject(
+            pr::PlannedTarget{.repo          = "unsloth/Qwen3.6-35B-A3B-GGUF",
+                              .facts         = moe,
+                              .gguf          = true,
+                              .with_drafters = with_drafters,
+                              .quant         = "UD-IQ2_XXS",
+                              .commit        = "a483e9e6cbd595906af30beda3187c2663a1118c"},
+            pr::gpu_key_of(*device));
+        const bool serves =
+            separate.resolved && separate.resolved->profile.overall.config.enabled();
+        check((serves || !with_drafters) && separate.ranking_found.has_value() == serves,
+              std::string("a separate DFlash drafter's plan says whether it found the ranking") +
+                  (with_drafters ? "" : ", without --with-drafters too"));
+    }
+}
+
 int main() {
     spec::register_analyzer_linear_price();
     spec::Registry::use_file(without_dflash2());
@@ -1286,6 +1348,7 @@ int main() {
     test_drafter_downloads_off();
     test_drafting_file_is_read();
     test_a_file_is_judged_by_its_start();
+    test_a_missing_ranking_is_said();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -609,7 +609,7 @@ sp::GpuKey key_of(std::uint32_t board) {
 struct Starts {
     std::vector<Loss> judged;
     // Of the starts whose chains stop themselves, the same question asked of the depth as of any
-    // other drafter's: printed, not judged (DECISIONS 320).
+    // other drafter's: printed, not judged (DECISIONS 354).
     std::vector<Loss> depth_of_stopped;
 };
 
@@ -652,7 +652,7 @@ Starts starts() {
                    columns.over;
         };
         // One request's chains that stop themselves run the same rounds at every depth a start may
-        // choose (DECISIONS 320): each depth's time there says the same gain again, and what is
+        // choose (DECISIONS 354): each depth's time there says the same gain again, and what is
         // judged is the drafter, by their mean. What the depth alone would lose is printed beside.
         const bool stops =
             choice && choice->profile.stops_chains && !choice->profile.chains.empty();

@@ -80,15 +80,21 @@ enum class MoeEpilogue : std::uint8_t {
 /// those of the ups where they are a bank of their own (MoeWeights::up; else empty).
 inline constexpr int kExpertPlanes = 9;
 
-/// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
-/// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
-/// first expert the clock hand finds unreferenced (not routed since the hand last passed), and
-/// rewrites both experts' table entries; a routed held expert sets its slot's reference.
+/// The assignments after which having been routed counts half (MoeDeviceCache::heat): 24 tokens of
+/// eight experts each.
+inline constexpr int kExpertHeatHalf = 192;
+
+/// The expert offload's device-side cache of one MoE layer: a staged call copies each missed
+/// expert it sends over PCIe straight into a slot, that of the coldest expert the call does not
+/// route, and rewrites both experts' table entries. An expert's heat is how many of the layer's
+/// admitting calls routed it, one kExpertHeatHalf assignments ago counting half. Over
+/// the routing of 14,000 answered tokens that is 4 to 14 % fewer misses than a CLOCK with half the
+/// experts held (Qwen3.6-35B, Gemma 4 26B; decision 344).
 struct MoeDeviceCache {
     int* slot_of                = nullptr; // [E] slot or -1 (device)
     int* expert_of              = nullptr; // [slots] expert or -1 (device)
-    unsigned char* ref          = nullptr; // [slots] (device)
-    int* hand                   = nullptr; // (device)
+    float* heat                 = nullptr; // [E], in units that grow with `routed` (device)
+    int* routed                 = nullptr; // assignments since the heats were scaled down (device)
     int slots                   = 0;
     std::uint8_t* slot_base     = nullptr;
     std::size_t slot_bytes      = 0;
@@ -250,9 +256,18 @@ struct MoeWeights {
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
 /// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
 /// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
-/// its bytes there. Throws for a layout an expert is not one run of per plane.
+/// its bytes there, but for the scales of a bank whose experts share scale tiles
+/// (moe_shares_scale_tiles). Throws for a layout an expert is not one run of per plane.
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
                                                                 std::int32_t experts);
+
+/// Whether the experts of an NVFP4 bank end inside a scale tile of 128 rows (Nemotron 3.5's have
+/// 1,856): the tile holds the scales of two, and neither moves alone. Its scales for that, every
+/// expert's in tiles of its own, the last one filled up: moe_expert_plane_bytes says how many, and
+/// moe_own_scale_tiles writes them to host memory, expert after expert, from those of the bank.
+[[nodiscard]] bool moe_shares_scale_tiles(const Weight& bank, std::int32_t experts) noexcept;
+void moe_own_scale_tiles(const Weight& bank, std::int32_t experts, const std::uint8_t* scales,
+                         std::uint8_t* out);
 
 /// A staged or cached expert of a layer: one expert's bytes in each of its planes
 /// (moe_expert_plane_bytes of the layer's banks) and where each starts, on a 256-byte boundary.
@@ -288,6 +303,9 @@ struct MoeConfig {
     /// Programmatic dependent launches through the decode chain where the device and the layer
     /// take them; false keeps a pass's chain on plain launches (a drafter's: Nemotron 3.5 MTP).
     bool pdl = true;
+    /// Read the final router logits directly from router_input, bypassing the
+    /// router matrix. The activation used by the experts remains x.
+    bool router_input_logits = false;
 };
 
 /**
@@ -307,7 +325,7 @@ struct MoeConfig {
                                                std::int32_t tokens);
 
 /// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
-/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
+/// layer's device cache misses are copied into it (admitted by its rule), nothing computed: a
 /// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
 /// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
 /// least 16: the link's rate beside the other stream's work). False, nothing launched, where
@@ -318,7 +336,7 @@ bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int*
 /// The slots [first, first + count) of a layer's device cache lent to other work (#2335): their
 /// experts' table entries point at the bank until moe_take_back, which copies them into their slots
 /// again (`ctas` copy CTAs) and puts the entries right. Between the two no call may admit into the
-/// cache (MoeDeviceCache::admit_assignments): the slots stay their experts' to its clock. Both run
+/// cache (MoeDeviceCache::admit_assignments): the slots stay their experts' in its books. Both run
 /// in the stream's order. For a layer with a device cache whose banks are in host memory.
 void moe_lend(const MoeWeights& weights, int first, int count, cudaStream_t stream);
 void moe_take_back(const MoeWeights& weights, int first, int count, cudaStream_t stream);
@@ -364,6 +382,9 @@ void moe_take_back(const MoeWeights& weights, int first, int count, cudaStream_t
  *
  * router_input, when given, is what the router reads instead of x (contiguous BF16 [H, T], the
  * same T): a family whose router sees a differently normalized stream (Gemma 4) passes it.
+ * With router_input_logits, router_input is required and instead contains the final logits
+ * as contiguous BF16 [E,T], promoted to FP32 before selection. No router bias is allowed.
+ * The router weight still defines the layer geometry and plan, but its values are not read.
  */
 void moe(const Tensor& x, const MoeWeights& weights, const MoeConfig& config, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,

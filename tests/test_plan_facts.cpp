@@ -1398,6 +1398,46 @@ json gpt_oss_text_config() {
 // An artifact's routed layers by kind (#616 step 7, plan_facts_of_directory): each bank's policy is
 // the one its Use records (what a start reads, models/common/weight_use.cpp); a layer of a bank
 // whose use records none has an unknown policy; the MTP layer's banks are not the trunk's.
+// The scales of NVFP4 experts that end inside a tile of 128 rows (PlanModelFacts::own_scale_bytes):
+// 1,856 rows take 15 tiles, whole ones none, in a bank of one name and in one named by expert.
+int artifact_own_scales() {
+    namespace art     = ninferno::artifact;
+    const auto scales = [](const std::string& format, std::vector<std::uint64_t> shape) {
+        art::Directory dir;
+        dir.components["text"].config = gpt_oss_text_config();
+        const bool stacked            = shape.size() == 3;
+        art::TensorObject t;
+        t.id     = "bank";
+        t.shape  = shape;
+        t.format = format;
+        t.layout = std::string(
+            art::layout_name(ninferno::default_weight_layout(art::parse_format(format))));
+        t.bytes = 100;
+        const art::ObjectHandle handle{0};
+        dir.objects.emplace_back(t);
+        dir.object_index["bank"]    = handle;
+        const std::uint64_t experts = 4;
+        const std::uint64_t elements =
+            stacked ? shape[0] * shape[1] * shape[2] : shape[0] * shape[1] / experts;
+        for (std::uint64_t e = 0; e < (stacked ? 1 : experts); ++e) {
+            art::Binding b;
+            b.whole_object       = stacked;
+            b.elements           = elements;
+            b.parts              = {art::Part{handle, e * elements, (e + 1) * elements}};
+            dir.bindings["text/layers/0/moe/experts/" + (stacked ? "" : std::to_string(e) + "/") +
+                         "down"] = b;
+        }
+        return pr::plan_facts_of_directory(dir, "a test directory").model.own_scale_bytes;
+    };
+    constexpr std::uint64_t kOwn = 4 * 1920 * (2688 / 16);
+    int failures                 = 0;
+    failures += check(scales("nvfp4", {4, 1856, 2688}) == kOwn, "a bank of ragged experts");
+    failures += check(scales("nvfp4", {4 * 1856, 2688}) == kOwn, "the same named by expert");
+    failures += check(scales("nvfp4", {4, 1920, 2688}) == 0, "experts of whole tiles");
+    failures += check(scales("mxfp4", {4, 1856, 2688}) == 0, "a format without tiles of scales");
+    return failures;
+}
+
 int artifact_expert_layers() {
     namespace art = ninferno::artifact;
     int failures  = 0;
@@ -2166,7 +2206,7 @@ int main() {
     const int failures = gguf_qwen35() + gguf_mtp_sidecar() + config_qwen35() + qwen35_moe() +
                          gemma4() + gpt_oss() + nemotron_h() + inkling2() + llama() +
                          model_types() + boards() + artifact_errors() + artifact_expert_layers() +
-                         artifact_prefill_policy() + gguf_linear_formats() +
+                         artifact_own_scales() + artifact_prefill_policy() + gguf_linear_formats() +
                          artifact_tensor_table() + table_counting() + plan_device_error() +
                          artifact_bank_formats() + qwen4();
     if (failures == 0) { std::cout << "plan facts OK\n"; }

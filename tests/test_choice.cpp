@@ -2629,6 +2629,91 @@ void prices_prompt_attention() {
     check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
 }
 
+// Qwen4's sparse attention by the keys that a row of each kernel goes through (DECISIONS 348):
+// the calls that its figures were fitted on (tools/fits/prefill/fit_qwen4_prompt.py), each against
+// the estimate of a prompt that ends with it. The kernels that read the union of neighbours' keys
+// were timed with rows that choose far apart and are priced for a text's, which share most of
+// theirs.
+void prices_qwen4_prompt_attention() {
+    ch::ModelFacts m;
+    m.family               = "qwen4_moe_text";
+    m.full_layers          = 1;
+    m.full_head_dim        = 256;
+    m.full_attention_width = 16 * 2 * 256;
+    m.full_kv_heads        = 2;
+    const auto read        = [](const char* path) {
+        std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + path);
+        return json::parse(in);
+    };
+    std::map<std::string, std::uint32_t> pci;
+    const json facts = read("/src/core/data/gpu_facts.json");
+    for (const json& g : facts.at("gpus")) {
+        pci[g.at("name")] =
+            static_cast<std::uint32_t>(std::stoul(g.at("id").get<std::string>(), nullptr, 16));
+    }
+    const std::map<std::string, KvCacheStorage> codecs{{"bf16", KvCacheStorage::BFloat16},
+                                                       {"fp8", KvCacheStorage::Fp8E4M3Row256},
+                                                       {"int8", KvCacheStorage::Int8Group64}};
+    std::map<std::string, double> worst;
+    std::set<std::string> boards;
+    const json calls = read("/tools/fits/data/prefill/qwen4_prompt_attention.json");
+    for (const json& r : calls.at("rows")) {
+        const std::string name = r.at(0), kv = r.at(1);
+        const int width = r.at(2), keys = r.at(3);
+        const ch::CardFacts card = board_card(pci.at(name));
+        const auto through       = [&](double prompt) {
+            return ch::prefill_attention_tiled_seconds(m, card, codecs.at(kv), prompt, width) * 1e6;
+        };
+        const double ratio = (through(keys) - through(keys - width)) / r.at(4).get<double>();
+        boards.insert(name);
+        const bool shared =
+            (kv == "fp8" && !ninferno::ops::qwen4_qsa_fp8_masked_takes(width, keys)) ||
+            (kv == "bf16" && ninferno::ops::qwen4_qsa_bf16_pairs_take(width, keys));
+        if (shared) {
+            check(ratio > 0.3 && ratio < 1.1, name + ' ' + kv + ": a text's rows share their keys");
+        } else {
+            worst[kv] = std::max(worst[kv], std::abs(ratio - 1));
+        }
+    }
+    check(boards.size() >= 6, "the boards of Qwen4's prompt attention");
+    for (const auto& [kv, most] : worst) {
+        std::cout << "Qwen4's prompt attention, " << kv << ": at most " << most * 100 << " %\n";
+        check(most < 0.3, kv + " keys: Qwen4's prompt attention by the keys a row goes through");
+    }
+    // INT8's row costs the same at any depth, FP8's grows with it. On Ampere, whose prompt kernel
+    // widens FP8 in software, the two are furthest apart (#2333).
+    const auto call = [&](std::uint32_t board, KvCacheStorage kv, double keys) {
+        const ch::CardFacts card = board_card(board);
+        return ch::prefill_attention_tiled_seconds(m, card, kv, keys, 1024) -
+               ch::prefill_attention_tiled_seconds(m, card, kv, keys - 1024, 1024);
+    };
+    constexpr std::uint32_t kR3090 = 0x2204, kR5090 = 0x2B85;
+    constexpr KvCacheStorage kInt8 = KvCacheStorage::Int8Group64,
+                             kFp8  = KvCacheStorage::Fp8E4M3Row256;
+    check(std::abs(call(kR3090, kInt8, 61440) / call(kR3090, kInt8, 4096) - 1) < 1e-6,
+          "an INT8 row costs the same at any depth");
+    check(call(kR3090, kFp8, 14336) > 3 * call(kR3090, kInt8, 14336) &&
+              call(kR3090, kFp8, 14336) > 2 * call(kR3090, kFp8, 4096),
+          "RTX 3090: an FP8 row goes through every key behind it");
+    check(call(kR5090, kFp8, 14336) > call(kR5090, kInt8, 14336) &&
+              call(kR5090, kFp8, 4096) < call(kR5090, kInt8, 4096),
+          "RTX 5090: FP8 is the faster one over few keys");
+    // Below sm_80 the two run one kernel, over the keys of eight rows; BF16 goes through every key.
+    constexpr std::uint32_t kR2080 = 0x1E07;
+    constexpr KvCacheStorage kBf16 = KvCacheStorage::BFloat16;
+    check(call(kR2080, kInt8, 14336) == call(kR2080, kFp8, 14336) &&
+              std::abs(call(kR2080, kInt8, 28672) / call(kR2080, kInt8, 14336) - 1) < 1e-6 &&
+              call(kR2080, kBf16, 28672) > call(kR2080, kInt8, 28672) &&
+              call(kR2080, kBf16, 4096) < call(kR2080, kInt8, 4096),
+          "RTX 2080 Ti: INT8 as FP8, BF16 the faster one over few keys alone");
+    check(ch::prefill_attention_tiled_seconds(m, board_card(0x1DB5), kInt8, 14336, 1024) == 0,
+          "Volta: the share");
+    // Another geometry's kernels were not read.
+    m.full_attention_width = 24 * 2 * 256;
+    check(ch::prefill_attention_tiled_seconds(m, board_card(kR3090), kInt8, 14336, 1024) == 0,
+          "24 heads: the share");
+}
+
 // Gemma 4 12B's attention by its CTAs (DECISIONS 68): its 40 sliding layers (16 heads of 256 over
 // 8 KV heads, a 1024 window) and 8 full ones (16 heads of 512 over 1), a 7K prompt's 1024-token
 // chunks, the census's per-layer medians summed over the layers, on the RTX 4060 Ti, 5090 and 2080 Ti.
@@ -5815,6 +5900,7 @@ int main() {
     prices_dense_prefill_tiles();
     prices_prefill_small_kernels();
     prices_prompt_attention();
+    prices_qwen4_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);
     automatic_steps_keep_the_drafter(fixture);

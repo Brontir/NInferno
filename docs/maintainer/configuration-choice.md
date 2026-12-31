@@ -41,7 +41,8 @@ their options as given.
   operations a SM-clock) and the exact route's its BF16 tensor path's. A prompt of n tokens takes `n 2 P / (eta_prefill share peak_route) + F_att(n) /
   (eta_attention peak_bf16)`: the linears at their route's rate (share: an MoE chunk's share of the
   saturated rate, below; 1 for a dense model), and attention over the prompt, F_att(n) its flops
-  (full layers over every earlier token, sliding ones over their window). A request of P prompt and G
+  (full layers over every earlier token, sliding ones over their window; Qwen 3.5, Gemma 4 and Qwen4
+  by their prompt kernels' own schedule and keys, `prefill_attention_tiled_seconds`). A request of P prompt and G
   answer tokens takes the prompt so (its linears as whole chunks and a final partial one, each at
   its own rate) plus `G / decode(P + G/2)`. Decode: fitted on 49 points over four cards and three
   models, 5.2 % rms (`tests/fixtures/choice/speed_measured.json`; the test holds the code to it).

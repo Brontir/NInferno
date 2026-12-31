@@ -62,6 +62,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -394,6 +395,37 @@ void check_answered_before_tuner() {
                 fail(at + " lanes " + std::to_string(lanes) +
                      ": the tuner skips a width it times against the MMQ verify rule");
             }
+        }
+    }
+}
+
+// Volta's BF16 verify of 17 to 32 columns keeps the register MMA (volta_bf16_route, DECISIONS 345):
+// eight columns a CTA, K over sixteen warps while its grid fits one wave of the SMs and over eight
+// beyond, sixteen columns where the call fills them; a prefill of the same width does not.
+void check_volta_bf16_verify() {
+    const RegretBoard* volta = nullptr;
+    for (const RegretBoard& b : kRegretBoards) {
+        if (std::string_view(b.name) == "gv100") volta = &b;
+    }
+    if (!volta) return fail("volta_bf16: kRegretBoards has no gv100");
+    const DeviceClass d = board_class(*volta);
+    const ops::ScopedRoundLanes round(4);
+    for (const auto& [n, tokens, route] :
+         {std::tuple{128, 18, "rmma.m1.n1.w1x16"}, std::tuple{257, 32, "rmma.m1.n1.w1x16"},
+          std::tuple{1024, 24, "rmma.m1.n1.w1x8"}, std::tuple{8192, 24, "rmma.m1.n1.w1x8"},
+          std::tuple{4096, 32, "rmma.m1.n2.w1x4"}}) {
+        const std::string at =
+            "gv100 bf16 " + std::to_string(n) + "x2048 T=" + std::to_string(tokens);
+        const auto verify = generic::route_answer_query(d, QType::BF16, LinearPolicy::A16Only,
+                                                        generic::Epilogue::Store, n, 2048, tokens);
+        if (!verify || generic::route_name(verify->route) != route) {
+            fail(at + ": " + (verify ? generic::route_name(verify->route) : "no route") + ", not " +
+                 route);
+        }
+        const auto prefill = generic::route_answer_query(
+            d, QType::BF16, LinearPolicy::A16Only, generic::Epilogue::Store, n, 2048, tokens, true);
+        if (prefill && generic::route_name(prefill->route) == route) {
+            fail(at + ": a prefill takes the verify's route");
         }
     }
 }
@@ -781,6 +813,7 @@ int main(int argc, char** argv) {
         check_transferred_claim();
         check_dense_tune_reader();
         check_answered_before_tuner();
+        check_volta_bf16_verify();
         const std::vector<SweepShape> shapes = read_shapes();
         const std::filesystem::path shipped  = ops::route_table_dir();
         if (shipped.empty() || !std::filesystem::is_directory(shipped)) {
