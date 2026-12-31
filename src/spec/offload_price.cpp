@@ -20,12 +20,12 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr OffloadMisses other = kOffloadMisses; // what nobody counted for a model
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.31, 2.86, 0.74, other.drafter, 0.343, 2.92}},
+        {"gemma4_text", {0.31, 2.86, 0.74, other.drafter, 0.219, 2.92}},
         {"inkling2_text", {0.384, 2.71, 0.49, other.drafter, other.copy_share, other.copy_power}},
         {"moe_decoder", {0.596, 2.25, 0.48, other.drafter, other.copy_share, other.copy_power}},
         {"nemotron_h", {0.55, 1.65, 0.06, 0, other.copy_share, other.copy_power}},
-        {"qwen3_5_moe_text", {0.39, 2.41, 0.31, 1.08, 0.529, 2.01}},
-        {"qwen4_moe_text", {0.25, 2.32, 0.35, 2.25, 1.17, 1.56}},
+        {"qwen3_5_moe_text", {0.39, 2.41, 0.31, 1.08, 0.528, 2.0}},
+        {"qwen4_moe_text", {0.25, 2.32, 0.35, 2.25, 1.146, 1.625}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
