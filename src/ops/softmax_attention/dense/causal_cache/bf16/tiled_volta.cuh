@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ops/softmax_attention/common/fp16_rows.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/epilogue.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/softmax.cuh"
 #include "ops/softmax_attention/dense/causal_cache/bf16/tile_io.cuh"
