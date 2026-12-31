@@ -344,7 +344,7 @@ struct MixPart {
 // where the mix's time on its pool is no longer than on plain decode's, ln T weighted over the
 // parts as DECISIONS 73 weighs them (each part's mix_steps, plain decode at a gain of 1, both
 // under the same step prices) and averaged over the loads the server runs (pool_loads, #1389: the
-// mix sent by that many clients, each load weighing the same); `over_plain` is the head pool's
+// mix sent by that many clients, weighed by choice::load_weight); `over_plain` is the head pool's
 // speed over plain decode's, exp of minus that mean log ratio. Not priced (any part at any load: a
 // gain or a step price the facts
 // do not give, such as on a card whose generation has no round-cost row, Ampere today): the rule

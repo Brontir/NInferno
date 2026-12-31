@@ -129,7 +129,7 @@ request mix, the geometric mean of the short and the long request weighted 20 : 
 one wins; where one is much faster, it wins. Ties: the longer own context, then the listing's order.
 
 A server of several streams runs every load up to them, so `T` with a drafter is plain decode's over the mean of what the drafter saves at
-one, two, four ... and the asked streams, each load weighing the same in ln (`server_loads`, the loads `load_price` ranks the drafters over).
+one, two, four ... and the asked streams, the asked ones for half of ln and the others for the other half (`server_loads`, `load_weight`, 352; `load_price` ranks the drafters so).
 A drafter that its load table turns plain at the asked streams is worth what it saves below them. One that answers the mix sooner than plain
 decode's best is served over whatever KV codec it has room for: each request's own context comes first, then speculation, then the codec's
 error. Within the speed estimate's resolution (below) the more accurate one still wins, plain decode's too.

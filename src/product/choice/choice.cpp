@@ -710,7 +710,7 @@ namespace {
 
 // The request mix's time a candidate is weighed by: request_seconds at the asked streams, a
 // drafter's as plain decode's there over the mean of what the drafter saves at each load the server
-// runs up to them (server_loads, each weighing the same in ln: DECISIONS 117's price of one drafter
+// runs up to them (server_loads, by load_weight in ln: DECISIONS 117's price of one drafter
 // against another). Priced at the asked streams alone, a drafter that its load table turns plain
 // there weighed nothing and lost to plain decode for its memory, though it is the lighter loads
 // that it saves most at.
@@ -722,13 +722,14 @@ double weighed_seconds(const ModelFacts& model, const CardFacts& card, const Qua
     bare.drafter                           = 0;
     const std::vector<std::uint32_t> loads = server_loads(task.concurrency);
     double plain = 0, saved = 0; // the last load's, the asked streams; ln over the loads
-    for (const std::uint32_t streams : loads) {
+    for (std::size_t i = 0; i < loads.size(); ++i) {
         Task at        = task;
-        at.concurrency = streams;
+        at.concurrency = loads[i];
         plain          = request_seconds(model, card, quant, bare, at, nullptr, rates);
-        saved += std::log(plain / request_seconds(model, card, quant, c, at, basis, rates));
+        saved += load_weight(loads, i) *
+                 std::log(plain / request_seconds(model, card, quant, c, at, basis, rates));
     }
-    return plain / std::exp(saved / static_cast<double>(loads.size()));
+    return plain / std::exp(saved);
 }
 
 // Whether a start takes what of Auto's steps its choice holds: the context a drafter leaves is then

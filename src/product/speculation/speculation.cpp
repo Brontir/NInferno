@@ -1287,12 +1287,12 @@ HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const
     // The mix's time as DECISIONS 73 weighs its requests (choice::request_seconds): ln T the
     // parts' ln T weighted by their requests, so the head against plain decode is the weighted
     // sum of each part's ln(T_head / T_plain); at each load the server runs (pool_loads, #1389),
-    // the mix sent by that many clients, the loads weighing the same.
+    // the mix sent by that many clients, by choice::load_weight.
     const std::vector<std::uint32_t> loads = pool_loads(concurrency);
     double log_ratio                       = 0;
     bool priced                            = !loads.empty();
-    for (const std::uint32_t load : loads) {
-        for (const MixPart& part : mix_parts(load, head, plain)) {
+    for (std::size_t i = 0; i < loads.size(); ++i) {
+        for (const MixPart& part : mix_parts(loads[i], head, plain)) {
             if (part.head == 0) { return out; }
             const auto with_head =
                 part_time(mix_steps(part.head, part.requests, head_gain, step), part, head_prefill);
@@ -1304,7 +1304,8 @@ HeadPrice pool_head_price(std::uint32_t concurrency, const PoolSize& head, const
                 priced = false;
                 break;
             }
-            log_ratio += part.weight * std::log(*with_head / *plainly) / double(loads.size());
+            log_ratio +=
+                choice::load_weight(loads, i) * part.weight * std::log(*with_head / *plainly);
         }
         if (!priced) { break; }
     }

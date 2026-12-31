@@ -565,6 +565,14 @@ class PrefillRates;
     return out;
 }
 
+// What load `at` of `loads` (server_loads) weighs in ln of a price over them: the streams asked for
+// half, the lighter loads the other half between them (DECISIONS 352). Who asks for N says that N at
+// once is what they plan for; who is alone on such a server still has a say.
+[[nodiscard]] inline double load_weight(const std::vector<std::uint32_t>& loads, std::size_t at) {
+    if (loads.size() == 1) { return 1.0; }
+    return at + 1 == loads.size() ? 0.5 : 0.5 / static_cast<double>(loads.size() - 1);
+}
+
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that
 // ln of it is the weighted mean of the two requests' ln(T), the time the worth prices. The short
@@ -856,8 +864,8 @@ struct Scored {
     Speed speed;                   // on the board (an estimate to show)
     Accuracy accuracy;
     // The request mix's time: request_seconds at the asked streams, a drafter's as plain decode's
-    // there over the mean of what the drafter saves at each load the server runs (server_loads,
-    // each weighing the same in ln). On the board (an estimate to show), and on the reference card
+    // there over the mean of what the drafter saves at each load the server runs (server_loads, by
+    // load_weight in ln). On the board (an estimate to show), and on the reference card
     // (0: none).
     double seconds            = 0;
     double decision_seconds   = 0;
