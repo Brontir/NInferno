@@ -915,6 +915,10 @@ static_assert(arena_tickets::kMoeCombine + kCombineTickets <= arena_tickets::kMo
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr);
 
+// The caller's BF16 [E, T] logits as FP32 (MoeConfig::router_input_logits), and the R8 activations
+// the router quantizes beside its own work where the gate/up needs them.
+void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
+
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
 // the R8 down stage's fused combine. Both are on by default.
