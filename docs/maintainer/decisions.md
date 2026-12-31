@@ -14940,25 +14940,27 @@ barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
 **What would reverse it.** What would reverse DECISIONS 144.
 
-## 366. The expert cache's planner places its misses in parallel and ranks its slots in tiles: Mistral 5 Nano 1.2 % more at four chats on the RTX 3090 (31.12, #2375, #2379)
+## 365. Gemma 4 keeps a BF16 embedding once: 2.0 GB less on the board for 12B NVFP4 (31.12, #2388)
 
-**What it is.** Under `--expert-offload` a small kernel plans each call: which experts miss, which cold slots they take, what is copied. One thread sorted the misses, and every slot was compared with every other by heat and by number. Now a lane ranks each miss by itself (#2375). The slots are compared in tiles of sixteen, where only a slot's own tile needs the second test (#2379). The order is the same: by count, then by expert; by heat, then by slot. So are decision 344's heat counts and the rule that a layer whose slots are lent takes nothing in (#2364). With `--expert-cpu` the serial way stays.
+**What it was.** Gemma 4 multiplies an embedding row by `sqrt(H)` and reads the same matrix unscaled as its output head. The converter folded the factor into the table, so a BF16 checkpoint got two matrices, one scaled and one not: 2,013 MB twice in 12B, 1,476 MB twice in 26B. A quantized table (a GGUF's) was kept once already, with its rows scaled as they are read.
 
-**Served**, three servers a form in turned order, steady chats, tok/s (means). All texts are the same to the byte:
+**Decision.** `gemma4_published` keeps a BF16 table once too. The rows are scaled at run time by the kernels that the quantized tables use. The fold rounded the product to BF16, and so do they: the rows are the same bits. Two matrices stay where the checkpoint holds the table wider than BF16 (the fold rounds once, a table stored in BF16 and then scaled twice) and in the official recipes, whose table and head have formats of their own.
 
-| | slots a layer | 1 chat | | 4 chats | |
-|---|---:|---|---:|---|---:|
-| Mistral 5 Nano, RTX 3090, `auto` | 372 | 148.4 → 149.0 | +0.4 % | 321.8 → 325.7 | +1.2 % |
-| Mistral 5 Nano, RTX 5090, 14,000 MiB | 322 | 243.9 → 245.3 | +0.6 %, overlap | 442.6 → 444.5 | +0.4 %, overlap |
-| Mistral 5 Nano, RTX 4070 Ti, `auto` | 92 | 85.3 → 85.5 | +0.2 % | 105.7 → 106.0 | +0.3 % |
-| Qwen4 35B IQ2_XXS, RTX 3090, 5,000 MiB | 131 | 243.3 → 244.9 | +0.6 % | 344.4 → 344.0 | 0 |
-| Qwen4 35B IQ2_XXS, RTX 4070 Ti, 5,000 MiB | 131 | 206.0 → 205.9 | 0 | 314.4 → 316.1 | +0.5 %, overlap |
-| Nemotron 3.5 30B NVFP4, RTX 4070 Ti, `auto` | 55 | 74.7 → 74.8 | 0 | 92.7 → 92.8 | 0 |
+**Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
 
-**Why so little for a planner 1.7 times as fast.** In traces it takes 0.5 to 2 % of the time with Qwen4 and Nemotron and 5 % with Nano. The copies of the experts take 13 to 76 %, and Nano's early fetch plans on a stream beside the round. The large gain of the slot tiles starts at 256 slots in one layer, and of these models only Nano has more than 256 experts a layer. The forecast for the RTX 3090 was +3 and +1.5 %: too high.
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
 
-**Small caches.** The draft's bench has a loss of 0.2 us a pass on the RTX 5090 at 17 slots. No start here holds so few, and at 55 and 92 slots nothing is lost, so the planner has no bound.
+| requests | | weights | KV pool, tokens | a request's even share | tokens/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | before | 9.60 GiB | 162,752 | 162,752 | 69.5 |
+| | after | 7.72 | 262,144 | 262,144 | 69.5 |
+| 4 | before | 9.60 | 92,672 | 23,168 | 134.9 |
+| | after | 7.72 | 262,144 | 65,536 | 138.0 |
+| 8 | before | 9.60 | 32,768 | 4,096 | 224.9 |
+| | after | 7.72 | 240,384 | 30,048 | 230.3 |
 
-**The other kernels** of the file are the same to the byte on sm_70, 75, 86, 89 and 120a.
+26B NVFP4 did not start on an RTX 4060 Ti 16 GB (15.60 GiB of weights); it starts now: 14.22 GiB, 37,312 tokens for one request, 79.5 tokens/s.
 
-**What would reverse it.** A served round under the offload that is slower with it.
+**Other families.** Every converted file on the ten boards was read for tied heads held twice and for equal tensors: these two models only.
+
+**What would reverse it.** Nothing known: the scale costs no measured time.
