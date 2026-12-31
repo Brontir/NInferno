@@ -35,8 +35,7 @@ void launch_causal_prompt(const CausalAttentionOperands& p, typename Codec::Cach
     constexpr CausalPromptCtas kCtas = Codec::kCtas;
     using Sweep =
         CausalPromptShape<Codec, kCtas.rows / kCausalPromptWarpRows, Codec::kSweepStages, false>;
-    using Parallel =
-        CausalPromptShape<Codec, kCausalPromptParallelRows / kCausalPromptWarpRows, 1, true>;
+    using Parallel = CausalPromptShape<Codec, kCtas.parallel_rows / kCausalPromptWarpRows, 1, true>;
     static_assert(Parallel::kMinBlocks == kCtas.paired);
     CausalPromptBlocks blocks;
     blocks.cuts     = kCausalPromptCuts;
@@ -82,16 +81,25 @@ void launch_causal_prompt(const CausalAttentionOperands& p, typename Codec::Cach
         blocks.partial         = {reinterpret_cast<__half*>(values),
                                   reinterpret_cast<float2*>(values + rows * kCausalPromptPartialValues)};
     }
-    const int ctas = causal_prompt_parallel_ctas(G::QHeads, G::KVHeads, rest);
+    const bool few =
+        causal_prompt_few(kCtas, G::QHeads, G::KVHeads, rest, schedule.at_once, multiprocessors);
+    const int ctas = few ? div_up(G::GroupSize * rest, kCtas.few_rows)
+                         : causal_prompt_parallel_ctas(kCtas, G::QHeads, G::KVHeads, rest);
     for (; blocks.first < count; blocks.first += schedule.at_once) {
         const int part = std::min(schedule.at_once, count - blocks.first);
-        invoke_causal_prompt<Parallel, G>(last, cache, metadata, dim3(ctas, G::KVHeads, part),
-                                          blocks, stream);
+        const dim3 grid(ctas, G::KVHeads, part);
+        if constexpr (kCtas.few_rows > 0) {
+            using Tile = typename Codec::Few;
+            using Few  = CausalPromptShape<Tile, kCtas.few_rows / kCausalPromptWarpRows, 1, true>;
+            if (few) { invoke_causal_prompt<Few, G>(last, cache, metadata, grid, blocks, stream); }
+        }
+        if (!few) invoke_causal_prompt<Parallel, G>(last, cache, metadata, grid, blocks, stream);
         if (count == 1) continue;
         const auto merge = [&]<bool Scan>() {
-            causal_prompt_merge_kernel<G, Scan><<<div_up(rest * G::QHeads, 8), 256, 0, stream>>>(
-                blocks.partial, metadata, rest, part, schedule.at_once, blocks.first == 0,
-                blocks.first + part == count, p.scale, last.out);
+            causal_prompt_merge_kernel<G, Scan, Codec::kRotatedValues>
+                <<<div_up(rest * G::QHeads, 8), 256, 0, stream>>>(
+                    blocks.partial, metadata, rest, part, schedule.at_once, blocks.first == 0,
+                    blocks.first + part == count, p.scale, last.out);
         };
         // At most 32 CTAs. Overlap the serial sum with precomputed rescaling
         // factors when at least half a warp of statistics will be consumed.

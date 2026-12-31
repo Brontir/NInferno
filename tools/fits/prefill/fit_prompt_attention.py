@@ -14,13 +14,14 @@ of one such split, in the time of a sweep's CTA over 2048 keys: the waves of the
 the parallel launches, each no shorter than one of its CTAs. A call takes the cheapest. The two figures, the same for
 every codec and board, are what a launch and a CTA of a parallel launch cost beside their keys, in whole percents:
 those whose cheapest schedules take the least over the fastest ones measured, by the mean square, a prompt's full
-chunks of 1024 tokens counting as much as the other calls. The clocks of that CTA, a codec's on a generation, are the
+chunks of 1024 tokens counting as much as the other calls; of the pairs within a twentieth of the least, which no
+schedule tells apart, the one whose price errs least. The clocks of that CTA, a codec's on a generation, are the
 least squares of the relative error of a call's time. Three kinds of calls are not in them: a prompt's first, whose
 rows differ most in their keys, those of a token, which wait for the DRAM (not in the cost), and sweeps of fewer rows
 than a CTA has, which are never the fastest.
 --holdout predicts each board by the figures and the clocks of the others.
 
---collect puts a card's rows in the file, the least median over its runs of
+--collect puts a card's rows of the runs' codecs in the file, the least median over its runs of
     NINFERNO_LAB_SWEPT=TOKENS NINFERNO_LAB_HALF=SLOTS ninferno_causal_softmax_attention_bench --entry append
         --routes prefill --geometry d256-h24-kv4 --kv-dtype bf16 --tokens W,... --context L,... --execution eager
         --cache cold
@@ -42,8 +43,11 @@ NOTE = ("us: the least median time of one layer's prompt attention over `width` 
         "(ninferno_causal_softmax_attention_bench, cold L2); fit_prompt_attention.py")
 FIELDS = ("card", "kv", "heads", "kv_heads", "width", "prefix", "swept", "slots", "at_once", "us")
 GENERATIONS = {86: "ga10x", 89: "ada", 120: "gb20x"}
-# A sweep's query rows a CTA, the parallel CTAs an SM holds, a CTA of half the rows or of 64 against a full one: schedule.h.
-CTAS = {"bf16": (64, 1, 1.0), "fp8": (128, 2, 0.65), "int8": (128, 2, 0.65)}
+# A sweep's query rows a CTA, the parallel CTAs an SM holds, a sweep's CTA of half the rows against a full one, a
+# parallel CTA's rows and its time, alone, against a sweep's, and both where SMs are to spare: schedule.h.
+CTAS = {"bf16": (128, 1, 0.65, 128, 1.0, 64, 0.45), "fp8": (128, 2, 0.65, 64, 0.65, 0, 0),
+        "int8": (128, 2, 0.65, 64, 0.65, 0, 0), "nvfp4": (128, 1, 0.65, 128, 1.0, 64, 0.45),
+        "k8v4": (128, 2, 0.65, 64, 0.65, 0, 0)}
 
 
 def up(a, b):
@@ -87,7 +91,7 @@ def makespan(full, half, part, sms):
 def call(r, sms):
     """Of a call under its schedule: the sweeps' time, the launches, the load of the parallel ones and their CTAs, both
     of an SM, and the least that those launches take."""
-    rows, paired, part = CTAS[r["kv"]]
+    rows, paired, part, parallel_rows, alone, few_rows, few_alone = CTAS[r["kv"]]
     heads, kv_heads, width, before, swept = r["heads"], r["kv_heads"], r["width"], r["prefix"], r["swept"]
     keys, rest = before + width, width - swept
     blocks = blocks_of(keys, kv_heads)
@@ -98,9 +102,12 @@ def call(r, sms):
         own = waves - max(waves - 1, 0) * waves / (2 * full + half) * sms  # longest first: a wave begins further back
         time, launches = (waves * before + own * swept) / 2048, 1
     if rest:
-        parallel, block = up(blocks, r["at_once"]), kv_heads * up(heads // kv_heads * rest, 64) / sms
-        load, ctas = block / paired * (before + swept + rest / 2) / 2048, block * blocks
-        least = parallel * part * min(keys / 2048, 1.0 if blocks > 9 else 0.5)
+        parallel, block, own = up(blocks, r["at_once"]), kv_heads * up(heads // kv_heads * rest, parallel_rows) / sms, 1 / paired
+        few = kv_heads * up(heads // kv_heads * rest, few_rows) / sms if few_rows else 0
+        if few_rows and few * r["at_once"] <= (2 if r["at_once"] == 1 else 1):  # causal_prompt_few
+            block, own, alone = few, few_alone, few_alone
+        load, ctas = block * own * (before + swept + rest / 2) / 2048, block * blocks
+        least = parallel * alone * min(keys / 2048, 1.0 if blocks > 9 else 0.5)
         launches += parallel
     return time, launches, load, ctas, least
 
@@ -150,7 +157,9 @@ def fit(calls):
     def score(by):
         return sum(math.sumprod(over, over) / len(over) for over in (regrets(found, by) for found in kinds))
 
-    return min(((launch, parallel) for launch in range(41) for parallel in range(13)), key=score)
+    scores = {by: score(by) for by in ((launch, parallel) for launch in range(41) for parallel in range(13))}
+    near = [by for by, s in scores.items() if s <= 1.05 * min(scores.values())]
+    return min(near, key=lambda by: math.hypot(*errors(calls, by, clocks(calls, by))))
 
 
 def collect(args):
@@ -174,7 +183,7 @@ def collect(args):
                     continue  # no room: the kernel ran another schedule
                 key = (r["kv_dtype"], q_heads, kv_heads, width, prefix, swept, slots, at_once)
                 times.setdefault(key, []).append(float(r["median_us"]))
-        rows = [r for r in rows if r["card"] != card]
+        rows = [r for r in rows if r["card"] != card or r["kv"] not in {key[0] for key in times}]
         rows += [dict(zip(FIELDS, (card, *key, round(min(us), 1)))) for key, us in sorted(times.items())]
     lines = ",\n".join("  " + json.dumps([r[f] for f in FIELDS]) for r in rows)
     ROWS.write_text(f'{{\n "note": "{NOTE}",\n "fields": {json.dumps(FIELDS)},\n "rows": [\n{lines}\n ]\n}}\n',
@@ -204,6 +213,8 @@ def main():
         line = []
         for kv in CTAS:
             own = [c for c in calls if c["card"] == card and c["kv"] == kv]
+            if not own:
+                continue
             e = errors(own, by, clocks([c for c in others if c["kv"] == kv], by))
             over = regrets(choices(own), by)
             seen[kv][0].extend(e)

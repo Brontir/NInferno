@@ -407,7 +407,7 @@ const std::vector<Spec>& specs() {
          {"fp8_split_tail", "launch_amortized_tokens"}}, // rules over their parameters
         // Kernels' own fitted launch constants: only the recorded keys are held to definitions.
         {fit::kWideShape, Mode::RecordedOnly, {}, 4},
-        {fit::kPromptSchedule, Mode::RecordedOnly, {}, 5},
+        {fit::kPromptSchedule, Mode::RecordedOnly, {}, 7},
         {fit::kRope, Mode::RecordedOnly, {}, 1},
         {fit::kRmsNorm, Mode::RecordedOnly, {}, 2},
         {fit::kMoePrefill, Mode::RecordedOnly, {}, 2},
