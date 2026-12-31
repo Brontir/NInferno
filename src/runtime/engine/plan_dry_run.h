@@ -196,8 +196,8 @@ struct PlanFamilyStorage {
 // A family's KV codec on a GPU of `compute_capability` (major * 10 + minor): FP8 rows fall back to
 // BF16 where the chip has no E4M3 instructions (the cvt the codec decodes with; DeviceFeatures::
 // mma_fp8 marks the same sm_89 instruction set, a fact of the chip). They stay where the card's
-// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_80 on;
-// DECISIONS 144): not in the exact mode, which reads them through BF16.
+// engine writes them as int8 codes and a prompt kernel multiplies those (Gemma 4 from sm_75 on;
+// DECISIONS 144 and 360): not in the exact mode, which reads them through BF16.
 [[nodiscard]] KvCacheStorage kv_storage_on(const PlanFamilyStorage& family, int compute_capability,
                                            ActivationMode activations);
 
@@ -464,8 +464,9 @@ struct PlanModelFacts {
     // The vision encoder's weights, on the Device under --vision (0: none or unknown).
     std::uint64_t vision_bytes = 0;
     // A table a start may keep in pinned, device-mapped host memory instead of on the Device
-    // (Qwen4's engram, per_layer_token_embd: 11.5 to 41 GB, of which a token gathers 16 rows): a
-    // share of weight_bytes, 0 when none or unknown. dry_run_plan places it (DryRunPlan::
+    // (per_layer_token_embd: Qwen4's engram of 11.5 to 41 GB, of which a token gathers 16 rows;
+    // Gemma 4 E2B's and E4B's, one row a token, which every start keeps there): a share of
+    // weight_bytes, 0 when none or unknown. dry_run_plan places it (DryRunPlan::
     // host_table_placement).
     std::uint64_t host_table_bytes = 0;
     // The persistent state the family's planner lays out (models::StateShape), when the facts name

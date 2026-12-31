@@ -839,11 +839,13 @@ void test_graph_classes_follow_launches() {
                copy[2].topology_class != copy.back().topology_class,
            "a copy's full layers take more launches as their keys fill more blocks");
     auto older               = gemma;
-    older.compute_capability = 86;
-    expect(q36::detail::graph_classes(
-               q36::detail::graph_profiles(older, {.drafts = 63, .chain = 63})) > 1,
-           "and so they do over the INT8 rows of an RTX 30");
-    older.compute_capability = 75;
+    for (const int cc : {75, 86}) {
+        older.compute_capability = cc;
+        expect(q36::detail::graph_classes(
+                   q36::detail::graph_profiles(older, {.drafts = 63, .chain = 63})) > 1,
+               "and so they do over the INT8 rows of an RTX 20 and 30");
+    }
+    older.compute_capability = 70;
     expect(classes_of(older, {.drafts = 63, .chain = 63}) == std::vector<std::uint32_t>(8, 0),
            "a card without the prompt kernel has one shape");
     auto exact    = gemma;

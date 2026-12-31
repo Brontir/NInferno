@@ -32,9 +32,9 @@ static_assert(kGemma4RowInt8 == gemma4_rows_int8_on(NINFERNO_BUILD_ARCH),
 
 // Whether such a card's engine keeps the keys of Gemma 4's rows in the Walsh-Hadamard basis
 // (Gemma4KvLayer::turned) outside the exact mode: where a prompt kernel multiplies their int8 codes
-// (gemma4/prompt_int8.cuh). Turing has none. And this build's.
+// (gemma4/prompt_int8.cuh). And this build's.
 [[nodiscard]] constexpr bool gemma4_rows_turned_on(int cc) noexcept {
-    return gemma4_rows_int8_on(cc) && cc >= 80;
+    return gemma4_rows_int8_on(cc);
 }
 #if defined(NINFERNO_BUILD_ARCH)
 inline constexpr bool kGemma4RowsTurned = gemma4_rows_turned_on(NINFERNO_BUILD_ARCH);
