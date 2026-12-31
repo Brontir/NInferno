@@ -29,3 +29,7 @@
 86 3c4fd2462a923dbe2e68815c8af33e5e86d78ea78bcd01bc13a6b6d2dcfc3cc3  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
 89 0ca1d84cb0dc999e9b48179a61b29b686e586cfd520366e9a07f9a05e428b47a  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
 120 f6d9cb8bd4c4c61edb98afb983fc8e584fe4ca5fb801e945e572312656aa818f  The W4A4 tile alone changed (DECISIONS 285), which no race holds and the ranking does not score
+75 9d5734b3935aedc7e1a12f925df65a314aee4c7d24ada5a74d768fa6fa519a1c  The FP8 tile of prompts was added for sm_120 (DECISIONS 335): its sources compile to nothing here
+86 a56f72a68b0f480f07254811ba3b80a7acb64411faab32c50ff503b99ba7cb31  The FP8 tile of prompts was added for sm_120 (DECISIONS 335): its sources compile to nothing here
+89 d423ca783dfe5df37fbaa8226c70f4d81ad3251ba61569d15a64352987f20938  The FP8 tile of prompts was added for sm_120 (DECISIONS 335): its sources compile to nothing here
+120 b44cc49ce9d0415b820877ede0fcccc8a7798b8a50a4f35a8c55f74094581f2c  The FP8 tile of prompts was added (DECISIONS 335), which no race holds; the 27B's own FP8 kernels take the time they took on an RTX 5090
