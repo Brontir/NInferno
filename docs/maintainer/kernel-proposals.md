@@ -7993,3 +7993,71 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+### QSA pooled-score selection by monotone radix spacing
+
+- Before measurements on 7764028b4. The Qwen4 index selector votes positive
+  scores into a 4096-bin shared histogram using the twelve most significant
+  non-sign bits. Scores from four rectified heads often land in a few
+  binades. On long rows many threads can update the same counter.
+- Test an integer remapping of the entire nonnegative, finite FP32 domain.
+  Reserve more of a 32-bit key for the normal half-precision binades and their
+  neighbors. For x the unsigned float bits, add seven times the distance
+  beyond the lower boundary, limited to the size of that range. Outer tails
+  retain unit spacing. The key stays in range and strictly increasing. Use
+  12/12/8 digits. No score, including a subnormal, is rounded to half.
+- Separately use warp integer reductions to skip two dependent shuffle scans
+  on warps away from a digit boundary. Test ranking the small boundary sets
+  directly and compare with the current 1, 2 and 16-register dispatch.
+- Predict 5 to 18 percent from shorter scans on short rows, 10 to 30 percent
+  for the redistributed votes on smooth scores from 8K pools up, and no
+  gain on a row of exact ties unless a separate tie shortcut is added.
+  Require all bitmap words to match both stock and a sorted CPU reference,
+  including zero scores, pending pools, equal boundary keys and padding.
+  Inspect slow cases separately. All launches compile without RDC as in
+  src/ops/qwen4_qsa/sources.cmake.
+
+### Second QSA selection screen
+
+- The stretched integer key was slower. Across 432 timings the hardware
+  reduction alone gained about 6 percent, especially on register
+  rows. Rows over 16384 pools sometimes lost two percent. Using only
+  the required four or eight register stripes saved 13 to 26 percent
+  on the newly covered sizes, and the 32-key compact cutoff was less
+  consistent. Do not select different variants by board.
+- Next combine the smaller register holding bound with hardware sums.
+  Test a register-only dispatch for rows which cannot stream, a boundary
+  from already loaded counts and shortened bitmap scans. Expect 10 to
+  25 percent over the current route up to 8192 pools. Check against
+  reducing registers alone. On larger rows try publishing the strict
+  winners of the first digit while gathering up to 1024 boundary items
+  in place of a third global read. Expect 10 percent on smooth streams.
+  Retain ordinary selection on any regime with repeatable losses.
+
+### Confirm register-sized QSA selection
+
+- The second screen favored two hardware reductions for warp totals and
+  resolving the winning bin from the same int2 or int4 already in registers.
+  The three boards gave 485 of 486 cells at least 5 percent over stock and
+  over the stronger of stock and register sizing alone through 16384 pools.
+  The compact streaming prototype lost on several tie patterns. Leave the
+  streaming kernel and pre-SM80 selection in place.
+- Expect 10 to 25 percent over the stronger of stock and the smaller held
+  sizes alone, with 5 to 15 percent when the score launch is included on
+  short rows. Require byte comparisons of every bitmap word against a CPU
+  rank oracle, and unchanged score storage. Include the score change of
+  #2422 on both sides and use generated paged keys and index queries.
+
+### Results for register-sized QSA selection
+
+- Five GPUs on #2422, nine paired rounds per case. For 350 generated
+  paged-score cases up to 16384 pools, selection gained 30.89 percent
+  over stock and 20.06 percent over the stronger of stock and stripe
+  sizing alone by geometric mean. All 350 cleared five percent against
+  that control. Scoring plus selection gained 13.91 percent over stock,
+  with 332 of 350 clearing five percent.
+- Adding the intermediate hardware sums to the controls left 8.71 percent
+  for the scored selector, with five losses up to 1.51 percent. Synthetic
+  cases had 21 losses out of 1260 against this stronger control, up to
+  3.29 percent. Keep the unmodified streaming route. The final runs passed
+  20400 bitmap comparisons. These are operator tests on generated data.
