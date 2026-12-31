@@ -7,14 +7,18 @@ namespace {
 
 // The two-scale codecs have separate eight-slot kernels. Pair only
 // the short jobs for which every activation row is staged.
+// Not on RTX 50: with IQ2_XS an RTX 5070 Ti gains 6 % at two columns
+// and loses 1 and 4 % at three and four, and an RTX 5090 serves the same.
 template <class C>
 void launch_two_scale_iq2(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
                           cudaStream_t stream) {
-    if (slots <= kR8NearSlots) {
-        launch_paired_moe_r8<C>(stage, schedule, slots, args, grid, stream);
-    } else {
-        launch_moe_r8<C>(stage, schedule, slots, args, grid, stream);
+    if constexpr (NINFERNO_BUILD_ARCH < 120) {
+        if (slots <= kR8NearSlots) {
+            launch_paired_moe_r8<C>(stage, schedule, slots, args, grid, stream);
+            return;
+        }
     }
+    launch_moe_r8<C>(stage, schedule, slots, args, grid, stream);
 }
 
 } // namespace
