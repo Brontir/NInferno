@@ -11,11 +11,12 @@ given: two configurations are compared over the same texts or not at all. --chai
 chains of `spec-tune --out FILE --corpus PART` runs over the same texts.
 
 It prints what each configuration yielded before and now, and the standard error of the ratio of
-every two drafters over the texts, which decision 346 asks to be 1 % at most.
+the drafters over the texts, each at the depth that yields most. Decision 346 asks for about 1 %.
 """
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import random
 import statistics
@@ -104,12 +105,16 @@ def main() -> None:
     for record in records:
         print(record["target_repo"], record["tune"]["key"]["gpu"])
         update(record["tune"], runs, chains)
-    names = sorted(runs)
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            if a.split(":")[0] != b.split(":")[0]:
-                error = ratio_error(runs[a], runs[b])
-                print(f"  {b} over {a}: +- {error:.1f} %" + ("  MORE THAN 1 %" if error > 1 else ""))
+    # Each drafter at the configuration that yields most, the ones a choice compares.
+    best: dict[str, str] = {}
+    for config, rows in runs.items():
+        mode = config.split(":")[0]
+        if mode not in best or (tokens_a_round(list(rows.values()))
+                                > tokens_a_round(list(runs[best[mode]].values()))):
+            best[mode] = config
+    for a, b in itertools.combinations(sorted(best.values()), 2):
+        error = ratio_error(runs[a], runs[b])
+        print(f"  {b} over {a}: +- {error:.1f} %" + ("  MORE THAN 1 %" if error > 1 else ""))
     write_registry(registry, before, args.registry)
 
 
