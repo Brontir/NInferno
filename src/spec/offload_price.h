@@ -7,6 +7,8 @@
 #include "spec/round_cost.h"
 
 #include <cstdint>
+#include <map>
+#include <string>
 #include <string_view>
 
 namespace ninferno::spec {
@@ -40,6 +42,10 @@ struct OffloadPrice {
     // much more room; 0: not weighed.
     double plain_fraction = 0;
     std::int32_t streams  = 1; // the requests the server takes at once
+    // The share where it depends on the drafter, by its mode's name: an MTP block brings experts of
+    // its own into the cache, a DFlash drafter none, and their weights leave it different room. A
+    // round of another drafter, and a plain step, has cache_fraction's.
+    std::map<std::string, double> drafter_fraction;
 };
 
 // The miss law (DECISIONS 326): one decode call of `streams` requests of `rows` rows each misses

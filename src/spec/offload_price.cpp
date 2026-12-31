@@ -47,7 +47,7 @@ namespace {
 
 // The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
-// of a drafter's experts as of the target's.
+// of a drafter's experts as of the target's: each layer has its part of the slots.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
                           const OffloadPrice& price) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
@@ -61,8 +61,12 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
 // config {}): the verify's 1 + `drafted` rows, each drafter pass its own rows.
-double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config,
-                            const OffloadPrice& price, std::int32_t streams, double drafted) {
+double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, OffloadPrice price,
+                            std::int32_t streams, double drafted) {
+    if (config.enabled()) {
+        const auto own = price.drafter_fraction.find(mode_name(config.mode));
+        if (own != price.drafter_fraction.end()) { price.cache_fraction = own->second; }
+    }
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
     double missed =

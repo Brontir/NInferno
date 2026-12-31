@@ -70,6 +70,27 @@ int main() {
         expect(offload_round_seconds(facts, SpecConfig::parse("mtp:3"), OffloadPrice{1.0, 25e9}) ==
                    0,
                "a cache holding every expert adds nothing");
+        // Each drafter's rounds miss what the cache of a start with it misses: a DFlash drafter has
+        // no experts in the cache, so it holds more of the target's than beside an MTP block.
+        {
+            RoundFacts both = facts;
+            DraftFacts dflash;
+            dflash.pass             = PassFacts{0.4e9, 0.2e9, 0, 0, 0, 0, {}};
+            dflash.rows             = 0;
+            both.drafters["dflash"] = dflash;
+            OffloadPrice own        = price;
+            own.drafter_fraction    = {{"mtp", 0.416}, {"dflash", 0.45}};
+            OffloadPrice at         = price;
+            at.cache_fraction       = 0.45;
+            const auto of           = [&](const char* config, const OffloadPrice& p) {
+                return offload_round_seconds(both, SpecConfig::parse(config), p);
+            };
+            expect(of("dflash:3", own) == of("dflash:3", at) &&
+                       of("dflash:3", own) < of("dflash:3", price) &&
+                       of("mtp:3", own) == of("mtp:3", price) &&
+                       offload_round_seconds(both, SpecConfig{}, own) == seconds(0),
+                   "a drafter's rounds are priced with the cache its own start has");
+        }
         const auto profile_of = [] {
             Profile p;
             const auto add = [&](const std::string& label, double e, double r) {
