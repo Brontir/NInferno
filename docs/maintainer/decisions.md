@@ -14242,7 +14242,7 @@ The rule asks for about 9 extra tokens on the first and 5 on the second, where 2
 | Qwen3.8 27B UD-IQ2_XXS, RTX 5090 and 3090 | DFlash2, 14 % | DFlash2 | DFlash2 |
 | Qwen4 35B UD-IQ3_XXS, RTX 5090 and 3090 | level | MTP | MTP |
 
-The mix finds the faster one in all eight that have one, the thinking section in four. With decision 320's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
+The mix finds the faster one in all eight that have one, the thinking section in four. With decision 354's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
 
 **The moved starts themselves,** six drawn before any was served: master against this rule, one request always in flight, 24 prompts of six kinds, thinking on, answers of 256 tokens, two servers a side in the order A B B A:
 
@@ -14263,7 +14263,7 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 
 **The plans.** 28 ways to ask for a model, ten boards, one, two, four and eight requests: 29 of 1,120 move, all at one request, all from DFlash or DFlash2 to MTP: Qwen3.5 4B and 9B on most boards, 35B MTP on two, its NVFP4 on the RTX 5090, and Qwen3.8 27B's own pick of a file on the RTX 4090.
 
-**With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
+**With 354 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 354 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
 

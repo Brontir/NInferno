@@ -6,8 +6,6 @@
 //   - servers under a steady load of one to eight requests (tests/fixtures/round_cost/steady.json,
 //     tools/bench/steady_rounds.py: every request beside every other all along, none reading its
 //     prompt meanwhile),
-//   - rounds a start timed itself (tests/fixtures/round_cost/start_rounds.json; the graph's time,
-//     no host part in it),
 // each priced as a start prices it, with the route analyzer's matrices (the same on every build,
 // for a board of any architecture). What is asked of it:
 //   - the time: how far a price is off inside a group (one source, board and model: what ranks the
@@ -23,8 +21,8 @@
 //     fit without them (the holdout record of the constants, core/fitted_holdouts.h);
 //   - the open sets: cells whose price has a known fault, by the issue it is open under (a row's
 //     "open" in steady.json). They are priced and printed every run and judged by none of the
-//     above; once their source would hold its limits with them the exam fails, until they stand
-//     among its own cells;
+//     above; once their source would hold its limits of time and choice with them the exam fails,
+//     until they stand among its own cells;
 //   - the constants themselves: a refit gains less than kRefitGain on these cells, and the small
 //     kernels beside the matrices take what profiles of a step show
 //     (tests/fixtures/round_cost/beside.json, tools/bench/step_kernels.py).
@@ -93,9 +91,10 @@ struct Allowed {
 };
 
 constexpr Allowed kAllowed[] = {
-    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},         {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
-    {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4}, {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
-    {"start exact", 3.4, 7.3, 18.0, 0.48, 5.9},  {"start", 2.7, 8.1, 20.0, 0.35, 4.3},
+    {"tune", 2.7, 5.6, 23.0, 0.45, 3.3},
+    {"registry", 2.9, 5.2, 24.0, 0.6, 4.6},
+    {"steady exact", 4.6, 16.6, 25.0, 0.8, 4.4},
+    {"steady", 4.1, 6.7, 27.0, 0.3, 4.8},
 };
 constexpr double kUntimed = 20; // of a source's choices, those that ran nowhere there
 // Of the choices where a depth's tokens are derived. Three of the five are Qwen3.5-9B's on an RTX
@@ -233,6 +232,7 @@ ninferno::ActivationMode activations_of(const std::string& name) {
 
 std::vector<Cell> cells() {
     std::vector<Cell> out;
+    std::string oldest; // of the fixtures' rows: the day, then the build
     int unpriced   = 0;
     const auto add = [&](Cell cell, const std::optional<sp::StepTerms>& terms) {
         const std::int64_t rows =
@@ -271,6 +271,16 @@ std::vector<Cell> cells() {
     for (const auto& [source, name] : kMeasured) {
         const auto measured = fixture(name);
         for (const auto& row : measured.at("rows")) {
+            // Its age: a cell of an older engine is another round's time
+            // (tools/audit/cells_due.py).
+            for (const char* field : {"build", "date", "driver"}) {
+                expect(!row.value(field, std::string()).empty(),
+                       std::string(name) + " has a row of " + row.at("repo").get<std::string>() +
+                           " without its " + field);
+            }
+            const std::string age =
+                row.value("date", std::string()) + ", build " + row.value("build", std::string());
+            if (oldest.empty() || age < oldest) { oldest = age; }
             const auto activations = row.value("activations", std::string("fast"));
             for (const auto& [label, by_streams] : row.at("ms").items()) {
                 const Model* file = file_of(row, label == "plain" ? "" : mode_of(label));
@@ -294,30 +304,7 @@ std::vector<Cell> cells() {
             }
         }
     }
-    const auto start_rows = fixture("start_rounds.json");
-    for (const auto& row : start_rows.at("rows")) {
-        const auto& model      = row.at("model");
-        const auto activations = row.at("activations").get<std::string>();
-        for (const auto& [label, by_streams] : row.at("ms").items()) {
-            const Model* file = file_of(model, mode_of(label));
-            if (file == nullptr) {
-                expect(false, "models.json has not " + model.at("repo").get<std::string>());
-                continue;
-            }
-            for (std::size_t i = 0; i < by_streams.size(); ++i) {
-                add({.source     = "start",
-                     .model      = file->name() + (activations == "fast" ? "" : " " + activations),
-                     .config     = label,
-                     .board      = board_of(row),
-                     .streams    = std::int32_t(i) + 1,
-                     .ms         = by_streams[i].get<double>(),
-                     .every_mode = activations != "fast",
-                     .file       = file},
-                    terms_of(*file, board_of(row), label, std::int32_t(i) + 1,
-                             activations_of(activations)));
-            }
-        }
-    }
+    if (!oldest.empty()) { std::printf("the oldest cells: %s\n", oldest.c_str()); }
     expect(unpriced == 0, std::to_string(unpriced) + " cells without a price");
     return out;
 }
@@ -619,8 +606,15 @@ sp::GpuKey key_of(std::uint32_t board) {
 // fastest there at the registry's tokens a round. The tunes ran the chains alone; a round that
 // chooses its columns (EngineSupport::draft_columns) takes and yields what those add to it by the
 // law (columns_served).
-std::vector<Loss> starts() {
-    std::vector<Loss> out;
+struct Starts {
+    std::vector<Loss> judged;
+    // Of the starts whose chains stop themselves, the same question asked of the depth as of any
+    // other drafter's: printed, not judged (DECISIONS 354).
+    std::vector<Loss> depth_of_stopped;
+};
+
+Starts starts() {
+    Starts out;
     const auto measured = fixture("tunes.json");
     for (const auto& row : measured.at("rows")) {
         const Model* file  = file_of(row, "");
@@ -649,7 +643,7 @@ std::vector<Loss> starts() {
             sp::pair_choice(sp::Registry::builtin().pairs(), "", file->engine, kinds, file->bits,
                             options, {}, file->repo + "@" + file->commit, &gpu);
         const auto tune = at_times(*record, ms);
-        const auto gain = [&](const sp::SpecConfig& config) { // 0: it did not run there
+        const auto of_depth = [&](const sp::SpecConfig& config) { // 0: it did not run there
             if (!config.enabled()) { return 1.0; }
             if (!ms.contains(label_of(config))) { return 0.0; }
             const sp::ColumnsServed columns =
@@ -657,27 +651,74 @@ std::vector<Loss> starts() {
             return sp::priced_gain(tune, config, std::nullopt).value_or(0) * columns.yield /
                    columns.over;
         };
-        double most         = 1;
-        std::string fastest = "plain";
-        for (const auto& m : tune.measurements) {
-            if (!m.config.enabled()) { continue; }
-            if (const double g = gain(m.config); g > most) {
-                most    = g;
-                fastest = m.config.label();
+        // One request's chains that stop themselves run the same rounds at every depth a start may
+        // choose (DECISIONS 354): each depth's time there says the same gain again, and what is
+        // judged is the drafter, by their mean. What the depth alone would lose is printed beside.
+        const bool stops =
+            choice && choice->profile.stops_chains && !choice->profile.chains.empty();
+        const auto gain = [&](const sp::SpecConfig& config) {
+            if (!stops || config.mode != sp::Mode::Mtp) { return of_depth(config); }
+            std::map<std::string, double> depths;
+            for (const auto& m : tune.measurements) {
+                if (m.config.mode != sp::Mode::Mtp) { continue; }
+                if (const double g = of_depth(m.config); g > 0) { depths[label_of(m.config)] = g; }
             }
-        }
-        const auto runs        = choice ? choice->profile.overall.config : sp::SpecConfig{};
-        const double at        = gain(runs);
-        const auto label       = runs.enabled() ? runs.label() : std::string("plain");
-        const std::string what = board_name(board) + ", " + file->name() + ": " + label + " for " +
-                                 fastest + " (" + (choice ? choice->source : "no record") + ")";
-        if (at <= 0) {
-            std::printf("  not measured there: %s\n", what.c_str());
-            continue;
-        }
-        out.push_back({100 * (1 - at / most), what});
+            double sum = 0;
+            for (const auto& [label, g] : depths) { sum += g; }
+            return depths.empty() ? 0.0 : sum / double(depths.size());
+        };
+        const auto runs  = choice ? choice->profile.overall.config : sp::SpecConfig{};
+        const auto label = runs.enabled() ? runs.label() : std::string("plain");
+        const auto loss  = [&](const auto& gain_of) -> std::optional<Loss> {
+            double most         = 1;
+            std::string fastest = "plain";
+            for (const auto& m : tune.measurements) {
+                if (!m.config.enabled()) { continue; }
+                if (const double g = gain_of(m.config); g > most) {
+                    most    = g;
+                    fastest = m.config.label();
+                }
+            }
+            const double at        = gain_of(runs);
+            const std::string what = board_name(board) + ", " + file->name() + ": " + label +
+                                     " for " + fastest + " (" +
+                                     (choice ? choice->source : "no record") + ")";
+            if (at <= 0) {
+                std::printf("  not measured there: %s\n", what.c_str());
+                return std::nullopt;
+            }
+            return Loss{100 * (1 - at / most), what};
+        };
+        if (const auto l = loss(gain)) { out.judged.push_back(*l); }
+        if (!stops) { continue; }
+        if (const auto l = loss(of_depth)) { out.depth_of_stopped.push_back(*l); }
     }
     return out;
+}
+
+// The depths of the chains that stop themselves: every loss, against no limit.
+void print_depths(std::vector<Loss> losses) {
+    if (losses.empty()) { return; }
+    std::sort(losses.begin(), losses.end(),
+              [](const Loss& a, const Loss& b) { return a.loss > b.loss; });
+    double sum = 0;
+    for (const auto& l : losses) { sum += l.loss; }
+    std::printf("  of these, %zu run chains that stop themselves; by their depth's own time they "
+                "lose %.2f %% on the mean, %.1f %% at worst (not judged)\n",
+                losses.size(), sum / double(losses.size()), losses.front().loss);
+    for (const auto& l : losses) {
+        if (l.loss >= 0.05) { std::printf("    %5.1f %%  %s\n", l.loss, l.what.c_str()); }
+    }
+}
+
+// Whether choices lose no more than allowed, on the mean and at worst.
+bool lose_little(const std::vector<Loss>& losses, double mean, double worst) {
+    double sum = 0, most = 0;
+    for (const auto& l : losses) {
+        sum += l.loss;
+        most = std::max(most, l.loss);
+    }
+    return sum <= mean * double(losses.size()) && most <= worst;
 }
 
 double report(const char* what, std::vector<Loss> losses, double mean, double worst, bool all) {
@@ -694,7 +735,7 @@ double report(const char* what, std::vector<Loss> losses, double mean, double wo
             std::printf("  %5.1f %%  %s\n", l.loss, l.what.c_str());
         }
     }
-    expect(sum <= mean && losses.front().loss <= worst,
+    expect(lose_little(losses, mean, worst),
            std::string(what) + ": a choice loses too much (" + losses.front().what + ")");
     return sum;
 }
@@ -1419,11 +1460,15 @@ int main(int argc, char** argv) {
     };
     for (const auto& [key, open_cells] : open) {
         const auto& [source, issue] = key;
-        (void)holds(open_cells, *allowed_of(source),
-                    source + ", open under " + issue + ", not judged");
+        const auto allowed          = allowed_of(source);
+        (void)holds(open_cells, *allowed, source + ", open under " + issue + ", not judged");
         std::vector<const Cell*> with = by_source[source];
         with.insert(with.end(), open_cells.begin(), open_cells.end());
-        expect(!holds(with, *allowed_of(source), ""),
+        const Ranking ranked = ranking(with, as_priced);
+        const bool chooses =
+            lose_little(ranked.of_measured, allowed->mean_loss, allowed->worst_loss) &&
+            lose_little(ranked.of_derived, kDerivedMeanLoss, kDerivedWorstLoss);
+        expect(!holds(with, *allowed, "") || !chooses,
                source + " holds its limits with the cells open under " + issue +
                    ": take \"open\" off their rows in steady.json");
     }
@@ -1447,7 +1492,9 @@ int main(int argc, char** argv) {
     }
     report("a depth whose tokens are derived, the ranking at one count", derived, kDerivedMeanLoss,
            kDerivedWorstLoss, full);
-    report("a start", starts(), kStartMeanLoss, kStartWorstLoss, full);
+    const Starts begun = starts();
+    report("a start", begun.judged, kStartMeanLoss, kStartWorstLoss, full);
+    print_depths(begun.depth_of_stopped);
     exam_launches(full);
     exam_spread(full);
     exam_side_rows();

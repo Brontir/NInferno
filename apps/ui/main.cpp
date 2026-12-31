@@ -291,12 +291,12 @@ int main(int argc, char** argv) {
     // serve it starts counts them (apps/serve/main.cpp, DECISIONS 62): the artifact's or GGUF's own
     // chat template (the page passes no --chat-template) and prefix reuse on (nor
     // --no-prefix-reuse) (#793).
-    ninferno::product::set_prompt_tail_calls_source([](const std::filesystem::path& artifact) {
-        return ninferno::runtime::prompt_tail_calls_or_warn(artifact, {}, true);
+    ninferno::product::set_prompt_shape_source([](const std::filesystem::path& artifact) {
+        return ninferno::runtime::prompt_shape_or_warn(artifact, {}, true);
     });
-    ninferno::product::set_prompt_tail_calls_files_source(
+    ninferno::product::set_prompt_shape_files_source(
         [](const ninferno::product::PromptFrontendFiles& f) {
-            return ninferno::runtime::prompt_tail_calls_of_files_or_warn(
+            return ninferno::runtime::prompt_shape_of_files_or_warn(
                 {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja,
                  f.generation_config_json},
                 "the GGUF's frontend", {}, true);

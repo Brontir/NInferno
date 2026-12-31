@@ -8,8 +8,8 @@ synthetic_gemma4's text checkpoints converted with gemma4_published:
              nvfp4 object imported as published (AllowA4 with its activation divisor), the
              embedding table and the untied head stay bf16, no q8/q6 object is written;
   moe-ct     the same with NVFP4 expert banks (tied table): banks stay nvfp4, the router and the
-             table and head bf16 (the head is unscaled, the table carries sqrt(hidden), so two
-             objects); its dense MLP gate/up have 192 rows, not whole 128-row NVFP4 scale tiles:
+             table and head bf16, one object for both (#2388: its rows are scaled at run time by
+             sqrt(hidden)); its dense MLP gate/up have 192 rows, not whole 128-row NVFP4 scale tiles:
              kept nvfp4 all the same (the layout completes a last tile), as in dense_published;
   dense-bf16 (modelopt layout with BF16 attention and MLP): every projection bf16.
 
@@ -136,6 +136,10 @@ def main() -> int:
             for table in ("text/token_embedding", "text/output_head"):
                 if kinds.get(table) != {"bf16"}:
                     errors.append(f"{name}: {table} is {kinds.get(table)}, expected bf16")
+            table, head = (value["bindings"][f"text/{n}"]["object"] for n in ("token_embedding", "output_head"))
+            at_run_time = value["components"]["text"]["config"].get("embedding_scale_at_run_time", False)
+            if (table == head) != spec["tied"] or at_run_time != spec["tied"]:
+                errors.append(f"{name}: table {table}, head {head}, scaled at run time {at_run_time}")
             projections = {n: f for n, f in kinds.items()
                            if n.startswith("text/layers/") and n.split("/")[-1] in
                            ("query", "key", "value", "output", "gate", "up", "down", "gate_up")}

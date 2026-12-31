@@ -508,9 +508,8 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     product::OffloadStart start;
     start.speculation = [&](const product::SpeculationSubject& drafting) {
         if (options_.speculation_from_profile) {
-            if (const auto served =
-                    product::served_speculation(drafting, options_.enable_thinking.value_or(true),
-                                                options_.per_request_speculation)) {
+            if (const auto served = product::served_speculation(drafting, chats_think(),
+                                                                options_.per_request_speculation)) {
                 return product::with_given_settings(served->engine, options_.speculative);
             }
         }
@@ -605,6 +604,10 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
 }
 
+bool GenerationService::chats_think() const {
+    return product::chats_think(options_.artifact_path, options_.enable_thinking);
+}
+
 const product::SpeculationSubject& GenerationService::speculation_subject() {
     if (!speculation_subject_) {
         // The start's streams decide where a class's measured profile replaces a preliminary
@@ -612,6 +615,8 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
         gpu.streams      = options_.max_concurrency;
         gpu.activations  = options_.activations;
+        gpu.stop_chains  = options_.speculative.stop_chains;
+        gpu.thinks       = chats_think();
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {
@@ -656,8 +661,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         std::string source;
         const SpeculativeBackend backend = engine_options.speculative.backend;
         const auto& resolved             = speculation_subject().resolved;
-        if (const auto depth = product::profile_depth(speculation_subject(), backend,
-                                                      options_.enable_thinking.value_or(true), &source)) {
+        if (const auto depth =
+                product::profile_depth(speculation_subject(), backend, chats_think(), &source)) {
             engine_options.speculative.draft_tokens = *depth;
             draft_depth_source_                     = "the model's profile (" + source + ")";
         } else {
@@ -686,12 +691,11 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     }
     if (options_.speculation_from_profile && !options_.per_request_given) {
         options_.per_request_speculation =
-            product::per_request_pays(speculation_subject(), options_.enable_thinking.value_or(true));
+            product::per_request_pays(speculation_subject(), chats_think());
     }
     if (options_.speculation_from_profile) {
-        served_speculation_ = product::served_speculation(
-            speculation_subject(), options_.enable_thinking.value_or(true),
-            options_.per_request_speculation);
+        served_speculation_ = product::served_speculation(speculation_subject(), chats_think(),
+                                                          options_.per_request_speculation);
         if (served_speculation_) {
             engine_options.speculative =
                 product::with_given_settings(served_speculation_->engine, options_.speculative);

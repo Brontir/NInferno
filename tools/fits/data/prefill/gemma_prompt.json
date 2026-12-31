@@ -1,7 +1,7 @@
 {
     "schema": 1,
     "note":
-        "us: the median time of one attention call of Gemma 4's prompt kernel over one-byte rows, int8 codes on ga10x and E4M3 on the others (ninferno_gemma4_attention_bench --kv fp8 --mode prefill, 24.12.2026), a column per [layer, tokens of the call, tokens before it]; tools/fits/prefill/fit_gemma_prompt.py. The 12B's sliding layers are the 26B's.",
+        "us: the median time of one attention call of Gemma 4's prompt kernel over one-byte rows, int8 codes on turing and ga10x, E4M3 on the others (ninferno_gemma4_attention_bench --kv fp8 --mode prefill, 24.12.2026; the RTX 2080 Ti 31.12.2026), a column per [layer, tokens of the call, tokens before it]; tools/fits/prefill/fit_gemma_prompt.py. The 12B's sliding layers are the 26B's.",
     "layers": {
         "26B-sliding": {
             "head_dim": 256,
@@ -47,6 +47,9 @@
         "ga10x": [
             "0x2504",
             "0x2204"
+        ],
+        "turing": [
+            "0x1E07"
         ]
     },
     "calls": [
@@ -521,6 +524,46 @@
             56.9,
             23.5,
             90.5
+        ],
+        "0x1E07": [
+            195.4,
+            296.1,
+            294.3,
+            1127.8,
+            124.0,
+            63.9,
+            64.9,
+            66.2,
+            340.0,
+            575.7,
+            81.9,
+            293.9,
+            737.9,
+            1238.6,
+            1727.3,
+            2607.7,
+            3565.0,
+            5877.9,
+            13561.8,
+            18297.7,
+            2569.9,
+            11181.9,
+            586.4,
+            5114.1,
+            11617.8,
+            1476.2,
+            152.3,
+            233.7,
+            201.9,
+            729.1,
+            501.6,
+            2691.3,
+            468.7,
+            469.7,
+            1440.7,
+            97.6,
+            66.8,
+            186.9
         ]
     }
 }

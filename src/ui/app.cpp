@@ -1383,6 +1383,7 @@ Json App::artifact_plan_json(const fs::path& artifact, int gpu, const product::L
     inputs.ask                               = options.ask;
     inputs.gpu.streams = options.options.max_concurrency; // spec::GpuKey::streams
     inputs.gpu.activations = options.options.activations;
+    inputs.gpu.stop_chains = options.options.speculative.stop_chains;
     inputs.pins    = product::ChoicePins{
            .kv = launch.exact || (!launch.kv_dtype.empty() && launch.kv_dtype != "auto"),
            .activations = launch.activations_pinned()};
@@ -1785,11 +1786,13 @@ Json App::drafter_check_json(const std::string& repo, const std::string& hub,
             break;
         }
     }
+    const auto vocabulary =
+        convert::hub_vocab_fingerprint(repo, quant, gguf, facts->shape.base_models, fetch);
     const product::PlannedTarget target{.repo              = repo,
                                         .facts             = *facts,
                                         .gguf              = gguf,
-                                        .vocab_fingerprint = convert::hub_vocab_fingerprint(
-                                            repo, quant, gguf, facts->shape.base_models, fetch)};
+                                        .vocab_fingerprint = vocabulary.value,
+                                        .pruned_tokens     = vocabulary.pruned};
     const convert::PlannedDrafter d =
         convert::check_named_drafter(product::drafter_target_of(target), named, fetch);
     Json out{{"drafter", drafter},
@@ -1861,6 +1864,7 @@ Json App::plan_json_idle(const std::string& repo, const std::string& hub, int gp
     inputs.ask            = options.ask;
     inputs.gpu.streams    = options.options.max_concurrency; // spec::GpuKey::streams
     inputs.gpu.activations = options.options.activations;
+    inputs.gpu.stop_chains = options.options.speculative.stop_chains;
     // The launch pins the KV codec and the activations the user chose; the rest is chosen.
     // The exact preset also pins BF16 KV (launch_options resolves it, the launch passes it).
     inputs.pins = product::ChoicePins{.kv          = launch.exact || (!launch.kv_dtype.empty() && launch.kv_dtype != "auto"),
