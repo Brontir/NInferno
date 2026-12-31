@@ -19,15 +19,16 @@ Gemma4AttentionKernel gemma4_fp16_prompt_kernel() {
 
 // Every group of with_group (launch.cu) at PrefillConfig's tile, a sliding layer's, and at the
 // tall one, a full layer's; a tile it takes and this misses fails to link.
-#define NINFERNO_INSTANCE(D, G, WR, Bc)                                                                \
-    template Gemma4AttentionKernel gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, false>(); \
+#define NINFERNO_INSTANCE(D, G, WR, Bc)                                                            \
+    template Gemma4AttentionKernel                                                                 \
+    gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, false>();                              \
     template Gemma4AttentionKernel gemma4_fp16_prompt_kernel<Gemma4Geometry<D, G>, WR, Bc, true>();
-#define NINFERNO_INSTANCES(D, WR, Bc)                                                                  \
-    NINFERNO_INSTANCE(D, 0, WR, Bc)                                                                    \
-    NINFERNO_INSTANCE(D, 1, WR, Bc)                                                                    \
-    NINFERNO_INSTANCE(D, 2, WR, Bc)                                                                    \
-    NINFERNO_INSTANCE(D, 4, WR, Bc)                                                                    \
-    NINFERNO_INSTANCE(D, 8, WR, Bc)                                                                    \
+#define NINFERNO_INSTANCES(D, WR, Bc)                                                              \
+    NINFERNO_INSTANCE(D, 0, WR, Bc)                                                                \
+    NINFERNO_INSTANCE(D, 1, WR, Bc)                                                                \
+    NINFERNO_INSTANCE(D, 2, WR, Bc)                                                                \
+    NINFERNO_INSTANCE(D, 4, WR, Bc)                                                                \
+    NINFERNO_INSTANCE(D, 8, WR, Bc)                                                                \
     NINFERNO_INSTANCE(D, 16, WR, Bc)
 NINFERNO_INSTANCES(128, kGemma4TallWarpRows, kGemma4TallKeys)
 #if NINFERNO_BUILD_ARCH == 75 || NINFERNO_BUILD_ARCH >= 89

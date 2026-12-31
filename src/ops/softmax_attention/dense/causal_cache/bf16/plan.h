@@ -9,8 +9,8 @@ namespace ninferno::ops::detail {
 
 // The widest call of the grouped tiles.
 // The widest call of `batch` rows that the grouped kernels take; the tiles past it have one row.
-// Volta's grouped kernels multiply in FP32: its tile (tiled_volta.cuh) is as fast at 17 tokens and nine
-// times as fast at 256 (DECISIONS 374).
+// Volta's grouped kernels multiply in FP32: its tile (tiled_volta.cuh) is as fast at 17 tokens and
+// nine times as fast at 256 (DECISIONS 374).
 [[nodiscard]] constexpr int bf16_kv_grouped_max_width(int batch) {
     return NINFERNO_BUILD_ARCH < 75 && batch == 1 ? 16 : 256;
 }

@@ -300,10 +300,9 @@ int run(const Geometry& g, const Call& call) {
                                                      /*sinks=*/false);
     const bool coded = prompt || step;
     // A prompt tile whose products are summed in FP16.
-    const bool half = !coded && T > ops::detail::kGemma4DecodeMaxTokens &&
-                      !ops::invariant_routes_active() &&
-                      ops::detail::gemma4_fp16_sums(NINFERNO_BUILD_ARCH, D,
-                                                    ops::detail::gemma4_tall_window(W));
+    const bool half =
+        !coded && T > ops::detail::kGemma4DecodeMaxTokens && !ops::invariant_routes_active() &&
+        ops::detail::gemma4_fp16_sums(NINFERNO_BUILD_ARCH, D, ops::detail::gemma4_tall_window(W));
     // A D512 prefill call: the 32-row and the 64-row (wide) tile must give the same bytes (the
     // appended rows are already in the planes; the attention alone runs again under each). Only
     // where this build runs the wide tile for the call (FP8 hardware, a tile that fits, group 8 or
@@ -462,8 +461,9 @@ int run(const Geometry& g, const Call& call) {
             if (half) {
                 std::fill(distance.begin(), distance.end(), 0.0);
                 for (int j = j_lo; j <= j_hi; ++j) {
-                    const auto at    = static_cast<std::size_t>(j - j_lo);
-                    const double* vr = rv.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
+                    const auto at = static_cast<std::size_t>(j - j_lo);
+                    const double* vr =
+                        rv.data() + (static_cast<std::size_t>(j - pos_lo) * Hkv + kvh) * D;
                     for (int d = 0; d < D; ++d) {
                         distance[static_cast<std::size_t>(d)] +=
                             std::expm1(rounded[at]) * weights[at] / denominator *
