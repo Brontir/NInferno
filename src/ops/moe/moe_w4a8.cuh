@@ -290,6 +290,9 @@ struct MoeW4a8HeldActivation {
     }
 };
 
+template <class C>
+inline constexpr bool kMoePairDown = requires { C::kPairDown; };
+
 // Grid: x = row blocks (kBlockN tile rows: kBlockN / 2 local rows of a gated stage), y = the job.
 //
 // Ahead: the weights stream two K tiles ahead in registers (two register sets, the loop unrolled
@@ -329,9 +332,13 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
         constexpr bool kSuperblock = generic::w4a8_span<C>() > 1;
         // The narrower tiles take the schedule choices of the 64 x 64 one.
         constexpr int kFlavor = generic::w4a8_classic_flavor<MoeW4a8Tile<kJobColumns>>();
-        auto kernel           = moe_w4a8_kernel<C, S, St, kFlavor, kSuperblock>;
+        // With late decode and paired Down stores, two sets of superblocks
+        // live through the last products and spill. A single set suffices.
+        constexpr bool kAhead =
+            kSuperblock && (!kMoePairDown<C> || (kFlavor & generic::kW4a8DecodeMid) != 0);
+        auto kernel = moe_w4a8_kernel<C, S, St, kFlavor, kAhead>;
         if (args.expert_codes != nullptr) {
-            if constexpr (Columns == kJobColumns) {
+            if constexpr (Columns == kJobColumns && !kMoePairDown<C>) {
                 kernel = relocated_moe_w4a8<C, S, St, kFlavor, kSuperblock>;
             } else {
                 throw std::invalid_argument("moe W4A8: relocated experts have the 64-slot tile");
@@ -356,6 +363,17 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
     }
 }
 
+template <class C>
+struct MoeW4a8PairStore : C {
+    static constexpr bool kPairDown = true;
+};
+
+inline bool moe_w4a8_can_pair_down(Stage stage, const GemmArgs& a) {
+    return stage == Stage::Down && a.w4a8_columns == kJobColumns && a.expert_codes == nullptr &&
+           a.row_step == 1 && a.rows % moe_w4a8_tile_rows(kJobColumns) == 0 && a.ldo % 2 == 0 &&
+           reinterpret_cast<std::uintptr_t>(a.out_bf16) % alignof(__nv_bfloat162) == 0;
+}
+
 template <class C, Stage St>
 void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, dim3 grid,
                            cudaStream_t stream) {
@@ -369,6 +387,18 @@ void moe_w4a8_launch_stage(const GemmArgs& args, const MoeW4a8Activation& act, d
     }
     if (args.w4a8_columns != kJobColumns) {
         throw std::invalid_argument("moe W4A8: no tile of so many slots");
+    }
+    // A Down tile holds two consecutive rows per lane. Keep the existing decoder
+    // for the formats measured with paired output stores.
+    if constexpr (NINFERNO_BUILD_ARCH >= 80 && St == Stage::Down &&
+                  (std::is_same_v<C, generic::W4a8Ggml32<generic::Ggml32::IQ4_NL>> ||
+                   std::is_same_v<C, W4a8Iq3SHeld> || std::is_same_v<C, W4a8Q4KFrag> ||
+                   std::is_same_v<C, generic::W4a8Q45K<4>> ||
+                   std::is_same_v<C, generic::W4a8Iq4Xs>)) {
+        if (moe_w4a8_can_pair_down(St, args)) {
+            return moe_w4a8_launch_tile<MoeW4a8PairStore<C>, St, kJobColumns>(args, act, grid,
+                                                                              stream);
+        }
     }
     moe_w4a8_launch_tile<C, St, kJobColumns>(args, act, grid, stream);
 }
