@@ -110,23 +110,25 @@ struct Gemma4PromptSchedule {
 // once. But
 //   - a sliding layer's has two tiles at least;
 //   - a full layer's first items, one of each KV head and batch row, read as fast as the DRAM gives
-//     from 9/20 of the SMs on, and past them a split is more sums to join;
+//     from 9/20 of the SMs on, and past them a split is more sums to join. Not on Turing, whose
+//     items load a tile only between two (prompt_walk.cuh Held): there every SM adds to the rate,
+//     and one token of the 12B after 32K takes 82.6 us in 68 splits, 101.1 in 31;
 //   - where a full layer's fill less than 7/10 of the SMs for as long as they run, an item is cut
 //     into up to three.
 // On the RTX 3060 and 3090 this is 1.9 % off the best of eight counts in the mean of 231 calls (1
 // to 8 batch rows of 1 to 6 tokens after 128 to 16K). Splits by the SMs a batch row are 25 % off.
 inline constexpr int kGemma4StepFill = 3;
 
-// `heads`: KV heads by batch rows.
+// `heads`: KV heads by batch rows. `ahead`: an item loads its next tile while it works on one.
 [[nodiscard]] constexpr int gemma4_step_splits(int row_blocks, int heads, int window, int tokens,
-                                               int slots) {
+                                               int slots, bool ahead) {
     const int items = row_blocks * heads;
     int splits      = std::max(slots / items, 1);
     if (window > 0) {
         const int tiles = div_up(window + tokens - 1, kGemma4PromptTileKeys);
         return std::min(splits, std::max(tiles / 2, 1));
     }
-    splits = std::min(splits, div_up(9 * slots, 20 * heads));
+    if (ahead) { splits = std::min(splits, div_up(9 * slots, 20 * heads)); }
     while (splits < kGemma4StepFill &&
            10 * items * splits < 7 * slots * div_up(items * splits, slots)) {
         ++splits;
