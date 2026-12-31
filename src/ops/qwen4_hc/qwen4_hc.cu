@@ -2224,9 +2224,10 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
                 device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
             if (!cl) { fn = down_mma_for<false, Mma>(fd, tb); }
             // On a serial ticket launch the full tile has exactly two outputs per thread.
-            if (!cl && !pdl::supported() && fd == Fmt::Bf16 && tb == 16 && splits == kMCluster &&
+            if (!cl && !pdl::supported() && tb == 16 && splits == kMCluster &&
                 reinterpret_cast<std::uintptr_t>(d.part) % alignof(float2) == 0) {
-                fn = down_mma_kernel<Fmt::Bf16, 16, false, Mma>;
+                if (fd == Fmt::Bf16) { fn = down_mma_kernel<Fmt::Bf16, 16, false, Mma>; }
+                if (fd == Fmt::Q8) { fn = down_mma_kernel<Fmt::Q8, 16, false, Mma>; }
             }
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
             launch_decode(up_mma_for<Mma>(fu, tb),
