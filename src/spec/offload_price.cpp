@@ -3,6 +3,7 @@
 #include "spec/config.h"
 #include "spec/moe_spread.h"
 #include "spec/pairs.h"
+#include "spec/server_loads.h"
 
 #include <algorithm>
 #include <array>
@@ -93,12 +94,12 @@ bool offload_priced(const RoundFacts& facts, const OffloadPrice& price) {
 }
 
 // The rate of a start that serves `runs`, under the profile's load bounds, over that of one without
-// the drafter and with the cache it leaves (OffloadPrice::plain_fraction): the mean of one, two,
-// four and eight requests as far as the server takes them, the loads the pool rule weighs, half of
-// them thinking. `plain`: a plain step without misses in the profile's seconds; `units`: those
+// the drafter and with the cache it leaves (OffloadPrice::plain_fraction), in ln: over the loads
+// the server runs, as the pool rule weighs them, and at the one asked for, half of the requests
+// thinking. `plain`: a plain step without misses in the profile's seconds; `units`: those
 // seconds over this card's.
-double drafter_start_gain(const Profile& p, const ServedChoices& runs, const RoundFacts& facts,
-                          const OffloadPrice& price, double plain, double units) {
+OverLoads drafter_start_gain(const Profile& p, const ServedChoices& runs, const RoundFacts& facts,
+                             const OffloadPrice& price, double plain, double units) {
     OffloadPrice alone   = price;
     alone.cache_fraction = price.plain_fraction;
     const auto load      = facts_load(p);
@@ -114,11 +115,13 @@ double drafter_start_gain(const Profile& p, const ServedChoices& runs, const Rou
             streams > 1 && scale != p.joint_scale.end() && scale->second.contains(streams);
         return one ? *one * (joint ? scale->second.at(streams) : 1.0) : 1.0;
     };
-    double sum = 0;
-    int loads  = 0;
-    for (const std::int32_t streams : {1, 2, 4, 8}) {
-        if (streams > std::max(1, price.streams)) { break; }
-        const auto over = p.plain_step_scale.find(streams);
+    OverLoads out;
+    double weight = 0; // of the loads a step is priced at
+    const std::vector<std::uint32_t> loads =
+        server_loads(static_cast<std::uint32_t>(std::clamp(price.streams, 1, kPricedStreams)));
+    for (std::size_t i = 0; i < loads.size(); ++i) {
+        const auto streams = static_cast<std::int32_t>(loads[i]);
+        const auto over    = p.plain_step_scale.find(streams);
         if (streams > 1 && over == p.plain_step_scale.end()) { continue; }
         const double step    = plain * (streams > 1 ? over->second : 1.0);
         const auto step_with = [&](const OffloadPrice& at) {
@@ -127,10 +130,12 @@ double drafter_start_gain(const Profile& p, const ServedChoices& runs, const Rou
         const double drafts =
             (gain_of(runs.thinking, true, streams) + gain_of(runs.non_thinking, false, streams)) /
             2;
-        sum += drafts * step_with(alone) / step_with(price);
-        ++loads;
+        out.asked = std::log(drafts * step_with(alone) / step_with(price));
+        out.mean += load_weight(loads, i) * out.asked;
+        weight += load_weight(loads, i);
     }
-    return loads > 0 ? sum / loads : 1.0;
+    if (weight > 0) { out.mean /= weight; }
+    return out;
 }
 
 } // namespace
@@ -335,12 +340,17 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     select(p, served);
     const ServedChoices runs = engine_runs(p);
     p.drafter_start          = 0;
+    p.drafter_start_asked    = 0;
+    bool pays                = true; // a start with the drafter against one without
     if ((runs.overall.config.enabled() || runs.thinking.config.enabled() ||
          runs.non_thinking.config.enabled()) &&
         price.plain_fraction > price.cache_fraction) {
-        p.drafter_start = drafter_start_gain(p, runs, facts, price, plain, units);
+        const OverLoads gain  = drafter_start_gain(p, runs, facts, price, plain, units);
+        p.drafter_start       = std::exp(gain.mean);
+        p.drafter_start_asked = std::exp(gain.asked);
+        pays                  = first_over_loads({{}, gain}, 1) == 1;
     }
-    if (p.drafter_start > 0 && p.drafter_start < 1) {
+    if (!pays) {
         served.min_gain = std::numeric_limits<double>::infinity();
         p.served.reset();
         p.portable.reset();
@@ -348,7 +358,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         select(p, served);
         for (auto& drafter : p.drafters) {
             if (drafter.status == "rejected") {
-                drafter.reason = "a start without it serves one to eight requests faster: its "
+                drafter.reason = "a start without it serves the requests asked for faster: its "
                                  "weights and experts take the expert cache's room";
             }
         }

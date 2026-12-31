@@ -34,6 +34,7 @@
 
 #include "core/format_facts.h"
 #include "ninferno/types.h"
+#include "spec/server_loads.h"
 
 #include <algorithm>
 #include <array>
@@ -553,17 +554,7 @@ class PrefillRates;
                                             SpeedBasis* basis   = nullptr,
                                             PrefillRates* rates = nullptr);
 
-// The loads a server of `streams` streams is priced at: it runs every load up to them, and the
-// benchmark's runs measure the doubling ones (tools/bench/perf_matrix.py and the oracle sweeps: 1,
-// 2, 4, 8); so 1, 2, 4, ... below `streams`, and `streams` itself. Empty for 0.
-[[nodiscard]] inline std::vector<std::uint32_t> server_loads(std::uint32_t streams) {
-    std::vector<std::uint32_t> out;
-    for (std::uint64_t load = 1; load < streams; load *= 2) {
-        out.push_back(static_cast<std::uint32_t>(load));
-    }
-    if (streams > 0) { out.push_back(streams); }
-    return out;
-}
+using spec::server_loads;
 
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that

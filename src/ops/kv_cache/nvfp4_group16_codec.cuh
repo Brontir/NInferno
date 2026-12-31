@@ -220,8 +220,7 @@ struct KVCacheNvfp4DequantizedF16x16 {
 };
 
 __device__ __forceinline__ KVCacheNvfp4DequantizedF16x16
-kv_cache_nvfp4_dequant_f16x16(const std::uint8_t* codes, std::uint8_t scale_code) {
-    const int2 packed         = load_vec<int2>(codes);
+kv_cache_nvfp4_dequant_f16x16(int2 packed, std::uint8_t scale_code) {
     const std::uint8_t* bytes = reinterpret_cast<const std::uint8_t*>(&packed);
     __nv_fp8_e4m3 encoded_scale;
     encoded_scale.__x    = scale_code;
@@ -239,6 +238,11 @@ kv_cache_nvfp4_dequant_f16x16(const std::uint8_t* codes, std::uint8_t scale_code
         make_int4(static_cast<int>(half_bits[4]), static_cast<int>(half_bits[5]),
                   static_cast<int>(half_bits[6]), static_cast<int>(half_bits[7])),
     };
+}
+
+__device__ __forceinline__ KVCacheNvfp4DequantizedF16x16
+kv_cache_nvfp4_dequant_f16x16(const std::uint8_t* codes, std::uint8_t scale_code) {
+    return kv_cache_nvfp4_dequant_f16x16(load_vec<int2>(codes), scale_code);
 }
 
 } // namespace ninferno::ops

@@ -814,15 +814,13 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 
 // Routing kernels (moe_route.cu).
 // The expert offload's miss staging (moe_stage.cu, MoeWeights::staging).
-// Calls of at most this many assignments (decode, verify) admit their misses into the device
-// cache; wider ones (prefill) only stage them, so a long prompt does not flush decode's experts.
-inline constexpr int kStageAdmitAssignments  = 256;
 inline constexpr int kStageMaxExperts        = kMoeStageMaxExperts;
 inline constexpr std::size_t kStagePlanBytes = kMoeStagePlanBytes;
 
 struct StageArgs {
     const int* ids                       = nullptr; // [assignments]
     int assignments                      = 0;
+    bool admits = false; // the call's misses go into the device cache, where there is one
     int experts                          = 0;
     // gate/up, down and, where the ups are a bank of their own, up: 3E entries each (plane-major)
     const std::uint8_t* const* tables[kExpertPlanes / 3] = {};
