@@ -7575,6 +7575,115 @@ The five-percent test applies to the kernel only.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
 
+## K8V4 parallel prompts, spare warps on small grids
+
+A 17-token turn after 2,048 keys at 24/4 needs eight parallel CTAs
+per key block, 24 in all on a 170-SM RTX 5090. The four warps in
+each CTA fetch a 16 KiB FP8 tile and decode both halves of a 16,384
+element NVFP4 tile as well as running a query, softmax and PV.
+Let additional warps help with staging and decoding so each thread
+handles one paired chunk instead of two per half. These warps own
+no query, skip the warp-local dot work and join every CTA barrier.
+Test 64, 32 and 16 real queries per CTA, forcing full and underfilled
+grids to identify the crossover. Do not change the key split, MMA
+order or merge. Expect 5–15% when each CTA lands alone on its SM,
+a loss on grids that now need a second wave. Require identical bytes
+including partially active rows and ≥5% on multiple boards with a
+structural dispatch. Controls are A stock and B bank only. C 64/8
+warps, D 32/2, E 32/4, F 32/8, G 16/4, H 16/8 and I 64/8 with bank.
+
+## K8V4 short-grid confirmation
+
+Pilot H had one query warp plus seven workers. Admit it only when
+the 16-row CTAs all fit at once, one per SM. A second wave of the
+taller paired schedule still fits concurrently so there is no
+two-wave exception here. Expect 5–12% on admitted grids, with no
+change in output or workspace, and same speed on skipped ones.
+Original 64 A, its bank permutation B, proposed C, proposed plus
+bank D. Compare Qwen's 24/4 and 16/2 dimensions, lengths straddling
+the wave limit and independent seed, with padded tail checks and
+full workspace byte comparison. Include negative controls and
+preserve the same block cuts and merge.
+
+## Admit the K8V4 worker tile after scheduling only
+
+Changing few_rows in the host cost model changed 23 of 1,843,200
+sweep/merge schedules in a CPU grid. Keep the original scheduler
+unchanged and choose the worker tile only after the key blocks and
+sweep are fixed. Require the admitted 16-row CTAs to fit a single
+wave at one CTA per SM. Use the bank permutation only for these
+workers. Expect 5–12% on covered calls and identical code paths for
+other shapes. Compare A current and B bank-only to C the new
+production path, with full scratch, outputs and padded-tail checks
+including the mixed schedule at W655 and 4096 preceding keys.
+
+## Check the same K8V4 workers with the Ampere prompt conversions
+
+Use the identical one-wave guard and worker kernel on top of the
+software E4M3 conversion patch. A is the optimized Ampere baseline,
+B adds only the bank permutation, C adds staging workers with that
+permutation on the one-wave grids, leaving skipped grids as A.
+Expect 5–12% on covered grids. Keep all byte checks, multiple Ampere
+boards, and report any crossover where the faster query changes the
+balance. This is a separate integration test, with no retuning.
+
+## Where a 32-row K8V4 CTA also fits
+
+Use the same eight staging warps with one or two active query warps
+and the same V bank permutation in both. The smaller variant tied
+or won on the pilot intersection before the permutation, but the
+larger variant can reach extra grids. Require the larger grid to
+fit one CTA per SM before counting a variant as an available
+alternative. Compare both against 64 rows, 32 with no staging help,
+32 assisted by two more warps and 64 with four more. Check identical
+outputs and scratch. Expect within 3% of each other and 5–12% over
+the shipped launch when admitted. Report any wider scope missed.
+These are alternative settings of the same mechanism.
+
+## Two query warps on the one-wave worker CTA
+
+The crossover screen's 32/8 worker variant reached 23 additional
+grids on 4090, 5070 Ti and 5090. The grid for 32 rows must still
+fit a single wave of one CTA per SM. One shape, two query warps
+and six staging-only warps, keeps the same 256-thread tile and
+bank assignment. Expect 5–15% over current when admitted and
+1–2% less on the overlap with 16/8 in exchange for wider reach.
+Check both vanilla and software E4M3 optimized sources. Keep all
+padded and mixed-tail tests, exact scratch and untouched scheduler.
+Choose the single variant with the greater savings across the
+common grid. Do not retain a second specialization.
+
+The initial standalone tests used CUDA 12.8 and -rdc=true with
+shuffled synthetic KV pages. Changing the host cost model moved
+23 of 1,843,200 schedules. The final launch chooses after scheduling
+and preserves the original costs and cuts. Forcing 32/8 on the 48
+grids beyond one wave gave 0.6512× vs current. On the 102 that fit,
+1.0979×, or 1.1408× vs ordinary 32/2. It trailed 16/8 by 1.1% over
+the 79 that fit both. With fallback on misses, summing once per
+shape over all 150 shapes, 32/8 saved 358 µs against 264 µs for
+16/8. Keep only 32/8. The 16/8 launcher itself averaged 1.1054×
+on 352 admitted shapes and 1.1841× on 123 with Ampere conversions.
+With 32/8 the launcher measured 1.0984× over 431 admitted shapes,
+1.1659× on 101 with Ampere conversions.
+
+## Check the compiler mode of the attention target
+
+The standalone comparison used relocatable device code. The attention
+object library uses whole-program compilation. Retest the original
+source, seeds and thresholds with -rdc=false for all arms. Expect
+the same output and scratch bytes and retained acceleration. Report
+losses and use this replay as the primary measurement.
+
+CUDA 12.8 with -rdc=false. Production launch including merge, 431
+admitted shapes on 6 RTX cards. Geometric mean 48.27 → 44.20 µs.
+Median per shape of nine random-order and reverse paired ratios,
+then geometric mean 1.0922×. 1 medians below current, 383 at least
+5% faster. Against the faster of current or just the V bank
+permutation, 1.0753× with a minimum of 0.9821×. The 169 other
+shapes took the original launch, 0.99988×. With the independent
+Ampere software E4M3 changes, 1.1420× on 167 admitted shapes.
+All scratch, outputs and guards matched. No serving claim.
+
 ## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
 
 - Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.

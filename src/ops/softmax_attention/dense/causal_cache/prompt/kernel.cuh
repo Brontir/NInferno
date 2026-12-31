@@ -105,11 +105,14 @@ template <class CodecType, int Warps, int Stages, bool Parallel>
 struct CausalPromptShape {
     static_assert(Warps == 2 || Warps == 4 || Warps == 8);
     static_assert(Stages == 1 || Stages == 2);
-    using Codec                       = CodecType;
-    static constexpr bool kParallel   = Parallel;
-    static constexpr int kWarps       = Warps;
-    static constexpr int kStages      = Stages;
-    static constexpr int kThreads     = Warps * 32;
+    using Codec                     = CodecType;
+    static constexpr bool kParallel = Parallel;
+    static constexpr int kWarps     = Warps;
+    static constexpr int kStages    = Stages;
+    // With few K8V4 rows, six more warps help bring in keys and values.
+    static constexpr bool kStaging =
+        Parallel && Warps == 2 && Codec::kTurn == CausalPromptTurn::HeldValues;
+    static constexpr int kThreads     = (kStaging ? 8 : Warps) * 32;
     static constexpr int kQueryRows   = Warps * 16;
     static constexpr int kQBytes      = kQueryRows * Codec::kQueryBytes;
     static constexpr int kSharedBytes = kQBytes + Stages * Codec::kStageBytes;
@@ -348,11 +351,13 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     // of a lane need in registers.
     typename Codec::Queries queries;
     constexpr int kQueryUnroll = Parallel ? 4 : 16;
+    if (!Shape::kStaging || warp < Warps) {
 #pragma unroll(kQueryUnroll)
-    for (int r = 0; r < 16; ++r) {
-        const int token = rows.token(r);
-        Codec::template query<Geometry>(smem_raw, q, rows.query_head(r), token, token < row_end,
-                                        warp * 16 + r, lane, queries);
+        for (int r = 0; r < 16; ++r) {
+            const int token = rows.token(r);
+            Codec::template query<Geometry>(smem_raw, q, rows.query_head(r), token, token < row_end,
+                                            warp * 16 + r, lane, queries);
+        }
     }
 
     const auto stage_base = [&](int kb) {
@@ -378,7 +383,7 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     };
 
     // Rows this warp owns, for warp-uniform tile skipping and mask elision.
-    const bool warp_active  = rows.token(0) < row_end;
+    const bool warp_active  = (!Shape::kStaging || warp < Warps) && rows.token(0) < row_end;
     const int warp_min_qabs = base_pos + rows.token(0);
     const int warp_max_qabs = base_pos + min(rows.token(15), row_end - 1);
     const int qabs0         = rows.token(gid) < row_end ? base_pos + rows.token(gid) : -1;
@@ -585,11 +590,17 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
         cp_commit();
     };
     // What comes through a thread's registers.
+    // A worker CTA stores four aligned vectors per V pair. Exchange bits
+    // 1 and 3 of its task index so eight workers span two pairs in each
+    // of four keys. Each store then visits all eight 16-byte bank groups.
+    const int held_tid =
+        Shape::kStaging ? ((tid & ~10) | ((tid & 2) << 2) | ((tid & 8) >> 2)) : tid;
     const auto ask = [&]<int High, bool Values = false>(auto& held, int kb) {
         if constexpr (Codec::kTurn != CausalPromptTurn::Parts) {
             if (kb >= end_tile) { return; }
             Codec::template ask<Geometry, Values, High, Threads>(
-                held, cache, block_table[kb], kv_head, min(Bc, max_query_abs + 1 - kb * Bc), tid);
+                held, cache, block_table[kb], kv_head, min(Bc, max_query_abs + 1 - kb * Bc),
+                held_tid);
         }
     };
     const auto land = [&]<int High, bool Values = false>(const auto& held, int kb) {
@@ -597,7 +608,7 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
             if (kb >= end_tile) { return; }
             constexpr int kAt = Values ? Codec::kValuesAt : 0;
             Codec::template land<High, Threads>(part_at(kb, Values ? 1 + High : 0) + kAt, held,
-                                                tid);
+                                                held_tid);
         }
     };
     constexpr CausalPromptTurn kTurn = Codec::kTurn;
@@ -706,6 +717,7 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 
     if constexpr (Parallel) {
         take_tiles(first_tile, end_tile);
+        if (Shape::kStaging && warp >= Warps) { return; }
         const float sums[2]   = {warp_sum<4>(running_l0, FullMask),
                                  warp_sum<4>(running_l1, FullMask)};
         const float maxima[2] = {running_m0, running_m1};
