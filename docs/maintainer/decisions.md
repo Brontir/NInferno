@@ -14277,7 +14277,7 @@ experts back takes 90 ms, and a prompt of 30,000 tokens saves seconds.
 
 **What would reverse it.** A model whose routing differs from one tile to the next by more experts than the staging holds: those are read in place, once a tile.
 
-## 342. The router of a short prompt takes the narrowest token tile that half the SMs hold (31.12, first tokens on three boards, bytes on five)
+## 342. The router of a short prompt takes the narrowest token tile that half the SMs hold: first token -2 to -24 % at 24 to 68 tokens (31.12, five boards)
 
 **Question.** The generic MoE path multiplies a prompt by the router's weight on a tile of 64 experts by 64 tokens, whatever the prompt's width. For 44 tokens and 256 experts that is four CTAs on the 128 SMs of an RTX 4090, each multiplying 20 empty columns: 27 µs a layer, against 32 µs for 520 tokens. Decision 335's profiles named the router as the one part of that path with something left.
 
@@ -14285,13 +14285,16 @@ experts back takes 90 ms, and a prompt of 30,000 tokens saves seconds.
 
 **First token,** no speculation, pairs of server starts in alternating order, both sides built from the same commit but for this change:
 
-| tokens | RTX 4090, Qwen3.6 35B NVFP4 | RTX 3090, the same, UD-Q4_K_M | RTX 5070 Ti, UD-IQ3_XXS |
-|---:|---:|---:|---:|
-| 24 to 51 | -3.1 ± 0.4 % | -4.0 ± 0.2 % | -2.1 ± 0.3 % |
-| 44 to 68 | -2.8 ± 0.4 % | -3.4 ± 0.1 % | -2.1 ± 0.6 % |
-| 172 to 351 | -1.6 ± 0.6 % | -0.9 ± 0.1 % | 0.0 ± 0.1 % |
+| tokens | RTX 4090 | RTX 3090 | RTX 5070 Ti | RTX 2080 Ti | Quadro GV100 |
+|---:|---:|---:|---:|---:|---:|
+| | Qwen3.6 35B NVFP4 | the same, UD-Q4_K_M | UD-IQ3_XXS | UD-IQ2_XXS | Qwen4 35B UD-IQ3_XXS |
+| 24 to 51 | -3.1 ± 0.4 % | -4.0 ± 0.2 % | -2.1 ± 0.3 % | -23.6 ± 0.1 % | -12.9 ± 0.1 % |
+| 44 to 68 | -2.8 ± 0.4 % | -3.4 ± 0.1 % | -2.1 ± 0.6 % | -17.7 ± 0.2 % | -12.1 ± 0.1 % |
+| 172 to 351 | -1.6 ± 0.6 % | -0.9 ± 0.1 % | 0.0 ± 0.1 % | -2.2 ± 0.2 % | -7.3 ± 0.0 % |
 
-That is about half a millisecond of a chat's short turn. Longer prompts keep the 64 columns.
+The two oldest gain the most because they have no BF16 MMA: every column of the tile, empty ones too, is multiplied by an emulation. In a trace of 45 tokens on the RTX 2080 Ti the router fell from 256 to 36 µs a layer, 8.8 ms of the prompt's 40. On the GV100 (57 tokens) it fell from 0.42 to 0.08 ms a call, 40 ms of 276.
+
+On the newer three it is about half a millisecond of a chat's short turn. Longer prompts keep the 64 columns.
 
 **Decode** with the automatic start does not move: 404 tokens a second at one request on both sides of the RTX 3090 and 831 against 834 at four (three starts a side), 570 and 570, 1,114 and 1,119 on the RTX 5070 Ti (five). A round's plan names a router of its own.
 
@@ -14307,6 +14310,6 @@ It wins more on the RTX 3090 than it loses elsewhere. Why is not known. A trace 
 
 **A mistake on the way.** The first comparison used a base three commits older than the branch. It said +0.8 % on the RTX 4090 at 172 to 351 tokens, and 0.7 % slower on the RTX 5090, where this file does not run the generic router at all: it has an Op of its own. Two builds are compared only from one commit.
 
-**Not measured.** Speed on Turing and Volta; Volta's router runs on its HMMA kernel, which this does not touch. Mixtures with another number of experts take the same rule.
+**Not touched.** Volta's plans with 16-bit expert stages have a router on the HMMA kernel. With eight-bit stages, as in the table, it is the register MMA like everywhere. Mixtures with another number of experts take the same rule, unmeasured.
 
 **What would reverse it.** A board where the narrow tiles are slower than the 64 columns at a width where the rule takes them.
