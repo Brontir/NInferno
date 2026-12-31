@@ -7532,3 +7532,71 @@ H=2048 widths gave 1.038×–1.286× in Up against the best control
 and 1.007×–1.218× in the mix against #2409. 21/28 met the 5% Up
 target. The separate reduction for T2–4 was exercised on RTX 3060.
 See decision 367 for the measured limits.
+
+### Prepare the two steps of a short Q8 HC Down in separate banks
+
+- **Regime.** Decision 367 companion, fast Combine, Q8 Down and Up,
+  rank 256, one tile of 1–8 columns, four or eight warps taking a
+  half or quarter band and one 512-value K slice per CTA. Start with
+  the dependent T1 launcher and the smaller-CTA Up already enabled.
+- **Counted law.** A staging thread owns 16 channels. The two threads
+  which choose one scale are adjacent in a warp. Each of the two K
+  steps waits at a CTA barrier for the neighbor and for the shared
+  tile to retire, then waits again for codes. Use a register exchange
+  and a distinct code, scale and square bank per step, reducing the
+  four full-block barriers to two. Read the squares only after those
+  barriers, in the original order. A single-slice CTA can also stage
+  just 512 gamma values and four 512-value inject rows. Try reading
+  gamma as vectors from global memory to remove a further barrier.
+- **Ablations.** Test specializing the existing loop at two steps
+  and reducing its shared footprint on its own, then add the
+  register exchange and two banks, then direct gamma. Test both
+  band counts independently. Keep the existing Up, inject order,
+  accumulation, dependency waits and signals unchanged.
+- **Prediction before timing.** Expect 1.06–1.14× in Down, 1.02–1.06×
+  in the chained mix at one to four columns where two barriers on
+  128–256 threads are exposed. A narrower CTA already holds the
+  whole slice on dependent-launch GPUs. There the gain can narrow
+  to 1.00–1.05×. At five to eight columns expect less than 1.05×
+  if weight bandwidth dominates. A spill or a compiler-generated
+  shuffle helper call risks losing on a whole family.
+- **Acceptance.** Compare against current dispatch and independently
+  launched four- and eight-warp controls. Test byte parity of Down
+  partials and squares as well as the entire mix, graph edges, guards,
+  alternate seed and production dispatch. Require 1.05× Down vs
+  the fastest existing control with gains in the mix across boards.
+  Report adverse widths and any unsupported paths.
+
+### One warp prepares one complete activation slice for Q8 HC Down
+
+- **Regime.** The same fast short-call Combine with one 512-channel
+  slice per CTA and one tile of eight columns. Use the same partial
+  layout and mix launchers as the register-exchange screen.
+- **Counted law.** 32 lanes times 16 values cover a 512-value K slice.
+  Four or eight warps therefore stage one to four or five to eight
+  columns in one step. The current CTA prepares all eight slots twice
+  in two K steps even for one live column. Give each warp one slot.
+  Reduce its scales with a neighbor exchange. After a single CTA
+  barrier, all warps can perform both halves of the MMA sequence.
+  Assign squares to the first band only and add its 32 terms in the
+  same order. Keep the two separate inject groups and their rounding.
+- **Ablations.** Compare against the current launches at all three
+  band counts and the short fixed-loop control. Hold the entire slice
+  of Q8 codes before the wait or load in chunks. Test both direct
+  and shared gamma. No change in Up, reduction, dependency attributes
+  or trigger ordering.
+- **Prediction before timing.** Expect 1.10–1.22× isolated Down at
+  T1–4 with 4 warps and 1.05–1.12× at T5–8 with 8 warps. The widest
+  input can lose to 4 warps when DRAM dominates. Expect a smaller
+  1.02–1.08× gain in the whole mix. Use the same byte checks and
+  acceptance as the two-step screen, including the independent
+  best fixed control and a fresh seed.
+
+**Outcome.** The one-warp-per-activation screen missed its prediction.
+The two-step Down with direct gamma and eight warps won on SM8x.
+At T3–4 the final ratios against the best Down control were 1.051×
+to 1.115× on four boards and 1.015× to 1.016× on the RTX 4060 Ti.
+Full mix ratios ranged from 1.008× to 1.058×. Wider calls also
+improved through T8, with a smaller margin at seven and eight.
+SM120 lost time loading gamma directly. Leave dependent calls
+untouched. Decision 367 has the paired results.

@@ -414,11 +414,14 @@ int one_arithmetic_case(const Pair& w, bool fast, int T, std::uint32_t seed, int
 // Two sublayers in a row through ping-pong buffers, decode width, captured once into a CUDA graph
 // and replayed: the second mix's entry is the first's residual, its mixed output as the block
 // output (a stand-in block) and its inject.
-int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t seed) {
-    const std::string label = "qwen4_hc_mix graph chain T=" + std::to_string(tokens);
-    Inputs in               = make_inputs(Qwen4HcEntry::Combine, tokens, rms(a.down.dense), seed);
+int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t seed,
+                     ops::LinearPolicy policy = ops::LinearPolicy::A16Only) {
+    const bool int8           = policy == ops::LinearPolicy::AllowA8;
+    const auto& inject_within = int8 ? kInjectInt8 : kInjectFused;
+    const std::string label   = "qwen4_hc_mix graph chain T=" + std::to_string(tokens);
+    Inputs in                 = make_inputs(Qwen4HcEntry::Combine, tokens, rms(a.down.dense), seed);
     const Inputs in2     = make_inputs(Qwen4HcEntry::Combine, tokens, rms(b.down.dense), seed + 9);
-    const Expected first    = oracle(Qwen4HcEntry::Combine, in, a.down, a.up, a.apart, tokens);
+    const Expected first = oracle(Qwen4HcEntry::Combine, in, a.down, a.up, a.apart, tokens, int8);
     // The second mix sees the first's outputs as the device holds them.
     DeviceBuffer d_res = to_device_f32(in.residual), d_inj = to_device_f32(in.inject);
     DeviceBuffer d_block = to_device_bf16(in.block);
@@ -437,14 +440,13 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
     ops::Qwen4HcMixWeights w1{Tensor(d_g1.p, DType::FP32, {K}), a.down.weight, a.up.weight};
     ops::Qwen4HcMixWeights w2{Tensor(d_g2.p, DType::FP32, {K}), b.down.weight, b.up.weight};
     const ops::Qwen4HcMixWeights bound{Tensor{}, a.down.weight, a.up.weight};
-    DeviceArena arena(
-        ops::qwen4_hc_mix_workspace_bytes(H, bound, ops::LinearPolicy::A16Only, tokens));
+    DeviceArena arena(ops::qwen4_hc_mix_workspace_bytes(H, bound, policy, tokens));
     cudaStream_t stream = nullptr;
     cuda_check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "stream");
     cudaGraph_t graph = nullptr;
     cuda_check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "capture");
-    ops::qwen4_hc_mix(e1, w1, kEps, ops::LinearPolicy::A16Only, o1, arena, stream);
-    ops::qwen4_hc_mix(e2, w2, kEps, ops::LinearPolicy::A16Only, o2, arena, stream);
+    ops::qwen4_hc_mix(e1, w1, kEps, policy, o1, arena, stream);
+    ops::qwen4_hc_mix(e2, w2, kEps, policy, o2, arena, stream);
     cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
     cudaGraphExec_t exec = nullptr;
     cuda_check(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
@@ -458,6 +460,11 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
     failures +=
         verify_reduction(label + " first mixed", from_device_bf16(d_mix1, first.mixed.size()),
                          first.mixed, kMixedFused);
+    if (int8) {
+        failures +=
+            verify_reduction(label + " first inject", from_device_f32(d_inj2, first.inject.size()),
+                             first.inject, inject_within);
+    }
     // The second mix from the first's device outputs (the chain's own rounding is not the Op's).
     Inputs mid;
     mid.residual.resize(std::size_t(K) * tokens);
@@ -470,7 +477,7 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
         mid.inject.assign(j.begin(), j.end());
         mid.gamma = in2.gamma;
     }
-    const Expected second = oracle(Qwen4HcEntry::Combine, mid, b.down, b.up, b.apart, tokens);
+    const Expected second = oracle(Qwen4HcEntry::Combine, mid, b.down, b.up, b.apart, tokens, int8);
     failures += verify_pointwise(label + " second residual",
                                  from_device_f32(d_res3, second.residual.size()), second.residual,
                                  fp32_out(max_abs(second.residual)));
@@ -479,7 +486,7 @@ int graph_chain_case(const Pair& a, const Pair& b, int tokens, std::uint32_t see
                          second.mixed, kMixedFused);
     failures +=
         verify_reduction(label + " second inject", from_device_f32(d_inj3, second.inject.size()),
-                         second.inject, kInjectFused);
+                         second.inject, inject_within);
     cudaGraphExecDestroy(exec);
     cudaGraphDestroy(graph);
     cudaStreamDestroy(stream);
@@ -624,6 +631,13 @@ int main() {
         }
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
+        const ops::Qwen4HcMixWeights bound{Tensor{}, q8.down.weight, q8.up.weight};
+        if (ops::detail::qwen4_hc_takes(ops::detail::Qwen4HcForm::Int8, bound)) {
+            // Reuse the same partials workspace on both sides of the short-call boundary.
+            for (int t : {3, 4, 8, 12}) {
+                failures += graph_chain_case(q8, q8b, t, 5020 + t, ops::LinearPolicy::AllowA8);
+            }
+        }
         // A prompt's calls: the int8 form's tiles of 8, 16 and 32 columns, and each entry.
         for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 17, 36, 70}) {
             failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1300 + t, true, Form::Prompt);
