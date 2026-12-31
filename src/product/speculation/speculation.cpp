@@ -539,6 +539,7 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
                             "; each choice at its own depth: " + spec::load_label(profile.load));
     }
     out.engine.side_drafts      = priced_side_drafts(out.engine, profile);
+    out.engine.copy_costs       = priced_copy_costs(out.engine, profile);
     out.engine.sure_chains      = priced_sure_chains(out.engine, profile, can.mtp_depth);
     out.load_basis              = profile.load_basis;
     out.engine.context_limit = profile.context_limit;
@@ -1595,6 +1596,36 @@ std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
     if (!drafts_beside_chains(options.backend) || !subject.resolved) { return {}; }
     return priced_side_drafts(options,
                               drafter_priced_profile(subject, side_draft_mode(options.backend)));
+}
+
+std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                         const spec::Profile& priced) {
+    std::vector<CopyCosts> out;
+    if (!drafts_beside_chains(options.backend)) { return out; }
+    const spec::Mode mode      = side_draft_mode(options.backend);
+    const std::uint32_t window = speculative_window(options);
+    for (std::uint32_t depth = 1; depth <= window; ++depth) {
+        const spec::SpecConfig config{.mode = mode,
+                                      .k    = static_cast<std::int32_t>(depth),
+                                      .proposal_head =
+                                          options.proposal_head == ProposalHead::Optimized};
+        for (std::uint32_t rows = 1; rows <= kMaximumConcurrency; ++rows) {
+            const auto tokens =
+                spec::priced_copy_tokens(priced, config, static_cast<std::int32_t>(rows));
+            if (tokens) {
+                out.push_back(
+                    {.draft_tokens = depth, .rows = rows, .tokens = static_cast<float>(*tokens)});
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                         const SpeculationSubject& subject) {
+    if (!drafts_beside_chains(options.backend) || !subject.resolved) { return {}; }
+    return priced_copy_costs(options,
+                             drafter_priced_profile(subject, side_draft_mode(options.backend)));
 }
 
 std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,

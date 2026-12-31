@@ -47,6 +47,7 @@ inline constexpr std::string_view kGeneration    = "src/core/generation.h";
 inline constexpr std::string_view kRoundCost     = "src/spec/round_cost.h";
 inline constexpr std::string_view kCostConstants = "src/core/cost_constants.h";
 inline constexpr std::string_view kMoeSpread     = "src/spec/moe_spread.h";
+inline constexpr std::string_view kOffloadPrice  = "src/spec/offload_price.h";
 inline constexpr std::string_view kWave          = "src/ops/common/sm_wave_rules.h";
 inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide_shape.h";
 inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.h";
@@ -599,6 +600,15 @@ inline constexpr Holdout h_moe_sides = Holdout::checked(
     "distinct experts over the chain's alone / the law's, rms over the calls' means", "4.9 %",
     "tests/test_spec_step_exam.cpp");
 
+// The share of a call's experts the offload's cache misses: a power of what it lacks for each model
+// type, the rest in common.
+inline constexpr Holdout h_offload_misses = Holdout::checked(
+    "the decode calls of servers with their experts offloaded, one to eight requests, no draft to "
+    "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
+    "each start of a server in turn left out of the fit",
+    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "9.5 %",
+    "tests/test_spec_step_exam.cpp");
+
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},
     {kRoundCost, "kLaunches", h_launches},
@@ -608,6 +618,10 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kMoeSpread, "kMoePopularity", h_moe_spread},
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
     {kMoeSpread, "kMoeSideRow", h_moe_sides},
+    {kOffloadPrice, "kOffloadMisses", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissStreams", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAddedPower", h_offload_misses},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {

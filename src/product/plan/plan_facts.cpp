@@ -1603,6 +1603,14 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 namespace {
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
 
+// What a tensor of a GGUF takes less in the converted file: the matrices a file keeps in F32 are
+// written in BF16. The routers of a mixture of experts are the most of them, 17 to 73 MB a model.
+// Of its vectors some stay in F32; they are a megabyte together and count as they are.
+std::uint64_t saved_in_store(const convert::GgufTensor& t) {
+    const auto wide = std::count_if(t.ne.begin(), t.ne.end(), [](auto n) { return n > 1; });
+    return t.type == convert::ggml::F32 && wide > 1 ? t.bytes / 2 : 0;
+}
+
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
 // its shape and format; a bank of routed experts ([k, n, experts]) apart.
 void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
@@ -1671,6 +1679,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // The NextN blocks after the trunk (blk.<b>.* for b at least the trunk's layers): the MTP
     // layers the converter moves to the mtp component, uploaded under MTP only.
     std::uint64_t mtp_bytes = 0;
+    std::uint64_t saved     = 0; // of the tensors this head lists (saved_in_store)
     const auto block_of     = [](const std::string& name) -> std::optional<std::uint64_t> {
         if (!starts_with(name, "blk.")) { return std::nullopt; }
         const auto dot = name.find('.', 4);
@@ -1700,6 +1709,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     spec::PassFacts layers_read, head_read, table_read, mtp_read; // what a round's passes read
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
+        saved += saved_in_store(t);
         if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
             host_table_bytes += t.bytes;
             continue; // a table, not a layer's weights (PlanModelFacts::weight_elements)
@@ -1710,7 +1720,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         if (t.name == "token_embd.weight") { input_table_bytes = t.bytes; }
         const auto block = block_of(t.name);
         const bool mtp   = g.mtp && block && *block >= g.layers;
-        if (mtp) { mtp_bytes += t.bytes; }
+        if (mtp) { mtp_bytes += t.bytes - saved_in_store(t); }
         if (t.name == "output.weight") {
             add_weights(head_read, t, false, true);
         } else if (t.name == "token_embd.weight") {
@@ -1779,7 +1789,9 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // Tied embeddings only from a whole tensor table: a split part may hold output.weight in a
     // later file (unknown: the parameter count is left out, the label's bits rank it).
     g.tied                   = whole && !has_output;
-    auto out                 = finish(g, whole ? tensor_bytes : file_bytes + head.joined_bytes,
+    // Of a split file's other parts nothing is known: their matrices count as they are.
+    const std::uint64_t listed = whole ? tensor_bytes : file_bytes + head.joined_bytes;
+    auto out                   = finish(g, listed - std::min(saved, listed),
                       whole ? runtime::WeightBasis::GgufTensors : runtime::WeightBasis::FileSize);
     // A file without a layer is no model, whatever its header names: Qwen4's engram by itself has
     // the geometry of the model it was cut from.

@@ -81,9 +81,12 @@ const speculation::BlockRounds& DenseExecution::rounds() const {
 }
 
 models::LoadOptions DenseExecution::load_options() const {
-    return {.purpose     = purpose_,
-            .speculative = speculative_backend(),
-            .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
+    models::LoadOptions out{.purpose     = purpose_,
+                            .speculative = speculative_backend(),
+                            .activations =
+                                invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
+    model_.expert_offload().write(out);
+    return out;
 }
 
 void DenseExecution::validate_options(DeviceContext& device, const EngineOptions& options) const {

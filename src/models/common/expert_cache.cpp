@@ -3,7 +3,6 @@
 #include "artifact/materializer.h"
 
 #include "core/format_facts.h"
-#include "runtime/contract/expert_offload.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -36,12 +35,14 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
     for (auto* w : layers) {
-        if (w->up.qdata != nullptr) {
-            throw std::invalid_argument(std::string(runtime::kExpertsOfTwoFormats));
-        }
-        const bool remote = backing != nullptr && backing->remote_place(w->gate_up.qdata) &&
-                            backing->remote_place(w->down.qdata);
-        if (!remote && (!host_memory(w->gate_up.qdata) || !host_memory(w->down.qdata))) {
+        std::vector<const Weight*> banks = {&w->gate_up, &w->down};
+        if (w->up.qdata != nullptr) { banks.push_back(&w->up); }
+        const bool remote =
+            backing != nullptr && std::ranges::all_of(banks, [&](const Weight* bank) {
+                return backing->remote_place(bank->qdata).has_value();
+            });
+        if (!remote && !std::ranges::all_of(
+                           banks, [](const Weight* bank) { return host_memory(bank->qdata); })) {
             throw std::invalid_argument("expert cache: the expert banks are neither in mapped "
                                         "host memory nor left in the file");
         }
@@ -50,48 +51,50 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         l.weights = w;
         l.experts = w->router.n;
         // Throws for a bank that does not relocate.
-        const auto g         = ops::moe_expert_plane_bytes(w->gate_up, l.experts);
-        const auto d         = ops::moe_expert_plane_bytes(w->down, l.experts);
-        const void* bases[6] = {w->gate_up.qdata, w->gate_up.qhigh, w->gate_up.scales,
-                                w->down.qdata,    w->down.qhigh,    w->down.scales};
-        std::size_t at       = 0;
-        for (int q = 0; q < 6; ++q) {
-            l.plane[q] =
-                q < 3 ? g[static_cast<std::size_t>(q)] : d[static_cast<std::size_t>(q - 3)];
-            l.bank[q] = remote ? nullptr : static_cast<const std::uint8_t*>(bases[q]);
-            l.at[q]   = at;
-            if (remote && l.plane[q] != 0) {
-                const auto place = backing->remote_place(bases[q]);
-                if (!place) {
-                    throw std::invalid_argument("expert cache: a file-resident bank's plane "
-                                                "outside the artifact's remote range");
-                }
-                l.fetch.offset[q]      = *place;
-                l.fetch.plane_bytes[q] = l.plane[q];
-                l.fetch.at[q]          = at;
+        l.slot = ops::moe_expert_slot(*w, l.experts);
+        for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
+            if (l.slot.plane[q] == 0) { continue; }
+            const Weight& bank = *banks[q / 3];
+            const void* base   = q % 3 == 0 ? bank.qdata : q % 3 == 1 ? bank.qhigh : bank.scales;
+            if (!remote) {
+                l.bank[q] = static_cast<const std::uint8_t*>(base);
+                continue;
             }
-            at += aligned(l.plane[q]);
+            const auto place = backing->remote_place(base);
+            if (!place) {
+                throw std::invalid_argument("expert cache: a file-resident bank's plane "
+                                            "outside the artifact's remote range");
+            }
+            l.fetch.offset[q]      = *place;
+            l.fetch.plane_bytes[q] = l.slot.plane[q];
+            l.fetch.at[q]          = l.slot.at[q];
         }
-        l.slot       = at;
-        l.fetch.slot = remote ? at : 0;
+        l.fetch.slot = remote ? l.slot.bytes : 0;
         l.table_at   = table_entries_;
         l.slot_of.assign(static_cast<std::size_t>(l.experts), -1);
         expert_count_ += static_cast<std::size_t>(l.experts);
-        table_entries_ += 6 * static_cast<std::size_t>(l.experts);
+        table_entries_ += ops::kExpertPlanes * static_cast<std::size_t>(l.experts);
         layers_.push_back(std::move(l));
     }
-    // Slots: the bytes split evenly over the layers, whole experts (a slot keeps its layer's
-    // size: an expert only ever moves into a slot of its own layer).
-    const std::size_t per_layer = bytes / layers_.size();
-    std::size_t arena           = 0;
+    // Slots: the same share of every layer's experts, whole ones (a slot keeps its layer's size: an
+    // expert only ever moves into a slot of its own layer). Not the same bytes: a miss costs its
+    // expert's bytes and a slot takes them, so what counts is how often an expert is asked for. An
+    // MTP block with 16-bit experts beside NVFP4 layers held 15 % of them by bytes, and missed
+    // nearly every one.
+    std::size_t banks_bytes = 0;
+    for (const auto& l : layers_) {
+        banks_bytes += static_cast<std::size_t>(l.experts) * l.slot.bytes;
+    }
+    const double share =
+        std::min(1.0, static_cast<double>(bytes) / static_cast<double>(banks_bytes));
+    std::size_t arena = 0;
     std::vector<std::size_t> offset(layers_.size());
     for (std::size_t i = 0; i < layers_.size(); ++i) {
         auto& l = layers_[i];
-        const auto n =
-            std::min<std::size_t>(per_layer / l.slot, static_cast<std::size_t>(l.experts));
+        const auto n = static_cast<std::size_t>(share * l.experts);
         l.expert_of.assign(n, -1);
         offset[i] = arena;
-        arena += n * l.slot;
+        arena += n * l.slot.bytes;
         slot_count_ += n;
     }
     slot_bytes_ = arena;
@@ -124,7 +127,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     int widest          = 0;
     bool any_remote     = false;
     for (const auto& l : layers_) {
-        largest    = std::max(largest, l.slot);
+        largest    = std::max(largest, l.slot.bytes);
         widest     = std::max(widest, l.experts);
         any_remote = any_remote || l.remote;
     }
@@ -138,13 +141,14 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
                    : std::min(kExpertStagingSlots, static_cast<std::size_t>(widest));
     staging_                 = DeviceBuffer(staged * largest);
     stats_                   = DeviceBuffer(8 * sizeof(unsigned long long));
-    stage_plan_              = DeviceBuffer(65536);
-    prefetch_plan_           = DeviceBuffer(65536);
+    stage_plan_              = DeviceBuffer(ops::kMoeStagePlanBytes);
+    prefetch_plan_           = DeviceBuffer(ops::kMoeStagePlanBytes);
     CUDA_CHECK(cudaMemset(stats_.p, 0, stats_.bytes));
     stats_memory_.emplace(stats_.bytes);
     stats_host_ = static_cast<unsigned long long*>(stats_memory_->data());
     std::memset(stats_host_, 0, stats_.bytes);
-    call_tables_ = DeviceBuffer(6 * static_cast<std::size_t>(widest) * sizeof(void*));
+    call_tables_ =
+        DeviceBuffer(ops::kExpertPlanes * static_cast<std::size_t>(widest) * sizeof(void*));
     // CPU experts (`cpu_asked`, ops/host_moe): of a staged call's misses the PCIe share
     // (kExpertPcieShare256 of 256) is copied, the rest computed by the pool (a worker a
     // physical core, at most 6), once a call has kExpertCpuMinMisses misses.
@@ -169,8 +173,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         // The pool computes with ggml's dots: a bank of another format (groupwise Q4/Q8) stays
         // on the GPU path.
         std::optional<QType> refused;
+        const bool halves = std::ranges::any_of(
+            layers_, [](const Layer& l) { return l.weights->up.qdata != nullptr; });
         for (const auto& l : layers_) {
-            for (const Weight* w : {&l.weights->gate_up, &l.weights->down}) {
+            for (const Weight* w : {&l.weights->gate_up, &l.weights->down, &l.weights->up}) {
+                if (w->qdata == nullptr) { continue; }
                 // MXFP4 banks are read as ggml's block_mxfp4 rows (ggml_published_row).
                 const bool mxfp4 = w->qtype == QType::MXFP4;
                 if (slow_on_cpu(w->qtype) || (!is_ggml_block(w->qtype) && !mxfp4)) {
@@ -180,6 +187,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         }
         if (!ops::host_moe::available()) {
             std::fprintf(stderr, "expert cache | CPU experts off: this build has no CPU dots\n");
+        } else if (halves) {
+            std::fprintf(stderr, "expert cache | CPU experts off: the experts' gate and up "
+                                 "matrices have two formats (the CPU reads them as one bank)\n");
         } else if (refused) {
             const std::string name(format_facts(*refused).name);
             std::fprintf(stderr,
@@ -202,9 +212,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
                 b.k      = w.padded_shape[1];
                 b.rows   = w.n / l.experts;
                 for (int q = 0; q < 3; ++q) {
-                    b.plane[q]       = l.plane[first + q] != 0 ? l.bank[first + q] : nullptr;
-                    b.plane_bytes[q] = l.plane[first + q];
-                    widest_plane     = std::max(widest_plane, l.plane[first + q]);
+                    b.plane[q]       = l.slot.plane[first + q] != 0 ? l.bank[first + q] : nullptr;
+                    b.plane_bytes[q] = l.slot.plane[first + q];
+                    widest_plane     = std::max(widest_plane, l.slot.plane[first + q]);
                 }
                 return b;
             };
@@ -237,11 +247,15 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         fetch_state_ = DeviceBuffer(2 * sizeof(unsigned));
         CUDA_CHECK(cudaMemset(fetch_state_.p, 0, fetch_state_.bytes));
     }
+    place_divisors(backing);
     // Attach: tables, staging and the CPU mailbox, per layer.
     for (auto& l : layers_) {
         auto* table                = static_cast<const std::uint8_t**>(tables_.p) + l.table_at;
         l.weights->gate_up_experts = table;
         l.weights->down_experts    = table + 3 * static_cast<std::size_t>(l.experts);
+        if (l.weights->up.qdata != nullptr) {
+            l.weights->up_experts = table + 6 * static_cast<std::size_t>(l.experts);
+        }
         l.weights->held_begin      = static_cast<const std::uint8_t*>(arena_.p);
         l.weights->held_end        = static_cast<const std::uint8_t*>(arena_.p) + slot_bytes_;
         l.weights->staging         = static_cast<std::uint8_t*>(staging_.p);
@@ -273,7 +287,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
     // kernel time on an RTX 4090 at a 6 GiB cache). The staging is the bank: no Device memory more.
     if (layers_.size() >= 2) {
         prestage_maps_  = DeviceBuffer(static_cast<std::size_t>(widest) * sizeof(int));
-        prestage_plans_ = DeviceBuffer(std::size_t{65536});
+        prestage_plans_ = DeviceBuffer(ops::kMoeStagePlanBytes);
         int lowest = 0, highest = 0;
         CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&lowest, &highest));
         CUDA_CHECK(cudaStreamCreateWithPriority(&prestage_stream_, cudaStreamNonBlocking, highest));
@@ -325,11 +339,9 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             c.ref = bp;
             bp += l.expert_of.size();
             c.slot_base  = l.slot_base;
-            c.slot_bytes = l.slot;
-            for (int q = 0; q < 6; ++q) {
-                c.bank[q]  = l.bank[q];
-                c.plane[q] = l.plane[q];
-            }
+            c.slot_bytes = l.slot.bytes;
+            std::ranges::copy(l.bank, c.bank);
+            std::ranges::copy(l.slot.plane, c.plane);
             dev_caches_.push_back(c);
             l.weights->device_cache = &dev_caches_.back();
         }
@@ -347,7 +359,39 @@ ExpertCache::~ExpertCache() {
     if (prestage_stream_ != nullptr) { (void)cudaStreamDestroy(prestage_stream_); }
 }
 
-// Expert e's six entries in `tables`: its slot's planes when it is held, the bank's otherwise (a
+// An NVFP4 bank has a divisor per source matrix behind its scales, in host memory or in the file
+// with them: every job reads its expert's, so they live on the Device.
+void ExpertCache::place_divisors(const artifact::MaterializedArtifact* backing) {
+    std::vector<std::pair<Weight*, std::size_t>> banks; // and where its divisors start
+    std::size_t count = 0;
+    for (const Layer& l : layers_) {
+        for (Weight* w : {&l.weights->gate_up, &l.weights->down}) {
+            if (w->weight_divisors == nullptr || w->weight_divisor_rows <= 0) { continue; }
+            banks.emplace_back(w, count);
+            count += static_cast<std::size_t>(w->n / w->weight_divisor_rows);
+        }
+    }
+    if (count == 0) { return; }
+    std::vector<float> values(count);
+    for (std::size_t i = 0; i < banks.size(); ++i) {
+        const auto [w, first] = banks[i];
+        const std::size_t end = i + 1 < banks.size() ? banks[i + 1].second : count;
+        const std::span<float> mine(values.data() + first, end - first);
+        if (host_memory(w->weight_divisors)) {
+            std::memcpy(mine.data(), w->weight_divisors, mine.size_bytes());
+        } else {
+            fetch_->read_at(backing->remote_place(w->weight_divisors).value(),
+                            std::as_writable_bytes(mine));
+        }
+    }
+    divisors_ = DeviceBuffer(count * sizeof(float));
+    divisors_.copy_from_host(values.data(), divisors_.bytes);
+    for (const auto& [w, first] : banks) {
+        w->weight_divisors = static_cast<const float*>(divisors_.p) + first;
+    }
+}
+
+// Expert e's entries in `tables`: its slot's planes when it is held, the bank's otherwise (a
 // plane the bank lacks stays null).
 void ExpertCache::write_entry(std::vector<const std::uint8_t*>& tables, int layer,
                               int expert) const {
@@ -355,26 +399,27 @@ void ExpertCache::write_entry(std::vector<const std::uint8_t*>& tables, int laye
     const auto e   = static_cast<std::size_t>(expert);
     const auto E   = static_cast<std::size_t>(l.experts);
     const int slot = l.slot_of[e];
-    for (int q = 0; q < 6; ++q) {
+    for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
         const std::uint8_t* p = nullptr;
-        if (l.plane[q] != 0) {
-            p = slot >= 0  ? l.slot_base + static_cast<std::size_t>(slot) * l.slot + l.at[q]
+        if (l.slot.plane[q] != 0) {
+            p = slot >= 0
+                    ? l.slot_base + static_cast<std::size_t>(slot) * l.slot.bytes + l.slot.at[q]
                 : l.remote ? nullptr
-                           : l.bank[q] + e * l.plane[q];
+                           : l.bank[q] + e * l.slot.plane[q];
         }
-        tables[l.table_at + static_cast<std::size_t>(q) * E + e] = p;
+        tables[l.table_at + q * E + e] = p;
     }
 }
 
 // Copies expert e's planes from the mapped bank into slot `slot` (at load, on the legacy stream:
 // the constructor settles it).
 void ExpertCache::fill_slot(const Layer& l, int expert, int slot) const {
-    auto* dst    = l.slot_base + static_cast<std::size_t>(slot) * l.slot;
+    auto* dst    = l.slot_base + static_cast<std::size_t>(slot) * l.slot.bytes;
     const auto e = static_cast<std::size_t>(expert);
-    for (int q = 0; q < 6; ++q) {
-        if (l.plane[q] == 0) { continue; }
-        CUDA_CHECK(
-            cudaMemcpy(dst + l.at[q], l.bank[q] + e * l.plane[q], l.plane[q], cudaMemcpyDefault));
+    for (std::size_t q = 0; q < l.slot.plane.size(); ++q) {
+        const std::size_t bytes = l.slot.plane[q];
+        if (bytes == 0) { continue; }
+        CUDA_CHECK(cudaMemcpy(dst + l.slot.at[q], l.bank[q] + e * bytes, bytes, cudaMemcpyDefault));
     }
 }
 

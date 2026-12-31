@@ -20,8 +20,12 @@ struct ExpertOffloadFamily {
 
 inline constexpr std::array kExpertOffloadFamilies{
     ExpertOffloadFamily{"qwen4_moe_text", "Qwen4"},
+    ExpertOffloadFamily{"qwen3_5_moe_text", "Qwen 3.5 MoE"},
     ExpertOffloadFamily{"gemma4_text", "Gemma 4 MoE"},
     ExpertOffloadFamily{"nemochonk", "Mistral 5 Nano"},
+    ExpertOffloadFamily{"nemotron_h", "Nemotron-H"},
+    ExpertOffloadFamily{"inkling2_text", "Inkling 2"},
+    ExpertOffloadFamily{"moe_decoder", "gpt-oss"},
 };
 
 [[nodiscard]] constexpr bool expert_offload_family(std::string_view model_type) noexcept {
@@ -33,12 +37,6 @@ inline constexpr std::array kExpertOffloadFamilies{
 // What refuses a model of those families that routes no experts: Gemma 4 has both kinds.
 inline constexpr std::string_view kNoRoutedExperts =
     "--expert-offload: this model has no routed experts: drop it";
-
-// What refuses a file whose experts' gate and up matrices have two formats
-// (PlanExpertLayers::up_format): the cache moves an expert as one gate/up piece and one down.
-inline constexpr std::string_view kExpertsOfTwoFormats =
-    "--expert-offload: this file keeps its experts' gate and up matrices in two formats, which the "
-    "expert cache does not hold yet: drop it, or take a quantization that keeps them in one";
 
 // What refuses `model` (a model_type or an architecture), whose loader puts every weight on the
 // GPU, into the memory the plan would leave to the experts' cache.

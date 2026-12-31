@@ -63,15 +63,16 @@ ModelWeights bind_model(loading::Bindings& bindings, const artifact::Directory& 
         out.text.output_head     = qwen4->text.output_head;
         out.qwen4                = std::move(qwen4);
     } else {
-        // Of this program only Qwen4 binds its routed experts in host memory (load/qwen4.cpp).
-        if (options.experts_mapped) {
+        if (options.experts_mapped && text.architecture != Architecture::Qwen3_5Moe) {
             throw std::invalid_argument(
                 runtime::expert_offload_refusal(architecture_name(text.architecture)));
         }
-        out.text = loading::bind_text(bindings, text, options);
+        out.text = loading::bind_text(bindings, text, options, config.mtp);
     }
     if (config.vision) { out.vision = loading::bind_vision(bindings, *config.vision, text); }
-    if (config.mtp && !out.qwen4) { out.mtp = loading::bind_mtp(bindings, text, out.text); }
+    if (config.mtp && !out.qwen4) {
+        out.mtp = loading::bind_mtp(bindings, text, out.text, options);
+    }
     if (config.draft) {
         out.draft = loading::bind_draft(bindings, *config.draft, text, out.text,
                                         std::string(options.speculative_component()));
