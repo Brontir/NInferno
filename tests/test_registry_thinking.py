@@ -43,6 +43,14 @@ class RegistryThinking(unittest.TestCase):
         with self.assertRaises(SystemExit):
             registry_thinking.update(tune, {"mtp:5": {0: [9, 3, 15, 6]}}, None)
 
+    def test_a_quantization_picks_its_own_record(self):
+        pairs = [{"target_repo": "a/M-GGUF@1f Q4_K_S"}, {"target_repo": "a/M-GGUF@1f UD-IQ2_XXS"},
+                 {"target_repo": "a/M-GGUF-x@1f UD-IQ2_XXS"}]
+        found = lambda *asked: registry_thinking.records_of({"pairs": pairs}, *asked)
+        self.assertEqual(found("a/M-GGUF", ""), pairs[:2])
+        self.assertEqual(found("a/M-GGUF@1f", "UD-IQ2_XXS"), pairs[1:2])
+        self.assertEqual(found("a/M-GGUF@2e", ""), [])
+
     def test_chains_of_parts_add_up(self):
         part = [{"accepted": 5, "floor": 0.2, "rounds": [1, 2]},
                 {"accepted": 4, "floor": 0.3, "rounds": [2, 1]}]

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": 474,
+  "version": 477,
   "published": "2026-12-31",
   "note": "Official NInferno drafter registry. Maps model ids (the base model, its quantized variants and known fine-tunes; lineage lists base models whose declared descendants an entry covers) to the drafters NInferno verified for them, pinned to a revision, and to the speculation profiles measured per GPU class with spec-tune (a maintainer tool). Lookup is exact: repository id, then a base model the checkpoint's own model card declares. Profiles: see src/spec/profile.h.",
   "kinds": {
@@ -35128,6 +35128,1769 @@
             },
             "rows": 1,
             "per_draft": true
+          }
+        }
+      }
+    },
+    {
+      "target": "f51f7340110329e897623338c9458544a88a76bfbc360808c847b8d8d0277a6c",
+      "target_repo": "unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9 UD-IQ2_XXS",
+      "engine": "qwen3_5",
+      "target_bits": 2.0,
+      "generation": "sm120",
+      "tune": {
+        "chains": {
+          "code": [
+            {
+              "accepted": 1414,
+              "floor": 0.2,
+              "rounds": [
+                5,
+                32,
+                58,
+                65,
+                429,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1408,
+              "floor": 0.3,
+              "rounds": [
+                23,
+                58,
+                77,
+                67,
+                370,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1391,
+              "floor": 0.4,
+              "rounds": [
+                57,
+                83,
+                95,
+                62,
+                315,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1380,
+              "floor": 0.5,
+              "rounds": [
+                94,
+                103,
+                99,
+                59,
+                268,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1353,
+              "floor": 0.6,
+              "rounds": [
+                141,
+                137,
+                103,
+                52,
+                217,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1324,
+              "floor": 0.7,
+              "rounds": [
+                200,
+                147,
+                111,
+                44,
+                177,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1298,
+              "floor": 0.8,
+              "rounds": [
+                258,
+                156,
+                99,
+                42,
+                150,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1251,
+              "floor": 0.9,
+              "rounds": [
+                340,
+                171,
+                94,
+                28,
+                119,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1218,
+              "floor": 0.95,
+              "rounds": [
+                405,
+                164,
+                89,
+                29,
+                98,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          ],
+          "math": [
+            {
+              "accepted": 1489,
+              "floor": 0.2,
+              "rounds": [
+                2,
+                11,
+                20,
+                38,
+                444,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1482,
+              "floor": 0.3,
+              "rounds": [
+                10,
+                25,
+                42,
+                52,
+                393,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1468,
+              "floor": 0.4,
+              "rounds": [
+                27,
+                56,
+                54,
+                59,
+                340,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1449,
+              "floor": 0.5,
+              "rounds": [
+                57,
+                75,
+                75,
+                58,
+                290,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1428,
+              "floor": 0.6,
+              "rounds": [
+                91,
+                99,
+                89,
+                55,
+                242,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1401,
+              "floor": 0.7,
+              "rounds": [
+                133,
+                116,
+                92,
+                50,
+                212,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1374,
+              "floor": 0.8,
+              "rounds": [
+                185,
+                122,
+                99,
+                46,
+                178,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1329,
+              "floor": 0.9,
+              "rounds": [
+                256,
+                144,
+                92,
+                45,
+                138,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1288,
+              "floor": 0.95,
+              "rounds": [
+                322,
+                153,
+                86,
+                53,
+                102,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          ],
+          "prose": [
+            {
+              "accepted": 1173,
+              "floor": 0.2,
+              "rounds": [
+                34,
+                149,
+                200,
+                155,
+                301,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1153,
+              "floor": 0.3,
+              "rounds": [
+                104,
+                215,
+                200,
+                148,
+                192,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1128,
+              "floor": 0.4,
+              "rounds": [
+                180,
+                254,
+                206,
+                108,
+                136,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1105,
+              "floor": 0.5,
+              "rounds": [
+                270,
+                272,
+                181,
+                91,
+                93,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1065,
+              "floor": 0.6,
+              "rounds": [
+                361,
+                310,
+                148,
+                66,
+                62,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1035,
+              "floor": 0.7,
+              "rounds": [
+                443,
+                314,
+                133,
+                42,
+                45,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 1003,
+              "floor": 0.8,
+              "rounds": [
+                554,
+                286,
+                106,
+                31,
+                32,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 962,
+              "floor": 0.9,
+              "rounds": [
+                677,
+                241,
+                92,
+                19,
+                21,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 938,
+              "floor": 0.95,
+              "rounds": [
+                759,
+                220,
+                62,
+                16,
+                17,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          ],
+          "thinking": [
+            {
+              "accepted": 57236,
+              "floor": 0.2,
+              "rounds": [
+                1530,
+                8194,
+                8547,
+                6279,
+                14450,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 56071,
+              "floor": 0.3,
+              "rounds": [
+                5582,
+                10761,
+                8306,
+                4869,
+                10647,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 54894,
+              "floor": 0.4,
+              "rounds": [
+                10287,
+                11757,
+                7296,
+                3844,
+                8158,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 53657,
+              "floor": 0.5,
+              "rounds": [
+                14877,
+                11945,
+                6307,
+                3096,
+                6354,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 52339,
+              "floor": 0.6,
+              "rounds": [
+                19271,
+                11644,
+                5519,
+                2427,
+                5036,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 51014,
+              "floor": 0.7,
+              "rounds": [
+                23447,
+                11072,
+                4808,
+                1930,
+                3965,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 49539,
+              "floor": 0.8,
+              "rounds": [
+                27770,
+                10211,
+                4131,
+                1513,
+                3072,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 47656,
+              "floor": 0.9,
+              "rounds": [
+                32928,
+                8970,
+                3335,
+                1156,
+                2191,
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "accepted": 46154,
+              "floor": 0.95,
+              "rounds": [
+                36864,
+                7833,
+                2799,
+                876,
+                1710,
+                0,
+                0,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        "created": "2026-12-31T20:03:41Z",
+        "default": {
+          "acceptance": 0.48362652232746955,
+          "config": "mtp:4+head",
+          "drafter": "mtp",
+          "floor_tokens_per_round": 1.3425376132580322,
+          "plain_tok_s": 152.6174285437187,
+          "speedup": 2.1113410209096917,
+          "tok_s": 322.22743739010696,
+          "tokens_per_round": 2.9235737351991387
+        },
+        "drafters": [
+          {
+            "acceptance": 0.445970959647896,
+            "artifact_id": "",
+            "best_speedup": 2.181953584316119,
+            "kind": "mtp",
+            "mode": "mtp",
+            "name": "mtp",
+            "reason": "",
+            "repo": "",
+            "status": "accepted"
+          },
+          {
+            "acceptance": 0.27995171997586,
+            "artifact_id": "",
+            "best_speedup": 2.515459820110177,
+            "kind": "dflash2",
+            "mode": "dflash2",
+            "name": "dflash2",
+            "reason": "",
+            "repo": "",
+            "status": "accepted"
+          }
+        ],
+        "key": {
+          "artifact_id": "7676fffc180e4a85b8763bffeecbc4ba",
+          "drafters": "",
+          "engine": "ninferno-spec-3",
+          "gpu": "gb202:170sm"
+        },
+        "measurements": [
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 256,
+            "config": "plain",
+            "drafted": 0,
+            "family": "math",
+            "graph_kernels": 377496,
+            "graph_rounds": 504,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.2958339349999997,
+            "tok_s": 152.92032606612506,
+            "tokens": 504,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 256,
+            "config": "plain",
+            "drafted": 0,
+            "family": "code",
+            "graph_kernels": 377496,
+            "graph_rounds": 504,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.302808069,
+            "tok_s": 152.59742300211752,
+            "tokens": 504,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 256,
+            "config": "plain",
+            "drafted": 0,
+            "family": "prose",
+            "graph_kernels": 377496,
+            "graph_rounds": 504,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.304076244,
+            "tok_s": 152.53885285342102,
+            "tokens": 504,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.0,
+            "accepted": 0,
+            "compared": 256,
+            "config": "plain",
+            "drafted": 0,
+            "family": "thinking",
+            "graph_kernels": 377496,
+            "graph_rounds": 504,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 0,
+            "seconds": 3.311900369,
+            "tok_s": 152.1784908500066,
+            "tokens": 504,
+            "tokens_per_round": 1.0
+          },
+          {
+            "acceptance": 0.8203631647211413,
+            "accepted": 1265,
+            "compared": 256,
+            "config": "mtp:2+head",
+            "drafted": 1542,
+            "family": "math",
+            "graph_kernels": 755625,
+            "graph_rounds": 775,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 772,
+            "seconds": 6.157076389000001,
+            "tok_s": 331.32608256161745,
+            "tokens": 2040,
+            "tokens_per_round": 2.63860103626943
+          },
+          {
+            "acceptance": 0.7343844754396605,
+            "accepted": 1211,
+            "compared": 256,
+            "config": "mtp:2+head",
+            "drafted": 1649,
+            "family": "code",
+            "graph_kernels": 808275,
+            "graph_rounds": 829,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 825,
+            "seconds": 6.591641187,
+            "tok_s": 309.4828650599607,
+            "tokens": 2040,
+            "tokens_per_round": 2.467878787878788
+          },
+          {
+            "acceptance": 0.5278058645096056,
+            "accepted": 1044,
+            "compared": 256,
+            "config": "mtp:2+head",
+            "drafted": 1978,
+            "family": "prose",
+            "graph_kernels": 971100,
+            "graph_rounds": 996,
+            "identical": 200,
+            "prompts": 8,
+            "rounds": 990,
+            "seconds": 7.9257906930000015,
+            "tok_s": 257.3875691420558,
+            "tokens": 2040,
+            "tokens_per_round": 2.0545454545454547
+          },
+          {
+            "acceptance": 0.5368530658648278,
+            "accepted": 50527,
+            "compared": 256,
+            "config": "mtp:2+head",
+            "drafted": 94117,
+            "family": "thinking",
+            "graph_kernels": 46096113,
+            "graph_rounds": 47278,
+            "identical": 250,
+            "prompts": 192,
+            "rounds": 47170,
+            "seconds": 376.9303873109279,
+            "tok_s": 259.19109546190623,
+            "tokens": 97697,
+            "tokens_per_round": 2.0711681153275388
+          },
+          {
+            "acceptance": 0.7324607329842932,
+            "accepted": 1399,
+            "compared": 256,
+            "config": "mtp:3+head",
+            "drafted": 1910,
+            "family": "math",
+            "graph_kernels": 637795,
+            "graph_rounds": 641,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 639,
+            "seconds": 5.3925510160000005,
+            "tok_s": 378.2996199659875,
+            "tokens": 2040,
+            "tokens_per_round": 3.189358372456964
+          },
+          {
+            "acceptance": 0.646605681271064,
+            "accepted": 1343,
+            "compared": 256,
+            "config": "mtp:3+head",
+            "drafted": 2077,
+            "family": "code",
+            "graph_kernels": 693515,
+            "graph_rounds": 697,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 694,
+            "seconds": 5.858667537,
+            "tok_s": 348.2020420371227,
+            "tokens": 2040,
+            "tokens_per_round": 2.935158501440922
+          },
+          {
+            "acceptance": 0.4124127800220345,
+            "accepted": 1123,
+            "compared": 256,
+            "config": "mtp:3+head",
+            "drafted": 2723,
+            "family": "prose",
+            "graph_kernels": 912415,
+            "graph_rounds": 917,
+            "identical": 200,
+            "prompts": 8,
+            "rounds": 910,
+            "seconds": 7.709187479000001,
+            "tok_s": 264.61932668741105,
+            "tokens": 2040,
+            "tokens_per_round": 2.234065934065934
+          },
+          {
+            "acceptance": 0.4319571566148088,
+            "accepted": 55170,
+            "compared": 256,
+            "config": "mtp:3+head",
+            "drafted": 127721,
+            "family": "thinking",
+            "graph_kernels": 42617094,
+            "graph_rounds": 42831,
+            "identical": 250,
+            "prompts": 192,
+            "rounds": 42720,
+            "seconds": 360.370613501875,
+            "tok_s": 271.6370212564257,
+            "tokens": 97890,
+            "tokens_per_round": 2.291432584269663
+          },
+          {
+            "acceptance": 0.6542222222222223,
+            "accepted": 1472,
+            "compared": 256,
+            "config": "mtp:4+head",
+            "drafted": 2250,
+            "family": "math",
+            "graph_kernels": 576520,
+            "graph_rounds": 568,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 566,
+            "seconds": 4.969020365999999,
+            "tok_s": 410.5436987053799,
+            "tokens": 2040,
+            "tokens_per_round": 3.6007067137809186
+          },
+          {
+            "acceptance": 0.5743215876873228,
+            "accepted": 1418,
+            "compared": 256,
+            "config": "mtp:4+head",
+            "drafted": 2469,
+            "family": "code",
+            "graph_kernels": 631330,
+            "graph_rounds": 622,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 620,
+            "seconds": 5.438796088,
+            "tok_s": 375.08300862777264,
+            "tokens": 2040,
+            "tokens_per_round": 3.2870967741935484
+          },
+          {
+            "acceptance": 0.3272623790552077,
+            "accepted": 1150,
+            "compared": 256,
+            "config": "mtp:4+head",
+            "drafted": 3514,
+            "family": "prose",
+            "graph_kernels": 903350,
+            "graph_rounds": 890,
+            "identical": 200,
+            "prompts": 8,
+            "rounds": 883,
+            "seconds": 7.79501556,
+            "tok_s": 261.70569953294614,
+            "tokens": 2040,
+            "tokens_per_round": 2.30237825594564
+          },
+          {
+            "acceptance": 0.36250347213454204,
+            "accepted": 57422,
+            "compared": 256,
+            "config": "mtp:4+head",
+            "drafted": 158404,
+            "family": "thinking",
+            "graph_kernels": 40415656,
+            "graph_rounds": 39818,
+            "identical": 250,
+            "prompts": 192,
+            "rounds": 39763,
+            "seconds": 349.496931253532,
+            "tok_s": 278.07111110082985,
+            "tokens": 97185,
+            "tokens_per_round": 2.4441063300052814
+          },
+          {
+            "acceptance": 0.5841049382716049,
+            "accepted": 1514,
+            "compared": 256,
+            "config": "mtp:5+head",
+            "drafted": 2592,
+            "family": "math",
+            "graph_kernels": 544410,
+            "graph_rounds": 526,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 523,
+            "seconds": 4.842049089000001,
+            "tok_s": 421.3092355123786,
+            "tokens": 2040,
+            "tokens_per_round": 3.8948374760994264
+          },
+          {
+            "acceptance": 0.4982841455044612,
+            "accepted": 1452,
+            "compared": 256,
+            "config": "mtp:5+head",
+            "drafted": 2914,
+            "family": "code",
+            "graph_kernels": 608580,
+            "graph_rounds": 588,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 586,
+            "seconds": 5.403428709999999,
+            "tok_s": 377.5380613839912,
+            "tokens": 2040,
+            "tokens_per_round": 3.477815699658703
+          },
+          {
+            "acceptance": 0.2727484834344377,
+            "accepted": 1169,
+            "compared": 256,
+            "config": "mtp:5+head",
+            "drafted": 4286,
+            "family": "prose",
+            "graph_kernels": 901485,
+            "graph_rounds": 871,
+            "identical": 200,
+            "prompts": 8,
+            "rounds": 864,
+            "seconds": 8.006488434999998,
+            "tok_s": 254.79334873978377,
+            "tokens": 2040,
+            "tokens_per_round": 2.353009259259259
+          },
+          {
+            "acceptance": 0.3068522226462639,
+            "accepted": 58695,
+            "compared": 256,
+            "config": "mtp:5+head",
+            "drafted": 191281,
+            "family": "thinking",
+            "graph_kernels": 39849029,
+            "graph_rounds": 38501,
+            "identical": 250,
+            "prompts": 192,
+            "rounds": 38446,
+            "seconds": 354.39350325585286,
+            "tok_s": 274.1049119342052,
+            "tokens": 97141,
+            "tokens_per_round": 2.5266867814597096
+          },
+          {
+            "acceptance": 0.7660723933009185,
+            "accepted": 1418,
+            "compared": 256,
+            "config": "dflash2:3+head",
+            "drafted": 1851,
+            "family": "math",
+            "graph_kernels": 648746,
+            "graph_rounds": 622,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 618,
+            "seconds": 5.270445056,
+            "tok_s": 387.0640863009502,
+            "tokens": 2040,
+            "tokens_per_round": 3.294498381877023
+          },
+          {
+            "acceptance": 0.674591381872214,
+            "accepted": 1362,
+            "compared": 256,
+            "config": "dflash2:3+head",
+            "drafted": 2019,
+            "family": "code",
+            "graph_kernels": 707154,
+            "graph_rounds": 678,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 676,
+            "seconds": 5.757995611999999,
+            "tok_s": 354.28995391183014,
+            "tokens": 2040,
+            "tokens_per_round": 3.014792899408284
+          },
+          {
+            "acceptance": 0.4028985507246377,
+            "accepted": 1112,
+            "compared": 256,
+            "config": "dflash2:3+head",
+            "drafted": 2760,
+            "family": "prose",
+            "graph_kernels": 967904,
+            "graph_rounds": 928,
+            "identical": 200,
+            "prompts": 8,
+            "rounds": 924,
+            "seconds": 7.882118434000001,
+            "tok_s": 258.81367009157526,
+            "tokens": 2040,
+            "tokens_per_round": 2.2034632034632033
+          },
+          {
+            "acceptance": 0.4650605160995661,
+            "accepted": 57022,
+            "compared": 256,
+            "config": "dflash2:3+head",
+            "drafted": 122612,
+            "family": "thinking",
+            "graph_kernels": 42904247,
+            "graph_rounds": 41135,
+            "identical": 250,
+            "prompts": 192,
+            "rounds": 41021,
+            "seconds": 349.9391594316317,
+            "tok_s": 280.1715594197592,
+            "tokens": 98043,
+            "tokens_per_round": 2.3900685014992322
+          },
+          {
+            "acceptance": 0.6601859678782755,
+            "accepted": 1562,
+            "compared": 256,
+            "config": "dflash2:5+head",
+            "drafted": 2366,
+            "family": "math",
+            "graph_kernels": 499032,
+            "graph_rounds": 478,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 476,
+            "seconds": 4.166346521000001,
+            "tok_s": 489.63762128704593,
+            "tokens": 2040,
+            "tokens_per_round": 4.281512605042017
+          },
+          {
+            "acceptance": 0.5363735070575462,
+            "accepted": 1482,
+            "compared": 256,
+            "config": "dflash2:5+head",
+            "drafted": 2763,
+            "family": "code",
+            "graph_kernels": 582552,
+            "graph_rounds": 558,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 556,
+            "seconds": 4.870387440000002,
+            "tok_s": 418.85784758019156,
+            "tokens": 2040,
+            "tokens_per_round": 3.6654676258992804
+          },
+          {
+            "acceptance": 0.2669579213612325,
+            "accepted": 1161,
+            "compared": 256,
+            "config": "dflash2:5+head",
+            "drafted": 4349,
+            "family": "prose",
+            "graph_kernels": 917676,
+            "graph_rounds": 879,
+            "identical": 200,
+            "prompts": 8,
+            "rounds": 875,
+            "seconds": 7.667621550000002,
+            "tok_s": 266.053819518518,
+            "tokens": 2040,
+            "tokens_per_round": 2.326857142857143
+          },
+          {
+            "acceptance": 0.3368265797236454,
+            "accepted": 60746,
+            "compared": 256,
+            "config": "dflash2:5+head",
+            "drafted": 180348,
+            "family": "thinking",
+            "graph_kernels": 37999866,
+            "graph_rounds": 36398,
+            "identical": 250,
+            "prompts": 192,
+            "rounds": 36279,
+            "seconds": 317.81259981524016,
+            "tok_s": 305.28997294759654,
+            "tokens": 97025,
+            "tokens_per_round": 2.674412194382425
+          },
+          {
+            "acceptance": 0.5767869780608634,
+            "accepted": 1630,
+            "compared": 256,
+            "config": "dflash2:7+head",
+            "drafted": 2826,
+            "family": "math",
+            "graph_kernels": 425580,
+            "graph_rounds": 410,
+            "identical": 196,
+            "prompts": 8,
+            "rounds": 407,
+            "seconds": 3.596525528,
+            "tok_s": 567.2141026437891,
+            "tokens": 2040,
+            "tokens_per_round": 5.004914004914005
+          },
+          {
+            "acceptance": 0.42453884851872553,
+            "accepted": 1519,
+            "compared": 256,
+            "config": "dflash2:7+head",
+            "drafted": 3578,
+            "family": "code",
+            "graph_kernels": 540798,
+            "graph_rounds": 521,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 518,
+            "seconds": 4.574140537,
+            "tok_s": 445.9854225069255,
+            "tokens": 2040,
+            "tokens_per_round": 3.9324324324324325
+          },
+          {
+            "acceptance": 0.19283700878792903,
+            "accepted": 1163,
+            "compared": 256,
+            "config": "dflash2:7+head",
+            "drafted": 6031,
+            "family": "prose",
+            "graph_kernels": 910326,
+            "graph_rounds": 877,
+            "identical": 183,
+            "prompts": 8,
+            "rounds": 873,
+            "seconds": 7.706628606,
+            "tok_s": 264.7071896538205,
+            "tokens": 2040,
+            "tokens_per_round": 2.332187857961054
+          },
+          {
+            "acceptance": 0.2532148462214772,
+            "accepted": 61633,
+            "compared": 256,
+            "config": "dflash2:7+head",
+            "drafted": 243402,
+            "family": "thinking",
+            "graph_kernels": 36590825,
+            "graph_rounds": 35251,
+            "identical": 236,
+            "prompts": 192,
+            "rounds": 35022,
+            "seconds": 310.464553499234,
+            "tok_s": 311.3237853101271,
+            "tokens": 96655,
+            "tokens_per_round": 2.7598366740905718
+          },
+          {
+            "acceptance": 0.40641057010031806,
+            "accepted": 1661,
+            "compared": 256,
+            "config": "dflash2:11+head",
+            "drafted": 4087,
+            "family": "math",
+            "graph_kernels": 397192,
+            "graph_rounds": 379,
+            "identical": 181,
+            "prompts": 8,
+            "rounds": 377,
+            "seconds": 3.764586382,
+            "tok_s": 541.892200894648,
+            "tokens": 2040,
+            "tokens_per_round": 5.405835543766578
+          },
+          {
+            "acceptance": 0.3247443762781186,
+            "accepted": 1588,
+            "compared": 256,
+            "config": "dflash2:11+head",
+            "drafted": 4890,
+            "family": "code",
+            "graph_kernels": 473696,
+            "graph_rounds": 452,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 450,
+            "seconds": 4.493737948,
+            "tok_s": 453.96505617510036,
+            "tokens": 2040,
+            "tokens_per_round": 4.528888888888889
+          },
+          {
+            "acceptance": 0.12378022910479423,
+            "accepted": 1167,
+            "compared": 256,
+            "config": "dflash2:11+head",
+            "drafted": 9428,
+            "family": "prose",
+            "graph_kernels": 914904,
+            "graph_rounds": 873,
+            "identical": 127,
+            "prompts": 8,
+            "rounds": 872,
+            "seconds": 8.684601928,
+            "tok_s": 234.89850391678195,
+            "tokens": 2040,
+            "tokens_per_round": 2.338302752293578
+          },
+          {
+            "acceptance": 0.1656738526649914,
+            "accepted": 62633,
+            "compared": 256,
+            "config": "dflash2:11+head",
+            "drafted": 378050,
+            "family": "thinking",
+            "graph_kernels": 36726105,
+            "graph_rounds": 35044,
+            "identical": 236,
+            "prompts": 192,
+            "rounds": 34750,
+            "seconds": 349.29435670346874,
+            "tok_s": 278.79923660682755,
+            "tokens": 97383,
+            "tokens_per_round": 2.8023884892086333
+          },
+          {
+            "acceptance": 0.3062798384135145,
+            "accepted": 1668,
+            "compared": 256,
+            "config": "dflash2:15+head",
+            "drafted": 5446,
+            "family": "math",
+            "graph_kernels": 389856,
+            "graph_rounds": 372,
+            "identical": 181,
+            "prompts": 8,
+            "rounds": 371,
+            "seconds": 3.8737925819999997,
+            "tok_s": 526.6157020071448,
+            "tokens": 2040,
+            "tokens_per_round": 5.495956873315364
+          },
+          {
+            "acceptance": 0.23973429951690822,
+            "accepted": 1588,
+            "compared": 256,
+            "config": "dflash2:15+head",
+            "drafted": 6624,
+            "family": "code",
+            "graph_kernels": 473696,
+            "graph_rounds": 452,
+            "identical": 256,
+            "prompts": 8,
+            "rounds": 451,
+            "seconds": 4.711370892000001,
+            "tok_s": 432.99499164117174,
+            "tokens": 2040,
+            "tokens_per_round": 4.521064301552107
+          },
+          {
+            "acceptance": 0.09149403640929064,
+            "accepted": 1166,
+            "compared": 256,
+            "config": "dflash2:15+head",
+            "drafted": 12744,
+            "family": "prose",
+            "graph_kernels": 915952,
+            "graph_rounds": 874,
+            "identical": 127,
+            "prompts": 8,
+            "rounds": 873,
+            "seconds": 9.114965706000001,
+            "tok_s": 223.80775373155305,
+            "tokens": 2040,
+            "tokens_per_round": 2.3356242840778925
+          },
+          {
+            "acceptance": 0.1199011910217064,
+            "accepted": 62275,
+            "compared": 256,
+            "config": "dflash2:15+head",
+            "drafted": 519386,
+            "family": "thinking",
+            "graph_kernels": 37159986,
+            "graph_rounds": 35458,
+            "identical": 236,
+            "prompts": 192,
+            "rounds": 35157,
+            "seconds": 370.97180077553423,
+            "tok_s": 262.6399090074064,
+            "tokens": 97432,
+            "tokens_per_round": 2.7713399891913415
+          }
+        ],
+        "non_thinking": {
+          "acceptance": 0.4907081258350541,
+          "config": "mtp:4+head",
+          "drafter": "mtp",
+          "floor_tokens_per_round": 1.34279970167785,
+          "plain_tok_s": 152.64060067978457,
+          "speedup": 2.1106683322287503,
+          "tok_s": 322.17368206719556,
+          "tokens_per_round": 2.9526341227646205
+        },
+        "portable": {
+          "default": {
+            "acceptance": 0.48362652232746955,
+            "config": "mtp:4+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3425376132580322,
+            "plain_tok_s": 152.6174285437187,
+            "speedup": 2.1113410209096917,
+            "tok_s": 322.22743739010696,
+            "tokens_per_round": 2.9235737351991387
+          },
+          "non_thinking": {
+            "acceptance": 0.4907081258350541,
+            "config": "mtp:4+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.34279970167785,
+            "plain_tok_s": 152.64060067978457,
+            "speedup": 2.1106683322287503,
+            "tok_s": 322.17368206719556,
+            "tokens_per_round": 2.9526341227646205
+          },
+          "thinking": {
+            "acceptance": 0.4631837307152875,
+            "config": "mtp:4+head",
+            "drafter": "mtp",
+            "floor_tokens_per_round": 1.3375730089498028,
+            "plain_tok_s": 152.1784908500066,
+            "speedup": 2.124164892480702,
+            "tok_s": 323.2522076542798,
+            "tokens_per_round": 2.83983286908078
+          }
+        },
+        "proposal_rows": {
+          "dflash2": 163840,
+          "mtp": 90112
+        },
+        "schema": 1,
+        "settings": "max context 4096, prefill chunk 1024, KV bf16, greedy and the model's sampling, wait spin",
+        "skipped": [],
+        "thinking": {
+          "acceptance": 0.4631837307152875,
+          "config": "mtp:4+head",
+          "drafter": "mtp",
+          "floor_tokens_per_round": 1.3375730089498028,
+          "plain_tok_s": 152.1784908500066,
+          "speedup": 2.124164892480702,
+          "tok_s": 323.2522076542798,
+          "tokens_per_round": 2.83983286908078
+        },
+        "tune_seconds": 397.890438233
+      },
+      "drafters": {
+        "dflash2": "z-lab/Qwen3.8-27B-DFlash2@50307d4c4cde6860d4eee73e2547cd786fe8e8a4"
+      },
+      "lab_board": "0x2B85",
+      "round_facts": {
+        "target": {
+          "bytes": 6867265536,
+          "params": 25624600064,
+          "linears": [
+            {
+              "format": "gguf:IQ1_S",
+              "n": 5120,
+              "k": 6144,
+              "count": 9,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ1_S",
+              "n": 5120,
+              "k": 17408,
+              "count": 20,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ1_S",
+              "n": 6144,
+              "k": 5120,
+              "count": 8,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ1_S",
+              "n": 10240,
+              "k": 5120,
+              "count": 14,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ1_S",
+              "n": 12288,
+              "k": 5120,
+              "count": 3,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ1_S",
+              "n": 17408,
+              "k": 5120,
+              "count": 55,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_S",
+              "n": 5120,
+              "k": 6144,
+              "count": 12,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_S",
+              "n": 5120,
+              "k": 17408,
+              "count": 7,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_S",
+              "n": 6144,
+              "k": 5120,
+              "count": 6,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_S",
+              "n": 10240,
+              "k": 5120,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_S",
+              "n": 12288,
+              "k": 5120,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_S",
+              "n": 17408,
+              "k": 5120,
+              "count": 9,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XS",
+              "n": 1024,
+              "k": 5120,
+              "count": 4,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XS",
+              "n": 5120,
+              "k": 6144,
+              "count": 13,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XS",
+              "n": 5120,
+              "k": 17408,
+              "count": 2,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XS",
+              "n": 6144,
+              "k": 5120,
+              "count": 3,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XS",
+              "n": 10240,
+              "k": 5120,
+              "count": 8,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XS",
+              "n": 17408,
+              "k": 5120,
+              "count": 7,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XXS",
+              "n": 5120,
+              "k": 6144,
+              "count": 12,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XXS",
+              "n": 5120,
+              "k": 17408,
+              "count": 27,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XXS",
+              "n": 6144,
+              "k": 5120,
+              "count": 31,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XXS",
+              "n": 10240,
+              "k": 5120,
+              "count": 25,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XXS",
+              "n": 12288,
+              "k": 5120,
+              "count": 11,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ2_XXS",
+              "n": 17408,
+              "k": 5120,
+              "count": 47,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_S",
+              "n": 1024,
+              "k": 5120,
+              "count": 8,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_S",
+              "n": 5120,
+              "k": 6144,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_S",
+              "n": 5120,
+              "k": 17408,
+              "count": 3,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_XXS",
+              "n": 1024,
+              "k": 5120,
+              "count": 7,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_XXS",
+              "n": 5120,
+              "k": 6144,
+              "count": 17,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_XXS",
+              "n": 5120,
+              "k": 17408,
+              "count": 5,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ3_XXS",
+              "n": 17408,
+              "k": 5120,
+              "count": 8,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ4_XS",
+              "n": 1024,
+              "k": 5120,
+              "count": 7,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:IQ4_XS",
+              "n": 17408,
+              "k": 5120,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q2_K",
+              "n": 1024,
+              "k": 5120,
+              "count": 2,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q2_K",
+              "n": 12288,
+              "k": 5120,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q3_K",
+              "n": 17408,
+              "k": 5120,
+              "count": 1,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q4_K",
+              "n": 1024,
+              "k": 5120,
+              "count": 4,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q8_0",
+              "n": 48,
+              "k": 5120,
+              "count": 96,
+              "head": false,
+              "expert": false
+            },
+            {
+              "format": "gguf:Q3_K",
+              "n": 248320,
+              "k": 5120,
+              "count": 1,
+              "head": true,
+              "expert": false
+            }
+          ],
+          "recurrent": 294912
+        },
+        "drafters": {
+          "dflash2": {
+            "bytes": 955189760,
+            "params": 1797264640,
+            "rows": 0,
+            "per_draft": false,
+            "head": {
+              "bytes": 546304000,
+              "params": 1271398400,
+              "linears": [
+                {
+                  "format": "gguf:Q3_K",
+                  "n": 248320,
+                  "k": 5120,
+                  "count": 1,
+                  "head": true,
+                  "expert": false
+                }
+              ]
+            },
+            "linears": [
+              {
+                "format": "conv:q4_g64",
+                "n": 256,
+                "k": 5120,
+                "count": 1,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 1024,
+                "k": 5120,
+                "count": 10,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 1280,
+                "k": 5120,
+                "count": 10,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 4096,
+                "k": 5120,
+                "count": 5,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 5120,
+                "k": 4096,
+                "count": 5,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 5120,
+                "k": 17408,
+                "count": 5,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 5120,
+                "k": 25600,
+                "count": 1,
+                "head": false,
+                "expert": false,
+                "a16": true
+              },
+              {
+                "format": "conv:q4_g64",
+                "n": 17408,
+                "k": 5120,
+                "count": 10,
+                "head": false,
+                "expert": false,
+                "a16": true
+              }
+            ]
           }
         }
       }

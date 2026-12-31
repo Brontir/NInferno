@@ -2,10 +2,10 @@
 """Maintainer tool: put thinking_rounds.py's runs into the drafter registry's records of a model.
 
     python tools/spec/registry_thinking.py unsloth/Qwen3.5-9B-MTP-GGUF mtp:5=a.jsonl dflash:7=b.jsonl
-        ... [--chains part1.json part2.json ...] [--registry PATH]
+        ... [--quant LABEL] [--chains part1.json part2.json ...] [--registry PATH]
 
-The thinking section of every record of the repository (its lab boards: drafts are accepted alike on
-all) then holds what these runs drafted. The time of a round stays the record's own, so the section's
+The thinking section of every record of the repository, or with --quant of that file alone (its lab
+boards: drafts are accepted alike on all), then holds what these runs drafted. The time of a round stays the record's own, so the section's
 seconds are that time over the runs' rounds. All drafting configurations of a record have to be
 given: two configurations are compared over the same texts or not at all. --chains sums the thinking
 chains of `spec-tune --out FILE --corpus PART` runs over the same texts.
@@ -86,9 +86,17 @@ def update(tune: dict, runs: dict[str, dict[int, list[int]]], chains: list | Non
         tune.setdefault("chains", {})["thinking"] = chains
 
 
+def records_of(registry: dict, repository: str, quant: str) -> list[dict]:
+    """The records of a repository (or repository@revision), with `quant` that file's alone."""
+    named = ((p, *p["target_repo"].partition(" ")[::2]) for p in registry["pairs"])
+    return [p for p, repo, label in named
+            if repository in (repo, repo.split("@")[0]) and quant in ("", label)]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("repository", help="the records' repository, or repository@revision")
+    parser.add_argument("--quant", default="", help="only the records of this quantization")
     parser.add_argument("runs", nargs="+", metavar="CONFIG=FILE")
     parser.add_argument("--chains", type=Path, nargs="+", default=[])
     parser.add_argument("--registry", type=Path, default=REGISTRY)
@@ -97,11 +105,9 @@ def main() -> None:
     chains = summed([json.loads(p.read_text())["chains"]["thinking"] for p in args.chains])
     registry = json.loads(args.registry.read_text(encoding="utf-8"))
     before = json.loads(args.registry.read_text(encoding="utf-8"))
-    records = [p for p in registry["pairs"]
-               if p["target_repo"].split()[0].startswith(args.repository)
-               and p["target_repo"].split()[0].split("@")[0] == args.repository.split("@")[0]]
+    records = records_of(registry, args.repository, args.quant)
     if not records:
-        raise SystemExit(f"no record of {args.repository}")
+        raise SystemExit(f"no record of {args.repository} {args.quant}")
     for record in records:
         print(record["target_repo"], record["tune"]["key"]["gpu"])
         update(record["tune"], runs, chains)
