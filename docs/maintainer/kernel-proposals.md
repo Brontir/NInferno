@@ -2656,6 +2656,25 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
   over 30 S4 calls per graph at T3,4,7,8. Four matched groups in
   B/A/A/B order. No whole-request speed claim.
 
+## Place the heat cache's admitted misses in parallel
+
+- Regime: offloaded MoE in decode and verification, with a partially held cache, admission and no CPU split. Decision 344 ranks slots by decaying heat. A call whose experts are all held takes the early return.
+- Law: one thread still scans N routed experts, insertion-sorts M misses in as many as M(M-1)/2 shifts and chooses M destinations. A lane per miss needs N shared comparisons and one destination. The separate slot ranking costs up to S comparisons per thread for S slots fitting a CTA, and more for larger caches.
+- Variant: rank misses by descending assignment count then increasing expert ID. Pair each with the same rank in the existing cold list, staging any excess in order. Keep the CPU split, heat, prefetch semantics, shared storage and all pointer formats.
+- Prediction (frozen 2026-12-31): 1.15 to 1.6 times as fast in planner replays of 32 and 64 assignments at about one third or half held, with less gain for eight assignments. The PCIe transfer itself should be unchanged.
+- Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
+- A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
+
+## Rank the heat cache's slots with ordered comparison ranges
+
+- Regime: offload admission, a partial cache with at least one miss. This is the slot ranking of decision 344, independent of how misses get their destinations. The planner already publishes the heat array with empty slots below all residents and protected slots at positive infinity.
+- Law: for S slots, a thread scans S values up to ceil(S/256) times. Every comparison tests heat and the slot index for ties. For a slot numbered s, compare inclusively before s and strictly after s. In a group of contiguous targets, only that group's own small tile needs explicit tie handling. The hot path does no global reads in this loop.
+- Controls: upstream after decision 344 and the parallel miss placement of #2375, against the faster of the two per graph. Try direct floating-point comparison with earlier or later ties, uniform tiles, and redistribution of spare lanes when fewer than 256 slots fit. No new storage or persistent state. Test exactness with an independent host stable sort, both signs of zero, empty and protected slots, rescaling, payload and plane holes.
+- Prediction (2026-12-31, frozen before implementing or timing): with at least one warp of slots per CTA warp (S >= 256), removing most tie checks and unrolling the uniform range gives 1.10 to 1.40 times faster planning for 8, 32 and 64 assignments. S < 128 leaves little work to remove and may lose. At full hits the planner should stay within 2%. No change expected to transfers or model arithmetic.
+- Acceptance: at least 1.05 times as fast by geometric mean of paired graph ratios on S >= 256 for each assignment width on each of two GPUs, identical state and bytes. Also measure S < 256 and all-hit controls. Prefer an unguarded candidate only if both groups reach parity on each GPU within 2%. Otherwise keep the original short loop and retest a geometry-only dispatch. Any implementation chosen by screening requires a new seed with independent slot sizes and a production integration check. Report slow cases alongside wins. No end-to-end inference claim.
+
+- A/B for slot ranking on RTX 2070, RTX 3070, RTX 3090, RTX 4090 and RTX 5090. At 256 or more slots, 8, 32 and 64 assignments, the planner ran 1.1974–1.8872× as fast by device and width. 165/165 graphs cleared 5% against the faster of #2358 and #2375. Below 256 slots the aggregate was 1.0868×, worst 0.9510× on RTX 5090, 8 assignments and 17 slots (4.522 → 4.752 µs). Full hits were 0.9994× on this holdout. A Turing screen showed a full-hit regression in a combined binary. With the production translation unit in separate processes the all-hit planner and stage groups were 1.0004–1.0008× against #2375. An independent stable sort checked routing and the copied bytes. No transfer or model timing.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
