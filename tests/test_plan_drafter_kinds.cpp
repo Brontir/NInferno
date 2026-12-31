@@ -419,10 +419,10 @@ void test_head_resolution() {
                                    "them");
         // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570), for
         // the tokens a chain of its depth yields. One request's chain that stops itself goes on
-        // past a depth of one draft, and brings more tokens for little more time (DECISIONS 320).
+        // past a shallow depth, and brings more tokens for little more time (DECISIONS 320).
         check(!priced.round_price_one.empty(), std::string(board) + ": rounds priced");
         for (const auto& [label, price] : priced.round_price_one) {
-            const bool longer = !priced.chains.empty() && spec::SpecConfig::parse(label).k == 1;
+            const bool longer = !priced.chains.empty() && spec::SpecConfig::parse(label).k < 5;
             check(price > (longer ? 0.5 : 1.0) && price < 3.0,
                   std::string(board) + ": a one-request round of " + label + " takes " +
                       std::to_string(price) + " plain steps");

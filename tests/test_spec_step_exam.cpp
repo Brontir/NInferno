@@ -647,13 +647,29 @@ std::vector<Loss> starts() {
             sp::pair_choice(sp::Registry::builtin().pairs(), "", file->engine, kinds, file->bits,
                             options, {}, file->repo + "@" + file->commit, &gpu);
         const auto tune = at_times(*record, ms);
-        const auto gain = [&](const sp::SpecConfig& config) { // 0: it did not run there
+        const auto of_depth = [&](const sp::SpecConfig& config) { // 0: it did not run there
             if (!config.enabled()) { return 1.0; }
             if (!ms.contains(label_of(config))) { return 0.0; }
             const sp::ColumnsServed columns =
                 choice ? sp::columns_served(choice->profile, config, 1) : sp::ColumnsServed{};
             return sp::priced_gain(tune, config, std::nullopt).value_or(0) * columns.yield /
                    columns.over;
+        };
+        // One request's chains that stop themselves run the same rounds at every depth a start may
+        // choose (DECISIONS 320): each depth's time there says the same gain again, and what is
+        // judged is the drafter, by their mean.
+        const bool stops =
+            choice && choice->profile.stops_chains && !choice->profile.chains.empty();
+        const auto gain = [&](const sp::SpecConfig& config) {
+            if (!stops || config.mode != sp::Mode::Mtp) { return of_depth(config); }
+            std::map<std::string, double> depths;
+            for (const auto& m : tune.measurements) {
+                if (m.config.mode != sp::Mode::Mtp) { continue; }
+                if (const double g = of_depth(m.config); g > 0) { depths[label_of(m.config)] = g; }
+            }
+            double sum = 0;
+            for (const auto& [label, g] : depths) { sum += g; }
+            return depths.empty() ? 0.0 : sum / double(depths.size());
         };
         double most         = 1;
         std::string fastest = "plain";
