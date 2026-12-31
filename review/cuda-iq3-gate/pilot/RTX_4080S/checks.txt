@@ -1,0 +1,9 @@
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SCDEF samples=7
+cases=48 checks=480 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SCDEF samples=7
+cases=7 checks=70 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SCDEF samples=7
+cases=7 checks=70 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SCDEF samples=7
+cases=7 checks=70 mismatches=0
+PASS iq3 ggate 89 7 SCDEF 50653

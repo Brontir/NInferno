@@ -1,0 +1,145 @@
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=1 pdl=0
+cases=36 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=1 pdl=0
+cases=72 checks=288 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=1 pdl=0
+cases=36 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=1 pdl=0
+cases=36 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=1 pdl=0
+cases=36 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=SF samples=11
+gapped=0 pdl=0
+cases=10 checks=40 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=1 pdl=0
+cases=72 checks=144 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 4080 SUPER sm=89 arms=F samples=11
+gapped=0 pdl=0
+cases=10 checks=20 mismatches=0
+PASS iq3 gconfirm 89 11 37381
