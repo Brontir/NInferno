@@ -7147,6 +7147,42 @@ The comparison including A8 preparation cost yielded 96/192 at least 1.05×, min
 - **Decision.** Keep the register conversion and shared expert divisor on full, direct,
   single-subtile 2x2 Down calls with native BF16 and software E4M3. Other launches retain
   their decoder. The speedup is for this stage. No throughput claim for a whole model.
+
+### Eight-slot grouped IQ3_S GateUp after the paired fold
+
+- **Regime and cost.** BU's paired R8 gate at H=2048, F=512,
+  E=256, top eight, using two complete K packets per lane.
+  At NT=4 the compiler unrolls every slot. At NT=8 it loops over
+  four tail slots. The 128-thread CTA stages 9216 activation
+  bytes and a 2048-byte grid. With the driver reserve it fits
+  eight times in the shared memory of a 100 KiB SM. With 89
+  registers a thread it fits five times in 65536 registers.
+- **Prediction before timing.** Expect 1.01 to 1.10 times using
+  the odd grid's XOR mask. It did not clear 1.05 on two devices.
+  Coalescing 128 half-sector requests down to 64 and bounding
+  residency predicted 1.01 to 1.12 times. On sm120a the tight
+  bound at NT=4 spilled. Trying a pair of smaller folds in
+  1.02 to 1.12 times the throughput helped on spread jobs but
+  regressed on concentrated routing. Retain the original NT=4.
+- **Prediction before confirmation.** The NT=8 bound alone on
+  generated rows reached 1.055 times on RTX 5070 Ti and 1.114
+  on 5080. Expect 1.04 to 1.14 on the real weights. Require 1.05
+  geometric mean over the paired baseline on two GPUs, identical
+  bytes and no compiler spills. Compare the seven-CTA control.
+- **Confirmation.** Qwen4 35B-A3B UD-IQ3_XXS layer 8 GateUp,
+  generated router codes, T=5,6,7,8,12,16,24,32,48,64,80,
+  11 samples each in alternating graph replay order. The
+  eight-CTA entry on spread jobs gave 1.069 on 5070 Ti and
+  1.103 on 5080. Seven CTAs gave 1.064 and 1.100. On the same
+  eight experts the two limits gave 1.155 and 1.061 on 5070 Ti,
+  1.124 and 1.089 on 5080. The spread gain was 1.022 on 3090,
+  1.000 on 4090 and 1.027 on 5090, where seven CTAs gave 1.029.
+  A partial K round at H=1792 dropped to 0.923 on 3090. Exclude
+  incomplete rounds, other lengths, relocation, pre-sm80 builds,
+  and any call where eight shared allocations cannot fit.
+  This changes launch bounds only and keeps the existing private
+  array. The repeated H=2048 minimum on 3090 was 0.975.
+
 ### BF. Eight-slot R8 gate/up with a staged fragment-order IQ2_S grid
 
 - **Regime.** The Qwen4 35B A3B UD-IQ2_XXS graph includes eight

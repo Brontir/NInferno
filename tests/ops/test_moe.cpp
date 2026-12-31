@@ -4291,6 +4291,15 @@ int main(int argc, char** argv) {
                 pair.epilogue              = ops::MoeEpilogue::Store;
                 const auto seed            = 549U + static_cast<std::uint32_t>(layout);
                 failures += check_gate_pair(pair, seed, layout == 1);
+                if (layout == 2) {
+                    // A partial second warp round, then the ordinary longer loop.
+                    for (int hidden : {1792, 2304}) {
+                        pair.label                 = "IQ3 gate pair S H" + std::to_string(hidden);
+                        pair.hidden                = hidden;
+                        pair.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                        failures += check_gate_pair(pair, seed + 2, false);
+                    }
+                }
             }
             for (const bool bias : {false, true}) {
                 Case pair{};

@@ -749,6 +749,21 @@ struct Iq2GateRows : Base {
     static constexpr int kIq2GateNear = 2;
 };
 
+template <class C>
+struct R8GatePair;
+
+// The eight-slot paired row keeps a loop over its last four slots.
+// A 64-register budget fits eight CTAs without spilling on those jobs.
+// Four slots unroll all sums and can spill at the same bound.
+template <class C, class S>
+__global__ __launch_bounds__(S::kThreads, 8) void paired_iq3s_gate(GemmArgs a) {
+    constexpr Stage St        = Stage::GateUp;
+    constexpr int NT          = 8;
+    constexpr bool kRelocated = false;
+    constexpr bool kShortDown = false;
+#include "ops/moe/moe_r8_body.inc"
+}
+
 template <class C, class S, int NT, Stage St>
 __global__ NINFERNO_MOE_R8_BOUNDS(S) void moe_r8_kernel(GemmArgs a) {
     constexpr bool kRelocated = false;
@@ -787,6 +802,19 @@ void launch_moe_r8_slots(const GemmArgs& args, dim3 grid, cudaStream_t stream) {
         staged + static_cast<std::size_t>(staged > 0 ? moe_r8_grid_offset<C>(slots, k)
                                                      : generic::r8_smem_bytes(slots, k, C::kMin));
     const pdl::LaunchConfig launch{grid, dim3(S::kThreads), smem, stream};
+#if NINFERNO_BUILD_ARCH >= 80
+    if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
+                  std::is_same_v<C, R8GatePair<W4a8Iq3SHeld>>) {
+        // One 32-value block per lane, with two complete warp rounds.
+        // A partial round lost time on concentrated assignments.
+        constexpr auto kBudget = kSharedBytesPerSm / 8 / 512 * 512;
+        if (args.expert_codes == nullptr && args.w.k == 2 * args.r8_lanes * 32 &&
+            smem + kSharedBytesReservedPerBlock <= kBudget) {
+            CUDA_CHECK(pdl::launch(launch, args.pdl != 0, false, paired_iq3s_gate<C, S>, args));
+            return;
+        }
+    }
+#endif
     if constexpr (St == Stage::GateUp && NT == 8 && S::kThreads == 128 && S::kRows == 1 &&
                   std::is_same_v<C, W4a8Iq2SFrag>) {
         // With a staged 4 KiB grid, reducing the near activation rows from four
