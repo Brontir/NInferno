@@ -2332,7 +2332,10 @@ double single_request_seconds(const ModelFacts& model, const CardFacts& card,
                                                  candidate.activations, rates);
     }
     if (basis != nullptr && transferred) { *basis = widest(*basis, SpeedBasis::Transferred); }
-    return prefill_seconds + task.answer / speed.decode_per_stream;
+    // The streams share the GPU. decode_per_stream already counts the others' tokens; a prompt has
+    // the GPU to itself, so a request also waits for those of the streams beside it (#2315).
+    const double prompts = std::max<std::uint32_t>(task.concurrency, 1);
+    return prompts * prefill_seconds + task.answer / speed.decode_per_stream;
 }
 
 double request_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
