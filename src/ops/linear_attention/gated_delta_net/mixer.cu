@@ -72,10 +72,7 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         r.scale,
         r.eps,
     };
-    const int ctas = mixer::convolvers(c.heads.H_qk, c.width, c.batches) +
-                     mixer::kTiles * c.heads.H_v * c.batches;
-    const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
-                                   static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
+    int producers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
     // Where the device has PDL the state loads go out under the projection's tail.
     const bool early = device_class().features.pdl;
     auto kernel      = gdn_mix_record_kernel<Gate, false, StateT>;
@@ -95,11 +92,24 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
     if constexpr (std::is_same_v<StateT, __half>) {
         const int blocks_per_sm = c.width <= mixer::kWarps ? 12 : 16;
         const auto tiles        = std::int64_t{mixer::kTiles} * c.heads.H_v * c.batches;
-        if (c.width < 12 && tiles > blocks_per_sm * device_class().sms) {
+        const bool packed       = c.width < 12 && tiles > blocks_per_sm * device_class().sms;
+        // A short sigmoid norm can pay for packed loads even on the first wave.
+        // SiLU only takes the short form where the packed grid already won.
+        // Limit this to two waves of eight readers per SM. Deeper grids
+        // saw little benefit and sometimes lost to the regular packed path.
+        if (r.sides == nullptr && c.width >= 2 && c.width <= mixer::kWarps &&
+            tiles >= 128 * mixer::kTiles && tiles <= 16 * device_class().sms &&
+            (packed || Gate == RmsEpilogue::GatedSigmoid)) {
+            kernel    = gdn_mix_record_short_kernel<Gate>;
+            producers = mixer::head_convolvers(c.heads.H_qk, c.width, c.batches);
+        } else if (packed) {
             kernel = r.sides != nullptr ? gdn_mix_packed_kernel<Gate, true>
                                         : gdn_mix_packed_kernel<Gate, false>;
         }
     }
+    const int ctas = producers + mixer::kTiles * c.heads.H_v * c.batches;
+    const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
+                                   static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
     CUDA_CHECK(pdl::launch(config, early, false, kernel, c));
 }
 

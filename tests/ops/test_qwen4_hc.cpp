@@ -678,6 +678,13 @@ int main() {
 
     for (const auto& f : formats) {
         const Pair p = pair(f.down, f.up, Lr + S);
+        if (f.down == QType::BF16) {
+            for (const auto kind : {Qwen4HcEntry::Combine, Qwen4HcEntry::Init, Qwen4HcEntry::Widen,
+                                    Qwen4HcEntry::Plain}) {
+                failures += mix_case(p, kind, 13, 6300 + static_cast<int>(kind), true, Form::Fused);
+            }
+            failures += mix_case(p, Qwen4HcEntry::Combine, 16, 6316, false, Form::Fused);
+        }
         for (int t : {1, 8, 17}) { failures += mix_case(p, Qwen4HcEntry::Combine, t, 6000 + t); }
         for (int t : {3, 40}) {
             failures += mix_case(p, Qwen4HcEntry::Combine, t, 6200 + t, true, Form::Prompt);

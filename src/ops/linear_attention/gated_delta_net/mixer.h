@@ -22,6 +22,16 @@ __host__ __device__ constexpr int convolvers(int qk_heads, int width, int batch)
     return (2 * qk_heads * width * batch + kWarps - 1) / kWarps;
 }
 
+// A short grid keeps all four warps on one Q/K head, including a partial pair.
+__host__ __device__ constexpr int producers_per_head(int width) {
+    static_assert(kWarps == 4);
+    return (width + 1) / 2;
+}
+
+__host__ __device__ constexpr int head_convolvers(int qk_heads, int width, int batch) {
+    return qk_heads * batch * producers_per_head(width);
+}
+
 // Shared memory of a CTA that runs the recurrence, bytes a token: its query and key as its lanes
 // read them, four scalars, a value for each of its rows.
 inline constexpr int kStageBytes = 2 * kVector * 2 + 16 + kRows * 2;

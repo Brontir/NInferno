@@ -13,6 +13,7 @@
 #include "core/linear_attention_state.h"
 #include "ninferno_bench_common.h"
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -81,6 +82,8 @@ struct Options {
     ValidSelection valid         = ValidSelection::All;
     std::int32_t exact_width     = 0;
     std::int32_t exact_batch     = 0;
+    bool fp16_state              = false;
+    bool sigmoid_gate            = false;
     int warmup                   = 10;
     int repeat                   = 50;
     std::size_t flush_bytes      = kDefaultFlush;
@@ -142,6 +145,8 @@ void print_help(const char* program) {
                 "  --commits one|dense|mixed|all\n"
                 "                              Commit policy (default all).\n"
                 "  --valid dense|mixed|all     Recurrent valid-prefix policy (default all).\n"
+                "  --fp16-state                Recurrent FP16 state (default FP32).\n"
+                "  --sigmoid-gate              Recurrent sigmoid gate (default SiLU).\n"
                 "  --warmup N                  Warmups per point (default 10).\n"
                 "  --repeat N                  Samples per point (default 50).\n"
                 "  --flush-mib N               Cold-L2 eviction storage (default 256 MiB).\n"
@@ -169,6 +174,10 @@ Options parse_options(int argc, char** argv) {
             options.commits = parse_commits(next("commit policy"));
         } else if (argument == "--valid") {
             options.valid = parse_valid(next("valid policy"));
+        } else if (argument == "--fp16-state") {
+            options.fp16_state = true;
+        } else if (argument == "--sigmoid-gate") {
+            options.sigmoid_gate = true;
         } else if (argument == "--warmup") {
             options.warmup = parse_i32(next("warmup"), "warmup", 0, INT32_MAX);
         } else if (argument == "--repeat") {
@@ -182,6 +191,11 @@ Options parse_options(int argc, char** argv) {
         } else {
             throw std::invalid_argument("unknown argument: " + std::string(argument));
         }
+    }
+    if (options.component == ComponentSelection::Fold &&
+        (options.fp16_state || options.sigmoid_gate)) {
+        throw std::invalid_argument(
+            "--fp16-state and --sigmoid-gate require the recurrent component");
     }
     return options;
 }
@@ -395,22 +409,29 @@ DeviceBuffer make_i32(const std::vector<std::int32_t>& values) {
 class RecurrentResources {
 public:
     RecurrentResources(const Profile& profile, std::int32_t width, std::int32_t batch,
-                       ValidSelection valid)
-        : profile_(profile), width_(width), batch_(batch), valid_policy_(valid),
+                       ValidSelection valid, const Options& options)
+        : profile_(profile), width_(width), batch_(batch), valid_policy_(valid), options_(options),
           projected_(bench::make_bf16(channels() * width * batch, 101U)),
           conv_weight_(bench::make_bf16(channels() * 4, 103U)),
           conv_states_(bench::make_bf16(channels() * 3 * batch, 105U)),
           g_(bench::make_f32(gate_elements(), 211U, -1.5F, -.1F)),
           beta_(bench::make_f32(gate_elements(), 213U, .1F, .9F)),
           norm_(bench::make_bf16(kStateDim, 107U)), gate_(bench::make_bf16(value_elements(), 109U)),
-          record_states_(record_state_elements() * sizeof(float)),
+          record_states_(record_state_elements() *
+                         (options.fp16_state ? sizeof(__half) : sizeof(float))),
           record_initial_(make_i32(record_initial_slots())), valid_(make_valid()),
           out_(value_elements() * 2), key_record_(qk_elements() * 2),
           value_record_(value_elements() * 2), gate_record_(gate_elements() * 2 * sizeof(float)),
           q_(qk_elements() * 2), k_(qk_elements() * 2), v_(value_elements() * 2),
           recurrent_(value_elements() * 2) {
-        CUDA_CHECK(bench::fixture::fill_values(static_cast<float*>(record_states_.p),
-                                               record_state_elements(), 217U, -.02F, .02F));
+        const auto fill = [&](auto* data) {
+            CUDA_CHECK(
+                bench::fixture::fill_values(data, record_state_elements(), 217U, -.02F, .02F));
+        };
+        if (options.fp16_state)
+            fill(static_cast<__half*>(record_states_.p));
+        else
+            fill(static_cast<float*>(record_states_.p));
         CUDA_CHECK(cudaDeviceSynchronize());
     }
 
@@ -428,12 +449,13 @@ public:
         r.conv_states = Tensor(conv_states_.p, DType::BF16, {rows, 3, batch_});
         r.g           = control(g_);
         r.beta        = control(beta_);
-        r.ssm_states =
-            Tensor(record_states_.p, DType::FP32, {kStateDim, kStateDim, value_heads, batch_});
+        r.ssm_states  = Tensor(record_states_.p, options_.fp16_state ? DType::FP16 : DType::FP32,
+                               {kStateDim, kStateDim, value_heads, batch_});
         r.valid_columns       = valid_tensor();
         r.initial_state_slots = Tensor(record_initial_.p, DType::I32, {batch_});
         r.norm                = Tensor(norm_.p, DType::BF16, {kStateDim});
         r.gate                = heads(gate_, value_heads);
+        if (options_.sigmoid_gate) r.activation = ops::GateActivation::Sigmoid;
         r.scale               = scale();
         r.eps                 = 1.0e-6F;
         r.groups              = kQkHeads;
@@ -499,6 +521,7 @@ private:
     std::int32_t width_;
     std::int32_t batch_;
     ValidSelection valid_policy_;
+    const Options& options_;
     DeviceBuffer projected_;
     DeviceBuffer conv_weight_;
     DeviceBuffer conv_states_;
@@ -559,11 +582,14 @@ void print_recurrent_result(const Profile& profile, std::int32_t width, std::int
 void run_recurrent_point(const Profile& profile, std::int32_t width, std::int32_t batch,
                          ValidSelection valid, bench::L2FlushBuffer& flush,
                          const Options& options) {
-    RecurrentResources resources(profile, width, batch, valid);
+    RecurrentResources resources(profile, width, batch, valid, options);
     const Measurement record =
         measure_component([&](cudaStream_t stream) { resources.launch_record(stream); }, flush,
                           options.warmup, options.repeat);
-    print_recurrent_result(profile, width, batch, valid, "record", record);
+    std::string form = "record";
+    if (options.fp16_state) form += "-fp16";
+    if (options.sigmoid_gate) form += "-sigmoid";
+    print_recurrent_result(profile, width, batch, valid, form.c_str(), record);
 }
 
 void print_result(const Profile& profile, std::int32_t width, std::int32_t batch,
