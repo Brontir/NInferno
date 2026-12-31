@@ -2,21 +2,12 @@
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/operands.h"
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/slab_rule.h"
 #include "ops/softmax_attention/dense/causal_cache/plan_rules.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 #include "ninferno/ops/prefill_routes.h"
-#include "ops/common/native_nvfp4.h"
 #include <algorithm>
 #include <stdexcept>
 
 namespace ninferno::ops::detail {
-namespace {
-constexpr int kGroupedPrefillMaxWidth = 192;
-// The warp-specialized tiled kernel is built with the native NVFP4 family (setmaxnreg) and on any
-// other tree from sm_80 (four producer warps, mbarrier handoff; #1256: the grouped kernel
-// ran 2.2-2.3x the BF16 tiled kernel's time there); Volta and Turing keep the parallel grouped
-// tiles past the grouped token tile.
-constexpr bool kTiledKernel = kNativeNvfp4 || NINFERNO_BUILD_ARCH >= 80;
-} // namespace
-
 Nvfp4KvCausalPlan make_nvfp4_kv_causal_plan(int heads, int kv_heads, int width, int batch,
                                             CausalAttentionExecutionEnvelope envelope,
                                             int multiprocessor_count) {
@@ -39,10 +30,8 @@ Nvfp4KvCausalPlan make_nvfp4_kv_causal_plan(int heads, int kv_heads, int width, 
                 envelope,
                 CausalKvPartition::aligned_to_positions(envelope.max_visible_keys),
                 launch_columns};
-    const auto family           = width <= grouped_limit ? Nvfp4KvFamily::Grouped
-                                  : width <= kGroupedPrefillMaxWidth || !kTiledKernel
-                                      ? Nvfp4KvFamily::ParallelGrouped
-                                      : Nvfp4KvFamily::Tiled;
+    const auto family =
+        width <= grouped_limit ? Nvfp4KvFamily::Grouped : Nvfp4KvFamily::ParallelGrouped;
     const int tiles =
         family == Nvfp4KvFamily::ParallelGrouped ? (width + grouped_limit - 1) / grouped_limit : 1;
     const int independent_tiles = batch * kv_heads * tiles;
@@ -60,13 +49,20 @@ Nvfp4KvCausalPlan make_nvfp4_kv_causal_plan(int heads, int kv_heads, int width, 
 std::size_t nvfp4_kv_workspace_bytes(int heads, int kv_heads, int batch, int min_width,
                                      int max_width, CausalAttentionExecutionEnvelope envelope, int multiprocessor_count) {
     std::size_t maximum = 0;
-    const auto widths   = causal_grouped_workspace_widths(
-        min_width, max_width, kTiledKernel ? kGroupedPrefillMaxWidth : max_width,
+    const auto prompt   = [&](int width) {
+        return causal_prompt_takes(KvCacheStorage::Nvfp4Group16, batch, width,
+                                     kNvfp4KvGroupedMaxWidth);
+    };
+    if (prompt(max_width))
+        maximum = causal_prompt_workspace_bytes(heads, kv_heads, max_width,
+                                                envelope.max_visible_keys, multiprocessor_count);
+    if (prompt(min_width)) return maximum;
+    const auto widths = causal_grouped_workspace_widths(
+        min_width, max_width, prompt(max_width) ? kNvfp4KvGroupedMaxWidth : max_width,
         invariant_routes_active());
     for (int width = widths.first; width <= widths.last; ++width) {
-        const auto plan = make_nvfp4_kv_causal_plan(heads, kv_heads, width, batch, envelope,
-                                                    multiprocessor_count);
-        if (plan.family == Nvfp4KvFamily::Tiled) continue;
+        const auto plan  = make_nvfp4_kv_causal_plan(heads, kv_heads, width, batch, envelope,
+                                                     multiprocessor_count);
         const int splits = plan.partition.capacity;
         WorkspaceLayoutBuilder layout;
         (void)allocate_causal_partials(layout, heads, width, splits, batch);

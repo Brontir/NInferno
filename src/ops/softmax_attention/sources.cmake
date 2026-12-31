@@ -42,9 +42,10 @@ ninferno_target_sources(${codec_kernels} PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/tiled_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/fp8/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/launch.cu"
-  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/nvfp4/prompt_launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/tiled_launch.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/dense/causal_cache/k8v4/prompt_launch.cu"
 )
 
 if(NINFERNO_BUILD_ARCH GREATER_EQUAL 75)

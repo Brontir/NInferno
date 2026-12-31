@@ -4,7 +4,8 @@
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/plan.h"
 #include "ops/softmax_attention/dense/causal_cache/nvfp4/template_launch.cuh"
 #include "ops/kv_cache/append/launch.h"
-#include "ops/softmax_attention/dense/causal_cache/nvfp4/tiled_launch.h"
+#include "ops/softmax_attention/dense/causal_cache/nvfp4/prompt_launch.h"
+#include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 #include <string>
 #include <utility>
@@ -179,16 +180,6 @@ void slab_resources(std::vector<Nvfp4KvSlabKernelResources>& out) {
     }
 }
 
-// The plan picks the tiled family only where its kernel is built (every tree from sm_80).
-void tiled([[maybe_unused]] const CausalAttentionOperands& p,
-           [[maybe_unused]] Nvfp4KvReadView cache, [[maybe_unused]] cudaStream_t stream) {
-#if defined(NINFERNO_WITHOUT_NVFP4) && NINFERNO_BUILD_ARCH < 80
-    throw std::logic_error("NVFP4 KV plan chose the tiled kernel on a build without it");
-#else
-    nvfp4_kv_tiled_attention(p, cache, stream);
-#endif
-}
-
 } // namespace
 
 void nvfp4_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v,
@@ -197,6 +188,15 @@ void nvfp4_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v
                                CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                                Tensor& out, DeviceExecutionView execution, const Tensor* places) {
     const cudaStream_t stream = execution.stream;
+    if (causal_prompt_takes(KvCacheStorage::Nvfp4Group16, q.ne[3], q.ne[2],
+                            kNvfp4KvGroupedMaxWidth)) {
+        kv_cache_append_batch_launch(k, v, positions, valid, rows, cache, stream);
+        nvfp4_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                             cache.num_kv_heads),
+                        make_quantized_causal_cache_view<Nvfp4KvReadView>(cache, &valid, &rows),
+                        execution.multiprocessor_count, workspace, stream);
+        return;
+    }
     auto plan = make_nvfp4_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], q.ne[3], envelope,
                                           execution.multiprocessor_count);
     // The same tiles and splits as the plan's own, over the cache.
@@ -211,10 +211,7 @@ void nvfp4_kv_append_attention(const Tensor& q, const Tensor& k, const Tensor& v
         if (places) p.places = static_cast<const std::int32_t*>(places->data);
         const auto view =
             make_quantized_causal_cache_view<Nvfp4KvCacheView<false>>(cache, &valid, &rows);
-        if (plan.family == Nvfp4KvFamily::Tiled)
-            tiled(p, view, stream);
-        else
-            execute_parallel(p, view, plan, workspace, stream);
+        execute_parallel(p, view, plan, workspace, stream);
     } else {
         execute_grouped(q, positions, scale, cache, &valid, &rows,
                         CausalAppendInput{static_cast<const __nv_bfloat16*>(k.data),
@@ -228,14 +225,17 @@ void nvfp4_kv_cached_attention(const Tensor& q, const Tensor& positions, float s
                                CausalAttentionExecutionEnvelope envelope, WorkspaceArena& workspace,
                                Tensor& out, DeviceExecutionView execution) {
     const cudaStream_t stream = execution.stream;
+    const auto view           = single_row_paged_kv_batch_view(cache);
+    if (causal_prompt_takes(KvCacheStorage::Nvfp4Group16, 1, q.ne[2], kNvfp4KvGroupedMaxWidth)) {
+        nvfp4_kv_prompt(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
+                                             cache.num_kv_heads),
+                        make_quantized_causal_cache_view<Nvfp4KvReadView>(view),
+                        execution.multiprocessor_count, workspace, stream);
+        return;
+    }
     const auto plan = make_nvfp4_kv_causal_plan(q.ne[1], cache.num_kv_heads, q.ne[2], 1, envelope,
                                                 execution.multiprocessor_count);
-    const auto view = single_row_paged_kv_batch_view(cache);
-    if (plan.family == Nvfp4KvFamily::Tiled)
-        tiled(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
-                                   cache.num_kv_heads),
-              make_quantized_causal_cache_view<Nvfp4KvCacheView<false>>(view), stream);
-    else if (plan.family == Nvfp4KvFamily::ParallelGrouped)
+    if (plan.family == Nvfp4KvFamily::ParallelGrouped)
         execute_parallel(make_causal_operands(q, positions, out, scale, envelope.max_visible_keys,
                                               cache.num_kv_heads),
                          make_quantized_causal_cache_view<Nvfp4KvCacheView<false>>(view), plan,

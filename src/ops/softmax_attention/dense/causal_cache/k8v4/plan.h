@@ -7,6 +7,9 @@ namespace ninferno::ops::detail {
 
 enum class K8V4KvFamily { Grouped, ParallelGrouped, Tiled };
 
+// The widest call of the grouped tiles; a wider one takes the prompt kernel (sm_80 on) or the tile.
+inline constexpr int kK8V4KvGroupedMaxWidth = 80;
+
 struct K8V4KvCausalPlan {
     static constexpr int kTokenTile = 8;
     K8V4KvFamily family;
