@@ -14940,46 +14940,27 @@ barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
 **What would reverse it.** What would reverse DECISIONS 144.
 
-## 362. Qwen4's delta-net mix takes a short grid through four columns: 1.6 % more at four chats on the RTX 5090 (31.12, #2164)
+## 365. Gemma 4 keeps a BF16 embedding once: 2.0 GB less on the board for 12B NVFP4 (31.12, #2388)
 
-**What it is.** The first CTAs of the mix make the queries and keys, the others run the state's rows and wait for them. They waited for all of them. In the short form a value head waits only for its own query and key: they count themselves in that head's word, and the head's eight state tiles count on in the same word, so its last tile knows that it is the last. The norm at the end takes one column a warp instead of several.
+**What it was.** Gemma 4 multiplies an embedding row by `sqrt(H)` and reads the same matrix unscaled as its output head. The converter folded the factor into the table, so a BF16 checkpoint got two matrices, one scaled and one not: 2,013 MB twice in 12B, 1,476 MB twice in 26B. A quantized table (a GGUF's) was kept once already, with its rows scaled as they are read.
 
-**Rule.** FP16 state, two to four columns, no side drafts, 128 value heads or more over the call's sequences, and at most two waves of eight state tiles an SM: past that it lost in 201 of 528 stress cases. A sigmoid gate (Qwen4) takes it there always. A SiLU gate (Qwen3.6) takes it only where the packed form ran before. The rule and its bounds are Astra's, from its sweeps (kernel-proposals.md).
+**Decision.** `gemma4_published` keeps a BF16 table once too. The rows are scaled at run time by the kernels that the quantized tables use. The fold rounded the product to BF16, and so do they: the rows are the same bits. Two matrices stay where the checkpoint holds the table wider than BF16 (the fold rounds once, a table stored in BF16 and then scaled twice) and in the official recipes, whose table and head have formats of their own.
 
-**Served**, Qwen4 35B IQ3_XXS with its own drafts, steady chats (a finished one is replaced at once), one binary with a switch, four servers a form in turned order, tok/s. All texts are the same to the byte:
+**Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
 
-| | before, by server | short grid | |
-|---|---|---|---:|
-| RTX 5090, 4 chats | 1425.9, 1423.6, 1428.5, 1416.2 | 1448.0, 1452.7, 1444.5, 1438.2 | +1.6 % |
-| RTX 5090, 8 chats | 1908.2, 1909.6, 1906.9, 1906.6 | 1923.3, 1926.2, 1921.9, 1920.7 | +0.8 % |
-| RTX 4090, 4 chats | 942.1, 943.3, 950.3, 945.1 | 953.9, 948.1, 948.4, 952.5 | +0.6 % |
-| RTX 4090, 8 chats | 1278.8, 1280.3, 1279.8, 1280.9 | 1279.5, 1281.6, 1281.2, 1279.8 | 0 |
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
 
-One chat is the same. On the RTX 4090 the two forms' servers overlap at four chats, so that gain is not certain.
+| requests | | weights | KV pool, tokens | a request's even share | tokens/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | before | 9.60 GiB | 162,752 | 162,752 | 69.5 |
+| | after | 7.72 | 262,144 | 262,144 | 69.5 |
+| 4 | before | 9.60 | 92,672 | 23,168 | 134.9 |
+| | after | 7.72 | 262,144 | 65,536 | 138.0 |
+| 8 | before | 9.60 | 32,768 | 4,096 | 224.9 |
+| | after | 7.72 | 240,384 | 30,048 | 230.3 |
 
-**A wrong exam on the way.** The first runs were on Qwen3.6, which does not launch this kernel at four chats at all: the rule keeps SiLU gates out below the packed form. A trace shows it in a minute, so it now comes before the servers.
+26B NVFP4 did not start on an RTX 4060 Ti 16 GB (15.60 GiB of weights); it starts now: 14.22 GiB, 37,312 tokens for one request, 79.5 tokens/s.
 
-**The other kernels** of the file are the same to the byte on sm_70, 75, 86, 89 and 120a. The draft had moved registers in the packed kernel on four of the five: an order of three statements in the shared header.
+**Other families.** Every converted file on the ten boards was read for tied heads held twice and for equal tensors: these two models only.
 
-**What would reverse it.** A round of Qwen4 at four chats that is slower with it on a board of 64 SMs or more.
-
-## 363. Qwen4's exact mix adds its partial sums in pairs on RTX 30 and 40: 2.8 % more at four chats (31.12, #2377)
-
-**What it is.** Under `--activations exact` the hyper-connection mix projects down in tiles of 32 rows by 16 columns whose partial sums the last CTA adds. A call of 9 to 16 columns has exactly two sums a thread, so they are kept, written and read as pairs, and the last CTA reads all slices of both at once.
-
-**Where.** A full tile of 16 columns, 16 slices, no cluster, and a board without dependent launches (RTX 30 and 40): with them the old form overlaps the next kernel, and it stays. Astra's draft had it for BF16 mixers. The GGUFs of Qwen4 that these boards serve have Q8 mixers, and a trace showed that the kernel never ran there. The pairing starts after the weights are decoded, so Q8 has it too.
-
-**Served**, Qwen4 35B IQ3_XXS, `--activations exact`, its own drafts, steady chats, one binary with a switch, three servers a form in turned order, tok/s, the same texts:
-
-| | before, by server | paired | |
-|---|---|---|---:|
-| RTX 3090, 1 chat | 286.8, 287.7, 287.3 | 287.4, 287.1, 286.9 | 0 |
-| RTX 3090, 4 chats | 508.0, 507.7, 509.7 | 523.2, 522.3, 522.2 | +2.8 % |
-| RTX 4090, 1 chat | 395.8, 396.0, 395.9 | 396.0, 398.7, 396.7 | 0 |
-| RTX 4090, 4 chats | 773.1, 772.9, 772.9 | 794.3, 793.7, 795.1 | +2.8 % |
-
-**The BF16 form is not served.** The files that have it are the NVFP4 and the FP8 checkpoint, 45 and 60 GB, and no RTX 30 or 40 stand has room for one. It rests on the unit test and on the draft's bench, and it runs with no file that we serve there.
-
-**The other kernels** of the file are the same to the byte on all five architectures.
-
-**What would reverse it.** A slower round of 9 to 16 columns under `exact` on an RTX 30 or 40.
+**What would reverse it.** Nothing known: the scale costs no measured time.
