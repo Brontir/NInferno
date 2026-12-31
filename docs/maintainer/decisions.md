@@ -14869,6 +14869,16 @@ With 4 tokens the rule was at the best count already.
 | 5,085 | 1,533, 1,512 | 1,713, 1,699 | 1,515, 1,513 |
 | 36,514 | 996, 981 | 1,543, 1,537 | 1,186, 1,184 |
 
+**Measured, the answer.** Gemma 4 12B Q4_K_M, a server for eight with its own settings (`mtp:5`), a constant number of chats, tokens a second over
+all, two servers each. For eight requests the start takes one-byte rows before as well, for the room, so this is the kernels alone:
+
+| Requests | before | now |
+|---:|---:|---:|
+| 1 | 154.0, 155.0 | 161.1, 161.5 |
+| 2 | 245.1, 244.8 | 256.2, 257.5 |
+| 4 | 322.0, 327.4 | 337.0, 343.7 |
+| 8 | 467.2, 468.3 | 512.2, 514.9 |
+
 RTX 30 runs what it ran: its nine kernels in `prompt.cu` are the same machine code, command by command. A first version was not (the address of a tile
 taken by a remainder, not by a bit) and took 0.3 to 1.1 % longer over a full layer on the RTX 3060.
 
