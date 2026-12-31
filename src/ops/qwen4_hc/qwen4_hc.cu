@@ -180,6 +180,26 @@ __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
     return v[0];
 }
 
+// reduce_scatter by the loop, for the tensor-core kernel: its values leave local memory there but
+// at sixteen columns, and the recursion's code is 1 to 3 % slower on an RTX 4070 Ti at five to
+// eight.
+template <int N>
+__device__ __forceinline__ float reduce_scatter_loop(float (&v)[N], int lane) {
+#pragma unroll
+    for (int c = N, o = 16; c > 1; c >>= 1, o >>= 1) {
+        const bool upper = (lane & o) != 0;
+#pragma unroll
+        for (int i = 0; i < c / 2; ++i) {
+            const float send = upper ? v[i] : v[i + c / 2];
+            const float keep = upper ? v[i + c / 2] : v[i];
+            v[i]             = keep + __shfl_xor_sync(0xffffffffU, send, o);
+        }
+    }
+#pragma unroll
+    for (int o = 16 / N; o > 0; o >>= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
+    return v[0];
+}
+
 // Whether the lane is the one that stores its reduce_scatter<N> value.
 template <int N>
 __device__ __forceinline__ bool stores(int lane) {
@@ -804,7 +824,7 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         stage_pair<F>(act, asum, t, tid, a);
     }
     {
-        const float v = reduce_scatter<TB>(ss, lane);
+        const float v = reduce_scatter_loop<TB>(ss, lane);
         if (stores<TB>(lane)) { warp_ss[warp][lane >> kOwner<TB>] = v; }
     }
     __syncthreads();
