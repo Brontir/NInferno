@@ -54,7 +54,7 @@ DrafterPass::DrafterPass(const Drafter& drafter, const Model& target, DeviceCont
 }
 
 std::size_t DrafterPass::workspace_bytes(const Drafter& drafter, std::int32_t max_context,
-                                         std::int32_t batch, bool choices, CodedRows coded) {
+                                         std::int32_t batch, CodedRows coded) {
     const auto& dw = drafter.weights();
     // Every projection the pass runs, as the plan without the weights lists them too
     // (models/gemma4/workspace.h): one function sizes both.
@@ -73,7 +73,7 @@ std::size_t DrafterPass::workspace_bytes(const Drafter& drafter, std::int32_t ma
     const Projection& head = dw.head;
     return drafter_pass_bytes(drafter.config(), projections,
                               {head.weight.qtype, head.weight.n, head.weight.k, head.policy},
-                              max_context, batch, choices, coded);
+                              max_context, batch, coded);
 }
 
 MtpRound::MtpRound(const Drafter& drafter, const Target& target, DeviceContext& device,
