@@ -13803,8 +13803,20 @@ The divergence of `fast` from `exact`, 64 thousand scored tokens a row, RTX 4060
 
 More divergence on every text, 10 % over the five together, for 1 to 6 % of a long prompt: no. On short prompts the 16-bit tile is the quicker one now (57 to 184 tokens, median: 26.0 ms against 27.5 on the RTX 5070 Ti, 53.3 against 55.4 on the RTX 4060 Ti).
 
-**Open: Volta.** The GV100's tensor-core path refuses these banks' layout, so they run on the emulated 16-bit tile, and W4A8 is worth more: the scoring of the mixed text goes from 395 to 877 tokens a second (against 64 columns everywhere), and
-the divergence does not grow, 0.00527 to 0.00515 for Qwen3.6 and 0.01173 to 0.01166 for Qwen4, a text each. Not decided here.
+**Nor on Volta.** The GV100's tensor-core path refuses these banks' layout, so they run on the emulated 16-bit tile, and W4A8 is worth more there: over this decision it scores text 1.57 to 1.60 times as fast. Qwen3.6 35B UD-IQ3_XXS,
+the five texts above in halves, 325 thousand tokens, KLD of `fast` from `exact`:
+
+| | 16-bit tile | W4A8 | |
+|---|---:|---:|---:|
+| mixed text | 0.00673, 0.01039 | 0.00641, 0.01057 | -5 %, +2 % |
+| English reference | 0.00750, 0.00608 | 0.00728, 0.00711 | -3 %, +17 % |
+| English books | 0.00369, 0.00350 | 0.00385, 0.00367 | +4 %, +5 % |
+| Chinese reference | 0.00517, 0.00429 | 0.00565, 0.00461 | +9 %, +7 % |
+| C++ | 0.00287, 0.00346 | 0.00321, 0.00380 | +12 %, +10 % |
+| all | 0.00543 | 0.00568 | **+4.6 %** |
+
+The limits were a KLD at most 3 % higher over all ten and a mean loss of top-1 under 0.1 point. The loss of top-1 is 0.07 point, the KLD is past its limit: refused. The 0.1 was set after the first three halves had been seen. The wording before
+it, "not lower beyond the noise of two runs", could not be used: two runs of one arm give the same digits.
 
 **The price** cannot make either choice: on long calls it has W4A8 ahead 1.7 to 3.4 times where nsys has 1.1 and 1.3, and on short ones it does not see the width (#2299).
 
