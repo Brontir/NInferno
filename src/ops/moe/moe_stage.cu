@@ -270,17 +270,37 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 const int e = c.expert_of[sl];
                 heat_of[sl] = __float_as_int(e < 0 ? -1.0F : s_pos[e] >= 0 ? kTaken : c.heat[e]);
             }
+            // At most one partial tile. The padding cannot outrank any free slot.
+            constexpr int kTile = 16;
+            static_assert(kStageMaxExperts % kTile == 0);
+            if (tid < ((-c.slots) & (kTile - 1))) {
+                heat_of[c.slots + tid] = __float_as_int(kTaken);
+            }
             __syncthreads();
             int mine = 0;
             for (int sl = tid; sl < c.slots; sl += kStageThreads) {
                 const float own = __int_as_float(heat_of[sl]);
                 if (own == kTaken) continue;
                 ++mine;
+                // Only our tile straddles the boundary between the two tie rules.
+                const int base = sl & ~(kTile - 1);
                 int rank = 0;
-#pragma unroll 8
-                for (int o = 0; o < c.slots; ++o) {
-                    const float other = __int_as_float(heat_of[o]);
-                    rank += other < own || (other == own && o < sl);
+                for (int o = 0; o < base; o += kTile) {
+#pragma unroll
+                    for (int i = 0; i < kTile; ++i) {
+                        rank += __int_as_float(heat_of[o + i]) <= own;
+                    }
+                }
+#pragma unroll
+                for (int i = 0; i < kTile; ++i) {
+                    const float other = __int_as_float(heat_of[base + i]);
+                    rank += other < own || (other == own && base + i < sl);
+                }
+                for (int o = base + kTile; o < c.slots; o += kTile) {
+#pragma unroll
+                    for (int i = 0; i < kTile; ++i) {
+                        rank += __int_as_float(heat_of[o + i]) < own;
+                    }
                 }
                 if (rank < s_missed) { s_cold[rank] = static_cast<short>(sl); }
             }
