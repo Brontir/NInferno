@@ -98,6 +98,20 @@ int test_fingerprint() {
     failures += check(unigram.value == a.value, "a Unigram list fingerprints like the same map");
     const auto other = vocab_fingerprint_text(R"({"model":{"vocab":{"a":0,"b":1,"c":2}}})");
     failures += check(other.value != a.value, "an added token changes the fingerprint");
+    // #2389: the target's publisher took a token back, the drafter's did not. Compared with the
+    // target's pruned ids the drafter is the target's; with another token of its own it is not.
+    const auto target = vocab_fingerprint_text(
+        R"({"model":{"vocab":{"a":0,"<glitch_pruned_1>":1,"<glitch_pruned_1>x":2}}})");
+    failures += check(target.pruned == std::vector<std::uint64_t>{1}, "a pruned id is told");
+    const auto drafter = R"({"model":{"vocab":{"a":0,"b":1,"<glitch_pruned_1>x":2}}})";
+    failures += check(vocab_fingerprint_text(drafter).value != target.value &&
+                          vocab_fingerprint_text(drafter).pruned.empty() &&
+                          vocab_fingerprint_text(drafter, target.pruned).value == target.value,
+                      "a drafter older than the pruning has the target's fingerprint");
+    failures += check(
+        vocab_fingerprint_text(R"({"model":{"vocab":{"a":0,"b":1,"c":2}}})", target.pruned).value !=
+            target.value,
+        "a drafter with another token is refused");
     failures += check(rejects([] { (void)vocab_fingerprint_text(R"({"x":1})"); }),
                       "a document without a vocabulary is rejected");
     return failures;
