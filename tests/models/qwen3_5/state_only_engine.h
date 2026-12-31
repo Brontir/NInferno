@@ -712,7 +712,7 @@ struct SteppedInstance : rt::ModelInstance {
     SteppedInstance(rt::FamilyLoad&& load, const qwen::Frontend& reads, std::uint32_t capacity)
         : rt::ModelInstance(std::move(load), reads, capacity), frontend(reads) {}
 
-    // A server whose requests keep their lanes, as those with images do.
+    // A server whose requests keep their lanes, as those with very large images do.
     struct Reads : qwen::Frontend {
         explicit Reads(const qwen::Frontend& frontend) : qwen::Frontend(frontend) {}
 
