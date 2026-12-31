@@ -251,8 +251,10 @@ std::optional<spec::ProposalRows> planned_rows(const PlanSourceFacts& facts,
 
 } // namespace
 
-SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& gpu) {
+SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& start) {
     const PlanSourceFacts& facts = target.facts;
+    spec::GpuKey gpu             = start;
+    gpu.thinks                   = start.thinks && facts.shape.thinks;
     SpeculationSubject out;
     out.components = own_components(facts);
     out.support    = spec::engine_support(facts.model.model_type);

@@ -1464,6 +1464,7 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
     const std::uint64_t rest = model.weight_bytes - routed;
     // Staging (expert_cache.h, kExpertStagingSlots): a slot for each expert of the largest layer
     // (Qwen4-35B-A3B: 256, Gemma 4 26B-A4B: 128), that is one layer's bank, and the call tables.
+    // The trunk's: an MTP block with larger experts stages as many as fit (expert_cache.cpp).
     // Without the layers' facts (a split GGUF's part), Qwen4-35B-A3B's geometry: 41 x 256 experts.
     std::uint64_t bank = 256 * (routed / 10496 + 1536);
     if (!model.expert_layers.empty()) {
@@ -1621,6 +1622,15 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
 }
 
 } // namespace
+
+bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk, const DryRunPlan& plan) {
+    const DryRunRung* const at  = wide.chosen();
+    const DryRunRung* const own = plan.chosen();
+    return at != nullptr && own != nullptr && !at->rung.survival &&
+           at->rung.prefill_chunk == chunk && at->rung.max_context >= own->rung.max_context &&
+           at->rung.kv_pages >= own->rung.kv_pages &&
+           at->rung.cached_states >= own->rung.cached_states;
+}
 
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
                         EngineOptions options) {

@@ -518,7 +518,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
             // price may move the depth within that drafter, which moves the workspace only.
             if (options_.speculation_from_profile) {
                 if (const auto served = product::served_speculation(
-                        subject, options_.enable_thinking.value_or(true),
+                        subject, chats_think(),
                         options_.per_request_speculation)) {
                     sized.speculative =
                         product::with_given_settings(served->engine, options_.speculative);
@@ -623,6 +623,10 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
 }
 
+bool GenerationService::chats_think() const {
+    return product::chats_think(options_.artifact_path, options_.enable_thinking);
+}
+
 const product::SpeculationSubject& GenerationService::speculation_subject() {
     if (!speculation_subject_) {
         // The start's streams decide where a class's measured profile replaces a preliminary
@@ -631,6 +635,7 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         gpu.streams      = options_.max_concurrency;
         gpu.activations  = options_.activations;
         gpu.stop_chains  = options_.speculative.stop_chains;
+        gpu.thinks       = chats_think();
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {
@@ -664,7 +669,7 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         const SpeculativeBackend backend = engine_options.speculative.backend;
         const auto& resolved             = speculation_subject().resolved;
         if (const auto depth = product::profile_depth(speculation_subject(), backend,
-                                                      options_.enable_thinking.value_or(true), &source)) {
+                                                      chats_think(), &source)) {
             engine_options.speculative.draft_tokens = *depth;
             draft_depth_source_                     = "the model's profile (" + source + ")";
         } else {
@@ -693,11 +698,11 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     }
     if (options_.speculation_from_profile && !options_.per_request_given) {
         options_.per_request_speculation =
-            product::per_request_pays(speculation_subject(), options_.enable_thinking.value_or(true));
+            product::per_request_pays(speculation_subject(), chats_think());
     }
     if (options_.speculation_from_profile) {
         served_speculation_ = product::served_speculation(
-            speculation_subject(), options_.enable_thinking.value_or(true),
+            speculation_subject(), chats_think(),
             options_.per_request_speculation);
         if (served_speculation_) {
             engine_options.speculative =
@@ -743,14 +748,23 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // The expert cache (--expert-offload auto) is sized the same way, after the table is placed.
     const HostTablePlacement asked_table        = engine_options.host_table;
     const ninferno::ExpertOffload asked_offload = engine_options.expert_offload;
+    const std::uint32_t asked_chunk             = engine_options.prefill_chunk;
     const auto placed                           = [&](ninferno::EngineOptions& options) {
         options.host_table     = asked_table;
         options.host_table     = product::plan_host_table(options);
         options.expert_offload = asked_offload;
+        options.prefill_chunk  = asked_chunk;
         if (asked_offload == ninferno::ExpertOffload::Auto) {
             options.expert_cache_mib = product::plan_expert_cache(options);
             options.expert_offload   = ninferno::ExpertOffload::Fixed;
             std::fprintf(stderr, "expert cache | auto: %u MiB\n", options.expert_cache_mib);
+        }
+        options.prefill_chunk = product::plan_expert_chunk(options);
+        if (options.prefill_chunk != asked_chunk) {
+            std::fprintf(stderr,
+                         "expert cache | prompts are read %u tokens a call, for one copy of the "
+                         "experts it lacks\n",
+                         options.prefill_chunk);
         }
         options.expert_file_layers = product::plan_expert_file_layers(options);
         if (options.expert_file_layers != 0) {

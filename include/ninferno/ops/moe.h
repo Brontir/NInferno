@@ -127,6 +127,17 @@ struct MoePrestage {
     bool recorded                    = false;
 };
 
+/// The most tokens of an offloaded call (MoeWeights::offloaded) whose experts are computed
+/// together: a wider prompt call copies the missed experts once for all of its tokens (DECISIONS
+/// 339), and its workspace stays that of 4096, by which every expert has the rows its tiles take.
+inline constexpr std::int32_t kMoeOffloadTile = 4096;
+
+/// The width of the tiles of `tokens`: even ones, so that none is short.
+[[nodiscard]] constexpr std::int32_t moe_offload_tile(std::int32_t tokens) noexcept {
+    const std::int32_t tiles = (tokens + kMoeOffloadTile - 1) / kMoeOffloadTile;
+    return ((tokens + tiles - 1) / tiles + 63) / 64 * 64;
+}
+
 struct MoeWeights {
     Weight router;
     Tensor router_bias;
@@ -190,6 +201,9 @@ struct MoeWeights {
     std::uint8_t* staging            = nullptr;
     std::size_t staging_bytes        = 0;
     const std::uint8_t** call_tables = nullptr;
+    /// The banks lie in host memory (expert offload): a call past kMoeOffloadTile tokens routes all
+    /// of them and stages their misses once, then computes in tiles of at most that many.
+    bool offloaded = false;
     /// CPU experts (with staging; ops/host_moe): of a staged call's misses the share
     /// pcie_share256 / 256 with the most tokens is copied over PCIe, the rest is computed by the
     /// host pool behind `cpu_mailbox` (a mapped host_moe::Mailbox, its device pointer) and added

@@ -7,6 +7,7 @@
 #include "core/quant_label.h"
 #include "spec/engine_support.h"
 #include "spec/registry.h"
+#include "spec/thinking_share.h"
 
 #include <algorithm>
 #include <cctype>
@@ -87,7 +88,7 @@ struct Over {
     double fine_tune_speed = 0;
 };
 std::optional<Over> over(const Sums& table, const std::string& label,
-                         const std::vector<std::string>& families) {
+                         const std::vector<std::string>& families, double thinking) {
     double cost = 0, plain_cost = 0, rounds = 0, drafted = 0, accepted = 0;
     double fine_tune_cost = 0, round_cost = 0, weight = 0;
     for (const auto& f : families) {
@@ -97,7 +98,7 @@ std::optional<Over> over(const Sums& table, const std::string& label,
             p->second.tokens <= 0) {
             return std::nullopt;
         }
-        const double w            = section_weight(f);
+        const double w            = section_weight(f, thinking);
         const double section_cost = m->second.seconds / m->second.tokens;
         cost += w * section_cost;
         // The section's rounds cost the seconds measured and yield, a draft accepted at
@@ -520,6 +521,7 @@ Profile chosen_at(const MeasuredPair& pair, const StepSeconds& steps, const Sele
     Profile p       = pair.tune;
     p.draft_columns = draft_columns;
     p.stops_chains  = stops_chains;
+    if (options.thinking_share) { p.thinking_share = *options.thinking_share; }
     set_steps(p, steps);
     p.served.reset();
     p.portable.reset();
@@ -1088,11 +1090,11 @@ struct LabelGain {
 std::optional<LabelGain> label_gain(const std::vector<GroupMember>& members,
                                     const std::string& label,
                                     const std::vector<std::string>& families,
-                                    std::size_t least_cards) {
+                                    std::size_t least_cards, double thinking) {
     LabelGain out;
     std::vector<const MeasuredPair*> measured;
     for (const auto& m : members) {
-        if (const auto o = over(m.table, label, families)) {
+        if (const auto o = over(m.table, label, families, thinking)) {
             out.each.push_back(*o);
             out.gain += o->fine_tune_speed;
             measured.push_back(m.pair);
@@ -1107,7 +1109,8 @@ std::optional<LabelGain> label_gain(const std::vector<GroupMember>& members,
 
 std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>& group,
                                          std::string_view kind, const EngineSupport* support,
-                                         const StepPrices* prices, const ProposalRows* head_rows) {
+                                         const StepPrices* prices, const ProposalRows* head_rows,
+                                         double thinking) {
     if (group.empty()) { return std::nullopt; }
     const Mode mode    = mode_of_kind(kind);
     const bool columns = prices != nullptr && chooses_columns(support, prices->activations());
@@ -1119,6 +1122,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
         MeasuredPair at = *pair;
         drafted_through(at.tune, head_rows);
         at.tune.draft_columns = columns;
+        at.tune.thinking_share = thinking;
         if (prices != nullptr) { set_steps(at.tune, priced_steps(at.tune, *prices, head_rows)); }
         members.push_back({pair, sums(at)});
     }
@@ -1126,6 +1130,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
     Profile out;
     out.key.engine    = kSpecEngineVersion;
     out.draft_columns = columns;
+    out.thinking_share = thinking;
     for (const auto* pair : group) {
         for (const auto& d : pair->tune.drafters) {
             if (d.kind == kind && out.drafters.empty()) {
@@ -1160,7 +1165,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
         std::string chosen;
         LabelGain best;
         for (const auto& label : labels) {
-            if (auto g = label_gain(members, label, d.families, least_cards);
+            if (auto g = label_gain(members, label, d.families, least_cards, thinking);
                 g && g->gain > best.gain) {
                 chosen = label;
                 best   = std::move(*g);
@@ -1417,8 +1422,23 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
         served.served = engine_family_support(engine);
     }
     const EngineSupport* support = served.served ? &*served.served : nullptr;
+    // How much of the start's chats is thinking weighs the sections of the mix (DECISIONS 346).
+    std::string weighed;
+    const ThinkingShare* share = thinking_share_of(engine);
+    if (gpu != nullptr && !gpu->thinks) {
+        served.thinking_share = 0;
+        weighed               = "chats do not think here, so the thinking section counts for nothing";
+    } else if (gpu != nullptr && share != nullptr) {
+        served.thinking_share = share->share;
+        weighed               = "chats taken to be " +
+                  std::to_string(std::lround(100 * share->share)) + " % thinking (measured on " +
+                  std::string(share->measured_on) +
+                  (share->own ? ")" : ", the nearest family measured)");
+    }
 
-    const auto priced = [](const std::string& note) { return note.empty() ? note : "; " + note; };
+    const auto priced = [&](const std::string& note) {
+        return (note.empty() ? note : "; " + note) + (weighed.empty() ? weighed : "; " + weighed);
+    };
     // 1. Its own measurements.
     if (const auto own = own_cards(pairs, query); !own.empty()) {
         std::string note;
@@ -1469,14 +1489,15 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
             facts = group_facts(group, kind, query, repo, options);
         }
         auto profile = profile_for_group(group, kind, support, prices ? &*prices : nullptr,
-                                         options.proposal_rows ? &*options.proposal_rows : nullptr);
+                                         options.proposal_rows ? &*options.proposal_rows : nullptr,
+                                         served.thinking_share.value_or(kCorpusThinking));
         if (!profile) { continue; }
         if (!best || profile->overall.speedup() > best->profile.overall.speedup()) {
             best = PairChoice{.profile = std::move(*profile),
                               .basis   = "preliminary",
                               .source  = "registry group " + std::string(engine) + " + " + kind +
                                         " (" + std::to_string(group.size()) +
-                                        " measured pairs; this one not measured)",
+                                        " measured pairs; this one not measured)" + priced({}),
                               .step  = PairStep::Group,
                               .facts = std::move(facts)};
         }

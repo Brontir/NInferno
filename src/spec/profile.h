@@ -59,7 +59,12 @@ inline constexpr const char* kSpecEngineVersion = "ninferno-spec-3";
 // (stories, translations, chat) 8, thinking (a logic grid) 1; the needle-in-a-haystack tasks
 // answer in one line and are left out. Equal weights overstated a mixed workload's speed 1.2-1.5 times:
 // prose gains least and our tasks are mostly prose (DECISIONS 50). 0 for another name.
-[[nodiscard]] double section_weight(std::string_view family);
+// The thinking section's weight is that of its task there only where nothing says how much of a
+// chat is thinking (kCorpusThinking, a tune's own choices); a start weighs it at `thinking`, the
+// part of its chats' tokens (Profile::thinking_share), and the others keep their proportions. Never
+// quite 0: a choice for thinking requests alone weighs that section alone.
+inline constexpr double kCorpusThinking = 0.05;
+[[nodiscard]] double section_weight(std::string_view family, double thinking = kCorpusThinking);
 
 struct Measurement {
     SpecConfig config;
@@ -230,6 +235,9 @@ struct Profile {
     // every other source) or "none" (set_unpriced_load: nothing to price it from); "" where unsaid.
     // Not written to a profile file.
     std::string load_basis;
+    // The part of its chats' tokens that is thinking (SelectOptions::thinking_share), by which all
+    // of the mix is weighed. Not written to a profile file.
+    double thinking_share = kCorpusThinking;
     // Whether its rounds give their columns to the likeliest places of the draft tree
     // (EngineSupport::draft_columns, in a mode that has them): what a round takes and yields is
     // then that of the round a server runs (columns_served), in the measurements, the scales below
@@ -303,6 +311,9 @@ struct Profile {
 
 struct SelectOptions {
     double min_gain = 0.03;
+    // The part of the start's tokens that is thinking (thinking_share.h; 0: its chats do not
+    // think); unset: the profile's own (Profile::thinking_share).
+    std::optional<double> thinking_share;
     // Profile::portable: the shallowest configuration within this fraction of the best (0: none).
     double portable_within = 0.02;
     // The serving Engine's support for this model: when given and some choice needs a
@@ -559,6 +570,9 @@ struct GpuKey {
     // Its PCI product id (DeviceClass::pci_device_id; 0: unknown), by which the dispatch's rules
     // know a board: a joint verify is priced at the routes they give it.
     std::uint32_t pci_device_id = 0;
+    // Whether the start's chats think where a request does not say: its model's template, or the
+    // server's own switch (product::chats_think).
+    bool thinks = true;
 };
 
 // Whether the published profile's class is one of the device's own keys, and if not, the note

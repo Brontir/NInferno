@@ -1048,6 +1048,11 @@ PromptSummary PreparedPrompt::summary() const {
                          .refusal_tag             = data_->refusal_tag};
 }
 
+std::span<const TokenId> PreparedPrompt::token_ids() const noexcept {
+    return data_ != nullptr ? std::span<const TokenId>(data_->token_ids)
+                            : std::span<const TokenId>{};
+}
+
 PromptPreparationStats PreparedPrompt::preparation_stats() const noexcept {
     if (data_ == nullptr) { return {}; }
     const PrepareStats& stats = data_->prepare;
