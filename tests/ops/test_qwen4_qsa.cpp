@@ -1167,13 +1167,15 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
 // Use this to place the 512th score exactly, including ties across equality chunks.
 // The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
 void selection_chunks(cudaStream_t stream) {
-    constexpr int width = 8, tile = 3, live = width - 1;
+    constexpr int width = 11, tile = 3, live = width - 1;
     std::vector<float> q(width * 512);
     for (int i = 0; i < width; ++i) q[i * 512 + i] = 1.0F;
     auto query = to_device_f32(q);
     auto valid = to_device_i32({live}), table_row = to_device_i32({0});
     DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
-    for (int pools : {513, 1025, 2049, 16385, 33337, 66067}) {
+    // Both sides of the register-tile and streaming capacity boundaries.
+    for (int pools :
+         {513, 1024, 1025, 2048, 2049, 4096, 4097, 8192, 8193, 16384, 16385, 33337, 66067}) {
         const int max_keys = 4 * pools + 3;
         const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
         std::vector<int> positions(width), table(pages), order(pools);
@@ -1188,18 +1190,26 @@ void selection_chunks(cudaStream_t stream) {
                 if (i <= 3) return int(j >= n - (510 + i));
                 if (i == 4) return int(j >= 32768 - 178);
                 if (i == 5) return int(j >= 65536 - 129);
-                return j % 3;
+                if (i == 6) return j % 3;
+                // A one-hot query preserves this ordering across the four
+                // heads. Resolve bins at several scales and with ties.
+                if (i == 7) return (j * 3011 + 17) % 4096;
+                if (i == 8) return (j / 17) % 113;
+                return (j * 5 + 13) % 32;
             };
             for (int j = 0; j < n; ++j) {
                 const int v       = value(j);
-                keys[j * 128 + i] = v == 0 ? 0 : v == 1 ? 0x3f80 : 0x4000;
+                keys[j * 128 + i] = i >= 7   ? static_cast<std::uint16_t>(0x3800 + v)
+                                    : v == 0 ? 0
+                                    : v == 1 ? 0x3f80
+                                             : 0x4000;
             }
             std::iota(order.begin(), order.end(), 0);
             std::partial_sort(
-                order.begin(), order.begin() + 512, order.begin() + n,
+                order.begin(), order.begin() + std::min(n, 512), order.begin() + n,
                 [&](int a, int b) { return value(a) == value(b) ? a < b : value(a) > value(b); });
             const auto take = [&](int j) { expected[i * words + j / 32] |= 1U << (j & 31); };
-            for (int j = 0; j < 512; ++j) take(order[j]);
+            for (int j = 0; j < std::min(n, 512); ++j) take(order[j]);
             if (end % 4 != 0) take(n);
         }
         auto pos = to_device_i32(positions), tables = to_device_i32(table),
@@ -1523,8 +1533,8 @@ int main(int argc, char** argv) {
             h.seed     = 5050 + total;
             cases.push_back(h);
         }
-        // One active row per pool group and short query tiles with an unused row.
-        for (const int width : {2, 3, 4}) {
+        // A short tile split into pairs or groups of four can end inside either group.
+        for (const int width : {2, 3, 4, 5, 7, 8}) {
             Case h;
             h.name     = "short_score_grid_" + std::to_string(width);
             h.width    = width;
@@ -1716,12 +1726,13 @@ int main(int argc, char** argv) {
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
-    // Short splits cross the 33- and 65-word boundaries. The long call also
-    // checks the result against the unchanged large-grid path.
+    // The short calls cross into words 33, 65 and 129. At L=16382 the first
+    // call counts one word per thread and the next counts two. Compare both
+    // against the same whole-row launch, including the partially filled tail.
     if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
         (only.empty() || only == "row_pairs"))
         for (const int heads : {16, 24})
-            for (const int L : {4223, 8191})
+            for (const int L : {4223, 8191, 16382})
                 failures +=
                     run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
                         ? 1
