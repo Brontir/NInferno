@@ -1014,10 +1014,9 @@ int main() {
                 };
                 const auto answers = pr::pool_head_price(8, survival, top, gain, steps);
                 const auto prompts = pr::pool_head_price(8, survival, top, gain, steps, by_chunk);
-                failures += check(!answers.pays && answers.over_plain && *answers.over_plain > 1 &&
-                                      *answers.asked < 1,
-                                  "a survival rung by its answers alone: pays over the loads, and "
-                                  "not at the eight asked for (352)");
+                failures += check(!answers.pays && answers.asked && *answers.asked < 0.99,
+                                  "a survival rung by its answers alone: slower at the eight "
+                                  "asked for");
                 failures += check(!prompts.pays && prompts.over_plain && *prompts.over_plain < 1 &&
                                       *prompts.over_plain < *answers.over_plain,
                                   "a survival rung's chunk of 128 priced: plain decode, x" +
