@@ -51,10 +51,12 @@ struct Iq2Signs : Base {
 #pragma unroll
             for (int i = 0; i < N; ++i) levels[i] = src[tid + i * Threads];
             auto* pairs = reinterpret_cast<uint2*>(table());
-            // The sign table has 128 entries.
-            if (kParity && tid < 128) {
-                const unsigned mask = tid | ((static_cast<unsigned>(__popc(tid)) & 1U) << 7);
-                pairs[512 + tid]    = make_uint2(signs(mask & 15U), signs(mask >> 4));
+            if constexpr (kParity) {
+                // The sign table has 128 entries.
+                if (Threads == 128 || tid < 128) {
+                    const unsigned mask = tid | ((static_cast<unsigned>(__popc(tid)) & 1U) << 7);
+                    pairs[512 + tid]    = make_uint2(signs(mask & 15U), signs(mask >> 4));
+                }
             }
 #pragma unroll
             for (int i = 0; i < N; ++i) {
@@ -100,10 +102,12 @@ __global__ __launch_bounds__(Iq2DownTile::kThreads,
 template <class Base>
 void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                     cudaStream_t stream) {
-    if (launch_step_gate<Iq2Signs<Base, StepGateTile::kThreads>>(stage, schedule, args, grid,
-                                                                 stream)) {
-        return;
+    using Gate = Iq2Signs<Base, StepGateTile::kThreads>;
+    // One K step in flight leaves the RTX 30 waiting for IQ2_XS's loads.
+    if constexpr (kStepGatePairs && Gate::kParity) {
+        if (launch_step_gate<Gate, true>(stage, schedule, args, grid, stream)) return;
     }
+    if (launch_step_gate<Gate>(stage, schedule, args, grid, stream)) return;
     if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
         const auto tile = schedule_info(schedule);
         if (tile.warps_m == Iq2DownTile::kWarpsM && tile.warps_k == Iq2DownTile::kWarpsK &&

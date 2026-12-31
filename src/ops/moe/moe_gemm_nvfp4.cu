@@ -58,7 +58,10 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
         return;
     }
 #endif
+#if NINFERNO_BUILD_ARCH < 120
+    // On an RTX 5090 it is 2 to 7 % slower than the general kernel from four columns on.
     if (launch_step_gate<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream)) return;
+#endif
     launch_moe<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream);
 }
 

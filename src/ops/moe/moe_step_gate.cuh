@@ -21,6 +21,10 @@ constexpr bool step_gate_fits(std::int64_t k, int rows) {
     return k > 0 && k % unit == 0 && rows > 0 && rows % StepGateTile::kRowsPerCta == 0;
 }
 
+// Two steps in flight gain 4 to 9 % on an RTX 3090 for the formats that ask for them, nothing on
+// an RTX 4090, and lose up to 15 % on an RTX 5090.
+inline constexpr bool kStepGatePairs = NINFERNO_BUILD_ARCH < 89;
+
 template <class Decoder, bool Relocated, bool Paired>
 __global__ __launch_bounds__(StepGateTile::kThreads, 2) void step_gate_up(GemmArgs a) {
     constexpr int kRun    = Decoder::kRun;
