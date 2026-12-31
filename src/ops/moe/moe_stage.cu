@@ -82,6 +82,25 @@ __device__ __forceinline__ int stage_prefix(int count, int* totals) {
     return count;
 }
 
+// What being routed by the cache's next call adds to an expert's heat: twice as much every
+// kExpertHeatHalf assignments, for the heats of all to fall by half against it.
+__device__ __forceinline__ float call_heat(const MoeDeviceCache& c) {
+    return exp2f(static_cast<float>(*c.routed) / kExpertHeatHalf);
+}
+
+// The end of an admitting call: its assignments are counted, and before a call's heat leaves a
+// float's range the heats are scaled down to begin again at one. Every thread of the CTA, after the
+// call's heats are written and it has read the count.
+__device__ __forceinline__ void count_call(const StageArgs& a, float heat) {
+    constexpr float kMost = 0x1p32F;
+    const bool scale      = 2 * heat > kMost;
+    if (scale) {
+        __syncthreads();
+        for (int e = threadIdx.x; e < a.experts; e += kStageThreads) { a.cache.heat[e] /= heat; }
+    }
+    if (threadIdx.x == 0) { *a.cache.routed = a.assignments + (scale ? 0 : *a.cache.routed); }
+}
+
 // A call of few assignments whose experts the cache holds, every one: nothing to place, nothing to
 // copy. A thread an assignment reads its expert's entries, all planes at once, and the CTA agrees;
 // an expert routed twice has two threads that write the same words. False, with nothing written,
@@ -95,10 +114,14 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
     for (int q = 0; q < kExpertPlanes; ++q) {
         entry[q] = takes && q < a.planes ? a.tables[q / 3][(q % 3) * a.experts + e] : nullptr;
     }
+    // A prefetch asks for experts no call has routed yet: it heats none.
+    const bool routed = a.out[0] != nullptr;
+    const float heat  = routed ? call_heat(a.cache) : 0.0F;
+    const float own   = first && routed ? a.cache.heat[e] : 0.0F;
     const bool missed = takes && !(entry[0] >= a.arena_begin && entry[0] < a.arena_end);
     if (__syncthreads_or(missed) != 0) return false;
+    if (first && routed) { a.cache.heat[e] = own + heat; }
     if (takes) {
-        a.cache.ref[a.cache.slot_of[e]] = 1;
 #pragma unroll
         for (int q = 0; q < kExpertPlanes; ++q) {
             if (q < a.planes && a.out[q / 3] != nullptr) {
@@ -106,6 +129,7 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
             }
         }
     }
+    if (routed) { count_call(a, heat); }
     if (a.stats != nullptr) {
         const int experts = __syncthreads_count(first);
         if (tid == 0) {
@@ -125,8 +149,10 @@ __device__ __forceinline__ bool stage_held(const StageArgs& a, bool first) {
 // and the copy plan.
 template <bool Independent, bool Admit = !Independent>
 __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) {
+    // In all under 32 KiB: a launch above it makes the SM share its memory out anew, which cost the
+    // calls around this one more than fewer copies saved (DECISIONS 344).
     __shared__ int s_expert[kStageMaxExperts]; // distinct routed experts, by expert id
-    __shared__ int s_miss[kStageMaxExperts];   // copy index; -1 held; -2 the CPU's; -3 in place;
+    __shared__ short s_miss[kStageMaxExperts]; // copy index; -1 held; -2 the CPU's; -3 in place;
                                                // -5 prestaged
     __shared__ std::uint8_t* s_dst[kStageMaxExperts];
     __shared__ int rows[kStageMaxExperts];    // a distinct expert's assignments
@@ -134,7 +160,8 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     __shared__ int s_cnt[kStageMaxExperts];   // expert -> its assignments in this call
     __shared__ short s_pos[kStageMaxExperts]; // expert -> its index in s_expert, or -1
     __shared__ int s_scan[kStageThreads / 32];
-    __shared__ int s_count, s_cpu_entries, s_missed, s_prestaged;
+    __shared__ short s_cold[Admit ? kStageMaxExperts : 1]; // the slots a miss may take, in order
+    __shared__ int s_count, s_cpu_entries, s_missed, s_prestaged, s_free;
     // A programmatic dependent (launch_stage): the copy kernel may be scheduled now; this call's
     // routing (a.ids) is read only after the producer's grid has finished.
     pdl::trigger_dependents();
@@ -188,7 +215,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             const auto* p   = a.tables[0][e];
             const bool held = p >= a.arena_begin && p < a.arena_end; // a slot is whole
             const int pre   = held || a.prestage_slot_of == nullptr ? -1 : a.prestage_slot_of[e];
-            s_miss[j]       = held ? -1 : pre >= 0 ? -5 : -4; // -4: missed, not yet placed
+            s_miss[j]       = static_cast<short>(held       ? -1
+                                                 : pre >= 0 ? -5
+                                                            : -4); // -4: missed, not yet placed
             if constexpr (Admit) { victim_of[j] = -1; }
             if constexpr (Independent) { order[j] = held || pre >= 0 ? 0 : rows[j]; }
             if (pre >= 0) {
@@ -197,12 +226,11 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             } else if (!held) {
                 atomicAdd(&s_missed, 1);
             }
-            if (held && c.slots > 0) c.ref[c.slot_of[e]] = 2; // routed now
         }
     }
     __syncthreads();
     if constexpr (Independent) {
-        // No CLOCK admission or CPU split. A miss can publish its own destination:
+        // No admission or CPU split. A miss can publish its own destination:
         // higher assignment count first, breaking ties by the increasing expert id of
         // the compact list. Non-misses have zero priority and consume no slot.
         for (int j = tid; j < s_count; j += kStageThreads) {
@@ -215,12 +243,49 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 rank += other > count || (other == count && i < j);
             }
             if (rank < a.staging_slots) {
-                s_miss[j] = rank;
+                s_miss[j] = static_cast<short>(rank);
                 s_dst[j]  = a.staging + static_cast<std::size_t>(rank) * a.slot_bytes;
             } else {
                 s_miss[j] = -3;
             }
         }
+    }
+    // The slots a call may take, coldest first: those of the experts it does not route. A slot no
+    // expert has taken yet is colder than any.
+    if constexpr (Admit) {
+        const bool routed = a.out[0] != nullptr;
+        const float heat  = routed ? call_heat(c) : 0.0F;
+        if (routed) {
+            for (int j = tid; j < s_count; j += kStageThreads) { c.heat[s_expert[j]] += heat; }
+        }
+        if (s_missed > 0) {
+            // Slot -> its expert's heat, where the misses are put in order afterwards.
+            int* const heat_of     = order;
+            constexpr float kTaken = INFINITY;
+            for (int sl = tid; sl < c.slots; sl += kStageThreads) {
+                const int e = c.expert_of[sl];
+                heat_of[sl] = __float_as_int(e < 0 ? -1.0F : s_pos[e] >= 0 ? kTaken : c.heat[e]);
+            }
+            __syncthreads();
+            int mine = 0;
+            for (int sl = tid; sl < c.slots; sl += kStageThreads) {
+                const float own = __int_as_float(heat_of[sl]);
+                if (own == kTaken) continue;
+                ++mine;
+                int rank = 0;
+#pragma unroll 8
+                for (int o = 0; o < c.slots; ++o) {
+                    const float other = __int_as_float(heat_of[o]);
+                    rank += other < own || (other == own && o < sl);
+                }
+                if (rank < s_missed) { s_cold[rank] = static_cast<short>(sl); }
+            }
+            const int up_to = stage_prefix(mine, s_scan);
+            if (tid == kStageThreads - 1) { s_free = up_to; }
+        }
+        __syncthreads(); // every thread has read the count
+        if (routed) { count_call(a, heat); }
+        __syncthreads();
     }
     if (tid == 0) {
         const int n = s_count, missed = s_missed;
@@ -257,36 +322,14 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 cpu_rows += rows[j];
                 ++cpu;
             }
-            // Where each copy goes: (device cache) the slot of the first expert the clock hand
-            // finds unreferenced and not routed by this call, whose entries go back to the bank and
-            // the newcomer's to the slot; else a staging slot; else nowhere (read in place).
-            int staged = 0;
-            const bool walk =
-                Admit && c.slots > 0 && a.assignments <= c.admit_assignments && missed > cpu;
-            int hand  = walk ? *c.hand : 0;
-            bool full = false;
+            // Where each copy goes: (device cache) the coldest slot left, whose expert's entries go
+            // back to the bank and the newcomer's to the slot; else a staging slot; else nowhere
+            // (read in place).
+            int staged = 0, taken = 0;
             for (int r = 0; r < missed; ++r) {
                 const int j = order[r];
                 if (s_miss[j] != -4) continue;
-                int victim = -1;
-                if (full) {
-                    // Once every slot is routed no later miss can be admitted. The
-                    // unsuccessful 2*S+1 probes advance the hand once modulo S.
-                    hand = hand + 1 == c.slots ? 0 : hand + 1;
-                } else if (walk) {
-                    for (int tries = 0; tries < 2 * c.slots + 1; ++tries) {
-                        const int sl = hand;
-                        hand         = hand + 1 == c.slots ? 0 : hand + 1;
-                        if (c.ref[sl] == 2) continue;
-                        if (c.ref[sl] == 1) {
-                            c.ref[sl] = 0;
-                            continue;
-                        }
-                        victim = sl;
-                        break;
-                    }
-                    full = victim < 0;
-                }
+                const int victim = Admit && taken < s_free ? s_cold[taken++] : -1;
                 if (victim < 0) {
                     if (staged >= a.staging_slots) {
                         if (a.fetch != nullptr) {
@@ -298,18 +341,15 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                         continue;
                     }
                     s_dst[j]  = a.staging + static_cast<std::size_t>(staged++) * a.slot_bytes;
-                    s_miss[j] = m++;
+                    s_miss[j] = static_cast<short>(m++);
                     continue;
                 }
-                // This slot is protected for the rest of the walk. Its table writes
-                // can run beside the writes for all other victims after the barrier.
+                // Its table writes can run beside those of all other victims after the barrier.
                 victim_of[j]       = victim;
                 std::uint8_t* slot = c.slot_base + static_cast<std::size_t>(victim) * c.slot_bytes;
-                c.ref[victim]      = 2;
                 s_dst[j]           = slot;
-                s_miss[j]          = m++;
+                s_miss[j]          = static_cast<short>(m++);
             }
-            if (walk) { *c.hand = hand; }
         }
         if (a.stats != nullptr) {
             // A call the cache admits from (decode, verify) apart from a wider one (prefill), whose
@@ -346,14 +386,6 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
     // Publish replacement tables before other threads gather call pointers.
     if constexpr (Admit) {
         if (c.slots > 0) { __syncthreads(); }
-    }
-    // The routed mark back to referenced, every distinct expert's slot (its own thread: distinct
-    // experts hold distinct slots).
-    if (c.slots > 0) {
-        for (int j = tid; j < n; j += blockDim.x) {
-            const int sl = c.slot_of[s_expert[j]];
-            if (sl >= 0 && c.ref[sl] == 2) c.ref[sl] = 1;
-        }
     }
     // The call's tables: a held expert keeps its entries, a copied one its destination's, a CPU
     // one the zero expert's (its GPU share of the sum is zero). The copy plan.
@@ -462,7 +494,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
 }
 
 // Wide call consuming a previously prestaged bank. With no staging destination
-// or CLOCK admission left, an uncovered expert stays at its original address.
+// or admission left, an uncovered expert stays at its original address.
 __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageArgs a) {
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
@@ -480,7 +512,6 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
         const auto* p   = a.tables[0][e];
         const bool held = p >= a.arena_begin && p < a.arena_end;
         const int sl    = held ? -1 : a.prestage_slot_of[e];
-        if (held && a.cache.slots > 0) { a.cache.ref[a.cache.slot_of[e]] = 1; }
         if (!held) ++missed;
         for (int q = 0; q < a.planes; ++q) {
             const int row   = (q % 3) * a.experts + e;

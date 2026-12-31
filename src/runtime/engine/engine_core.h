@@ -2404,17 +2404,14 @@ private:
                      idle.ring);
     }
 
-    // A request resumable from text: its prompt has no media and nothing it generated shapes its
-    // sampling past what the text says (presence and frequency penalties count generated tokens, a
-    // constraint its grammar state; a repetition penalty marks the prompt's tokens and the output's
-    // alike, so a prompt that holds the answer so far marks the same). A thinking budget counts in
-    // the request's own OutputSession, which the resumed request keeps (preempt_lease_victim), so
-    // it resumes where it was; preemptible() never takes a request whose control suffix is pending.
+    // A request resumable from text: its prompt has no media. What it generated shapes its answer
+    // in more ways than the text says, and the resumed request keeps them (preempt_lease_victim):
+    // the grammar state of a constraint and the count of a thinking budget, in the request's own
+    // RequestConstraint and OutputSession, and the tokens that presence and frequency penalties
+    // count. A repetition penalty marks the prompt's tokens and the output's alike. preemptible()
+    // never takes a request whose control suffix is pending.
     [[nodiscard]] bool resumable(const Request& request) const {
-        const ResolvedExecutionOptions& execution = request.options.execution;
-        return instance_.frontend.resumable(request.prompt) &&
-               execution.sampling.presence_penalty == 0.0F &&
-               execution.sampling.frequency_penalty == 0.0F && !request.options.constraint.compiled;
+        return instance_.frontend.resumable(request.prompt);
     }
 
     // A request that can leave its lane and resume: it kept its prompt, has budget beyond the
@@ -2449,6 +2446,8 @@ private:
         request->speculative_stats  = std::move(settled.speculative);
         request->prompt = instance_.frontend.continued(*request->preempt_source, request->generated);
         request->options.execution.requested_output_tokens = remaining;
+        request->options.execution.answered_tokens =
+            static_cast<std::uint32_t>(request->generated.size());
         request->budget.reset();
         request->sequence.reset();
         request->lane.reset();

@@ -2652,7 +2652,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         }
     };
     tiled(l, "staged");
-    // The device-side cache (MoeDeviceCache, CLOCK with fetch admission): banks contiguous in
+    // The device-side cache (MoeDeviceCache): banks contiguous in
     // mapped host memory, 12 slots; every call twice, the second finding experts the first
     // admitted. The slots and the tables must agree afterwards.
     {
@@ -2660,18 +2660,18 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         DeviceBuffer arena(static_cast<std::size_t>(slots) * slot_bytes);
         std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
         DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
-            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
+            heat(experts * sizeof(float)), routed(sizeof(int)),
             stats(8 * sizeof(unsigned long long)); // admitting calls, then wider ones
         slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
         expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
-        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
-        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(heat.p, 0, heat.bytes), "heat");
+        check(cudaMemset(routed.p, 0, routed.bytes), "routed");
         check(cudaMemset(stats.p, 0, stats.bytes), "stats");
         ops::MoeDeviceCache dc;
         dc.slot_of    = static_cast<int*>(slot_of.p);
         dc.expert_of  = static_cast<int*>(expert_of.p);
-        dc.ref        = static_cast<unsigned char*>(ref.p);
-        dc.hand       = static_cast<int*>(hand.p);
+        dc.heat       = static_cast<float*>(heat.p);
+        dc.routed     = static_cast<int*>(routed.p);
         dc.slots      = slots;
         dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
         dc.slot_bytes = slot_bytes;
@@ -2717,7 +2717,7 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                 const auto p  = plan_of(calls[i]);
                 const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
                 if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
-                    std::cerr << c.label << " clock cache pass " << pass << " T=" << calls[i].t
+                    std::cerr << c.label << " device cache pass " << pass << " T=" << calls[i].t
                               << (calls[i].w4a8 ? " W4A8" : "")
                               << ": bytes differ from the banks'\n";
                     ++failures;
@@ -2831,20 +2831,21 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             check(cudaMemcpy(after.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
         }
         if (after[2] != before[2] || after[1] == before[1]) {
-            std::cerr << c.label << " clock cache: a repeated call copied " << after[2] - before[2]
+            std::cerr << c.label << " device cache: a repeated call copied " << after[2] - before[2]
                       << " experts (want 0 of " << after[1] - before[1] << ")\n";
             ++failures;
         }
         // A call that finds all its experts held has a plan of its own (stage_held): the same
         // count.
         if (after[1] - before[1] != before[1] - start[1]) {
-            std::cerr << c.label << " clock cache: a repeated call counted " << after[1] - before[1]
-                      << " experts, the call " << before[1] - start[1] << "\n";
+            std::cerr << c.label << " device cache: a repeated call counted "
+                      << after[1] - before[1] << " experts, the call " << before[1] - start[1]
+                      << "\n";
             ++failures;
         }
         // An admitting call counts in words 0-3, never in a wider call's 4-7.
         if (after[0] != before[0] + 1 || after[4] != before[4] || after[5] != before[5]) {
-            std::cerr << c.label << " clock cache: a narrow call counted as "
+            std::cerr << c.label << " device cache: a narrow call counted as "
                       << after[0] - before[0] << " admitting and " << after[4] - before[4]
                       << " wider calls (want 1, 0)\n";
             ++failures;
@@ -2869,21 +2870,21 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                                static_cast<std::size_t>(sl) * slot_bytes;
             if (got_slot[static_cast<std::size_t>(e)] != sl ||
                 got_tables[static_cast<std::size_t>(e)] != want) {
-                std::cerr << c.label << " clock cache: slot " << sl << " and expert " << e
+                std::cerr << c.label << " device cache: slot " << sl << " and expert " << e
                           << " disagree\n";
                 ++failures;
             }
         }
         for (std::size_t e = 0; e < experts; ++e) {
             if (got_slot[e] < 0 && got_tables[e] != contiguous[e]) {
-                std::cerr << c.label << " clock cache: expert " << e
+                std::cerr << c.label << " device cache: expert " << e
                           << " is not held but its entry is not the bank's\n";
                 ++failures;
             }
         }
         const unsigned long long distinct = got_stats[1], copied = got_stats[2];
         if (held != slots || copied == 0) {
-            std::cerr << c.label << " clock cache: " << held << " slots used, " << copied << " of "
+            std::cerr << c.label << " device cache: " << held << " slots used, " << copied << " of "
                       << distinct << " experts copied (want every slot used and hits)\n";
             ++failures;
         }
@@ -2914,18 +2915,17 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         DeviceBuffer all_staging(experts * slot_bytes);
         std::vector<int> init_slot(experts, -1), init_expert(slots, -1);
         DeviceBuffer slot_of(experts * sizeof(int)), expert_of(slots * sizeof(int)),
-            ref(static_cast<std::size_t>(slots)), hand(sizeof(int)),
-            fetch_state(2 * sizeof(unsigned));
+            heat(experts * sizeof(float)), routed(sizeof(int)), fetch_state(2 * sizeof(unsigned));
         slot_of.copy_from_host(init_slot.data(), slot_of.bytes);
         expert_of.copy_from_host(init_expert.data(), expert_of.bytes);
-        check(cudaMemset(ref.p, 0, ref.bytes), "ref");
-        check(cudaMemset(hand.p, 0, hand.bytes), "hand");
+        check(cudaMemset(heat.p, 0, heat.bytes), "heat");
+        check(cudaMemset(routed.p, 0, routed.bytes), "routed");
         check(cudaMemset(fetch_state.p, 0, fetch_state.bytes), "fetch state");
         ops::MoeDeviceCache dc;
         dc.slot_of    = static_cast<int*>(slot_of.p);
         dc.expert_of  = static_cast<int*>(expert_of.p);
-        dc.ref        = static_cast<unsigned char*>(ref.p);
-        dc.hand       = static_cast<int*>(hand.p);
+        dc.heat       = static_cast<float*>(heat.p);
+        dc.routed     = static_cast<int*>(routed.p);
         dc.slots      = slots;
         dc.slot_base  = static_cast<std::uint8_t*>(arena.p);
         dc.slot_bytes = slot_bytes;
