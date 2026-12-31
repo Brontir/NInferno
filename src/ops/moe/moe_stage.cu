@@ -219,7 +219,11 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             s_miss[j]       = static_cast<short>(held       ? -1
                                                  : pre >= 0 ? -5
                                                             : -4); // -4: missed, not yet placed
-            if constexpr (Admit) { victim_of[j] = -1; }
+            if constexpr (Admit) {
+                victim_of[j] = -1;
+                // Only a miss participates in the priority order.
+                if (held || pre >= 0) { rows[j] = 0; }
+            }
             if constexpr (Independent) { order[j] = held || pre >= 0 ? 0 : rows[j]; }
             if (pre >= 0) {
                 s_dst[j] = a.prestage + static_cast<std::size_t>(pre) * a.slot_bytes;
@@ -267,17 +271,37 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 const int e = c.expert_of[sl];
                 heat_of[sl] = __float_as_int(e < 0 ? -1.0F : s_pos[e] >= 0 ? kTaken : c.heat[e]);
             }
+            // At most one partial tile. The padding cannot outrank any free slot.
+            constexpr int kTile = 16;
+            static_assert(kStageMaxExperts % kTile == 0);
+            if (tid < ((-c.slots) & (kTile - 1))) {
+                heat_of[c.slots + tid] = __float_as_int(kTaken);
+            }
             __syncthreads();
             int mine = 0;
             for (int sl = tid; sl < c.slots; sl += kStageThreads) {
                 const float own = __int_as_float(heat_of[sl]);
                 if (own == kTaken) continue;
                 ++mine;
+                // Only our tile straddles the boundary between the two tie rules.
+                const int base = sl & ~(kTile - 1);
                 int rank = 0;
-#pragma unroll 8
-                for (int o = 0; o < c.slots; ++o) {
-                    const float other = __int_as_float(heat_of[o]);
-                    rank += other < own || (other == own && o < sl);
+                for (int o = 0; o < base; o += kTile) {
+#pragma unroll
+                    for (int i = 0; i < kTile; ++i) {
+                        rank += __int_as_float(heat_of[o + i]) <= own;
+                    }
+                }
+#pragma unroll
+                for (int i = 0; i < kTile; ++i) {
+                    const float other = __int_as_float(heat_of[base + i]);
+                    rank += other < own || (other == own && base + i < sl);
+                }
+                for (int o = base + kTile; o < c.slots; o += kTile) {
+#pragma unroll
+                    for (int i = 0; i < kTile; ++i) {
+                        rank += __int_as_float(heat_of[o + i]) < own;
+                    }
                 }
                 if (rank < s_missed) { s_cold[rank] = static_cast<short>(sl); }
             }
@@ -286,6 +310,31 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
         __syncthreads(); // every thread has read the count
         if (routed) { count_call(a, heat); }
+        // With no CPU split, miss r takes cold slot r, then staging slot r - s_free.
+        // Equal counts keep expert ID order, as in the serial insertion below.
+        if (a.mailbox == nullptr && s_missed > 0) {
+            for (int j = tid; j < s_count; j += kStageThreads) {
+                const int count = rows[j];
+                if (!count) continue;
+                int rank = 0;
+#pragma unroll 8
+                for (int i = 0; i < s_count; ++i) {
+                    const int other = rows[i];
+                    rank += other > count || (other == count && i < j);
+                }
+                if (rank < s_free) {
+                    const int slot = s_cold[rank];
+                    victim_of[j]   = slot;
+                    s_dst[j]       = c.slot_base + static_cast<std::size_t>(slot) * c.slot_bytes;
+                } else if (rank - s_free < a.staging_slots) {
+                    s_dst[j] = a.staging + static_cast<std::size_t>(rank - s_free) * a.slot_bytes;
+                } else {
+                    s_miss[j] = -3;
+                    continue;
+                }
+                s_miss[j] = static_cast<short>(rank);
+            }
+        }
         __syncthreads();
     }
     if (tid == 0) {
@@ -298,6 +347,14 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 __trap();
             }
             m = min(missed, a.staging_slots);
+        } else if (Admit && a.mailbox == nullptr && missed > 0) {
+            const int taken = min(s_free, missed);
+            m               = taken + min(missed - taken, a.staging_slots);
+            if (a.fetch != nullptr && m < missed) {
+                printf("moe: a file-resident call misses more experts than %d slots\n",
+                       a.staging_slots);
+                __trap();
+            }
         } else if (missed > 0) {
             // The PCIe share of the misses, those with the most tokens first (Basalt's
             // bus_by_rows); the rest the CPU's when there is a pool, as many assignments as its
@@ -353,9 +410,9 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             }
         }
         if (a.stats != nullptr) {
-            // A call the cache admits from (decode, verify) apart from a wider one (prefill), whose
+            // A call the cache admits from (a decode's) apart from a prompt's wide one, whose
             // misses are not admitted and so are no measure of the cache.
-            unsigned long long* s = a.stats + (a.assignments <= c.admit_assignments ? 0 : 4);
+            unsigned long long* s = a.stats + (a.admits ? 0 : 4);
             s[0] += 1;
             s[1] += static_cast<unsigned long long>(n);
             s[2] += static_cast<unsigned long long>(missed - cpu + s_prestaged);
@@ -530,7 +587,7 @@ __global__ __launch_bounds__(kStageThreads) void consume_prestaged_kernel(StageA
         __shared__ int totals[kStageThreads / 32];
         const int counts = stage_prefix((missed << 16) | touched, totals);
         if (tid == kStageThreads - 1) {
-            auto* stats = a.stats + (a.assignments <= a.cache.admit_assignments ? 0 : 4);
+            auto* stats = a.stats + (a.admits ? 0 : 4);
             ++stats[0];
             stats[1] += counts & 0xffff;
             stats[2] += counts >> 16;
@@ -752,9 +809,7 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
     // Programmatic dependents where the device has them (sm_90+): each kernel lets its consumer
     // be scheduled at its start, so the plan, the copy and the expert GEMM after them do not each
     // wait out a launch (#1572).
-    const bool independent =
-        args.mailbox == nullptr &&
-        (args.cache.slots == 0 || args.assignments > args.cache.admit_assignments);
+    const bool independent = args.mailbox == nullptr && (args.cache.slots == 0 || !args.admits);
     if (independent && args.prestage != nullptr && args.prestage_slot_of != nullptr &&
         args.staging_slots == 0 && args.fetch == nullptr && args.out[0] != nullptr &&
         args.out[1] != nullptr) {
@@ -762,7 +817,7 @@ void launch_stage(const StageArgs& args, int sms, bool pdl, cudaStream_t stream)
                                consume_prestaged_kernel, args));
         return;
     }
-    const bool admit = args.cache.slots > 0 && args.assignments <= args.cache.admit_assignments;
+    const bool admit = args.cache.slots > 0 && args.admits;
     const auto plan  = independent ? stage_plan_kernel<true>
                        : admit     ? stage_plan_kernel<false, true>
                                    : stage_plan_kernel<false, false>;

@@ -154,6 +154,27 @@ private:
     std::map<std::string, Kept> alone_;
 };
 
+// What the memory of a start is laid out by besides its drafter: the KV codec, the sliding rings'
+// one, the recurrent state and the prompt chunk. The choice takes them for a drafter; plain decode
+// that serves in its place takes its own (#2376). Unset: the options' stand.
+struct PlainAxes {
+    std::optional<KvCacheStorage> kv;
+    std::optional<KvCacheStorage> ring;
+    std::optional<RecurrentStateStorage> state;
+    std::optional<std::uint32_t> chunk; // with the two below, as StartAxes has them
+    bool chunk_by_speed               = false;
+    std::uint32_t chunk_narrowed_from = 0;
+
+    [[nodiscard]] bool operator==(const PlainAxes&) const = default;
+};
+
+// The options with those axes; the axes `options` have now, to go back to; and whether `axes` would
+// change any of them.
+void apply_plain_axes(EngineOptions& options, const PlainAxes& axes);
+[[nodiscard]] PlainAxes plain_axes_of(const EngineOptions& options);
+[[nodiscard]] bool plain_axes_differ(const EngineOptions& options,
+                                     const std::optional<PlainAxes>& axes);
+
 // What was asked for: --spec auto (`automatic`), else the explicit settings (backend None: --spec
 // none). `thinking` the server's thinking default, `per_request` --spec-select per request.
 struct SpeculationAsk {
@@ -167,6 +188,9 @@ struct SpeculationAsk {
     // An explicit --spec without --draft-tokens: the depth the model's profile runs that backend
     // with on this GPU, else product::default_draft_tokens (ServeOptions::draft_tokens_from_model).
     bool depth_from_profile = false;
+    // --spec auto at a choice that drafts: what plain decode runs where it serves in the drafter's
+    // place (StartAxes::plain).
+    std::optional<PlainAxes> plain;
 };
 
 // Whether the converter would add its default proposal head to the target (convert::
