@@ -15,6 +15,9 @@ struct ResolvedExecutionOptions {
     bool allow_prefix_reuse               = true;
     ThinkingControlOptions thinking;
     std::optional<RequestSpeculation> speculation;
+    // How many tokens at the end of the prompt are the answer's own, written before it left its
+    // lane: presence and frequency penalties count them.
+    std::uint32_t answered_tokens = 0;
     // Whether the Engine can take the request off its lane and resume its answer from the text
     // (EngineCore::resumable).
     bool resumable = true;
