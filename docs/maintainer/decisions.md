@@ -14565,3 +14565,26 @@ The same with UD-IQ2_XXS on the RTX 3060, 58 % held: +0.3 % with one chat (172.9
 **Counted and not built.** Computing the held experts beside the copies: it hides 12 us in the quarter of the calls that copy and costs every call another launch, 3 us each way.
 
 **What would reverse it.** A load on which it misses more than the CLOCK did, beyond Gemma's 1 % above.
+
+## 349. No copy of experts that a prompt's call started runs into the next round (31.12, #2359)
+
+**Seen.** Qwen4 35B UD-IQ2_XXS with its MTP block, `--expert-offload 5000`, four requests at a time that repeat their context, RTX 4070 Ti and 4060 Ti: the first round after a prompt's call that checked copied text for three requests (48 rows) came back with a NaN. Without the offload all 48 requests were answered, and with `--ngram-draft-tokens 0` too.
+
+**Cause.** In a prompt's call each layer starts to copy the next layer's missing experts into the staging, on a stream of their own (`ops::MoePrestage`, #1578), and the next layer's call waits for them. The target's last layer started them for the MTP block. A prompt leaves only keys in Qwen's block and computes no experts there, so no call took the copies. A round is a recorded graph and waits for none. A call of more than 256 assignments, 32 rows of Qwen4, puts nothing into the cache's slots and stages all its misses: it read them while the copies wrote over them.
+
+A lab build found such a copy still running in all seven rounds that followed a prompt's call; the seventh gave the NaN. With a wait before the round 45 requests were answered and none failed, 39 copies waited for.
+
+**Decision.**
+- The loader says how many of the last layers compute no experts in a prompt's call (`ExpertCache`, `keys_only`), and no copies are started for them.
+- `ExpertCache::between_rounds`, which every plain, MTP and DFlash launch calls first, has the round wait for copies that are still pending. A prompt's call can leave some: one that ends early, or NemoChonk's for a request without the drafter.
+
+| Family | Its drafter's block in the cache | `keys_only` |
+|---|---|---:|
+| Qwen3.5, 3.6 and Qwen4 with MTP | leaves keys | 1 |
+| Mistral 5 Nano (NemoChonk) with MTP | computes its experts over every chunk, right after the target | 0 |
+| Nemotron 3.5 | its MTP head is a file of its own, its experts stay on the Device | 0 |
+| Gemma 4, Inkling 2, the dense family's mixtures | none | 0 |
+
+**Checked.** The same server, repaired: 37 and 39 requests at four and two at a time until the time limit and 48 of 48 at one, none failed. `ninferno_moe_test --part cache` holds the copies behind a host function and asks whether a round waits; it fails without the repair.
+
+**Which versions.** Master since #1580. No release up to v0.1.0-beta.3 has the offload.

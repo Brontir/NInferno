@@ -56,15 +56,19 @@ public:
     // file (artifact::Residency::Remote, #1574) has its misses read from there (ExpertFetch).
     // `relu2` / `relu2_clamp`: the experts' activation for the CPU pool (ops::host_moe::Layer);
     // the default is SwiGLU.
-    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu = false,
-                const artifact::MaterializedArtifact* backing = nullptr, bool relu2 = false,
-                float relu2_clamp = 0.0F);
+    // `keys_only`: the last ones, in whose blocks a prompt leaves keys and computes no experts
+    // (Qwen's MTP block): no copies are started for them ahead.
+    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only, std::size_t bytes,
+                bool cpu = false, const artifact::MaterializedArtifact* backing = nullptr,
+                bool relu2 = false, float relu2_clamp = 0.0F);
     ~ExpertCache();
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
 
-    // Between two rounds on the stream the rounds run on: every 64 rounds a snapshot of the
-    // staging counters (report(), describe()), logged every 1024. Never waits for the device.
+    // Between two rounds on the stream the rounds run on: a round's graph waits for no prestaged
+    // copies (ops::MoePrestage), so any that a prompt call left on their way land first. Every 64
+    // rounds a snapshot of the staging counters (report(), describe()), logged every 1024. Never
+    // waits for the device.
     void between_rounds(cudaStream_t stream);
 
     // Device memory of the cache for the time of one prompt call (#2335): `bytes` of it, or an
