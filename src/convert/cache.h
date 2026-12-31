@@ -64,7 +64,9 @@ namespace ninferno::convert {
 //    which no start could read): only artifacts from a GGUF with such a layer are converted again.
 // 16: generation_config.json keeps a GGUF's suppress_tokens: only artifacts of Gemma 4 12B, the one
 //    model whose files have the key, from a GGUF are converted again.
-inline constexpr int kCacheRevision = 16;
+// 17: a Gemma 4 text model with a BF16 embedding keeps it once for the output head too: only
+//    artifacts that hold the two apart are converted again.
+inline constexpr int kCacheRevision = 17;
 
 // The epoch of the cached conversions: the newest revision whose artifacts an older release would
 // misread. An older release serves an artifact stamped at or above its own revision as it is, so
