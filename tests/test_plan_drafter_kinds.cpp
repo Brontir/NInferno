@@ -904,10 +904,19 @@ void test_drafter_kind_under_offload() {
         const auto planned = pr::plan_model(moe, inputs).speculation.engine;
         check(unpriced && served && bounds(unpriced->engine) != bounds(served->engine),
               "the misses move the load bounds of this start");
+        const auto told = [&](const ninferno::SpeculativeOptions& of) {
+            std::string out = std::to_string(static_cast<int>(of.backend)) + ":" +
+                              std::to_string(of.draft_tokens);
+            for (const auto& [lanes, depth] : bounds(of)) {
+                out += " " + std::to_string(lanes) + ":" + std::to_string(depth);
+            }
+            return out;
+        };
         check(served && planned.backend == served->engine.backend &&
                   planned.draft_tokens == served->engine.draft_tokens &&
                   bounds(planned) == bounds(served->engine),
-              "the plan reports the speculation that its start runs");
+              "the plan reports the speculation that its start runs: " + told(planned) + ", not " +
+                  (served ? told(served->engine) : "none"));
     }
 }
 
