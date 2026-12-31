@@ -196,7 +196,8 @@ bool skip_download(PlannedDrafter& d, const AttachOptions& options) {
 // A GGUF drafter's metadata as the checkpoint config llama.cpp converted it from, and its
 // tokenizer's fingerprint, from the file's first bytes: a drafter the target refuses is never
 // downloaded whole. False when the mapping needs tensor bytes the head does not hold.
-bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Json& config,
+bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options,
+                      const std::vector<std::uint64_t>& pruned, Json& config,
                       std::string& fingerprint, std::string& commit, std::string& file) {
     const GgufHeader header = fetch_gguf_header(d.decl.repo, drafter_fetch(d, options));
     commit                  = header.commit;
@@ -213,7 +214,7 @@ bool gguf_head_config(const PlannedDrafter& d, const AttachOptions& options, Jso
     }
     const auto rebuilt = gguf_frontend_resources(header.file);
     if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
-        fingerprint = spec::vocab_fingerprint_text(it->second).value;
+        fingerprint = spec::vocab_fingerprint_text(it->second, pruned).value;
     }
     return true;
 }
@@ -230,7 +231,9 @@ std::optional<fs::path> local_drafter(const PlannedDrafter& d) {
 // A drafter's config.json (and tokenizer.json's fingerprint when it has one), never its weights:
 // a hub repository's two small files, a GGUF drafter's metadata read as the checkpoint config
 // llama.cpp converted it from (the file's first bytes), a local checkpoint's or GGUF's own.
-void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& config,
+// The fingerprint is the one to compare with a target of these pruned tokens.
+void read_drafter_config(PlannedDrafter& d, const AttachOptions& options,
+                         const std::vector<std::uint64_t>& pruned, Json& config,
                          std::string& fingerprint) {
     if (const auto local = local_drafter(d)) {
         if (fs::is_directory(*local)) {
@@ -240,14 +243,14 @@ void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& 
             }
             config = Json::parse(read_file(*local / "config.json"));
             if (fs::exists(*local / "tokenizer.json")) {
-                fingerprint = spec::vocab_fingerprint_file(*local / "tokenizer.json").value;
+                fingerprint = spec::vocab_fingerprint_file(*local / "tokenizer.json", pruned).value;
             }
         } else {
             const Checkpoint gguf(*local);
             config = Json::parse(gguf.config().dump());
             if (const auto it = gguf.rebuilt_resources().find("tokenizer.json");
                 it != gguf.rebuilt_resources().end()) {
-                fingerprint = spec::vocab_fingerprint_text(it->second).value;
+                fingerprint = spec::vocab_fingerprint_text(it->second, pruned).value;
             }
         }
         d.checks.clear();
@@ -256,7 +259,7 @@ void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& 
     }
     if (!d.decl.gguf.empty()) {
         std::string file;
-        if (!gguf_head_config(d, options, config, fingerprint, d.commit, file)) {
+        if (!gguf_head_config(d, options, pruned, config, fingerprint, d.commit, file)) {
             const auto fetched = fetch_model(d.decl.repo, drafter_fetch(d, options));
             d.commit           = fetched.commit;
             file               = fetched.model.filename().string();
@@ -264,7 +267,7 @@ void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& 
             config = Json::parse(gguf.config().dump());
             if (const auto it = gguf.rebuilt_resources().find("tokenizer.json");
                 it != gguf.rebuilt_resources().end()) {
-                fingerprint = spec::vocab_fingerprint_text(it->second).value;
+                fingerprint = spec::vocab_fingerprint_text(it->second, pruned).value;
             }
         }
         d.checks.clear();
@@ -287,7 +290,7 @@ void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& 
     }
     config = Json::parse(read_file(small.snapshot / "config.json"));
     if (fs::exists(small.snapshot / "tokenizer.json")) {
-        fingerprint = spec::vocab_fingerprint_file(small.snapshot / "tokenizer.json").value;
+        fingerprint = spec::vocab_fingerprint_file(small.snapshot / "tokenizer.json", pruned).value;
     }
     d.checks.clear();
 }
@@ -298,7 +301,7 @@ void read_drafter_config(PlannedDrafter& d, const AttachOptions& options, Json& 
 void check_remote(const DrafterTarget& target, PlannedDrafter& d, const AttachOptions& options) {
     Json config;
     std::string fingerprint;
-    read_drafter_config(d, options, config, fingerprint);
+    read_drafter_config(d, options, target.pruned_tokens, config, fingerprint);
     if (d.named) {
         check_named_drafter_config(target, config, fingerprint, d);
     } else {
@@ -468,6 +471,7 @@ nlohmann::json DrafterPlan::to_json() const {
                   {"num_hidden_layers", target.geometry.num_hidden_layers},
                   {"vocab_size", target.geometry.vocab_size},
                   {"vocab_fingerprint", target.fingerprint},
+                  {"pruned_tokens", target.pruned_tokens},
                   {"builtin_mtp", target.builtin_mtp},
                   {"gguf_source", target.gguf_source},
                   {"gguf_mapper", target.gguf_mapper}}},
@@ -569,7 +573,9 @@ DrafterTarget describe_checkpoint(const fs::path& dir, std::string repo) {
         (is_qwen3_5_architecture(t.architecture) || is_qwen4_architecture(t.architecture)) &&
         checkpoint_mtp(dir, config);
     if (fs::exists(dir / "tokenizer.json")) {
-        t.fingerprint = spec::vocab_fingerprint_file(dir / "tokenizer.json").value;
+        const auto fp   = spec::vocab_fingerprint_file(dir / "tokenizer.json");
+        t.fingerprint   = fp.value;
+        t.pruned_tokens = fp.pruned;
     }
     if (fs::exists(dir / kDeclarationFile)) {
         t.declaration = Json::parse(read_file(dir / kDeclarationFile));
@@ -599,7 +605,10 @@ DrafterTarget describe_artifact(const fs::path& path, std::string repo) {
     t.layer_visits               = layer_visits(scope);
     t.sliding_window             = spec::json_unsigned(scope, "sliding_window");
     t.builtin_mtp                = components.contains("mtp");
-    if (const auto fp = spec::artifact_vocab_fingerprint(path)) { t.fingerprint = fp->value; }
+    if (const auto fp = spec::artifact_vocab_fingerprint(path)) {
+        t.fingerprint   = fp->value;
+        t.pruned_tokens = fp->pruned;
+    }
     // Converted from a GGUF: the mapping records its version, or (before the versions) the source
     // path is a .gguf file (a directory of GGUF shards is not told apart; describe_gguf_artifact
     // and reused_target know it).
@@ -672,7 +681,9 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
         // another shape, only its choices for the MTP layers carry over (Registry::nearest).
         bool mtp_only = false;
         if (!found) {
-            found = registry.nearest(t.engine, t.geometry, t.fingerprint, t.builtin_mtp);
+            found = registry.nearest(t.engine, t.geometry,
+                                     t.pruned_tokens.empty() ? t.fingerprint : std::string(),
+                                     t.builtin_mtp);
             if (found) {
                 plan.matched_by = "similar";
                 mtp_only        = !fits_geometry(found->geometry, t.geometry);
@@ -752,7 +763,7 @@ DrafterPlan plan_drafters(DrafterTarget target, const spec::Registry& registry) 
                                  t.engine);
         }
         if (!entry->vocab_fingerprint.empty() && !t.fingerprint.empty() &&
-            entry->vocab_fingerprint != t.fingerprint) {
+            t.pruned_tokens.empty() && entry->vocab_fingerprint != t.fingerprint) {
             plan.notes.push_back("the target's vocabulary " + t.fingerprint + " is not the entry's " +
                                  entry->vocab_fingerprint +
                                  ": every drafter is checked against the target's own");
@@ -1140,7 +1151,7 @@ PlannedDrafter check_named_drafter(const DrafterTarget& target, const NamedDraft
     options.fetch = fetch;
     Json config;
     std::string fingerprint;
-    read_drafter_config(d, options, config, fingerprint);
+    read_drafter_config(d, options, target.pruned_tokens, config, fingerprint);
     check_named_drafter_config(target, config, fingerprint, d, registry);
     return d;
 }
@@ -1159,27 +1170,29 @@ std::string drafter_weights_identity(const std::string& repo, const std::string&
     return {};
 }
 
-std::string hub_vocab_fingerprint(const std::string& spec, const std::string& quant, bool gguf,
-                                  const std::vector<std::string>& base_models,
-                                  const FetchOptions& fetch) {
-    const auto own_tokenizer = [&](const std::string& at) -> std::string {
+spec::VocabFingerprint hub_vocab_fingerprint(const std::string& spec, const std::string& quant,
+                                             bool gguf, const std::vector<std::string>& base_models,
+                                             const FetchOptions& fetch) {
+    const auto own_tokenizer = [&](const std::string& at) -> spec::VocabFingerprint {
         auto small    = fetch;
         small.include = {"config.json", "tokenizer.json"};
         small.quant.clear();
         const auto fetched = fetch_model(at, small);
         if (!fs::exists(fetched.snapshot / "tokenizer.json")) { return {}; }
-        return spec::vocab_fingerprint_file(fetched.snapshot / "tokenizer.json").value;
+        return spec::vocab_fingerprint_file(fetched.snapshot / "tokenizer.json");
     };
     try {
         if (!gguf) { return own_tokenizer(spec); }
         if (!base_models.empty()) {
-            if (auto base = own_tokenizer(base_models.front()); !base.empty()) { return base; }
+            if (auto base = own_tokenizer(base_models.front()); !base.value.empty()) {
+                return base;
+            }
         }
         auto at  = fetch;
         at.quant = quant;
         const auto rebuilt = gguf_frontend_resources(fetch_gguf_header(spec, at).file);
         if (const auto it = rebuilt.files.find("tokenizer.json"); it != rebuilt.files.end()) {
-            return spec::vocab_fingerprint_text(it->second).value;
+            return spec::vocab_fingerprint_text(it->second);
         }
     } catch (const std::exception&) {}
     return {};
@@ -1612,7 +1625,8 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
                     d.checks.push_back(
                         "note given for a model the dense engine was not validated on");
                 }
-                const auto fp = spec::artifact_vocab_fingerprint(local->second);
+                const auto fp =
+                    spec::artifact_vocab_fingerprint(local->second, plan.target.pruned_tokens);
                 check_drafter(plan.target, artifact_config(local->second), fp ? fp->value : "", d);
                 if (!d.compatible) {
                     d.status = "incompatible: " + d.reason;
@@ -1765,7 +1779,8 @@ DrafterPlan attach_drafters(DrafterPlan plan, const fs::path& target_artifact,
             }
             d.artifact    = fs::absolute(convert_options.out).string(); // as a local drafter's
             d.artifact_id = spec::artifact_id_hex(convert_options.out);
-            if (const auto fp = spec::artifact_vocab_fingerprint(convert_options.out);
+            if (const auto fp = spec::artifact_vocab_fingerprint(convert_options.out,
+                                                                 plan.target.pruned_tokens);
                 fp && !plan.target.fingerprint.empty()) {
                 if (fp->value != plan.target.fingerprint) {
                     d.compatible = false;
@@ -1874,7 +1889,7 @@ PlannedDrafter check_attached(const DrafterPlan& plan, const Json& entry, const 
         d.taps_only   = true;
         d.unvalidated = false; // attached once: the engine runs it
     }
-    const auto fp = spec::artifact_vocab_fingerprint(drafter);
+    const auto fp = spec::artifact_vocab_fingerprint(drafter, plan.target.pruned_tokens);
     check_drafter(plan.target, artifact_config(drafter), fp ? fp->value : "", d);
     return d;
 }
@@ -2108,6 +2123,10 @@ ManifestState read_manifest_state(const fs::path& artifact) {
                 state.bundle_failed = state.bundle_planned;
             }
             if (waiting.starts_with("failed")) { state.failed = true; }
+            // Refused for its vocabulary by a build that did not know the target's pruned tokens.
+            if (status.starts_with("incompatible") && !target.contains("pruned_tokens")) {
+                state.registry_current = false;
+            }
             if (status.starts_with("not in the artifact")) { state.missing_companion = true; }
             if (status == kSkippedDownload || waiting == kSkippedDownload) {
                 state.download_skipped = true;
