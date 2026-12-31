@@ -14,6 +14,7 @@
 #include <cuda_bf16.h>
 
 #include <cuda_runtime.h>
+#include <math_constants.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -261,7 +262,7 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         if (s_missed > 0) {
             // Slot -> its expert's heat, where the misses are put in order afterwards.
             int* const heat_of     = order;
-            constexpr float kTaken = INFINITY;
+            const float kTaken     = CUDART_INF_F;
             for (int sl = tid; sl < c.slots; sl += kStageThreads) {
                 const int e = c.expert_of[sl];
                 heat_of[sl] = __float_as_int(e < 0 ? -1.0F : s_pos[e] >= 0 ? kTaken : c.heat[e]);
