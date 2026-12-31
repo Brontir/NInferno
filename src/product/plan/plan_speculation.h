@@ -67,6 +67,7 @@ struct PlannedTarget {
     // The vocabulary fingerprint its conversion will carry (convert::hub_vocab_fingerprint; ""
     // unread): a drafter's tokenizer is compared with it, not only its vocabulary size.
     std::string vocab_fingerprint;
+    std::vector<std::uint64_t> pruned_tokens; // convert::DrafterTarget::pruned_tokens
 };
 
 // The target as the converter's drafter plan sees it (convert::describe_checkpoint and
