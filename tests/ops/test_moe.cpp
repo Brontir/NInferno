@@ -4555,6 +4555,27 @@ int main(int argc, char** argv) {
                 iq.down    = QType::GGML_IQ3_XXS;
                 failures += check_w4a8(iq, 113U, {17, 96});
                 failures += check_relocation(iq, 121U, {1, 4, 17});
+                // IQ2_XS short Down keeps the exact K order of the generic
+                // two-subtile reference. Also exercise its relocated launch.
+                for (int k : {256, 512, 768}) {
+                    Case xs         = q;
+                    xs.label        = "IQ2_XS short down K=" + std::to_string(k);
+                    xs.epilogue     = ops::MoeEpilogue::Store;
+                    xs.gate_up      = QType::GGML_IQ2_XXS;
+                    xs.up           = QType::GGML_IQ2_XS;
+                    xs.down         = QType::GGML_IQ2_XS;
+                    xs.hidden       = 1024;
+                    xs.inter        = k;
+                    xs.experts      = 64;
+                    xs.shared_gate  = false;
+                    xs.shared_inter = 0;
+                    xs.expert_bias  = false;
+                    failures += check_iq3_block(xs, 1993U);
+                    if (k == 512) {
+                        failures += check_relocation(xs, 1997U, {1, 3, 4, 8, 17},
+                                                     "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                    }
+                }
                 // The 1-bit i-quants (UD-IQ1 mixes): 8g +- 1 int8 codes, a scale per 32 values
                 // (IQ1_S) or per 16 (IQ1_M).
                 Case i1    = q;
