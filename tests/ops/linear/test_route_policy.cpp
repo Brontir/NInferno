@@ -430,10 +430,16 @@ void check_volta_bf16_verify() {
             fail(at + ": a prefill takes the verify's route");
         }
     }
+    // Past that the tiled route has it, in a build that carries one (CUTLASS): a prefill's answer
+    // tells.
     for (const auto& [n, tokens] : {std::pair{2048, 64}, std::pair{8192, 48}, std::pair{128, 65}}) {
-        const auto verify = generic::route_answer_query(d, QType::BF16, LinearPolicy::A16Only,
-                                                        generic::Epilogue::Store, n, 2048, tokens);
-        if (!verify || generic::route_name(verify->route).starts_with("rmma")) {
+        const auto answer = [&, n = n, tokens = tokens](bool prefill) {
+            return generic::route_answer_query(d, QType::BF16, LinearPolicy::A16Only,
+                                               generic::Epilogue::Store, n, 2048, tokens, prefill);
+        };
+        const auto verify = answer(false), prefill = answer(true);
+        if (prefill && prefill->route.family == generic::Family::TiledMma &&
+            !(verify && verify->route.family == generic::Family::TiledMma)) {
             fail("gv100 bf16 " + std::to_string(n) + "x2048 T=" + std::to_string(tokens) +
                  ": the register MMA keeps a call that the tiled route ends first");
         }
