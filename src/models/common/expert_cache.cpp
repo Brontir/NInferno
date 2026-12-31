@@ -31,7 +31,8 @@ std::size_t aligned(std::size_t b) { return (b + 255) & ~std::size_t(255); }
 
 } // namespace
 
-ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu_asked,
+ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only,
+                         std::size_t bytes, bool cpu_asked,
                          const artifact::MaterializedArtifact* backing, bool relu2,
                          float relu2_clamp) {
     if (layers.empty()) { throw std::invalid_argument("expert cache: no MoE layer"); }
@@ -320,26 +321,28 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
         prestage_.fork       = prestage_events_[0];
         prestage_.join       = prestage_events_[1];
         prestage_.stream     = prestage_stream_;
+        // None for a block that computes no experts in a prompt's call: nobody would take the
+        // copies, and the next round's graph would read the staging while they write it.
+        const std::size_t computed = layers_.size() - std::min(keys_only, layers_.size());
         for (std::size_t i = 0; i < layers_.size(); ++i) {
             auto* w          = layers_[i].weights;
             w->prestage      = &prestage_;
-            w->prestage_next = i + 1 < layers_.size() ? layers_[i + 1].weights : nullptr;
+            w->prestage_next = i + 1 < computed ? layers_[i + 1].weights : nullptr;
         }
     }
     // The device-side cache (ops::MoeDeviceCache): a staged call admits the misses it copies,
-    // CLOCK picks the slot.
+    // the coldest expert's slot takes them.
     if (slot_count_ > 0) {
-        std::size_t ints = 0, bytes = 0;
+        std::size_t ints = 0;
         for (const auto& l : layers_) {
             ints += static_cast<std::size_t>(l.experts) + l.expert_of.size() + 1;
-            bytes += l.expert_of.size();
         }
-        clock_ints_  = DeviceBuffer(ints * sizeof(int));
-        clock_bytes_ = DeviceBuffer(std::max<std::size_t>(bytes, 1));
-        CUDA_CHECK(cudaMemset(clock_bytes_.p, 0, clock_bytes_.bytes));
+        books_ = DeviceBuffer(ints * sizeof(int));
+        heat_  = DeviceBuffer(expert_count_ * sizeof(float));
+        CUDA_CHECK(cudaMemset(heat_.p, 0, heat_.bytes));
         dev_caches_.reserve(layers_.size());
-        auto* ip = static_cast<int*>(clock_ints_.p);
-        auto* bp = static_cast<unsigned char*>(clock_bytes_.p);
+        auto* ip   = static_cast<int*>(books_.p);
+        auto* heat = static_cast<float*>(heat_.p);
         for (auto& l : layers_) {
             ops::MoeDeviceCache c;
             c.slots   = static_cast<int>(l.expert_of.size());
@@ -351,11 +354,11 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes
             CUDA_CHECK(cudaMemcpy(ip, l.expert_of.data(), l.expert_of.size() * sizeof(int),
                                   cudaMemcpyHostToDevice));
             ip += l.expert_of.size();
-            c.hand = ip;
+            c.routed = ip;
             CUDA_CHECK(cudaMemset(ip, 0, sizeof(int)));
             ip += 1;
-            c.ref = bp;
-            bp += l.expert_of.size();
+            c.heat = heat;
+            heat += l.experts;
             c.slot_base  = l.slot_base;
             c.slot_bytes = l.slot.bytes;
             std::ranges::copy(l.bank, c.bank);
@@ -520,6 +523,11 @@ void ExpertCache::take_back(cudaStream_t stream) {
 
 void ExpertCache::between_rounds(cudaStream_t stream) {
     if (stats_host_ == nullptr) { return; } // no call is staged (place_banks)
+    if (prestage_.pending != nullptr) {
+        // A prompt call that ended early, or one of a request without the drafter.
+        CUDA_CHECK(cudaStreamWaitEvent(stream, prestage_.join, 0));
+        prestage_.pending = nullptr;
+    }
     ++round_;
     // The counters' snapshot (32 bytes) every 64 rounds, so /metrics is current on a fresh
     // server too; describe() logs it every 1024, 40 rounds after a snapshot has landed.

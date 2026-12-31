@@ -8,10 +8,11 @@
 // are data, so a captured graph follows them.
 //
 // The cache lives on the device (ops::MoeDeviceCache): a staged call (ops/moe/moe_stage.cu)
-// copies each missed expert over PCIe straight into the slot a CLOCK hand frees and rewrites its
-// table entries, so a miss crosses the bus once and no host decision sits between rounds (CLOCK
-// with this fetch admission held 83 % of a call's experts where Strata's host rule held 75 %,
-// +11..29 % tok/s on RTX 3060/3090/4090/5090). Misses beyond the cache's slots (prefill) go to
+// copies each missed expert over PCIe straight into the slot of the coldest expert it does not
+// route and rewrites its table entries, so a miss crosses the bus once and no host decision sits
+// between rounds (with a CLOCK's hand for the choice this fetch admission held 83 % of a call's
+// experts where Strata's host rule held 75 %, +11..29 % tok/s on RTX 3060/3090/4090/5090; by heat
+// 4 to 17 % fewer are missed, decision 344). Misses beyond the cache's slots (prefill) go to
 // staging slots; with `cpu`, the CPU computes a share of them (ops/host_moe). Where an expert is
 // read from changes no arithmetic: without the CPU the output is the same bytes as with every
 // expert in Device memory.
@@ -55,15 +56,19 @@ public:
     // file (artifact::Residency::Remote, #1574) has its misses read from there (ExpertFetch).
     // `relu2` / `relu2_clamp`: the experts' activation for the CPU pool (ops::host_moe::Layer);
     // the default is SwiGLU.
-    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t bytes, bool cpu = false,
-                const artifact::MaterializedArtifact* backing = nullptr, bool relu2 = false,
-                float relu2_clamp = 0.0F);
+    // `keys_only`: the last ones, in whose blocks a prompt leaves keys and computes no experts
+    // (Qwen's MTP block): no copies are started for them ahead.
+    ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only, std::size_t bytes,
+                bool cpu = false, const artifact::MaterializedArtifact* backing = nullptr,
+                bool relu2 = false, float relu2_clamp = 0.0F);
     ~ExpertCache();
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
 
-    // Between two rounds on the stream the rounds run on: every 64 rounds a snapshot of the
-    // staging counters (report(), describe()), logged every 1024. Never waits for the device.
+    // Between two rounds on the stream the rounds run on: a round's graph waits for no prestaged
+    // copies (ops::MoePrestage), so any that a prompt call left on their way land first. Every 64
+    // rounds a snapshot of the staging counters (report(), describe()), logged every 1024. Never
+    // waits for the device.
     void between_rounds(cudaStream_t stream);
 
     // Device memory of the cache for a prompt's calls (#2335): `bytes` of it, or an empty span
@@ -124,7 +129,7 @@ private:
     std::unique_ptr<ExpertFetch> fetch_;        // the file-resident layers' readers
     DeviceBuffer fetch_state_;
     DeviceBuffer zero_, state_;
-    DeviceBuffer clock_ints_, clock_bytes_;
+    DeviceBuffer books_, heat_; // the layers' ops::MoeDeviceCache
     std::vector<ops::MoeDeviceCache> dev_caches_;
     DeviceBuffer stage_plan_;                  // ops::MoeWeights::stage_plan
     DeviceBuffer prefetch_plan_;               // ops::MoeWeights::prefetch_plan

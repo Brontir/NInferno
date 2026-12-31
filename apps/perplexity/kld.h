@@ -53,8 +53,29 @@ void write_kld_reference(const std::filesystem::path& path, const KldReference& 
 // log-probabilities of the same listed tokens (-inf for an empty slot, in both).
 [[nodiscard]] double position_kld(std::span<const float> p, std::span<const float> q);
 
+// How far the token the measured model likes best lies under the reference's own best, by the
+// reference: 0 where they are one. A token the reference does not list lies at least as far under
+// as the last one it does. (`listed`: the reference's top-K tokens of the position, `p` their
+// log-probabilities.)
+[[nodiscard]] double token_gap(std::span<const TokenId> listed, std::span<const float> p,
+                               TokenId liked);
+
+// The position with the largest token_gap: a mean over thousands of positions does not show one
+// wrong product.
+struct WorstToken {
+    double gap = 0.0; // nats
+    std::string stream;
+    std::uint64_t position = 0; // of the stream's tokens
+    TokenId liked = -1, reference = -1;
+
+    void add(const WorstToken& other) {
+        if (other.gap > gap) { *this = other; }
+    }
+};
+
 // The measured model against the reference over many positions.
 struct KldAggregate {
+    WorstToken worst;
     std::vector<double> kld;       // per position
     std::uint64_t top1_same = 0;   // positions whose most probable token is the reference's
     double reference_nll    = 0.0; // sum over positions

@@ -335,7 +335,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     }
     if (device != nullptr) {
         model.expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, model.backing_->materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, model.backing_->materialized,
                               {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
 }

@@ -706,7 +706,19 @@ inline ninferno::structured::GrammarVocabulary grammar_vocabulary() {
 // Program, on its thread: between a transaction's reservation and its first step as well, where no
 // call of the model comes.
 struct SteppedInstance : rt::ModelInstance {
-    using rt::ModelInstance::ModelInstance;
+    SteppedInstance(rt::FamilyLoad&& load, const qwen::Frontend& reads, std::uint32_t capacity)
+        : rt::ModelInstance(std::move(load), reads, capacity), frontend(reads) {}
+
+    // A server whose requests keep their lanes, as those with images do.
+    struct Reads : qwen::Frontend {
+        explicit Reads(const qwen::Frontend& frontend) : qwen::Frontend(frontend) {}
+
+        bool keeps_lanes = false;
+
+        [[nodiscard]] bool resumable(const qwen::PreparedPrompt& prompt) const {
+            return !keeps_lanes && qwen::Frontend::resumable(prompt);
+        }
+    } frontend;
 
     struct Steps {
         qwen::Program* program = nullptr;
@@ -750,7 +762,9 @@ public:
     // To look at on the engine's thread alone: in the model's hooks.
     [[nodiscard]] const qwen::Program& program() const { return *instance_->program.program; }
 
-    // Set it while no request runs.
+    // Both are set while no request runs.
+    void keep_lanes() { instance_->frontend.keeps_lanes = true; }
+
     void before_steps(std::function<void()> hook) { instance_->program.before = std::move(hook); }
 
     [[nodiscard]] Core::Submission submit(qwen::PreparedPromptData prompt, std::uint32_t tokens,

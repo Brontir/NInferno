@@ -22,12 +22,16 @@ import sys
 from pathlib import Path
 
 SCHEMA_MAJOR = "ninferno-user-run/1"
-# The minors of major 1 this validator knows (1.4: the build's identity, the switch and KLD runs).
+# The minors of major 1 this validator knows (1.4: the build's identity, the switch
+# and KLD runs; 1.5: a KLD run's pair and worst tokens).
 # A newer minor is refused until the validator learns it: it may carry keys nobody read.
-SCHEMA_MINORS = (0, 1, 2, 3, 4)
+SCHEMA_MINORS = (0, 1, 2, 3, 4, 5)
 # A file larger than this is refused before it is parsed (a --full run of the whole model set is
 # estimated at about 40 MB, most of it telemetry; no such file measured yet).
 MAX_FILE_BYTES = 64 << 20
+# A token the measured pair likes best may lie this far under the reference's best (the bar of
+# tests/test_fast_against_exact_real.cpp, set before its runs).
+WORST_TOKEN_NATS = 3.0
 # The keys a file and its runs may hold (measure.py writes no others); an unknown one is refused.
 TOP_KEYS = {"schema", "kit", "created", "ninferno", "host", "card", "runs", "budget"}
 KIT_KEYS = {"version", "models_version", "models_sha256", "models_file"}
@@ -955,6 +959,15 @@ def judge_kld(run, out):
             row["status"] = "rejected: K1 no KLD and top-1 agreement in range"
             continue
         row.update({"status": "accepted", "measured": round(kld, 5)})
+        worst = (term.get("worst_token") or {}).get("nats") if isinstance(term.get("worst_token"), dict) else None
+        if isinstance(worst, (int, float)) and not isinstance(worst, bool) and worst >= 0:
+            row["worst_token"] = round(worst, 3)
+            if worst > WORST_TOKEN_NATS:
+                row["note"] = (f"a token {worst:.1f} nats under the exact reference's best: look at the text "
+                               "there (does the exact answer make sense on it?) before the engine is blamed")
+        if term.get("axis") == "pair":
+            row["verdict"] = "the pair a start takes; no plan term prices the two together"
+            continue
         lab = term.get("plan") if isinstance(term.get("plan"), dict) else {}
         entry = f"the {term.get('axis')} {term.get('value')} term of {run.get('repo')} {run.get('quant')}"
         candidate = ("no lab term: " + entry + " is a candidate model constant (proxy evidence until "
