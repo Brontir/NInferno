@@ -544,7 +544,8 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
     };
     const auto weigh = [&](int tile) {
         int s[4][4];
-        detail::gemma4_int8_score<Walk>(query, keys_at + tile % Tile::KeyTiles * Tile::Codes, s);
+        detail::gemma4_int8_score<Walk>(query, keys_at + (Tile::Held ? 0 : tile & 1) * Tile::Codes,
+                                        s);
         if constexpr (Halves > 1) { // each half has sums for the rows of the other
 #pragma unroll
             for (int u = 0; u < 2; ++u) {
@@ -596,8 +597,8 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
         if (detail::gemma4_int8_grow(total, most, was, now)) { sums.change_unit(was, now); }
         const float down[2] = {detail::gemma4_int8_count(total, 0, of.x, of.z, now[0]),
                                detail::gemma4_int8_count(total, 1, of.y, of.w, now[1])};
-        sums.template add<Walk>(tile, values_at + tile % Tile::ValueTiles * Tile::Codes, start.of,
-                                weights, down);
+        sums.template add<Walk>(tile, values_at + (Tile::Held ? 0 : tile & 1) * Tile::Codes,
+                                start.of, weights, down);
     };
 
     const detail::Gemma4PromptBlocks<D, R, Sweep> blocks{work, part, walk};
