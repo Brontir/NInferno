@@ -9,6 +9,7 @@
 //     dimensions, one FP16 B fragment for an even and an odd n8 tile; each code widens exactly and
 //     takes its FP16 group scale once.
 
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/kv_cache/hadamard_d256.cuh"
 #include "ops/softmax_attention/dense/causal_cache/int8/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"

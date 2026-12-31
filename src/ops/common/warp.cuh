@@ -37,17 +37,6 @@ __device__ __forceinline__ float warp_max(float x, unsigned mask = kFullWarpMask
     return x;
 }
 
-// The largest of the warp's magnitudes, 0 for a lane whose magnitude is NaN. The bits of numbers
-// from +0 up order as unsigned integers do, whose maximum over a warp is one instruction from sm_80
-// on.
-__device__ __forceinline__ float warp_max_magnitude(float x) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return __uint_as_float(__reduce_max_sync(kFullWarpMask, __float_as_uint(fmaxf(x, 0.0f))));
-#else
-    return warp_max(x);
-#endif
-}
-
 template <int BlockSize>
 __device__ __forceinline__ float block_reduce_sum(float x, float* sums) {
     static_assert(BlockSize >= kWarpSize && BlockSize <= 1024);

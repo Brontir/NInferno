@@ -6,6 +6,7 @@
 //   * V is decoded in registers: an ldmatrix.trans b16 lane holds two keys of two adjacent
 //     dimensions, one FP16 B fragment for an even and an odd n8 tile.
 
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/kv_cache/hadamard_d256.cuh"
 #include "ops/softmax_attention/dense/causal_cache/fp8/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"
