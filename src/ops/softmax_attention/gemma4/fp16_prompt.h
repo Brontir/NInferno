@@ -1,0 +1,30 @@
+#pragma once
+
+#include "ops/softmax_attention/gemma4/thin_decode.h"
+
+namespace ninferno::ops::detail {
+
+// Whether a full layer's prompt call outside the invariant routes (--activations exact) sums a
+// tile's products in FP16 (fp16_prompt.cu): heads of one warp column from Turing on, but gpt-oss's,
+// 64 wide, on RTX 30, where they are 5 % slower so. A head of more columns has more output sums a
+// lane than registers for a second set of them: the 32-row tile of a sliding layer is 2 to 5 %
+// slower so, the wide one of a full layer 35 to 46 %.
+template <class Geo, int Arch>
+inline constexpr bool kGemma4Fp16Full =
+    Geo::Parts == 1 && (Geo::D == 64 ? Arch == 75 || Arch >= 89 : Arch >= 75);
+
+// The same of a sliding layer, whose calls are short: Turing (13 to 17 % less) and RTX 50 (3 %). On
+// an RTX 3090 and a 4090 they are 4 to 8 % slower so.
+template <class Geo, int Arch>
+inline constexpr bool kGemma4Fp16Sliding = Geo::Parts == 1 && (Arch == 75 || Arch >= 120);
+
+// The tile of such a full layer, and of one on Volta: twice the rows of the other one's, half the
+// reads of the keys. With sums in FP32 it is up to 25 % slower on an RTX 5070 Ti, so the invariant
+// routes keep PrefillConfig's (launch.cu).
+inline constexpr int kGemma4TallWarpRows = 8;
+inline constexpr int kGemma4TallKeys     = 64;
+
+template <class Geo, int WR, int Bc, bool Fp8>
+[[nodiscard]] Gemma4AttentionKernel gemma4_fp16_prompt_kernel();
+
+} // namespace ninferno::ops::detail
