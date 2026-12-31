@@ -4432,6 +4432,28 @@ untouched D256 calls took 18.304 → 18.128 µs, 1.007× paired over 7 matched s
 candidate replays). The minimum was 0.9426×. The 5090 timing run is also a bypass
 control. Both of its output checks matched. All D128 model results exclude this board.
 
+### Retire the ticket of the short BF16 HC down projection in pairs
+
+- Regime. The fused rank-256 Qwen4 HC down projection, 9 to 16 tokens, with a ticket across
+  sixteen K slices. The normal BF16 tiles of decision 281 use different arithmetic.
+- Law. A 32-row tile with sixteen tokens has exactly two outputs per thread. The last CTA
+  reads each of sixteen slices for both outputs in turn after the inverse norms are known.
+  Issue one aligned read for both tokens per slice while the first two warps compute the
+  inverse norms. Write pairs directly to the partial buffer, keeping the same fences and
+  reducing slices in the original order.
+- Prediction before timing. A five percent gain on the ticket path against native MMA.
+  Compare SIMT, cluster reduction where available and paired writes or delayed loads alone.
+  Require identical FP32 outputs, including token tails, and check all four entry kinds.
+- Screen. Ten shuffled and reversed trials of 16-node graphs at each width with rotating
+  and repeated data. Against the fastest existing control, all 80 serial cells on RTX 3060,
+  3090, 4060 Ti, 4070 Ti and 4090 cleared five percent. On RTX 5070 Ti and 5090 the same
+  isolated experiment cleared it in 31 of 32 cells. This did not test overlap with the next
+  kernel. Retain the old launches when dependent scheduling or a cluster is available.
+- Limits. Keep the existing code for other K decompositions and for all other formats.
+  Alignment of the scratch tile is specific to the paired path. Applying it unconditionally
+  also changed the original kernel's instruction listing, so that comparison is excluded.
+- Independent serial recheck with CUDA 12.8. All 32 cells and 640 paired trials were at least 5% faster than the fastest eligible control. The medians for H=2048 were 19.760 to 14.048 us on RTX 3090 and 15.424 to 12.064 us on RTX 4090. This measures the fused Down only.
+
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
   `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores
