@@ -2807,7 +2807,7 @@ safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
         if (fs::exists(local)) {
             // A shard cut short (an interrupted download) is read from the hub instead.
             try {
-                header = header_of(path, [local](std::uint64_t begin, std::uint64_t bytes) {
+                header    = header_of(path, [local](std::uint64_t begin, std::uint64_t bytes) {
                     std::string data(static_cast<std::size_t>(bytes), '\0');
                     std::ifstream stream(local, std::ios::binary);
                     stream.seekg(static_cast<std::streamoff>(begin));

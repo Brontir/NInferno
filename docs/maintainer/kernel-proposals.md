@@ -5985,6 +5985,7 @@ This retains the selector's existing price for GGML preparation.
   On sm_120a the new kernels spilled 8–16 bytes each way. Only
   complete one-subtile jobs on this A16 schedule are eligible.
   These measurements cover the kernel only.
+- **Served (DECISIONS 371, 372).** Qwen4 35B UD-IQ3_XXS, `--activations exact`, both formats together: four chats +4.6% on RTX 5090, +5.7% on RTX 4090, +8.6% on RTX 3090; one chat +3.8, +3.5 and +4.6%.
 
 ### BB. Factor the grouped IQ3_XXS operand table into magnitudes and signs
 

@@ -334,8 +334,8 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
     }
     if (weights != nullptr) {
         const Json config = convert::fetch_config(spec, fetch);
-        out.facts         = product::plan_facts_of_config(config, weights->bytes,
-                                                          runtime::WeightBasis::FileSize);
+        out.facts =
+            product::plan_facts_of_config(config, weights->bytes, runtime::WeightBasis::FileSize);
         // The files' MTP bytes, unless the facts price a converted MTP block (Qwen4's checkpoint
         // runs as its default recipe converts it).
         if (out.facts.model.mtp_bytes == 0) { out.facts.model.mtp_bytes = weights->mtp_bytes; }
@@ -518,14 +518,13 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
     out.inputs.gpu     = gpu;
     out.inputs.options = engine_options_of(options);
     out.inputs.pins    = pins_of(options);
-    out.inputs.ask     = product::SpeculationAsk{.automatic   = options.speculation_from_profile,
-                                                 .given       = options.speculative,
-                                                 .thinking    = options.enable_thinking.value_or(true),
-                                                 .per_request = options.per_request_speculation,
-                                                 .per_request_from_profile =
-                                                     options.speculation_from_profile &&
-                                                     !options.per_request_given,
-                                                 .depth_from_profile = options.draft_tokens_from_model};
+    out.inputs.ask     = product::SpeculationAsk{
+            .automatic                = options.speculation_from_profile,
+            .given                    = options.speculative,
+            .thinking                 = options.enable_thinking.value_or(true),
+            .per_request              = options.per_request_speculation,
+            .per_request_from_profile = options.speculation_from_profile && !options.per_request_given,
+            .depth_from_profile       = options.draft_tokens_from_model};
     if (!model.artifact.empty()) {
         out.subject = product::speculation_subject(model.artifact, gpu, options.spec_profile);
         // A drafter in a file of its own is uploaded beside the artifact: the one given

@@ -1967,6 +1967,7 @@ std::mutex& tail_calls_mutex() {
     static std::mutex mutex;
     return mutex;
 }
+
 std::map<std::string, std::optional<std::uint32_t>>& tail_calls_counted() {
     static std::map<std::string, std::optional<std::uint32_t>> counted;
     return counted;

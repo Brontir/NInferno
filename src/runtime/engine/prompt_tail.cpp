@@ -117,7 +117,8 @@ std::uint32_t prompt_tail_calls(const std::filesystem::path& artifact,
 }
 
 std::uint32_t prompt_tail_calls_of_files(const HfTextFiles& files,
-                                         const std::filesystem::path& chat_template, bool prefix_reuse) {
+                                         const std::filesystem::path& chat_template,
+                                         bool prefix_reuse) {
     models::qwen3_5::FrontendResources resources{
         .tokenizer_json         = files.tokenizer_json,
         .tokenizer_config_json  = files.tokenizer_config_json,
@@ -144,10 +145,9 @@ std::optional<std::uint32_t> prompt_tail_calls_or_warn(const std::filesystem::pa
     }
 }
 
-std::optional<std::uint32_t> prompt_tail_calls_of_files_or_warn(const HfTextFiles& files,
-                                                                std::string_view what,
-                                                                const std::filesystem::path& chat_template,
-                                                                bool prefix_reuse) {
+std::optional<std::uint32_t>
+prompt_tail_calls_of_files_or_warn(const HfTextFiles& files, std::string_view what,
+                                   const std::filesystem::path& chat_template, bool prefix_reuse) {
     // No template of the files' own and none served in its place: nothing to count, and nothing
     // wrong to say (the conversion takes the base model's).
     if (files.chat_template_jinja.empty() && chat_template.empty()) { return std::nullopt; }
