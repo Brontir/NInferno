@@ -1,0 +1,245 @@
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(906): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(906): warning #549-D: variable "values" is used before its value is set
+          return make_uint4(pack_f16x2(values[0], values[1]), pack_f16x2(values[2], values[3]),
+                                       ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::Fp8PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 135 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::FCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::Fp8PromptCodec]" at line 139 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::FCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 152 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::FCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 293 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(835): warning #128-D: loop is not reachable
+                      for (int b = 0; b < DBlocks; ++b)
+                      ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::causal_prompt_kernel<Shape,Geometry>(const __nv_bfloat16 *, Shape::Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, const int32_t *, float, __nv_bfloat16 *, int32_t, ninferno::ops::detail::CausalPromptBlocks) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::K8v4PromptCodec, 8, 1, false>, Geometry=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 18 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::invoke_causal_prompt<Shape,G>(const ninferno::ops::detail::CausalAttentionOperands &, Shape::Codec::Cache, const ninferno::ops::detail::CausalPromptMetadata &, dim3, const ninferno::ops::detail::CausalPromptBlocks &, cudaStream_t) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::K8v4PromptCodec, 8, 1, false>, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 65 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::K8v4PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 230 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::K8v4PromptCodec]" at line 234 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 247 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 294 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(835): warning #128-D: loop is not reachable
+                      for (int b = 0; b < DBlocks; ++b)
+                      ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::causal_prompt_kernel<Shape,Geometry>(const __nv_bfloat16 *, Shape::Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, const int32_t *, float, __nv_bfloat16 *, int32_t, ninferno::ops::detail::CausalPromptBlocks) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::B_K8v4PromptCodec, 8, 1, false>, Geometry=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 18 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::invoke_causal_prompt<Shape,G>(const ninferno::ops::detail::CausalAttentionOperands &, Shape::Codec::Cache, const ninferno::ops::detail::CausalPromptMetadata &, dim3, const ninferno::ops::detail::CausalPromptBlocks &, cudaStream_t) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::B_K8v4PromptCodec, 8, 1, false>, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 65 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::B_K8v4PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 230 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::B_K8v4PromptCodec]" at line 235 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 247 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 294 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(835): warning #128-D: loop is not reachable
+                      for (int b = 0; b < DBlocks; ++b)
+                      ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::causal_prompt_kernel<Shape,Geometry>(const __nv_bfloat16 *, Shape::Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, const int32_t *, float, __nv_bfloat16 *, int32_t, ninferno::ops::detail::CausalPromptBlocks) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::C_K8v4PromptCodec, 8, 1, false>, Geometry=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 18 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::invoke_causal_prompt<Shape,G>(const ninferno::ops::detail::CausalAttentionOperands &, Shape::Codec::Cache, const ninferno::ops::detail::CausalPromptMetadata &, dim3, const ninferno::ops::detail::CausalPromptBlocks &, cudaStream_t) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::C_K8v4PromptCodec, 8, 1, false>, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 65 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::C_K8v4PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 230 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::C_K8v4PromptCodec]" at line 236 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 247 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 294 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(835): warning #128-D: loop is not reachable
+                      for (int b = 0; b < DBlocks; ++b)
+                      ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::causal_prompt_kernel<Shape,Geometry>(const __nv_bfloat16 *, Shape::Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, const int32_t *, float, __nv_bfloat16 *, int32_t, ninferno::ops::detail::CausalPromptBlocks) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::D_K8v4PromptCodec, 8, 1, false>, Geometry=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 18 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::invoke_causal_prompt<Shape,G>(const ninferno::ops::detail::CausalAttentionOperands &, Shape::Codec::Cache, const ninferno::ops::detail::CausalPromptMetadata &, dim3, const ninferno::ops::detail::CausalPromptBlocks &, cudaStream_t) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::D_K8v4PromptCodec, 8, 1, false>, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 65 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::D_K8v4PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 230 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::D_K8v4PromptCodec]" at line 237 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 247 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 294 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(835): warning #128-D: loop is not reachable
+                      for (int b = 0; b < DBlocks; ++b)
+                      ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::causal_prompt_kernel<Shape,Geometry>(const __nv_bfloat16 *, Shape::Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, const int32_t *, float, __nv_bfloat16 *, int32_t, ninferno::ops::detail::CausalPromptBlocks) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::E_K8v4PromptCodec, 8, 1, false>, Geometry=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 18 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::invoke_causal_prompt<Shape,G>(const ninferno::ops::detail::CausalAttentionOperands &, Shape::Codec::Cache, const ninferno::ops::detail::CausalPromptMetadata &, dim3, const ninferno::ops::detail::CausalPromptBlocks &, cudaStream_t) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::E_K8v4PromptCodec, 8, 1, false>, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 65 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::E_K8v4PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 230 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::E_K8v4PromptCodec]" at line 238 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 247 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 294 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+src/ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh(835): warning #128-D: loop is not reachable
+                      for (int b = 0; b < DBlocks; ++b)
+                      ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::causal_prompt_kernel<Shape,Geometry>(const __nv_bfloat16 *, Shape::Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, const int32_t *, float, __nv_bfloat16 *, int32_t, ninferno::ops::detail::CausalPromptBlocks) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::F_K8v4PromptCodec, 8, 1, false>, Geometry=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 18 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::invoke_causal_prompt<Shape,G>(const ninferno::ops::detail::CausalAttentionOperands &, Shape::Codec::Cache, const ninferno::ops::detail::CausalPromptMetadata &, dim3, const ninferno::ops::detail::CausalPromptBlocks &, cudaStream_t) [with Shape=ninferno::ops::detail::CausalPromptShape<ninferno::ops::detail::F_K8v4PromptCodec, 8, 1, false>, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 65 of src/ops/softmax_attention/dense/causal_cache/prompt/launch.cuh
+            instantiation of "void ninferno::ops::detail::launch_causal_prompt<Codec,G>(const ninferno::ops::detail::CausalAttentionOperands &, Codec::Cache, ninferno::ops::detail::CausalPromptMetadata, int, ninferno::WorkspaceArena &, cudaStream_t) [with Codec=ninferno::ops::detail::F_K8v4PromptCodec, G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 230 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::launch<C>() [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>, C=ninferno::ops::detail::F_K8v4PromptCodec]" at line 239 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 247 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::KCase<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 294 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 24, 4>]" at line 310 of main.cu
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__2cc1ac92_7_main_cu_f8641c3d_482__ZN8ninferno3ops6detail43_GLOBAL__N__2cc1ac92_7_main_cu_f8641c3d_48212check_floatsEPj' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__2cc1ac92_7_main_cu_f8641c3d_482__ZN8ninferno3ops6detail43_GLOBAL__N__2cc1ac92_7_main_cu_f8641c3d_48212check_floatsEPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 5.495 ms
+ptxas info    : Compiling entry function '__nv_static_32__2cc1ac92_7_main_cu_f8641c3d_482__ZN8ninferno3ops6detail43_GLOBAL__N__2cc1ac92_7_main_cu_f8641c3d_48211check_codesEPi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__2cc1ac92_7_main_cu_f8641c3d_482__ZN8ninferno3ops6detail43_GLOBAL__N__2cc1ac92_7_main_cu_f8641c3d_48211check_codesEPi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 1.435 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17F_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17F_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 32 bytes spill stores, 44 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 918.907 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17F_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17F_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    144 bytes stack frame, 268 bytes spill stores, 316 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 1885.511 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17E_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17E_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 32 bytes spill stores, 44 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 856.481 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17E_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17E_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    144 bytes stack frame, 268 bytes spill stores, 316 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2074.413 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17D_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17D_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 32 bytes spill stores, 36 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 913.544 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17D_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17D_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    128 bytes stack frame, 236 bytes spill stores, 284 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 1980.316 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17C_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17C_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 32 bytes spill stores, 44 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 929.689 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17C_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17C_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    144 bytes stack frame, 268 bytes spill stores, 316 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2614.353 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17B_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17B_K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 32 bytes spill stores, 36 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 919.650 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17B_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_17B_K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    288 bytes stack frame, 544 bytes spill stores, 616 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2455.949 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb1EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb1EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 59 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 38.873 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb1EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb1EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 68 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 55.836 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_15K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_15K8v4PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 32 bytes spill stores, 36 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 929.425 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_15K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_15K8v4PromptCodecELi8ELi1ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    288 bytes stack frame, 544 bytes spill stores, 616 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2616.470 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16F_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16F_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    8 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 521.032 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16F_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16F_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 40 bytes spill stores, 56 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 1373.297 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16E_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16E_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    16 bytes stack frame, 12 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 547.891 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16E_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16E_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    32 bytes stack frame, 28 bytes spill stores, 40 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 1451.899 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16D_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16D_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    16 bytes stack frame, 12 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 571.037 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16D_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16D_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 36 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 1523.915 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16C_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16C_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    8 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 633.493 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16C_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16C_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    32 bytes stack frame, 32 bytes spill stores, 40 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2009.314 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16B_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16B_Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    16 bytes stack frame, 8 bytes spill stores, 4 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 637.476 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16B_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_16B_Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 40 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 1861.432 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb0ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 23.332 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail26causal_prompt_merge_kernelINS1_14CausalGeometryILi256ELi24ELi4EEELb1ELb0EEEvNS1_20CausalPromptPartialsENS1_20CausalPromptMetadataEiiibbfP13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 69 registers, used 0 barriers, 432 bytes cmem[0]
+ptxas info    : Compile time = 39.029 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Fp8PromptCodecELi4ELi1ELb1EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    8 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 638.872 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail20causal_prompt_kernelINS1_17CausalPromptShapeINS1_14Fp8PromptCodecELi8ELi2ELb0EEENS1_14CausalGeometryILi256ELi24ELi4EEEEEvPK13__nv_bfloat16NT_5Codec5CacheENS1_20CausalPromptMetadataEPKifPS8_iNS1_18CausalPromptBlocksE
+    40 bytes stack frame, 40 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers, 504 bytes cmem[0]
+ptxas info    : Compile time = 2014.563 ms
+device=NVIDIA GeForce RTX 3090 sms=82 sm=86 samples=5 seed=93967
+PASS 65,536 low/high E4M3 pairs each
+PASS all 4294967296 float bit patterns against CUDA E4M3
+PASS 24/4 heads, 56 shapes, 280 byte comparisons of all outputs, scratch and guard words
