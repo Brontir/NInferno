@@ -892,7 +892,7 @@ int check_case(const Case& c, std::uint32_t seed, const std::vector<std::int32_t
 
 // The down tile sums K in one order. Give a job two sub-tiles to
 // force the original decoder with the same weights and arithmetic.
-int check_iq3s_down(const Case& c, std::uint32_t seed) {
+int check_single_subtile_down(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label)) return 0;
     namespace moe   = ops::detail::moe;
     const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
@@ -902,7 +902,7 @@ int check_iq3s_down(const Case& c, std::uint32_t seed) {
     const auto x        = random_bf16(32U * c.hidden, seed + 21, -1.0, 1.0);
     const auto residual = random_bf16(x.size(), seed + 22, -2.0, 2.0);
     int failures        = 0;
-    for (const int t : {1, 3, 8, 17, 32}) {
+    for (const int t : {1, 3, 4, 8, 17, 32}) {
         const Run run    = run_op(c, l, x, 0, t, residual, &plan);
         const Run ref    = run_op(c, l, x, 0, t, residual, &control);
         const auto label = c.label + " T=" + std::to_string(t);
@@ -4676,8 +4676,17 @@ int main(int argc, char** argv) {
                 iq3s.shared_inter = 0;
                 iq3s.experts      = 64;
                 iq3s.top_k = iq3s.config.top_k = 4;
-                failures += check_iq3s_down(iq3s, 463U);
+                failures += check_single_subtile_down(iq3s, 463U);
                 failures += check_relocation(iq3s, 487U, {1, 5, 17});
+                Case iq4xs        = iq3s;
+                iq4xs.label       = "IQ4_XS down";
+                iq4xs.gate_up     = QType::GGML_IQ3_S;
+                iq4xs.down        = QType::GGML_IQ4_XS;
+                iq4xs.inter       = 512;
+                iq4xs.expert_bias = true;
+                failures += check_single_subtile_down(iq4xs, 797U);
+                failures += check_relocation(iq4xs, 809U, {1, 3, 4, 16},
+                                             "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
                 Case iq    = q;
                 iq.label   = "qwen3.6-35b-a3b-like iq2_s/iq3_xxs E256 k8";
                 iq.gate_up = QType::GGML_IQ2_S;
