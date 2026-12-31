@@ -22,7 +22,10 @@ void launch_mxfp8_kv_tiled_mma(const CausalAttentionOperands& p, View cache,
         static constexpr auto kernel = mxfp8_kv_tiled_mma_kernel<G, S, Values, Metadata, KeyMask>;
         static ::ninferno::PerDevice<bool> status;
         ::ninferno::allow_dynamic_smem(status, kernel, S::kSharedBytes);
-        const dim3 grid(div_up(p.width, S::kQueryRows), G::QHeads, partition.capacity);
+        const int tiles = div_up(p.width, S::kQueryRows);
+        const dim3 grid = kFullPageK8V4<S, Values, KeyMask>
+                              ? dim3(G::QHeads, partition.capacity, tiles)
+                              : dim3(tiles, G::QHeads, partition.capacity);
         kernel<<<grid, S::kThreads, S::kSharedBytes, stream>>>(
             p.q, cache.keys, cache.values, cache.key_scales, cache.value_scales, metadata,
             p.positions, p.scale, p.width, partition, partial, key_mask);

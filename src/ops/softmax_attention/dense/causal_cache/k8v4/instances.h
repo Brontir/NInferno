@@ -29,4 +29,17 @@ using K8V4KvTiledInstance =
                      fitting_schedule<K8V4KvTiledMmaSchedule<kMxfp8TiledQueryRows, 32>,
                                       K8V4KvTiledMmaSchedule<64, 32>>>;
 
+// Both 64-key tiles fit one CTA per SM. Halve the query rows if every smaller CTA
+// still fits that wave, without changing the KV partition or a row's arithmetic.
+template <class Launch>
+void with_k8v4_kv_tile(int heads, int width, int splits, int sms, Launch launch) {
+    using Half = K8V4KvTiledMmaSchedule<64, 64>;
+    if constexpr (K8V4KvTiledInstance::kKeyRows == 64) {
+        const auto tiles =
+            (static_cast<std::int64_t>(width) + Half::kQueryRows - 1) / Half::kQueryRows;
+        if (tiles * heads * splits <= sms) return launch.template operator()<Half>();
+    }
+    launch.template operator()<K8V4KvTiledInstance>();
+}
+
 } // namespace ninferno::ops::detail

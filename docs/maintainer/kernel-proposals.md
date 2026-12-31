@@ -7379,3 +7379,108 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
+
+## Keep the long K8V4 prompt tile busy
+
+- **Regime.** D256 K8V4 prefill on fast, widths over 80, 16/2 and
+  24/4 heads, single batch, sm_86, sm_89 and sm_120a. The grouped
+  exact route and Qwen4 QSA do not take this path. See
+  k8v4/plan.cpp, k8v4/tiled_launch.cu and common/mxfp8_tiled_mma.cuh.
+- **Law.** A 128x64 CTA uses 32 KiB of queries, 16 KiB of keys,
+  8 KiB of packed V, 32 KiB of expanded V and scale arrays. The
+  100 KiB SM budget gives one CTA. A causal prompt's late query
+  blocks see the most keys, but each head currently launches those
+  last. Reverse the query tiles and put heads from a group alongside
+  each other. Preserve split ids, key order and MMA fragments.
+- **Law.** Each tile expands 2,048 groups of eight values, looking up
+  each of the 1,024 FP8 scale bytes twice. Existing sixteen-value
+  dequantization needs half the scale conversions. A fully unrolled
+  producer can issue four K and two V transfers per lane with one
+  page lookup. A full input page does not need six tail branches.
+  The extra registers may spill into the 128 FP32 accumulators'
+  live range.
+- **Prediction before timing.** Expect 3–15% from reordering on the
+  triangular first chunk, little later. Paired expansion should gain
+  3–10% on pre-native E2M1 and 0–5% on Blackwell. Bulk producer
+  unrolling and avoiding tail checks should gain 2–8%. Keep at least
+  1.05x on two boards against the best equivalent shipped tile,
+  no systematic slowdown over 1% in an admitted workload, exact
+  partials, maxima and sums for full and ragged pages. Report any
+  outliers and the savings per 10-layer prompt chunk separately.
+
+### K8V4 short fragment lifetimes
+
+The first screen's combination reached 1.1015× on RTX 4070 Ti and
+1.0573× on RTX 5070 Ti over dispatch across 36 shapes. Against both
+the shipped launch and an unshipped 64-row control those became
+1.0839× and 1.0413×. The smaller control won the first 128-key
+chunk at both head counts. On sm_120a the original code spills
+48/64 bytes of stores/loads at 24/4. The combination spills 56/132.
+The 128 FP32 carrying values leave 127 registers for everything else.
+
+Keep QK and PV dot order but consume each of two K fragments as
+soon as its matrix load is ready. This replaces the 40-word explicit
+Q and K pipeline with eight words. Also compare the shorter PV
+live range, a two-step QK unroll and issuing only the page codes
+in bulk while retaining the existing scale loads. Expect a further
+2–8% from QK, 0–3% from PV, with a possible cost from shorter
+prefetch distance. Check whether a single-CTA row group can split
+to 64 when both halves fit across the machine. Keep the original
+threshold and report standalone forced controls as well.
+
+### K8V4 choose a half-height block when all blocks fit
+
+The immediate QK fragments in the second screen yielded 1.067×, 1.082×,
+1.066×, 1.057× and 1.052× against dispatch for 48 shapes on RTX 3090,
+4070 Ti, 4080 SUPER, 5070 Ti and 5090. The best of the dispatch and
+a forced 64-row tile leaves just 1.014–1.058×. Each gap was on the
+first short chunk where every 64-row CTA would fit at one per SM.
+There only four warps need to share a key page rather than eight.
+
+For the 128x64 K8V4 schedule, take the existing 64x64 implementation
+if heads × ceil(query rows / 64) × split capacity fits one wave.
+Otherwise keep the combined 128x64 with immediate QK fragments.
+Use the normal producer for a partial page or a misaligned key scale.
+Keep the other key sizes, masked QSA, FP8 V and grouped routes unchanged.
+Expect 12–28% in an underfilled grid and 4–9% otherwise against dispatch.
+Freeze on a new seed, keep the same gates and add split-boundary shapes,
+all head pairs and all three metadata types. Check that the time won
+covers the extra 64-row instance and report any individual regressions.
+
+### K8V4 measurements and decision
+
+The append path passes table rows and valid counts, the cached path
+passes the table directly. The initial screens timed the rows-only
+specialization. Time the two actual callers' forms on a new seed with
+the production header frozen. Expect the same speed ranges.
+
+One row of synthetic D256 K8V4 pages, all four supported head pairs,
+18 width/history combinations and both caller forms per board. CUDA
+12.8 graph replays, µs for just the tiled attention stage. Each shape
+uses nine mirrored trials. Compare with the faster of dispatch and a
+forced 64×64 using the original code per trial. Take the median of
+the paired ratios then the geometric mean across shapes.
+
+| GPU | Current µs | Best control µs | Proposed µs | vs current | vs best | Full 128 vs best |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3090 | 548.13 | 527.44 | 497.12 | 1.1029× | 1.0614× | 1.0784× |
+| RTX 4090 | 168.83 | 156.41 | 146.98 | 1.1487× | 1.0640× | 1.0917× |
+| RTX 5070 Ti | 438.16 | 421.22 | 401.42 | 1.0916× | 1.0493× | 1.0605× |
+| RTX 5080 | 194.17 | 185.96 | 176.93 | 1.0974× | 1.0510× | 1.0651× |
+
+The full-page path wins 1.0733× over both controls on its 448 cells.
+The 128 cells routed to an existing 64-row tile win 1.2472× against
+dispatch, 0.9994× against the stronger control. This costs a second
+instantiation, 12 additional kernels across head pairs and metadata
+kinds. The two forms of metadata cost 19 small regressions against
+dispatch in 576 cells. Six dropped below 0.99×, all one-wave jobs,
+at worst 0.9858× or 2.05 µs lost. Every GPU and caller combination
+still won the single-wave 128 group (1.009–1.034×). Keep one wave
+rule without GPU-specific exceptions. All 1,152 live comparisons and
+2,112 separate production checks matched the original FP32 partials,
+maxima, sums and guard words byte for byte.
+
+For a 16/2 prompt chunk of 4096 after 8192 keys, the paired savings
+project to 10.24, 5.00, 6.43 and 4.12 ms over ten attention layers
+in table order. Append, merge and model execution are outside the
+measurement. The invariant and QSA routes do not take these tiles.

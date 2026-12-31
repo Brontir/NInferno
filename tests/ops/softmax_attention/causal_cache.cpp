@@ -2894,6 +2894,16 @@ int run_nvfp4_slab_cases(DeviceExecutionView execution) {
 
 int run_k8v4_cases(DeviceExecutionView execution) {
     int failures = 0;
+    // A cold 128-row prompt can fit both 64-row CTAs in one wave. Crossing a page
+    // and a query tile after a prefix also covers the full-page producer and its tail.
+    for (const Geometry& g : kGeometries) {
+        const std::array<int, 4> cold{0, 63, 64, 127};
+        const std::array<int, 4> warm{0, 127, 128, 256};
+        failures += run_a1_case(execution, g, KvCacheStorage::Fp8KeyNvfp4Value, {128, 0, 128, 857u},
+                                MappingPattern::Fragmented, cold);
+        failures += run_a3_case(execution, g, KvCacheStorage::Fp8KeyNvfp4Value,
+                                {257, 2037, 2294, 858u}, MappingPattern::Fragmented, warm);
+    }
     // The first tiled width and the last compact grid plus one token.
     for (const Geometry& g : kGeometries) {
         for (int width : {81, 4096 / g.q_heads, 4096 / g.q_heads + 1}) {

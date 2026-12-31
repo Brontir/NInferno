@@ -11,6 +11,11 @@
 
 namespace ninferno::ops::detail {
 
+template <class S, class Values, bool KeyMask>
+inline constexpr bool kFullPageK8V4 =
+    !KeyMask && S::kQueryRows == 128 && S::kKeyRows == kPagedKVPageSize &&
+    Values::kScaleItems == 16 && Values::kCodeBytes == 128;
+
 // Each warp retains 16 query rows through MXFP8 QK, softmax, and FP16 PV.
 // Values selects the stored V representation; split outputs remain FP32 with
 // maxima in natural scaled-score units for the final merge.
@@ -46,17 +51,19 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
         reinterpret_cast<__half*>(reinterpret_cast<unsigned char*>(v_f16) + Schedule::kVStageBytes);
     auto* v_scale_s = reinterpret_cast<typename Values::Scale*>(k_scale_s + Bc);
 
-    const int q_block = static_cast<int>(blockIdx.x);
-    const int q_head  = static_cast<int>(blockIdx.y);
-    const int tid     = static_cast<int>(threadIdx.x);
-    const int warp    = tid >> 5;
-    const int lane    = tid & 31;
-    const int q0      = q_block * Br;
-    const int kv_head = q_head / Geometry::GroupSize;
-    const int tokens  = metadata.valid_tokens(width);
+    // Put the longest causal tiles first and adjacent heads on the same KV pages.
+    constexpr bool packed = kFullPageK8V4<Schedule, Values, KeyMask>;
+    const int q_block     = packed ? gridDim.z - 1 - blockIdx.z : blockIdx.x;
+    const int q_head      = packed ? blockIdx.x : blockIdx.y;
+    const int tid         = static_cast<int>(threadIdx.x);
+    const int warp        = tid >> 5;
+    const int lane        = tid & 31;
+    const int q0          = q_block * Br;
+    const int kv_head     = q_head / Geometry::GroupSize;
+    const int tokens      = metadata.valid_tokens(width);
     if (q_head >= Geometry::QHeads || q0 >= width) return;
     if (q0 >= tokens) return;
-    const int split         = blockIdx.z;
+    const int split         = packed ? blockIdx.y : blockIdx.z;
     const int visible       = positions[width - 1] + 1;
     const int active_splits = partition.active(visible);
     if (split >= active_splits) return;
@@ -182,6 +189,30 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
     };
 
     auto issue_kv_tile = [&](int tile_k0, int cooperative_tid, int cooperative_threads) {
+        if constexpr (packed) {
+            // One page per tile, four K and two V transfers per lane. A tail still
+            // zero-fills through the general path. Its scale loads need only half alignment.
+            if (tile_k0 + Bc <= max_query_abs + 1 &&
+                (reinterpret_cast<std::uintptr_t>(cache_k_scale) & 15) == 0) {
+                static_assert(kKVCacheFp8Groups == 1);
+                const int page  = block_table[tile_k0 >> kPagedKVPageShift];
+                const auto base = kv_cache_fp8_scale_index<Geometry>(page, kv_head, 0);
+#pragma unroll
+                for (int c = tid; c < Bc * (D / 16); c += Schedule::kThreads) {
+                    const int row = c / (D / 16), col = c % (D / 16);
+                    cp_async<16, Cache::cg>(k_fp8 + row * D + 2 * causal_swizzle(row, col * 8),
+                                            cache_k + base * D + c * 16);
+                }
+#pragma unroll
+                for (int c = tid; c < Bc * (Values::kCodeBytes / 16); c += Schedule::kThreads)
+                    cp_async<16, Cache::cg>(v_codes + c * 16,
+                                            cache_v + base * Values::kCodeBytes + c * 16);
+                if (tid < Bc) cp_async<16>(v_scale_s + tid * 16, cache_v_scale + (base + tid) * 16);
+                if (tid < Bc / 8) cp_async<16>(k_scale_s + tid * 8, cache_k_scale + base + tid * 8);
+                ninferno::ops::cp_commit();
+                return;
+            }
+        }
         issue_kv_scales(tile_k0, cooperative_tid, cooperative_threads);
         issue_kv_codes(tile_k0, cooperative_tid, cooperative_threads);
     };
@@ -203,61 +234,92 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
     };
     const auto step = [&]<bool FullTile>(int kb) {
         const int k0 = (first_owned_tile + kb) * Bc;
-        // Conversion runs while all query warps retain their row state in registers.
+        // A whole group of sixteen V shares one scale conversion.
+        constexpr int width_v = packed ? 16 : 8;
 #pragma unroll 1
-        for (int chunk = tid; chunk < Bc * (D / 8); chunk += Schedule::kThreads) {
-            const int row = chunk / (D / 8);
-            const int d   = (chunk % (D / 8)) * 8;
-            store_vec(&v_f16[row * D + causal_swizzle(row, d)],
-                      Values::expand(
-                          v_codes + row * Values::kCodeBytes + d * Values::kCodeBytes / D,
-                          v_scale_s[row * Values::kScaleItems + d / (D / Values::kScaleItems)]));
+        for (int chunk = tid; chunk < Bc * (D / width_v); chunk += Schedule::kThreads) {
+            const int row     = chunk / (D / width_v);
+            const int d       = (chunk % (D / width_v)) * width_v;
+            const auto* codes = v_codes + row * Values::kCodeBytes + d * Values::kCodeBytes / D;
+            const auto vs = v_scale_s[row * Values::kScaleItems + d / (D / Values::kScaleItems)];
+            if constexpr (packed) {
+                const auto pair = Values::expand_pair(codes, vs);
+                store_vec(&v_f16[row * D + causal_swizzle(row, d)], pair.lo);
+                store_vec(&v_f16[row * D + causal_swizzle(row, d + 8)], pair.hi);
+            } else {
+                store_vec(&v_f16[row * D + causal_swizzle(row, d)], Values::expand(codes, vs));
+            }
         }
         // S = Q Kᵀ for this warp's 16 rows over all Bc keys, in registers.
-        // Software-pipelined like cute's gemm: issue the ldmatrix for contraction
-        // step k+1 while the m16n8k32 MMAs for step k run, so the LSU (ldmatrix)
-        // and tensor pipes overlap instead of stalling on each other.
         float score[QKNt][4];
 #pragma unroll
         for (int nt = 0; nt < QKNt; ++nt) {
             score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = 0.0f;
         }
         // Swizzled ldmatrix addresses via precomputed per-lane bases + immediates.
-        unsigned af[2][4];
-        unsigned bf[2][QKNt][2];
-        {
-            ldmatrix_x4(af[0][0], af[0][1], af[0][2], af[0][3],
-                        causal_swizzle_address(q_lane_base, 0u, q_as, q_r));
+        if constexpr (packed) {
+            // Keep eight fragment words live alongside the 128 PV accumulators.
 #pragma unroll
-            for (int nt2 = 0; nt2 < QKNt; nt2 += 2) {
-                ldmatrix_x4(bf[0][nt2][0], bf[0][nt2][1], bf[0][nt2 + 1][0], bf[0][nt2 + 1][1],
-                            causal_swizzle_address(
-                                k_lane_base + static_cast<unsigned>(nt2 * (8 * D)), 0u, k_as, k_r));
-            }
-        }
-#pragma unroll
-        for (int k = 0; k < QKKs; ++k) {
-            const int cur = k & 1;
-            const int nxt = cur ^ 1;
-            if (k + 1 < QKKs) {
-                const unsigned ck = static_cast<unsigned>((k + 1) << 5);
-                ldmatrix_x4(af[nxt][0], af[nxt][1], af[nxt][2], af[nxt][3],
+            for (int k = 0; k < QKKs; k++) {
+                const unsigned ck = static_cast<unsigned>(k << 5);
+                unsigned af[4];
+                ldmatrix_x4(af[0], af[1], af[2], af[3],
                             causal_swizzle_address(q_lane_base, ck, q_as, q_r));
+#pragma unroll
+                for (int nt = 0; nt < QKNt; nt += 2) {
+                    unsigned bf[4];
+                    ldmatrix_x4(
+                        bf[0], bf[1], bf[2], bf[3],
+                        causal_swizzle_address(k_lane_base + static_cast<unsigned>(nt * (8 * D)),
+                                               ck, k_as, k_r));
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        auto* d = score[nt + i];
+                        mma_fp8_e4m3(d[0], d[1], d[2], d[3], af[0], af[1], af[2], af[3], bf[2 * i],
+                                     bf[2 * i + 1]);
+                    }
+                }
+            }
+        } else {
+            // Pipeline the ldmatrix for k+1 while the m16n8k32 MMAs for k run.
+            unsigned af[2][4];
+            unsigned bf[2][QKNt][2];
+            {
+                ldmatrix_x4(af[0][0], af[0][1], af[0][2], af[0][3],
+                            causal_swizzle_address(q_lane_base, 0u, q_as, q_r));
 #pragma unroll
                 for (int nt2 = 0; nt2 < QKNt; nt2 += 2) {
                     ldmatrix_x4(
-                        bf[nxt][nt2][0], bf[nxt][nt2][1], bf[nxt][nt2 + 1][0], bf[nxt][nt2 + 1][1],
+                        bf[0][nt2][0], bf[0][nt2][1], bf[0][nt2 + 1][0], bf[0][nt2 + 1][1],
                         causal_swizzle_address(k_lane_base + static_cast<unsigned>(nt2 * (8 * D)),
-                                               ck, k_as, k_r));
+                                               0u, k_as, k_r));
                 }
             }
 #pragma unroll
-            for (int nt = 0; nt < QKNt; ++nt) {
-                mma_fp8_e4m3(score[nt][0], score[nt][1], score[nt][2], score[nt][3], af[cur][0],
-                             af[cur][1], af[cur][2], af[cur][3], bf[cur][nt][0], bf[cur][nt][1]);
+            for (int k = 0; k < QKKs; ++k) {
+                const int cur = k & 1;
+                const int nxt = cur ^ 1;
+                if (k + 1 < QKKs) {
+                    const unsigned ck = static_cast<unsigned>((k + 1) << 5);
+                    ldmatrix_x4(af[nxt][0], af[nxt][1], af[nxt][2], af[nxt][3],
+                                causal_swizzle_address(q_lane_base, ck, q_as, q_r));
+#pragma unroll
+                    for (int nt2 = 0; nt2 < QKNt; nt2 += 2) {
+                        ldmatrix_x4(bf[nxt][nt2][0], bf[nxt][nt2][1], bf[nxt][nt2 + 1][0],
+                                    bf[nxt][nt2 + 1][1],
+                                    causal_swizzle_address(k_lane_base +
+                                                               static_cast<unsigned>(nt2 * (8 * D)),
+                                                           ck, k_as, k_r));
+                    }
+                }
+#pragma unroll
+                for (int nt = 0; nt < QKNt; ++nt) {
+                    mma_fp8_e4m3(score[nt][0], score[nt][1], score[nt][2], score[nt][3], af[cur][0],
+                                 af[cur][1], af[cur][2], af[cur][3], bf[cur][nt][0],
+                                 bf[cur][nt][1]);
+                }
             }
         }
-
 #pragma unroll
         for (int nt = 0; nt < QKNt; ++nt) {
             const int keya  = nt * 8 + 2 * lid;

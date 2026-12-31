@@ -12,8 +12,11 @@ void k8v4_kv_tiled_attention(const CausalAttentionOperands& p, K8V4KvReadView ca
     const auto partial =
         allocate_causal_partials(workspace, p.query_heads, p.width, partition.capacity, 1);
     const auto invoke = [&]<class G>() {
-        launch_mxfp8_kv_tiled_mma<G, K8V4KvTiledInstance, K8V4KvTiledValues>(
-            p, cache, partition, partial.view(), stream);
+        with_k8v4_kv_tile(G::QHeads, p.width, partition.capacity, device_class().sms,
+                          [&]<class S>() {
+                              launch_mxfp8_kv_tiled_mma<G, S, K8V4KvTiledValues>(
+                                  p, cache, partition, partial.view(), stream);
+                          });
         launch_causal_tiled_merge<G, true>(p, cache.valid_columns, partition, partial.view(),
                                            stream);
     };
