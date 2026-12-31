@@ -2267,7 +2267,7 @@ void test_rows_count_kept_memory() {
                            .bytes  = static_cast<std::uint64_t>((11.5 + 0.5 * i) * kGiB),
                            .bits   = 5});
     }
-    std::uint64_t last_pick = 0;
+    std::uint64_t first_pick = 0, last_pick = 0;
     for (const std::uint64_t kept : {0ULL, 1ULL, 2ULL, 3ULL}) {
         pr::DryRunInputs inputs;
         inputs.device                 = device;
@@ -2288,10 +2288,12 @@ void test_rows_count_kept_memory() {
         if (!plan.pick) { continue; }
         const pr::QuantRow& pick = plan.rows[plan.pick->index];
         check(pick.planned.plan.fits, "the pick starts" + at);
-        check(last_pick == 0 || pick.weight_bytes < last_pick, "a smaller file" + at);
-        std::cout << at << ": " << plan.rule << "\n";
+        // A rougher KV format can make up for one step.
+        check(last_pick == 0 || pick.weight_bytes <= last_pick, "no larger file" + at);
         last_pick = pick.weight_bytes;
+        if (kept == 0) { first_pick = last_pick; }
     }
+    check(last_pick < first_pick, "a smaller file with 3 GiB kept free than with none");
 }
 
 // Under --max-context-cap the floor is the cap: a drafter that cuts the context below it gives way
