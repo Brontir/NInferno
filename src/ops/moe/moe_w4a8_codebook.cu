@@ -1,5 +1,5 @@
 // Grouped MoE W4A8 (moe_w4a8.cuh): Q8 and the codebook i-quants.
-#include "ops/moe/moe_w4a8.cuh"
+#include "ops/moe/moe_iq3s_prompt.cuh"
 
 namespace ninferno::ops::detail::moe {
 
@@ -13,6 +13,7 @@ bool launch_moe_w4a8_codebook(generic::WeightCodec codec, Stage stage, const Gem
         moe_w4a8_launch_codec<generic::W4a8Iq3Xxs>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq3S:
+        if (launch_iq3s_prompt_gate_up(stage, args, act, grid, stream)) return true;
         moe_w4a8_launch_codec<W4a8Iq3SHeld>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xxs:

@@ -369,6 +369,30 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// Published IQ3_S uses grouped W4A8. Route every token to every expert so
+// the last job has a known width. Compare the 64-slot GateUp tile to the
+// existing 32-slot one with the same router and register MMA Down stage.
+int check_iq3s_gate_up(const Case& c, std::uint32_t seed) {
+    Layer l                   = make_layer(c, seed);
+    l.published.expert_policy = ops::LinearPolicy::AllowA8;
+    const auto x              = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
+    dmoe::MoePlan small;
+    small.router_schedule  = 3;
+    small.gate_up_schedule = 4;
+    small.down_schedule    = 4;
+    small.job_columns      = 32;
+    small.w4a8_gate_up     = true;
+    auto wide              = small;
+    wide.job_columns       = 64;
+    int failures           = 0;
+    for (const int t : {1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 129}) {
+        failures +=
+            compare(c.label + " T=" + std::to_string(t), run(c, l, l.published, x, t, &small),
+                    run(c, l, l.published, x, t, &wide));
+    }
+    return failures;
+}
+
 int check_linear_refuses(std::uint32_t seed) {
     const auto bank = make_bank(QType::GGML_Q4_0, 64, 2048, seed);
     DeviceBuffer dx(2048 * 2), dout(64 * 2);
@@ -434,6 +458,12 @@ int main() {
         failures += check_a8({"iq2s all slots H3072 F256", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                               8, 8, 3072, 256, A::SwiGlu},
                              seed + 2);
+        failures += check_iq3s_gate_up(
+            {"iq3s SwiGLU prompt", QType::GGML_IQ3_S, QType::GGML_Q4_0, 4, 4, 2048, 512, A::SwiGlu},
+            seed + 3);
+        failures += check_iq3s_gate_up({"iq3s GeGLU prompt", QType::GGML_IQ3_S, QType::GGML_Q4_0, 4,
+                                        4, 2816, 704, A::GeGluTanh},
+                                       seed + 4);
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';
