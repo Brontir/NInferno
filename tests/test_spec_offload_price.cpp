@@ -224,6 +224,28 @@ int main() {
             expect(priced, "a side draft's misses are in its price: " + std::to_string(free) +
                                " of them without, " +
                                std::to_string(priced_side_drafts(sides, d1, 2)) + " with");
+            // A copy round's rows miss more of the experts they add than side drafts do: its copies
+            // have to promise more tokens than the round of as many side drafts would ask for.
+            const SpecConfig d3     = SpecConfig::parse("mtp:3");
+            Profile copies          = profile_of();
+            copies.draft_columns    = true;
+            copies.joint_scale      = before;
+            copies.plain_step_scale = joint.plain_step_scale;
+            copies.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+            for (std::int32_t m = 1; m <= kCopyRoundDrafts - d3.k; ++m) {
+                copies.side_price["mtp:3"][1].push_back(1 + 0.03 * m);
+            }
+            const auto held_copies = priced_copy_tokens(copies, d3, 1);
+            (void)price_expert_offload(copies, facts, card, price);
+            const auto copied   = priced_copy_tokens(copies, d3, 1);
+            Profile as_sides    = copies;
+            as_sides.copy_price = {};
+            const auto drafted  = priced_copy_tokens(as_sides, d3, 1);
+            expect(held_copies && drafted && copied && *held_copies < *drafted &&
+                       *drafted < *copied,
+                   "the tokens a copy has to promise: " + std::to_string(held_copies.value_or(-1)) +
+                       " with every expert held, " + std::to_string(copied.value_or(-1)) +
+                       " with misses");
         }
         // A drafter whose weights and experts take the cache's room (OffloadPrice::plain_fraction):
         // chosen where a start without it would cache no more, plain decode where the room it

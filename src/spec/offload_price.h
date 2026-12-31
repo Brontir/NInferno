@@ -27,6 +27,11 @@ inline constexpr double kOffloadMissStreams    = 0.331;
 inline constexpr double kOffloadMissAdded      = 0.684;
 inline constexpr double kOffloadMissAddedPower = 0.94; // times the model's
 
+// The experts that a copy round's rows (kCopyRoundDrafts) route to beyond the chain's: of those the
+// cache lacks, the share a copy misses. The text it copies is another than the one being written,
+// or none that follows at all (DECISIONS 341).
+inline constexpr double kOffloadMissCopied = 0.72;
+
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
 
@@ -72,6 +77,11 @@ struct OffloadPrice {
 [[nodiscard]] double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
                                            const OffloadPrice& price, std::int32_t streams = 1,
                                            double drafted = -1);
+// The seconds the copy round of the same requests spends on it beyond that: kCopyRoundDrafts copied
+// tokens a row in place of its `drafted` ones.
+[[nodiscard]] double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
+                                          const OffloadPrice& price, std::int32_t streams,
+                                          double drafted);
 // Adds each measurement's misses (offload_round_seconds of each round, or of each token of a
 // plain decode) in the profile's seconds (its plain step over this card's by the price: 1 of a
 // profile priced here, and where nothing prices the step), prices

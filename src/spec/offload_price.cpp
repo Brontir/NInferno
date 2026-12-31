@@ -59,14 +59,18 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
            offload_miss_share(price.cache_fraction, price.misses, streams, added);
 }
 
+// The cache's share for a round of `config`.
+double cache_fraction_of(const OffloadPrice& price, const SpecConfig& config) {
+    const auto own = config.enabled() ? price.drafter_fraction.find(mode_name(config.mode))
+                                      : price.drafter_fraction.end();
+    return own != price.drafter_fraction.end() ? own->second : price.cache_fraction;
+}
+
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
 // config {}): the verify's 1 + `drafted` rows, each drafter pass its own rows.
 double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, OffloadPrice price,
                             std::int32_t streams, double drafted) {
-    if (config.enabled()) {
-        const auto own = price.drafter_fraction.find(mode_name(config.mode));
-        if (own != price.drafter_fraction.end()) { price.cache_fraction = own->second; }
-    }
+    price.cache_fraction = cache_fraction_of(price, config);
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
     double missed =
@@ -135,6 +139,18 @@ double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
                              const OffloadPrice& price, std::int32_t streams, double drafted) {
     if (!offload_priced(facts, price)) { return 0; }
     return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted);
+}
+
+double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
+                            const OffloadPrice& price, std::int32_t streams, double drafted) {
+    if (!offload_priced(facts, price)) { return 0; }
+    const PassFacts& verify = facts.target;
+    const double routed     = double(verify.experts_used) / double(verify.experts);
+    const double further = std::max(0.0, moe_call_spread(routed, 1.0 + kCopyRoundDrafts, streams) -
+                                             moe_call_spread(routed, 1.0 + drafted, streams));
+    const double lacks   = 1 - std::clamp(cache_fraction_of(price, config), 0.0, 1.0);
+    return verify.expert_bytes * routed * further * kOffloadMissCopied * lacks /
+           price.link_bytes_per_s;
 }
 
 bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& card,
@@ -210,6 +226,15 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
             const auto chain = chains[label].find(streams);
             if (chain == chains[label].end()) { continue; }
             const double alone = chain->second + missed(config, streams, drafted);
+            // Copies verify kCopyRoundDrafts drafts a row (priced_copy_tokens).
+            if (const auto wide = std::size_t(std::max(0, kCopyRoundDrafts - config.k));
+                wide > 0 && wide <= over.size()) {
+                const double further =
+                    units * offload_copy_seconds(facts, config, price, streams, drafted);
+                p.copy_price[label][streams] =
+                    (over[wide - 1] * chain->second + missed(config, streams, drafted) + further) /
+                    alone;
+            }
             for (std::size_t i = 0; i < over.size(); ++i) {
                 over[i] = (over[i] * chain->second +
                            missed(config, streams, drafted, static_cast<std::int32_t>(i) + 1)) /
