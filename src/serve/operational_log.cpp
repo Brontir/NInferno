@@ -228,8 +228,8 @@ OperationalRecord render_request_done(const RequestLogContext& context,
     const double computed_prefill_tokens = static_cast<double>(
         std::max(0, outcome.prompt_tokens - static_cast<int>(metrics.prefix_cache_hit_tokens)));
     // The tokens that close the thinking at its budget are committed without a decode.
-    const double decode_tokens = std::max(
-        0.0, static_cast<double>(outcome.completion_tokens) - outcome.thinking.injected_tokens - 1);
+    const double decode_tokens = std::max(0.0, static_cast<double>(outcome.completion_tokens) -
+                                                   outcome.thinking.injected_tokens - 1);
     std::ostringstream out;
     out << "req#" << context.id << " done | " << protocol_name(context.protocol) << " | ";
     if (outcome.tool_calls.empty()) {

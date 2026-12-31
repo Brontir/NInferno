@@ -1586,9 +1586,9 @@ int test_aggregate_response() {
         "aggregate timings use exact cache and N-1 generation intervals");
 
     // The tokens the Engine commits to close the thinking are used, not decoded (#2329).
-    GenerationOutcome closed         = sample_outcome();
-    closed.thinking.injected_tokens  = 3;
-    const Json closed_response       = Json::parse(make_chat_completion_response(identity(), closed));
+    GenerationOutcome closed        = sample_outcome();
+    closed.thinking.injected_tokens = 3;
+    const Json closed_response = Json::parse(make_chat_completion_response(identity(), closed));
     failures += check(closed_response["usage"]["completion_tokens"] == 7 &&
                           closed_response["timings"]["predicted_n"] == 4 &&
                           closed_response["timings"]["injected_n"] == 3 &&
