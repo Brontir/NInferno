@@ -396,6 +396,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
                 buffer.copy_from_host(norm.data(), buffer.bytes);
                 layer.router_norm = Tensor(buffer.p, DType::BF16, {c.hidden_size});
                 layer.generic_moe = m;
+                layer.generic_moe->offloaded = offload.mapped;
                 ops::MoeConfig& mc = layer.generic_moe_config;
                 mc.top_k           = c.experts_per_token;
                 mc.scoring         = ops::MoeScoring::Softmax;

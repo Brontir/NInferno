@@ -321,6 +321,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         model.embedded_mtp_ = std::move(m);
         offloaded.push_back(&model.embedded_mtp_->shortcut->moe);
     }
+    for (ops::MoeWeights* moe : offloaded) { moe->offloaded = offload.mapped; }
     model.offload_ = offload;
     if (device != nullptr) {
         model.side_ = std::unique_ptr<Model::SideBranch>(

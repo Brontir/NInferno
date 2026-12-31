@@ -881,6 +881,11 @@ struct DryRunPlan {
     [[nodiscard]] bool private_contexts() const noexcept;
 };
 
+// Whether `wide`, the plan at a wider prefill `chunk`, serves that chunk with the context, the pool
+// and the cached states of `plan`: from memory that nothing else would take.
+[[nodiscard]] bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk,
+                                    const DryRunPlan& plan);
+
 // The plan of `options` for a model and a device from facts (see the header comment). `options`
 // as the server builds them (kv_cache_automatic, recurrent_state_automatic, context-cache defaults
 // as GenerationService sets them; normalized here as normalize_engine_options would for the

@@ -360,6 +360,31 @@ void thought_cut_short() {
     }
 }
 
+// ---- Two answers under a repetition penalty outgrow the KV. One leaves its lane and resumes from
+// its text: both are whole.
+void repetition_penalty_resumes() {
+    ninferno::EngineOptions options = engine_options(2, 2);
+    options.max_context             = 2048;
+    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2048);
+    options.kv_lease_window         = 256;
+    Served engine(options);
+    rt::ResolvedRequestOptions request;
+    request.execution.sampling.repetition_penalty = 1.001F;
+    std::vector<std::pair<std::vector<TokenId>, Served::Core::Submission>> asked;
+    for (std::uint32_t person = 0; person < 2; ++person) {
+        auto text = prompt(person, 300);
+        auto ids  = text.token_ids;
+        asked.emplace_back(std::move(ids), engine.submit(std::move(text), 1500, true, request));
+    }
+    for (auto& [ids, submission] : asked) {
+        const auto got = submission.wait(nullptr, {}).generated_token_ids;
+        require(got == expected(ids, 1500), "an answer under a repetition penalty has " +
+                                                std::to_string(got.size()) +
+                                                " tokens of 1500, or wrong ones");
+    }
+    require_no_fault(engine, "a repetition penalty on a short pool");
+}
+
 // ---- What a closed request leaves, by the server's drafter and by whether the request drafts. A
 // request that does not decodes plainly beside a drafter, which follows its prompt all the same.
 struct Drafting {
@@ -1177,6 +1202,7 @@ int main(int argc, char** argv) {
             }
         }
         test("a thought cut short", [&] { thought_cut_short(); });
+        test("a repetition penalty resumes", [&] { repetition_penalty_resumes(); });
         using enum SpeculativeBackend;
         for (const Drafting& drafting :
              {Drafting{None}, {DFlash}, {DFlash, true}, {Mtp}, {Mtp, true}}) {

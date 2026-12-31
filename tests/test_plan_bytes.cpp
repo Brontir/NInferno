@@ -47,6 +47,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <tuple>
 #include <vector>
 
@@ -1739,9 +1740,8 @@ void test_dry_run_expert_file_layers() {
           "without offload no bank is placed on the host");
 }
 
-// An automatic cache of experts leaves the pool a full request a lane: with one for four, the pool
-// rule dropped a drafter whose tokens cost the cache next to nothing.
-void test_dry_run_expert_cache_leaves_lanes() {
+// 18 GiB of experts in 40 layers beside 2 GiB of other weights, on a 16 GB board.
+std::pair<rt::PlanModelFacts, rt::PlanDeviceFacts> experts_past_the_board() {
     rt::PlanDeviceFacts device;
     device.name                   = "RTX 5070 Ti";
     device.total_bytes            = rt::plan_board_total_bytes(16);
@@ -1753,6 +1753,13 @@ void test_dry_run_expert_cache_leaves_lanes() {
     facts.expert_layers           = {rt::PlanExpertLayers{}};
     facts.expert_layers[0].layers = 40;
     facts.expert_layers[0].bytes  = facts.routed_expert_bytes;
+    return {facts, device};
+}
+
+// An automatic cache of experts leaves the pool a full request a lane: with one for four, the pool
+// rule dropped a drafter whose tokens cost the cache next to nothing.
+void test_dry_run_expert_cache_leaves_lanes() {
+    const auto [facts, device]    = experts_past_the_board();
     std::uint32_t before          = 0;
     for (const std::uint32_t lanes : {4U, 1U}) {
         EngineOptions o =
@@ -1766,6 +1773,31 @@ void test_dry_run_expert_cache_leaves_lanes() {
         check(plan.expert_cache_mib.value_or(0) > before, "fewer lanes leave the cache more");
         before = plan.expert_cache_mib.value_or(0);
     }
+}
+
+// A wider prompt call under the expert offload: beside a cache of a given size it is taken only
+// where the context, the pool and the cached states stay.
+void test_dry_run_expert_width() {
+    const auto [facts, device] = experts_past_the_board();
+    const auto plan_at = [&](std::uint32_t chunk, ExpertOffload offload, std::uint32_t mib) {
+        EngineOptions o =
+            pr::launch_options({.max_context = 32768, .max_concurrency = 1, .spec = "none"})
+                .options;
+        o.prefill_chunk           = chunk;
+        o.prefill_chunk_automatic = true;
+        o.expert_offload          = offload;
+        o.expert_cache_mib        = mib;
+        return rt::dry_run_plan(facts, device, o);
+    };
+    const auto own           = plan_at(4096, ExpertOffload::Auto, 0);
+    const std::uint32_t full = *own.expert_cache_mib;
+    const auto roomy         = plan_at(4096, ExpertOffload::Fixed, full / 2);
+    check(rt::plan_width_holds(roomy, 4096, roomy) && !rt::plan_width_holds(roomy, 8192, roomy) &&
+              rt::plan_width_holds(plan_at(8192, ExpertOffload::Fixed, full / 2), 8192, roomy),
+          "beside half the cache a wider call finds its workspace");
+    const auto tight = plan_at(4096, ExpertOffload::Fixed, full + 256);
+    check(!rt::plan_width_holds(plan_at(32768, ExpertOffload::Fixed, full + 256), 32768, tight),
+          "a cache that fills the card leaves none for the widest");
 }
 
 void test_fits_instead() {
@@ -2102,6 +2134,7 @@ int main() {
     test_dry_run_host_ram_short();
     test_dry_run_expert_file_layers();
     test_dry_run_expert_cache_leaves_lanes();
+    test_dry_run_expert_width();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
     test_default_proposal_possible();

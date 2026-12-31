@@ -742,14 +742,23 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // The expert cache (--expert-offload auto) is sized the same way, after the table is placed.
     const HostTablePlacement asked_table        = engine_options.host_table;
     const ninferno::ExpertOffload asked_offload = engine_options.expert_offload;
+    const std::uint32_t asked_chunk             = engine_options.prefill_chunk;
     const auto placed                           = [&](ninferno::EngineOptions& options) {
         options.host_table     = asked_table;
         options.host_table     = product::plan_host_table(options);
         options.expert_offload = asked_offload;
+        options.prefill_chunk  = asked_chunk;
         if (asked_offload == ninferno::ExpertOffload::Auto) {
             options.expert_cache_mib = product::plan_expert_cache(options);
             options.expert_offload   = ninferno::ExpertOffload::Fixed;
             std::fprintf(stderr, "expert cache | auto: %u MiB\n", options.expert_cache_mib);
+        }
+        options.prefill_chunk = product::plan_expert_chunk(options);
+        if (options.prefill_chunk != asked_chunk) {
+            std::fprintf(stderr,
+                         "expert cache | prompts are read %u tokens a call, for one copy of the "
+                         "experts it lacks\n",
+                         options.prefill_chunk);
         }
         options.expert_file_layers = product::plan_expert_file_layers(options);
         if (options.expert_file_layers != 0) {

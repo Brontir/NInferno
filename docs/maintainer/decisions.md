@@ -14242,3 +14242,37 @@ Behind an offload the copies of the experts take the time.
 **Left.** A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
 
 **What would reverse it.** A text on which the divergence of the RTX 5090 grows by more than 10 %, or a file whose FP8 matrices weigh more beside its four-bit ones than here.
+
+## 339. A wide prompt call of offloaded experts copies them once and computes in tiles (31.12, #1608)
+
+**Question.** Under `--expert-offload` a prompt was read 4,096 tokens a call, and each call copied every expert the cache lacks over PCIe. A prompt of 30,000 tokens copied them eight times: with 40 % of Qwen3.6 35B's experts cached 3.7 s of
+its 5.0 on an RTX 5070 Ti. How are they copied once?
+
+**What stood in the way.** A wider call was already possible and copied less, but its workspace took the memory of the experts it saved: 0.3 to 0.9 GiB for each further 4,096 tokens, 2.0 for Mistral 5 Nano. #1616 measured that trade in
+December: prompts 62 to 68 % faster, decode 8 to 10 % slower.
+
+**Decision.** *Tiles.* A call past 4,096 tokens (`ops::kMoeOffloadTile`) routes all of its tokens, stages their missed experts once, and then computes the experts over even tiles of at most 4,096 tokens (`run_tiles`, `ops/moe/moe.cpp`). The
+workspace of the experts is a tile's at any width. The tiles take the routing as it was made for the call: the tables of the copies name the experts of that routing alone, so a tile must not route again. The bytes are the whole call's
+(`test_moe.cpp`, every bank format the offload moves, staged and prestaged).
+
+*The width.* A start of one request reads prompts at the widest doubling of its chunk, up to 32,768, that leaves the context, the pool and the cached states as they are (`product::plan_expert_chunk`). The experts' cache comes first: an
+automatic one takes all the memory there is, and the start stays at 4,096.
+
+*Why not trade cache for width.* It was tried with a price over the request mix and served. Qwen3.6 35B NVFP4 on an RTX 5070 Ti, 400 MiB of 10,730 given to a chunk of 8,192: 30,000 tokens +20 %, decode -4.2 %, short prompts -5 %; over the
+mix 0.7 % slower. The rest of the workspace is the attention's and the recurrence's, 60 to 100 KB a token.
+
+**Served**, one request, a fixed cache and `--max-context 32768`, before, now, now, before; prompt tokens a second, and a token of the answer in ms:
+
+| | cache | 2,000 tokens | 8,000 | 30,000 | decode |
+|---|---|---:|---:|---:|---:|
+| Nemotron 3.5 30B UD-Q4_K_XL, RTX 5090 | 38 % | 3,093 -> 3,100 | 5,989 -> 10,372 | 5,683 -> 19,598 | 13.35 -> 13.33 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 40 % | 3,642 -> 3,637 | 6,432 -> 9,530 | 5,958 -> 9,808 | 5.20 -> 5.19 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | 42 % | 3,887 -> 3,899 | 6,570 -> 8,079 | 6,201 -> 8,347 | 4.70 -> 4.65 |
+
+The forecast was 2.8 times for the RTX 5070 Ti at 30,000 tokens; it is 1.65. It had taken the copies and the rest of a call for one after the other. They run side by side: the next layer's experts are copied during its attention and
+recurrence, and stood out of those by 2 s of 3.7. Now 0.5 s of copies stand behind 3.0 s of computing, so a wider call has nothing left to save there.
+
+**Not done.** A server for several requests keeps 4,096: a longer call holds up the others' decode, and whether that is worth it has to be measured. An automatic cache gains nothing yet. It could lend its memory to the prompt: putting 2 GiB of
+experts back takes 90 ms, and a prompt of 30,000 tokens saves seconds.
+
+**What would reverse it.** A model whose routing differs from one tile to the next by more experts than the staging holds: those are read in place, once a tile.

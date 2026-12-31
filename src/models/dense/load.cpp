@@ -296,7 +296,8 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                     w.shared_policy = ops::shared_moe_policy(shared_up.policy, shared_down.policy);
                 }
                 if (m.shared_gate) { w.shared_gate = prepare.projection(*m.shared_gate).weight; }
-                layer.moe = w;
+                w.offloaded = offload.mapped;
+                layer.moe   = w;
             } else {
                 const std::array gate_up{l.gate, l.up};
                 layer.gate_up = prepare.packed(gate_up);
