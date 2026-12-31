@@ -249,9 +249,9 @@ struct W4a8ScheduleInfo {
     int producers = 0;
 };
 
-// Fp8BlockMma: block_m tokens by block_n weight rows.
+// Fp8BlockMma: block_m tokens by block_n weight rows, per_sm CTAs resident on an SM.
 struct Fp8BlockScheduleInfo {
-    int block_m, block_n;
+    int block_m, block_n, per_sm;
 };
 // StagedMma: rows (weight rows staged per CTA; SwiGLU's gate and up rows together) by tokens, on a
 // warps_m x warps_n warp grid, with `stages` K tiles in flight.

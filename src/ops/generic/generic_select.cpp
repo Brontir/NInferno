@@ -713,16 +713,20 @@ int heuristic_w4a4(const Problem& p, std::int32_t tokens) {
     return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;
 }
 
-// The depth in rows of the FP8 tile: 256 rows read the activations half as often for the same
-// products. One CTA fills an SM, as the W4A4 tile's.
+// The FP8 tile of a row-scaled weight. A call takes as many turns as its grid has times the CTAs
+// the SMs hold at once. The 64 x 64 tile, two an SM, steps through K twice as fast as the wider
+// ones and carries a quarter of the products: it runs the calls it takes no more turns for. A turn
+// of 256 rows is priced at 13/7 turns of 128: twice the products for the same read of the
+// activations.
 int heuristic_fp8_block(const Problem& p, std::int32_t tokens) {
-    const int rows = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
-    if (!fp8_row_scaled(p.qtype) || rows % fp8_block_schedule_info(1).block_n != 0) return 0;
+    if (!fp8_row_scaled(p.qtype)) return 0;
+    const int rows   = p.epilogue == Epilogue::SwiGlu ? 2 * p.n : p.n;
     const auto turns = [&](int schedule) {
         const auto s = fp8_block_schedule_info(schedule);
-        return div_up(div_up(rows, s.block_n) * div_up(tokens, s.block_m), sm_count());
+        return div_up(div_up(rows, s.block_n) * div_up(tokens, s.block_m), s.per_sm * sm_count());
     };
-    return 5 * turns(1) <= 3 * turns(0) ? 1 : 0;
+    if (turns(2) <= turns(0)) return 2;
+    return rows % fp8_block_schedule_info(1).block_n == 0 && 13 * turns(1) <= 7 * turns(0) ? 1 : 0;
 }
 
 // W4A8 tiles (indices into kW4a8Schedules), chosen by format and T in the product (RTX 5080,
@@ -2005,7 +2009,8 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
 }
 
 namespace {
-constexpr std::array<Fp8BlockScheduleInfo, 3> kFp8BlockSchedules{{{128, 128}, {128, 256}, {64, 64}}};
+constexpr std::array<Fp8BlockScheduleInfo, 3> kFp8BlockSchedules{
+    {{128, 128, 1}, {128, 256, 1}, {64, 64, 2}}};
 } // namespace
 
 int fp8_block_schedule_count() noexcept { return static_cast<int>(kFp8BlockSchedules.size()); }

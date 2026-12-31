@@ -7,8 +7,8 @@
 
 namespace ninferno::ops::detail {
 // The bytes a kernel here declares as an array; above them the launch asks for them. nvlink charges
-// an array two entries name to the other entries of its link, over the limit where it is 48 KiB, and
-// which entries share a link moves with every new source. From sm_89 on, where 48 KiB tiles are
+// an array two entries name to the other entries of its link, over the limit where it is 48 KiB,
+// and which entries share a link moves with every new source. From sm_89 on, where 48 KiB tiles are
 // many, none is an array; below, nothing changes.
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 89
 inline constexpr int kFp8ArrayBytes = kStaticSharedBytesPerBlock - 1;
