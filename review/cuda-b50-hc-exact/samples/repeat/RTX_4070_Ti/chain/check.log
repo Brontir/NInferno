@@ -1,0 +1,13 @@
+name=NVIDIA GeForce RTX 4070 Ti sms=60 depth=83 seed=93047
+stock max_scaled=0.00348753 w4 max_scaled=0.00348753 w8 max_scaled=0.00348753 w16 max_scaled=0.00348753 exact ok T=14
+stock max_scaled=0.00277968 w4 max_scaled=0.00277968 w8 max_scaled=0.00277968 w16 max_scaled=0.00277968 exact ok T=11
+stock max_scaled=0.00304959 w4 max_scaled=0.00304959 w8 max_scaled=0.00304959 w16 max_scaled=0.00304959 exact ok T=16
+stock max_scaled=0.00271153 w4 max_scaled=0.00271153 w8 max_scaled=0.00271153 w16 max_scaled=0.00271153 exact ok T=7
+stock max_scaled=0.00328964 w4 max_scaled=0.00328964 w8 max_scaled=0.00328964 w16 max_scaled=0.00328964 exact ok T=12
+stock max_scaled=0.00250604 w4 max_scaled=0.00250604 w8 max_scaled=0.00250604 w16 max_scaled=0.00250604 exact ok T=5
+stock max_scaled=0.00343835 w4 max_scaled=0.00343835 w8 max_scaled=0.00343835 w16 max_scaled=0.00343835 exact ok T=10
+stock max_scaled=0.00288683 w4 max_scaled=0.00288683 w8 max_scaled=0.00288683 w16 max_scaled=0.00288683 exact ok T=9
+stock max_scaled=0.0024801 w4 max_scaled=0.0024801 w8 max_scaled=0.0024801 w16 max_scaled=0.0024801 exact ok T=13
+stock max_scaled=0.00262224 w4 max_scaled=0.00262224 w8 max_scaled=0.00262224 w16 max_scaled=0.00262224 exact ok T=8
+stock max_scaled=0.00221488 w4 max_scaled=0.00221488 w8 max_scaled=0.00221488 w16 max_scaled=0.00221488 exact ok T=15
+stock max_scaled=0.00268279 w4 max_scaled=0.00268279 w8 max_scaled=0.00268279 w16 max_scaled=0.00268279 exact ok T=6

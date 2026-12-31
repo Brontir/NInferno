@@ -1,0 +1,31 @@
+sms=60 name=NVIDIA GeForce RTX 4070 Ti
+HC seed=587093 turns=26 mode=1
+ stock max_scaled=0.00272389 simt max_scaled=0.00272389 wide max_scaled=0.00272389 hidden=2048 T=13 stress=0 seed=589154 exact ok
+ stock max_scaled=0.00279455 simt max_scaled=0.00279455 wide max_scaled=0.00279455 hidden=2048 T=7 stress=0 seed=589148 exact ok
+occupancy T=9 name=stock regs=192 local=0 shared=17408 resident=2 grid=128
+occupancy T=9 name=simt regs=127 local=128 shared=16384 resident=2 grid=256
+occupancy T=9 name=tile8 regs=168 local=0 shared=17408 resident=1 grid=64
+occupancy T=9 name=tile16 regs=128 local=0 shared=34816 resident=1 grid=32
+occupancy T=9 name=wide regs=128 local=0 shared=0 resident=1 grid=32
+occupancy T=9 name=w4 regs=135 local=0 shared=23552 resident=3 grid=128
+occupancy T=9 name=w8 regs=135 local=0 shared=29696 resident=1 grid=64
+occupancy T=9 name=w16 regs=128 local=0 shared=41984 resident=1 grid=32
+ stock max_scaled=0.00286484 simt max_scaled=0.00286484 wide max_scaled=0.00286484 hidden=2048 T=9 stress=0 seed=589150 exact ok
+ stock max_scaled=0.00291966 simt max_scaled=0.00291966 wide max_scaled=0.00291966 hidden=2048 T=14 stress=0 seed=589155 exact ok
+occupancy T=5 name=stock regs=64 local=168 shared=8704 resident=8 grid=128
+occupancy T=5 name=simt regs=95 local=128 shared=8192 resident=2 grid=256
+occupancy T=5 name=tile8 regs=168 local=0 shared=17408 resident=1 grid=64
+occupancy T=5 name=tile16 regs=128 local=0 shared=34816 resident=1 grid=32
+occupancy T=5 name=wide regs=128 local=0 shared=0 resident=1 grid=32
+occupancy T=5 name=tile8same regs=170 local=0 shared=8704 resident=1 grid=64
+occupancy T=5 name=w4 regs=101 local=0 shared=11776 resident=4 grid=128
+occupancy T=5 name=w8 regs=101 local=0 shared=14848 resident=2 grid=64
+occupancy T=5 name=w16 regs=101 local=0 shared=20992 resident=1 grid=32
+ stock max_scaled=0.00247668 simt max_scaled=0.00247668 wide max_scaled=0.00247668 hidden=2048 T=5 stress=0 seed=589146 exact ok
+ stock max_scaled=0.00294395 simt max_scaled=0.00294395 wide max_scaled=0.00294395 hidden=2048 T=6 stress=0 seed=589147 exact ok
+ stock max_scaled=0.00281647 simt max_scaled=0.00281647 wide max_scaled=0.00281647 hidden=2048 T=11 stress=0 seed=589152 exact ok
+ stock max_scaled=0.00241483 simt max_scaled=0.00241483 wide max_scaled=0.00241483 hidden=2048 T=12 stress=0 seed=589153 exact ok
+ stock max_scaled=0.00261423 simt max_scaled=0.00261423 wide max_scaled=0.00261423 hidden=2048 T=8 stress=0 seed=589149 exact ok
+ stock max_scaled=0.00273952 simt max_scaled=0.00273952 wide max_scaled=0.00273952 hidden=2048 T=15 stress=0 seed=589156 exact ok
+ stock max_scaled=0.00274839 simt max_scaled=0.00274839 wide max_scaled=0.00274839 hidden=2048 T=16 stress=0 seed=589157 exact ok
+ stock max_scaled=0.00290514 simt max_scaled=0.00290514 wide max_scaled=0.00290514 hidden=2048 T=10 stress=0 seed=589151 exact ok

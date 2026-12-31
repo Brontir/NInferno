@@ -1,0 +1,13 @@
+name=NVIDIA GeForce RTX 3060 sms=28 depth=83 seed=587093
+stock max_scaled=0.00283929 w4 max_scaled=0.00283929 w8 max_scaled=0.00283929 w16 max_scaled=0.00283929 exact ok T=14
+stock max_scaled=0.00251637 w4 max_scaled=0.00251637 w8 max_scaled=0.00251637 w16 max_scaled=0.00251637 exact ok T=11
+stock max_scaled=0.00339493 w4 max_scaled=0.00339493 w8 max_scaled=0.00339493 w16 max_scaled=0.00339493 exact ok T=16
+stock max_scaled=0.00290306 w4 max_scaled=0.00290306 w8 max_scaled=0.00290306 w16 max_scaled=0.00290306 exact ok T=7
+stock max_scaled=0.0029522 w4 max_scaled=0.0029522 w8 max_scaled=0.0029522 w16 max_scaled=0.0029522 exact ok T=12
+stock max_scaled=0.00273677 w4 max_scaled=0.00273677 w8 max_scaled=0.00273677 w16 max_scaled=0.00273677 exact ok T=5
+stock max_scaled=0.00296136 w4 max_scaled=0.00296136 w8 max_scaled=0.00296136 w16 max_scaled=0.00296136 exact ok T=10
+stock max_scaled=0.00296089 w4 max_scaled=0.00296089 w8 max_scaled=0.00296089 w16 max_scaled=0.00296089 exact ok T=9
+stock max_scaled=0.0031342 w4 max_scaled=0.0031342 w8 max_scaled=0.0031342 w16 max_scaled=0.0031342 exact ok T=13
+stock max_scaled=0.00294728 w4 max_scaled=0.00294728 w8 max_scaled=0.00294728 w16 max_scaled=0.00294728 exact ok T=8
+stock max_scaled=0.00225605 w4 max_scaled=0.00225605 w8 max_scaled=0.00225605 w16 max_scaled=0.00225605 exact ok T=15
+stock max_scaled=0.00289345 w4 max_scaled=0.00289345 w8 max_scaled=0.00289345 w16 max_scaled=0.00289345 exact ok T=6
