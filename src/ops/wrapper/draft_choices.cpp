@@ -51,7 +51,9 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
     if (counters < batch) { fail("arrived holds fewer counters than columns"); }
     require(choices.arrived, DType::I32, counters, 1, "arrived");
     if (choices.noise.configs != nullptr) {
-        require(choices.noise.positions, DType::I32, batch, 1, "noise positions");
+        const std::int32_t steps = choices.noise.steps;
+        if (steps < 1 || batch % steps != 0) { fail("the columns are not whole rows of steps"); }
+        require(choices.noise.positions, DType::I32, batch / steps, 1, "noise positions");
     }
     auto scope    = workspace.scope();
     void* records = workspace.alloc_bytes(draft_choices_workspace_bytes(rows, batch)).data;

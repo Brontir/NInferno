@@ -131,8 +131,6 @@ struct MtpBatchContext {
     bool side_drafts = false;
     // One row's copy alone (detail::LaunchWindowShape::alone): a chain without side drafts.
     bool alone = false;
-    // The drafter reports each step's best tokens and their chances.
-    bool draft_choices = false;
     // The least chance a chain goes on at, to draft_depth (SpeculativeOptions::sure_chains); 0:
     // every chain is as deep as that.
     float chain_floor = 0.0F;

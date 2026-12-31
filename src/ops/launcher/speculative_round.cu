@@ -59,20 +59,6 @@ void speculative_prepare_verify_inputs_launch(const Tensor& anchors, const Tenso
     CUDA_CHECK(cudaGetLastError());
 }
 
-void speculative_prepare_mapped_verify_inputs_launch(
-    const Tensor& anchors, Tensor& drafts, const Tensor& id_map, const Tensor& base_positions,
-    const Tensor& current_extents, Tensor& verify_ids, Tensor& positions, cudaStream_t stream) {
-    constexpr int kBlock = 32;
-    const int k          = drafts.ne[0];
-    const dim3 grid(div_up(k, kBlock), drafts.ne[1]);
-    const auto input = [](const Tensor& t) { return static_cast<const std::int32_t*>(t.data); };
-    speculative_prepare_mapped_verify_kernel<<<grid, kBlock, 0, stream>>>(
-        input(anchors), static_cast<std::int32_t*>(drafts.data), input(id_map),
-        input(base_positions), input(current_extents), static_cast<std::int32_t*>(verify_ids.data),
-        static_cast<std::int32_t*>(positions.data), k, id_map.ne[0]);
-    CUDA_CHECK(cudaGetLastError());
-}
-
 void speculative_prepare_verify_ids_launch(const Tensor& anchors, const Tensor& drafts,
                                            const Tensor& current_extents, Tensor& verify_ids,
                                            cudaStream_t stream) {

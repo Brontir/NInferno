@@ -122,18 +122,20 @@ Expected oracle(const std::vector<std::uint16_t>& logits, const std::vector<std:
     return out;
 }
 
-// The same choices weighed with the noise of the target's draws.
+// The same choices weighed with the noise of the target's draws, for rows of `steps` columns.
 void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
-           const std::vector<std::int32_t>& places) {
-    for (std::size_t b = 0; b < configs.size(); ++b) {
-        if (!(configs[b].temperature > 0.0F)) { continue; }
+           const std::vector<std::int32_t>& places, int steps) {
+    for (std::size_t b = 0; b < configs.size() * steps; ++b) {
+        const ops::SamplingConfig& config = configs[b / steps];
+        const int place                   = places[b / steps] + kOff + static_cast<int>(b % steps);
+        if (!(config.temperature > 0.0F)) { continue; }
         auto* tokens = expected.tokens.data() + b * kBest;
         auto* p      = expected.probabilities.data() + b * kBest;
         std::vector<std::pair<double, std::int32_t>> weighed;
         double before = 0.0, after = 0.0;
         for (int r = 0; r < kBest; ++r) {
-            const double noise = noise_of(configs[b].seed, places[b] + kOff, tokens[r]);
-            weighed.emplace_back(p[r] * std::pow(noise, -double(kWeight) * configs[b].temperature),
+            const double noise = noise_of(config.seed, place, tokens[r]);
+            weighed.emplace_back(p[r] * std::pow(noise, -double(kWeight) * config.temperature),
                                  tokens[r]);
             before += p[r];
             after += weighed.back().first;
@@ -147,16 +149,19 @@ void weigh(Expected& expected, const std::vector<ops::SamplingConfig>& configs,
     }
 }
 
-// `beyond`: rows of the logits past those a draft may have, all above every other.
+// `beyond`: rows of the logits past those a draft may have, all above every other. `steps`: columns
+// a row of the noise, 0 for none.
 int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, int beyond = 0,
-             bool noised = false) {
+             int steps = 0) {
+    const bool noised       = steps > 0;
     const int stride        = rows + beyond;
     const std::string label = "rows " + std::to_string(rows) + " of " + std::to_string(stride) +
                               " batch " + std::to_string(batch) +
                               (fill == Fill::Ties      ? " ties"
                                : fill == Fill::Special ? " special"
                                                        : "") +
-                              (mapped ? " mapped" : "") + (noised ? " noised" : "");
+                              (mapped ? " mapped" : "") +
+                              (noised ? " noised by " + std::to_string(steps) : "");
     std::vector<std::int32_t> map;
     for (int v = 0; mapped && v < rows; ++v) { map.push_back(300000 - 2 * v); }
     DeviceContext context;
@@ -164,24 +169,25 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
     if (mapped) { d_map.copy_from_host(map.data(), map.size() * 4); }
     const std::int32_t* ids = mapped ? static_cast<const std::int32_t*>(d_map.p) : nullptr;
     const std::size_t count = static_cast<std::size_t>(stride) * batch;
+    const int counters      = std::max(batch, 8);
     GuardedDeviceBuffer d_logits(count * 2), d_next(batch * 4), d_tokens(batch * kBest * 4),
-        d_probabilities(batch * kBest * 4), d_arrived(8 * 4), d_argmax(batch * 4),
+        d_probabilities(batch * kBest * 4), d_arrived(counters * 4), d_argmax(batch * 4),
         d_workspace(ops::draft_choices_workspace_bytes(rows, batch));
-    const std::vector<std::int32_t> zeros(8, 0);
+    const std::vector<std::int32_t> zeros(counters, 0);
     d_arrived.copy_from_host(zeros.data(), d_arrived.bytes());
     const Tensor logits(d_logits.data(), DType::BF16, {stride, batch});
     Tensor next(d_next.data(), DType::I32, {batch});
     ops::DraftChoices choices{.tokens = Tensor(d_tokens.data(), DType::I32, {kBest, batch}),
                               .probabilities =
                                   Tensor(d_probabilities.data(), DType::FP32, {kBest, batch}),
-                              .arrived = Tensor(d_arrived.data(), DType::I32, {8})};
-    const std::vector<ops::SamplingConfig> configs = make_configs(batch, seed);
+                              .arrived = Tensor(d_arrived.data(), DType::I32, {counters})};
+    const std::vector<ops::SamplingConfig> configs = make_configs(batch / std::max(steps, 1), seed);
     std::vector<std::int32_t> places;
-    for (int b = 0; b < batch; ++b) { places.push_back(1000 * b + 17); }
+    for (std::size_t r = 0; r < configs.size(); ++r) { places.push_back(1000 * r + 17); }
     DeviceBuffer d_configs = to_device(configs), d_places = to_device(places);
     if (noised) {
         choices.noise = {static_cast<const ops::SamplingConfig*>(d_configs.p),
-                         Tensor(d_places.p, DType::I32, {batch}), kOff, kWeight};
+                         Tensor(d_places.p, DType::I32, {batch / steps}), kOff, kWeight, steps};
     }
     Tensor argmax(d_argmax.data(), DType::I32, {batch});
     WorkspaceArena workspace(DeviceSpan{d_workspace.data(), d_workspace.bytes()});
@@ -213,7 +219,7 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
         if (mapped) { ops::proposal_remap_token_ids(argmax, ids, rows, context.stream); }
         context.synchronize();
         Expected want = oracle(host, map, rows, batch);
-        if (noised) { weigh(want, configs, places); }
+        if (noised) { weigh(want, configs, places, steps); }
         const auto got      = from_device<std::int32_t>(d_tokens.data(), want.tokens.size());
         const auto p        = from_device<float>(d_probabilities.data(), want.tokens.size());
         const auto got_next = from_device<std::int32_t>(d_next.data(), batch);
@@ -221,15 +227,18 @@ int run_case(int rows, int batch, Fill fill, bool mapped, std::uint32_t seed, in
         auto first = from_device<std::int32_t>(d_argmax.data(), batch);
         for (int b = 0; noised && b < batch; ++b) { first[b] = want.tokens[b * kBest]; }
         failures += verify_exact((label + " next").c_str(), got_next, first);
+        // The noise adds up to thirty to an FP32 exponent.
+        const double tolerance = noised ? 3e-5 : 1e-5;
         for (std::size_t i = 0; i < p.size(); ++i) {
-            if (!(std::abs(p[i] - want.probabilities[i]) <= 1e-5 * want.probabilities[i] + 1e-30)) {
+            if (!(std::abs(p[i] - want.probabilities[i]) <=
+                  tolerance * want.probabilities[i] + 1e-30)) {
                 std::cerr << label << ": probability " << i << " is " << p[i] << ", not "
                           << want.probabilities[i] << '\n';
                 ++failures;
             }
         }
         failures += verify_exact((label + " arrived").c_str(),
-                                 from_device<std::int32_t>(d_arrived.data(), 8), zeros);
+                                 from_device<std::int32_t>(d_arrived.data(), counters), zeros);
         auto bytes = from_device<std::uint8_t>(d_probabilities.data(), d_probabilities.bytes());
         if (pass == 0) { first_bytes = bytes; }
         if (pass == 3 && bytes != first_bytes) {
@@ -396,9 +405,13 @@ int main() {
     }
     for (const int rows : {131072, 248077, 4099, 40}) {
         for (const int batch : {1, 4, 8}) {
-            failures += run_case(rows, batch, Fill::Normal, rows == 131072, seed, 0, true);
+            failures += run_case(rows, batch, Fill::Normal, rows == 131072, seed, 0, 1);
             seed += 20;
         }
+        // A block of drafts a row: one row of seven, three rows of five.
+        failures += run_case(rows, 7, Fill::Normal, rows == 131072, seed, 0, 7);
+        failures += run_case(rows, 15, Fill::Normal, rows == 131072, seed + 10, 0, 5);
+        seed += 20;
     }
     failures += run_chain("one chain to the end", {{0.99F}, {0.98F}, {0.97F}, {0.1F}}, 0.7F, 0.2F);
     failures += run_chain("one chain ends", {{0.9F}, {0.8F}, {0.9F}, {0.99F}}, 0.7F, 0.2F);

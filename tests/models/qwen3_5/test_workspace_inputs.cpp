@@ -962,7 +962,6 @@ void keyed_members(const std::string& name, const detail::SequencePlanImpl& plan
     differs("launch_windows", [](P& p) { p.launch_windows.push_back(9); });
     differs("launch_window_batches", [](P& p) { p.launch_window_batches.push_back(1); });
     differs("side_drafts", [](P& p) { p.side_drafts = !p.side_drafts; });
-    differs("draft_choices", [](P& p) { p.sure_chains.push_back({1, 5, 0.7F}); });
     differs("speculative_batch_limit", [](P& p) { p.speculative_batch_limit += 1; });
     differs("speculative_backend", [](P& p) {
         p.speculative_backend = p.speculative_backend == SpeculativeBackend::Mtp
