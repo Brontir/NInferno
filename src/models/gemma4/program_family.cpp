@@ -361,15 +361,12 @@ public:
             const auto columns = static_cast<std::int32_t>(
                 qwen3_5::detail::speculative_round_columns(plan));
             const std::size_t draft_one =
-                DrafterPass::workspace_bytes(*drafter_, context, 1, false, coded) + 1024;
+                DrafterPass::workspace_bytes(*drafter_, context, 1, coded) + 1024;
             out.mtp_prefill = out.text_prefill + draft_one;
-            out.mtp_round =
-                Target::workspace_bytes(model_, context, columns, columns, coded) +
-                ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
-                    traits_.public_tokens, 1, width - 1, 1, rows) +
-                DrafterPass::workspace_bytes(*drafter_, context, rows,
-                                             qwen3_5::detail::reports_choices(plan), coded) +
-                1024;
+            out.mtp_round   = Target::workspace_bytes(model_, context, columns, columns, coded) +
+                            ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
+                                traits_.public_tokens, 1, width - 1, 1, rows) +
+                            DrafterPass::workspace_bytes(*drafter_, context, rows, coded) + 1024;
         }
         // Causal scoring (ninferno-perplexity): the Program's scoring tiles over the output head.
         if (plan.causal_scoring) {
@@ -741,19 +738,15 @@ private:
                 const auto i = static_cast<std::int32_t>(step);
                 const Tensor input =
                     i == 0 ? fb.anchors : fb.next_drafts.slice(1, i - 1, 1).view({b});
-                Tensor next = fb.next_drafts.slice(1, i, 1).view({b});
-                ops::DraftChoices choices;
-                if (state.draft_choices) { choices = program::step_choices(fb, step); }
+                Tensor next               = fb.next_drafts.slice(1, i, 1).view({b});
+                ops::DraftChoices choices = program::step_choices(fb, step);
                 drafter_pass_->step(
                     core.work, input, i == 0 ? fb.target_continuation_hidden : fb.ar_hidden,
                     fb.base_frontiers, key_positions, layers[drafter_pass_->sliding_source()],
-                    layers[drafter_pass_->full_source()], envelope, next, fb.ar_hidden,
-                    state.draft_choices ? &choices : nullptr);
+                    layers[drafter_pass_->full_source()], envelope, next, fb.ar_hidden, &choices);
             });
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                     state.draft_choices ? sizeof(qwen3_5::MtpDecodeEgress)
-                                                         : qwen3_5::kMtpDecodeChainEgressBytes,
-                                     s);
+                                     sizeof(qwen3_5::MtpDecodeEgress), s);
         };
     }
 

@@ -58,31 +58,6 @@ __global__ void speculative_prepare_verify_positions_kernel(
     positions[off]   = base + min(j, max(0, extent));
 }
 
-// One owner per draft, including the tail. Host readback and acceptance
-// consume these same draft slots after this launch.
-__global__ void speculative_prepare_mapped_verify_kernel(
-    const std::int32_t* anchors, std::int32_t* drafts, const std::int32_t* id_map,
-    const std::int32_t* base_positions, const std::int32_t* current_extents,
-    std::int32_t* verify_ids, std::int32_t* positions, int k, int rows) {
-    const int row = static_cast<int>(blockIdx.y);
-    const int i   = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
-    if (i >= k) return;
-    const auto src   = static_cast<std::int64_t>(row) * k + i;
-    const auto first = static_cast<std::int64_t>(row) * (k + 1);
-    const int local  = drafts[src];
-    const int token  = local >= 0 && local < rows ? id_map[local] : local;
-    const int extent = current_extents[row];
-    const int anchor = anchors[row];
-    const int base   = base_positions[row];
-    drafts[src]      = token;
-    if (i == 0) {
-        verify_ids[first] = anchor;
-        positions[first]  = base;
-    }
-    verify_ids[first + i + 1] = i < extent ? token : anchor;
-    positions[first + i + 1]  = base + min(i + 1, max(0, extent));
-}
-
 template <typename T>
 __device__ inline T* speculative_workspace_offset(T* ptr, std::size_t byte_offset) {
     return ptr == nullptr

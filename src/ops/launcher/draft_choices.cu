@@ -144,7 +144,7 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
     const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
     std::int32_t* arrived, TileRecord* records, const SamplingConfig* configs,
-    const std::int32_t* positions, std::int32_t offset, float weight) {
+    const std::int32_t* positions, std::int32_t offset, float weight, std::int32_t steps) {
     __shared__ Keys lists[kWarps];
     __shared__ float sums[kWarps];
     __shared__ Keys winners;
@@ -225,7 +225,8 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
     if (tid == 0) { shared_value = sum; }
     __syncthreads();
-    const float temperature = configs != nullptr ? configs[column].temperature : 0.0F;
+    const int row_of        = configs != nullptr ? column / steps : 0; // DraftNoise::steps
+    const float temperature = configs != nullptr ? configs[row_of].temperature : 0.0F;
     const bool noised       = temperature > 0.0F && fabsf(peak) < CUDART_INF_F;
 #pragma unroll
     for (int rank = 0; rank < kBest; ++rank) {
@@ -250,7 +251,8 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
         token       = static_cast<int>(lists[0][tid]);
         probability = expf(value_of(winners[tid]) - peak) / shared_value;
         factor      = -weight * temperature *
-                 logf(sampling_noise(configs[column].seed, positions[column] + offset,
+                 logf(sampling_noise(configs[row_of].seed,
+                                     positions[row_of] + offset + column - row_of * steps,
                                      kSamplePurposeDecode, token));
     }
     write_noised(token, probability, factor, next + column, tokens + column * kBest,
@@ -307,7 +309,7 @@ void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::in
         static_cast<float*>(choices.probabilities.data),
         static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records),
         choices.noise.configs, static_cast<const std::int32_t*>(choices.noise.positions.data),
-        choices.noise.offset, choices.noise.weight);
+        choices.noise.offset, choices.noise.weight, choices.noise.steps);
     CUDA_CHECK(cudaGetLastError());
 }
 

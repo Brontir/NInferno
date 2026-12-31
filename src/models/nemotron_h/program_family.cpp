@@ -8,6 +8,7 @@
 #include "models/qwen3_5/program/prefill_text_call.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/ordinary_decode.h"
+#include "models/qwen3_5/program/speculative/draft_chain.h"
 #include "models/qwen3_5/program/speculative/mtp_verify_accept.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "ninferno/ops/argmax.h"
@@ -426,9 +427,10 @@ private:
             if (k % 2 == 0) { std::swap(current, spare); }
             ops::speculative_select_accepted_hidden(fb.alignment_hidden, fb.accepted_drafts,
                                                     current, s);
-            Tensor draft0 = fb.next_drafts.slice(1, 0, 1).view({b});
+            Tensor draft0             = fb.next_drafts.slice(1, 0, 1).view({b});
+            ops::DraftChoices choices = program::step_choices(fb, 0);
             mtp_pass_->propose(core.work, current, fb.proposal_logits, draft0,
-                               traits_.public_tokens, traits_.suppressed_tokens);
+                               traits_.public_tokens, traits_.suppressed_tokens, &choices);
             for (std::uint32_t step = 0; step + 1 < k; ++step) {
                 const auto i          = static_cast<std::int32_t>(step);
                 const Tensor previous = fb.next_drafts.slice(1, i, 1).view({b});
@@ -440,12 +442,13 @@ private:
                     mtp_binding(*state.mtp_cache, mtp_tables, fb.mtp_kv_table_rows, valid), b,
                     {.max_visible_keys = envelopes.ar[step].max_visible_keys, .max_tokens = 1},
                     spare);
+                choices = program::step_choices(fb, step + 1);
                 mtp_pass_->propose(core.work, spare, fb.proposal_logits, next,
-                                   traits_.public_tokens, traits_.suppressed_tokens);
+                                   traits_.public_tokens, traits_.suppressed_tokens, &choices);
                 std::swap(current, spare);
             }
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                     qwen3_5::kMtpDecodeChainEgressBytes, s);
+                                     sizeof(qwen3_5::MtpDecodeEgress), s);
         };
     }
 
