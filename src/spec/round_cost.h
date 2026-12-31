@@ -5,7 +5,8 @@
 // round yields (E(k), the pair's acceptance: the lab's registry): a configuration decodes
 // E(k) / t(round) tokens a second where plain decode does 1 / t(plain step).
 //
-//     t = sum over the step's passes [ L + X ] + M + b N + (a S + e Q + r Z) / (SMs x reference clock)
+//     t = sum over the step's passes [ L + X ] + M + b N
+//         + (a S + e Q + r Z) / (SMs x reference clock)
 //
 //   L   the pass's dense matrices (layers and output head) over its rows, each at the route
 //       analyzer's price of the kernel the dispatch launches for it (spec/analyzer_price.h);
@@ -233,8 +234,8 @@ struct StepTerms {
     double states        = 0; // M
 
     [[nodiscard]] double seconds() const noexcept {
-        return matrices + states + kLaunches * launches + kRowWork * row_work + kExpertRow * expert_row +
-               kRecurrentRow * recurrent_row;
+        return matrices + states + kLaunches * launches + kRowWork * row_work +
+               kExpertRow * expert_row + kRecurrentRow * recurrent_row;
     }
 };
 

@@ -119,11 +119,12 @@ int main() {
                "the target's weights and recurrent columns, once a row");
         expect(near(one->launches, 4 * node) && near(two->launches, 4 * node),
                "a graph node a matrix launched, whatever its rows");
-        expect(near(*prices.plain(2), two->matrices + two->states + sp::kLaunches * two->launches +
-                                          sp::kRowWork * two->row_work +
-                                          sp::kRecurrentRow * two->recurrent_row),
-               "a plain step's seconds: its matrices, the states moved and the law's constants over "
-               "its counts");
+        expect(
+            near(*prices.plain(2), two->matrices + two->states + sp::kLaunches * two->launches +
+                                       sp::kRowWork * two->row_work +
+                                       sp::kRecurrentRow * two->recurrent_row),
+            "a plain step's seconds: its matrices, the states moved and the law's constants over "
+            "its counts");
         // A column's 128 elements in FP16, read once a request.
         const double state = 1000 * 128 * 2.0 / card.dram_bytes_per_s;
         expect(near(one->states, state) && near(two->states, 2 * state),
@@ -285,9 +286,10 @@ int main() {
                "the work a row: the weights of the experts a token routes to, apart from the rest");
         expect(near(one->launches, dense.terms({})->launches),
                "the experts' launches are in their own price");
-        expect(near(*prices.plain(),
-                    one->matrices + one->states + sp::kLaunches * one->launches +
-                        sp::kRowWork * one->row_work + sp::kExpertRow * one->expert_row + sp::kRecurrentRow * one->recurrent_row),
+        expect(near(*prices.plain(), one->matrices + one->states + sp::kLaunches * one->launches +
+                                         sp::kRowWork * one->row_work +
+                                         sp::kExpertRow * one->expert_row +
+                                         sp::kRecurrentRow * one->recurrent_row),
                "a MoE's plain step in seconds");
         const auto deep   = prices.terms(config("mtp:5")),
                    beside = prices.terms(config("mtp:3"), {}, 1, 2);
