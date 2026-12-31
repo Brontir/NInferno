@@ -18,12 +18,12 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted.
-inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4};
+inline constexpr OffloadMisses kOffloadMisses{0.51, 2.4};
 // The growth with the requests, and the further rows of a request: drafts, half of which are not
 // what the target answers, route to experts that the cache holds less often.
-inline constexpr double kOffloadMissStreams    = 0.31;
-inline constexpr double kOffloadMissAdded      = 0.705;
-inline constexpr double kOffloadMissAddedPower = 0.946; // times the model's
+inline constexpr double kOffloadMissStreams = 0.326;
+inline constexpr double kOffloadMissAdded = 0.709;
+inline constexpr double kOffloadMissAddedPower = 0.908; // times the model's
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
@@ -43,21 +43,14 @@ struct OffloadPrice {
 };
 
 // The miss law (DECISIONS 326): one decode call of `streams` requests of `rows` rows each misses
-// expert_bytes * u * offload_call_spread * offload_miss_share bytes, u = experts_used / experts.
+// expert_bytes * u * moe_call_spread(u, rows, streams) * offload_miss_share bytes, u = experts_used
+// / experts (spec/moe_spread.h).
 // The share is fitted to the misses a server's decode counters show, one, two, four and eight chats
 // in turn (tests/fixtures/round_cost/expert_misses.json, examined by
 // tests/test_spec_step_exam.cpp): six model types on five boards, 17 to 90 % of the experts held,
 // no draft to three. The one before it was fitted to two models at 21 to 45 % and put the misses of
 // the others 1.3 to 6 times too low.
 //
-// The distinct routed experts a call of a server reads, over experts_used, as the misses were
-// fitted with it (the share below is of these): drawn from a pool of equals smaller than the layer,
-// 1 / (0.719 routed^0.577) experts' worth of one token's, each further row of a request drawing
-// 0.649 of its first's. The counters it was fitted to are of a server whose requests come and go,
-// so it reads fewer than a step of `streams` requests that all answer (moe_call_spread,
-// spec/moe_spread.h, which the round's price takes).
-[[nodiscard]] double offload_call_spread(const PassFacts& pass, double rows,
-                                         std::int32_t streams) noexcept;
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
 // `added` of them are routed to by the further rows of the requests alone: C^kOffloadMissStreams
 // ((1 - added) share (1 - c)^power + added kOffloadMissAdded (1 - c)^(kOffloadMissAddedPower
@@ -68,7 +61,7 @@ struct OffloadPrice {
 // The seconds a round of `config` over `streams` requests spends on this card's PCIe link copying
 // its misses (0 for no offload): the target's verify of 1 + `drafted` rows (config.k where
 // negative: the rows a round drafts on average, which an adaptive drafter keeps under k) and each
-// drafter pass, each call reading offload_call_spread of its experts and missing
+// drafter pass, each call reading moe_call_spread of its experts and missing
 // offload_miss_share of them. Plain decode's is config {} (one row, no drafter).
 [[nodiscard]] double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
                                            const OffloadPrice& price, std::int32_t streams = 1,

@@ -13970,8 +13970,8 @@ All together 25.3 before and 6.8 now, 8.0 for a start left out of the fit. "Unco
 | the same, 8,000 MiB | 333, 353, 364, 367 | 331, 350, 355, 361 | 189, 271, 291, 306 |
 | the same, RTX 4060 Ti, auto | 116, 129, 141, 147 | 119, 131, 140, 150 | 68, 105, 131, 151 |
 
-By the price the start with the drafter serves 0.90, 0.94, 0.96 and 1.00 of the one without (the first four of the rows where the two are near, Qwen3.6 at 4,000 MiB among them); served, 0.88, 0.94, 0.94 and 1.00. Where the two columns' decisions are the same
-the difference is the chats' scatter, up to 5 %. A server for several requests gives up 4 to 8 % at one request for what it gains from two on; one for a single request, the default, weighs that one alone. Open: Qwen4 UD-IQ2_XXS, whose
-tokens a round are its sibling's record and too high (#2317).
+By the price the start with the drafter serves 0.90, 0.94 and 0.96 of the one without for Qwen3.6 at auto, 7,000 and 4,000 MiB, and 1.00 for Qwen4 on the RTX 4090 at 6,000; served, 0.88, 0.94, 0.94 and 1.00. Where both columns decide the
+same, their difference is the chats' scatter, up to 5 %. A server for several requests gives up 4 to 8 % at one request for what it gains from two on; one for a single request, the default, weighs that one alone. Open: Qwen4 UD-IQ2_XXS,
+whose tokens a round are its sibling's record and too high (#2317).
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.

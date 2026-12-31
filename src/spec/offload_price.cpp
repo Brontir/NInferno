@@ -1,6 +1,7 @@
 #include "spec/offload_price.h"
 
 #include "spec/config.h"
+#include "spec/moe_spread.h"
 #include "spec/pairs.h"
 
 #include <algorithm>
@@ -15,23 +16,15 @@
 
 namespace ninferno::spec {
 
-double offload_call_spread(const PassFacts& pass, double rows, std::int32_t streams) noexcept {
-    if (pass.experts <= 0 || pass.experts_used <= 0) { return 0; }
-    const double pick = double(pass.experts_used) / double(pass.experts);
-    const double pool = std::max(std::min(1.0, pick), 0.719 * std::pow(pick, 0.577));
-    const double n = double(std::max(1, streams)) * (1 + 0.649 * std::max(0.0, rows - 1));
-    return pool >= 1 ? 1.0 : (1 - std::pow(1 - pool, n)) / pool;
-}
-
 OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.544, 2.56}},
-        {"inkling2_text", {0.457, 2.46}},
-        {"moe_decoder", {0.582, 1.86}},
-        {"nemotron_h", {0.509, 1.59}},
-        {"qwen3_5_moe_text", {0.433, 2.44}},
-        {"qwen4_moe_text", {0.302, 2.28}},
+        {"gemma4_text", {0.585, 2.92}},
+        {"inkling2_text", {0.43, 2.3}},
+        {"moe_decoder", {0.577, 1.96}},
+        {"nemotron_h", {0.558, 1.74}},
+        {"qwen3_5_moe_text", {0.464, 2.58}},
+        {"qwen4_moe_text", {0.344, 2.57}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -52,7 +45,7 @@ double offload_miss_share(double cache_fraction, const OffloadMisses& misses, st
 
 namespace {
 
-// The bytes one call of `pass` reads over PCIe: its distinct experts (offload_call_spread) times
+// The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
 // of a drafter's experts as of the target's.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
@@ -60,8 +53,8 @@ double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t strea
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
-    const double read   = offload_call_spread(pass, rows, streams);
-    const double added  = 1 - offload_call_spread(pass, 1, streams) / read;
+    const double read   = moe_call_spread(routed, rows, streams);
+    const double added  = 1 - moe_call_spread(routed, 1, streams) / read;
     return pass.expert_bytes * routed * read *
            offload_miss_share(price.cache_fraction, price.misses, streams, added);
 }

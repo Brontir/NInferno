@@ -959,11 +959,9 @@ void exam_misses(bool full) {
                    .missed  = row.at("missed").get<double>(),
                    .streams = row.at("streams").get<std::int32_t>()};
         const auto rows = row.at("rows").get<std::int32_t>();
-        sp::PassFacts routed;
-        routed.experts      = row.at("experts").get<std::int32_t>();
-        routed.experts_used = row.at("used").get<std::int32_t>();
-        c.added             = 1 - sp::offload_call_spread(routed, 1, c.streams) /
-                          sp::offload_call_spread(routed, rows, c.streams);
+        const double pick = row.at("used").get<double>() / row.at("experts").get<double>();
+        c.added           = 1 - sp::moe_call_spread(pick, 1, c.streams) /
+                          sp::moe_call_spread(pick, rows, c.streams);
         c.start = row.at("model").get<std::string>() + " " + std::to_string(c.held) + " " +
                   std::to_string(rows);
         starts.insert(c.start);
