@@ -364,7 +364,7 @@ ExpertCache::ExpertCache(std::vector<ops::MoeWeights*> layers, std::size_t keys_
             std::ranges::copy(l.bank, c.bank);
             std::ranges::copy(l.slot.plane, c.plane);
             dev_caches_.push_back(c);
-            l.weights->device_cache = &dev_caches_.back();
+            l.weights->device_cache = l.device_cache = &dev_caches_.back();
         }
     }
     // The fills and uploads above run on the legacy stream at load; settle them before any
@@ -509,13 +509,20 @@ DeviceSpan ExpertCache::lend(std::size_t bytes, cudaStream_t stream) {
     if (lent_ != 0) { throw std::logic_error("expert cache: its memory is lent already"); }
     if (bytes == 0 || bytes > lendable_) { return {}; }
     lent_ = bytes;
-    lent_layers([&](const Layer& l, int count) { ops::moe_lend(*l.weights, 0, count, stream); });
+    lent_layers([&](const Layer& l, int count) {
+        // A short call beside a wide one (a chat's turn ends between them) would copy experts into
+        // slots that hold the borrower's data.
+        l.device_cache->admit_assignments = 0;
+        ops::moe_lend(*l.weights, 0, count, stream);
+    });
     return {arena_.p, bytes};
 }
 
 void ExpertCache::take_back(cudaStream_t stream) {
-    lent_layers(
-        [&](const Layer& l, int count) { ops::moe_take_back(*l.weights, 0, count, stream); });
+    lent_layers([&](const Layer& l, int count) {
+        ops::moe_take_back(*l.weights, 0, count, stream);
+        l.device_cache->admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+    });
     lent_ = 0;
 }
 

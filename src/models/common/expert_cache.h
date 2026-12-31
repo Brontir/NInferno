@@ -77,9 +77,10 @@ public:
     // waits for the device.
     void between_rounds(cudaStream_t stream);
 
-    // Device memory of the cache for the time of one prompt call (#2335): `bytes` of it, or an
-    // empty span where the layers that can give theirs hold less. lend() before the call and
-    // take_back() after it, on its stream; no other call may run between them.
+    // Device memory of the cache for a prompt's calls (#2335): `bytes` of it, or an empty span
+    // where the layers that can give theirs hold less. lend() before them and take_back() after
+    // them, on their stream. Until then no call takes slots of a layer that has lent some, and no
+    // recorded graph may run.
     [[nodiscard]] std::size_t lendable_bytes() const noexcept { return lendable_; }
 
     // The experts it has no slots for: what a prompt's call copies.
@@ -109,6 +110,7 @@ private:
         std::size_t table_at                         = 0;       // its first entry in the tables
         std::vector<int> slot_of;                               // expert -> slot or -1
         std::vector<int> expert_of;                             // slot -> expert or -1
+        ops::MoeDeviceCache* device_cache = nullptr;            // of dev_caches_
         bool remote = false; // its banks in the file (bank[] all null)
         FetchLayer fetch;    // where they lie there
     };
