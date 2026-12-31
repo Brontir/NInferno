@@ -4903,6 +4903,91 @@ Activations and routing are generated. These are isolated Down
 measurements. The earlier W4A8 budget cannot be applied to an
 unverified server configuration. No change to narrow decode,
 relocated banks, split K or the price model.
+## Cache the IQ2 sign selectors for grouped prompt experts
+
+- The pinned Qwen4 35B-A3B UD-IQ2_XXS records IQ2_XXS Gate
+  and IQ2_XS Up at layers 0 through 23. Both stay in published
+  order. Under fast activations the grouped path launches two
+  Stage::Half calls. Up consumes the BF16-rounded gate. At layers
+  24 through 31 and at the first 24 layers of UD-IQ2_XS both
+  tensors use IQ2_XS and the corresponding launch is GateUp.
+  A wide 64-slot job requires more than 32 slots per expert and
+  space for two CTAs on the SM. The short R8 paths are separate.
+- Current 64-row by 128-K visits decode 256 blocks per CTA. Four
+  groups in each block use the same seven-bit sign-index mapping.
+  Each does parity and a three-step bit spread before the two byte
+  permutes. The whole CTA therefore does 1024 parity expansions
+  per visit, or 16384 over K=2048. Computing all 128 selectors
+  once would replace each expansion with a shared load that can
+  overlap the level lookup. Stage the 256 or 512 level words too
+  as a second alternative. A branch per actual job may also save
+  half of both the k16 steps on IQ2_XS when at most 32 slots are
+  needed. Keep the two separate k16 scalings and the intermediate
+  BF16 rounding of mixed banks. Keep activation quantization,
+  integer MMA, FP32 accumulation and the epilogue unchanged.
+- Before measurements. If this preparation costs roughly a quarter
+  of the call and its instruction count falls by one third, expect
+  1.05 to 1.12 times the speed on full jobs, and a larger benefit
+  on partial jobs with the narrower body. A second body may put
+  pressure on registers. Shared bank conflicts and a new barrier
+  may undo the savings. Compare to the original 64-, 32- and
+  16-slot bodies on a fixed list. Include parity-only and adaptive
+  controls for attribution. Require whole output byte equality,
+  at least five percent vs the best measured stock control across
+  families and no repeatable losses over two percent.
+
+### Apply the same IQ2 selectors to prompt Down
+
+- On the first 24 layers of Qwen4 35B-A3B UD-IQ2_XXS the Down
+  bank is also IQ2_XS, hidden 2048 and K=512. Four visits per
+  CTA give a smaller window for the 128 sign rows to pay than
+  the first stage's 16 visits. Each visit still performs 1024
+  parity expansions and as many 8-value decodes, independent of
+  the number of active columns. The schedule remains 64 slots.
+- Before timing. Try staged signs, staged signs plus levels,
+  adaptive jobs and the original tile, varying decode time and
+  prefetch. Compare the proposed independent store-pairing change
+  both on its own and combined. Do not attribute the store change
+  alone to selectors. Expect 5 to 15 percent more speed at T=2048
+  if the register budget holds. Require unchanged BF16 bytes and
+  no repeatable losses vs the best of these controls, including
+  the store-pairing variant.
+
+### Load the IQ2_XS scales in the order of the two MMA results
+
+- The two scales of an IQ2_XS block are FP32. Every lane in the
+  inner n8 tile needs those of weight rows 2t and 2t+1. The default
+  vector path preloads four first scales and reads the second scales
+  separately. A scalar path issues four loads to get the same four
+  words. Neither uses the consumer's natural four-word grouping.
+- Before any selector or scale pilot result. Use one float2 store
+  per 32 weights and one aligned float4 load of the two rows at
+  the consumer. Reorder four neighboring pairs on a block boundary
+  to avoid bank conflicts for the four t values of a warp and the
+  16 consecutive producers in each 128-byte store wavefront.
+  This changes no arithmetic or shared bytes. Try this separately
+  with unmodified global levels and with the staged selectors.
+  If avoiding the preload releases 32 registers and the new map
+  does not add spills, expect a further 3 to 8 percent. Compare
+  against all the previous selectors and the unchanged tiles.
+
+### Reuse the activation sum plane for IQ2 parity
+
+- Follow-up to the wide pilot, before measurements here. A 32-slot
+  body on 64 rows takes 30720 shared bytes. Staging both 512 level
+  words and 128 signs adds 2560 bytes. With the driver reservation
+  of 1024 bytes three CTAs need 102912, 512 bytes too much on a
+  100 KiB SM. Neither IQ2_XS nor IQ2_XXS needs activation sums.
+  Put the signs in the first stage's 128 unused sum words to fit
+  in 101376 bytes without changing a single arithmetic operation.
+- On the first screen the 32-slot control kept the lead for some
+  short jobs on Blackwell. Compare both narrower native prompts
+  and pairs of 32-slot tiles over the existing wide list. Keep the
+  64-slot original, 32-slot original, 16-slot split, alternate
+  carveout and pair-only Down controls. With three CTAs sharing
+  an SM expect 5 to 15 percent more speed than the narrower tile
+  as long as register pressure permits three. A limit of 168
+  registers may need enforcing if the compiler crosses it.
 
 ## Reuse probability fragments across INT8 grouped PV columns
 

@@ -128,8 +128,14 @@ struct MoeW4a8Weights {
                 }
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j))     = lo;
                 *reinterpret_cast<uint4*>(row + 16 * generic::w4a8_chunk(n, 2 * j + 1)) = hi;
-                buf.b_scale[n * 4 + j]                                                  = scale;
-                if constexpr (kAux) buf.b_min[n * 4 + j] = min;
+                if constexpr (requires { C::scale_row(n, j); }) {
+                    static_assert(generic::w4a8_halves<C>() && !C::kMin);
+                    const int where = C::scale_row(n, j) * 2 + (n & 1);
+                    reinterpret_cast<float2*>(buf.b_scale)[where] = make_float2(scale, min);
+                } else {
+                    buf.b_scale[n * 4 + j] = scale;
+                    if constexpr (kAux) buf.b_min[n * 4 + j] = min;
+                }
                 if constexpr (generic::w4a8_half_min<C>()) {
                     *reinterpret_cast<float2*>(buf.b_hmin + n * 8 + 2 * j) =
                         make_float2(min_lo, min_hi);
