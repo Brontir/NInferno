@@ -1,0 +1,11 @@
+sm,unit,classic,producer,other,code_bytes
+89,dense,14,4,1,853248
+89,generic_w4a8_codebook,120,15,1,6376704
+89,generic_w4a8_ggml32,105,3,2,4899968
+89,generic_w4a8_superblock,210,9,1,10169216
+89,generic_w4a8,0,0,3,10240
+120a,dense,14,4,0,1027584
+120a,generic_w4a8_codebook,120,15,0,7391232
+120a,generic_w4a8_ggml32,105,3,0,5765120
+120a,generic_w4a8_superblock,210,9,0,11825024
+120a,generic_w4a8,0,0,1,10112
