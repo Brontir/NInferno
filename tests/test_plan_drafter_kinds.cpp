@@ -846,6 +846,64 @@ void test_drafter_kind_under_offload() {
           "a larger cache with DFlash moves DFlash's price alone");
     check(little["mtp"] < level["mtp"] && little_pick.rfind("dflash:", 0) == 0,
           "MTP whose start holds half as many experts gives way: " + little_pick);
+
+    // A plan and its start agree (#2405). The axis offers a drafter only where a start with it
+    // keeps it: at eight requests the drafter's room in the cache costs what it brings at one.
+    int kept = 0, turned_down = 0;
+    for (const std::uint32_t streams : {1U, 8U}) {
+        for (const double held : {0.20, 0.40, 0.59, 0.65}) {
+            spec::OffloadPrice price;
+            price.cache_fraction   = held;
+            price.drafter_fraction = {{"mtp", held}};
+            price.plain_fraction   = 0.66;
+            price.link_bytes_per_s = 23.6e9;
+            price.streams          = static_cast<std::int32_t>(streams);
+            price.misses           = spec::offload_misses("qwen3_5_moe_text");
+            const bool offered =
+                mtp_option_of(pr::drafter_axis(subject, ask, streams, std::pair{price, gpu}))
+                    .has_value();
+            pr::SpeculationSubject start = pr::subject_of_mode(subject, spec::Mode::Mtp);
+            check(pr::price_offload(start, price, gpu), "the start prices its misses");
+            const auto served =
+                pr::served_speculation(start, ask.thinking, pr::per_request_of(ask, &start));
+            const bool drafts = served && served->drafts();
+            check(drafts || !offered,
+                  "a drafter that its start turns down is offered: " + std::to_string(held) +
+                      " held, " + std::to_string(streams) + " requests");
+            ++(drafts ? kept : turned_down);
+        }
+    }
+    std::cout << "35B offloaded: " << kept << " starts keep MTP, " << turned_down
+              << " turn it down\n";
+    check(kept > 0 && turned_down > 0, "the cases hold starts of both kinds");
+
+    // What a plan reports is the speculation with the misses in its prices.
+    pr::DryRunInputs inputs;
+    inputs.device                   = *device;
+    inputs.gpu                      = gpu;
+    inputs.subject                  = &subject;
+    inputs.ask                      = ask;
+    inputs.options.max_concurrency  = 8;
+    inputs.options.max_context      = 8192;
+    inputs.options.expert_offload   = ninferno::ExpertOffload::Fixed;
+    inputs.options.expert_cache_mib = 5000;
+    const auto offload              = pr::offload_price_of(moe, inputs);
+    check(offload.has_value(), "the plan prices the offload");
+    if (offload) {
+        const auto served_by = [&](const pr::SpeculationSubject& by) {
+            return pr::served_speculation(by, ask.thinking, pr::per_request_of(ask, &by));
+        };
+        pr::SpeculationSubject start = subject;
+        (void)pr::price_offload(start, offload->first, offload->second);
+        const auto unpriced = served_by(subject), served = served_by(start);
+        const auto planned = pr::plan_model(moe, inputs).speculation.engine;
+        check(unpriced && served && unpriced->engine.load != served->engine.load,
+              "the misses move the load bounds of this start");
+        check(served && planned.backend == served->engine.backend &&
+                  planned.draft_tokens == served->engine.draft_tokens &&
+                  planned.load == served->engine.load,
+              "the plan reports the speculation that its start runs");
+    }
 }
 
 // A target not converted yet is priced at the draft head rows its conversion will keep
