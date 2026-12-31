@@ -14831,8 +14831,8 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 |---|---|---|---:|
 | RTX 5090, 4 chats | 1425.9, 1423.6, 1428.5, 1416.2 | 1448.0, 1452.7, 1444.5, 1438.2 | +1.6 % |
 | RTX 5090, 8 chats | 1908.2, 1909.6, 1906.9, 1906.6 | 1923.3, 1926.2, 1921.9, 1920.7 | +0.8 % |
-| RTX 4090, 4 chats | 942.1, 943.3, 950.3, 945.1 | 953.9, 948.1, 948.4 | +0.5 % |
-| RTX 4090, 8 chats | 1278.8, 1280.3, 1279.8, 1280.9 | 1279.5, 1281.6, 1281.2 | 0 |
+| RTX 4090, 4 chats | 942.1, 943.3, 950.3, 945.1 | 953.9, 948.1, 948.4, 952.5 | +0.6 % |
+| RTX 4090, 8 chats | 1278.8, 1280.3, 1279.8, 1280.9 | 1279.5, 1281.6, 1281.2, 1279.8 | 0 |
 
 One chat is the same. On the RTX 4090 the two forms' servers overlap at four chats, so that gain is not certain.
 
@@ -14842,18 +14842,20 @@ One chat is the same. On the RTX 4090 the two forms' servers overlap at four cha
 
 **What would reverse it.** A round of Qwen4 at four chats that is slower with it on a board of 64 SMs or more.
 
-## 363. Qwen4's exact mix adds its partial sums in pairs on RTX 30: 2.8 % more at four chats (31.12, #2377)
+## 363. Qwen4's exact mix adds its partial sums in pairs on RTX 30 and 40: 2.8 % more at four chats (31.12, #2377)
 
 **What it is.** Under `--activations exact` the hyper-connection mix projects down in tiles of 32 rows by 16 columns whose partial sums the last CTA adds. A call of 9 to 16 columns has exactly two sums a thread, so they are kept, written and read as pairs, and the last CTA reads all slices of both at once.
 
 **Where.** A full tile of 16 columns, 16 slices, no cluster, and a board without dependent launches (RTX 30 and 40): with them the old form overlaps the next kernel, and it stays. Astra's draft had it for BF16 mixers. The GGUFs of Qwen4 that these boards serve have Q8 mixers, and a trace showed that the kernel never ran there. The pairing starts after the weights are decoded, so Q8 has it too.
 
-**Served**, RTX 3090, Qwen4 35B IQ3_XXS, `--activations exact`, its own drafts, steady chats, one binary with a switch, three servers a form in turned order, tok/s, the same texts:
+**Served**, Qwen4 35B IQ3_XXS, `--activations exact`, its own drafts, steady chats, one binary with a switch, three servers a form in turned order, tok/s, the same texts:
 
 | | before, by server | paired | |
 |---|---|---|---:|
-| 1 chat | 286.8, 287.7, 287.3 | 287.4, 287.1, 286.9 | 0 |
-| 4 chats | 508.0, 507.7, 509.7 | 523.2, 522.3, 522.2 | +2.8 % |
+| RTX 3090, 1 chat | 286.8, 287.7, 287.3 | 287.4, 287.1, 286.9 | 0 |
+| RTX 3090, 4 chats | 508.0, 507.7, 509.7 | 523.2, 522.3, 522.2 | +2.8 % |
+| RTX 4090, 1 chat | 395.8, 396.0, 395.9 | 396.0, 398.7, 396.7 | 0 |
+| RTX 4090, 4 chats | 773.1, 772.9, 772.9 | 794.3, 793.7, 795.1 | +2.8 % |
 
 **The BF16 form is not served.** The files that have it are the NVFP4 and the FP8 checkpoint, 45 and 60 GB, and no RTX 30 or 40 stand has room for one. It rests on the unit test and on the draft's bench, and it runs with no file that we serve there.
 

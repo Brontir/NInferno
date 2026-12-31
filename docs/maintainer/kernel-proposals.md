@@ -4453,7 +4453,7 @@ control. Both of its output checks matched. All D128 model results exclude this 
   Alignment of the scratch tile is specific to the paired path. Applying it unconditionally
   also changed the original kernel's instruction listing, so that comparison is excluded.
 - Independent serial recheck with CUDA 12.8. All 32 cells and 640 paired trials were at least 5% faster than the fastest eligible control. The medians for H=2048 were 19.760 to 14.048 us on RTX 3090 and 15.424 to 12.064 us on RTX 4090. This measures the fused Down only.
-- Served (DECISIONS 363). The kernel never launched with a GGUF, whose mixers are Q8, so the pairing has a Q8 instance too. RTX 3090, Qwen4 35B IQ3_XXS, `--activations exact`: +2.8% at four chats, 0 at one.
+- Served (DECISIONS 363). The kernel never launched with a GGUF, whose mixers are Q8, so the pairing has a Q8 instance too. Qwen4 35B IQ3_XXS, `--activations exact`: +2.8% at four chats on RTX 3090 and 4090, 0 at one.
 
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
@@ -6595,7 +6595,7 @@ remain intact. This does not resolve that independent build issue.
   334 reached 1.05× and 1 fell below parity, minimum
   0.9997×. Above the new ceiling, 204/456 would have reached
   1.05×. The captured public dispatch matched all 106 checks per device.
-- **Served (DECISIONS 362).** Qwen4 35B IQ3_XXS, four chats: +1.6% on RTX 5090, +0.5% on RTX 4090; eight chats: +0.8% and 0.
+- **Served (DECISIONS 362).** Qwen4 35B IQ3_XXS, four chats: +1.6% on RTX 5090, +0.6% on RTX 4090; eight chats: +0.8% and 0.
 
 ### SM75 Q4 A16 paired SwiGLU, direct producer for the four small-T tiles
 
