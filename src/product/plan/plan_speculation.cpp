@@ -555,6 +555,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
         }
         if (subject != nullptr && drafts_beside_chains(given.backend)) {
             given.side_drafts = priced_side_drafts(given, *subject);
+            given.copy_costs  = priced_copy_costs(given, *subject);
         }
         const bool drafts        = given.backend != SpeculativeBackend::None;
         r.ask                    = drafts ? label_of(given) : "none";
