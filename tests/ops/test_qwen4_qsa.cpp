@@ -489,6 +489,17 @@ struct Fixture {
                                             {1, std::uint32_t(max_keys)}, arena, out_masked,
                                             execution, c.gate ? &gt : nullptr);
         cuda_synchronize(stream);
+        if (c.storage == KvCacheStorage::BFloat16 && c.heads == kHq) {
+            // Its BF16 kernels, whose cut may follow the scratch, never serve an exact call.
+            const ops::ScopedInvariantRoutes routes(true);
+            bool refused = false;
+            try {
+                ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, selection, kv_view(),
+                                                {1, std::uint32_t(max_keys)}, arena, out_masked,
+                                                execution, nullptr);
+            } catch (const std::invalid_argument&) { refused = true; }
+            check(refused, label + ": an exact call over BF16 keys");
+        }
 
         // Device state back.
         const auto e = [&] {
@@ -945,13 +956,15 @@ int run_width_case(int L, int width, int heads, KvCacheStorage storage, bool exa
                 Tensor(at(d_iq, std::size_t(first) * 512), DType::BF16, {128, 4, w, 1}), ik,
                 f.norms(), rows, cache, query, stream);
             const ops::CausalAttentionExecutionEnvelope envelope{1, std::uint32_t(keys)};
-            DeviceArena arena(ops::qwen4_qsa_selection_bytes(keys, w, 1) +
-                              std::max(ops::qwen4_qsa_sparse_attention_workspace_bytes(
-                                           storage, keys, w, 1, heads, execution),
+            // Exact calls get the scratch planned for the widest one and no more, as a server's do:
+            // their bytes do not follow it, for they never cut a row by what is left.
+            const int planned = exact ? width : w;
+            DeviceArena selected(ops::qwen4_qsa_selection_bytes(keys, w, 1) + 4096);
+            DeviceArena arena(std::max(ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                           storage, keys, planned, 1, heads, execution),
                                        ops::qwen4_qsa_masked_attention_workspace_bytes(
-                                           storage, envelope, w, 1, heads, execution)) +
-                              4096);
-            const auto selection = ops::qwen4_qsa_allocate_selection(arena, keys, w, 1);
+                                           storage, envelope, planned, 1, heads, execution)));
+            const auto selection = ops::qwen4_qsa_allocate_selection(selected, keys, w, 1);
             ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
             const std::size_t q_at = std::size_t(first) * heads * kD,
                               k_at = std::size_t(first) * kHkv * kD;

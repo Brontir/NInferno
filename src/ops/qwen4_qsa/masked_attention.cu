@@ -119,6 +119,7 @@ void fp8_dense_masked(const Tensor& q, const Qwen4QsaRows& rows, const Selection
         auto scope           = workspace.scope();
         auto partition       = mxfp8_tiled_partition(16, width, static_cast<int>(max_visible),
                                                      execution.multiprocessor_count);
+        // Never an exact call's (dense_masked_takes), whose bytes must not follow the scratch.
         partition.target =
             std::max(splits_in(workspace, std::int64_t(16) * width, partition.capacity), 1);
         partition.capacity = partition.active(static_cast<int>(max_visible));
@@ -257,7 +258,8 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     const auto plan =
         make_bf16_kv_causal_plan(16, 2, width, batch, envelope, execution.multiprocessor_count);
     const Tensor* valid = rows.valid_columns.data ? &rows.valid_columns : nullptr;
-    // A narrow call whose partials the scratch of the widest does not hold runs without any.
+    // A narrow call whose partials the scratch of the widest does not hold runs without any. Not an
+    // exact call (refused above): this one's bytes may follow the scratch.
     const std::int64_t partial_rows = std::int64_t(16) * width * batch;
     if (!plan.grouped() ||
         splits_in(workspace, partial_rows, plan.partition.capacity) < plan.partition.capacity) {
