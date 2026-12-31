@@ -2815,6 +2815,25 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             ops::moe_lend(l.weights, 0, lent, nullptr);
             check(cudaMemset(arena.p, 0xcc, lent * slot_bytes), "written over");
             tiled(l, "five slots lent");
+            // Nor does a short call between the wide ones take them: it admits nothing.
+            dc.admit_assignments = 0;
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const auto p  = plan_of(calls[i]);
+                const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+                    std::cerr << c.label << " beside lent slots T=" << calls[i].t
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+            dc.admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+            std::vector<unsigned char> held(lent * slot_bytes);
+            check(cudaMemcpy(held.data(), arena.p, held.size(), cudaMemcpyDeviceToHost), "lent");
+            if (std::ranges::count(held, 0xcc) != static_cast<std::ptrdiff_t>(held.size())) {
+                std::cerr << c.label << ": a call wrote into lent slots\n";
+                ++failures;
+            }
             ops::moe_take_back(l.weights, 0, lent, nullptr);
             tiled(l, "taken back");
         }

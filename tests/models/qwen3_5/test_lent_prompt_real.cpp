@@ -1,6 +1,7 @@
 // A prompt of several chunks under --expert-offload (#2335): read in one wide call, in memory that
 // the experts' cache lends, it gives the answers of the calls of an explicit --prefill-chunk, and
-// so does a short prompt after it, for which the experts are back. GPU, and an artifact of a model
+// so does a short prompt after it, for which the experts are back. So does a chat of many turns,
+// where calls of a few tokens come between the wide ones. GPU, and an artifact of a model
 // with routed experts. Env: NINFERNO_TEST_ARTIFACT (else skip 77), NINFERNO_TEST_EXPERT_CACHE, the
 // cache in MiB (default 4096).
 
@@ -28,6 +29,9 @@ std::vector<std::vector<ninferno::TokenId>> answers(const char* artifact, std::u
     options.context_cache.enabled   = false;
     options.expert_offload          = ninferno::ExpertOffload::Fixed;
     options.expert_cache_mib        = cache_mib;
+    // The same bytes at every width of a call.
+    options.activations             = ninferno::ActivationMode::Exact;
+    options.kv_cache                = ninferno::KvCacheStorage::Int8Group64;
     options.prefill_chunk           = 2048;
     options.prefill_chunk_automatic = automatic;
     options.prefill_chunk_widens    = false;
@@ -45,6 +49,22 @@ std::vector<std::vector<ninferno::TokenId>> answers(const char* artifact, std::u
         out.push_back(engine.generate(engine.prepare_tokens(std::move(prompt), false), request)
                           .generated_token_ids);
     }
+    ninferno::PromptInput chat;
+    for (int turn = 0; turn < 25; ++turn) {
+        ninferno::ChatMessage message;
+        message.role     = turn % 2 == 0 ? ninferno::ChatRole::User : ninferno::ChatRole::Assistant;
+        std::string said = "Turn " + std::to_string(turn) + ".";
+        for (int i = 0; i < 30; ++i) {
+            said += " The experts that make room for a long prompt come back after it.";
+        }
+        message.parts.push_back({.kind = ninferno::MessagePartKind::Text, .text = std::move(said)});
+        chat.messages.push_back(std::move(message));
+    }
+    ninferno::RequestOptions request;
+    request.execution.requested_output_tokens = 48;
+    request.execution.sampling.temperature    = 0.0F;
+    request.stop.include_model_defaults       = false;
+    out.push_back(engine.generate(engine.prepare(std::move(chat)), request).generated_token_ids);
     return out;
 }
 
