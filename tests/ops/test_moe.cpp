@@ -1893,6 +1893,12 @@ int check_table_plans() {
             }
         }
         failures += check_invariant_profile(oss_like(), 86U);
+        // A router of 256 rows runs these widths on tiles of 8, 32 and 64 columns, by the board's
+        // SMs (moe.cpp router_tile): the same bytes on each.
+        Case routed    = qwen3_like();
+        routed.label   = "qwen3-moe-like nvfp4 E256 k8";
+        routed.experts = 256;
+        failures += check_invariance(routed, 88U);
     }
     ops::clear_route_table();
     return failures;
