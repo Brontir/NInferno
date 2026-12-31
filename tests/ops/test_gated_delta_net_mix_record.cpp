@@ -628,6 +628,9 @@ int main() {
     replay({16, 32, 3, 4, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
     replay({16, 32, 3, 8, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
     replay({16, 48, 4, 4, 16, f16, 0, false}, seed += 1000);
+    // Deeper grids stay packed even at short widths.
+    compare({16, 48, 2, 8, 16, f16, 0, false}, seed += 10);
+    replay({16, 48, 3, 8, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
     check_refusals();
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gated delta net mix record\n";
     return failures == 0 ? 0 : 1;

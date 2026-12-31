@@ -6548,11 +6548,30 @@ remain intact. This does not resolve that independent build issue.
   threshold for SiLU. Only sigmoid can enter early. Before this guard, 1.0866× median against
   the faster existing entry, 319/468 at or above 1.05×, 16 below 1.00×, minimum 0.8610×. The
   median relative to current dispatch was 1.1619×.
-- **Final guard.** 1.0489× median against the faster existing entry, 400/816 at or above
+- **After the SiLU guard.** 1.0489× median against the faster existing entry, 400/816 at or above
   1.05×, 13 below 1.00×, minimum 0.9691×. The median relative to current dispatch was 1.0580×.
   The lowest ratio was on RTX 3090, Hq16/Hv48 B8 T2, padded warm.
 - **Additional boards.** 1.0414× median against the faster existing entry, 154/468 at or above
   1.05×, 11 below 1.00×, minimum 0.9691×. The median relative to current dispatch was 1.0414×.
+- **Depth limit.** A separate stress run (seed 547931) covered 128 to 896
+  value heads across sequences, including partial batches. The combined
+  grid lost to the faster entry in 63/264 cases on RTX 3090 and 138/264
+  on RTX 3070. All 201 losses were past 16 reader CTAs per SM. Limit the
+  short grid to two waves at its eight-block launch bound. This also skips
+  all calls below 64 SMs. Keep both original entries as controls.
+- **Tradeoff.** Applied to the four-board sweep, 426 cases remain. Median
+  1.0721× over the faster control and 1.1072× over dispatch, 284 at least
+  1.05×, one at 0.9999×. Of the 390 dropped cases, 116 were at least 1.05×.
+  The stress run retains 24 cases, median 1.0633×, minimum 1.0369×.
+- **Prediction before recheck.** On seed 907623 expect at least 1.05×
+  median over the faster control inside the limit. Test 16 fixed grids
+  including both sides of the limit, T2 to T4, both gates and full and
+  partial batches. Report excluded wins and all selected losses.
+- **Recheck.** On the 3 devices, 456 cases switched. Median
+  1.0961× over the faster control and 1.1296× over dispatch.
+  334 reached 1.05× and 1 fell below parity, minimum
+  0.9997×. Above the new ceiling, 204/456 would have reached
+  1.05×. The captured public dispatch matched all 106 checks per device.
 
 ### SM75 Q4 A16 paired SwiGLU, direct producer for the four small-T tiles
 

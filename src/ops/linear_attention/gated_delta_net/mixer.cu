@@ -95,8 +95,11 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         const bool packed       = c.width < 12 && tiles > blocks_per_sm * device_class().sms;
         // A short sigmoid norm can pay for packed loads even on the first wave.
         // SiLU only takes the short form where the packed grid already won.
+        // Limit this to two waves of eight readers per SM. Deeper grids
+        // saw little benefit and sometimes lost to the regular packed path.
         if (r.sides == nullptr && c.width >= 2 && c.width <= mixer::kWarps &&
-            c.heads.H_v * c.batches >= 128 && (packed || Gate == RmsEpilogue::GatedSigmoid)) {
+            tiles >= 128 * mixer::kTiles && tiles <= 16 * device_class().sms &&
+            (packed || Gate == RmsEpilogue::GatedSigmoid)) {
             kernel    = gdn_mix_record_short_kernel<Gate>;
             producers = mixer::head_convolvers(c.heads.H_qk, c.width, c.batches);
         } else if (packed) {
