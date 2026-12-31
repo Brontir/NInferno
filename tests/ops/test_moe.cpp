@@ -3575,6 +3575,49 @@ int check_halves() {
     return failures;
 }
 
+// The scales of NVFP4 experts that end 32, 64 and 96 rows into a tile of 128, laid out expert by
+// expert: each row's are where an expert alone keeps them. The kernels' cases have matrices of
+// whole 64 columns, and so experts of whole 64 rows alone.
+int check_own_scale_tiles() {
+    constexpr std::uint64_t kExperts = 5, kColumns = 192;
+    const auto layout = default_weight_layout(QType::NVFP4);
+    int failures      = 0;
+    for (const std::uint64_t rows : {32U, 160U, 192U, 224U}) {
+        const auto geometry = [&](std::uint64_t n) {
+            const std::array<std::uint64_t, 2> shape{n, kColumns};
+            return weight_geometry(QType::NVFP4, layout, shape);
+        };
+        const auto all = geometry(kExperts * rows), one = geometry(rows);
+        std::vector<std::uint8_t> bank(all.scale_bytes);
+        for (std::size_t i = 0; i < bank.size(); ++i) {
+            bank[i] = static_cast<std::uint8_t>(i * 2654435761U >> 24U);
+        }
+        Weight w;
+        w.qtype                 = QType::NVFP4;
+        w.n                     = static_cast<std::int32_t>(kExperts * rows);
+        w.k                     = kColumns;
+        w.padded_shape[0]       = w.n;
+        w.padded_shape[1]       = w.k;
+        w.scales                = bank.data();
+        const std::size_t plane = ops::moe_expert_plane_bytes(w, kExperts)[2];
+        std::vector<std::uint8_t> own(kExperts * plane);
+        ops::moe_own_scale_tiles(w, kExperts, bank.data(), own.data());
+        bool same = ops::moe_shares_scale_tiles(w, kExperts) && plane == one.scale_bytes;
+        for (std::uint64_t row = 0; same && row < kExperts * rows; ++row) {
+            for (std::uint64_t group = 0; group < kColumns / 16; ++group) {
+                const auto at   = weight_scale_offset(all, row, group) - all.scale_offset;
+                const auto here = weight_scale_offset(one, row % rows, group) - one.scale_offset;
+                same            = same && own[row / rows * plane + here] == bank[at];
+            }
+        }
+        if (!same) {
+            std::cerr << "nvfp4: experts of " << rows << " rows have other scales alone\n";
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
@@ -4007,12 +4050,7 @@ int main(int argc, char** argv) {
                                              : ends ? 100U
                                                     : 99U,
                                              {1, 2, 5, 8, 24, 40});
-                if (ends) { // 32 and 96 rows into a tile, where those are 64
-                    c.label += ", 32 and 96 rows in";
-                    c.hidden = 224;
-                    c.inter  = 160;
-                    failures += check_relocation(c, 101U, {1, 2, 5, 8, 24, 40});
-                }
+                if (ends) { failures += check_own_scale_tiles(); }
             }
             // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of
             // each kernel that adds them).
