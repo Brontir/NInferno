@@ -14960,10 +14960,11 @@ The same banks by an XOR of the row, with three integer operations an address, t
 the reads were out of the way, did nothing (15,045 us).
 
 **All five geometries,** 16 to 1,024 tokens at the start of a prompt and after 4,096, the order master, new, new, master: less time in
-each of the 40 cells of either board, @GV@ on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
+each of the 40 cells of either board, 13 to 58 % on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
 one-byte rows since 360).
 
-**gpt-oss and the drafters** run through the same tile: 64- and 128-wide heads, 2 to 41 % less in each of 40 cells on the RTX 2080 Ti@OSSGV@.
+**gpt-oss and the drafters** run through the same tile: 64- and 128-wide heads, 2 to 41 % less in each of 40 cells on the RTX 2080 Ti, 3 to 45 % on the
+GV100. Decode calls of one to eight tokens keep their time there, -1.6 to +0.7 % over 100 cells.
 
 **Served.** @SERVED@
 
