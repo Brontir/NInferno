@@ -19,6 +19,8 @@
 //     (a survival rung: the server starts it with a warning), by the same steps.
 // Declared constants, no measurement.
 
+#include "runtime/engine/kv_capacity.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -50,11 +52,14 @@ inline constexpr double kPlanDraftingBitsDrop = 1.0;
 // saturated (Q8_0 against BF16 KLD ~0.001), so 16-bit tensors kept beside Q8_0 add no precision.
 inline constexpr double kPlanDraftingBitsSaturation = 8.5;
 // A drafter's memory is taken from the longest request. It stays while that request keeps this many
-// tokens, or half of what it has without the drafter where that is shorter (DECISIONS 188).
+// tokens, or half of what it has without the drafter where that is shorter (DECISIONS 188): half in
+// whole KV pages, as the plan's ladder has it. The rung that halves 125,504 tokens is 62,720; to
+// the token the half is 62,752, which no rung but the next longer one keeps (#2324).
 inline constexpr std::uint32_t kDrafterKeepsRequest = 65536;
 
 [[nodiscard]] constexpr std::uint32_t drafter_keeps(std::uint32_t plain_request) noexcept {
-    return std::min(kDrafterKeepsRequest, plain_request / 2);
+    return std::min(kDrafterKeepsRequest,
+                    plain_request / 2 / kAutomaticContextGrain * kAutomaticContextGrain);
 }
 
 struct QuantCandidate {
