@@ -14226,7 +14226,7 @@ One thing is worse, the level of the steady cells, 5.8 to 6.2 %. Nemotron and Qw
 
 **Answer.**
 
-- To give up an owner's state costs, beside the requests expected to ask for it, nothing for the one that is missed least and between one and two copies of a state for the others, the one missed most the most (`giving_up`). So one goes and one moves to Host, as at every turn before the places were full.
+- To give up an owner's state costs, beside the requests expected to ask for it, nothing for the one that is missed least and between one and two copies of a state for the others, the one missed most the most (`giving_up`), and since #2328 the time to read again the tokens expected to be read without it. So one goes and one moves to Host, as at every turn before the places were full.
 - How much the end of a turn is missed: the tokens that are read again without it, down to the state below it, times the share of the edits that fall between it and the state above, times the turns the chat is expected to have among the next 32 requests. An edit twice as far back is taken to be half as likely. So the states a chat keeps lie further apart the older they are. What several chats begin with is missed by the sum over the chats above it: their edits before the first state of their own, times its whole length.
 - What a chat has left (no beginning of its last prompt) goes first, except the turn just before that prompt: after a question aside the chat goes on from there. The state of a conversation that may come back and a prefix that several have asked for go last.
 - A chat that is asked something aside and then goes on leaves that side branch too. Only the branch it was edited away from was counted as left; the others stood as conversations of their own and filled the places.
@@ -14259,7 +14259,7 @@ Served, one person, 60 turns, every five turns a question three back asked in ot
 
 The turns between the edits take as long as before.
 
-Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's own choice of places (2 + 24), a system prompt of 900 tokens, turns of 250, one in four followed by an edit. Four requests at a time, the next four when all have their answers: with that every start of one binary computes the same number of tokens. Left alone, starts of one binary differ by up to 20 %.
+Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's own choice of places (2 + 24), a system prompt of 900 tokens, turns of 250, one in four followed by an edit. Four requests at a time, the next four when all have their answers. The loads that begin with 26,275, 22,978, 24,121, 28,556, 69,051 and 76,242 were started three times or more with either binary, the others once. Every start of one binary read the same number of tokens, except one of the 23,406, which read 24,300. Left alone, starts of one binary differ by up to 20 %.
 
 | turns, edits | prompt tokens computed | the mean first token |
 |---|---:|---:|
@@ -14285,6 +14285,43 @@ Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's
 **What else spends a share of a price.** Nothing else in `src/`. The two other uses of `economic_planning_units` are right at 0: an admission that fits as it is gives nothing up, and a search under way has had its window.
 
 **Left.** A named session keeps the branches it has left as conversations that may come back. After some edits they fill a small server, and an edit reads the chat from its beginning, as it did. In `ninferno-serve` only a router's hold names a session.
+
+**Somebody silent beside three others (#2328).** Their state went at request 42 while ends of the others' old turns stayed. It now stays through 1,500 requests. Two causes:
+
+- A question in other words is known as a turn of its chat by an earlier question that both have, and that was looked up in the last 32 requests. Three chats that ask their last question again and again pushed the request with the earlier one out of these 32, and from then on every edit counted as a new conversation. Now each request carries the key of the question it was known by.
+- A prefix and a conversation of one request may hold one state between them, and giving it up was charged twice. It is charged once.
+
+The repair of these two alone made eight people read 3.3 % more tokens with edits one question back and 5.6 % more with edits two back, by the count below. The system prompt had gone. The price knew only the order of the losses: a state that everybody begins with cost two copies at most, and two states of one chat cost more. So:
+
+- The price holds the loss itself, in this machine's time: the tokens expected to be read again. No state costs less than one that is missed less.
+- A chat's edits are counted back from the question in hand, not from its newest state. Otherwise the state just before that question is worth nothing, and it went first.
+- How often a chat goes back to a branch it has left is counted (`TurnPoints::back`), as the edits are. Taken as every second time, such branches outlived the silent person.
+
+The served load of the table above, over a model that is nothing but its state; tokens of all draws together, against #2318:
+
+| turns, edits | draws | before | now |
+|---|---:|---:|---:|
+| 10, one question back | 40 | 1,310,497 | **1,243,320** (-5.1 %) |
+| 10, two back | 40 | 1,293,215 | **1,174,520** (-9.2 %) |
+| 24, one back | 24 | 1,944,813 | **1,871,912** (-3.7 %) |
+| 24, two back | 24 | 2,721,183 | **2,022,888** (-25.7 %) |
+| 10, one to three back | 40 | 1,281,877 | **1,192,120** (-7.0 %) |
+| 24, one to three back | 24 | 2,406,231 | **2,057,288** (-14.5 %) |
+
+One person's edits read 2,013 tokens at all four sizes of the first table when the chat goes on from them, and at most 3,512 beside its turns when it does not. One figure is worse: a single edit six questions back at 2 + 8 places reads 454 tokens instead of 364. An edit three back there reads 316 instead of 362.
+
+Served as in the table of eight people above (RTX 4090, Qwen3.8 27B), each draw with other edits, one start of either binary a draw:
+
+| turns, edits | draws | prompt tokens computed | single draws | the mean first token |
+|---|---:|---:|---:|---:|
+| 10, one question back | 2 | 43,598 → **39,126** (-10.3 %) | -12 to -9 % | 284 → 266 ms |
+| 10, two back | 10 | 231,498 → 233,335 (+0.8 %) | -5 to +6 % | 294 → 297 ms |
+| 10, one to three back | 10 | 226,376 → **218,809** (-3.3 %) | -14 to +14 % | 288 → 283 ms |
+| 24, two back | 9 | 646,127 → **620,088** (-4.0 %) | -15 to +5 % | 338 → 330 ms |
+| 24, one to three back | 1 | 75,005 → 73,883 (-1.5 %) | | 347 → 347 ms |
+| 40 chats of three turns, no edits | 1 | 26,360 → 26,360 | | 251 → 250 ms |
+
+One draw tells little: which chats keep their early states is chance. The first two draws of "10, two back" read 3.5 % more. One person alone, 60 turns with the edits of the served table for one person, reads the same tokens and waits the same time to the millisecond.
 
 **What would reverse it.** A load where the copies hold the lanes, or a count of edits that shows nobody goes back further than one question.
 
@@ -14588,3 +14625,36 @@ Qwen4 35B UD-IQ2_XXS.
 **The price.** The round after such a prompt waits for the experts to come back: 3 GiB take 130 ms. The first token does not, it is read before.
 
 **What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
+
+## 343. Offload costs nothing where every expert is held, and less where a call's are (31.12, #1572)
+
+**What it was.** Under `--expert-offload` each layer's call launched a plan and a copy before its experts, whether it missed one or not. With all 10,240 experts of Qwen3.6 35B in the cache of an RTX 4070 Ti a token took 4.29 to 4.35 ms,
+without the offload 4.03.
+
+**Every expert held.** The cache then lays the banks on the board as a model without an offload has them, and no call is staged (`ExpertCache::place_banks`). Two things kept a start from it:
+- *The plan rounded the cache down to whole MiB.* 7,857 MiB for all experts became 7,856 and a fraction, one expert less in each layer: Gemma 4 26B held 3,810 of 3,840 with memory to spare. The MiB begun counts now.
+- *The staging's memory.* A cache that holds everything stages nothing, so under `auto` its place goes to the last experts. Not where the CPU computes misses or the host cannot pin the banks.
+
+**A call's experts held.** The plan kernel first asks whether any expert of the call is missed, a thread an assignment. If none is, it writes the call's tables and is done; the scans and barriers that place a miss are skipped. An RTX 4070 Ti
+takes 4.3 us for it in the mean of all calls, not 6.2, at 92 % of the experts held.
+
+**Served**, ms a token, one request, old and new in both orders, the answers the same to the byte:
+
+| | held | old | new |
+|---|---|---:|---:|
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | all | 4.290 | 4.028 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | all | 5.322 | 5.030 |
+| Gemma 4 26B UD-IQ2_XXS, RTX 4070 Ti | 3,810 of 3,840, now all | 5.130 | 5.117 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3090 | 66 % | 5.67 | 5.60 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 52 % | 5.49 | 5.45 |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti | 58 % | 5.41 and 5.26 | 5.34 and 5.36 |
+| the same | 92 % | 4.35 | 4.33 |
+| the same with DFlash 7 | 92 % | 2.87 | 2.84 |
+
+Prompts read 2 % faster where every expert is held (Qwen4 35B, RTX 3090: 7,792 to 7,924 tokens a second at 2,000 tokens, 8,454 to 8,594 at 30,000). With one, two and four chats at once, 92 % held and DFlash 7, the sides are level (360 and 362, 532 and 536, 719 and 718 tokens a second, RTX 4070 Ti).
+
+Gemma's dense half runs beside the experts and hid most of the staging already.
+
+**Expected and not met.** 2.5 % at 92 % held; it was 0.5. The kernel got as much shorter as thought, but most of its time already ran beside the shared expert.
+
+**What is left.** The copy's launch, 2.6 us a layer where nothing is missed. Folding it into the plan's kernel was slower on three boards (#1572).

@@ -2819,11 +2819,12 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             tiled(l, "taken back");
         }
         // The narrowest call twice more: the second copies nothing (its experts were admitted).
-        std::vector<unsigned long long> before(8), after(8);
+        std::vector<unsigned long long> start(8), before(8), after(8);
         {
             const ops::ScopedPrefillRoutes profile(false);
             const Call one{widths.front(), false};
             const auto p = plan_of(one);
+            check(cudaMemcpy(start.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
             (void)run_op(c, l, x, 0, one.t, residual, &p);
             check(cudaMemcpy(before.data(), stats.p, stats.bytes, cudaMemcpyDeviceToHost), "stats");
             (void)run_op(c, l, x, 0, one.t, residual, &p);
@@ -2832,6 +2833,13 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
         if (after[2] != before[2] || after[1] == before[1]) {
             std::cerr << c.label << " clock cache: a repeated call copied " << after[2] - before[2]
                       << " experts (want 0 of " << after[1] - before[1] << ")\n";
+            ++failures;
+        }
+        // A call that finds all its experts held has a plan of its own (stage_held): the same
+        // count.
+        if (after[1] - before[1] != before[1] - start[1]) {
+            std::cerr << c.label << " clock cache: a repeated call counted " << after[1] - before[1]
+                      << " experts, the call " << before[1] - start[1] << "\n";
             ++failures;
         }
         // An admitting call counts in words 0-3, never in a wider call's 4-7.
