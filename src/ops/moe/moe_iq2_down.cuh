@@ -130,14 +130,17 @@ struct Iq2SPairs : Iq2Signs<Base, Threads> {
     }
 };
 
-template <class Base>
+template <class Base, bool Down = false>
 struct Iq2Steps {
     // Use the build target in both host and device passes. Base::kF16
     // describes only the device pass on Turing and cannot select a kernel.
     static constexpr bool kBytePairs =
         NINFERNO_BUILD_ARCH >= 80 && !std::is_same_v<Base, generic::GgmlIq2XsDecoder>;
+    // Only the four-warp Down earned the switch. With eight warps,
+    // a short Down leaves half of them idle and can regress on Ada.
     template <int Threads>
-    using At = std::conditional_t<kBytePairs, Iq2SPairs<Base, Threads>, Iq2Signs<Base, Threads>>;
+    using At = std::conditional_t<kBytePairs && (!Down || Threads == StepTile<4>::kThreads),
+                                  Iq2SPairs<Base, Threads>, Iq2Signs<Base, Threads>>;
 };
 
 template <class Base>
@@ -156,8 +159,11 @@ void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
             return launch_moe<Base>(stage, schedule, args, grid, stream);
         }
     }
-    if (launch_step_tile<Steps, kStepGateUp | kStepUp | kStepDown>(stage, schedule, args, grid,
-                                                                   stream)) {
+    if (stage == Stage::Down) {
+        if (launch_step_tile<Iq2Steps<Base, true>, kStepDown>(stage, schedule, args, grid, stream))
+            return;
+    } else if (launch_step_tile<Steps, kStepGateUp | kStepUp>(stage, schedule, args, grid,
+                                                              stream)) {
         return;
     }
     if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
