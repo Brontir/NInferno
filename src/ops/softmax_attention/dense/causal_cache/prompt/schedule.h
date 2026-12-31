@@ -55,24 +55,33 @@ struct CausalPromptCtas {
     int rows;   // the query rows of a sweep's, one an SM
     int paired; // of a parallel launch, that an SM holds
     int half;   // the time of a sweep's of half the rows or of 64, in percent of a full one's
+    int parallel_rows = kCausalPromptParallelRows; // the query rows of a parallel launch's
+    // The rows of a launch's with SMs to spare (causal_prompt_few), 0: as any other's; and the time
+    // of one, in percent of a sweep's.
+    int few_rows  = 0;
+    int few_alone = 0;
 };
 
-inline constexpr CausalPromptCtas kBf16PromptCtas{64, 1, 100};
+inline constexpr CausalPromptCtas kBf16PromptCtas{128, 1, 65, 128, 64, 45};
+inline constexpr CausalPromptCtas kNvfp4PromptCtas = kBf16PromptCtas; // its rows come as BF16's do
 inline constexpr CausalPromptCtas kFp8PromptCtas{128, 2, 65};
 inline constexpr CausalPromptCtas kInt8PromptCtas{128, 2, 65};
+inline constexpr CausalPromptCtas kK8v4PromptCtas = kFp8PromptCtas; // a tile of the same bytes
 
 [[nodiscard]] constexpr CausalPromptCtas causal_prompt_ctas(KvCacheStorage storage) {
-    return storage == KvCacheStorage::BFloat16        ? kBf16PromptCtas
-           : storage == KvCacheStorage::Fp8E4M3Row256 ? kFp8PromptCtas
-                                                      : kInt8PromptCtas;
+    return storage == KvCacheStorage::BFloat16           ? kBf16PromptCtas
+           : storage == KvCacheStorage::Fp8E4M3Row256    ? kFp8PromptCtas
+           : storage == KvCacheStorage::Nvfp4Group16     ? kNvfp4PromptCtas
+           : storage == KvCacheStorage::Fp8KeyNvfp4Value ? kK8v4PromptCtas
+                                                         : kInt8PromptCtas;
 }
 
 // What a schedule's time has beside the keys of its rows, in percent of the time that a sweep's CTA
 // takes over 2048 keys, the same for every codec and board (tools/fits/prefill/
 // fit_prompt_attention.py): of a launch, a sweep of a call or a parallel launch with its merge, and
 // of a CTA of a parallel launch, whose partials are written and read again.
-inline constexpr int kCausalPromptLaunchPercent   = 11;
-inline constexpr int kCausalPromptParallelPercent = 6;
+inline constexpr int kCausalPromptLaunchPercent   = 18;
+inline constexpr int kCausalPromptParallelPercent = 7;
 
 namespace detail {
 
@@ -108,8 +117,20 @@ inline constexpr int kCausalPromptPartialStats  = 8;
 }
 
 // The CTAs a KV head's rows of `width` tokens are in a parallel launch, over one block.
-[[nodiscard]] constexpr int causal_prompt_parallel_ctas(int query_heads, int kv_heads, int width) {
-    return div_up(query_heads / kv_heads * width, kCausalPromptParallelRows);
+[[nodiscard]] constexpr int causal_prompt_parallel_ctas(const CausalPromptCtas& ctas,
+                                                        int query_heads, int kv_heads, int width) {
+    return div_up(query_heads / kv_heads * width, ctas.parallel_rows);
+}
+
+// Whether a parallel launch of `width` tokens over `blocks` key blocks takes CTAs of `few_rows`:
+// where all of them run side by side, one an SM. Over one block, whose rows differ most in their
+// keys, two waves of them still end before one of the taller.
+[[nodiscard]] constexpr bool causal_prompt_few(const CausalPromptCtas& ctas, int query_heads,
+                                               int kv_heads, int width, int blocks,
+                                               int multiprocessors) {
+    return ctas.few_rows > 0 &&
+           div_up(query_heads / kv_heads * width, ctas.few_rows) * kv_heads * blocks <=
+               multiprocessors * (blocks == 1 ? 2 : 1);
 }
 
 // The key blocks that a parallel launch of `width` tokens takes at a time where `available` bytes
@@ -217,16 +238,19 @@ causal_prompt_schedule(const CausalPromptCtas& ctas, int query_heads, int kv_hea
             // The CTAs of a block that an SM gets, and the 2048s of keys that a row has and that
             // its longest block has. The launches take their load of an SM, each no less than one
             // CTA does alone.
-            const double block =
-                double(kv_heads * causal_prompt_parallel_ctas(query_heads, kv_heads, rest)) /
-                multiprocessors;
+            const bool few =
+                causal_prompt_few(ctas, query_heads, kv_heads, rest, s.at_once, multiprocessors);
+            const int count    = few ? div_up(query_heads / kv_heads * rest, ctas.few_rows)
+                                     : causal_prompt_parallel_ctas(ctas, query_heads, kv_heads, rest);
+            const double block = double(kv_heads * count) / multiprocessors;
+            const int alone    = few ? ctas.few_alone : ctas.paired > 1 ? ctas.half : 100;
             const double taken = (before + s.swept + rest / 2.0) / 2048;
             const double longest =
                 std::min(keys / 2048.0, blocks > kCausalPromptCuts.small + 1 ? 1.0 : 0.5);
             s.cost += kCausalPromptLaunchPercent * launches +
-                      std::max(block * (100 * taken / ctas.paired +
+                      std::max(block * ((few ? alone : 100.0 / ctas.paired) * taken +
                                         kCausalPromptParallelPercent * blocks),
-                               launches * ctas.half * longest);
+                               launches * alone * longest);
         }
         if (best.cost == 0 || s.cost < best.cost) best = s;
     }

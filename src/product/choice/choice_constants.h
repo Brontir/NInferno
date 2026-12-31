@@ -774,11 +774,11 @@ inline constexpr double kVoltaCopyMinDramBps  = 870e9 / 1.13; // kVoltaCopyMinDr
 inline constexpr double kExpertJobSlots = 64; // ops/moe kJobColumns
 
 // The prompt kernel of Qwen 3.5's full layers (ops/softmax_attention
-// causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, BF16, INT8 and FP8 keys and
-// values): a call costs what the schedule that the kernel itself runs it by says (prompt/schedule.h
-// causal_prompt_schedule), in the time of a sweep's CTA over 2048 keys, 64 query rows of BF16 and
-// 128 of the others: `cta` SM-clocks (tools/fits/prefill/fit_prompt_attention.py fits them with the
-// schedule and prints a board's errors; DECISIONS 146).
+// causal_cache/prompt/kernel.cuh, sm_80 on, a head width of 256, every KV format): a call costs
+// what the schedule that the kernel itself runs it by says (prompt/schedule.h
+// causal_prompt_schedule), in the time of a sweep's CTA over 2048 keys, 128 query rows: `cta`
+// SM-clocks (tools/fits/prefill/fit_prompt_attention.py fits them with the schedule and prints a
+// board's errors; DECISIONS 146, 375, 378, 379).
 struct AttentionPromptCost {
     std::string_view generation;
     KvCacheStorage kv;
@@ -787,15 +787,21 @@ struct AttentionPromptCost {
 };
 
 inline constexpr AttentionPromptCost kAttentionPromptCost[] = {
-    {"ada", KvCacheStorage::BFloat16, 272000, 4},
-    {"ga10x", KvCacheStorage::BFloat16, 262000, 2},
-    {"gb20x", KvCacheStorage::BFloat16, 249000, 2},
-    {"ada", KvCacheStorage::Int8Group64, 354000, 4},
-    {"ga10x", KvCacheStorage::Int8Group64, 345000, 2},
-    {"gb20x", KvCacheStorage::Int8Group64, 330000, 2},
-    {"ada", KvCacheStorage::Fp8E4M3Row256, 355000, 4},
-    {"ga10x", KvCacheStorage::Fp8E4M3Row256, 554000, 2},
-    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 304000, 2}};
+    {"ada", KvCacheStorage::BFloat16, 378000, 4},
+    {"ga10x", KvCacheStorage::BFloat16, 376000, 2},
+    {"gb20x", KvCacheStorage::BFloat16, 334000, 2},
+    {"ada", KvCacheStorage::Int8Group64, 343000, 4},
+    {"ga10x", KvCacheStorage::Int8Group64, 334000, 2},
+    {"gb20x", KvCacheStorage::Int8Group64, 318000, 2},
+    {"ada", KvCacheStorage::Fp8E4M3Row256, 312000, 4},
+    {"ga10x", KvCacheStorage::Fp8E4M3Row256, 450000, 2},
+    {"gb20x", KvCacheStorage::Fp8E4M3Row256, 292000, 2},
+    {"ada", KvCacheStorage::Nvfp4Group16, 440000, 4},
+    {"ga10x", KvCacheStorage::Nvfp4Group16, 452000, 2},
+    {"gb20x", KvCacheStorage::Nvfp4Group16, 364000, 2},
+    {"ada", KvCacheStorage::Fp8KeyNvfp4Value, 335000, 4},
+    {"ga10x", KvCacheStorage::Fp8KeyNvfp4Value, 481000, 2},
+    {"gb20x", KvCacheStorage::Fp8KeyNvfp4Value, 282000, 2}};
 inline constexpr double kAttentionPromptHeadDim = 256;
 inline constexpr int kAttentionPromptKvHeads    = 4; // of a model whose KV heads are not known
 
@@ -812,10 +818,10 @@ struct Qwen4PromptCost {
 };
 
 inline constexpr Qwen4PromptCost kQwen4PromptCost[] = {
-    {KvCacheStorage::BFloat16, 1.22, 0.61, 4.68},
-    {KvCacheStorage::Int8Group64, 0, 0, 3.37},
-    {KvCacheStorage::Fp8E4M3Row256, 1.09, 1.14, 0}};
-inline constexpr double kQwen4UnionKey = 2.02;
+    {KvCacheStorage::BFloat16, 1.73, 0.92, 6.68},
+    {KvCacheStorage::Int8Group64, 0, 0, 3.49},
+    {KvCacheStorage::Fp8E4M3Row256, 1.25, 1.25, 0}};
+inline constexpr double kQwen4UnionKey = 2.90;
 // Six neighbouring rows of a text choose 2.3 to 2.8 times the keys of one (DECISIONS 142): n rows
 // n to this power, where rows that choose far apart, as the fit's do, share next to none.
 inline constexpr double kQwen4UnionGrowth = 0.52;
