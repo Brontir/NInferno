@@ -375,13 +375,30 @@ __global__ void __launch_bounds__(Warps * 32, 4)
         std::int8_t* codes        = Keys ? s.keys : s.values;
         const std::int8_t* source = Keys ? cache.keys : cache.values;
         const std::int32_t* block = s.block + (tile - first) * kRowTileBlocks;
+        if constexpr (Whole && Group == 8 && NINFERNO_BUILD_ARCH >= 89) {
+            // Keep each pool address across all four keys, one 16-byte stripe per lane.
 #pragma unroll
-        for (int i = 0; i < kRowTileKeys * 16 / kThreads; ++i) {
-            const int e = tid + i * kThreads, key = e >> 4, c = e & 15;
-            cp_async<16>(codes + key * kRowDim + ((c ^ (key & 7)) << 4),
-                         source +
-                             static_cast<std::int64_t>(block[key / kPool] + key % kPool) * kRowDim +
-                             c * 16);
+            for (int i = 0; i < kRowTileKeys * 16 / kThreads / kPool; ++i) {
+                const int begin = ((tid + i * kThreads) >> 4) * kPool;
+                const int c     = tid & 15;
+                const int base  = block[begin / kPool];
+#pragma unroll
+                for (int j = 0; j < kPool; ++j) {
+                    const int key = begin + j;
+                    cp_async<16>(codes + key * kRowDim + ((c ^ (key & 7)) << 4),
+                                 source + static_cast<std::int64_t>(base + key % kPool) * kRowDim +
+                                     c * 16);
+                }
+            }
+        } else {
+#pragma unroll
+            for (int i = 0; i < kRowTileKeys * 16 / kThreads; ++i) {
+                const int e = tid + i * kThreads, key = e >> 4, c = e & 15;
+                cp_async<16>(
+                    codes + key * kRowDim + ((c ^ (key & 7)) << 4),
+                    source + static_cast<std::int64_t>(block[key / kPool] + key % kPool) * kRowDim +
+                        c * 16);
+            }
         }
         if (tid < kRowTileKeys)
             cp_async<8>((Keys ? s.key_scale : s.value_scale) + tid,

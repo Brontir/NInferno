@@ -62,8 +62,11 @@ void row_attention_cached(const __nv_bfloat16* q, int heads, RowsView rows,
                     static_cast<float*>(workspace.alloc(DType::FP32, {n}).data)};
     }
     const auto launch = [&]<int Group, bool Whole>() {
-        // Four warps lose less time to one tile's loads, two hold a Whole CTA's state in registers.
-        constexpr int kWarps         = Whole ? 2 : 4;
+        // With four warps each half warp loads one pool. Keep two for twelve
+        // heads and on earlier chips, where the extra loaders can lose time
+        // on scattered reads (Ampere) or highly shared pools (Ada).
+        constexpr bool four          = Group == 8 && NINFERNO_BUILD_ARCH >= 120;
+        constexpr int kWarps         = Whole && !four ? 2 : 4;
         constexpr int kSharedBytes   = sizeof(RowShared<Group, Whole>);
         static constexpr auto kernel = qsa_row_kernel<Group, Whole, kWarps>;
         static_assert(4 * (kSharedBytes + 1024) <= 100 * 1024); // four CTAs an SM

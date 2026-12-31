@@ -1475,6 +1475,19 @@ int main(int argc, char** argv) {
             c.seed    = seed++;
             cases.push_back(c);
         }
+        // A whole CTA per KV head even on the widest GPU. The two sequences
+        // cross page and pool boundaries with different live lengths.
+        {
+            Case pools;
+            pools.name     = "int8_whole_pools";
+            pools.width    = 129;
+            pools.contexts = {8193, 2052};
+            pools.valid    = {129, 3};
+            pools.storage  = KvCacheStorage::Int8Group64;
+            pools.gate     = true;
+            pools.seed     = 6841;
+            cases.push_back(pools);
+        }
         // Wide quantized prefill: INT8 on the row kernel; on sm < 80 the union-sparse kernel serves
         // it (240 groups of 8 rows: one split a group on 60 SMs, the output written by the main
         // kernel, no merge).

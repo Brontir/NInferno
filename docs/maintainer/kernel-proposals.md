@@ -2717,6 +2717,45 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
 - Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
 - A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
 
+## Reuse the physical pool address in Qwen4 whole-row INT8 attention
+
+Qwen4 35B uses ten QSA layers. In an 8K prompt trace on RTX 5090
+the 16-head whole-row kernel over INT8-G64 accounted for 5.9% of
+the window. For more than floor(22 × SMs / 34) rows, a CTA covers
+one row and KV head in up to 65 tiles of 32 keys. At each K
+or V stage, 512 copies of 16 bytes cover eight physical pools.
+One half warp can keep the same stripe for the four keys of one
+pool. This takes two pool offsets per lane on two warps, one on
+four. Keep the 256 scale bytes per stage and the MMA, split and
+fold order. No extra shared storage, scratch or kernel choice.
+
+Compare with the current two warps and a
+plain switch to four. Expect 0–10% from four warps, 5–20% from
+a third stage if it repays reduced occupancy, 3–10% more than an
+early pointer load from reusing offsets. Require identical bytes,
+at least 5% on two boards over the current route and no admitted
+case below 0.95×. Three stages lost occupancy. The flattened loop
+left repeated loads of the same block in the generated code.
+Before confirmation expect 5–12% on consumer Blackwell with the
+explicit block load, 2–5% over a direct four-warp switch. Keep two
+warps on Ada after the four-warp version gave 0.916× for a shared
+prefix at T256 on RTX 4090. Expect 1–5% on Ada from the loads.
+
+CUDA 12.8, generated paged caches, seed 66851, 43 whole calls
+per GPU with 8K prompt partitions and concentrated and scattered
+masks through 64K. Seven mirrored trials at each shape. The
+geometric means over the current launcher on #2449 were
+1.087× on RTX 4070 Ti, 1.038× on 4090, 1.156× on 5080 and 1.102×
+on 5090. All 172 admitted cases improved. The forecasts undercounted
+the gains on 4070 Ti and 5080. No profiler counters were available
+to isolate why. The plain four-warp control wins individual cases,
+particularly on RTX 4070 Ti. Ampere retains
+the original loop because the scattered sweep fell to 0.857×
+on RTX 3060 and 0.945× on RTX 3090. On RTX 5090 at 8K in
+1,024-token chunks, summed kernel time over ten sets went from
+25.48 to 23.02 ms. The same test with 2,048-token chunks gained
+only 2.1%. These figures cover the attention kernel alone.
+
 ## Long Qwen4 QSA splits over INT8 keys
 
 Qwen4 35B uses ten QSA layers. On INT8 KV from sm_80 both fast
