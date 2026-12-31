@@ -1,0 +1,93 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi32ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi32ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 8192 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 53.239 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi16ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi16ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 176 registers, used 0 barriers, 496 bytes cmem[0]
+ptxas info    : Compile time = 67.585 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 174 registers, used 0 barriers, 496 bytes cmem[0]
+ptxas info    : Compile time = 66.031 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 8192 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 52.892 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi16ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi16ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 12288 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 44.590 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi32ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi32ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 16384 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 45.173 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 24576 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 45.996 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi1EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi8ELi64ELi1EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 24576 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 56.386 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_48316qsa_score_kernelILi8EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewEi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_48316qsa_score_kernelILi8EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 40960 bytes smem, 500 bytes cmem[0]
+ptxas info    : Compile time = 91.677 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi32ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi32ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 2048 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 23.526 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi16ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi16ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 0 barriers, 496 bytes cmem[0]
+ptxas info    : Compile time = 19.206 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi4EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 0 barriers, 496 bytes cmem[0]
+ptxas info    : Compile time = 17.284 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi3EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 2048 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 22.278 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi16ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi16ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 76 registers, used 1 barriers, 6144 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 27.078 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi32ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi32ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 10240 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 31.195 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 18432 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 26.326 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi1EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_4834onceILi2ELi64ELi1EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 18432 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 32.787 ms
+ptxas info    : Compiling entry function '__nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_48316qsa_score_kernelILi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewEi' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__095a18ad_7_main_cu_989df5c5_483__ZN8ninferno3ops6detail3qsa43_GLOBAL__N__095a18ad_7_main_cu_989df5c5_48316qsa_score_kernelILi2EEEvPKfNS3_8RowsViewENS3_9CacheViewENS3_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 34816 bytes smem, 500 bytes cmem[0]
+ptxas info    : Compile time = 56.944 ms
+device=NVIDIA GeForce RTX 3090 sms=82 sm=86 samples=7 seed=37771
+PASS 1088 score byte checks incl. sentinels, ragged and offset rows

@@ -1,0 +1,822 @@
+ptxas info    : 24 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi6EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi6EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 22528 bytes smem
+ptxas info    : Compile time = 21.031 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi4EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi4EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 20480 bytes smem
+ptxas info    : Compile time = 16.738 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi6EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi6EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 90 registers, used 1 barriers, 38912 bytes smem
+ptxas info    : Compile time = 24.725 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi4EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi4EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 82 registers, used 1 barriers, 36864 bytes smem
+ptxas info    : Compile time = 22.079 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi16EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi16EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 134 registers, used 1 barriers, 49152 bytes smem
+ptxas info    : Compile time = 41.658 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi8EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi8EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 40960 bytes smem
+ptxas info    : Compile time = 28.941 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi2EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18stock_score_kernelILi2EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 74 registers, used 1 barriers, 34816 bytes smem
+ptxas info    : Compile time = 19.148 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi16EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi16EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 134 registers, used 1 barriers, 49152 bytes smem
+ptxas info    : Compile time = 42.055 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi8EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi8EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 1 barriers, 24576 bytes smem
+ptxas info    : Compile time = 23.371 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi2EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a16qsa_score_kernelILi2EEEvPKfNS2_8RowsViewENS3_9CacheViewENS2_13SelectionViewEi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 18432 bytes smem
+ptxas info    : Compile time = 12.309 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_commit_kernelILi0EEEvNS3_12CommitLayersENS2_8RowsViewEPKi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_commit_kernelILi0EEEvNS3_12CommitLayersENS2_8RowsViewEPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers
+ptxas info    : Compile time = 7.291 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_commit_kernelILi1EEEvNS3_12CommitLayersENS2_8RowsViewEPKi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_commit_kernelILi1EEEvNS3_12CommitLayersENS2_8RowsViewEPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers
+ptxas info    : Compile time = 12.657 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a23qsa_commit_warps_kernelILi0EEEvNS3_12CommitLayersENS2_8RowsViewEPKi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a23qsa_commit_warps_kernelILi0EEEvNS3_12CommitLayersENS2_8RowsViewEPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers
+ptxas info    : Compile time = 2.740 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a23qsa_commit_warps_kernelILi1EEEvNS3_12CommitLayersENS2_8RowsViewEPKi' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a23qsa_commit_warps_kernelILi1EEEvNS3_12CommitLayersENS2_8RowsViewEPKi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers
+ptxas info    : Compile time = 2.698 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi2ELb1EEEvNS2_8RowsViewENS2_13SelectionViewE' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi2ELb1EEEvNS2_8RowsViewENS2_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 140 bytes smem
+ptxas info    : Compile time = 58.143 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi1ELb1EEEvNS2_8RowsViewENS2_13SelectionViewE' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi1ELb1EEEvNS2_8RowsViewENS2_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 140 bytes smem
+ptxas info    : Compile time = 55.904 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi1ELb0EEEvNS2_8RowsViewENS2_13SelectionViewE' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi1ELb0EEEvNS2_8RowsViewENS2_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 47 registers, used 1 barriers, 140 bytes smem
+ptxas info    : Compile time = 56.456 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi16ELb0EEEvNS2_8RowsViewENS2_13SelectionViewE' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi16ELb0EEEvNS2_8RowsViewENS2_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 140 bytes smem
+ptxas info    : Compile time = 108.584 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi2ELb0EEEvNS2_8RowsViewENS2_13SelectionViewE' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a17qsa_select_kernelILi2ELb0EEEvNS2_8RowsViewENS2_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 140 bytes smem
+ptxas info    : Compile time = 59.930 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a20qsa_all_pools_kernelENS2_8RowsViewENS2_13SelectionViewE' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a20qsa_all_pools_kernelENS2_8RowsViewENS2_13SelectionViewE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers
+ptxas info    : Compile time = 2.894 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a23qsa_prepare_warp_kernelEPK13__nv_bfloat16S6_PKfS8_fNS3_15RopeFrequenciesENS2_8RowsViewENS3_9CacheViewEPf' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a23qsa_prepare_warp_kernelEPK13__nv_bfloat16S6_PKfS8_fNS3_15RopeFrequenciesENS2_8RowsViewENS3_9CacheViewEPf
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 256 bytes smem
+ptxas info    : Compile time = 28.758 ms
+ptxas info    : Compiling entry function '__nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18qsa_prepare_kernelEPK13__nv_bfloat16S6_PKfS8_fNS3_15RopeFrequenciesENS2_8RowsViewENS3_9CacheViewEPf' for 'sm_120a'
+ptxas info    : Function properties for __nv_static_28__cda477e4_7_main_cu_fa434b1a__ZN8ninferno3ops6detail3qsa39_GLOBAL__N__cda477e4_7_main_cu_fa434b1a18qsa_prepare_kernelEPK13__nv_bfloat16S6_PKfS8_fNS3_15RopeFrequenciesENS2_8RowsViewENS3_9CacheViewEPf
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 720 bytes smem
+ptxas info    : Compile time = 34.093 ms
+device=NVIDIA GeForce RTX 5060 Ti sms=36 sm=120 samples=9 seed=40653
+ALT arm=B ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=C ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=D ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=E ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=G ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=H ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=I ref=A W=1 B=8 n=2052 off=3 i=68 got=1.08510947 ref=1.08510935 diff=37 nonfinite=0 worst=1.19209e-07
+ALT arm=B ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=8 n=2052 off=3 i=586 got=1.29498959 ref=1.29498947 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=8 n=4099 off=3 i=2136 got=0.400119781 ref=0.400119752 diff=63 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=8 n=16913 off=3 i=8626 got=0.414407462 ref=0.414407432 diff=262 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=8 n=33011 off=3 i=16584 got=1.77609181 ref=1.77609193 diff=544 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=8 n=2052 off=3 i=1094 got=1.78530025 ref=1.78530014 diff=30 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=8 n=2052 off=3 i=1094 got=1.78530025 ref=1.78530014 diff=30 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=8 n=4099 off=3 i=3142 got=0.854483962 ref=0.854483902 diff=182 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=8 n=4099 off=3 i=3142 got=0.854483962 ref=0.854483902 diff=182 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=8 n=16913 off=3 i=12750 got=2.16391158 ref=2.16391182 diff=870 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=8 n=16913 off=3 i=12750 got=2.16391158 ref=2.16391182 diff=870 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=8 n=33011 off=3 i=24861 got=1.42227542 ref=1.4222753 diff=1747 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=8 n=33011 off=3 i=24861 got=1.42227542 ref=1.4222753 diff=1747 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=8 n=2052 off=3 i=1639 got=0.831631064 ref=0.831631124 diff=39 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=8 n=2052 off=3 i=1639 got=0.831631064 ref=0.831631124 diff=39 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=8 n=4099 off=3 i=4165 got=0.436752826 ref=0.436752796 diff=279 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=8 n=4099 off=3 i=4165 got=0.436752826 ref=0.436752796 diff=279 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=8 n=16913 off=3 i=16995 got=2.15333414 ref=2.1533339 diff=1690 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=8 n=16913 off=3 i=16995 got=2.15333414 ref=2.1533339 diff=1690 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=8 n=33011 off=3 i=33073 got=0.811804593 ref=0.811804652 diff=3556 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=8 n=33011 off=3 i=33073 got=0.811804593 ref=0.811804652 diff=3556 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=8 n=2052 off=3 i=2121 got=0.709025979 ref=0.709026039 diff=34 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=8 n=2052 off=3 i=2121 got=0.709025979 ref=0.709026039 diff=34 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=8 n=4099 off=3 i=5185 got=0.781182945 ref=0.781183004 diff=398 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=8 n=4099 off=3 i=5185 got=0.781182945 ref=0.781183004 diff=398 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=8 n=16913 off=3 i=21221 got=1.29084945 ref=1.29084957 diff=2733 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=8 n=16913 off=3 i=21221 got=1.29084945 ref=1.29084957 diff=2733 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=8 n=33011 off=3 i=41325 got=1.77680826 ref=1.77680838 diff=5581 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=8 n=33011 off=3 i=41325 got=1.77680826 ref=1.77680838 diff=5581 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=8 n=2052 off=3 i=2656 got=1.18240798 ref=1.18240786 diff=32 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=8 n=2052 off=3 i=2656 got=1.18240798 ref=1.18240786 diff=32 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=8 n=4099 off=3 i=6225 got=0.464366823 ref=0.464366853 diff=522 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=8 n=4099 off=3 i=6225 got=0.464366823 ref=0.464366853 diff=522 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=8 n=16913 off=3 i=25433 got=0.941593051 ref=0.941592991 diff=3925 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=8 n=16913 off=3 i=25433 got=0.941593051 ref=0.941592991 diff=3925 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=8 n=33011 off=3 i=49587 got=0.861030519 ref=0.861030579 diff=8085 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=8 n=33011 off=3 i=49587 got=0.861030519 ref=0.861030579 diff=8085 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=8 n=2052 off=3 i=3172 got=0.906513214 ref=0.906513333 diff=32 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=8 n=2052 off=3 i=3172 got=0.906513214 ref=0.906513333 diff=32 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=8 n=4099 off=3 i=7240 got=1.03501916 ref=1.03501904 diff=600 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=8 n=4099 off=3 i=7240 got=1.03501916 ref=1.03501904 diff=600 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=8 n=16913 off=3 i=29669 got=1.58932018 ref=1.58932006 diff=5643 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=8 n=16913 off=3 i=29669 got=1.58932018 ref=1.58932006 diff=5643 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=8 n=33011 off=3 i=57840 got=0.816946328 ref=0.816946387 diff=11720 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=8 n=33011 off=3 i=57840 got=0.816946328 ref=0.816946387 diff=11720 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=8 n=2052 off=3 i=3658 got=0.376064837 ref=0.376064807 diff=34 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=8 B=8 n=2052 off=3 i=3658 got=0.376064837 ref=0.376064807 diff=34 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=8 B=8 n=4099 off=3 i=8258 got=0.7554124 ref=0.755412459 diff=731 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=8 n=4099 off=3 i=8258 got=0.7554124 ref=0.755412459 diff=731 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=8 n=16913 off=3 i=33910 got=0.967899919 ref=0.967899859 diff=7387 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=8 n=16913 off=3 i=33910 got=0.967899919 ref=0.967899859 diff=7387 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=8 n=33011 off=3 i=66084 got=1.04630518 ref=1.0463053 diff=15488 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=8 n=33011 off=3 i=66084 got=1.04630518 ref=1.0463053 diff=15488 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=2052 off=0 i=68 got=1.69615078 ref=1.69615054 diff=44 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=3072 off=0 i=65 got=0.868528187 ref=0.868528128 diff=66 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=4096 off=0 i=70 got=0.362294406 ref=0.362294376 diff=81 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=6173 off=0 i=71 got=1.04918885 ref=1.04918897 diff=116 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=8192 off=0 i=75 got=0.781930864 ref=0.781930804 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=12288 off=0 i=78 got=0.723827064 ref=0.723827124 diff=227 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=16384 off=0 i=76 got=0.568238497 ref=0.568238556 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=24719 off=0 i=74 got=0.707272708 ref=0.707272768 diff=426 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=32768 off=0 i=71 got=1.50149071 ref=1.50149059 diff=582 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=65536 off=0 i=77 got=0.89787674 ref=0.897876799 diff=1127 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=131072 off=0 i=75 got=0.359373719 ref=0.359373689 diff=2295 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=1 n=262144 off=0 i=80 got=1.07316577 ref=1.07316566 diff=4640 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=2052 off=0 i=78 got=0.777516246 ref=0.777516305 diff=140 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=3072 off=0 i=76 got=1.2259047 ref=1.22590458 diff=217 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=4096 off=0 i=83 got=0.241796389 ref=0.241796404 diff=271 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=6173 off=0 i=71 got=2.08461714 ref=2.0846169 diff=436 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=8192 off=0 i=84 got=1.14584565 ref=1.14584553 diff=577 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=12288 off=0 i=76 got=1.17055464 ref=1.17055476 diff=840 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=16384 off=0 i=71 got=1.49532628 ref=1.49532616 diff=1071 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=24719 off=0 i=67 got=0.360586941 ref=0.360586911 diff=1709 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=1 B=4 n=32768 off=0 i=66 got=0.40835771 ref=0.408357739 diff=2200 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=1 B=4 n=65536 off=0 i=69 got=1.04333448 ref=1.04333436 diff=4560 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=1 B=4 n=131072 off=0 i=68 got=2.03248715 ref=2.03248739 diff=8979 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=1 B=4 n=262144 off=0 i=76 got=0.517462254 ref=0.517462194 diff=17895 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=C ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=D ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=E ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=G ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=H ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=I ref=A W=2 B=1 n=2052 off=0 i=578 got=1.18759215 ref=1.18759227 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=B ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=3072 off=0 i=69 got=0.356108278 ref=0.356108248 diff=113 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=4096 off=0 i=101 got=1.02952552 ref=1.0295254 diff=144 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=6173 off=0 i=94 got=0.904059768 ref=0.904059887 diff=218 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=8192 off=0 i=72 got=1.11827254 ref=1.11827242 diff=286 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=12288 off=0 i=70 got=0.902899504 ref=0.902899444 diff=434 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=16384 off=0 i=74 got=1.36960733 ref=1.36960745 diff=566 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=24719 off=0 i=74 got=1.36960733 ref=1.36960745 diff=864 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=32768 off=0 i=114 got=1.26402342 ref=1.26402354 diff=1151 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=1 n=65536 off=0 i=68 got=0.829171658 ref=0.829171717 diff=2249 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=1 n=131072 off=0 i=69 got=0.353866071 ref=0.353866041 diff=4511 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=1 n=262144 off=0 i=72 got=0.436375856 ref=0.436375827 diff=9133 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=4 n=2052 off=0 i=592 got=0.582102418 ref=0.582102478 diff=138 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=4 n=3072 off=0 i=70 got=0.814241648 ref=0.814241588 diff=438 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=4 n=4096 off=0 i=89 got=1.02212751 ref=1.02212739 diff=617 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=4 n=6173 off=0 i=65 got=0.790392578 ref=0.790392518 diff=848 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=4 n=8192 off=0 i=128 got=1.93645573 ref=1.93645561 diff=1154 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=4 n=12288 off=0 i=81 got=0.830142915 ref=0.830142856 diff=1702 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=4 n=16384 off=0 i=68 got=1.12490869 ref=1.12490857 diff=2392 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=C ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=D ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=E ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=G ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=H ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=I ref=A W=2 B=4 n=24719 off=0 i=117 got=0.802027822 ref=0.802027881 diff=3559 nonfinite=0 worst=2.38419e-07
+ALT arm=B ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=4 n=32768 off=0 i=83 got=0.630034029 ref=0.630034089 diff=4526 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=4 n=65536 off=0 i=66 got=0.9335621 ref=0.93356216 diff=9244 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=4 n=131072 off=0 i=88 got=0.666271806 ref=0.666271865 diff=18359 nonfinite=0 worst=4.76837e-07
+ALT arm=B ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=C ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=D ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=E ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=G ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=H ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=I ref=A W=2 B=4 n=262144 off=0 i=93 got=0.973981798 ref=0.973981857 diff=36895 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=1 n=2052 off=0 i=1092 got=1.22054982 ref=1.22054994 diff=38 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=2052 off=0 i=1092 got=1.22054982 ref=1.22054994 diff=38 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=3072 off=0 i=72 got=1.9696486 ref=1.96964872 diff=168 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=3072 off=0 i=72 got=1.9696486 ref=1.96964872 diff=168 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=4096 off=0 i=69 got=1.0295254 ref=1.02952552 diff=213 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=4096 off=0 i=69 got=1.0295254 ref=1.02952552 diff=213 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=6173 off=0 i=76 got=1.22590458 ref=1.2259047 diff=324 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=6173 off=0 i=76 got=1.22590458 ref=1.2259047 diff=324 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=8192 off=0 i=77 got=0.631837487 ref=0.631837428 diff=429 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=8192 off=0 i=77 got=0.631837487 ref=0.631837428 diff=429 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=12288 off=0 i=88 got=1.48068535 ref=1.48068547 diff=656 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=12288 off=0 i=88 got=1.48068535 ref=1.48068547 diff=656 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=16384 off=0 i=118 got=0.902899444 ref=0.902899504 diff=875 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=16384 off=0 i=118 got=0.902899444 ref=0.902899504 diff=875 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=24719 off=0 i=92 got=0.869143128 ref=0.869143069 diff=1311 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=24719 off=0 i=92 got=0.869143128 ref=0.869143069 diff=1311 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=32768 off=0 i=72 got=1.48068535 ref=1.48068547 diff=1734 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=32768 off=0 i=72 got=1.48068535 ref=1.48068547 diff=1734 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=65536 off=0 i=98 got=0.156154051 ref=0.156154066 diff=3381 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=1 n=65536 off=0 i=98 got=0.156154051 ref=0.156154066 diff=3381 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=1 n=131072 off=0 i=70 got=1.96881664 ref=1.96881676 diff=6802 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=1 n=131072 off=0 i=70 got=1.96881664 ref=1.96881676 diff=6802 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=1 n=262144 off=0 i=83 got=0.711708188 ref=0.711708128 diff=13763 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=1 n=262144 off=0 i=83 got=0.711708188 ref=0.711708128 diff=13763 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=2052 off=0 i=1110 got=0.782616675 ref=0.782616735 diff=141 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=4 n=2052 off=0 i=1110 got=0.782616675 ref=0.782616735 diff=141 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=4 n=3072 off=0 i=71 got=0.832728684 ref=0.832728744 diff=637 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=4 n=3072 off=0 i=71 got=0.832728684 ref=0.832728744 diff=637 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=4 n=4096 off=0 i=73 got=0.579496145 ref=0.579496086 diff=905 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=4 n=4096 off=0 i=73 got=0.579496145 ref=0.579496086 diff=905 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=4 n=6173 off=0 i=90 got=1.63499856 ref=1.63499868 diff=1326 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=6173 off=0 i=90 got=1.63499856 ref=1.63499868 diff=1326 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=8192 off=0 i=66 got=0.848214269 ref=0.848214328 diff=1710 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=4 n=8192 off=0 i=66 got=0.848214269 ref=0.848214328 diff=1710 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=4 n=12288 off=0 i=67 got=0.756151378 ref=0.756151438 diff=2557 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=3 B=4 n=12288 off=0 i=67 got=0.756151378 ref=0.756151438 diff=2557 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=3 B=4 n=16384 off=0 i=70 got=0.921652496 ref=0.921652436 diff=3456 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=16384 off=0 i=70 got=0.921652496 ref=0.921652436 diff=3456 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=24719 off=0 i=70 got=1.18369806 ref=1.18369818 diff=5258 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=24719 off=0 i=70 got=1.18369806 ref=1.18369818 diff=5258 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=32768 off=0 i=69 got=0.48185128 ref=0.48185125 diff=7079 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=32768 off=0 i=69 got=0.48185128 ref=0.48185125 diff=7079 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=65536 off=0 i=85 got=0.31060642 ref=0.31060645 diff=13853 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=65536 off=0 i=85 got=0.31060642 ref=0.31060645 diff=13853 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=131072 off=0 i=64 got=1.50704467 ref=1.50704479 diff=28127 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=131072 off=0 i=64 got=1.50704467 ref=1.50704479 diff=28127 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=3 B=4 n=262144 off=0 i=103 got=0.301466525 ref=0.301466554 diff=56057 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=3 B=4 n=262144 off=0 i=103 got=0.301466525 ref=0.301466554 diff=56057 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=1 n=2052 off=0 i=1604 got=1.42459786 ref=1.42459798 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=F ref=B W=4 B=1 n=2052 off=0 i=1604 got=1.42459786 ref=1.42459798 diff=34 nonfinite=0 worst=1.19209e-07
+ALT arm=A ref=B W=4 B=1 n=3072 off=0 i=65 got=0.389255047 ref=0.389255077 diff=221 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=3072 off=0 i=65 got=0.389255047 ref=0.389255077 diff=221 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=4096 off=0 i=80 got=0.997500658 ref=0.997500718 diff=283 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=4096 off=0 i=80 got=0.997500658 ref=0.997500718 diff=283 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=6173 off=0 i=74 got=1.63499856 ref=1.63499868 diff=431 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=6173 off=0 i=74 got=1.63499856 ref=1.63499868 diff=431 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=8192 off=0 i=76 got=0.811332226 ref=0.811332166 diff=560 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=8192 off=0 i=76 got=0.811332226 ref=0.811332166 diff=560 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=12288 off=0 i=79 got=0.522310793 ref=0.522310853 diff=869 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=12288 off=0 i=79 got=0.522310793 ref=0.522310853 diff=869 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=16384 off=0 i=65 got=0.823643327 ref=0.823643267 diff=1159 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=16384 off=0 i=65 got=0.823643327 ref=0.823643267 diff=1159 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=24719 off=0 i=75 got=0.873698235 ref=0.873698175 diff=1726 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=24719 off=0 i=75 got=0.873698235 ref=0.873698175 diff=1726 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=32768 off=0 i=68 got=0.991601288 ref=0.991601229 diff=2298 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=32768 off=0 i=68 got=0.991601288 ref=0.991601229 diff=2298 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=65536 off=0 i=73 got=0.697138429 ref=0.697138488 diff=4474 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=1 n=65536 off=0 i=73 got=0.697138429 ref=0.697138488 diff=4474 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=1 n=131072 off=0 i=70 got=0.342028141 ref=0.342028171 diff=8985 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=1 n=131072 off=0 i=70 got=0.342028141 ref=0.342028171 diff=8985 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=1 n=262144 off=0 i=99 got=0.577027559 ref=0.5770275 diff=18057 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=1 n=262144 off=0 i=99 got=0.577027559 ref=0.5770275 diff=18057 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=2052 off=0 i=1604 got=1.12907672 ref=1.1290766 diff=137 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=2052 off=0 i=1604 got=1.12907672 ref=1.1290766 diff=137 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=3072 off=0 i=79 got=0.707925141 ref=0.7079252 diff=897 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=3072 off=0 i=79 got=0.707925141 ref=0.7079252 diff=897 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=4096 off=0 i=64 got=1.93645561 ref=1.93645573 diff=1130 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=4096 off=0 i=64 got=1.93645561 ref=1.93645573 diff=1130 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=6173 off=0 i=70 got=0.902899444 ref=0.902899504 diff=1755 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=4 B=4 n=6173 off=0 i=70 got=0.902899444 ref=0.902899504 diff=1755 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=4 B=4 n=8192 off=0 i=94 got=0.652880907 ref=0.652880967 diff=2356 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=8192 off=0 i=94 got=0.652880907 ref=0.652880967 diff=2356 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=12288 off=0 i=110 got=1.17205715 ref=1.17205727 diff=3485 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=12288 off=0 i=110 got=1.17205715 ref=1.17205727 diff=3485 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=16384 off=0 i=71 got=0.474503428 ref=0.474503398 diff=4616 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=16384 off=0 i=71 got=0.474503428 ref=0.474503398 diff=4616 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=24719 off=0 i=64 got=1.11353254 ref=1.11353266 diff=7005 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=24719 off=0 i=64 got=1.11353254 ref=1.11353266 diff=7005 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=32768 off=0 i=67 got=0.756151378 ref=0.756151438 diff=9431 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=32768 off=0 i=67 got=0.756151378 ref=0.756151438 diff=9431 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=65536 off=0 i=77 got=0.927551985 ref=0.927552104 diff=18607 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=65536 off=0 i=77 got=0.927551985 ref=0.927552104 diff=18607 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=131072 off=0 i=71 got=0.966247439 ref=0.96624738 diff=36706 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=131072 off=0 i=71 got=0.966247439 ref=0.96624738 diff=36706 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=4 B=4 n=262144 off=0 i=85 got=0.967248321 ref=0.967248261 diff=73811 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=4 B=4 n=262144 off=0 i=85 got=0.967248321 ref=0.967248261 diff=73811 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=1 n=2052 off=0 i=2117 got=0.878990352 ref=0.878990293 diff=43 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=2052 off=0 i=2117 got=0.878990352 ref=0.878990293 diff=43 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=3072 off=0 i=67 got=0.943925023 ref=0.943925083 diff=284 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=3072 off=0 i=67 got=0.943925023 ref=0.943925083 diff=284 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=4096 off=0 i=78 got=0.479307622 ref=0.479307652 diff=369 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=4096 off=0 i=78 got=0.479307622 ref=0.479307652 diff=369 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=6173 off=0 i=73 got=1.51174247 ref=1.51174259 diff=555 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=6173 off=0 i=73 got=1.51174247 ref=1.51174259 diff=555 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=8192 off=0 i=84 got=0.374603778 ref=0.374603808 diff=717 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=8192 off=0 i=84 got=0.374603778 ref=0.374603808 diff=717 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=12288 off=0 i=86 got=1.83171558 ref=1.8317157 diff=1098 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=12288 off=0 i=86 got=1.83171558 ref=1.8317157 diff=1098 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=16384 off=0 i=89 got=0.613583088 ref=0.613583028 diff=1468 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=16384 off=0 i=89 got=0.613583088 ref=0.613583028 diff=1468 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=24719 off=0 i=80 got=0.121797599 ref=0.121797606 diff=2168 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=24719 off=0 i=80 got=0.121797599 ref=0.121797606 diff=2168 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=32768 off=0 i=64 got=1.07704985 ref=1.07704973 diff=2885 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=32768 off=0 i=64 got=1.07704985 ref=1.07704973 diff=2885 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=65536 off=0 i=71 got=0.121034436 ref=0.121034428 diff=5649 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=1 n=65536 off=0 i=71 got=0.121034436 ref=0.121034428 diff=5649 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=1 n=131072 off=0 i=107 got=0.995318532 ref=0.995318472 diff=11375 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=1 n=131072 off=0 i=107 got=0.995318532 ref=0.995318472 diff=11375 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=1 n=262144 off=0 i=75 got=1.06670213 ref=1.06670201 diff=22801 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=1 n=262144 off=0 i=75 got=1.06670213 ref=1.06670201 diff=22801 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=2052 off=0 i=2129 got=1.42144167 ref=1.42144156 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=4 n=2052 off=0 i=2129 got=1.42144167 ref=1.42144156 diff=153 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=4 n=3072 off=0 i=70 got=0.237311274 ref=0.237311289 diff=1088 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=4 n=3072 off=0 i=70 got=0.237311274 ref=0.237311289 diff=1088 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=4 n=4096 off=0 i=65 got=0.52843529 ref=0.52843523 diff=1493 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=4096 off=0 i=65 got=0.52843529 ref=0.52843523 diff=1493 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=6173 off=0 i=64 got=1.07316566 ref=1.07316577 diff=2220 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=6173 off=0 i=64 got=1.07316566 ref=1.07316577 diff=2220 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=8192 off=0 i=74 got=0.788439214 ref=0.788439155 diff=2957 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=4 n=8192 off=0 i=74 got=0.788439214 ref=0.788439155 diff=2957 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=4 n=12288 off=0 i=76 got=1.38416588 ref=1.384166 diff=4459 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=4 n=12288 off=0 i=76 got=1.38416588 ref=1.384166 diff=4459 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=4 n=16384 off=0 i=74 got=1.28812778 ref=1.2881279 diff=5842 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=16384 off=0 i=74 got=1.28812778 ref=1.2881279 diff=5842 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=24719 off=0 i=65 got=0.826075971 ref=0.826075912 diff=8924 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=24719 off=0 i=65 got=0.826075971 ref=0.826075912 diff=8924 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=32768 off=0 i=65 got=0.708911896 ref=0.708911836 diff=11628 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=5 B=4 n=32768 off=0 i=65 got=0.708911896 ref=0.708911836 diff=11628 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=5 B=4 n=65536 off=0 i=79 got=1.56885874 ref=1.56885886 diff=23342 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=65536 off=0 i=79 got=1.56885874 ref=1.56885886 diff=23342 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=131072 off=0 i=68 got=1.11214769 ref=1.11214757 diff=46713 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=131072 off=0 i=68 got=1.11214769 ref=1.11214757 diff=46713 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=5 B=4 n=262144 off=0 i=71 got=0.835470498 ref=0.835470557 diff=93248 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=5 B=4 n=262144 off=0 i=71 got=0.835470498 ref=0.835470557 diff=93248 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=1 n=2052 off=0 i=2640 got=0.763832092 ref=0.763832033 diff=37 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=2052 off=0 i=2640 got=0.763832092 ref=0.763832033 diff=37 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=3072 off=0 i=81 got=0.338109761 ref=0.338109732 diff=337 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=3072 off=0 i=81 got=0.338109761 ref=0.338109732 diff=337 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=4096 off=0 i=65 got=0.338109761 ref=0.338109732 diff=445 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=4096 off=0 i=65 got=0.338109761 ref=0.338109732 diff=445 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=6173 off=0 i=68 got=0.374603778 ref=0.374603808 diff=659 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=6173 off=0 i=68 got=0.374603778 ref=0.374603808 diff=659 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=8192 off=0 i=64 got=1.09890187 ref=1.09890175 diff=869 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=8192 off=0 i=64 got=1.09890187 ref=1.09890175 diff=869 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=12288 off=0 i=68 got=1.90948915 ref=1.90948927 diff=1327 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=12288 off=0 i=68 got=1.90948915 ref=1.90948927 diff=1327 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=16384 off=0 i=98 got=0.949609995 ref=0.949610054 diff=1777 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=16384 off=0 i=98 got=0.949609995 ref=0.949610054 diff=1777 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=24719 off=0 i=73 got=0.613583088 ref=0.613583028 diff=2621 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=24719 off=0 i=73 got=0.613583088 ref=0.613583028 diff=2621 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=32768 off=0 i=76 got=0.567044616 ref=0.567044556 diff=3485 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=32768 off=0 i=76 got=0.567044616 ref=0.567044556 diff=3485 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=65536 off=0 i=83 got=1.06592476 ref=1.06592488 diff=6866 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=1 n=65536 off=0 i=83 got=1.06592476 ref=1.06592488 diff=6866 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=1 n=131072 off=0 i=65 got=1.68980789 ref=1.68980801 diff=13820 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=1 n=131072 off=0 i=65 got=1.68980789 ref=1.68980801 diff=13820 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=1 n=262144 off=0 i=64 got=0.819538176 ref=0.819538236 diff=27703 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=1 n=262144 off=0 i=64 got=0.819538176 ref=0.819538236 diff=27703 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=2052 off=0 i=2634 got=0.76973474 ref=0.769734681 diff=133 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=4 n=2052 off=0 i=2634 got=0.76973474 ref=0.769734681 diff=133 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=4 n=3072 off=0 i=106 got=0.917330801 ref=0.917330742 diff=1357 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=4 n=3072 off=0 i=106 got=0.917330801 ref=0.917330742 diff=1357 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=4 n=4096 off=0 i=65 got=1.11813152 ref=1.1181314 diff=1767 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=4 n=4096 off=0 i=65 got=1.11813152 ref=1.1181314 diff=1767 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=4 n=6173 off=0 i=65 got=1.68980789 ref=1.68980801 diff=2611 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=6 B=4 n=6173 off=0 i=65 got=1.68980789 ref=1.68980801 diff=2611 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=6 B=4 n=8192 off=0 i=88 got=2.85929561 ref=2.85929537 diff=3542 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=8192 off=0 i=88 got=2.85929561 ref=2.85929537 diff=3542 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=12288 off=0 i=76 got=1.23602545 ref=1.23602557 diff=5130 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=12288 off=0 i=76 got=1.23602545 ref=1.23602557 diff=5130 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=16384 off=0 i=67 got=0.952186167 ref=0.952186227 diff=6939 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=16384 off=0 i=67 got=0.952186167 ref=0.952186227 diff=6939 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=24719 off=0 i=73 got=0.735939085 ref=0.735939145 diff=10429 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=24719 off=0 i=73 got=0.735939085 ref=0.735939145 diff=10429 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=32768 off=0 i=70 got=1.14373589 ref=1.14373577 diff=14006 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=32768 off=0 i=70 got=1.14373589 ref=1.14373577 diff=14006 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=65536 off=0 i=79 got=0.857999444 ref=0.857999384 diff=28001 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=65536 off=0 i=79 got=0.857999444 ref=0.857999384 diff=28001 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=131072 off=0 i=117 got=1.17167425 ref=1.17167413 diff=55835 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=131072 off=0 i=117 got=1.17167425 ref=1.17167413 diff=55835 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=6 B=4 n=262144 off=0 i=64 got=0.335528195 ref=0.335528165 diff=110750 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=6 B=4 n=262144 off=0 i=64 got=0.335528195 ref=0.335528165 diff=110750 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=1 n=2052 off=0 i=3145 got=0.812945604 ref=0.812945545 diff=35 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=2052 off=0 i=3145 got=0.812945604 ref=0.812945545 diff=35 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=3072 off=0 i=68 got=1.30554199 ref=1.30554223 diff=390 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=3072 off=0 i=68 got=1.30554199 ref=1.30554223 diff=390 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=4096 off=0 i=81 got=0.868528128 ref=0.868528187 diff=523 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=4096 off=0 i=81 got=0.868528128 ref=0.868528187 diff=523 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=6173 off=0 i=68 got=0.991601288 ref=0.991601229 diff=774 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=6173 off=0 i=68 got=0.991601288 ref=0.991601229 diff=774 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=8192 off=0 i=73 got=1.47548378 ref=1.47548389 diff=1023 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=8192 off=0 i=73 got=1.47548378 ref=1.47548389 diff=1023 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=12288 off=0 i=107 got=0.781930804 ref=0.781930864 diff=1536 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=12288 off=0 i=107 got=0.781930804 ref=0.781930864 diff=1536 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=16384 off=0 i=80 got=0.788612783 ref=0.788612723 diff=2055 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=16384 off=0 i=80 got=0.788612783 ref=0.788612723 diff=2055 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=24719 off=0 i=87 got=0.597074449 ref=0.597074389 diff=3028 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=24719 off=0 i=87 got=0.597074449 ref=0.597074389 diff=3028 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=32768 off=0 i=110 got=1.05331933 ref=1.05331922 diff=4026 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=32768 off=0 i=110 got=1.05331933 ref=1.05331922 diff=4026 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=65536 off=0 i=65 got=0.109368935 ref=0.109368928 diff=7960 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=1 n=65536 off=0 i=65 got=0.109368935 ref=0.109368928 diff=7960 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=1 n=131072 off=0 i=78 got=0.304412693 ref=0.304412723 diff=16003 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=1 n=131072 off=0 i=78 got=0.304412693 ref=0.304412723 diff=16003 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=1 n=262144 off=0 i=67 got=1.60652399 ref=1.60652411 diff=32052 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=1 n=262144 off=0 i=67 got=1.60652399 ref=1.60652411 diff=32052 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=2052 off=0 i=3143 got=0.975909591 ref=0.975909531 diff=161 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=4 n=2052 off=0 i=3143 got=0.975909591 ref=0.975909531 diff=161 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=4 n=3072 off=0 i=108 got=0.869143128 ref=0.869143069 diff=1541 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=4 n=3072 off=0 i=108 got=0.869143128 ref=0.869143069 diff=1541 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=4 n=4096 off=0 i=77 got=1.6169045 ref=1.61690462 diff=2094 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=4096 off=0 i=77 got=1.6169045 ref=1.61690462 diff=2094 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=6173 off=0 i=89 got=1.51174247 ref=1.51174259 diff=3085 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=6173 off=0 i=89 got=1.51174247 ref=1.51174259 diff=3085 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=8192 off=0 i=66 got=0.7661255 ref=0.766125441 diff=4072 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=7 B=4 n=8192 off=0 i=66 got=0.7661255 ref=0.766125441 diff=4072 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=7 B=4 n=12288 off=0 i=109 got=0.481645107 ref=0.481645137 diff=6147 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=12288 off=0 i=109 got=0.481645107 ref=0.481645137 diff=6147 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=16384 off=0 i=68 got=0.20681192 ref=0.206811935 diff=8188 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=16384 off=0 i=68 got=0.20681192 ref=0.206811935 diff=8188 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=24719 off=0 i=69 got=0.860242665 ref=0.860242724 diff=12431 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=24719 off=0 i=69 got=0.860242665 ref=0.860242724 diff=12431 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=32768 off=0 i=83 got=0.517702222 ref=0.517702281 diff=16069 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=32768 off=0 i=83 got=0.517702222 ref=0.517702281 diff=16069 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=65536 off=0 i=77 got=0.769374251 ref=0.769374192 diff=32785 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=65536 off=0 i=77 got=0.769374251 ref=0.769374192 diff=32785 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=131072 off=0 i=79 got=0.260345697 ref=0.260345727 diff=65221 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=131072 off=0 i=79 got=0.260345697 ref=0.260345727 diff=65221 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=7 B=4 n=262144 off=0 i=72 got=0.435366333 ref=0.435366303 diff=130128 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=7 B=4 n=262144 off=0 i=72 got=0.435366333 ref=0.435366303 diff=130128 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=2052 off=0 i=3658 got=1.20960319 ref=1.20960331 diff=38 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=8 B=1 n=2052 off=0 i=3658 got=1.20960319 ref=1.20960331 diff=38 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=8 B=1 n=3072 off=0 i=74 got=1.36960745 ref=1.36960733 diff=450 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=8 B=1 n=3072 off=0 i=74 got=1.36960745 ref=1.36960733 diff=450 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=8 B=1 n=4096 off=0 i=73 got=1.11331201 ref=1.11331189 diff=602 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=8 B=1 n=4096 off=0 i=73 got=1.11331201 ref=1.11331189 diff=602 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=8 B=1 n=6173 off=0 i=79 got=0.707925141 ref=0.7079252 diff=889 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=8 B=1 n=6173 off=0 i=79 got=0.707925141 ref=0.7079252 diff=889 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=8 B=1 n=8192 off=0 i=107 got=1.09868658 ref=1.09868646 diff=1178 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=8192 off=0 i=107 got=1.09868658 ref=1.09868646 diff=1178 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=12288 off=0 i=84 got=1.69615054 ref=1.69615078 diff=1754 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=12288 off=0 i=84 got=1.69615054 ref=1.69615078 diff=1754 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=16384 off=0 i=73 got=0.697138429 ref=0.697138488 diff=2353 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=16384 off=0 i=73 got=0.697138429 ref=0.697138488 diff=2353 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=24719 off=0 i=74 got=1.36960745 ref=1.36960733 diff=3494 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=24719 off=0 i=74 got=1.36960745 ref=1.36960733 diff=3494 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=32768 off=0 i=75 got=0.875930429 ref=0.875930369 diff=4628 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=32768 off=0 i=75 got=0.875930429 ref=0.875930369 diff=4628 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=65536 off=0 i=71 got=0.590174019 ref=0.590174079 diff=9137 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=65536 off=0 i=71 got=0.590174019 ref=0.590174079 diff=9137 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=131072 off=0 i=76 got=0.567044616 ref=0.567044556 diff=18445 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=131072 off=0 i=76 got=0.567044616 ref=0.567044556 diff=18445 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=1 n=262144 off=0 i=65 got=0.926261902 ref=0.926261842 diff=37038 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=1 n=262144 off=0 i=65 got=0.926261902 ref=0.926261842 diff=37038 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=2052 off=0 i=3660 got=0.492348909 ref=0.49234888 diff=164 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=2052 off=0 i=3660 got=0.492348909 ref=0.49234888 diff=164 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=3072 off=0 i=70 got=0.814241588 ref=0.814241648 diff=1767 nonfinite=0 worst=2.38419e-07
+ALT arm=F ref=B W=8 B=4 n=3072 off=0 i=70 got=0.814241588 ref=0.814241648 diff=1767 nonfinite=0 worst=2.38419e-07
+ALT arm=A ref=B W=8 B=4 n=4096 off=0 i=77 got=1.28710425 ref=1.28710437 diff=2290 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=4096 off=0 i=77 got=1.28710425 ref=1.28710437 diff=2290 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=6173 off=0 i=69 got=1.43059194 ref=1.43059182 diff=3671 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=6173 off=0 i=69 got=1.43059194 ref=1.43059182 diff=3671 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=8192 off=0 i=86 got=0.38990286 ref=0.38990289 diff=4650 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=8192 off=0 i=86 got=0.38990286 ref=0.38990289 diff=4650 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=12288 off=0 i=86 got=0.80172056 ref=0.8017205 diff=7062 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=12288 off=0 i=86 got=0.80172056 ref=0.8017205 diff=7062 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=16384 off=0 i=66 got=0.996554375 ref=0.996554315 diff=9260 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=16384 off=0 i=66 got=0.996554375 ref=0.996554315 diff=9260 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=24719 off=0 i=67 got=1.10885572 ref=1.10885561 diff=14086 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=24719 off=0 i=67 got=1.10885572 ref=1.10885561 diff=14086 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=32768 off=0 i=65 got=1.40273595 ref=1.40273607 diff=18457 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=32768 off=0 i=65 got=1.40273595 ref=1.40273607 diff=18457 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=65536 off=0 i=69 got=0.491058648 ref=0.491058677 diff=37247 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=65536 off=0 i=69 got=0.491058648 ref=0.491058677 diff=37247 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=131072 off=0 i=78 got=0.222053513 ref=0.222053498 diff=74462 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=131072 off=0 i=78 got=0.222053513 ref=0.222053498 diff=74462 nonfinite=0 worst=4.76837e-07
+ALT arm=A ref=B W=8 B=4 n=262144 off=0 i=86 got=0.71281904 ref=0.71281898 diff=147934 nonfinite=0 worst=4.76837e-07
+ALT arm=F ref=B W=8 B=4 n=262144 off=0 i=86 got=0.71281904 ref=0.71281898 diff=147934 nonfinite=0 worst=4.76837e-07
+CHECK bad_masks=0 same_tile_changes=0 different_tile_changes=707
+PASS 264 API bitmaps 11472 scalar scores
+CHECK 2112 score byte comparisons incl. sentinels, ragged and offset rows
