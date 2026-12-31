@@ -297,6 +297,8 @@ public:
     // The next prefill call over this place computes a NaN there, once.
     mutable std::atomic<std::uint32_t> nan_at{kNowhere};
     static constexpr std::uint32_t kNowhere = ~std::uint32_t{0};
+    // The next decode round computes a NaN in its first row, once.
+    mutable std::atomic<bool> nan_in_round{false};
     mutable Texts texts;
     mutable std::size_t contexts = 0; // appends of the drafter's context
 
@@ -539,7 +541,8 @@ public:
                                                   ? open_ring(core, rows, from, to[row], base, where)
                                                   : load(core.state_images.linear(), from, stream);
                     texts.expect(rows.range(0, base), base, text, where);
-                    const Text next = texts.after(text, token[row]);
+                    const Text next =
+                        nan_in_round.exchange(false) ? kNotANumber : texts.after(text, token[row]);
                     rows.put(base, std::span<const Text>(&next, 1));
                     if (ring_window_ != 0) {
                         Rows(core.state_images, to[row], stream)
