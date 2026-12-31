@@ -779,6 +779,27 @@ double context_wait(const ModelFacts& model, const CardFacts& card, const QuantO
     return std::max(turns, std::log(mean / each));
 }
 
+// The prefill chunk a scored candidate runs.
+std::uint32_t chunk_of(const Scored& s) noexcept {
+    return s.served_chunk != 0 ? s.served_chunk : s.candidate.chunk;
+}
+
+// What `s` loses of the request mix to a prefill chunk narrower than `wide`, in ln: a drafter's
+// price over the loads (drafter_loads) is of the decode alone, and one that only fits beside a
+// narrow chunk takes longer over every prompt.
+spec::OverLoads narrow_chunk_cost(const ModelFacts& model, const CardFacts& card,
+                                  const QuantOption& quant, const Scored& s, std::uint32_t wide,
+                                  const Task& task, PrefillRates& rates) {
+    if (chunk_of(s) >= wide) { return {}; }
+    Candidate c = s.candidate;
+    spec::OverLoads own, widest;
+    c.chunk     = chunk_of(s);
+    own.mean    = weighed_seconds(model, card, quant, c, task, nullptr, &rates, &own.asked);
+    c.chunk     = wide;
+    widest.mean = weighed_seconds(model, card, quant, c, task, nullptr, &rates, &widest.asked);
+    return {std::log(own.mean / widest.mean), std::log(own.asked / widest.asked)};
+}
+
 // `rates`: of the model on its card; `reference_rates`: of the reference model on its own.
 Scored score(const ModelFacts& model, const ModelFacts& reference_model, const CardFacts& card,
              const std::optional<Reference>& ref, const QuantOption& quant, const Candidate& c,
@@ -3047,10 +3068,17 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
                 }
                 ahead.push_back(d);
             }
+            const auto price_of = [&](std::size_t d) {
+                const spec::OverLoads gain = drafter_loads(model, d);
+                const spec::OverLoads cost =
+                    narrow_chunk_cost(reference_model, ref->card, quant, out.scored[*best_of[d]],
+                                      default_chunk, priced, reference_rates);
+                return spec::OverLoads{gain.mean - cost.mean, gain.asked - cost.asked};
+            };
             std::size_t pick = 0;
             if (priced_loads && !ahead.empty()) {
                 std::vector<spec::OverLoads> prices;
-                for (const std::size_t d : ahead) { prices.push_back(drafter_loads(model, d)); }
+                for (const std::size_t d : ahead) { prices.push_back(price_of(d)); }
                 pick = ahead[spec::first_over_loads(prices)];
             } else {
                 for (const std::size_t d : ahead) {
@@ -3061,11 +3089,13 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
                 }
             }
             if (priced_loads && pick != 0) {
-                const spec::OverLoads of_pick = drafter_loads(model, pick);
+                const spec::OverLoads taken = price_of(pick);
                 for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
                     if (d == pick || !best_of[d]) { continue; }
-                    const bool more = drafter_loads(model, d).mean > of_pick.mean;
-                    (more ? out.drafter_by_asked_out : out.drafter_by_load_out).push_back(d);
+                    const spec::OverLoads other = price_of(d);
+                    const bool slower =
+                        other.mean > taken.mean && other.asked < taken.asked - spec::kAskedLoadLoss;
+                    (slower ? out.drafter_by_asked_out : out.drafter_by_load_out).push_back(d);
                 }
             }
             if (best_of[pick]) {
@@ -3511,6 +3541,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     const auto ref                   = reference_of(card, gates);
     const ModelFacts reference_model = reference_view(model);
     const bool priced_loads          = model.drafter_load_price.size() == model.drafters.size();
+    const std::uint32_t default_chunk = pins.chunk.value_or(kDefaultChunk);
     PrefillRates rates, reference_rates;
 
     struct Start {
@@ -3531,9 +3562,13 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         const Scored s =
             score(model, reference_model, card, ref, quant, own.scored[*own.chosen].candidate, task,
                   own_context, rates, reference_rates);
-        const spec::OverLoads gain = priced_loads ? drafter_loads(model, d)
-                                                  : spec::OverLoads{-std::log(s.decision_seconds),
-                                                                    -std::log(s.asked_seconds)};
+        spec::OverLoads gain{-std::log(s.decision_seconds), -std::log(s.asked_seconds)};
+        if (priced_loads) {
+            const spec::OverLoads narrow = narrow_chunk_cost(reference_model, ref->card, quant, s,
+                                                             default_chunk, task, reference_rates);
+            gain                         = drafter_loads(model, d);
+            gain                         = {gain.mean - narrow.mean, gain.asked - narrow.asked};
+        }
         const double cost = context_wait(reference_model, ref->card, quant, s.candidate, task,
                                          held_of(s), reference_rates) +
                             task.accuracy_weight * s.accuracy.kld;
