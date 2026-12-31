@@ -14166,3 +14166,35 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 **With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
+
+## 341. Under the expert offload a start's drafter is chosen by its price with the misses, each at the cache its own start has (31.12, servers on an RTX 5070 Ti and an RTX 4060 Ti)
+
+**Question.** Qwen3.6 35B NVFP4 on an RTX 5070 Ti keeps its experts in system RAM (`--expert-offload auto`, 32,768 tokens, one request). Until #2323 this start drafted with DFlash, since then with MTP, both three deep. #2323 judged by the price over the mix. One greedy text ran 12 % slower with MTP. Is that text an exception, or does the price miss something?
+
+**It is no exception.** The same build with `--spec mtp` and `--spec dflash`, both three deep and with the proposal head, eight servers in the order A B B A B A A B, 24 questions, one chat in flight, answers of 320 tokens, paired chat by chat; the error is a jackknife over the questions:
+
+| DFlash over MTP | whole answers | while decoding | chats |
+|---|---:|---:|---:|
+| sampled, thinking | +8.9 % ± 1.4 | +9.0 ± 1.4 | 140 |
+| sampled, no thinking | +8.2 ± 2.5 | +8.1 ± 2.5 | 137 |
+| greedy, thinking | +11.7 ± 1.6 | +11.6 ± 1.6 | 136 |
+
+MTP yields more tokens a round, 3.13 for 2.88 with thinking, but its round takes 11.9 ms for 10.0.
+
+The prediction written before was the other way round for sampled chats, DFlash 2 to 8 % slower: decision 334 had measured MTP ahead there on models whose experts fit.
+
+**Two faults.**
+
+- *The drafter was settled before the misses were priced.* The choice of a configuration ranks the drafters by their load price (`drafter_axis`, decision 117). It priced rounds as if every expert were in VRAM. The start then priced the misses for the drafter it had been given, and could only move its depth.
+- *Every drafter was priced with one cache.* The start divided the cache over the experts of the target and of all the drafters the file carries, 59 % held. An MTP block has 256 experts of its own here, in 16 bits, and takes that room. DFlash has none: a start with it holds 62 %.
+
+**Decision.** `product::offload_price` sizes the cache for each drafter as a start with it would, and `drafter_axis` ranks them by their price with those misses, against the plain step of a start without a drafter. The start prices depths and bounds as before, with its own drafter's cache. A plan made before the conversion does the same from the facts it has, so it names the drafter the start will take. Where a start without a drafter holds every expert and one with an MTP block does not, that block's start is still priced with its misses. Without the offload nothing changes.
+
+**The start itself.** It takes `dflash:3+head` again, priced at 1.31 of a start without a drafter; `mtp:3+head` was priced at 1.21 (each beside its own cache). Old start against new, without `--spec`: the automatic MTP start is some 4 % faster than the pinned one above, so the gain is smaller. One pair of servers so far, 99 paired chats: +5.7 % ± 1.2 sampled with thinking, +5.4 ± 2.4 without, +9.1 ± 1.0 greedy.
+
+**Where MTP has to stay.** Qwen4 35B UD-IQ2_XXS with DFlash2 beside its MTP block, 5,000 MiB of cache, one request, RTX 4060 Ti: a start holds 51 % of the experts with MTP and 54 % with DFlash2, and takes `mtp:3` as before. DFlash2 is priced at 0.97 of a plain step at best, MTP 3 at 1.23. The served pair is still to come.
+
+**Open.**
+- *The MTP block's own misses.* A miss there costs 3.6 times one of the target's in this file. The law takes the block's experts to be missed as often as the target's first row, and the counts of whole starts suggest about twice that. No counter shows the block alone, so nothing is priced on it yet.
+- *Two requests and more* (#2341) were not measured here.
+- *A board named in a plan* that is not in the machine is priced at sixteen lanes of its link; an RTX 4060 Ti has eight.
