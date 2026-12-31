@@ -1,24 +1,28 @@
 #pragma once
 
-// The split-K grouped register MMA for full IQ3 GateUp tiles.
+// The split-K grouped register MMA for complete row tiles of IQ3 GateUp.
 #include "ops/moe/moe_gemm.cuh"
 
 namespace ninferno::ops::detail::moe {
 
 using Iq3GateTile = generic::RmmaSchedule<1, 8, 1, 1>;
 
-// Each slab has two full K steps per warp. IQ3_XXS issues both loads
-// together. IQ3_S holds one run at a time to avoid spilling the second.
+// Each warp consumes 128 values per step. Each 256-value IQ3 block gives
+// two complete steps, even if some warps skip the last iteration.
+// IQ3_XXS pairs its loads only if every warp has a second step. IQ3_S
+// holds one run at a time to avoid spilling the second.
 inline constexpr int kIq3GateWarpStride = 128 * Iq3GateTile::kWarpsK;
 inline constexpr int kIq3GateSlab       = 2 * kIq3GateWarpStride;
 
-constexpr bool full_iq3_gate(std::int64_t k, int rows) {
-    return k > 0 && k % kIq3GateSlab == 0 && rows > 0 && rows % Iq3GateTile::kRowsPerCta == 0;
+constexpr bool eligible_iq3_gate(std::int64_t k, int rows) {
+    return k >= kIq3GateWarpStride && k % 256 == 0 && rows > 0 &&
+           rows % Iq3GateTile::kRowsPerCta == 0;
 }
 
-static_assert(full_iq3_gate(2048, 16) && full_iq3_gate(4096, 48));
-static_assert(!full_iq3_gate(0, 16) && !full_iq3_gate(2048, 17));
-static_assert(!full_iq3_gate(1024, 16) && !full_iq3_gate(3072, 16));
+static_assert(eligible_iq3_gate(2048, 16) && eligible_iq3_gate(4096, 48));
+static_assert(!eligible_iq3_gate(0, 16) && !eligible_iq3_gate(2048, 17));
+static_assert(eligible_iq3_gate(2304, 1152) && eligible_iq3_gate(2816, 704));
+static_assert(!eligible_iq3_gate(768, 16) && !eligible_iq3_gate(2688, 16));
 
 template <class Decoder, bool Relocated, bool Paired = true>
 __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs a) {
@@ -99,16 +103,23 @@ __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs
 template <class Decoder, bool Paired = true>
 bool launch_iq3_gate(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                      cudaStream_t stream) {
-    if (stage == Stage::GateUp && args.sub_tiles == 1 && full_iq3_gate(args.w.k, args.rows) &&
+    if (stage == Stage::GateUp && args.sub_tiles == 1 && eligible_iq3_gate(args.w.k, args.rows) &&
         build_features().mma_tensor) {
         const auto tile = schedule_info(schedule);
         if (tile.warps_m == Iq3GateTile::kWarpsM && tile.warps_k == Iq3GateTile::kWarpsK &&
             tile.m_tiles == Iq3GateTile::kMTiles && tile.n_tiles == Iq3GateTile::kNTiles) {
+            const bool complete = args.w.k % kIq3GateSlab == 0;
+            if (!complete && !build_features().mma_bf16_native) return false;
+            auto kernel = args.expert_codes ? iq3_gate_up<Decoder, true, false>
+                                            : iq3_gate_up<Decoder, false, false>;
+            if constexpr (Paired) {
+                if (complete) {
+                    kernel = args.expert_codes ? iq3_gate_up<Decoder, true, true>
+                                               : iq3_gate_up<Decoder, false, true>;
+                }
+            }
             CUDA_CHECK(pdl::launch({grid, dim3(Iq3GateTile::kThreads), 0, stream}, args.pdl != 0,
-                                   false,
-                                   args.expert_codes ? iq3_gate_up<Decoder, true, Paired>
-                                                     : iq3_gate_up<Decoder, false, Paired>,
-                                   args));
+                                   false, kernel, args));
             return true;
         }
     }

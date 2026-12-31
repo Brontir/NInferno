@@ -7503,3 +7503,52 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
+
+## Grouped A16 IQ3 GateUp with an incomplete K slab
+
+- **Regime.** Streaming 1×8 split-K, one sub-tile with 16 complete rows and
+  at most eight tokens per expert job, native BF16. At K=2304 or 2816 the
+  grouped path falls back to generic MMA for IQ3_S and both IQ3_XXS layouts.
+- **Law.** A warp consumes 128 K values, eight warps advance by 1024. At
+  K=2304 two warps have a third step and six finish after two. At K=2816
+  six have a third step and two finish after two. A 256-value IQ3 block
+  always supplies two complete steps. Reuse the single-step loop and the
+  distributed reduction. No masked loads or change to split-K summation.
+  Keep the original launches where a paired slab already fits.
+- **Prediction (before timing).** The same partial-sum traffic and three
+  successive steps on the critical warps leave less room than K=2048 with
+  paired loads. Expect 1.08–1.28× over generic GateUp at K=2304 and 2816.
+- **Acceptance.** For each primary K and weight layout, at least 1.05×
+  geometric mean of paired median speedups on two or more GPUs across
+  spread T=1,2,3,4,6,8,12,16,24,32. Require identical BF16 bytes, sample
+  a scalar reference and check relocation, concentrated routing, other
+  legal remainders and unchanged complete-slab controls. Report losses.
+- **A/B.** Compare the selected production launcher with the schedule-0 generic A16
+  GateUp of 9d6fd6d7e. Pinned UD-IQ3_XXS tensors include Gemma 4 26B
+  block 29 (IQ3_S K=2816 F=704, GeGLU-tanh) and Inkling 2 Mini block 9
+  (IQ3_XXS K=2304 F=1152, Situ) in both IQ3_XXS layouts. BF16 inputs
+  and assignments are synthetic. At each primary T take the median
+  paired ratio of 11 alternating ABBA/BAAB CUDA Graph event samples,
+  then the geometric mean across T. Times are geometric means of the
+  individual medians. These rows use direct planes and spread routing.
+
+  | GPU | Weights | Stock µs | Single step µs | Speedup | Min |
+  |---|---|---:|---:|---:|---:|
+  | RTX 3090 | Gemma 4 IQ3_S | 130.43 | 85.04 | 1.534× | 1.493× |
+  | RTX 3090 | Inkling fragment | 177.23 | 106.53 | 1.664× | 1.570× |
+  | RTX 3090 | Inkling natural | 186.58 | 111.09 | 1.679× | 1.598× |
+  | RTX 5060 Ti | Gemma 4 IQ3_S | 196.58 | 136.23 | 1.443× | 1.405× |
+  | RTX 5060 Ti | Inkling fragment | 299.22 | 180.65 | 1.656× | 1.586× |
+  | RTX 5060 Ti | Inkling natural | 313.28 | 184.87 | 1.695× | 1.587× |
+  | RTX 4080 SUPER | Gemma 4 IQ3_S | 106.43 | 79.91 | 1.332× | 1.284× |
+  | RTX 4080 SUPER | Inkling fragment | 140.91 | 104.70 | 1.346× | 1.296× |
+  | RTX 4080 SUPER | Inkling natural | 149.52 | 107.30 | 1.394× | 1.367× |
+
+  5,076 full-output byte checks passed, with sampled scalar oracles.
+  Both primary widths exceeded the 1.08–1.28× forecast on all three GPUs.
+  All 1080 partial-K confirmation cells exceeded 1.05× (minimum 1.152×).
+  The 30 unchanged launches per GPU serve as noise controls.
+  Synthetic checks also cover every 256-wide remainder from K=1024
+  to 4352 on 16-row tiles. No change to plan selection or A8. The
+  timings cover one A16 stage only. On 360 additional real-bank cases,
+  the minimum against the faster of stock 8 and 32 slots was 1.157×.

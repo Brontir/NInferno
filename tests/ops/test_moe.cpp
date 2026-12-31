@@ -4237,11 +4237,14 @@ int main(int argc, char** argv) {
                     ++failures;
                 }
             }
-            // The one-subtile plan takes the complete IQ3 GateUp slab.
+            // Cover paired slabs and single steps with two, six or all eight warps active last.
             // Compare with the generic split-K path and the FP64 reference.
             for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
+                                          {QType::GGML_IQ3_XXS, 2304},
+                                          {QType::GGML_IQ3_XXS, 3072},
                                           {QType::GGML_IQ3_XXS, 4096},
                                           {QType::GGML_IQ3_S, 2048},
+                                          {QType::GGML_IQ3_S, 2816},
                                           {QType::GGML_IQ3_S, 4096}}) {
                 Case c{};
                 c.label = std::string(gate == QType::GGML_IQ3_S ? "IQ3_S" : "IQ3_XXS") + " gate K" +
@@ -4252,10 +4255,15 @@ int main(int argc, char** argv) {
                 c.top_k = c.config.top_k = 2;
                 c.gate_up                = gate;
                 c.down                   = QType::GGML_Q4_K;
-                c.frag_experts           = gate == QType::GGML_IQ3_XXS && k == 2048;
+                c.frag_experts           = gate == QType::GGML_IQ3_XXS && k <= 2304;
                 c.expert_bias            = k == 4096;
-                c.config.activation =
-                    c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+                c.config.activation = c.expert_bias || k == 2816 ? ops::MoeActivation::GeGluTanh
+                                                                 : ops::MoeActivation::SwiGlu;
+                if (k == 2304) {
+                    c.config.activation = ops::MoeActivation::Situ;
+                    c.config.alpha      = 4.0F;
+                    c.config.limit      = 25.0F;
+                }
                 c.config.gate_up_layout = c.expert_bias ? ops::MoeGateUpLayout::Interleaved
                                                         : ops::MoeGateUpLayout::Concatenated;
                 c.epilogue              = ops::MoeEpilogue::Store;
