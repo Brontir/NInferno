@@ -864,7 +864,8 @@ int main() {
             // Head and drafter both priced: the one that gains more over plain decode at the mix
             // stays. A DFlash2 of a greater gain keeps its place while its pool holds the chats
             // (RTX 5070 Ti, Qwen3.8 27B at 16K x 8: 714 tok/s in 4 contexts, the head's 695 in 6)
-            // and gives it to the head where it holds one of them.
+            // and gives it to the head where it holds one of them, or three of four: that gains
+            // more over the loads and is 5 % slower at the four asked for (352).
             {
                 sp::Profile both = p;
                 both.overall = both.thinking = both.non_thinking =
@@ -886,9 +887,13 @@ int main() {
                         sp::Mode::DFlash2, &*drafter, pool(contexts, chat));
                 };
                 if (check(drafter && drafter->load_basis == "facts", "no priced DFlash2") == 0) {
-                    const auto roomy = keep(3), starved = keep(1);
+                    const auto roomy = keep(4), tight = keep(3), starved = keep(1);
                     failures += check(roomy.keep == pr::PoolKeep::Drafter && !roomy.head,
                                       "the better drafter gave way to the head: " + roomy.weighed);
+                    failures +=
+                        check(tight.keep == pr::PoolKeep::Head,
+                              "a drafter slower at the load asked for kept over the head: " +
+                                  tight.weighed);
                     failures += check(starved.keep == pr::PoolKeep::Head && starved.head &&
                                           starved.priced == "the MTP head",
                                       "a drafter with one chat's pool kept over the head: " +
