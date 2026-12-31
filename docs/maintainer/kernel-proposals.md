@@ -6548,6 +6548,53 @@ remain intact. This does not resolve that independent build issue.
   at most one token. Above that, require two complete waves at the
   new eight-block limit. Test the boundaries and the short-call
   fallback on a separate random seed before accepting the change.
+
+### Recheck short GDN verify after #2147
+
+- **Regime.** FP16 state, no side columns, two to four tokens, at least 128
+  value heads across sequences. Prioritize Qwen4's 16/32 heads at B4 and B8.
+- **Prediction.** Before timing, expect 5–15% over current dispatch for B4 on
+  large devices where the packed path stays off. At B8 the packed path may
+  already cover the gain. Compare each existing kernel on the same inputs.
+  Try the original short grid, packed plus per-head arrivals and the smaller
+  change of one normalization token per warp alone. Compare six and eight
+  resident CTAs for the packed short forms. Require identical bytes.
+- **Screen.** On RTX 4090 B4 T3 cold, stock 14.080 µs, packed 12.320 µs,
+  original per-head short 13.056 µs. The combined kernel ran in 11.776 µs.
+  This invalidates the previous comparison against stock alone. Across
+  the admitted shapes on this device the simpler packed norm-only kernel
+  reached 1.021× median over the faster control. Six blocks with per-head
+  publication gave 1.038×. Eight gave 1.069×, minimum 1.026×.
+- **Refutation.** The 4090 and 5090 runs with seed 879531 refuted the all-gate rule. SiLU lost
+  at 192 heads when packed was off. The final host guard retains the existing packing
+  threshold for SiLU. Only sigmoid can enter early. Before this guard, 1.0866× median against
+  the faster existing entry, 319/468 at or above 1.05×, 16 below 1.00×, minimum 0.8610×. The
+  median relative to current dispatch was 1.1619×.
+- **After the SiLU guard.** 1.0489× median against the faster existing entry, 400/816 at or above
+  1.05×, 13 below 1.00×, minimum 0.9691×. The median relative to current dispatch was 1.0580×.
+  The lowest ratio was on RTX 3090, Hq16/Hv48 B8 T2, padded warm.
+- **Additional boards.** 1.0414× median against the faster existing entry, 154/468 at or above
+  1.05×, 11 below 1.00×, minimum 0.9691×. The median relative to current dispatch was 1.0414×.
+- **Depth limit.** A separate stress run (seed 547931) covered 128 to 896
+  value heads across sequences, including partial batches. The combined
+  grid lost to the faster entry in 63/264 cases on RTX 3090 and 138/264
+  on RTX 3070. All 201 losses were past 16 reader CTAs per SM. Limit the
+  short grid to two waves at its eight-block launch bound. This also skips
+  all calls below 64 SMs. Keep both original entries as controls.
+- **Tradeoff.** Applied to the four-board sweep, 426 cases remain. Median
+  1.0721× over the faster control and 1.1072× over dispatch, 284 at least
+  1.05×, one at 0.9999×. Of the 390 dropped cases, 116 were at least 1.05×.
+  The stress run retains 24 cases, median 1.0633×, minimum 1.0369×.
+- **Prediction before recheck.** On seed 907623 expect at least 1.05×
+  median over the faster control inside the limit. Test 16 fixed grids
+  including both sides of the limit, T2 to T4, both gates and full and
+  partial batches. Report excluded wins and all selected losses.
+- **Recheck.** On the 3 devices, 456 cases switched. Median
+  1.0961× over the faster control and 1.1296× over dispatch.
+  334 reached 1.05× and 1 fell below parity, minimum
+  0.9997×. Above the new ceiling, 204/456 would have reached
+  1.05×. The captured public dispatch matched all 106 checks per device.
+
 ### SM75 Q4 A16 paired SwiGLU, direct producer for the four small-T tiles
 
 Prediction recorded before combining the screened direct paths. The four-warps-by-one-stage
