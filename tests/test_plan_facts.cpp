@@ -570,6 +570,20 @@ int config_qwen35() {
     failures += qwen35_dense_facts(f, "qwen35 config");
     failures += same(f.model.weight_bytes, 54000000000ULL, "qwen35 config bytes");
     failures += same(f.model.vocab, 248320, "qwen35 config vocab");
+    // The files' tensors by name (#2385): the MTP layers apart, the vision encoder off the text.
+    pr::CheckpointBytes bytes;
+    bytes.add("model.language_model.layers.0.mlp.up_proj.weight", 1000);
+    bytes.add("lm_head.weight", 100);
+    bytes.add("mtp.layers.0.mlp.up_proj.weight", 20);
+    bytes.add("model.visual.blocks.0.attn.qkv.weight", 3);
+    const auto named = pr::plan_facts_of_config(config, bytes).model;
+    failures += same(named.weight_bytes, 1120, "qwen35 checkpoint's text and MTP layers");
+    failures += same(named.mtp_bytes, 20, "qwen35 checkpoint's MTP layers");
+    failures += same(named.vision_bytes, 3, "qwen35 checkpoint's vision encoder");
+    auto tied                   = config;
+    tied["tie_word_embeddings"] = true;
+    failures += same(pr::plan_facts_of_config(tied, bytes).model.weight_bytes, 1020,
+                     "a tied head's copy in the files is not converted");
     // The artifact's text config spells the same keys with its own model_type.
     json text             = config["text_config"];
     text["architectures"] = json::array({"Qwen3_5ForCausalLM"});
@@ -1253,6 +1267,12 @@ int nemotron_h() {
     const auto hf     = pr::plan_facts_of_config(config, 1, rt::WeightBasis::FileSize);
     failures += nemotron_facts(hf, "nemotron config");
     failures += same(hf.shape.num_hidden_layers, 6, "nemotron config layers from the pattern");
+    pr::CheckpointBytes bytes;
+    bytes.add("backbone.layers.0.mixer.in_proj.weight", 1000);
+    bytes.add("mtp.layers.0.mixer.eh_proj.weight", 20);
+    const auto apart = pr::plan_facts_of_config(config, bytes).model;
+    failures += same(apart.weight_bytes, 1000, "Nemotron-H's MTP layers are not converted");
+    failures += same(apart.mtp_bytes, 0, "nor loaded");
     // The converter's artifact config: layer_types, the mamba and moe objects.
     const json artifact = {
         {"architectures", {"NemotronHForCausalLM"}},

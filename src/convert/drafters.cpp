@@ -488,13 +488,9 @@ nlohmann::json DrafterPlan::to_json() const {
                 {"created", utc_now()}};
 }
 
-namespace {
-
 bool mtp_tensor(const std::string& name) {
     return name.rfind("mtp.", 0) == 0 || name.find(".mtp.") != std::string::npos;
 }
-
-} // namespace
 
 bool index_lists_mtp(const Json& index) {
     // Held by name: items() of a temporary outlives it in a range-for.
