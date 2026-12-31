@@ -2656,6 +2656,15 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
   over 30 S4 calls per graph at T3,4,7,8. Four matched groups in
   B/A/A/B order. No whole-request speed claim.
 
+## Place the heat cache's admitted misses in parallel
+
+- Regime: offloaded MoE in decode and verification, with a partially held cache, admission and no CPU split. Decision 344 ranks slots by decaying heat. A call whose experts are all held takes the early return.
+- Law: one thread still scans N routed experts, insertion-sorts M misses in as many as M(M-1)/2 shifts and chooses M destinations. A lane per miss needs N shared comparisons and one destination. The separate slot ranking costs up to S comparisons per thread for S slots fitting a CTA, and more for larger caches.
+- Variant: rank misses by descending assignment count then increasing expert ID. Pair each with the same rank in the existing cold list, staging any excess in order. Keep the CPU split, heat, prefetch semantics, shared storage and all pointer formats.
+- Prediction (frozen 2026-12-31): 1.15 to 1.6 times as fast in planner replays of 32 and 64 assignments at about one third or half held, with less gain for eight assignments. The PCIe transfer itself should be unchanged.
+- Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
+- A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32

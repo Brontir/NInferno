@@ -218,7 +218,11 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
             s_miss[j]       = static_cast<short>(held       ? -1
                                                  : pre >= 0 ? -5
                                                             : -4); // -4: missed, not yet placed
-            if constexpr (Admit) { victim_of[j] = -1; }
+            if constexpr (Admit) {
+                victim_of[j] = -1;
+                // Only a miss participates in the priority order.
+                if (held || pre >= 0) { rows[j] = 0; }
+            }
             if constexpr (Independent) { order[j] = held || pre >= 0 ? 0 : rows[j]; }
             if (pre >= 0) {
                 s_dst[j] = a.prestage + static_cast<std::size_t>(pre) * a.slot_bytes;
@@ -285,6 +289,31 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
         }
         __syncthreads(); // every thread has read the count
         if (routed) { count_call(a, heat); }
+        // With no CPU split, miss r takes cold slot r, then staging slot r - s_free.
+        // Equal counts keep expert ID order, as in the serial insertion below.
+        if (a.mailbox == nullptr && s_missed > 0) {
+            for (int j = tid; j < s_count; j += kStageThreads) {
+                const int count = rows[j];
+                if (!count) continue;
+                int rank = 0;
+#pragma unroll 8
+                for (int i = 0; i < s_count; ++i) {
+                    const int other = rows[i];
+                    rank += other > count || (other == count && i < j);
+                }
+                if (rank < s_free) {
+                    const int slot = s_cold[rank];
+                    victim_of[j]   = slot;
+                    s_dst[j]       = c.slot_base + static_cast<std::size_t>(slot) * c.slot_bytes;
+                } else if (rank - s_free < a.staging_slots) {
+                    s_dst[j] = a.staging + static_cast<std::size_t>(rank - s_free) * a.slot_bytes;
+                } else {
+                    s_miss[j] = -3;
+                    continue;
+                }
+                s_miss[j] = static_cast<short>(rank);
+            }
+        }
         __syncthreads();
     }
     if (tid == 0) {
@@ -297,6 +326,14 @@ __global__ __launch_bounds__(kStageThreads) void stage_plan_kernel(StageArgs a) 
                 __trap();
             }
             m = min(missed, a.staging_slots);
+        } else if (Admit && a.mailbox == nullptr && missed > 0) {
+            const int taken = min(s_free, missed);
+            m               = taken + min(missed - taken, a.staging_slots);
+            if (a.fetch != nullptr && m < missed) {
+                printf("moe: a file-resident call misses more experts than %d slots\n",
+                       a.staging_slots);
+                __trap();
+            }
         } else if (missed > 0) {
             // The PCIe share of the misses, those with the most tokens first (Basalt's
             // bus_by_rows); the rest the CPU's when there is a pool, as many assignments as its

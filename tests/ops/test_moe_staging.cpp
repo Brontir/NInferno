@@ -302,11 +302,22 @@ void check_heat(DeviceContext& device) {
                 experts;
             ++count[e];
         }
+        // Tied priorities across warps, some experts repeated. Fill the cache and a
+        // short staging bank, leaving the last misses in place.
+        const bool crowded = call == 301;
+        if (crowded) {
+            ids.clear();
+            std::ranges::fill(count, 0);
+            for (int e = experts - 1; e >= 0; --e) {
+                count[e] = 1 + e % 4;
+                ids.insert(ids.end(), count[e], e);
+            }
+        }
         DeviceBuffer input = to_device_i32(ids);
         a.ids              = static_cast<int*>(input.p);
         a.assignments      = static_cast<int>(ids.size());
         a.staging          = prefetch ? nullptr : static_cast<Byte*>(staging.p);
-        a.staging_slots    = prefetch ? 0 : experts;
+        a.staging_slots    = prefetch ? 0 : crowded ? 5 : experts;
         a.out[0]           = prefetch ? nullptr : static_cast<Entry*>(output.p);
         a.out[1]           = prefetch ? nullptr : a.out[0] + 3 * experts;
         if (prefetch) {
@@ -333,7 +344,10 @@ void check_heat(DeviceContext& device) {
         std::vector<Entry> read(experts);
         for (std::size_t i = 0; i < misses.size(); ++i) {
             if (i >= cold.size()) {
-                read[misses[i]] = static_cast<Entry>(staging.p) + 16 * (i - cold.size());
+                const auto stage = i - cold.size();
+                read[misses[i]]  = stage < static_cast<std::size_t>(a.staging_slots)
+                                       ? static_cast<Entry>(staging.p) + 16 * stage
+                                       : tables[misses[i]];
                 continue;
             }
             const int s = cold[i];
