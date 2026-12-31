@@ -811,6 +811,7 @@ private:
         }
         return GenerationTimingObservation{
             .generated_tokens      = static_cast<std::uint32_t>(request->generated.size()),
+            .injected_tokens       = request->injected,
             .prompt_elapsed_ns     = elapsed_ns(*request->admitted_at, *request->first_token),
             .generation_elapsed_ns = elapsed_ns(*request->first_token, *request->last_token),
         };
@@ -2580,6 +2581,7 @@ private:
             }
             Scheduling::consume_service_work(*request, membership.row_stride);
             cumulative_stats_.committed_decode_tokens += membership.row_stride;
+            request->injected += membership.row_stride;
             auto timing = record_committed_output(request, membership.row_stride);
             PublishedOutput published;
             (void)read_output(*request, [&] { published = request->output.commit_preview(); });
