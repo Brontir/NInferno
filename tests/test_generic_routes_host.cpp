@@ -303,6 +303,24 @@ void volta_forms() {
         "no room for x converted: the CTAs convert it");
 }
 
+// What a call of that tile is priced by (volta_hmma_steps): a grid of few CTAs waits the same at
+// nine columns as at sixteen, and at 32 for the tile's own chain (raced on a Quadro GV100, Q8_0 of
+// 260 x 8192: 35.1, 35.1 and 50.7 us, DECISIONS 337).
+void volta_steps() {
+    const auto steps = [](int rows, int k, int tokens, bool chain) {
+        const auto count = gen::volta_hmma_steps(WeightCodec::Q8, gen::Epilogue::Store, rows, k,
+                                                 tokens, 80, {}, chain);
+        return count.value_or(gen::VoltaHmmaSteps{});
+    };
+    const double at9 = steps(260, 8192, 9, true).steps, at16 = steps(260, 8192, 16, true).steps,
+                 at32 = steps(260, 8192, 32, true).steps;
+    check(at9 > 0 && at9 == at16, "a lone CTA's steps are the same at 9 and 16 columns");
+    check(at32 > 1.4 * at16 && at32 < 1.7 * at16, "at 32 columns the tile's own chain is longer");
+    check(steps(260, 8192, 32, false).steps == at16, "which the choice of a form leaves out");
+    check(steps(260, 8192, 9, true).together && !steps(248320, 2048, 9, true).together,
+          "few CTAs go in step, a head's thousands do not");
+}
+
 // What a plan reserves for a prompt's decoded weights on Volta (generic_volta_cutlass_sizes.cpp)
 // holds the widest chunk of rows, and no less does: the launch takes its chunk by the same layout.
 void volta_copy() {
@@ -402,6 +420,7 @@ int main() {
     ring_ctas_leave_the_companion_room();
     wide_grids();
     volta_forms();
+    volta_steps();
     volta_copy();
 
     if (failures != 0) {

@@ -10,6 +10,9 @@
 // around the loop. Two teams halve the superblocks and double the warps: they win where the grid
 // leaves an SM's registers unused, and lose on a head, whose thousands of CTAs do not.
 //
+// The price of a call (route_analyzer.cpp) counts the same steps and adds the weights' time in the
+// DRAM (DECISIONS 337).
+//
 // The three constants: tools/fits/volta_hmma/fit_form.py, 592 calls of twelve formats on a Quadro
 // GV100. The form it picks is 1.4 % slower than a call's best one in the mean. A rule by format was
 // 4.7 % slower, on heads of 248320 rows by 2048 8 to 40 %; the law finds the best form of each.
@@ -35,14 +38,16 @@ constexpr double kVoltaAloneSteps   = 1300; // a warp by itself, a superblock
 constexpr double kVoltaAroundSteps  = 7000; // a warp, around its loop
 constexpr double kVoltaConvertSteps = 1300; // a launch that converts x
 
-// The facts of a tile of eight columns: how many of its CTAs an SM holds, and the instructions of a
-// warp a superblock.
-struct NarrowTile {
+// What the facts say of a tile: how many of its CTAs an SM holds, and of a warp's superblock the
+// instructions and the clocks they stall.
+struct Tile {
     int resident        = 0;
     double instructions = 0;
+    double stalls       = 0;
 };
 
-std::optional<NarrowTile> narrow_tile(const std::string& key, int teams) {
+// `key`: the row's format, epilogue, column groups, halves, sides and own (kernel_facts.py).
+std::optional<Tile> tile_facts(const std::string& key, int teams) {
     static const auto rows = [] {
         std::map<std::string, kernel_facts::KernelFacts> out;
         for (auto& [name, facts] : kernel_facts::section_rows("70", "vhmma")) {
@@ -51,7 +56,7 @@ std::optional<NarrowTile> narrow_tile(const std::string& key, int teams) {
         return out;
     }();
     const auto row = rows.find(key);
-    if (row == rows.end() || !row->second.loop) return std::nullopt;
+    if (row == rows.end() || !row->second.loop || !row->second.loop->schedule) return std::nullopt;
     const auto& facts = row->second;
     const auto& sm    = arch_registry::find(70);
     const int warps   = teams * kWarps;
@@ -60,7 +65,8 @@ std::optional<NarrowTile> narrow_tile(const std::string& key, int teams) {
     const auto by_shared   = sm.smem_per_sm / std::max<std::size_t>(facts.static_shared_bytes, 1);
     const int resident     = std::min({by_registers, static_cast<int>(by_shared),
                                        sm.max_threads_per_sm / (32 * warps), sm.max_blocks_per_sm});
-    return NarrowTile{std::max(resident, 1), static_cast<double>(facts.loop->total)};
+    return Tile{std::max(resident, 1), static_cast<double>(facts.loop->total),
+                static_cast<double>(facts.loop->schedule->stall_sum)};
 }
 
 } // namespace
@@ -77,39 +83,55 @@ std::string_view volta_hmma_format(WeightCodec codec) {
     }
 }
 
+std::optional<VoltaHmmaSteps> volta_hmma_steps(WeightCodec codec, Epilogue epilogue, int rows,
+                                               int k, int tokens, int sms, VoltaHmmaForm form,
+                                               bool chain) {
+    const int groups = volta_hmma_groups(tokens);
+    const bool sides = volta_hmma_sides(codec, epilogue, groups);
+    const int teams  = (form.halves ? 2 : 1) * (sides ? 2 : 1);
+    const std::string tile =
+        std::string(volta_hmma_format(codec)) + ' ' + std::to_string(static_cast<int>(epilogue)) +
+        ' ' + std::to_string(groups) + (form.halves ? " 1" : " 0") + (sides ? " 1 " : " 0 ");
+    const auto staged = tile_facts(tile + '0', teams);
+    const auto own    = form.own ? tile_facts(tile + '1', teams) : staged;
+    if (!staged || !own) return std::nullopt;
+    // The conversion's instructions are for eight columns.
+    const auto at = [&](double Tile::* count) {
+        return (*staged).*count + ((*own).*count - (*staged).*count) * tokens / 8;
+    };
+    const double instructions = at(&Tile::instructions);
+    const double alone =
+        chain ? std::max(kVoltaAloneSteps, instructions + at(&Tile::stalls)) : kVoltaAloneSteps;
+    const double loops = std::ceil(std::ceil(k / 256.0) / (form.halves ? 2 : 1));
+    const auto wave    = [&](double ctas) {
+        return loops * std::max(alone, ctas * teams * instructions) + kVoltaAroundSteps;
+    };
+    const double share = rows / (32.0 * std::max(sms, 1)); // CTAs an SM
+    const double held = own->resident, most = std::ceil(share);
+    VoltaHmmaSteps out{.steps = form.own ? 0.0 : kVoltaConvertSteps, .together = true};
+    // Past some eight waves they no longer stand in step.
+    if (share > 8 * held) {
+        out.steps += share / held * wave(held);
+        out.together = false;
+        return out;
+    }
+    const double rest = std::fmod(most, held);
+    out.steps += std::floor(most / held) * wave(held) + (rest > 0 ? wave(rest) : 0);
+    return out;
+}
+
 VoltaHmmaForm volta_hmma_form(WeightCodec codec, Epilogue epilogue, int rows, int k, int tokens,
                               int sms, bool room) {
-    const std::string tile = std::string(volta_hmma_format(codec)) + ' ' +
-                             std::to_string(static_cast<int>(epilogue)) + " 1 ";
-    const double share = rows / (32.0 * std::max(sms, 1)); // CTAs an SM
     VoltaHmmaForm best{.halves = false, .own = !room};
     double least = std::numeric_limits<double>::max();
     for (const bool halves : {false, true}) {
-        const int teams      = halves ? 2 : 1;
-        const std::string to = tile + (halves ? "1 0 " : "0 0 ");
-        const auto staged = narrow_tile(to + '0', teams), alone = narrow_tile(to + '1', teams);
-        if (!staged || !alone) continue;
-        const double loops = std::ceil(std::ceil(k / 256.0) / teams);
-        const auto steps   = [&](const NarrowTile& facts, double instructions) {
-            const auto wave = [&](double ctas) {
-                return loops * std::max(kVoltaAloneSteps, ctas * teams * instructions) +
-                       kVoltaAroundSteps;
-            };
-            const double held = facts.resident, most = std::ceil(share);
-            // Past some eight waves they no longer stand in step.
-            if (share > 8 * held) return share / held * wave(held);
-            const double rest = std::fmod(most, held);
-            return std::floor(most / held) * wave(held) + (rest > 0 ? wave(rest) : 0);
-        };
-        // The conversion's instructions are for eight columns.
-        const double more = (alone->instructions - staged->instructions) * tokens / 8;
-        const std::pair<bool, double> ways[] = {
-            {false, steps(*staged, staged->instructions) + kVoltaConvertSteps},
-            {true, steps(*alone, staged->instructions + more)}};
-        for (const auto& [own, count] : ways) {
-            if ((own || room) && count < least) {
-                least = count;
-                best  = {.halves = halves, .own = own};
+        for (const bool own : {false, true}) {
+            if (!own && !room) continue;
+            const VoltaHmmaForm form{.halves = halves, .own = own};
+            const auto count = volta_hmma_steps(codec, epilogue, rows, k, tokens, sms, form, false);
+            if (count && count->steps < least) {
+                least = count->steps;
+                best  = form;
             }
         }
     }
