@@ -656,8 +656,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         std::string source;
         const SpeculativeBackend backend = engine_options.speculative.backend;
         const auto& resolved             = speculation_subject().resolved;
-        if (const auto depth = product::profile_depth(
-                speculation_subject(), backend, options_.enable_thinking.value_or(true), &source)) {
+        if (const auto depth = product::profile_depth(speculation_subject(), backend,
+                                                      options_.enable_thinking.value_or(true), &source)) {
             engine_options.speculative.draft_tokens = *depth;
             draft_depth_source_                     = "the model's profile (" + source + ")";
         } else {
@@ -685,13 +685,13 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         options_.speculative.side_drafts = engine_options.speculative.side_drafts;
     }
     if (options_.speculation_from_profile && !options_.per_request_given) {
-        options_.per_request_speculation = product::per_request_pays(
-            speculation_subject(), options_.enable_thinking.value_or(true));
+        options_.per_request_speculation =
+            product::per_request_pays(speculation_subject(), options_.enable_thinking.value_or(true));
     }
     if (options_.speculation_from_profile) {
-        served_speculation_ = product::served_speculation(speculation_subject(),
-                                                          options_.enable_thinking.value_or(true),
-                                                          options_.per_request_speculation);
+        served_speculation_ = product::served_speculation(
+            speculation_subject(), options_.enable_thinking.value_or(true),
+            options_.per_request_speculation);
         if (served_speculation_) {
             engine_options.speculative =
                 product::with_given_settings(served_speculation_->engine, options_.speculative);

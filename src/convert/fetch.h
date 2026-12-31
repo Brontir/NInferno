@@ -259,10 +259,10 @@ struct GgufHeader {
 void read_gguf_headers(const std::string& spec, const FetchOptions& options,
                        const std::vector<std::string>& quants);
 
-// The bytes each dtype ("BF16", "F8_E4M3", "U8", ...) takes in the safetensors files of `plan`,
-// from their headers: read from the cache where a file is there, else by HTTP range requests (a
-// header is a few hundred KiB). `keep`, when given: only the tensors it accepts by name are
-// counted. Throws std::runtime_error when a header cannot be read.
+// The bytes each dtype ("BF16", "F8_E4M3", "U8", ...) takes in the safetensors files of `plan`, from
+// their headers: read from the cache where a file is there, else by HTTP range requests (a header
+// is a few hundred KiB). `keep`, when given: only the tensors it accepts by name are counted. Throws
+// std::runtime_error when a header cannot be read.
 [[nodiscard]] std::map<std::string, std::uint64_t>
 safetensors_dtype_bytes(const FetchPlan& plan, const FetchOptions& options,
                         const std::function<bool(const std::string&)>& keep = {});

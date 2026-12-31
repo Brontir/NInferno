@@ -1150,9 +1150,8 @@ int run_spec_tune(int argc, char** argv) {
                 }
             }
             if (m.prompts == 0) { continue; }
-            std::fprintf(stderr,
-                         "spec-tune %-15s %-8s %7.1f tok/s  %5.2f tok/round  acc %.3f  "
-                         "identical %lld/%lld\n",
+            std::fprintf(stderr, "spec-tune %-15s %-8s %7.1f tok/s  %5.2f tok/round  acc %.3f  "
+                                 "identical %lld/%lld\n",
                          config.label().c_str(), family, m.tok_s(), m.tokens_per_round(),
                          m.acceptance(), static_cast<long long>(m.identical),
                          static_cast<long long>(m.compared));

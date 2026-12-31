@@ -250,8 +250,7 @@ int main(int argc, char** argv) {
     ninferno::product::set_prompt_tail_calls_files_source(
         [](const ninferno::product::PromptFrontendFiles& f) {
             return ninferno::runtime::prompt_tail_calls_of_files_or_warn(
-                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja,
-                 f.generation_config_json},
+                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja, f.generation_config_json},
                 "the GGUF's frontend", {}, false);
         });
     // The plan without the weights sizes a family's workspace as a start does (#302), and its MoE
@@ -303,8 +302,7 @@ int main(int argc, char** argv) {
     ninferno::product::set_prompt_tail_calls_files_source(
         [chat_template = cli.chat_template_path](const ninferno::product::PromptFrontendFiles& f) {
             return ninferno::runtime::prompt_tail_calls_of_files_or_warn(
-                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja,
-                 f.generation_config_json},
+                {f.tokenizer_json, f.tokenizer_config_json, f.chat_template_jinja, f.generation_config_json},
                 "the GGUF's frontend", chat_template, false);
         });
     // A removed NINFERNO_* decision variable changes nothing: say so once.

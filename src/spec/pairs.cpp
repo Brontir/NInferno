@@ -86,7 +86,6 @@ struct Over {
     // accepted tokens, then the sections weigh as above.
     double fine_tune_speed = 0;
 };
-
 std::optional<Over> over(const Sums& table, const std::string& label,
                          const std::vector<std::string>& families) {
     double cost = 0, plain_cost = 0, rounds = 0, drafted = 0, accepted = 0;
