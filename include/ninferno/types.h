@@ -2061,6 +2061,10 @@ struct RuntimeStats {
     std::uint64_t expert_cache_prefill_call_experts = 0;
     std::uint64_t expert_cache_prefill_pcie_experts = 0;
     std::uint64_t expert_cache_prefill_cpu_experts  = 0;
+    // Of the decode calls above, those of a drafter's own layer (an MTP block's).
+    std::uint64_t expert_cache_drafter_staged_calls = 0;
+    std::uint64_t expert_cache_drafter_call_experts = 0;
+    std::uint64_t expert_cache_drafter_pcie_experts = 0;
 
     // The companions of decode graphs (core/weight_walk.h) that gave up, 70 to 100 ms after they
     // began: the replays they ran beside, which took that long or waited for them, and the graphs

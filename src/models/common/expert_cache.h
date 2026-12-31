@@ -43,6 +43,9 @@ inline constexpr std::size_t kExpertStagingSlots = 256;
 // on the RTX 3090 and 4070 stands) and the fewest misses a call hands the CPU at all.
 inline constexpr int kExpertPcieShare256 = 64;
 inline constexpr int kExpertCpuMinMisses = 4;
+// The words a staged call counts in (ops::MoeWeights::stage_stats): calls, distinct experts, read
+// over PCIe, computed on the CPU, of decode calls and then of wider ones.
+inline constexpr std::size_t kStageCounters = 8;
 
 class ExpertCache {
 public:
@@ -62,6 +65,9 @@ public:
                 bool cpu = false, const artifact::MaterializedArtifact* backing = nullptr,
                 bool relu2 = false, float relu2_clamp = 0.0F);
     ~ExpertCache();
+    // Counts the calls of a drafter's layer (an MTP block's) apart from the target's: its experts
+    // may be larger and are routed to by drafts alone. Before any graph is captured.
+    void count_drafter(ops::MoeWeights& layer);
     ExpertCache(const ExpertCache&)            = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
 
