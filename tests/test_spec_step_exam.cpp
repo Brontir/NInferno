@@ -617,8 +617,15 @@ sp::GpuKey key_of(std::uint32_t board) {
 // fastest there at the registry's tokens a round. The tunes ran the chains alone; a round that
 // chooses its columns (EngineSupport::draft_columns) takes and yields what those add to it by the
 // law (columns_served).
-std::vector<Loss> starts() {
-    std::vector<Loss> out;
+struct Starts {
+    std::vector<Loss> judged;
+    // Of the starts whose chains stop themselves, the same question asked of the depth as of any
+    // other drafter's: printed, not judged (DECISIONS 320).
+    std::vector<Loss> depth_of_stopped;
+};
+
+Starts starts() {
+    Starts out;
     const auto measured = fixture("tunes.json");
     for (const auto& row : measured.at("rows")) {
         const Model* file  = file_of(row, "");
@@ -657,7 +664,7 @@ std::vector<Loss> starts() {
         };
         // One request's chains that stop themselves run the same rounds at every depth a start may
         // choose (DECISIONS 320): each depth's time there says the same gain again, and what is
-        // judged is the drafter, by their mean.
+        // judged is the drafter, by their mean. What the depth alone would lose is printed beside.
         const bool stops =
             choice && choice->profile.stops_chains && !choice->profile.chains.empty();
         const auto gain = [&](const sp::SpecConfig& config) {
@@ -671,27 +678,48 @@ std::vector<Loss> starts() {
             for (const auto& [label, g] : depths) { sum += g; }
             return depths.empty() ? 0.0 : sum / double(depths.size());
         };
-        double most         = 1;
-        std::string fastest = "plain";
-        for (const auto& m : tune.measurements) {
-            if (!m.config.enabled()) { continue; }
-            if (const double g = gain(m.config); g > most) {
-                most    = g;
-                fastest = m.config.label();
+        const auto runs  = choice ? choice->profile.overall.config : sp::SpecConfig{};
+        const auto label = runs.enabled() ? runs.label() : std::string("plain");
+        const auto loss  = [&](const auto& gain_of) -> std::optional<Loss> {
+            double most         = 1;
+            std::string fastest = "plain";
+            for (const auto& m : tune.measurements) {
+                if (!m.config.enabled()) { continue; }
+                if (const double g = gain_of(m.config); g > most) {
+                    most    = g;
+                    fastest = m.config.label();
+                }
             }
-        }
-        const auto runs        = choice ? choice->profile.overall.config : sp::SpecConfig{};
-        const double at        = gain(runs);
-        const auto label       = runs.enabled() ? runs.label() : std::string("plain");
-        const std::string what = board_name(board) + ", " + file->name() + ": " + label + " for " +
-                                 fastest + " (" + (choice ? choice->source : "no record") + ")";
-        if (at <= 0) {
-            std::printf("  not measured there: %s\n", what.c_str());
-            continue;
-        }
-        out.push_back({100 * (1 - at / most), what});
+            const double at        = gain_of(runs);
+            const std::string what = board_name(board) + ", " + file->name() + ": " + label +
+                                     " for " + fastest + " (" +
+                                     (choice ? choice->source : "no record") + ")";
+            if (at <= 0) {
+                std::printf("  not measured there: %s\n", what.c_str());
+                return std::nullopt;
+            }
+            return Loss{100 * (1 - at / most), what};
+        };
+        if (const auto l = loss(gain)) { out.judged.push_back(*l); }
+        if (!stops) { continue; }
+        if (const auto l = loss(of_depth)) { out.depth_of_stopped.push_back(*l); }
     }
     return out;
+}
+
+// The depths of the chains that stop themselves: every loss, against no limit.
+void print_depths(std::vector<Loss> losses) {
+    if (losses.empty()) { return; }
+    std::sort(losses.begin(), losses.end(),
+              [](const Loss& a, const Loss& b) { return a.loss > b.loss; });
+    double sum = 0;
+    for (const auto& l : losses) { sum += l.loss; }
+    std::printf("  of these, %zu run chains that stop themselves; by their depth's own time they "
+                "lose %.2f %% on the mean, %.1f %% at worst (not judged)\n",
+                losses.size(), sum / double(losses.size()), losses.front().loss);
+    for (const auto& l : losses) {
+        if (l.loss >= 0.05) { std::printf("    %5.1f %%  %s\n", l.loss, l.what.c_str()); }
+    }
 }
 
 double report(const char* what, std::vector<Loss> losses, double mean, double worst, bool all) {
@@ -1222,7 +1250,9 @@ int main(int argc, char** argv) {
     }
     report("a depth whose tokens are derived, the ranking at one count", derived, kDerivedMeanLoss,
            kDerivedWorstLoss, full);
-    report("a start", starts(), kStartMeanLoss, kStartWorstLoss, full);
+    const Starts begun = starts();
+    report("a start", begun.judged, kStartMeanLoss, kStartWorstLoss, full);
+    print_depths(begun.depth_of_stopped);
     exam_launches(full);
     exam_spread(full);
     exam_side_rows();

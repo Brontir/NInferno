@@ -13790,7 +13790,7 @@ The law was found where one more draft costs a twentieth of a round. On the RTX 
 
 **Records.** Qwen3.5 4B and 9B, Qwen3.6 35B and Qwen3.8 27B keep their times and get their chains (27B's from the same weights on an RTX 4090), Gemma 4 12B too. Qwen4's file of 27 December has two new records, RTX 3090 and RTX 5090. The others keep the law until they are measured again. Nemotron's chains do not stop themselves.
 
-**The step exam** passes, no limit moved. With 317 and 327 beside it: 2.80 % off within a group, a board left out loses 0.22 %. One question in it had to change. It asked what a start's depth loses at one request, but a request whose chains stop themselves runs the same rounds at every depth. Gemma 4 12B on the RTX 3060 "lost" 4.9 % so, the scatter of the depths' times. Such a drafter now has one gain there, the mean of what its depths say.
+**The step exam** passes, no limit moved. With 317 and 327 beside it: 2.80 % off within a group, a board left out loses 0.22 %. One question in it had to change. It asked what a start's depth loses at one request, but a request whose chains stop themselves runs the same rounds at every depth. Gemma 4 12B on the RTX 3060 "lost" 4.9 % so, the scatter of the depths' times. Such a drafter now has one gain there, the mean of what its depths say. Both answers are printed: of 33 starts, 0.20 % lost on the mean and 4.1 % at worst; of the 19 with such chains, by their depth's own time, 0.98 % and 4.9 %. The second is not judged, so that a later loss there is seen.
 
 **The plans.** Fifteen files on ten boards at one, two, four and eight requests, against 317 and 327: 12 of 600 move what they serve, 53 a load bound alone.
 
