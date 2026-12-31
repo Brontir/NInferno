@@ -893,14 +893,14 @@ struct GenerationEta {
 // ran fast.
 // Volta's row: the same census (Quadro GV100), against the BF16 rate above: Gemma 4 12B's attention
 // (gemma4_attention_kernel on the m8n8k4 FP16 MMA, 256- and 512-wide heads) 0.097 at 2863 tokens,
-// Qwen3.5-9B's (sm70_d256 split kernels) 0.139. Since DECISIONS 361 Gemma's takes 1 / 1.86 of its
-// time at that length (ninferno_gemma4_attention_bench, both widths): 0.180, the row, where the
-// attention is the larger part of a prefill (8 % against 2 %).
+// Qwen3.5-9B's (sm70_d256 split kernels) 0.139. One share cannot hold both; the row takes Gemma's,
+// where the attention is the larger part of a prefill (8 % against 2 %: Qwen's 2048-token prefill
+// priced 0.6 % slow by it).
 inline constexpr GenerationEta kPrefillAttentionEta[] = {{"ada", 0.742, 3},
                                                          {"gb20x", 0.740, 2},
                                                          {"turing", 0.480, 1},
                                                          {"ga10x", 0.497, 1},
-                                                         {"volta", 0.180, 1}};
+                                                         {"volta", 0.100, 1}};
 
 // What the exact route's compute adds to a decode step beyond the fast route's: its rows' flops
 // (C 2 P) at this share of the int8 tensor peak, its FP32 state's bytes apart (run_sw.sh, 9B at a

@@ -14968,7 +14968,8 @@ one-byte rows since 360).
 **What differs.** Toward zero differs from to nearest only for magnitudes under 2^-14, which FP16 holds with fewer bits than BF16. The
 kernels of RTX 30 and newer are the same machine code.
 
-**The price.** Volta's share in `kPrefillAttentionEta` goes from 0.100 to 0.180, by the bench at the length of its census. Turing's row
-is Qwen's int8 route; its Gemma prompts under `exact` are priced too dear by a third of the attention, which decides nothing there today.
+**The price stays,** and is now too dear for these prompts: Volta's row of `kPrefillAttentionEta` is held to fourteen prompts measured in
+October, of which these kernels change the seven of Gemma 4. At the length of that census the attention takes 1 / 1.86 of its time, which
+is 0.18 for the row's 0.10. It moves when those prompts are measured again. It rests on one board and decides no storage format.
 
 **Not done.** One-byte rows under `exact` on Turing still widen every tile between two barriers.
