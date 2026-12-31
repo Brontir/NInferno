@@ -14076,10 +14076,12 @@ The mix finds the faster one in all eight that have one, the thinking section in
 |---|---:|---:|
 | Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | 421.8 → 468.4 tok/s, +11.0 % | 443.7 → 483.8, +9.0 % |
 | Qwen3.5 4B Q4_K_M, RTX 5070 Ti | 632.0 → 678.6, +7.4 % | 718.0 → 699.2, -2.6 % |
-| Qwen3.5 9B Q4_K_M, RTX 3090 (one server of master so far) | 367.6 → 381.1, +3.7 % | 422.0 → 396.0, -6.2 % |
+| Qwen3.5 9B Q4_K_M, RTX 3090 | 367.3 → 381.1, +3.8 % | 421.8 → 396.0, -6.1 % |
 | Qwen3.5 4B Q4_K_M, RTX 3060 | 261.3 → 270.8, +3.6 % | 291.0 → 280.3, -3.7 % |
 | Qwen3.5 9B Q4_K_M, RTX 4070 Ti | 242.3 → 248.2, +2.4 % | 276.1 → 259.8, -5.9 % |
-| Qwen3.6 35B UD-IQ3_XXS, RTX 4090 | not served yet | |
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4090 | 599.9 → 661.1, +10.2 % | 645.1 → 678.5, +5.2 % |
+
+These rates count the tokens a server inserts where the thinking reaches its limit, 25 an answer, which nobody decodes (#2329). They are in 87 to 100 % of the answers of both sides, so they lift both. Without them the 9B's gain on the RTX 3090 is 3.2 %; the other five move by 0.3 points at most.
 
 **What it costs.** At temperature 0 DFlash is the faster drafter for 9B and 4B: the moved starts lose 3 to 6 % there. On twelve other questions with longer answers the loss was larger, 12 % (9B, RTX 4070 Ti) and 11 % (4B, RTX 3060). The mix has no greedy share, because a request that names no temperature samples with all our main models, and chat clients rarely send 0. Benchmarks and some coding agents do: for them `--spec dflash` is the better start of these two models. How many requests are greedy has not been counted (#2269).
 
