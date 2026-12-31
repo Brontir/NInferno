@@ -14360,7 +14360,8 @@ Qwen4 35B UD-IQ2_XXS.
 
 **What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
 
-## 341. Under the expert offload a start's drafter is chosen by its price with the misses, each at the cache its own start has (31.12, servers on an RTX 5070 Ti and an RTX 4060 Ti)
+
+## 341. Under the expert offload a start's drafter, its side drafts and its copies are priced with their misses (31.12, servers on an RTX 5070 Ti, 4070 Ti, 4070 Ti SUPER and 3090)
 
 **Question.** Qwen3.6 35B NVFP4 on an RTX 5070 Ti keeps its experts in system RAM (`--expert-offload auto`, 32,768 tokens, one request). Until #2323 this start drafted with DFlash, since then with MTP, both three deep. #2323 judged by the price over the mix. One greedy text ran 12 % slower with MTP. Is that text an exception, or does the price miss something?
 
@@ -14383,13 +14384,50 @@ The prediction written before was the other way round for sampled chats, DFlash 
 
 **Decision.** `product::offload_price` sizes the cache for each drafter as a start with it would, and `drafter_axis` ranks them by their price with those misses, against the plain step of a start without a drafter. The start prices depths and bounds as before, with its own drafter's cache. A plan made before the conversion does the same from the facts it has, so it names the drafter the start will take. Where a start without a drafter holds every expert and one with an MTP block does not, that block's start is still priced with its misses. Without the offload nothing changes.
 
-**The start itself.** It takes `dflash:3+head` again, priced at 1.31 of a start without a drafter; `mtp:3+head` was priced at 1.21 (each beside its own cache). Old start against new, without `--spec`: the automatic MTP start is some 4 % faster than the pinned one above, so the gain is smaller. One pair of servers so far, 99 paired chats: +5.7 % ± 1.2 sampled with thinking, +5.4 ± 2.4 without, +9.1 ± 1.0 greedy.
+**Copies and side drafts** (#2341). A round that verifies copied text has 16 rows a request, and the start prices it (decision 332) from the table that also prices side drafts, `Profile::side_price`. That table never had the misses. So under the offload a copy round was taken as nearly free. Qwen4 35B UD-IQ2_XXS, 5,000 MiB of cache, RTX 4070 Ti, tokens a second in all, each start served twice:
 
-**Where MTP has to stay.** Qwen4 35B UD-IQ2_XXS with DFlash2 beside its MTP block, 5,000 MiB of cache, one request, RTX 4060 Ti: a start holds 51 % of the experts with MTP and 54 % with DFlash2, and takes `mtp:3` as before. DFlash2 is priced at 0.97 of a plain step at best, MTP 3 at 1.23. The served pair is still to come.
+| requests | plain decode | as it was | the same without copies |
+|---:|---:|---:|---:|
+| 1 | 149.4 | 208.2, 208.1 | 236.8, 236.6 |
+| 2 | 229.4 | 227.8, 227.9 | 276.3, 276.3 |
+| 4 | 321.2 | 328.7, 328.7 | 331.3, 331.3 |
+
+A lab build that logs every round shows what it takes, on an RTX 4070 Ti SUPER at eight lanes of PCIe 4, one request, three drafts:
+
+| experts held | own round | copy round | of the experts a copy adds, missed |
+|---:|---:|---:|---:|
+| 72 % | 9.1 ms | 29.0 ms | 14 % |
+| 51 % | 13.1 ms | 55.9 ms | 34 % |
+| 30 % | 20.5 ms | 93.8 ms | 60 % |
+
+- *Its rows miss far more often than drafts do.* The share goes with what the cache lacks: `copy_share` (1 - c)^`copy_power` times C^0.331 for C requests, two numbers a model (`OffloadMisses`), of the experts that the law of a call's distinct experts adds for 16 rows. Counted at three cache sizes each, one and two requests (`tests/fixtures/round_cost/expert_copies.json`): Qwen4 1.17 and 1.56, Qwen3.6 0.529 and 2.01, Gemma 4 26B 0.343 and 2.92. With one cache size left out of the fit the others give it within 25 % on the root mean square, and Gemma, whose copies cost little, is the worst of the three.
+- *It is the model's habit.* Where a model mostly copies what it goes on to write, the experts are those of the text before and are held. Where its copies break, they are another text's. A model that nobody counted takes Qwen4's numbers, the dearest.
+- *The rounds after a copy owe it nothing.* They miss more than the average round, but so do the rounds before one: it is the text. Against the eight rounds before each of 128 copies, those after missed fewer.
+
+Side drafts now have their misses as further drafts have, copies their own (`Profile::copy_price`).
+
+The same start with the finished price, and 48 greedy requests that repeat their context (rewrite a file, fill in a JSON, quote a text), RTX 4070 Ti, tokens a second:
+
+| | finished price | copies off | as it was |
+|---|---:|---:|---:|
+| chats, 1 request | 233.3, 233.3 | 234.0, 233.8 | 208.2, 208.1 |
+| chats, 2 | 275.1, 275.1 | 275.1, 277.3 | 227.9, 239.7 |
+| chats, 4 | 335.8, 334.4 | 335.6, 332.3 | 325.5, 340.1 |
+| repeated text, 1 | 441.7, 441.7 | 349.9, 349.9 | 414.8, 431.0 |
+
+Repeated text at two requests and more waited for the repair of #2359. @@REP24@@
+
+The width is as before: 16 rows a request at one to four requests, and at one request also a copy alone of up to 64, by the fixed factor of decision 175. That factor does not know the misses.
+
+**The start itself.** It takes `dflash:3+head` again, priced at 1.31 of a start without a drafter; `mtp:3+head` was priced at 1.21 (each beside its own cache). Old start against new, without `--spec`: the automatic MTP start is some 4 % faster than the pinned one above, so the gain is smaller. Six servers each, paired as above: +7.2 % ± 1.2 sampled with thinking, +4.8 ± 2.3 without, +8.4 ± 1.6 greedy.
+
+**Where MTP has to stay.** Qwen4 35B UD-IQ2_XXS with DFlash2 beside its MTP block, 5,000 MiB of cache, one request, RTX 4060 Ti: a start holds 51 % of the experts with MTP and 54 % with DFlash2, and takes `mtp:3` as before. DFlash2 is priced at 0.97 of a plain step at best, MTP 3 at 1.23. On an RTX 3090 with Qwen3.6 35B UD-IQ3_XXS and 3,000 MiB the start takes `mtp:2` and beats DFlash three deep by 5.1 % ± 1.1, 5.9 ± 1.7 and 1.7 ± 1.4. Before the copies were priced it took `mtp:3`, and DFlash was 4 to 8 % ahead.
+
+**Over 648 planned starts** under the offload, 324 of them with both kinds of drafter, one changes its drafter: Qwen4 UD-IQ1_S on an RTX 2080 Ti for four requests, from MTP to DFlash2. It was not served.
 
 **Open.**
-- *The MTP block's own misses.* A miss there costs 3.6 times one of the target's in this file. The law takes the block's experts to be missed as often as the target's first row, and the counts of whole starts suggest about twice that. No counter shows the block alone, so nothing is priced on it yet.
-- *Two requests and more* (#2341) were not measured here.
+- *The misses are overpriced for verify calls.* The counts behind the law were taken with copies on, so copy rounds are in them, and the MTP block's calls, which miss two to three times as often, are counted with the target's. An automatic Qwen4 start for eight requests on an RTX 4070 Ti SUPER (5,000 MiB) therefore serves without a drafter: 150 tokens a second at one request, where MTP makes 182 and DFlash2 223. The recount follows with decision 344's eviction.
+- *The width of a copy.* See above: the 64-row copy of a lone request is taken by a factor that knows no misses.
 - *A board named in a plan* that is not in the machine is priced at sixteen lanes of its link; an RTX 4060 Ti has eight.
 
 ## 343. Offload costs nothing where every expert is held, and less where a call's are (31.12, #1572)
