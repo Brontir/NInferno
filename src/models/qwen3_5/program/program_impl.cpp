@@ -68,7 +68,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       watchdog_policy{plan.acceptance_floor, plan.watchdog_window, plan.watchdog_min_rounds},
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
       copy_min_match(plan.ngram_min_match), copy_costs(plan.copy_costs),
-      side_drafts(plan.side_drafts), sure_chains(plan.sure_chains),
+      side_drafts(plan.side_drafts), sure_chains(plan.sure_chains), keep_chains(plan.keep_chains),
       default_step_down(plan.step_down), speculation_load(plan.load),
       speculation_context_limit(plan.context_limit),
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),

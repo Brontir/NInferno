@@ -417,11 +417,20 @@ void test_head_resolution() {
               std::string(board) + ": a DFlash2 server takes the MTP head's measurements from the "
                                    "model's sibling pair, priced on the card's facts where it has "
                                    "them");
-        // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570).
-        check(!priced.round_price_one.empty() &&
-                  std::all_of(priced.round_price_one.begin(), priced.round_price_one.end(),
-                              [](const auto& kv) { return kv.second > 1.0 && kv.second < 3.0; }),
-              std::string(board) + ": a one-request round's price is a round in plain steps");
+        // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570), for
+        // the tokens a chain of its depth yields. One request's chain that stops itself goes on
+        // past a shallow depth, and brings more tokens for little more time (DECISIONS 320).
+        check(!priced.round_price_one.empty(), std::string(board) + ": rounds priced");
+        for (const auto& [label, price] : priced.round_price_one) {
+            const bool longer = !priced.chains.empty() && spec::SpecConfig::parse(label).k < 5;
+            check(price > (longer ? 0.5 : 1.0) && price < 3.0,
+                  std::string(board) + ": a one-request round of " + label + " takes " +
+                      std::to_string(price) + " plain steps");
+            if (price <= 1.0) {
+                std::cout << board << " " << label << ": " << price
+                          << " plain steps for a chain's own tokens\n";
+            }
+        }
         check(&pr::head_priced_profile(subject) == &subject.resolved->profile,
               std::string(board) + ": a subject that measured MTP prices the head from its own");
 
@@ -715,9 +724,9 @@ void test_one_configuration_tables() {
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
 // drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. At
-// one stream the profile's choice, DFlash, stands. Over the loads of eight MTP prices above it, on
-// an RTX 3090 as on an RTX 2070, whose rounds past 16 columns cost twice as much, and is the
-// default.
+// one stream the profile's choice stands: DFlash on an RTX 3090, MTP on an RTX 2070, where a column
+// more costs most and MTP's chains stop themselves (DECISIONS 320). Over the loads of eight MTP
+// prices above DFlash on both and is the default.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -751,8 +760,9 @@ void test_drafter_kind_over_loads() {
         const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
         check(one.options.size() == 2 && many.options.size() == 2,
               name + ": the axis offers DFlash and MTP");
+        const std::string alone = board == "3090" ? "dflash:" : "mtp:";
         check(one.default_drafter == one.profile_drafter &&
-                  label_of(one, one.default_drafter).rfind("dflash:", 0) == 0,
+                  label_of(one, one.default_drafter).rfind(alone, 0) == 0,
               name + " at one stream: the profile's " + label_of(one, one.profile_drafter) +
                   " stands (default " + label_of(one, one.default_drafter) + ")");
         check(many.load_price.size() == 2 && many.load_price[0] && many.load_price[1],
@@ -765,7 +775,7 @@ void test_drafter_kind_over_loads() {
                      other  = *many.load_price[2 - many.default_drafter];
         std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
                   << " x" << chosen << ", the other drafter x" << other << '\n';
-        check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
+        check(label_of(many, many.profile_drafter).rfind(alone, 0) == 0 &&
                   label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
               name + " at C8: the default is " + label_of(many, many.default_drafter));
         check(chosen > other, name + " at C8: the default prices above the other over the loads");

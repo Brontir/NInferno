@@ -176,6 +176,7 @@ struct SequencePlanningInputs {
     std::vector<CopyCosts> copy_costs;       // SpeculativeOptions::copy_costs
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
     std::vector<SureChains> sure_chains;       // SpeculativeOptions::sure_chains
+    bool keep_chains                  = false; // SpeculativeOptions::keep_chains
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
     std::uint32_t ring_pages          = 0;   // EngineOptions::ring_pages
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
@@ -207,6 +208,7 @@ struct SequencePlanImpl {
     std::vector<std::uint32_t> launch_window_batches;    // SequencePlanningInputs
     bool side_drafts                       = false;      // as SequencePlanningInputs'
     std::vector<SureChains> sure_chains;                 // SequencePlanningInputs
+    bool keep_chains                       = false;      // SequencePlanningInputs
     std::uint32_t speculative_batch_limit  = 0;         // SequencePlanningInputs
     std::uint32_t default_draft_depth      = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;

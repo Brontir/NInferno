@@ -403,6 +403,7 @@ int main(int argc, char** argv) {
             product::DryRunInputs inputs;
             gpu.streams                = engine_options.max_concurrency;
             gpu.activations            = engine_options.activations;
+            gpu.stop_chains            = engine_options.speculative.stop_chains;
             inputs.device              = device;
             inputs.gpu                 = gpu;
             inputs.options             = engine_options;
@@ -484,6 +485,7 @@ int main(int argc, char** argv) {
                 // Its rounds priced in the activation mode the engine runs, as the server's.
                 ninferno::spec::GpuKey gpu = ninferno::spec::gpu_identity(cli.device).key;
                 gpu.activations            = engine_options.activations;
+                gpu.stop_chains            = engine_options.speculative.stop_chains;
                 subject = ninferno::product::speculation_subject(cli.artifact_path, gpu,
                                                                  cli.spec_profile);
                 if (chosen_drafter) {

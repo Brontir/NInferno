@@ -480,6 +480,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.side_drafts"]             = side_drafts_text(s.side_drafts);
     out["speculative.stop_chains"]             = flag(s.stop_chains);
     out["speculative.sure_chains"]             = sure_chains_text(s.sure_chains);
+    out["speculative.keep_chains"]             = flag(s.keep_chains);
     out["speculative.proposal_head"]        = std::string(head_name(s.proposal_head));
     out["speculative.draft_width"]          = std::string(width_name(s.draft_width));
     out["speculative.drafter_source_identity"] = std::string(drafter_source_identity);
