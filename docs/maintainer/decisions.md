@@ -14963,6 +14963,8 @@ the reads were out of the way, did nothing (15,045 us).
 each of the 40 cells of either board, @GV@ on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
 one-byte rows since 360).
 
+**gpt-oss and the drafters** run through the same tile: 64- and 128-wide heads, 2 to 41 % less in each of 40 cells on the RTX 2080 Ti@OSSGV@.
+
 **Served.** @SERVED@
 
 **What differs.** Toward zero differs from to nearest only for magnitudes under 2^-14, which FP16 holds with fewer bits than BF16. The
