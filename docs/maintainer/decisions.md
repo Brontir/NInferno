@@ -4407,7 +4407,7 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 
 **Measured.** The decode counters are split from prefill's (#1584) and read after each stream count of one server that takes C = 1, 2, 4, 8 in turn, as it serves; a fresh server per count put a deep verify's misses 15-30 % low. Data: 150 cells on six cards, Qwen4 and Gemma 4 26B-A4B, depths 0-3, cache fractions 0.21-0.45.
 - **The distinct routed experts a call reads.** Over experts_used this is g(C (1 + 0.649 (rows - 1))), with g(n) = (1 - (1 - v)^n) / v and v = min(0.99, 0.719 u^0.577), u = experts_used / experts. Routing is skewed: rows and requests share the popular experts. rms 4.1 %.
-- **The share of those a decode call misses** (fitted again by the model in 326, and to new counts in 355). This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
+- **The share of those a decode call misses** (fitted again by the model in 326). This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
 - **The link rate.** A miss copies at the link's rate from its facts, 0.75 of its generation's lane rate times its width (`pcie_copy_bytes_per_s`): 23.6 GB/s on PCIe 4 x16, 11.8 on PCIe 3 x16. Nothing is timed on the user's machine. The staging copy's own shape (one CTA an SM) reads idle hosts at 21-23 GB/s on PCIe 4 x16 (RTX 3090, 3060, 5070 Ti, 5090) and 12.3-13.1 on PCIe 3 x16 (Quadro GV100, RTX 4070 Ti SUPER). One host is below its link: the RTX 4090's reads 12 GB/s on PCIe 4 x16, so its misses are priced about 2x too cheap (a known gap).
 - **The time model holds once its misses are right.** Fed the measured misses, the joint verify's price gives the measured gain: RTX 5090, d1 at C 2, 1.906 against 1.90. At C 2 a step is about 80 % copies, so an 18 % miss error is a 19 % gain error. That is why the rules below hold a margin at load.
 
@@ -6141,7 +6141,7 @@ RTX 40 and 50 multiply E4M3 codes as they lie since DECISIONS 139. Can RTX 30 do
    every score stays what it is, and the codes are two to three times closer to the rows. Every reader of the rows gets Q in the same basis.
 4. *The default.* One-byte rows are the default of the family, E2B and E4B among it, on every board whose engine has a kernel that multiplies
    their codes as they lie, that is from sm_80 on. "BF16 where the hardware has no FP8" was an exception to that, and it goes. `--activations exact` keeps BF16 on
-   RTX 30, and so does Turing, which has no such kernel. The common rule of choice does not weigh Gemma 4 on any board: it has no accuracy
+   RTX 30, and so did Turing, which had no such kernel, until DECISIONS 360. The common rule of choice does not weigh Gemma 4 on any board: it has no accuracy
    terms for the family, so `--plan` names the family's defaults on an RTX 4090 and 5090 too. #1700 is to measure them.
 
 **The width rule** of a prompt's call is DECISIONS 170's but for a full layer, where a wave of items of 16 rows takes three fifths of the time of
@@ -14462,7 +14462,7 @@ A lab build that logs every round shows what it takes, on an RTX 4070 Ti SUPER a
 | 51 % | 13.1 ms | 55.9 ms | 34 % |
 | 30 % | 20.5 ms | 93.8 ms | 60 % |
 
-- *Its rows miss far more often than drafts do.* The share goes with what the cache lacks: `copy_share` (1 - c)^`copy_power` times C^0.331 (the model's own growth since 355) for C requests, two numbers a model (`OffloadMisses`), of the experts that the law of a call's distinct experts adds for 16 rows. Counted at three cache sizes each, one and two requests (`tests/fixtures/round_cost/expert_copies.json`): Qwen4 1.17 and 1.56, Qwen3.6 0.529 and 2.01, Gemma 4 26B 0.343 and 2.92. With one cache size left out of the fit the others give it within 25 % on the root mean square, and Gemma, whose copies cost little, is the worst of the three.
+- *Its rows miss far more often than drafts do.* The share goes with what the cache lacks: `copy_share` (1 - c)^`copy_power` times C^0.331 for C requests, two numbers a model (`OffloadMisses`), of the experts that the law of a call's distinct experts adds for 16 rows. Counted at three cache sizes each, one and two requests (`tests/fixtures/round_cost/expert_copies.json`): Qwen4 1.17 and 1.56, Qwen3.6 0.529 and 2.01, Gemma 4 26B 0.343 and 2.92. With one cache size left out of the fit the others give it within 25 % on the root mean square, and Gemma, whose copies cost little, is the worst of the three.
 - *It is the model's habit.* Where a model mostly copies what it goes on to write, the experts are those of the text before and are held. Where its copies break, they are another text's. A model that nobody counted takes Qwen4's numbers, the dearest.
 - *The rounds after a copy owe it nothing.* They miss more than the average round, but so do the rounds before one: it is the text. Against the eight rounds before each of 128 copies, those after missed fewer.
 
@@ -14488,7 +14488,7 @@ The width is as before: 16 rows a request at one to four requests, and at one re
 **Over 648 planned starts** under the offload, 324 of them with both kinds of drafter, one changes its drafter: Qwen4 UD-IQ1_S on an RTX 2080 Ti for four requests, from MTP to DFlash2. It was not served.
 
 **Open.**
-- *The misses are overpriced for verify calls* (settled in 355). The counts behind the law were taken with copies on, so copy rounds are in them, and the MTP block's calls, which miss two to three times as often, are counted with the target's. An automatic Qwen4 start for eight requests on an RTX 4070 Ti SUPER (5,000 MiB) therefore serves without a drafter: 150 tokens a second at one request, where MTP makes 182 and DFlash2 223. All counts here, the copies' too, were taken with the eviction before decision 344. The recount with the new one follows.
+- *The misses are overpriced for verify calls.* The counts behind the law were taken with copies on, so copy rounds are in them, and the MTP block's calls, which miss two to three times as often, are counted with the target's. An automatic Qwen4 start for eight requests on an RTX 4070 Ti SUPER (5,000 MiB) therefore serves without a drafter: 150 tokens a second at one request, where MTP makes 182 and DFlash2 223. All counts here, the copies' too, were taken with the eviction before decision 344. The recount with the new one follows.
 - *The width of a copy.* See above: the 64-row copy of a lone request is taken by a factor that knows no misses.
 - *A board named in a plan* that is not in the machine is priced at sixteen lanes of its link; an RTX 4060 Ti has eight.
 
@@ -14863,68 +14863,104 @@ half of plain decode's context. Without the flag none of 256 starts changes, eig
 
 **What would reverse it.** A way to answer a prompt longer than the context the drafter leaves, for example by giving the drafter's memory back while such a request runs.
 
-## 355. The misses of the expert offload, counted again under the eviction of 344: a request's further rows miss little more than its first, an MTP block's calls twice as often (31.12, six models on an RTX 4070 Ti SUPER)
+## 360. Turing multiplies Gemma 4's one-byte rows as they lie too, and keeps them by default (31.12, calls and requests on the RTX 2080 Ti, against llama.cpp)
 
-**Question.** The law of the misses (326) was fitted to counts that had copy rounds in them, under the eviction before 344, with the calls of an MTP block among the target's. An automatic Qwen4 start for eight requests with 5,000 MiB of cache on an RTX 4070 Ti SUPER dropped its drafter for it, at 165 tokens a second where drafts bring it past 220. What do the calls miss, each kind by itself?
+**Question.** DECISIONS 144 gave RTX 30 kernels that multiply Gemma 4's int8 rows as they lie, and left RTX 20 with BF16 rows because "it has
+no such kernel". There Gemma 4 12B read a prompt of 36K tokens at 991 tokens a second, llama.cpp at 1,185 to 1,200 (#1494, #1498). Does
+Turing need a kernel of its own?
 
-**Counted.** Qwen4, Qwen3.6, Gemma 4 26B, Nemotron 3.5, Inkling 2 and gpt-oss, two or three cache sizes each, 20 to 75 % of the experts held, one to eight sampled chats at a constant number, no draft to three: 173 counts (`tests/fixtures/round_cost/expert_misses.json`). No copies of the context and no side drafts, whose calls have prices of their own (341). The server counts the calls of a drafter's own layer apart now (`ninferno_expert_cache_drafter_*` at `/metrics`).
+**Decision.** No, the same ones, with two changes.
 
-**Decision.** Of the experts a call of C requests routes to, the cache misses
+1. *The product.* Turing's tensor cores take int8 at m8n8k16, a half in rows and a half in depth of the m16n8k32 that the kernels are written in: four of
+   them give the same integers. The scores and a tile's sums are exact, so the bytes are those of RTX 30: `ninferno_gemma4_attention_fp8_test` hashes the
+   outputs of 20 calls, `0x4a2a8255079936a7` on the RTX 2080 Ti and on the RTX 3060. DECISIONS 144's measure of the quality holds as it is.
+2. *The tiles.* Turing copies nothing to shared memory by itself, and an SM has 64 KiB of it, not 100. A CTA holds one tile of keys and one of
+   values (`Gemma4PromptShape::Held`): 50 KB for 64 rows at 512 values a head. All meet, the threads load the next tile in place of the last, and all meet
+   again. The L2 is asked for it a step before.
 
-    C^growth · share · (what it lacks)^power · ((1 - a) + a · 1.27 · C^0.27),
+**The splits of an answer's call.** DECISIONS 144 stops a full layer's at 9/20 of the SMs, from where on its items read at the DRAM's rate. They
+do so because an item loads a tile while it works on another. Turing's do not, and every SM adds to the rate. The sweep, one token, us:
 
-a being the part that only the further rows route to. Share, power and growth are the model's.
+| Layer after | 9/20 of the SMs | every SM |
+|---|---:|---:|
+| 12B, 8K / 32K | 35.9 / 101.1 | 33.0 / 82.6 |
+| 26B-A4B, 8K / 32K | 53.3 / 178.9 | 45.4 / 142.5 |
+| 31B, 8K / 32K | 95.3 / 347.1 | 77.9 / 270.3 |
 
-- *Further rows.* They had a rate of their own, one for all models, which put a verify call of one request at twice its misses: four rows of Qwen4 with half its experts held miss 4.3 % of them, where 10.3 % were priced. A single request's drafts go to the experts its text is using. Beside other requests they miss more, and the factor grows with them. The form has as many constants as before.
-- *A drafter's own block.* Qwen4's misses 2.25 times what the target's first row does at the same cache, Qwen3.6's 1.08 times. The draft it goes on from is wrong more often than the text; how far that moves the experts is the model's habit. A model that nobody counted takes Qwen4's.
-- *The growth with the requests is the model's.* One exponent for all put Gemma 4 too dear at one request and too cheap at four, and Nemotron the other way round: C^0.74 for Gemma 4, C^0.06 for Nemotron, C^0.31 to C^0.49 for the others.
-- *Nemotron's MTP block is a file of its own.* Its experts stay on the board and nothing of them is copied. The price had charged for them, and had split the cache over them.
+With 4 tokens the rule was at the best count already.
 
-The error of a step's price from its misses, percent, rms; a model's share, power and growth, and its block's factor:
+**Measured, a call** on the RTX 2080 Ti, us, BF16 rows with the kernels before → one-byte rows with these:
 
-| | counts | before | now | |
-|---|---:|---:|---:|---|
-| Gemma 4 26B | 27 | 18.3 | 5.7 | 0.31, 2.86, 0.74 |
-| Inkling 2 Mini | 9 | 9.4 | 4.4 | 0.384, 2.71, 0.49 |
-| gpt-oss 20B | 5 | 6.5 | 4.7 | 0.596, 2.25, 0.48 |
-| Nemotron 3.5 30B | 16 | 9.1 | 5.5 | 0.55, 1.65, 0.06 |
-| Qwen3.6 35B | 35 | 8.8 | 6.3 | 0.39, 2.41, 0.31 |
-| its MTP block | 21 | 5.2 | 5.6 | 1.08 |
-| Qwen4 35B | 36 | 12.6 | 3.7 | 0.25, 2.32, 0.35 |
-| its MTP block | 24 | 33.4 | 4.6 | 2.25 |
-| all | 173 | 16.5 | 5.2 | 6.7 for a start left out of the fit |
+| Layer, tokens after | us |
+|---|---:|
+| sliding, 1,024 after 4,096 | 1,101 → 294 |
+| sliding, 64 after 4,096 | 286 → 66.6 |
+| full, 1,024 at the start | 1,273 → 293 |
+| full, 1,024 after 4,096 | 12,629 → 2,156 |
+| full, 1,024 after 30,720 | 86,302 → 13,833 |
+| full, 256 after 30,720 | 20,940 → 3,492 |
+| full, 64 after 30,720 | 10,193 → 975 |
+| *an answer's:* sliding, 1 after 1,024 | 34.2 → 18.0 |
+| sliding, 4 after 1,024 | 59.6 → 18.6 |
+| full, 1 after 8,192 | 79.6 → 33.0 |
+| full, 1 after 32,768 | 256 → 82.6 |
+| full, 4 after 32,768 | 364 → 152 |
 
-A first refit kept the old form for the further rows. Its error over all counts was 6.1 %, and it still had the calls of one request at twice their misses: a small share weighs little in that mean. It priced Gemma 4 out of its drafts from two requests on, and that is what gave it away.
+**Measured, a request.** Gemma 4 12B Q4_K_M on the RTX 2080 Ti, one stream, tokens of the prompt a second, two servers each:
 
-**Copies** miss under the new eviction what they missed under the old, to within 3 points in 12 of the 14 cells counted under both. With the growth of the model in their law too, a cache size left out of their fit is 13.8 % off, 24.8 before. Qwen4 1.146 and 1.625, Qwen3.6 0.528 and 2.0, Gemma 4 0.219 and 2.92.
+| Tokens | before | now | llama.cpp |
+|---:|---:|---:|---:|
+| 5,085 | 1,533, 1,512 | 1,713, 1,699 | 1,515, 1,513 |
+| 36,514 | 996, 981 | 1,543, 1,537 | 1,186, 1,184 |
 
-**The start this began with,** Qwen4 35B UD-IQ2_XXS, 5,000 MiB, a server for eight requests, sampled chats at a constant number, tokens a second:
+**Measured, the answer.** Gemma 4 12B Q4_K_M, a server for eight with its own settings (`mtp:5`), a constant number of chats, tokens a second over
+all, two servers each. For eight requests the start takes one-byte rows before as well, for the room, so this is the kernels alone:
 
-| requests | old | new | |
-|---|---:|---:|---:|
-| 1 | 168.3 | 221.7 | +32 % |
-| 2 | 238.8 | 265.4 | +11 % |
-| 4 | 292.0 | 289.6 | -0.8 % |
-| 8 | 315.4 | 322.7 | +2.3 % |
+| Requests | before | now |
+|---:|---:|---:|
+| 1 | 154.0, 155.0 | 161.1, 161.5 |
+| 2 | 245.1, 244.8 | 256.2, 257.5 |
+| 4 | 322.0, 327.4 | 337.0, 343.7 |
+| 8 | 467.2, 468.3 | 512.2, 514.9 |
 
-**Other starts it moves.** Of 285 starts planned under the offload that have a drafter (ten files, eight boards, four cache sizes) 186 move, most by a depth or a load bound. 48 change the drafter: Qwen4 from none to MTP (21), Qwen3.6 from MTP to DFlash (11) and back (9), Nemotron from MTP to none (7). Gemma 4 26B UD-Q4_K_XL on an RTX 4090 (up to five drafts at one request before and four now; at four requests four before and two now):
+Two more on the same board, the mean of two servers each, at 1 / 2 / 4 / 8 requests: Gemma 4 26B-A4B UD-IQ2_XXS (`mtp:4`) 240 / 342 / 436 / 535 → 251 / 351 / 460 / 567,
+E4B Q4_K_M (`mtp:5`, BF16 rows before) 232 / 385 / 590 / 753 → 242 / 407 / 628 / 822.
 
-| requests | old | new | |
-|---|---:|---:|---:|
-| 1 | 178.3, 178.3 | 176.5, 176.4 | -1.0 % |
-| 2 | 148.9, 146.5 | 160.2, 160.9 | +8.7 % |
-| 4 | 121.4, 125.3, 121.9 | 119.4, 120.4, 120.0 | -2.4 % |
-| 8 | 119.9, 124.6 | 132.1, 136.6 | +10 % |
+RTX 30 runs what it ran: its nine kernels in `prompt.cu` are the same machine code, command by command. A first version was not (the address of a tile
+taken by a remainder, not by a bit) and took 0.3 to 1.1 % longer over a full layer on the RTX 3060.
 
-Both depths pinned on the same start, tokens a second, two servers each with other samples:
+**The estimate.** `kGemmaPromptCost` has a turing row, fitted to 38 calls: 5.6 % off in the root mean square for the sliding layers and 5.0 % for the
+full ones, the furthest by 17 % (32 tokens after 8K, which 40 of the 68 SMs serve). With one card the row has no holdout: another TU10x is priced by it unchecked. Two CTAs of 16 rows of a sliding layer share an SM there (`pairs`). `kKvSmRate`: 4.84
+bytes an SM-clock, 509 GB/s; `--activations exact` keeps the kernel that widens the codes, and with it BF16 rows.
 
-| | two drafts | four drafts | tokens a round |
-|---|---:|---:|---:|
-| 1 request | 167.9, 168.2 | 164.9, 168.0 | 2.45, 3.27 |
-| 4 requests | 122.9, 128.2 | 129.1, 129.7 | 2.43, 3.38 |
+**Tried and dropped.** The 9/20 of RTX 30 for the splits: above.
 
-The loss at four requests is not one of the misses. At the rows really run the law gives 20.0 a call where 20.0 were counted (four drafts), and 15.9 where 15.4 were (two). The price has the two depths level there, 1.02 and 1.02. Four drafts pay from 1.33 times the tokens of two on. These chats gave 1.39. By kind of text they agree with the tune (code 1.45, mathematics 1.45, prose 1.22 served; 1.38, 1.45, 1.17 in the tune), and at the project's weights of the three they give 1.334: level, as the price has it. So the loss is one of these prompts, which hold more mathematics than that mix.
+**What is left.** An SM of Turing takes 1.6 times the clocks of one of RTX 30 for the same tile, and both have the same int8 rate. The rest is the copy between two
+barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
-**What it does not repair.** The drafter that is faster for Qwen4 here is DFlash2, by 11, 3 and 4 % at one, two and four requests (pinned on an RTX 4070 Ti; at eight MTP leads by 18 %). The price now has the time of its rounds right, but takes its tokens from a record made before 273 mended the feature the drafter reads. With DBlaze's own record it ranks the two the right way round at one request. That record comes with 338.
+**What would reverse it.** What would reverse DECISIONS 144.
 
-**What would reverse it.** Another eviction: the law is one of this cache.
+## 365. Gemma 4 keeps a BF16 embedding once: 2.0 GB less on the board for 12B NVFP4 (31.12, #2388)
+
+**What it was.** Gemma 4 multiplies an embedding row by `sqrt(H)` and reads the same matrix unscaled as its output head. The converter folded the factor into the table, so a BF16 checkpoint got two matrices, one scaled and one not: 2,013 MB twice in 12B, 1,476 MB twice in 26B. A quantized table (a GGUF's) was kept once already, with its rows scaled as they are read.
+
+**Decision.** `gemma4_published` keeps a BF16 table once too. The rows are scaled at run time by the kernels that the quantized tables use. The fold rounded the product to BF16, and so do they: the rows are the same bits. Two matrices stay where the checkpoint holds the table wider than BF16 (the fold rounds once, a table stored in BF16 and then scaled twice) and in the official recipes, whose table and head have formats of their own.
+
+**Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
+
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
+
+| requests | | weights | KV pool, tokens | a request's even share | tokens/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | before | 9.60 GiB | 162,752 | 162,752 | 69.5 |
+| | after | 7.72 | 262,144 | 262,144 | 69.5 |
+| 4 | before | 9.60 | 92,672 | 23,168 | 134.9 |
+| | after | 7.72 | 262,144 | 65,536 | 138.0 |
+| 8 | before | 9.60 | 32,768 | 4,096 | 224.9 |
+| | after | 7.72 | 240,384 | 30,048 | 230.3 |
+
+26B NVFP4 did not start on an RTX 4060 Ti 16 GB (15.60 GiB of weights); it starts now: 14.22 GiB, 37,312 tokens for one request, 79.5 tokens/s.
+
+**Other families.** Every converted file on the ten boards was read for tied heads held twice and for equal tensors: these two models only.
+
+**What would reverse it.** Nothing known: the scale costs no measured time.
