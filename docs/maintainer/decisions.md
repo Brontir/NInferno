@@ -13725,6 +13725,8 @@ The integer pipe, which decodes a codebook, was tried as the bound before the co
 | DFlash2 7 in both | 1 | 80.9, 81.3 | 81.1, 81.2 | +0.1 % |
 | MTP 3 in both | 2 | 55.6, 55.4 | 55.9, 55.9 | +0.7 % |
 
+**These pairs flatter more drafts.** They ran a fixed number of chats, so the last ones answered with fewer beside them than the start is for. With the count of chats held, master against this decision with 327 and a later change of the exact starts: 9B on the RTX 2080 Ti at four requests -0.9 % and at eight +6.5, the 27B there at eight +6.6 and, exact, on the RTX 3090 at eight +3.3, 4B on the RTX 2080 Ti at four +2.0. Two starts of that comparison lose by this price: Gemma 4 26B UD-Q4_K_XL on the RTX 3090 at eight, MTP 4 for 3, -1.4 % (0.8 of error), and 9B on the RTX 4090 at one, DFlash 7 for 11, -2.1 % (0.65).
+
 **The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. A fit with the queue law's prices in those four places was grown too and is not taken: with a board left out it loses more, 6.90 % for 6.25, and it gains 0.01 points with a shape left out (0.96 for 0.97) and 0.04 on the RTX 4060 Ti (0.68 for 0.72). It also still names the cheapest route that caps a dispatched one's price.
 
 **What it costs.** A column more in the snapshots of all eight architectures. No kernel changed, so the digest that ties the stored ranking and a start's timings to their kernels leaves the column out: nobody's timings are taken again. The snapshots of the Windows builds were not read again; without the column their blocks keep the round law's price until they are (the release script stops on such a snapshot).
@@ -14372,3 +14374,59 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 **With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
+
+## 338. The step exam's cells are timed again with one build, each says its age, and the step's price is fitted to them (31.12, 1,144 cells on nine boards, 4,320 raced calls)
+
+**Question.** The price of a decode step is fitted and judged on measured cells (193). They were of 24 and 25 December, and the kernels, the output head and the passes changed on the days after. Does the law still answer for the engine that is served?
+
+**A sample first.** Twelve rows on six boards, a mixture and a dense model each, drawn before any was timed. 8 of 36 cells were off by more than 5 %, all of them faster, by up to 15 %. And unevenly: Gemma 4 26B's rounds on an RTX 4090 took 9 to 10 % less, its plain step the same. That difference is what a choice between drafts and plain decode reads.
+
+**The cells.**
+- The rows of `tunes.json` and `steady.json` are timed again with one build, a5df14ed1, the way they were made. Two rows keep their old cells and say so: Muse Glimmer 1.5 Q4_K on the RTX 5090, whose weights are on another board, and UD-IQ3_XXS on the RTX 4070 Ti SUPER. Two rows more, Gemma 4 12B on the RTX 4070 Ti SUPER, are being timed.
+- `start_rounds.json` is gone, with its bounds. A start no longer times rounds, so those 20 rows could not be taken again. Steady cells of the same models, boards and modes stand in their place, under the bounds the steady cells have.
+- Every row says its `build`, `date` and `driver`. The exam refuses one that does not, and prints the oldest.
+- `tools/audit/cells_due.py` names the rows with commits to a kernel or the decode step since, or timed under another driver, and draws six for a release by its version's name (release.md, step 1).
+
+864 of the cells were there before. Nothing got slower: they moved by -20 to +1 %, -2.7 % in the median, 198 of them by more than 5 %. Qwen4 35B moved most (-9.2 % in the median), Qwen3.6 35B by 5, Qwen3.8 27B by 3.4, gpt-oss by 1.2.
+
+**What they say of the law.** Bounds untouched:
+
+| | master, on the new cells | now | bound |
+|---|---:|---:|---:|
+| **a board left out of the fit: off within a group, in its level** | **3.04, 5.48 %** | **2.78, 5.24 %** | |
+| the 1,055 cells judged: within a group, level | 2.91, 5.91 | 2.61, 5.38 | |
+| tunes: within, level, worst cell | 2.4, **6.9**, **28.3** | 2.2, 5.5, 21.5 | 2.7, 5.6, 23 |
+| steady: within, level, worst cell | 3.1, 5.9, **29.1** | 2.7, 5.6, 21.2 | 4.1, 6.7, 27 |
+| steady, exact: within, level, worst cell | 3.9, 8.9, **33.7** | 3.4, 6.4, 23.7 | 4.6, 16.6, 25 |
+| choices under load, exact: mean and worst loss | 0.51, **6.2** | 0.34, 3.9 | 0.8, 4.4 |
+| choices of a start: mean and worst loss | 0.37, **5.2** | 0.30, 4.7 | 0.6, 4.9 |
+
+In bold what is over its bound.
+
+Master's law fails on them, and refitted constants do not mend it: the mixtures of Qwen3.6 35B on the RTX 40 and 50 are priced up to 28 % too high. The shared expert beside the routed ones (327) and the queue law for ggml's blocks (317) do. So the cells, those two, 320 and the constants go in together.
+
+**The constants,** fitted on the new cells: `kRowWork` 4.1e-4 (3.4e-4), `kExpertRow` 0.0137 (0.015), `kRecurrentRow` 49 (80), and `kLaunches` 3.8 (3.6), which is not fitted but read off the 14 profiles, once the other three say what of a step is not launches. The profiles are still those of 25 December.
+
+**A warp alone on its partition.** Under `exact` the price of a round of 32 rows was 5 to 14 % too low beside its neighbours of 24 and 40, on five boards. On an RTX 40 and 50 those calls run a 16-bit ring tile of 64 columns with four warps a CTA, one CTA an SM: each partition has one warp, and nothing hides what that warp waits for. The launch has counted its CTAs by that since #1692 (`ring_lone_clocks`: the codec's instructions twice, the MMAs in full), the price did not. And beside another warp an MMA of an RTX 50 adds 11.9 clocks, as measured on 25 December, not the 16 it takes alone. Both count in a step's price only; an order of routes keeps the price it was scored with. Raced calls of Q4_K on the RTX 5070 Ti, measured over priced, the median of six shapes:
+
+| tokens | 16 | 24 | 28 | 32 | 36 | 40 | 48 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| before | +5 % | 0 | +8 | +12 | -10 | -11 | -9 |
+| now | +7 | +6 | -3 | 0 | 0 | 0 | +3 |
+
+What it does not mend: over all formats the raced calls scatter as before (8.4 % on that board). It is taken for the steps, where the exact choices hold their bound with it and not without.
+
+**Tried and left out.**
+- The ring's law fitted to these raced calls as a whole, nine numbers: the calls go from 10.1 to 7.0 % off (7.6 to 9.4 with a board left out, but for the one RTX 50 of the four), and the steps get worse, from 5.44 to 6.38 % in their level. A call raced alone is not the call in a round.
+- The 10.4 clocks an MMA adds on an RTX 30 and 40: the exact steps' level goes from 9.4 to 12.6 %.
+- A term for each request's own state, or for the requests: 2.69 to 2.58 % at best, the first of the two rows below unmended.
+
+**Two rows stay open** (#2338 has the races), both of Qwen3.8 27B UD-IQ3_XXS and both at four requests, where MTP 3 is taken:
+- RTX 5070 Ti, fast: it loses 5.6 % to DFlash2 5 (bound 4.8). The int8 tile of up to 16 columns is priced too low there, IQ3_S most.
+- RTX 4070 Ti SUPER, exact: it loses 8.3 % to DFlash2 6, whose tokens are derived (bound 7.2). Rounds of 13 to 20 rows take about the same time, and the price climbs. Its codebook blocks jump from 12 to 16 tokens (IQ3_XXS 17408 x 5120: 71.9 to 82.2 us), and the price has half of that.
+
+The exam prints both rows and judges them by nothing. It asks for the mark back once the time and the choices hold their bounds with them. The rows that were open under #1310 are judged again.
+
+**Checked.** Cells timed on 30 December come back within 0.7 %, one of 40 at 1.9 %. `spec-tune` and service differ by 3 % on the one model compared (35B UD-IQ2_XXS, RTX 4070 Ti, plain: 4.13 ms in `spec-tune`, 4.0 served); why is not known. The registry's own tunes, 175 cells, are still of the days they were made.
+
+**What would reverse it.** A way to time a step that comes nearer to what is served than the steady load does.

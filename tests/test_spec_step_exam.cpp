@@ -1375,8 +1375,11 @@ int main(int argc, char** argv) {
         (void)holds(open_cells, *allowed, source + ", open under " + issue + ", not judged");
         std::vector<const Cell*> with = by_source[source];
         with.insert(with.end(), open_cells.begin(), open_cells.end());
-        expect(!holds(with, *allowed, "") || !lose_little(ranking(with, as_priced).of_measured,
-                                                          allowed->mean_loss, allowed->worst_loss),
+        const Ranking ranked = ranking(with, as_priced);
+        const bool chooses =
+            lose_little(ranked.of_measured, allowed->mean_loss, allowed->worst_loss) &&
+            lose_little(ranked.of_derived, kDerivedMeanLoss, kDerivedWorstLoss);
+        expect(!holds(with, *allowed, "") || !chooses,
                source + " holds its limits with the cells open under " + issue +
                    ": take \"open\" off their rows in steady.json");
     }
