@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/program_impl.h"
 #include "models/qwen3_5/program/context_work.h"
 #include "models/qwen3_5/program/context.h"
@@ -5,6 +6,7 @@
 #include "models/qwen3_5/execution/qwen4.h"
 #include "models/qwen3_5/program/qwen3_5_execution.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "core/device_class.h"
 #include "core/debug_poison.h"
 #include "core/startup.h"
 #include "core/device.h"
@@ -67,7 +69,8 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
       proposal_head(plan.proposal_head), draft_width(plan.draft_width),
       watchdog_policy{plan.acceptance_floor, plan.watchdog_window, plan.watchdog_min_rounds},
       shared_trip_floor(plan.shared_trip_floor), copy_window_drafts(plan.ngram_draft_tokens),
-      copy_min_match(plan.ngram_min_match), side_drafts(plan.side_drafts),
+      copy_min_match(plan.ngram_min_match), copy_costs(plan.copy_costs),
+      side_drafts(plan.side_drafts), sure_chains(plan.sure_chains),
       default_step_down(plan.step_down), speculation_load(plan.load),
       speculation_context_limit(plan.context_limit),
       speculative_batch_limit(plan.speculative_batch_limit), vision_enabled(plan.features.vision),
@@ -155,6 +158,14 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
         decoder->text_kv.execution_tables().logical_page_capacity());
     state_images =
         std::make_unique<qwen3_5::StateImageDevicePool>(backing, plan.persistent.state_images);
+    if (const ExpertCache* cache = model.expert_cache();
+        cache != nullptr && cache->missed_bytes() > 0 && plan.prefill_chunk_automatic &&
+        !causal_scoring) {
+        lent_prompt_widths = lent_widths(plan);
+        lent_prompt_prices = {.missed_bytes = cache->missed_bytes(),
+                              .link_rate    = pcie_copy_bytes_per_s(query_pcie_link(plan.device)),
+                              .prompt_rate  = plan.prompt_rate};
+    }
     // Qwen4: its per-slot state plane (the PLE convolution history, then the aux row of the
     // token history and the QSA tails; startup.cpp qwen3_5_state_shape), every Qwen4 program.
     if (state_images->history().data != nullptr) {
@@ -174,8 +185,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
                     "decode: a DFlash round drafts inside the round, past the host's staging");
             }
             const std::uint32_t verify_columns = speculative_round_columns(plan);
-            const std::uint32_t max_columns =
-                std::max({prefill_chunk, verify_columns, max_concurrency});
+            const std::uint32_t max_columns    = std::max(
+                {lent_prompt_widths.empty() ? prefill_chunk : lent_prompt_widths.back().tokens,
+                 verify_columns, max_concurrency});
             const std::uint64_t cache_rows =
                 q4->ple_file->rows * plan.features.host_table_cache_percent / 100U;
             engram_stage = std::make_unique<execution::Qwen4EngramStage>(
@@ -249,6 +261,7 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     if (logical_state_capacity > std::numeric_limits<std::uint32_t>::max()) {
         throw std::overflow_error("Qwen3.5 logical StateImage capacity exceeds uint32");
     }
+    state_images->write_tables_on(device.stream);
     state_store = std::make_unique<StateImageStore>(
         *state_images, host_state_images.get(), static_cast<std::uint32_t>(logical_state_capacity));
     if (const std::optional<unsigned char> poison = debug_poison_byte_for("state")) {
@@ -382,7 +395,10 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
             w < plan.launch_window_graph_bytes.size() ? plan.launch_window_graph_bytes[w] : 0;
         // Its frame and records hold as many rows as its widest launch has.
         const auto rows = static_cast<std::uint32_t>(std::max(std::bit_width(window.batches), 1));
-        if (io.mtp_decode) { window.mtp = io.mtp_decode->laid_out(rows, drafts, window.depth); }
+        if (io.mtp_decode) {
+            window.mtp = io.mtp_decode->laid_out(
+                rows, drafts, deepest_chain(sure_chains, window.depth, window.alone, rows));
+        }
         if (io.dflash_decode) {
             window.dflash = io.dflash_decode->laid_out(
                 rows, drafts, shape.alone ? 0U : window_chain(shape), window.append);
@@ -602,7 +618,7 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
     std::uint32_t staged_columns = 0;
 
     try {
-        state = state_store->reserve_reset(device.stream);
+        state = state_store->reserve_reset(entitlement, device.stream);
         if (!state) { throw std::bad_alloc(); }
         address = text_kv_addresses->create_active(entitlement, 0, device.stream);
         if (!address) { throw std::bad_alloc(); }
@@ -782,7 +798,13 @@ std::vector<float> ProgramImpl::causal_score(PreparedPromptData&& prompt,
     }
 }
 
+void ProgramImpl::order_transfers() {
+    context_source_ready_.record(device.stream);
+    context_source_ready_.wait(device.transfer_stream);
+}
+
 void ProgramImpl::start_context_transfer_timer(runtime::ContextResourceClass resource) {
+    order_transfers();
     context_transfer_timers_[context_resource_index(resource)].start();
 }
 
@@ -855,6 +877,7 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
     out.cuda_graph_allowance_bytes   = graph_allowance_bytes;
     out.cuda_graphs                  = graph_shapes;
     out.cuda_graphs_planned          = graph_shapes_planned;
+    out.sure_chains                  = sure_chains;
     for (const LaunchWindow& window : launch_windows) {
         // The first and last batch its graphs cover (0 and 0: none).
         std::uint32_t first = 0;
@@ -875,6 +898,11 @@ MemorySummary ProgramImpl::memory_summary() const noexcept {
                                                  .allowance_bytes = window.graph_bytes});
     }
     out.prefill_chunk                = prefill_chunk;
+    if (const ExpertCache* cache = model.expert_cache(); !lent_prompt_widths.empty()) {
+        const LentWidth* wide  = lent_width(lent_prompt_widths, lent_prompt_prices,
+                                            cache->lendable_bytes(), prefill_chunk, capacity);
+        out.lent_prompt_tokens = wide != nullptr ? wide->tokens : 0;
+    }
     out.kv_payload_bytes             = kv_payload_bytes;
     if (host_state_images) {
         out.host_state_capacity_slots = host_state_images->capacity();

@@ -53,7 +53,8 @@ endfunction()
 # failing to compile against Blackwell-only instructions: the native linear and fused projection
 # nvfp4/ directories, the warp-specialized NVFP4 KV prefill kernel (tiled_launch.cu: below sm_80
 # only; sm_80-89 builds compile its 4-producer form without setmaxnreg, instances.h), and the
-# generic W4A4 and NVFP4-tiled routes. The generic register-MMA and grouped-MoE NVFP4 codecs stay:
+# generic W4A4 and NVFP4-tiled routes and the FP8 row tile, which runs beside W4A4 only
+# (generic_fp8_block.h fp8_row_a8_policy). The generic register-MMA and grouped-MoE NVFP4 codecs stay:
 # they decode E2M1 on any tensor-core GPU, and ops/common/native_nvfp4.h sends NVFP4 weights to
 # them wherever the native Ops are absent. So do the NVFP4 KV append and the grouped KV attention,
 # which decode the cache to FP16 in software. The filter is one place, not five.
@@ -69,7 +70,7 @@ function(ninferno_target_sources target)
   set(filtered)
   foreach(src IN LISTS args)
     if(NOT NINFERNO_WITH_NVFP4 AND src MATCHES
-       "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$")
+       "/(linear|linear_add|linear_swiglu|gdn_input_proj|attn_input_proj)/nvfp4/|generic_w4a4\\.cu$|generic_nvfp4_tiled\\.cu$|generic_fp8_row\\.cu$")
       continue()
     endif()
     # Volta and Turing have no tile of the KV4 attention (#1256).

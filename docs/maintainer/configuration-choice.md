@@ -41,7 +41,8 @@ their options as given.
   operations a SM-clock) and the exact route's its BF16 tensor path's. A prompt of n tokens takes `n 2 P / (eta_prefill share peak_route) + F_att(n) /
   (eta_attention peak_bf16)`: the linears at their route's rate (share: an MoE chunk's share of the
   saturated rate, below; 1 for a dense model), and attention over the prompt, F_att(n) its flops
-  (full layers over every earlier token, sliding ones over their window). A request of P prompt and G
+  (full layers over every earlier token, sliding ones over their window; Qwen 3.5, Gemma 4 and Qwen4
+  by their prompt kernels' own schedule and keys, `prefill_attention_tiled_seconds`). A request of P prompt and G
   answer tokens takes the prompt so (its linears as whole chunks and a final partial one, each at
   its own rate) plus `G / decode(P + G/2)`. Decode: fitted on 49 points over four cards and three
   models, 5.2 % rms (`tests/fixtures/choice/speed_measured.json`; the test holds the code to it).
@@ -71,6 +72,20 @@ context: the pool rule has already priced its fewer contexts. The rung that plan
 priced, never a refusal by its name (DECISIONS 116): a survival rung admits the drafter too, one
 stream's plan (no automatic pool) admits it at the context as its own, and the candidate's speed
 and seconds are priced at the prefill chunk that rung runs where it is narrower (`served_chunk`).
+
+**The price of context** (DECISIONS 295). On Auto's steps a start takes what its drafter leaves, so the
+drafters are compared with that context, and with plain decode's. Each has a start of its own beside
+plain decode, with the KV codec and the chunk DECISIONS 216 gives it (`choose_beside`); the best is
+what a drafter gains over the loads, less the codec's error, less the time the request mix waits for
+context (`context_wait`, in ln of the mix's time):
+
+- six of the mix's 26 requests fill Auto's first step of 32K. Where a stream has less they take turns
+  in the pool: 6/26 x ln(32K / what a stream has);
+- where the pool has less for each stream than the mix's requests hold on average, every request
+  waits: ln(that average / what a stream has), if it is more.
+
+The KV codec of one drafter is not weighed against context: DECISIONS 216 orders them. An asked
+context, a pinned pool and the quantization rule's rows (`Task::first_step`) have no such price.
 
 A request's context and the drafter come before the means (DECISIONS 216). Where the candidates the
 rule weighs leave a request short, every KV codec, every drafter and every prompt chunk up to the
@@ -295,7 +310,7 @@ taken on the asking card's rates and the target's own facts, whatever card and q
 profile was measured on, so a profile selected on another card's record carries it too. A card whose
 rates are not known, or one without tensor cores (the GTX 16 boards), has no price, and there the
 gain under load is a ceiling. `tests/test_spec_step_exam.cpp` holds the law against the lab cards'
-steps of one to eight requests. Known gaps: (1) a MoE's side drafts are not priced; (2) re-selection
+steps of one to eight requests. Known gap: re-selection
 for another mode keeps no price. It changes no output (greedy
 verification), so it has no accuracy term: between plain decode and a drafter the worth weighs the
 drafter's speed against the context its memory takes. The drafter is weighed
@@ -306,13 +321,13 @@ would weigh a gain of 1 and lose to plain decode on memory alone: it is left out
 its own (`Choice::drafter_not_measured`, `why_code` `unmeasured`), and where it is the profile's own
 choice, that choice stands (#1330: one unmeasured DFlash2 no longer keeps a measured MTP from
 being weighed). A faster drafter the asked context leaves out is listed with its gain. `--spec` pins
-the axis. The axis's default (what stands where the worth does not decide it) is the profile's own
-drafter at one stream; at two streams or more it is the drafter whose price over the server's
-loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ... and C streams with
-every request held, each option at its own served table; DECISIONS 117, #1412), where every option
-is priced at every load. Where the worth decides the axis, it decides plain decode against
+the axis. The axis's default (what stands where the worth does not decide it) is the drafter whose price
+over the server's loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ...
+and C streams with every request held, each option at its own served table, over the whole mix;
+DECISIONS 117, 334, #1412), where every option is priced at every load. Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
-decides (`why_code` `lower_over_loads` for the others). The profile's own stays where an option is
+decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is
+weighed too ("The price of context" below). The profile's own stays where an option is
 not priced and where none is strictly faster.
 
 Where the chosen configuration does not fit at the start (a DFlash drafter's workspace, a deeper
@@ -347,6 +362,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `default` | a gate is closed: the family's default (or the default chunk, the profile's drafter) stands |
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
 | `lower_over_loads` | it beats plain decode by worth, and another drafter that does prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 117) |
+| `less_context` | it gains more than the chosen drafter, and not enough for the context its start leaves the requests or for the rougher KV codec it needs (DECISIONS 295) |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input

@@ -44,11 +44,31 @@ public:
     // drafts on an RTX 5090, 12.26 ms a round with one trial for both, 12.19 with one for each.
     // Nothing outside a capture or without a `walk`.
     static void seam(cudaStream_t stream);
+    // Within a body: gives the kernel launched last on `stream` the device's greatest priority, so
+    // its CTAs go ahead of the pending ones of a grid that runs beside it. For a short kernel that
+    // may become ready just after a long one of another branch: behind it, it waits until every CTA
+    // of the long one has been placed. No branch waits for the other, as with an event. Nothing
+    // outside a capture, or where the last launch was no kernel.
+    static void urgent(cudaStream_t stream);
+    // Within a body: captures work that each replay runs or skips, as the device decides there.
+    // `condition` launches on `stream` the kernel that decides, whose cudaGraphSetConditional sets
+    // the handle it is given; a replay starts with the handle at 0, which skips. `body` launches
+    // the work itself, on the same stream, and may hold further parts. What is captured after the
+    // call waits for all of the part, whether it ran or not. A companion ends before the first
+    // part: it could not know which calls come. On a stream that is not being captured the part
+    // just runs: `body` is called and nobody asks the condition.
+    //
+    // A part costs a replay about 5 us on an RTX 3060 and 9 us on an RTX 5090, its condition
+    // kernel's launch among them, run or skipped. The first replay should run every part:
+    // DecodeGraphExecutable::parts_unrun.
+    static void part(cudaStream_t stream,
+                     const std::function<void(cudaGraphConditionalHandle)>& condition,
+                     const std::function<void()>& body);
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
 
     // The kernel nodes the captured graph holds (0 before a capture): the kernels a replay
-    // launches.
+    // launches, those of its parts (part()) in full, as if every replay ran them.
     [[nodiscard]] std::uint32_t kernel_nodes() const noexcept { return kernel_nodes_; }
 
     // The graphs it holds, launched one after another: one, and one more a seam.
@@ -73,6 +93,7 @@ private:
     std::vector<Part> parts_;
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;
+    bool conditional_           = false; // holds a part()
 };
 
 class DecodeGraphExecutable {
@@ -103,6 +124,14 @@ public:
     // uploads.
     void upload(cudaStream_t stream);
     void launch(cudaStream_t stream);
+
+    // Whether the installed definition has parts (DecodeGraphDefinition::part) and no launch yet:
+    // its conditions should let the first one run them all. A launch that skips a part it has not
+    // run since the instantiation or the last update leaves the driver in the slow state of an
+    // upload (above): every kernel of the process takes 1.13 us instead of 0.86 on an RTX 3090
+    // until that part runs once, and four requests of Qwen4 with an MTP chain lost 2 % for it on
+    // an RTX 3090, a 4090 and a 5090.
+    [[nodiscard]] bool parts_unrun() const noexcept { return parts_unrun_; }
     [[nodiscard]] bool ready() const noexcept;
     void reset() noexcept;
 
@@ -120,6 +149,7 @@ private:
     std::uint64_t trace_id_     = 0;
     std::uint32_t kernel_nodes_ = 0;     // the installed definition's
     bool uploaded_              = false; // since the last launch
+    bool parts_unrun_           = false;
 };
 
 // Only while a recorded graph body is being captured. Zero elsewhere, including

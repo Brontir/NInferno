@@ -1,6 +1,7 @@
 #include "ops/generic/relative_score.h"
 #include "core/format_facts.h"
 #include "core/sha256.h"
+#include "ops/generic/generic_ring.h"
 #include "ops/generic/kernel_facts.h"
 #include "ops/generic/relative_selector.h"
 #include "ops/generic/route_analyzer.h"
@@ -142,6 +143,7 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     double m = n, cluster = 1;
     double rmma = 0, r8 = 0, vec = 0, mma_vec = 0, mmq = 0, w4 = 0;
     double tiled = 0, staged = 0, w4a4 = 0, nvfp4_tiled = 0, i8 = 0, stages = 0;
+    double ring = 0, ring_planes = 0, ring_held = 0, ring_share = 0, ring_code = 0;
     switch (r.family) {
     case Family::RegisterMma: {
         const auto s = rmma_schedule_info(r.schedule);
@@ -240,6 +242,31 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
         m *= planes;
         break;
     }
+    // The ring tile's grid is the board's: so many CTAs hold units of work until none is left.
+    case Family::RingMma: {
+        const auto codec = format_facts(p.qtype).codec;
+        if (!codec || !ring_supports(p.qtype) || !ring_k(p.k)) return std::nullopt;
+        const int pass        = std::min(tokens, ring_pass_tokens(r.schedule));
+        const RingCodec shape = ring_codec(*codec);
+        const RingWork work   = ring_work(*codec);
+        const RingTile tile =
+            ring_schedule_tile(shape, r.schedule, ring_columns(r.schedule, pass), p.k, cc);
+        const RingGrid grid =
+            ring_grid(shape, work, tile, static_cast<int>(call_weight_rows(p)), p.k, ring_board(d));
+        if (grid.ctas <= 0) return std::nullopt;
+        ring        = 1;
+        ring_planes = tile.planes;
+        rows        = tile.rows;
+        columns     = static_cast<double>(tile.columns) / tile.planes;
+        warps       = tile.threads() / 32.0;
+        wk          = tile.superblocks;
+        m           = static_cast<double>(call_weight_rows(p));
+        ring_held   = grid.ctas / sm;
+        ring_share  = static_cast<double>(grid.tiles) * grid.steps / grid.ctas;
+        // A warp's instructions for a byte of the weight it reads.
+        ring_code = ring_warp_instructions(work, tile) / (16.0 * bytes);
+        break;
+    }
     default:
         return std::nullopt;
     }
@@ -257,7 +284,9 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     // memory costs even on a board without a prior winner for this shape.
     namespace ra    = route_analyzer;
     const auto card = ra::card_of(d);
-    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens};
+    // Price and residency are features of the fitted schedule. Replacing a
+    // bit-equivalent kernel body or operand packet must not change the order the trees select.
+    const ra::Call call{p.qtype, p.epilogue, p.n, p.k, tokens, ra::KernelView::ScheduleEvidence};
     const ra::Settings graph{.launch = ra::LaunchMode::Graph};
     const auto price = [&](std::string_view name) {
         return card ? ra::price_ns(*card, call, name, graph, true).value_or(0) : 0;
@@ -270,7 +299,9 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
     // head of 248320 x 5120 values in Q4_G64 takes twice the time on an RTX 4070 Ti SUPER with
     // seven CTAs an SM (1.8 pieces a bank) as with four, the DRAM 39 % busy for 74 %. CTAs of one
     // row tile and different tokens read one piece.
-    const double resident = card ? ra::resident_ctas(*card, call, route_name(r)).value_or(0) : 0;
+    const double resident = ring != 0 ? ring_held
+                            : card    ? ra::resident_ctas(*card, call, route_name(r)).value_or(0)
+                                      : 0;
     const double pieces   = std::min(sm * resident / copies, std::ceil(n / rows) * cluster);
     const double open     = card && card->banks > 0 ? pieces / card->banks : 0;
     // Rounding at one explicit boundary keeps fitting and native comparisons identical.
@@ -295,7 +326,9 @@ std::optional<RelativeInputs> relative_inputs(const DeviceClass& d, const Proble
         // Appended with the wider scope. A fit reads inputs by index.
         tiled, staged, w4a4, nvfp4_tiled, i8, stages, has_subblock_scales(p.qtype) ? 1.0 : 0.0,
         codebook(p.qtype) ? 1.0 : 0.0, format_facts(p.qtype).int8_input ? 1.0 : 0.0,
-        board->emulated, board->slow, open, resident > 0 ? waves / resident : 0};
+        board->emulated, board->slow, open, resident > 0 ? waves / resident : 0,
+        // The ring tile.
+        ring, ring_planes, ring_held, ring_share, ring_code};
     RelativeInputs inputs;
     static_assert(raw.size() == inputs.size());
     std::transform(raw.begin(), raw.end(), inputs.begin(), [](double v) { return float(v); });

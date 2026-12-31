@@ -25,7 +25,16 @@
 //             Device states step down to none; without one, one per lane stays. Before the pool
 //             where N is asked for each request (a pinned context, an automatic one's cap), not
 //             the model's own (DECISIONS 216);
-//   context   the context steps down by g from N to F, the pool one context;
+//   rings     the pages a request has in the sliding layers' ring pool (EngineOptions::ring_pages)
+//             step from a whole ring's down to kPlanRingPages, one at a time, where the context
+//             would go below kPlanUsefulContext beside a drafter, below kPlanSteppedContext
+//             without one: an answer of a thousand tokens has a whole ring, and one that outgrows
+//             its share leaves its lane, which only a drafter or a start at all makes up for.
+//             Before the context goes below kPlanUsefulContext a dense model's automatic chunk
+//             goes to kPlanEqualChunk, which reads prompts as fast.
+//             Under a KV lease alone, which lets a request grow past its share;
+//   context   the context steps down by g from N to F, the pool one context; at F the rings step on
+//             to kPlanFewestRingPages;
 //   chunk     a configured chunk wider than the floor quality's halves down to it, at F;
 //   survival  below the floor quality, admitted without the class reserve (Soft): with a class
 //             reserve first the floor quality itself (the same content for less memory), then the
@@ -79,6 +88,14 @@ inline constexpr std::uint32_t kPlanSurvivalContext = 1024;
 // The floor quality's prefill chunk: narrower chunks are survival rungs (the class reserve given
 // up first). The configured chunk when it is narrower.
 inline constexpr std::uint32_t kPlanFloorQualityChunk = 1024;
+// The ring pages a request keeps while the context is above its floor, and the fewest: 768 tokens,
+// a short question with its answer, and 320. A request past them takes what others leave.
+inline constexpr std::uint32_t kPlanRingPages       = 12;
+inline constexpr std::uint32_t kPlanFewestRingPages = 5;
+// The narrowest chunk that reads a dense model's prompts as fast as the floor quality's (within 1
+// %, kPlanWidestAutomaticChunk's measurement). Its workspace is 11 ring pages less on Gemma 4 12B,
+// of the 136 that eight whole rings take.
+inline constexpr std::uint32_t kPlanEqualChunk = 512;
 // The widest automatic prefill chunk (#1483): the top rungs prefill plan_widest_chunk tokens per
 // call and give the width back, halving down to the configured chunk, before anything the asked
 // context, the pool, the cached states or the drafter hold. An MoE's prefill grows with the tokens
@@ -88,6 +105,11 @@ inline constexpr std::uint32_t kPlanFloorQualityChunk = 1024;
 // 32K tokens), so it keeps that chunk.
 inline constexpr std::uint32_t kPlanSaturatedTokensPerExpert = 128;
 inline constexpr std::uint32_t kPlanWidestAutomaticChunk     = 4096;
+// Under expert offload a call copies the experts its layer lacks once whatever its width, beside
+// the attention and the recurrence of the next layer. At 32768 tokens those hide the copies (RTX
+// 5070 Ti, Qwen3.6 35B: 0.5 s of copies in 3.0 s of a 30K prompt; DECISIONS 339): a wider call has
+// nothing left to save.
+inline constexpr std::uint32_t kPlanWidestOffloadChunk = 32768;
 
 // The widest automatic chunk of a model: none (0) for a dense model (experts 0), whose configured
 // chunk stays the top; else the narrowest power of two from the floor quality's chunk at which
@@ -138,6 +160,7 @@ enum class PlanStep : std::uint8_t {
     ExtraStates,
     Pool,
     States, // with a Host tier after the pool, else (the rest) in the survival range
+    Rings,
     Context,
     Chunk,
     Survival,
@@ -150,6 +173,7 @@ struct PlanRung {
     std::uint32_t kv_pages      = 0; // Main KV pages of the pool (64 tokens each)
     std::uint32_t cached_states = 0; // cached Device StateImages beside the active ones
     std::uint32_t prefill_chunk = 0;
+    std::uint32_t ring_pages    = 0; // EngineOptions::ring_pages (0: whole rings, or none)
     PlanStep step               = PlanStep::Top;
     // Below the floor quality (a survival rung keeps the axis it stepped: "survival chunk"),
     // admitted without the class reserve: served with a warning.
@@ -175,6 +199,11 @@ struct PlanLadderInputs {
     // The usual chunk, where the choice narrowed an automatic prefill_chunk from it (0: it did
     // not).
     std::uint32_t narrowed_from = 0;
+    // The pages of a whole sliding ring where the plan may give a request fewer; 0: it may not.
+    std::uint32_t whole_ring_pages  = 0;
+    std::uint32_t ring_pages_pinned = 0;     // EngineOptions::ring_pages as asked (0: not)
+    bool dense                      = false; // no routed experts: kPlanEqualChunk applies
+    bool drafts = false; // a drafter is served: kPlanUsefulContext for the rings
     // A class reserve applies beside the pool (plan_class_reserve above the base margin: WDDM, a
     // GPU sharing the host's memory). The survival range then starts with the floor quality
     // without it; without one that rung would repeat the one above.
@@ -273,6 +302,13 @@ struct PlanSelection {
 select_plan_rung(const std::vector<PlanRung>& ladder, const PlanRungCostFn& cost,
                  std::uint64_t free_bytes, const PlanMargins& margins, std::size_t from = 0);
 
+// Whether a plan gives `bytes` of its free memory to what makes a round faster and serves nothing
+// by itself (the verify head's bound, models/common/verify_head.h). `without` and `with`: the rungs
+// selected before and after, null where none fits with its allowance. The rung stays, or it steps
+// down for a sixteenth of the memory at most: an option the user set is pinned in every rung.
+[[nodiscard]] bool plan_gives(std::uint64_t bytes, std::uint64_t free_bytes,
+                              const PlanRung* without, const PlanRung* with) noexcept;
+
 // After the warm-up: the first rung from the chosen one down that fits the measured free memory
 // (the allowance taken: what it was for is now measured). The chosen rung keeps the tier it was
 // admitted at: a WarmUp rung (the last) needs its held bytes beside the base margin, no class
@@ -321,5 +357,12 @@ struct PlanCheck {
 // promised, or the longest one it may take where that is less).
 [[nodiscard]] std::string describe_pool_share(std::uint64_t kv_tokens, std::uint32_t concurrency,
                                               std::uint32_t useful);
+
+// The same of the sliding rings where the requests share them (PlanRung::ring_pages of
+// `whole_pages`), with the cached states' pages: "6,144 tokens for 8 requests: 1,088 each for up to
+// 5 at once, 768 each for all, ...".
+[[nodiscard]] std::string describe_ring_share(std::uint32_t ring_pages, std::uint32_t whole_pages,
+                                              std::uint32_t concurrency,
+                                              std::uint32_t cached_states);
 
 } // namespace ninferno::runtime

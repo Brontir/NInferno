@@ -87,6 +87,21 @@ __device__ __forceinline__ int rope_position(const RowsView& rows, int i, int b,
 }
 #endif
 
+// The splits a call can have for their partials (FP32, `rows` of 256 values, a maximum and a sum a
+// split) to fit the arena beside `beside` more bytes, at most `splits`; 0: none fits. The scratch
+// is planned for the widest call; a narrower one, as a prompt's last chunk is, is cut finer to fill
+// the SMs and may ask for more than there is.
+inline int splits_in(const WorkspaceArena& arena, std::int64_t rows, int splits,
+                     std::size_t beside = 0) {
+    const auto pad   = [](std::size_t bytes) { return (bytes + 255) / 256 * 256; };
+    const auto taken = [&](int count) {
+        const std::size_t values = static_cast<std::size_t>(rows) * count * sizeof(float);
+        return pad(arena.used()) + pad(values * 256) + 2 * pad(values) + pad(beside);
+    };
+    while (splits > 0 && taken(splits) > arena.capacity()) { --splits; }
+    return splits;
+}
+
 inline RowsView rows_view(const Qwen4QsaRows& rows, int width, int batch, const char* op) {
     if (rows.positions.dtype != DType::I32 || rows.rope_positions.dtype != DType::I32 ||
         rows.table_rows.dtype != DType::I32 ||

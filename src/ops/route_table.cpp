@@ -15,6 +15,7 @@
 #include "ops/common/shape_routes.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_table.h"
+#include "ops/linear/fp8/fp8_format.h"
 #include "ops/moe/moe_internal.h"
 #include "ops/route_pins.h"
 
@@ -123,7 +124,10 @@ std::optional<Epilogue> parse_epilogue(const std::string& s) {
 
 Route require_route(const Json& value, const std::string& where) {
     const auto name = value.get<std::string>();
-    const auto r    = detail::generic::parse_route(name);
+    // A table says where 4-bit activations start; which tile runs them is the rule's
+    // (route_authorities.cpp), so a tile this build no longer has is no error.
+    if (name.starts_with("w4a4.")) return {detail::generic::Family::W4a4Mma, 0};
+    const auto r = detail::generic::parse_route(name);
     if (!r) refuse("unknown route '" + name + "'", where);
     return *r;
 }
@@ -152,7 +156,7 @@ void parse_entry(const Json& e, const std::string& path, Table& table) {
     if (!q || !compute || !epi || n < 1 || k < 1) refuse("a bad key", where);
     // A compute class the weight format does not have would never be asked.
     if ((*compute == RouteCompute::A4 && *q != QType::NVFP4) ||
-        (*compute == RouteCompute::A8 && *q != QType::FP8_E4M3FN_ROW_BF16)) {
+        (*compute == RouteCompute::A8 && !detail::fp8_row_scaled(*q))) {
         refuse("a compute class the weight format does not have", where);
     }
     const auto key = key_of(*q, *compute, *epi, n, k);

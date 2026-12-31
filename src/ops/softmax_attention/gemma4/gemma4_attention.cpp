@@ -286,6 +286,7 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
                     cudaStream_t stream) {
     constexpr const char* op    = "gemma4_kv_copy";
     const std::int32_t head_dim = from.k.ne[0], kv_heads = from.k.ne[2];
+    const bool paged = to.block_tables.data != nullptr;
     if (!head_width(head_dim) || kv_heads < 1) { fail(op, "unsupported KV geometry"); }
     const detail::Gemma4KvMove sides[] = {
         {&from, detail::gemma4_kv_binding(from, head_dim, kv_heads, op), kv_heads},
@@ -296,12 +297,15 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
     }
     const std::int32_t tokens = positions.ne[0];
     require_positions(positions, tokens, 1, op);
-    const std::int32_t rows = std::min(tokens, sides[1].binding.visible_rows);
+    if (paged && to.ring_rows < 1) { fail(op, "pages take a call's rows as a ring's"); }
+    const std::int32_t rows =
+        std::min(tokens, paged ? to.ring_rows : sides[1].binding.visible_rows);
     for (const detail::Gemma4KvMove& side : sides) {
-        if (side.binding.paged || side.binding.batch != 1 || side.binding.visible_rows < rows) {
-            fail(op, "a storage must be one batch row's slots and hold the call's last rows");
+        if (side.binding.batch != 1 || side.binding.visible_rows < rows) {
+            fail(op, "a storage must be one batch row's and hold the call's last rows");
         }
     }
+    if (sides[0].binding.paged) { fail(op, "a call's own rows are slot storage"); }
     detail::gemma4_kv_copy_launch(sides[0], sides[1], positions, rows, stream);
 }
 
@@ -433,12 +437,19 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
     if (call_rows != nullptr) {
         const detail::Gemma4KvBinding own =
             detail::gemma4_kv_binding(*call_rows, profile->head_dim, profile->kv_heads, op);
-        if (profile->window == 0 || binding.paged || binding.batch != 1 || own.paged ||
+        const std::int32_t kept = binding.paged ? cache.ring_rows : binding.visible_rows;
+        if (profile->window == 0 || binding.batch != 1 || own.paged ||
             call_rows->rows.data != nullptr || call_rows->window != cache.window ||
             own.fp8 != binding.fp8 || own.visible_rows < tokens ||
-            tokens <= detail::kGemma4DecodeMaxTokens || binding.visible_rows < cache.window - 1) {
+            tokens <= detail::kGemma4DecodeMaxTokens || kept < cache.window - 1) {
             fail(op, "call_rows go with one row of more than 16 tokens over a sliding ring of "
                      "window - 1 rows or more: slot storage of T rows, of the cache's kind");
+        }
+    } else if (profile->window > 0 && cache.ring_rows > 0) {
+        if (static_cast<std::int64_t>(cache.ring_rows) <
+                static_cast<std::int64_t>(profile->window) + envelope.max_tokens - 1 &&
+            envelope.max_visible_keys > static_cast<std::uint32_t>(cache.ring_rows)) {
+            fail(op, "a sliding ring of pages keeps fewer than window + max_tokens - 1 rows");
         }
     } else if (profile->window > 0 && !binding.paged) {
         if (static_cast<std::int64_t>(binding.visible_rows) <
@@ -447,6 +458,10 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
         }
     } else if (static_cast<std::uint32_t>(binding.visible_rows) < envelope.max_visible_keys) {
         fail(op, "full-layer capacity is below max_visible_keys");
+    }
+    if (binding.paged &&
+        static_cast<std::uint32_t>(binding.visible_rows) < envelope.max_visible_keys) {
+        fail(op, "the block tables end below max_visible_keys");
     }
     if (!std::isfinite(scale) || !(scale > 0.0f)) { fail(op, "scale must be finite and positive"); }
 
@@ -460,7 +475,8 @@ void gemma4_attention(const Tensor& q, const Tensor& positions, const Gemma4KvLa
         if (tokens > detail::kGemma4DecodeMaxTokens || invariant_routes_active() ||
             prefill_routes_active() || mask != Gemma4AttentionMask::Causal ||
             profile->head_dim < detail::kGemma4PlacesHeadDim) {
-            fail(op, "columns beside the chain need a causal decode call of heads 256 or 512 wide");
+            fail(op,
+                 "columns beside the chain need a causal decode call of heads 128 wide or wider");
         }
     }
     // The keys and values it reads, for the companion of the graph the call is captured in

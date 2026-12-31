@@ -47,6 +47,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <tuple>
 #include <vector>
 
@@ -799,7 +800,8 @@ void test_frame_columns() {
                 options.speculative.draft_tokens       = 5;
                 options.speculative.ngram_draft_tokens = copied;
                 options.speculative.side_drafts = {{.draft_tokens = 5, .rows = 1, .columns = 10}};
-                const auto inputs = detail::sequence_planning_inputs(options, true, 0, false, true);
+                const auto inputs                      = detail::sequence_planning_inputs(
+                    options, ninferno::models::CopyRounds::Tree, 0, false, true);
                 const auto plan   = detail::sequence_plan_shell(inputs, 128);
                 const std::uint32_t columns = detail::frame_columns(*plan);
                 check(columns == (copied == 0 ? chains : copies),
@@ -823,7 +825,8 @@ void test_frame_columns() {
 
 // The copy window a server's default options leave automatic (ngram_draft_tokens
 // kCopyWindowAuto): a start plans MTP on a family whose rounds verify copies, and DFlash2 on one
-// whose rounds verify side drafts too, with the 15-draft window and one row's copy alone of 63 (a
+// whose rounds verify side drafts too, with the 15-draft window and one row's copy alone of 63,
+// DFlash2 on a dense decoder with the latter (a
 // round's logits, replay width, drafter pages and graphs), and the dry run plans the same (the
 // round-2 review's M1: it planned the depth's window alone). Under none and DFlash, and with the
 // window off, no copy window.
@@ -860,10 +863,15 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                 o.speculative.request_draft_tokens = shaped.speculative.request_draft_tokens;
                 EngineOptions off                  = o;
                 off.speculative.ngram_draft_tokens = 0;
-                const bool copies                  = detail::family_copy_rounds(s.family.family) &&
-                                    (spec == SpeculativeBackend::Mtp ||
-                                     (spec == SpeculativeBackend::DFlash2 &&
-                                      detail::family_side_drafts(s.family.family)));
+                // In the drafter's tree, or one row's copy alone at least.
+                const ninferno::models::CopyRounds rounds =
+                    detail::family_copy_rounds(s.family.family);
+                const bool tree = rounds != ninferno::models::CopyRounds::None &&
+                                  (spec == SpeculativeBackend::Mtp ||
+                                   (spec == SpeculativeBackend::DFlash2 &&
+                                    detail::family_side_drafts(s.family.family)));
+                const bool copies = tree || (rounds == ninferno::models::CopyRounds::Alone &&
+                                             spec == SpeculativeBackend::DFlash2);
                 for (const std::uint32_t cached : {0U, 2U}) {
                     const std::uint32_t logical = rt::plan_context_pages(32768);
                     const std::uint32_t low     = std::max(logical, concurrency);
@@ -904,7 +912,7 @@ void test_default_copy_window(const std::vector<Subject>& all) {
                           where + ": the start resolves the copy window by the family's rule");
                     if (copies) {
                         ++windows;
-                        check(start.draft_window == 15 &&
+                        check(start.draft_window == (tree ? 15U : o.speculative.draft_tokens) &&
                                   start_off.draft_window == o.speculative.draft_tokens,
                               where + ": the widest window of any batch is the tree's");
                         check(start.bytes > start_off.bytes && dry.workspace >= dry_off.workspace,
@@ -1026,6 +1034,14 @@ void test_proposal_bytes_only_when_drafting() {
           "DFlash: the head");
     check(weights(SpeculativeBackend::DFlash2, ProposalHead::Optimized) == facts.weight_bytes,
           "an asked-for head");
+    // Each drafter loads its own leading rows of it (qwen3_5 bind_proposal).
+    facts.proposal_mtp_bytes = facts.proposal_bytes / 2;
+    check(weights(SpeculativeBackend::Mtp, ProposalHead::Full) ==
+              without + facts.proposal_mtp_bytes,
+          "MTP: its rows of the head");
+    check(weights(SpeculativeBackend::DFlash, ProposalHead::Full) == facts.weight_bytes,
+          "DFlash: all of them");
+    check(weights(SpeculativeBackend::None, ProposalHead::Full) == without, "plain: none");
     // A head that does not serve MTP (revision 6's DFlash-only head) stays off an MTP plan.
     facts.proposal_serves_mtp = false;
     check(weights(SpeculativeBackend::Mtp, ProposalHead::Full) == without,
@@ -1719,9 +1735,114 @@ void test_dry_run_expert_file_layers() {
                   plan.expert_pinned_bytes == static_cast<std::uint64_t>(12.0 * kGiB),
               "the pinned prefix in layer order");
     }
+    // NVFP4 experts that share a tile of scales: a GiB of scales laid out anew is pinned beside the
+    // banks, unless the cache holds every expert.
+    {
+        auto shared            = facts;
+        shared.own_scale_bytes = static_cast<std::uint64_t>(1.0 * kGiB);
+        auto d                 = device;
+        d.host_pin_limit       = static_cast<std::uint64_t>(12.0 * kGiB);
+        const auto roomy       = rt::dry_run_plan(shared, d, o);
+        check(roomy.expert_file_layers == 0 &&
+                  roomy.expert_pinned_bytes == static_cast<std::uint64_t>(11.0 * kGiB),
+              "the scales laid out anew are counted beside the banks");
+        d.host_pin_limit = static_cast<std::uint64_t>(10.5 * kGiB);
+        check(rt::dry_run_plan(shared, d, o).expert_file_layers > 0 &&
+                  rt::dry_run_plan(facts, d, o).expert_file_layers == 0,
+              "a host that pins the banks alone does not hold them too");
+        auto whole             = o;
+        whole.expert_cache_mib = 10 * 1024;
+        check(rt::dry_run_plan(shared, d, whole).expert_file_layers == 0,
+              "a cache of every expert lays out none");
+    }
     o.expert_offload = ExpertOffload::Off;
     check(rt::dry_run_plan(facts, device, o).expert_bank_layers == 0,
           "without offload no bank is placed on the host");
+}
+
+// 18 GiB of experts in 40 layers beside 2 GiB of other weights, on a 16 GB board.
+std::pair<rt::PlanModelFacts, rt::PlanDeviceFacts> experts_past_the_board() {
+    rt::PlanDeviceFacts device;
+    device.name                   = "RTX 5070 Ti";
+    device.total_bytes            = rt::plan_board_total_bytes(16);
+    device.compute_capability     = 120;
+    device.free_bytes             = static_cast<std::uint64_t>(15.4 * kGiB);
+    rt::PlanModelFacts facts      = pr::plan_facts_of_gguf_metadata(qwen27b_gguf(), 0).model;
+    facts.weight_bytes            = static_cast<std::uint64_t>(20.0 * kGiB);
+    facts.routed_expert_bytes     = static_cast<std::uint64_t>(18.0 * kGiB);
+    facts.expert_layers           = {rt::PlanExpertLayers{}};
+    facts.expert_layers[0].layers = 40;
+    facts.expert_layers[0].bytes  = facts.routed_expert_bytes;
+    return {facts, device};
+}
+
+// An automatic cache of experts leaves the pool a full request a lane: with one for four, the pool
+// rule dropped a drafter whose tokens cost the cache next to nothing.
+void test_dry_run_expert_cache_leaves_lanes() {
+    const auto [facts, device]    = experts_past_the_board();
+    std::uint32_t before          = 0;
+    for (const std::uint32_t lanes : {4U, 1U}) {
+        EngineOptions o =
+            pr::launch_options({.max_context = 16384, .max_concurrency = lanes, .spec = "none"})
+                .options;
+        o.expert_offload = ExpertOffload::Auto;
+        const auto plan  = rt::dry_run_plan(facts, device, o);
+        check(plan.fits && plan.expert_cache_mib && *plan.expert_cache_mib > 1024 &&
+                  plan.ladder[plan.rung].rung.kv_pages * 64 >= lanes * 16384,
+              std::to_string(lanes) + " lanes: a pool of a full request each beside the cache");
+        check(plan.expert_cache_mib.value_or(0) > before, "fewer lanes leave the cache more");
+        before = plan.expert_cache_mib.value_or(0);
+    }
+}
+
+// A board with room for every expert holds them all, to the last byte of a MiB begun, and no
+// staging; where the CPU takes misses or the host cannot pin the banks the staging stays.
+void test_dry_run_expert_cache_holds_all() {
+    auto [facts, device] = experts_past_the_board();
+    device.free_bytes    = static_cast<std::uint64_t>(23.4 * kGiB);
+    device.total_bytes   = rt::plan_board_total_bytes(24);
+    facts.routed_expert_bytes += 40;
+    facts.weight_bytes += 40;
+    facts.expert_layers[0].bytes = facts.routed_expert_bytes;
+    EngineOptions o =
+        pr::launch_options({.max_context = 16384, .max_concurrency = 1, .spec = "none"}).options;
+    o.expert_offload = ExpertOffload::Auto;
+    const auto whole = rt::dry_run_plan(facts, device, o);
+    check(whole.fits && whole.expert_cache_mib == 18U * 1024 + 1 &&
+              whole.weight_bytes == facts.weight_bytes,
+          "every expert held: the plan of the model without an offload");
+    o.expert_cpu          = true;
+    const auto cpu        = rt::dry_run_plan(facts, device, o);
+    o.expert_cpu          = false;
+    device.host_pin_limit = static_cast<std::uint64_t>(6.0 * kGiB);
+    const auto in_file    = rt::dry_run_plan(facts, device, o);
+    check(cpu.weight_bytes > facts.weight_bytes && in_file.weight_bytes > facts.weight_bytes,
+          "a cache whose misses go elsewhere keeps its staging");
+}
+
+// A wider prompt call under the expert offload: beside a cache of a given size it is taken only
+// where the context, the pool and the cached states stay.
+void test_dry_run_expert_width() {
+    const auto [facts, device] = experts_past_the_board();
+    const auto plan_at = [&](std::uint32_t chunk, ExpertOffload offload, std::uint32_t mib) {
+        EngineOptions o =
+            pr::launch_options({.max_context = 32768, .max_concurrency = 1, .spec = "none"})
+                .options;
+        o.prefill_chunk           = chunk;
+        o.prefill_chunk_automatic = true;
+        o.expert_offload          = offload;
+        o.expert_cache_mib        = mib;
+        return rt::dry_run_plan(facts, device, o);
+    };
+    const auto own           = plan_at(4096, ExpertOffload::Auto, 0);
+    const std::uint32_t full = *own.expert_cache_mib;
+    const auto roomy         = plan_at(4096, ExpertOffload::Fixed, full / 2);
+    check(rt::plan_width_holds(roomy, 4096, roomy) && !rt::plan_width_holds(roomy, 8192, roomy) &&
+              rt::plan_width_holds(plan_at(8192, ExpertOffload::Fixed, full / 2), 8192, roomy),
+          "beside half the cache a wider call finds its workspace");
+    const auto tight = plan_at(4096, ExpertOffload::Fixed, full + 256);
+    check(!rt::plan_width_holds(plan_at(32768, ExpertOffload::Fixed, full + 256), 32768, tight),
+          "a cache that fills the card leaves none for the widest");
 }
 
 void test_fits_instead() {
@@ -1964,6 +2085,83 @@ void test_estimate_rings_copy_round(const std::vector<Subject>& all) {
     check(checked > 0, "a sliding-window family with MTP was checked");
 }
 
+// The launch windows of a start fit its decode frame, for every family, with the copy window off
+// and on: a Program lays each of them out in it as it starts (ProgramImpl). The copy window is the
+// widest of all, so its frame hid one whose steps were as few as its columns: Gemma 4 did not start
+// with
+// --ngram-draft-tokens 0 once its chains drafted deeper than their launches verify (#2275).
+void test_windows_fit_the_frame(const std::vector<Subject>& all) {
+    std::size_t deeper = 0; // windows whose chains draft deeper than they verify, copies off
+    for (const Subject& s : all) {
+        for (const SpeculativeBackend spec : s.spec) {
+            if (spec == SpeculativeBackend::None) { continue; }
+            for (const std::uint32_t concurrency : {1U, 2U, 4U, 8U}) {
+                for (const std::uint32_t copied :
+                     {0U, ninferno::SpeculativeOptions::kCopyWindowAuto}) {
+                    EngineOptions o = options_of(concurrency, spec, s.kv.front(), s.rings.front(),
+                                                 s.recurrent ? RecurrentStateStorage::FP16
+                                                             : RecurrentStateStorage::FP32);
+                    o.max_context   = 4096;
+                    o.prefill_chunk = 1024;
+                    o.context_cache.device_state_slots = 0;
+                    o.speculative.ngram_draft_tokens   = copied;
+                    // Chains that stop themselves, where the family's do (resolve_windows): the
+                    // fewer rows a launch has, the deeper, so the widest launch has room for a
+                    // chain of one row's depth only where the frame counts its steps.
+                    for (std::uint32_t rows = 1; rows <= concurrency; ++rows) {
+                        o.speculative.sure_chains.push_back({.rows  = rows,
+                                                             .most  = rows <= 2   ? 9U
+                                                                      : rows <= 4 ? 5U
+                                                                                  : 3U,
+                                                             .floor = 0.5F});
+                    }
+                    const detail::ShapeExecution model(s.family);
+                    auto planner     = detail::make_sequence_planner_impl(model, o, 0, false);
+                    const auto pages = std::max(rt::plan_context_pages(4096), concurrency);
+                    const auto plan =
+                        detail::finalize_sequence_plan_impl(std::move(planner), pages);
+                    // Addresses alone: nothing is read or written there.
+                    const ninferno::DeviceSpan nowhere{
+                        reinterpret_cast<void*>(std::uintptr_t{1} << 40U),
+                        plan->device_reservation_bytes};
+                    const m::qwen3_5::RoundState io(nowhere, plan->persistent.round);
+                    for (std::size_t w = 0; w < plan->launch_windows.size(); ++w) {
+                        const auto& shape = plan->launch_window_shapes[w];
+                        const auto drafts = plan->launch_windows[w];
+                        const auto rows   = static_cast<std::uint32_t>(
+                            std::max(std::bit_width(plan->launch_window_batches[w]), 1));
+                        const std::string where = s.name + " C" + std::to_string(concurrency) +
+                                                  " copies " + (copied == 0 ? "off" : "auto") +
+                                                  ", window of " + std::to_string(drafts) +
+                                                  " drafts and " + std::to_string(rows) + " rows";
+                        try {
+                            if (io.mtp_decode) {
+                                const std::uint32_t depth = detail::deepest_chain(
+                                    plan->sure_chains,
+                                    shape.alone ? 1U
+                                                : detail::launch_window_depth(
+                                                      plan->launch_window_shapes, w),
+                                    shape.alone, rows);
+                                deeper += copied == 0 && depth > drafts ? 1 : 0;
+                                (void)io.mtp_decode->laid_out(rows, drafts, depth);
+                            }
+                            if (io.dflash_decode) {
+                                const std::uint32_t chain =
+                                    shape.alone ? 0U : detail::window_chain(shape);
+                                (void)io.dflash_decode->laid_out(
+                                    rows, drafts, chain, (shape.copies ? drafts : chain) + 1U);
+                            }
+                        } catch (const std::exception& error) {
+                            check(false, where + ": " + error.what());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check(deeper != 0, "chains that draft deeper than their launch verifies are covered");
+}
+
 int main() {
     const std::vector<Subject> all = subjects();
     test_attention_width();
@@ -1972,6 +2170,7 @@ int main() {
     test_kv_rows_int8(all);
     test_frame_columns();
     test_default_copy_window(all);
+    test_windows_fit_the_frame(all);
     test_estimate_rings_copy_round(all);
     test_what_the_estimate_missed();
     test_dry_run_basis();
@@ -1979,6 +2178,9 @@ int main() {
     test_dry_run_forced_host_table();
     test_dry_run_host_ram_short();
     test_dry_run_expert_file_layers();
+    test_dry_run_expert_cache_leaves_lanes();
+    test_dry_run_expert_cache_holds_all();
+    test_dry_run_expert_width();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
     test_default_proposal_possible();

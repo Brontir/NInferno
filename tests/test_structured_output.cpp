@@ -9,6 +9,10 @@
 
 #include <nlohmann/json.hpp>
 
+#if defined(__GLIBC__)
+#    include <pthread.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <mutex>
@@ -395,6 +399,32 @@ void cancel_contract() {
         if (!freed && code != "constraint_compiler_busy") { check(false, "unexpected: " + code); }
     }
     check(freed, "the cancelled orphan released its slot to the waiting request");
+}
+
+// A request given up while its grammar compiles, or while it waits for a slot, stops waiting at
+// once and not at the time limit (#1769).
+void given_up_contract() {
+    Gate gate;
+    CompilerOptions options = gated_options(gate);
+    options.compile_timeout = std::chrono::seconds(20);
+    const ConstraintCompiler compiler(large_vocabulary(), options);
+    const auto given_up = [&](const OutputConstraintSpec& spec) {
+        const auto started = std::chrono::steady_clock::now();
+        const auto waited  = [&] { return std::chrono::steady_clock::now() - started; };
+        try {
+            (void)compiler.compile(spec, [&] { return waited() > std::chrono::milliseconds(100); });
+        } catch (const ninferno::RequestError& error) {
+            return error.kind() == ninferno::RequestErrorKind::Cancelled &&
+                   waited() < std::chrono::seconds(5);
+        }
+        return false;
+    };
+    check(given_up(pattern_spec(kSlowPattern)), "a request given up waits for its grammar");
+    OutputConstraintSpec simple;
+    simple.kind = OutputConstraintKind::JsonObject;
+    check(given_up(simple), "a request given up waits for a compiler slot");
+    gate.release();
+    check(expect_error(compiler, simple) == "accepted", "the next request finds a slot");
 }
 
 // A compile that overruns the timeout is not thrown away: it finishes in the background and the
@@ -1456,7 +1486,7 @@ void tool_parameters_contract() {
           "a combinator root is left to its branches");
 }
 
-// Two vendored xgrammar fixes. An optional regex group admits its tail only after its head
+// Vendored xgrammar fixes. An optional regex group admits its tail only after its head
 // (xgrammar #1032). The token trie keeps a token under another only when that one is its prefix:
 // a vocabulary sorted "ab", "cab" with nothing between had "cab" masked with the rejected "ab"
 // (xgrammar #1006).
@@ -1505,17 +1535,265 @@ void xgrammar_fixes_contract(const ConstraintCompiler& compiler) {
     request.fill_round({}, row.data(), row.size());
     check(allowed(row.data(), 1) && !allowed(row.data(), 0),
           "a token containing a rejected token (not as its prefix) is admitted");
+
+    // A token that ends in a UTF-8 lead no character of the following class can have: the mask
+    // must not admit what the matcher refuses (xgrammar #1207).
+    GrammarVocabulary overlong;
+    overlong.token_domain   = 5;
+    overlong.token_bytes    = {"<", "a\xE0", "a\n", "a>", "<|im_end|>"};
+    overlong.special        = {false, false, false, false, true};
+    overlong.stop_token_ids = {4};
+    const ConstraintCompiler leads(overlong);
+    grammar.definition = "root ::= \"<\" r [ \\n]* \">\"\nr ::= \"a\"";
+    RequestConstraint led(leads.compile(grammar), false);
+    const TokenId open[] = {0};
+    led.commit(open);
+    row.assign(led.mask_words(), 0U);
+    led.fill_round({}, row.data(), row.size());
+    check(!allowed(row.data(), 1) && allowed(row.data(), 2) && allowed(row.data(), 3),
+          "a token ending in an overlong UTF-8 lead is not admitted");
+}
+
+// The rules a counted string expands to end one another, and one closing quote follows them all:
+// they get it as their lookahead, so the tokens that reach past the end of the string are settled
+// at compile time and not listed, per state, for a check at run time.
+void counted_string_lookahead_contract() {
+    // The words eight times over: 24 letters, more than the last 23 states have room for.
+    GrammarVocabulary words = large_vocabulary();
+    for (std::size_t token = kDomain; token < words.token_bytes.size(); ++token) {
+        const std::string word = words.token_bytes[token];
+        for (int copy = 0; copy < 7; ++copy) { words.token_bytes[token] += word; }
+    }
+    const ConstraintCompiler compiler(std::move(words));
+    const auto compiled =
+        compiler.compile(schema_spec(Json{{"type", "string"}, {"maxLength", 100}}));
+    // A state that lists the 17,576 words costs 70 KB, one with a mask 2 KB.
+    const std::size_t bytes = ninferno::structured::memory_bytes(*compiled);
+    check(bytes < 100U * 8192U, "a counted string's states list the tokens to check: " +
+                                    std::to_string(bytes) + " bytes");
+}
+
+// Strings of different length bounds share the states of their expansion: a schema of twenty costs
+// about the token masks of one (each mask is a walk over the vocabulary, and twenty times the masks
+// ran past the compile timeout on a real one). The bounds hold all the same.
+void length_bounds_contract() {
+    using Bounds = std::vector<std::pair<int, int>>; // the least and the most; most -1: none
+    std::atomic<int> checkpoints{0};
+    CompilerOptions options;
+    options.checkpoint_hook = [&checkpoints] { ++checkpoints; };
+    const ConstraintCompiler compiler(vocabulary(), options);
+    const auto compile = [&](const Bounds& bounds) {
+        Json schema = Json::parse(
+            R"({"type":"object","properties":{},"required":[],"additionalProperties":false})");
+        for (std::size_t index = 0; index < bounds.size(); ++index) {
+            Json property = {{"type", "string"}, {"minLength", bounds[index].first}};
+            if (bounds[index].second != -1) { property["maxLength"] = bounds[index].second; }
+            schema["properties"]["p" + std::to_string(index)] = std::move(property);
+            schema["required"].push_back("p" + std::to_string(index));
+        }
+        return compiler.compile(schema_spec(schema));
+    };
+    // A checkpoint is one token mask or one rule.
+    const auto cost = [&](const Bounds& bounds) {
+        const int before = checkpoints;
+        (void)compile(bounds);
+        return checkpoints - before;
+    };
+    const int one = cost({{0, 1000}});
+    Bounds longer, shorter;
+    for (int index = 0; index < 20; ++index) {
+        longer.emplace_back(0, 200 + 37 * index);
+        shorter.emplace_back(0, 40 + 3 * index);
+    }
+    for (const Bounds& twenty : {longer, shorter}) {
+        const int spent = cost(twenty);
+        check(spent < one * 3 / 2, "twenty length bounds take " + std::to_string(spent) +
+                                       " checkpoints, one takes " + std::to_string(one));
+    }
+
+    const Bounds bounds = {{0, 1},     {0, 127},   {0, 128},   {0, 129},   {0, 300},   {1, 127},
+                           {1, 200},   {5, 9},     {5, 5},     {100, 130}, {127, 128}, {128, 128},
+                           {128, 129}, {129, 400}, {200, 200}, {3, -1},    {140, -1}};
+    const auto compiled = compile(bounds);
+    const auto admitted = [&](std::size_t property, int length) {
+        std::string text = "{";
+        for (std::size_t index = 0; index < bounds.size(); ++index) {
+            const int count = index == property ? length : bounds[index].first;
+            text += (index == 0 ? "\"p" : ",\"p") + std::to_string(index) + "\":\"" +
+                    std::string(static_cast<std::size_t>(count), 'x') + "\"";
+        }
+        return admits(compiled, text + "}");
+    };
+    for (std::size_t index = 0; index < bounds.size(); ++index) {
+        const auto [least, most] = bounds[index];
+        const std::string label =
+            "length bounds " + std::to_string(least) + ".." + std::to_string(most) + ": ";
+        check(admitted(index, least), label + "the least");
+        check(least == 0 || !admitted(index, least - 1), label + "one less");
+        check(admitted(index, most == -1 ? least + 400 : most), label + "the most");
+        check(most == -1 || !admitted(index, most + 1), label + "one more");
+    }
+}
+
+// A reference is a URI: Pydantic writes the one to a generic's definition "Id<string>"
+// percent-encoded.
+void encoded_reference_contract(const ConstraintCompiler& compiler) {
+    const Json schema = Json::parse(R"({"$defs":{"Id<string>":{"type":"string","maxLength":3},
+        "50%":{"type":"integer"}},"type":"object","properties":{
+        "a":{"$ref":"#/$defs/Id%3Cstring%3E"},"b":{"$ref":"#/$defs/Id<string>"},
+        "c":{"type":"string","$ref":"#/$defs/Id%3cstring%3e"},"d":{"$ref":"#/$defs/50%25"}},
+        "required":["a","b","c","d"],"additionalProperties":false})");
+    const std::string code = expect_error(compiler, schema_spec(schema));
+    check(code == "accepted", "a percent-encoded $ref: " + code);
+    if (code != "accepted") { return; }
+    const auto compiled = compiler.compile(schema_spec(schema));
+    check(admits(compiled, R"({"a":"abc","b":"x","c":"y","d":5})") &&
+              !admits(compiled, R"({"a":"abcd","b":"x","c":"y","d":5})") &&
+              !admits(compiled, R"({"a":1,"b":"x","c":"y","d":5})"),
+          "a percent-encoded $ref holds the output to its target");
+    // A strict tool's schema is normalized more than once.
+    const Json once = normalize_supported_json_schema(schema);
+    check(normalize_supported_json_schema(once) == once,
+          "decoded references are not decoded again");
+    for (const char* dangling : {"#/$defs/Id%3Cint%3E", "#/$defs/Id%3Cstring%3", "#/$defs/50%zz"}) {
+        Json broken                       = schema;
+        broken["properties"]["a"]["$ref"] = dangling;
+        check(expect_error(compiler, schema_spec(broken)) == "unsupported_schema",
+              std::string("dangling $ref ") + dangling);
+    }
+}
+
+// Definitions that nest as deep as their bytes allow, on the 1 MiB of stack a thread has on
+// Windows: each is compiled or refused, and the process goes on. References and allOf nest nothing
+// in the JSON, so no limit on the document's own depth meets them.
+void deep_definitions_contract() {
+#if defined(__GLIBC__)
+    constexpr std::size_t kStackBytes = std::size_t{1} << 20U;
+    pthread_attr_t before;
+    pthread_getattr_default_np(&before);
+    pthread_attr_t small = before;
+    std::size_t bytes    = 0;
+    pthread_attr_getstacksize(&before, &bytes);
+    pthread_attr_setstacksize(&small, std::min(bytes, kStackBytes));
+    pthread_setattr_default_np(&small);
+#endif
+    const ConstraintCompiler compiler(vocabulary()); // its threads have that stack too
+    // `count` definitions, each `link` of the next one.
+    const auto chain = [](std::size_t count, const auto& link) {
+        Json schema = {{"$ref", "#/$defs/0"}, {"$defs", Json::object()}};
+        for (std::size_t i = 0; i < count; ++i) {
+            schema["$defs"][std::to_string(i)] =
+                link(Json{{"$ref", "#/$defs/" + std::to_string(i + 1)}});
+        }
+        schema["$defs"][std::to_string(count)] = {{"type", "null"}};
+        return schema_spec(schema);
+    };
+    const auto same  = [](Json next) { return next; };
+    const auto all   = [](Json next) { return Json{{"allOf", Json::array({std::move(next)})}}; };
+    const auto any   = [](Json next) { return Json{{"anyOf", Json::array({std::move(next)})}}; };
+    const auto array = [](Json next) {
+        return Json{{"type", "array"}, {"items", std::move(next)}};
+    };
+    const auto object = [](Json next) {
+        return Json{{"type", "object"}, {"properties", {{"a", std::move(next)}}}};
+    };
+    const auto chains = [&](std::size_t shallow, std::size_t deep, const auto& link,
+                            const std::string& name) {
+        check(expect_error(compiler, chain(shallow, link)) == "accepted",
+              std::to_string(shallow) + " chained references of " + name);
+        check(expect_error(compiler, chain(deep, link)) == "invalid_schema",
+              std::to_string(deep) + " chained references of " + name);
+    };
+    chains(200, 7000, same, "nothing else");
+    chains(100, 5000, all, "allOf");
+    chains(100, 4500, any, "anyOf");
+    chains(100, 4000, array, "arrays");
+    chains(100, 3000, object, "objects");
+    // One type that holds itself is a single level.
+    check(expect_error(compiler, schema_spec(Json::parse(
+                                     R"({"$defs":{"T":{"type":"object","properties":{"left":
+        {"$ref":"#/$defs/T"},"right":{"$ref":"#/$defs/T"}}}},"$ref":"#/$defs/T"})"))) == "accepted",
+          "a recursive type");
+
+    // The other keys an object admits are spelled around the names it has, byte by byte.
+    const auto named = [&](std::size_t bytes, bool open) {
+        return expect_error(
+            compiler, schema_spec({{"type", "object"},
+                                   {"properties", {{std::string(bytes, 'n'), {{"type", "null"}}}}},
+                                   {"additionalProperties", open}}));
+    };
+    check(named(250, true) == "accepted", "a property name of 250 bytes");
+    check(named(1000, true) == "invalid_schema", "one of 1,000 bytes beside other keys");
+    check(named(200000, true) == "invalid_schema", "one of 200,000 bytes beside other keys");
+    check(named(4000, false) == "accepted", "one of 4,000 bytes alone");
+
+    const auto repeated = [](std::string_view text, std::size_t count) {
+        std::string out;
+        for (std::size_t i = 0; i < count; ++i) { out += text; }
+        return out;
+    };
+
+    // A pattern too deep for an automaton is written out as rules, as far as those nest.
+    struct Pattern {
+        std::string text;
+        bool accepted;
+    };
+
+    for (const auto& [text, accepted] :
+         {Pattern{repeated("(", 150) + "a" + repeated(")", 150), true},
+          Pattern{repeated("(", 900) + "a" + repeated(")", 900), true},
+          Pattern{repeated("(", 60000) + "a" + repeated(")", 60000), false},
+          Pattern{repeated("(b|", 60000) + "a" + repeated(")", 60000), false},
+          Pattern{repeated("(", 40000) + "a" + repeated(")*", 40000), false}}) {
+        const std::string label =
+            "a pattern of " + std::to_string(text.size()) + " bytes, " + text.substr(0, 6) + "...";
+        OutputConstraintSpec regex;
+        regex.kind       = OutputConstraintKind::Regex;
+        regex.definition = text;
+        check((expect_error(compiler, regex) == "accepted") == accepted, "regex: " + label);
+        check((expect_error(compiler, schema_spec({{"type", "string"}, {"pattern", text}})) ==
+               "accepted") == accepted,
+              "string: " + label);
+        check((expect_error(compiler,
+                            schema_spec({{"type", "object"},
+                                         {"patternProperties", {{text, {{"type", "null"}}}}}})) ==
+               "accepted") == accepted,
+              "key: " + label);
+    }
+    // Quantifiers of a quantifier nest too, without a bracket.
+    for (const char* quantifier : {"*", "{1}"}) {
+        (void)expect_error(compiler, schema_spec({{"type", "string"},
+                                                  {"pattern", "a" + repeated(quantifier, 5000)}}));
+    }
+    // A client's grammar whose rules name one another in a row nests nothing.
+    OutputConstraintSpec rules;
+    rules.kind       = OutputConstraintKind::Grammar;
+    rules.definition = "root ::= r0\n";
+    for (int i = 0; i < 13000; ++i) {
+        rules.definition += "r" + std::to_string(i) + "::=r" + std::to_string(i + 1) + "\n";
+    }
+    rules.definition += "r13000::=\"a\"\n";
+    check(expect_error(compiler, rules) == "accepted", "13,000 rules in a row");
+#if defined(__GLIBC__)
+    pthread_setattr_default_np(&before);
+    pthread_attr_destroy(&before);
+#endif
 }
 
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
+    counted_string_lookahead_contract();
+    length_bounds_contract();
+    deep_definitions_contract();
+    encoded_reference_contract(compiler);
     tool_parameters_contract();
     integer_digit_bound_contract(compiler);
     schema_policy_contract();
     compile_error_contract(compiler);
     busy_contract();
     cancel_contract();
+    given_up_contract();
     orphan_result_contract();
     runtime_cap_contract();
     json_walk_contract(compiler);

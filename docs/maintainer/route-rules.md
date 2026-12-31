@@ -7,7 +7,7 @@ branch's gate and its rules, the Turing and Volta rules), `w4a8_ws_wins` and its
 `kVecRuleMaxTokens` (its generation caps are `format_rules.h` rows, below) and the R8 and
 vector verify edges, the speed profile's width bands (`kRmmaMidMinTokens`, `kTiledSpeedMinTokens`,
 `kStagedSpeedMinTokens`, `kW4a8WideMinTokens`, `kSpeedFill`), the literals inside
-`heuristic_rmma` (its speed ladder included), `rmma_k_split_fit`, `rmma_wide_rule`, `heuristic_w4a8`, `heuristic_w4a4`, `staged_speed_route`,
+`heuristic_rmma` (its speed ladder included), `rmma_k_split_fit`, `rmma_wide_rule`, `heuristic_w4a8`, `heuristic_w4a4`, `heuristic_fp8_block`, `staged_speed_route`,
 `tiled_speed_pays`, `nvfp4_tiled_route`, the two of a prompt's small BF16 matrices (`kFewRows`,
 `kStagedMinK`), the half-the-L2 rule for NVFP4 (`nvfp4_half_l2` in
 `route_authorities.cpp`, with its weight-bytes factor) and, in the same file, the R8 table's
@@ -425,7 +425,8 @@ A CTA asks the L2 for the next superblock of its weights while it multiplies one
 takes longer to bring a superblock to every SM than the products take: a call of two units a row or fewer
 and a matrix that gives every SM four superblocks or more. It is on for those on sm_89 alone, in the
 formats that gain by it (`kAhead` of their codec). All such calls of up to 128 tokens on an RTX 4060 Ti,
-4070 Ti, 4070 Ti SUPER and 4090, their times together with it against without, and the range of a call:
+4070 Ti, 4070 Ti SUPER and 4090, their times together with it against without, and the range of a call
+(IQ3_XXS and IQ3_S with their decode before DECISIONS 309):
 
 | Q6_K | Q5_K | Q4_K | Q3_K | IQ3_XXS | IQ3_S | Q2_K | IQ4_NL | Q4_0 | IQ4_XS | Q8_0 |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

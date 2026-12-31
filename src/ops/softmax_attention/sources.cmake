@@ -13,6 +13,7 @@ ninferno_target_sources(ninferno_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/kv_move.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/narrow.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/gemma4/side_decode.cu"
   "${CMAKE_CURRENT_LIST_DIR}/gemma4/volta_decode.cu"
 )
 ninferno_target_sources(ninferno_ops_non_rdc PRIVATE

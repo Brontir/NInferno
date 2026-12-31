@@ -2,7 +2,9 @@
 
 #include "core/device_class.h"
 #include "core/per_device.h"
+#include "models/common/verify_head.h"
 #include "models/qwen3_5/program/planning/sequence_bytes.h"
+#include "core/paged_kv_cache.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 #include "runtime/engine/kv_capacity.h"
 
@@ -121,7 +123,7 @@ HostTierSpec resolve_host_tier_spec(const ContextCacheOptions& cache, std::uint3
 PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                    bool host_states_configured, std::uint64_t class_reserve, std::uint64_t warm_up,
                    std::uint32_t experts, std::uint32_t experts_per_token,
-                   std::string_view model_type) {
+                   std::string_view model_type, std::uint32_t ring_pages) {
     PlanAxes axes;
     axes.context_ceiling    = plan_context_ceiling(options, native_context);
     axes.context_automatic  = options.max_context_automatic;
@@ -145,6 +147,9 @@ PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
     axes.class_reserve      = class_reserve;
     axes.warm_up            = warm_up;
     axes.round_tokens       = plan_round_tokens(options.speculative);
+    axes.whole_ring_pages   = options.kv_lease_window != 0 ? ring_pages : 0U;
+    axes.ring_pages_pinned  = ring_pages != 0 ? options.ring_pages : 0U;
+    axes.dense              = experts == 0;
     return axes;
 }
 
@@ -185,7 +190,11 @@ PlanLadderInputs plan_ladder_inputs(const PlanAxes& axes, std::uint32_t concurre
         // One stream at a time: a wider automatic chunk stalls no other stream's decode (#1483).
         .widest_chunk = !chunk_pinned && concurrency == 1 ? axes.widest_chunk : 0U,
         // The served ladder alone: the advice's name the longest context, at the narrowest chunk.
-        .narrowed_from = pins ? axes.narrowed_from : 0U,
+        .narrowed_from     = pins ? axes.narrowed_from : 0U,
+        .whole_ring_pages  = axes.whole_ring_pages,
+        .ring_pages_pinned = axes.ring_pages_pinned,
+        .dense             = axes.dense,
+        .drafts            = axes.round_tokens > 1,
         // A class reserve beside the pool (a discrete fact: the driver model, the display, an
         // integrated GPU): the survival range then has its rungs without it.
         .class_reserve = margins.reserve > margins.base,
@@ -396,8 +405,18 @@ PlanRungBytes plan_rung_estimate(const PlanModelFacts& model, const PlanRung& ru
                 ? std::max<std::uint64_t>(std::min<std::uint64_t>(widest, model.state.ring_call),
                                           round)
                 : widest;
-        const std::uint64_t rows = model.window + ring_call - 1;
-        out.rings = sequences * rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
+        std::uint64_t rows = sequences * (model.window + ring_call - 1);
+        if (model.state.family == models::StateFamily::Gemma4) { // its rings lie in pages
+            const auto pages = models::qwen3_5::detail::ring_pages(
+                static_cast<std::uint32_t>(model.window), static_cast<std::uint32_t>(ring_call),
+                static_cast<std::uint32_t>(chunk), static_cast<std::uint32_t>(rung.max_context));
+            rows = std::uint64_t{models::qwen3_5::detail::ring_pool_pages(
+                       pages.capacity, model.state.ring_call != 0 ? rung.ring_pages : 0U,
+                       static_cast<std::uint32_t>(sequences))} *
+                       static_cast<std::uint64_t>(kPagedKVPageSize) +
+                   std::uint64_t{pages.spare_pages} * static_cast<std::uint64_t>(kPagedKVPageSize);
+        }
+        out.rings = rows * plan_ring_bytes_per_token(model, options.sliding_kv_cache);
     }
     out.workspace = plan_workspace_estimate(model, rung, options, concurrency, nullptr,
                                             &out.workspace_basis);
@@ -583,13 +602,14 @@ PlanRungBytes laid_out_rung(const PlanModelFacts& model, const PlanRung& rung,
     // The options a start plans this rung with (construct_or_plan, planned_at), its launch windows
     // resolved by the family's rule as the start's planner resolves them
     // (sequence_planning_inputs).
-    const bool copy_rounds                   = detail::family_copy_rounds(model.state.family);
+    const models::CopyRounds copy_rounds     = detail::family_copy_rounds(model.state.family);
     const bool side_drafts                   = detail::family_side_drafts(model.state.family);
     EngineOptions planned                    = options;
     planned.max_context                      = rung.max_context;
     planned.max_concurrency                  = concurrency;
     planned.prefill_chunk                    = rung.prefill_chunk;
     planned.context_cache.device_state_slots = rung.cached_states;
+    planned.ring_pages                       = rung.ring_pages;
     planned.speculative = detail::resolve_windows(planned, copy_rounds, side_drafts);
     const detail::SequencePlanningInputs inputs =
         detail::sequence_planning_inputs(planned, copy_rounds, 0, false, side_drafts);
@@ -724,8 +744,9 @@ std::vector<SideDrafts> planned_side_drafts(const PlanModelFacts& model,
         detail::resolve_windows(options, detail::family_copy_rounds(model.state.family),
                                 detail::family_side_drafts(model.state.family));
     const auto shapes  = detail::launch_window_shapes(speculative, options.max_concurrency);
-    const auto batches = detail::launch_window_batches(
-        shapes, speculative.load, options.max_concurrency, options.max_concurrency);
+    const auto batches =
+        detail::launch_window_batches(shapes, speculative.load, options.max_concurrency,
+                                      options.max_concurrency, speculative.sure_chains);
     std::vector<SideDrafts> out;
     for (std::size_t i = 0; i < shapes.size(); ++i) {
         for (std::uint32_t rows = 1; rows <= options.max_concurrency; ++rows) {
@@ -768,7 +789,8 @@ PlanModelFacts ladder_facts(const PlanModelFacts& model) {
     out.params = out.weight_elements = 0;
     out.weight_bytes = out.drafter_bytes = out.mtp_bytes = out.own_drafter_bytes = 0;
     out.weight_basis                                                             = {};
-    out.proposal_bytes = out.head_bytes = out.embedding_bytes = out.token_table_bytes = 0;
+    out.proposal_bytes = out.proposal_mtp_bytes = out.proposal_dflash_bytes = 0;
+    out.head_bytes = out.embedding_bytes = out.token_table_bytes = 0;
     out.proposal_serves_mtp = out.proposal_serves_dflash = out.proposal_serves_dflash2 = false;
     out.routed_expert_bytes = out.mtp_routed_expert_bytes = 0;
     out.vision_bytes = out.host_table_bytes = out.gguf_data_offset = 0;
@@ -807,18 +829,20 @@ bool same_options(const std::vector<Bound>& a, const std::vector<Bound>& b) {
 
 bool same_options(const SpeculativeOptions& a, const SpeculativeOptions& b) {
     const auto& [backend, draft_tokens, request_draft_tokens, ngram_draft_tokens, ngram_min_match,
-                 side_draft_tokens, side_drafts, proposal_head, draft_width, drafter,
-                 acceptance_floor, step_down, load, context_limit, watchdog_window,
-                 watchdog_min_rounds, shared_trip_floor, decision_sources] = a;
+                 copy_costs, side_draft_tokens, side_drafts, stop_chains, sure_chains,
+                 proposal_head, draft_width, drafter, acceptance_floor, step_down, load,
+                 context_limit, watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                 decision_sources] = a;
     return std::tie(backend, draft_tokens, request_draft_tokens, ngram_draft_tokens,
-                    ngram_min_match, side_draft_tokens, side_drafts, proposal_head, draft_width,
-                    drafter, acceptance_floor, context_limit, watchdog_window, watchdog_min_rounds,
-                    shared_trip_floor, decision_sources) ==
+                    ngram_min_match, copy_costs, side_draft_tokens, side_drafts, stop_chains,
+                    sure_chains, proposal_head, draft_width, drafter, acceptance_floor,
+                    context_limit, watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                    decision_sources) ==
                std::tie(b.backend, b.draft_tokens, b.request_draft_tokens, b.ngram_draft_tokens,
-                        b.ngram_min_match, b.side_draft_tokens, b.side_drafts, b.proposal_head,
-                        b.draft_width, b.drafter, b.acceptance_floor, b.context_limit,
-                        b.watchdog_window, b.watchdog_min_rounds, b.shared_trip_floor,
-                        b.decision_sources) &&
+                        b.ngram_min_match, b.copy_costs, b.side_draft_tokens, b.side_drafts,
+                        b.stop_chains, b.sure_chains, b.proposal_head, b.draft_width, b.drafter,
+                        b.acceptance_floor, b.context_limit, b.watchdog_window,
+                        b.watchdog_min_rounds, b.shared_trip_floor, b.decision_sources) &&
            same_options(step_down, b.step_down) && same_options(load, b.load);
 }
 
@@ -1204,6 +1228,19 @@ std::shared_ptr<const Ladder> ladder_of(const PlanModelFacts& model, const Engin
 
 namespace {
 
+// The bytes of the bound a start may put beside the output head (models/common/verify_head.h):
+// under speculation, in the families whose verify reads one.
+std::uint64_t head_bound_bytes_of(const PlanModelFacts& model, const EngineOptions& options) {
+    const models::StateFamily family = model.state.family;
+    if (options.speculative.backend == SpeculativeBackend::None || model.head_format != "bf16" ||
+        (family != models::StateFamily::Qwen35 && family != models::StateFamily::Qwen4 &&
+         family != models::StateFamily::Gemma4)) {
+        return 0;
+    }
+    return models::verify_head_bound_bytes(QType::BF16, static_cast<std::int32_t>(model.head_rows),
+                                           static_cast<std::int32_t>(model.hidden));
+}
+
 DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFacts& device,
                                EngineOptions options) {
     // The registered queries sizing the rungs read the device class: `device`'s (#829).
@@ -1220,16 +1257,15 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     // speculation names).
     const SpeculativeBackend backend = options.speculative.backend;
     // The proposal head only when it drafts: asked for, or under a drafter it serves with no
-    // separate one in its place (product::model_draft_head).
+    // separate one in its place (product::model_draft_head), and then the rows that one reads.
+    const bool head = options.speculative.proposal_head == ProposalHead::Optimized ||
+                      (options.speculative.drafter.empty() && model.proposal_serves(backend));
     const std::uint64_t unloaded =
         (backend != SpeculativeBackend::Mtp ? model.mtp_bytes : 0) +
         (backend != SpeculativeBackend::DFlash && backend != SpeculativeBackend::DFlash2
              ? model.own_drafter_bytes
              : 0) +
-        (options.speculative.proposal_head == ProposalHead::Optimized ||
-                 (options.speculative.drafter.empty() && model.proposal_serves(backend))
-             ? 0
-             : model.proposal_bytes);
+        (model.proposal_bytes - (head ? model.proposal_loaded(backend) : 0));
     out.weight_bytes = (model.weight_bytes > unloaded ? model.weight_bytes - unloaded : 0) +
                        model.drafter_bytes + (options.enable_vision ? model.vision_bytes : 0);
     out.free_after_weights =
@@ -1243,6 +1279,10 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     out.kv_cache  = options.kv_cache;
     out.recurrent = options.recurrent_state;
     out.side_drafts = planned_side_drafts(model, options);
+    out.sure_chains = models::qwen3_5::detail::resolve_windows(
+                          options, models::qwen3_5::detail::family_copy_rounds(model.state.family),
+                          models::qwen3_5::detail::family_side_drafts(model.state.family))
+                          .sure_chains;
 
     // The bytes' basis: the family planner's byte functions when the facts name the state whole
     // (and, for a DFlash plan, its drafter's).
@@ -1291,7 +1331,8 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
     const DeviceClass card = plan_device_class(device);
     out.axes               = plan_axes(options, model.native_context, host_states, class_reserve,
                                        plan_warm_up_allowance(card, model.experts != 0), model.experts,
-                                       model.experts_used, model.model_type);
+                                       model.experts_used, model.model_type,
+                                       models::qwen3_5::detail::shared_ring_pages(model.state));
     out.margins            = plan_margins(out.axes);
 
     const GraphCard graphs{card.compute_capability(), card.sms};
@@ -1302,6 +1343,22 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
         served = ladder_of(model, options,
                            plan_ladder_inputs(out.axes, out.axes.concurrency, true, chunk_pinned),
                            out.margins, graphs, true, !out.axes.kv_automatic, family_planner);
+        const std::uint64_t bound = head_bound_bytes_of(model, options);
+        if (bound != 0 && bound < out.free_after_weights) {
+            const auto rung_in = [&](std::uint64_t bytes) {
+                const auto picked = served->select(bytes);
+                return picked && picked->reserve != PlanReserve::WarmUp
+                           ? std::optional<PlanRung>(picked->rung.rung)
+                           : std::nullopt;
+            };
+            const auto without = rung_in(out.free_after_weights);
+            const auto with    = rung_in(out.free_after_weights - bound);
+            if (plan_gives(bound, out.free_after_weights, without ? &*without : nullptr,
+                           with ? &*with : nullptr)) {
+                out.head_bound_bytes = bound;
+                out.free_after_weights -= bound;
+            }
+        }
         if (probed) {
             if (auto rung = served->select(out.free_after_weights)) {
                 out.fits    = true;
@@ -1384,6 +1441,10 @@ DryRunPlan dry_run_plan_placed(const PlanModelFacts& model, const PlanDeviceFact
 // than the rung's allowance (RTX 4070 Ti, Qwen4 UD-Q4_K_M, --max-concurrency 8: 608 MiB kept
 // against a 64 MiB allowance moved the plan from rung 133 to 164).
 constexpr std::uint32_t kExpertOffloadContext   = 32768;
+// The KV tokens the pool holds for each lane beside the cache: the longest request of the mix the
+// pool rule weighs a drafter by. With one full context for four lanes, the rule dropped the MTP
+// head of Qwen3.6 35B on an RTX 5070 Ti, whose KV of 16,384 tokens takes a hundredth of the card.
+constexpr std::uint32_t kExpertOffloadLaneTokens = 16384;
 constexpr std::uint64_t kExpertOffloadSlack     = std::uint64_t{256} << 20;
 constexpr std::uint64_t kExpertOffloadSlackLane = std::uint64_t{80} << 20;
 
@@ -1394,7 +1455,7 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
 // routed experts live in mapped host memory and the Device holds the expert cache and its staging
 // slots in their place. Returns the cache's bytes (0 without offload) and leaves `model` as the
 // Device holds it. The cache: expert_cache_mib under Fixed; under Auto what the plan leaves free
-// beside a rung of kExpertOffloadContext tokens.
+// beside a rung of kExpertOffloadContext tokens a request and kExpertOffloadLaneTokens a lane.
 std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts& device,
                                    const EngineOptions& options) {
     if (options.expert_offload == ExpertOffload::Off) { return 0; }
@@ -1403,6 +1464,7 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
     const std::uint64_t rest = model.weight_bytes - routed;
     // Staging (expert_cache.h, kExpertStagingSlots): a slot for each expert of the largest layer
     // (Qwen4-35B-A3B: 256, Gemma 4 26B-A4B: 128), that is one layer's bank, and the call tables.
+    // The trunk's: an MTP block with larger experts stages as many as fit (expert_cache.cpp).
     // Without the layers' facts (a split GGUF's part), Qwen4-35B-A3B's geometry: 41 x 256 experts.
     std::uint64_t bank = 256 * (routed / 10496 + 1536);
     if (!model.expert_layers.empty()) {
@@ -1433,13 +1495,21 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             probe.axes.context_ceiling != 0
                 ? std::min(kExpertOffloadContext, probe.axes.context_ceiling)
                 : kExpertOffloadContext;
+        const std::uint64_t lanes = static_cast<std::uint64_t>(plan_context_pages(
+                                        std::min(target, kExpertOffloadLaneTokens))) *
+                                    std::max(1U, probe.axes.concurrency);
         std::optional<std::uint64_t> needed;
-        for (const auto& r : probe.ladder) {
-            if (r.rung.survival || r.rung.max_context < target ||
-                r.rung.prefill_chunk < std::min(options.prefill_chunk, probe.axes.prefill_chunk)) {
-                continue;
+        // A pool pinned smaller has no rung with every lane's tokens: then any.
+        for (const std::uint64_t pool : {lanes, std::uint64_t{0}}) {
+            for (const auto& r : probe.ladder) {
+                if (r.rung.survival || r.rung.max_context < target || r.rung.kv_pages < pool ||
+                    r.rung.prefill_chunk <
+                        std::min(options.prefill_chunk, probe.axes.prefill_chunk)) {
+                    continue;
+                }
+                needed = needed ? std::min(*needed, r.needed) : r.needed;
             }
-            needed = needed ? std::min(*needed, r.needed) : r.needed;
+            if (needed) { break; }
         }
         const std::uint64_t slack =
             kExpertOffloadSlack + kExpertOffloadSlackLane * std::max(1U, options.max_concurrency);
@@ -1447,7 +1517,16 @@ std::uint64_t place_expert_offload(PlanModelFacts& model, const PlanDeviceFacts&
             cache = std::min(probe.free_after_weights - *needed - slack, routed);
         }
     }
-    model.weight_bytes = rest + cache + staging;
+    // With room for every expert no call is staged (ExpertCache::place_banks), so under Auto the
+    // staging's place counts for the last ones. Not where the CPU takes misses or the host cannot
+    // pin the banks: such a cache stages.
+    const std::optional<std::uint64_t> limit = device.host_pin_limit;
+    const bool whole                         = !options.expert_cpu &&
+                       (!limit || routed + model.host_table_bytes <= *limit) &&
+                       (cache == routed || (options.expert_offload == ExpertOffload::Auto &&
+                                            cache != 0 && cache + staging >= routed));
+    if (whole) { cache = routed; }
+    model.weight_bytes = rest + cache + (whole ? 0 : staging);
     // The MTP layer's routed experts left with the others: what an unloaded MTP takes off the
     // Device is its remaining bytes only.
     model.mtp_bytes = model.mtp_bytes > model.mtp_routed_expert_bytes
@@ -1508,8 +1587,9 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
 // Under expert offload, the routed layers' banks the host can pin (#1574): in layer order while
 // the pin limit, less the pinned host table and a bounce of the largest layer's bank, holds them;
 // the rest stay in the artifact's file. Without the layers' facts, Qwen4-35B-A3B's geometry (41
-// layers of the routed bytes).
-void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
+// layers of the routed bytes). `cache`: the expert cache's bytes. One that does not hold every
+// expert pins PlanModelFacts::own_scale_bytes too.
+void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model, std::uint64_t cache,
                         std::optional<std::uint64_t> limit) {
     const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
     if (routed == 0) { return; }
@@ -1528,30 +1608,42 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
     const std::uint64_t listed = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
     if (listed < routed) { layers.push_back(routed - listed); }
     const std::uint64_t largest = *std::max_element(layers.begin(), layers.end());
+    const std::uint64_t scales  = cache < routed ? model.own_scale_bytes : 0;
     out.expert_bank_layers      = static_cast<std::uint32_t>(layers.size());
     if (!limit) {
         for (const auto bytes : layers) { out.expert_pinned_bytes += bytes; }
+        out.expert_pinned_bytes += scales;
         return;
     }
     const std::uint64_t table = out.host_table_placement == "host" ? out.host_table_bytes : 0;
     const std::uint64_t all   = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
-    if (table + all <= *limit) {
-        out.expert_pinned_bytes = all;
+    if (table + all + scales <= *limit) {
+        out.expert_pinned_bytes = all + scales;
         return;
     }
     out.expert_fetch_bounce_bytes = largest;
-    const std::uint64_t budget =
-        *limit > table + largest ? *limit - table - largest : std::uint64_t{0};
+    const std::uint64_t beside    = table + scales + largest;
+    const std::uint64_t budget    = *limit > beside ? *limit - beside : std::uint64_t{0};
     std::uint32_t pinned = 0;
     for (const auto bytes : layers) {
         if (out.expert_pinned_bytes + bytes > budget) { break; }
         out.expert_pinned_bytes += bytes;
         ++pinned;
     }
+    out.expert_pinned_bytes += scales;
     out.expert_file_layers = out.expert_bank_layers - pinned;
 }
 
 } // namespace
+
+bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk, const DryRunPlan& plan) {
+    const DryRunRung* const at  = wide.chosen();
+    const DryRunRung* const own = plan.chosen();
+    return at != nullptr && own != nullptr && !at->rung.survival &&
+           at->rung.prefill_chunk == chunk && at->rung.max_context >= own->rung.max_context &&
+           at->rung.kv_pages >= own->rung.kv_pages &&
+           at->rung.cached_states >= own->rung.cached_states;
+}
 
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
                         EngineOptions options) {
@@ -1559,8 +1651,10 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
     const std::uint64_t cache = place_expert_offload(model, device, options);
     const bool offload        = options.expert_offload != ExpertOffload::Off;
     DryRunPlan out            = dry_run_plan_tables(model, device, std::move(options));
-    out.expert_cache_mib      = offload ? std::optional<std::uint32_t>(cache >> 20) : std::nullopt;
-    if (offload) { place_expert_banks(out, model_in, device.host_pin_limit); }
+    // Whole MiB, the last one begun too: a MiB short of every expert is one less in each layer.
+    constexpr std::uint64_t kMib = std::uint64_t{1} << 20;
+    if (offload) { out.expert_cache_mib = static_cast<std::uint32_t>((cache + kMib - 1) / kMib); }
+    if (offload) { place_expert_banks(out, model_in, cache, device.host_pin_limit); }
     return out;
 }
 } // namespace ninferno::runtime

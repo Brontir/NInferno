@@ -2,7 +2,9 @@
 #include "models/dense/model.h"
 
 #include "artifact/reader.h"
+#include "runtime/contract/expert_offload.h"
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <optional>
@@ -50,23 +52,38 @@ struct LayerIds {
 
 } // namespace
 
+std::vector<const Projection*> attention_projections(const Layer& layer) {
+    std::vector<const Projection*> out{&layer.output};
+    if (layer.attention_gate) { out.push_back(&*layer.attention_gate); }
+    if (layer.qkv) {
+        out.push_back(&*layer.qkv);
+        if (layer.value.weight.n != 0) { out.push_back(&layer.value); }
+    } else {
+        out.insert(out.end(), {&layer.query, &layer.key, &layer.value});
+    }
+    return out;
+}
+
 std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
-                                   ActivationProfile profile) {
+                                   ActivationProfile profile, const ExpertOffloadLoad& offload) {
     const artifact::Reader reader(path);
-    return build(reader, &device, profile);
+    return build(reader, &device, profile, offload);
 }
 
 std::unique_ptr<Model> Model::describe(const artifact::Directory& directory,
                                        ActivationProfile profile) {
     const auto reader = artifact::Reader::detached(directory);
-    return build(reader, nullptr, profile);
+    return build(reader, nullptr, profile, {});
 }
 
 std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContext* device,
-                                    ActivationProfile profile) {
+                                    ActivationProfile profile, const ExpertOffloadLoad& offload) {
     auto model     = std::unique_ptr<Model>(new Model());
     model->config_ = parse_config(loading::open_text_component(reader, "dense decoder"));
     const auto& c  = model->config_;
+    if (offload.mapped && !c.moe) {
+        throw std::invalid_argument(std::string(runtime::kNoRoutedExperts));
+    }
     const auto h   = static_cast<std::uint64_t>(c.hidden_size);
     const auto d   = static_cast<std::uint64_t>(c.head_dim);
     const auto qr  = std::uint64_t(c.query_heads) * d;
@@ -126,15 +143,18 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             ids.router = demands.matrix(p + "mlp/router", {e, h}, in);
             if (m.router_bias) { ids.router_bias = vector("mlp/router_bias", e); }
             const bool interleaved = m.op.gate_up_layout == ops::MoeGateUpLayout::Interleaved;
+            const auto at          = offload.residency(static_cast<std::uint32_t>(i),
+                                                       static_cast<std::uint32_t>(c.layers));
             for (std::uint64_t x = 0; x < e; ++x) {
                 const std::string ep = p + "mlp/experts/" + std::to_string(x) + "/";
                 if (interleaved) {
-                    ids.gate_up.push_back(demands.matrix(ep + "gate_up", {2 * f, h}, in));
+                    ids.gate_up.push_back(demands.matrix(ep + "gate_up", {2 * f, h}, in, at));
                 } else {
-                    ids.gate_up.push_back(demands.matrix(ep + "gate", {f, h}, in));
-                    ids.gate_up.push_back(demands.matrix(ep + "up", {f, h}, in));
+                    ids.gate_up.push_back(demands.matrix(ep + "gate", {f, h}, in, at));
+                    ids.gate_up.push_back(demands.matrix(ep + "up", {f, h}, in, at));
                 }
-                ids.down.push_back(demands.matrix(ep + "down", {h, f}, p + "mlp/expert_product"));
+                ids.down.push_back(
+                    demands.matrix(ep + "down", {h, f}, p + "mlp/expert_product", at));
             }
             if (m.expert_bias) {
                 ids.gate_up_bias = demands.direct(p + "mlp/experts/gate_up_bias", {e * 2 * f}, std::nullopt);
@@ -246,11 +266,26 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                 ops::MoeWeights w;
                 w.router       = prepare.projection(m.router).weight;
                 w.router_bias  = optional_tensor(m.router_bias);
-                const auto gate_up = bank(m.gate_up, "gate/up");
-                const auto down    = bank(m.down, "down");
-                w.gate_up       = gate_up.weight;
+                const auto down = bank(m.down, "down");
                 w.down          = down.weight;
-                w.expert_policy = loading::expert_policy(gate_up, down);
+                if (const auto gate_up = prepare.packed(m.gate_up)) {
+                    w.gate_up       = gate_up->weight;
+                    w.expert_policy = loading::expert_policy(*gate_up, down);
+                } else if (m.gate_up.size() == 2 * m.down.size()) {
+                    // The gates in one format and the ups in another: a bank each (MoeWeights::up).
+                    std::vector<Id> gates, ups;
+                    for (std::size_t x = 0; x < m.gate_up.size(); x += 2) {
+                        gates.push_back(m.gate_up[x]);
+                        ups.push_back(m.gate_up[x + 1]);
+                    }
+                    const auto gate = bank(gates, "gate"), up = bank(ups, "up");
+                    w.gate_up       = gate.weight;
+                    w.up            = up.weight;
+                    w.expert_policy = ops::moe_policy(loading::expert_policy(gate, up),
+                                                      loading::expert_policy(gate, down));
+                } else {
+                    (void)bank(m.gate_up, "gate/up"); // says what is wrong with it
+                }
                 w.gate_up_bias = optional_tensor(m.gate_up_bias);
                 w.down_bias    = optional_tensor(m.down_bias);
                 if (m.shared_gate_up) {
@@ -261,7 +296,8 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                     w.shared_policy = ops::shared_moe_policy(shared_up.policy, shared_down.policy);
                 }
                 if (m.shared_gate) { w.shared_gate = prepare.projection(*m.shared_gate).weight; }
-                layer.moe = w;
+                w.offloaded = offload.mapped;
+                layer.moe   = w;
             } else {
                 const std::array gate_up{l.gate, l.up};
                 layer.gate_up = prepare.packed(gate_up);
@@ -274,6 +310,26 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         } catch (const std::exception& error) {
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
         }
+    }
+    if (profile == ActivationProfile::Artifact &&
+        std::any_of(w.layers.begin(), w.layers.end(), [](const Layer& layer) {
+            return std::ranges::any_of(attention_projections(layer),
+                                       [](const Projection* p) { return marked_16(*p); });
+        })) {
+        model->prompt_int8_ = prompt_int8_rule(c.source_model_type, QType::NVFP4);
+    }
+    model->offload_ = offload;
+    if (device != nullptr && c.moe) {
+        std::vector<ops::MoeWeights*> offloaded;
+        for (auto& layer : w.layers) {
+            if (layer.moe) { offloaded.push_back(&*layer.moe); }
+        }
+        // The CPU experts (ops/host_moe) compute the plain SwiGLU; gpt-oss's clamps its gate and
+        // up.
+        const bool plain = c.moe->op.activation == ops::MoeActivation::SwiGlu;
+        model->expert_cache_ =
+            make_expert_cache(std::move(offloaded), 0, offload, backing.materialized,
+                              {.absent = plain ? "" : "this model's activation's"});
     }
     return model;
 }

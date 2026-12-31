@@ -21,6 +21,7 @@
 #include "core/moe_w4a8_blocks.h"
 #include "core/weight_view.h"
 #include "spec/artifact_round_facts.h"
+#include "spec/manifest.h"
 #include "spec/pairs.h"
 
 #include <cuda_runtime.h>
@@ -438,10 +439,11 @@ PlanSourceFacts finish(const Geometry& g, std::uint64_t weight_bytes, runtime::W
         m.recurrent_state_elements = std::uint64_t{g.recurrent_layers} * inner * state;
         m.recurrent_conv_bytes     = std::uint64_t{g.recurrent_layers} * conv_rows * channels * 2;
     }
-    // Inkling 2: every visit slot's FP32 history of three inputs (sequence_bytes.cpp).
+    // Inkling 2: every visit slot's ring of BF16 inputs (sequence_bytes.cpp), four of them
+    // without a drafter.
     if (g.conv_channels > 0) {
-        m.recurrent_conv_bytes = std::uint64_t{m.state.recurrent_layers} * 3 *
-                                 static_cast<std::uint64_t>(g.conv_channels) * 4;
+        m.recurrent_conv_bytes = std::uint64_t{m.state.recurrent_layers} * 4 *
+                                 static_cast<std::uint64_t>(g.conv_channels) * 2;
     }
     const bool moe           = g.experts > 1 && g.experts_used > 0 && g.expert_ffn > 0;
     const double dense_width = !moe || g.dense_beside_experts ? g.ffn : 0;
@@ -780,6 +782,8 @@ public:
     // A16Only, the recipe's sites at the Recipe default A16Only). With a divisor
     // (`<stem>.input_scale`) the NVFP4 site is AllowA4, so the policy is the probe's and not
     // known: `policy` (none) and the kept fallback stand, assumed. The decode kind keeps `policy`.
+    // A layer's gate and up may come in two formats (a GGUF mixed tensor by tensor): the second one
+    // met is its `up` bank (ops MoeWeights::up), and the first stage runs in two launches.
     void add(const std::string& layer, bool down, const std::string& format,
              const std::string& layout, std::uint64_t k, std::uint64_t x_width, std::uint64_t bytes,
              const std::optional<artifact::ActivationPolicy>& policy, bool weight,
@@ -797,7 +801,8 @@ public:
                 const QuantLayout kept = layout.empty() || format == "fp32"
                                              ? default_weight_layout(q)
                                              : artifact::parse_layout(layout);
-                note(b, kept_format, std::string(artifact::layout_name(kept)), k, policy);
+                const std::string stored(artifact::layout_name(kept));
+                note(down ? b : first_bank(l, kept_format), kept_format, stored, k, policy);
             } catch (const std::exception&) {
                 // A bank not read: its layer's kind unknown, its prefill route untouched.
                 b.seen  = true;
@@ -818,7 +823,7 @@ public:
             // The bank as stored: a GGUF's ggml block bank in the layout above, any other format
             // in the converter's (MXFP4's block scales, Q8_0 as q8_g32_fp16); a gate and an up bank
             // of one layer are one gate/up bank only where they agree.
-            Bank& b = down ? l.down : l.gate_up;
+            Bank& b = down ? l.down : first_bank(l, format);
             const QuantLayout kept =
                 !layout.empty() || is_ggml_block(q) ? at : default_weight_layout(q);
             note(b, format, std::string(artifact::layout_name(kept)), k, policy);
@@ -879,7 +884,7 @@ public:
             // divisor: the loader's probe and the model's recipe set it, AllowA4 for the Qwen 3.5
             // and Gemma 4 recipes), never A16 by the kept fallback (#1090). Under --activations
             // int8 every bank runs at AllowA8 and no A4 policy remains.
-            const runtime::PlanExpertPolicy lp = layer_policy(l.gate_up, l.down);
+            const runtime::PlanExpertPolicy lp = layer_policy(first_banks(l), l.down);
             // A layer the loader runs at A16 (loader_a16: a Gemma 4 GGUF MXFP4 bank without a
             // divisor beside it) stays A16 whatever its policy (ops moe_policy).
             const bool build_decides = !int8 && !l.loader_a16 && l.nvfp4 && l.gate_up.seen &&
@@ -959,24 +964,30 @@ public:
     }
 
     // The layers by kind (runtime::PlanExpertLayers), `gated` the model's; a layer whose banks are
-    // not read whole (a format not parsed, a bank missing, gate and up of two formats) is one kind
-    // with empty formats.
+    // not read whole (a format not parsed, a bank missing, a third format) is one kind with empty
+    // formats.
     [[nodiscard]] std::vector<runtime::PlanExpertLayers> layers(bool gated) const {
         std::vector<runtime::PlanExpertLayers> out;
         for (const auto& [name, l] : layers_) {
             runtime::PlanExpertLayers kind;
             kind.gated = gated;
-            if (l.known && l.gate_up.seen && l.down.seen && l.gate_up.whole && l.down.whole) {
+            if (l.known && l.gate_up.seen && l.down.seen && l.gate_up.whole && l.down.whole &&
+                (!l.up.seen || (l.up.whole && l.up.k == l.gate_up.k))) {
+                if (l.up.seen) {
+                    kind.up_format = l.up.format;
+                    kind.up_layout = l.up.layout;
+                }
                 kind.gate_up_format = l.gate_up.format;
                 kind.gate_up_layout = l.gate_up.layout;
                 kind.gate_up_k      = l.gate_up.k;
                 kind.down_format    = l.down.format;
                 kind.down_layout    = l.down.layout;
                 kind.down_k         = l.down.k;
-                kind.policy         = layer_policy(l.gate_up, l.down);
+                kind.policy         = layer_policy(first_banks(l), l.down);
             }
             const auto same = [&](const runtime::PlanExpertLayers& o) {
-                return o.gate_up_format == kind.gate_up_format &&
+                return o.up_format == kind.up_format && o.up_layout == kind.up_layout &&
+                       o.gate_up_format == kind.gate_up_format &&
                        o.gate_up_layout == kind.gate_up_layout && o.gate_up_k == kind.gate_up_k &&
                        o.down_format == kind.down_format && o.down_layout == kind.down_layout &&
                        o.down_k == kind.down_k && o.policy == kind.policy;
@@ -1053,15 +1064,32 @@ private:
         bool all_nvfp4 = true;
         // any_nvfp4: a bank of the layer is NVFP4, in whole blocks or not (#1097).
         bool any_nvfp4 = false;
-        Bank gate_up, down;
+        Bank gate_up, up, down; // up: seen where the gate and the up have two formats
     };
+
+    // The first stage's bank a tensor of `format` belongs to.
+    static Bank& first_bank(Layer& l, const std::string& format) {
+        return l.gate_up.seen && l.gate_up.format != format ? l.up : l.gate_up;
+    }
+
+    // Both of them as one for the policy, the strictest of theirs.
+    static Bank first_banks(const Layer& l) {
+        Bank out = l.gate_up;
+        if (!l.up.seen) { return out; }
+        out.a16          = out.a16 || l.up.a16;
+        out.policy_known = out.policy_known && l.up.policy_known;
+        if (static_cast<int>(l.up.policy) < static_cast<int>(out.policy)) {
+            out.policy = l.up.policy;
+        }
+        return out;
+    }
 
     // Whether the layer's expert policy allows int8 activations in prefill (ops::allows_a8 of
     // ops::moe_policy): the policy its banks run at (layer_policy, the decode kind's, #769), and
     // the formats' kept policy only where a bank has none (or a bank is missing).
     static bool layer_allows_a8(const Layer& l) {
         if (l.gate_up.seen && l.down.seen) {
-            switch (layer_policy(l.gate_up, l.down)) {
+            switch (layer_policy(first_banks(l), l.down)) {
             case runtime::PlanExpertPolicy::A16Only:
                 return false;
             case runtime::PlanExpertPolicy::AllowA8:
@@ -1074,7 +1102,7 @@ private:
         // One bank known A16-only makes the layer A16 whatever the other records
         // (ops::moe_policy), even where the other's policy is unknown (codex on #792), and a bank
         // one of whose objects records A16Only is A16 even where another records none (#796).
-        if ((l.gate_up.seen && l.gate_up.a16) || (l.down.seen && l.down.a16)) { return false; }
+        if ((l.gate_up.seen && first_banks(l).a16) || (l.down.seen && l.down.a16)) { return false; }
         return l.kept_a8;
     }
     std::map<std::string, Layer> layers_;
@@ -1575,6 +1603,14 @@ ArtifactFormats artifact_formats(const artifact::Directory& dir) {
 namespace {
 std::optional<std::uint32_t> prompt_tail_calls_of_gguf(const convert::GgufFile& head);
 
+// What a tensor of a GGUF takes less in the converted file: the matrices a file keeps in F32 are
+// written in BF16. The routers of a mixture of experts are the most of them, 17 to 73 MB a model.
+// Of its vectors some stay in F32; they are a megabyte together and count as they are.
+std::uint64_t saved_in_store(const convert::GgufTensor& t) {
+    const auto wide = std::count_if(t.ne.begin(), t.ne.end(), [](auto n) { return n > 1; });
+    return t.type == convert::ggml::F32 && wide > 1 ? t.bytes / 2 : 0;
+}
+
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
 // its shape and format; a bank of routed experts ([k, n, experts]) apart.
 void add_weights(spec::PassFacts& pass, const convert::GgufTensor& t, bool expert, bool head) {
@@ -1643,6 +1679,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // The NextN blocks after the trunk (blk.<b>.* for b at least the trunk's layers): the MTP
     // layers the converter moves to the mtp component, uploaded under MTP only.
     std::uint64_t mtp_bytes = 0;
+    std::uint64_t saved     = 0; // of the tensors this head lists (saved_in_store)
     const auto block_of     = [](const std::string& name) -> std::optional<std::uint64_t> {
         if (!starts_with(name, "blk.")) { return std::nullopt; }
         const auto dot = name.find('.', 4);
@@ -1672,6 +1709,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     spec::PassFacts layers_read, head_read, table_read, mtp_read; // what a round's passes read
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
+        saved += saved_in_store(t);
         if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
             host_table_bytes += t.bytes;
             continue; // a table, not a layer's weights (PlanModelFacts::weight_elements)
@@ -1682,7 +1720,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         if (t.name == "token_embd.weight") { input_table_bytes = t.bytes; }
         const auto block = block_of(t.name);
         const bool mtp   = g.mtp && block && *block >= g.layers;
-        if (mtp) { mtp_bytes += t.bytes; }
+        if (mtp) { mtp_bytes += t.bytes - saved_in_store(t); }
         if (t.name == "output.weight") {
             add_weights(head_read, t, false, true);
         } else if (t.name == "token_embd.weight") {
@@ -1751,7 +1789,9 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // Tied embeddings only from a whole tensor table: a split part may hold output.weight in a
     // later file (unknown: the parameter count is left out, the label's bits rank it).
     g.tied                   = whole && !has_output;
-    auto out                 = finish(g, whole ? tensor_bytes : file_bytes + head.joined_bytes,
+    // Of a split file's other parts nothing is known: their matrices count as they are.
+    const std::uint64_t listed = whole ? tensor_bytes : file_bytes + head.joined_bytes;
+    auto out                   = finish(g, listed - std::min(saved, listed),
                       whole ? runtime::WeightBasis::GgufTensors : runtime::WeightBasis::FileSize);
     // A file without a layer is no model, whatever its header names: Qwen4's engram by itself has
     // the geometry of the model it was cut from.
@@ -2125,6 +2165,41 @@ PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact) {
 
 namespace {
 
+// PlanModelFacts::own_scale_bytes: an NVFP4 bank keeps the scales of 128 rows in a tile, and an
+// expert that ends inside one shares it with the next.
+std::uint64_t own_scale_bytes(const artifact::Directory& dir,
+                              const std::vector<std::optional<std::string>>& routed) {
+    // The experts of each object, by the part of a name up to their number; a stacked bank
+    // (experts, rows, columns) has one name.
+    std::map<std::size_t, std::set<std::string>> experts;
+    for (const auto& [name, binding] : dir.bindings) {
+        constexpr std::string_view kExperts = "/experts/";
+        const auto at                       = name.find(kExperts);
+        if (at == std::string::npos) { continue; }
+        for (const auto& piece : binding.parts) {
+            const std::size_t i = piece.object.index;
+            if (i < routed.size() && routed[i]) {
+                experts[i].insert(name.substr(0, name.find('/', at + kExperts.size())));
+            }
+        }
+    }
+    constexpr std::uint64_t kTileRows = 128;
+    std::uint64_t out                 = 0;
+    for (const auto& [i, of] : experts) {
+        const auto* tensor = std::get_if<artifact::TensorObject>(&dir.objects[i]);
+        if (tensor == nullptr || tensor->format != "nvfp4") { continue; }
+        const auto& shape = tensor->shape;
+        if (shape.size() != 2 && shape.size() != 3) { continue; }
+        const std::uint64_t count = shape.size() == 3 ? shape[0] : of.size();
+        const std::uint64_t rows  = shape.size() == 3 ? shape[1] : shape[0] / count;
+        if (rows % kTileRows == 0) { continue; }
+        // A byte for 16 columns.
+        const std::uint64_t k = (shape.back() + 63) / 64 * 64;
+        out += count * ((rows + kTileRows - 1) / kTileRows) * kTileRows * (k / 16);
+    }
+    return out;
+}
+
 PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::string& where) {
     const auto text = dir.components.find("text");
     if (text == dir.components.end()) {
@@ -2292,6 +2367,7 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
     out.model.expert_prefill_int8 = expert_routes.route(true);
     out.model.expert_layers       = expert_routes.layers(artifact_geometry.ffn_matrices != 2);
     out.model.routed_layer_bytes      = expert_routes.ordered_bytes();
+    out.model.own_scale_bytes         = own_scale_bytes(dir, routed);
     out.shape.input_table_bytes = input_table_bytes;
     out.model.weight_elements   = elements;
     // The source quantization the converter recorded (a GGUF file name's label), where the
@@ -2312,6 +2388,23 @@ PlanSourceFacts directory_facts(const artifact::Directory& dir, const std::strin
         dir.uses.contains({std::string("proposal/head"), std::string("dflash/final_hidden")});
     out.model.proposal_serves_dflash2 =
         dir.uses.contains({std::string("proposal/head"), std::string("dflash2/final_hidden")});
+    // What a drafter's own leading rows take of it (qwen3_5 bind_proposal loads no others).
+    const spec::ProposalRows proposal_rows = spec::artifact_proposal_rows(dir);
+    const auto loaded                      = [&](std::uint64_t rows) {
+        std::uint64_t taken = 0;
+        for (const char* name : {"proposal/head", "proposal/token_ids"}) {
+            const auto bound = dir.bindings.find(name);
+            if (rows == 0 || bound == dir.bindings.end()) { continue; }
+            const auto& tensor = dir.tensor(bound->second.parts.at(0).object);
+            const auto layout  = artifact::parse_layout(tensor.layout);
+            const auto whole =
+                weight_geometry(artifact::parse_format(tensor.format), layout, tensor.shape);
+            taken += weight_row_prefix(whole, rows).value_or(whole).bytes;
+        }
+        return taken;
+    };
+    out.model.proposal_mtp_bytes    = loaded(proposal_rows.of("mtp"));
+    out.model.proposal_dflash_bytes = loaded(proposal_rows.of("dflash"));
     out.shape.builtin_mtp       = out.shape.builtin_mtp || dir.components.contains("mtp");
     // A Qwen artifact's own DFlash drafter (its dflash or dflash2 component).
     for (const char* component : {"dflash", "dflash2"}) {
@@ -2419,6 +2512,32 @@ std::uint32_t plan_expert_cache(const EngineOptions& options) {
             "--expert-offload auto: the model has no routed experts to offload");
     }
     return *plan.expert_cache_mib;
+}
+
+std::uint32_t plan_expert_chunk(const EngineOptions& options) {
+    std::uint32_t chunk = options.prefill_chunk;
+    if (options.expert_offload != ExpertOffload::Fixed || !options.prefill_chunk_automatic ||
+        options.max_concurrency > 1 || options.artifact_path.empty()) {
+        return chunk;
+    }
+    try {
+        const PlanSourceFacts facts = plan_facts_of_artifact(options.artifact_path);
+        const runtime::PlanDeviceFacts device =
+            plan_device_of_cuda(options.device, true, runtime::plan_automatic_fit(options));
+        const auto at = [&](std::uint32_t width) {
+            EngineOptions asked = options;
+            asked.prefill_chunk = width;
+            return runtime::dry_run_plan(facts.model, device, asked);
+        };
+        const runtime::DryRunPlan plan = at(chunk);
+        const runtime::DryRunRung* own = plan.chosen();
+        while (own != nullptr && chunk < own->rung.max_context &&
+               chunk < runtime::kPlanWidestOffloadChunk &&
+               runtime::plan_width_holds(at(2 * chunk), 2 * chunk, plan)) {
+            chunk *= 2;
+        }
+    } catch (const std::exception&) {} // the loader names what does not fit
+    return chunk;
 }
 
 std::uint32_t plan_expert_file_layers(const EngineOptions& options) {

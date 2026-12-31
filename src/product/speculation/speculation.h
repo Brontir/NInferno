@@ -99,6 +99,10 @@ struct SpeculationSubject {
     // (uploaded beside the target, or embedded in the artifact as a component: either way their
     // weights are not the target's and are counted); empty for an artifact.
     std::vector<spec::DrafterDecl> attached_drafters;
+    // A dry run's: whether its conversion finds the token ranking the drafters' short output head
+    // is made by. Without it they read, and are priced at, the target's full head. nullopt: an
+    // artifact, or no drafter that would have a short head.
+    std::optional<bool> ranking_found;
     // The same subject resolved for another activation mode (subject_at): set by what made it.
     std::function<SpeculationSubject(ActivationMode)> at_activations;
 };
@@ -388,7 +392,8 @@ load_price(const spec::Profile& priced, const ServedSpeculation& served, std::ui
 // measured its mode (drafter_priced_profile), and stays where that pays (#1337: RTX 3060,
 // Qwen3.5-9B at 32K x 8: dflash K=7 leaves 4.7 of 8 contexts, which hold every short chat; forced,
 // 308.7 tok/s at C8 and 255.4 at C4 against plain decode's 278.6 and 192.6, which the rule served
-// when it weighed only an MTP). One context always fits a drafter, so a server of one request never
+// when it weighed only an MTP). Where both the head and the drafter pay, the one of the greater
+// price stays (DECISIONS 322). One context always fits a drafter, so a server of one request never
 // loses it. A pool on a survival rung is priced as any other: no literal gives it way (#1389: the
 // RTX 3060's Qwen3.8-27B dflash2:3 in 1 context, priced x1.237 and measured 20-29 % faster at C
 // 2-8, went plain on the rung alone). `plain_pool` is called only inside the rule's range,
@@ -531,7 +536,8 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 [[nodiscard]] std::uint32_t speculative_window(const SpeculativeOptions& options) noexcept;
 // A bound depth the menu does not capture costs the Engine a set of speculative graphs of its own
 // (about 130 MiB for DFlash at C=8). When that does not fit, a product moves each such bound to the
-// deepest captured depth within it (the shallowest captured depth when none is) and retries. A
+// deepest captured depth within it (the shallowest captured depth when none is) and retries, and
+// gives up the chains that stop themselves, whose depths are windows of their own. A
 // bound whose lanes exceed `max_concurrency` plans nothing (no step is that wide) and stays. True
 // when a bound moved, so a retry can plan differently.
 [[nodiscard]] bool snap_load_to_captured(SpeculativeOptions& options,
@@ -546,5 +552,29 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 // (drafter_priced_profile): what a named --spec mtp or dflash2 takes.
 [[nodiscard]] std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
                                                          const SpeculationSubject& subject);
+
+// What copies must promise before a round verifies them in the copy window (SpeculativeOptions::
+// copy_costs): at every depth up to the speculation's window and every number of rows,
+// spec::priced_copy_tokens. No entry where `priced` does not price the round.
+[[nodiscard]] std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                                       const spec::Profile& priced);
+[[nodiscard]] std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                                       const SpeculationSubject& subject);
+
+// The chains that stop themselves of a speculation whose depth the products chose
+// (SpeculativeOptions::sure_chains; a --draft-tokens is the depth its rounds draft at): a launch of
+// one row goes on while the chain's chance is at least spec::priced_chain_floor's, to
+// kDeepestSureChain drafts or the model's deepest (`deepest`), and verifies beside it the side
+// drafts spec::stopped_side_drafts pays for. A launch of more rows verifies every
+// row at the width of its longest chain, and drafts on for the sake of some of its rows: chains
+// that stopped themselves were as fast as fixed ones at two requests and 4 to 5 % slower at four
+// (Qwen4 35B, RTX 3090), so those keep the depth the load bounds give them. Empty for a backend but
+// MTP, or where `priced` does not price another draft.
+[[nodiscard]] std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                                         const spec::Profile& priced,
+                                                         std::int32_t deepest);
+[[nodiscard]] std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                                         const SpeculationSubject& subject);
+inline constexpr std::uint32_t kDeepestSureChain = spec::kMostStoppedDrafts;
 
 } // namespace ninferno::product

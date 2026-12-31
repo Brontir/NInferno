@@ -3,6 +3,7 @@
 #include "core/arch_registry.h"
 #include "core/sha256.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <utility>
@@ -38,7 +39,7 @@ namespace {
 // credentials, update checks, self-checks and where a tool finds its inputs (the desktop UI's
 // access key, catalog and updater, apps/ui). Every decision is an option. The <dump>_ROWS names are
 // built at run time from their dump's name (models/common/layer_dump.h).
-constexpr std::array<std::string_view, 27> kNonDecisionVariables{
+constexpr std::array<std::string_view, 29> kNonDecisionVariables{
     "NINFERNO_DENSE_DUMP_ROWS",
     "NINFERNO_GEMMA4_DUMP_ROWS",
     "NINFERNO_QWEN_DUMP_ROWS",
@@ -47,6 +48,8 @@ constexpr std::array<std::string_view, 27> kNonDecisionVariables{
     "NINFERNO_DEBUG_TOKEN_DOMAIN_FILE",
     "NINFERNO_DEBUG_FREEZE_FILE",
     "NINFERNO_DEBUG_NAN_FILE",
+    "NINFERNO_DEBUG_OUTPUT_ERROR_FILE",
+    "NINFERNO_DEBUG_SUPPRESS_TOKENS",
     "NINFERNO_DEBUG_TRAP_FILE",
     "NINFERNO_DENSE_DUMP",
     "NINFERNO_GEMMA4_DUMP",
@@ -128,6 +131,30 @@ std::string side_drafts_text(const std::vector<SideDrafts>& side_drafts) {
     for (const SideDrafts& entry : side_drafts) {
         items.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
                         number(entry.columns));
+    }
+    return joined(items);
+}
+
+// What copies must promise as "depth x rows: tokens".
+std::string copy_costs_text(const std::vector<CopyCosts>& costs) {
+    std::vector<std::string> items;
+    for (const CopyCosts& entry : costs) {
+        items.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
+                        bits(entry.tokens));
+    }
+    return joined(items);
+}
+
+// Chains that stop themselves as "rows: depth @ floor / side drafts by length" ("1:3@<the
+// floor>/2.1.0").
+std::string sure_chains_text(const std::vector<SureChains>& chains) {
+    std::vector<std::string> items;
+    for (const SureChains& entry : chains) {
+        std::string item = number(entry.rows) + ":" + number(entry.most) + "@" + bits(entry.floor);
+        for (std::size_t k = 0; k < std::min<std::size_t>(entry.most, entry.sides.size()); ++k) {
+            item += (k == 0 ? "/" : ".") + number(entry.sides[k]);
+        }
+        items.push_back(std::move(item));
     }
     return joined(items);
 }
@@ -392,6 +419,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
         number(static_cast<std::uint64_t>(o.kv_capacity.automatic_headroom_bytes));
     out["max_concurrency"]           = number(o.max_concurrency);
     out["concurrent_prefill"]        = flag(o.concurrent_prefill);
+    out["answer_share"]              = number(o.answer_share);
     out["prefill_chunk"]             = number(o.prefill_chunk);
     out["prefill_chunk_automatic"]   = flag(o.prefill_chunk_automatic);
     // Only where false (the choice's chunk): the fingerprints of every other start stay as they
@@ -401,7 +429,13 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     if (o.prefill_chunk_narrowed_from != 0) {
         out["prefill_chunk_narrowed_from"] = number(o.prefill_chunk_narrowed_from);
     }
+    // Only under the expert offload, which prices a prompt.
+    if (o.prompt_rate != 0) {
+        out["prompt_rate"] = number(static_cast<std::uint64_t>(o.prompt_rate));
+    }
     out["kv_lease_window"]           = number(o.kv_lease_window);
+    // Only where the rings are not whole: every other start's fingerprint stays as it was.
+    if (o.ring_pages != 0) { out["ring_pages"] = number(o.ring_pages); }
     out["kv_cache"]                  = std::string(kv_cache_storage_name(o.kv_cache));
     out["kv_cache_automatic"]        = flag(o.kv_cache_automatic);
     out["sliding_kv_cache"]          = std::string(kv_cache_storage_name(o.sliding_kv_cache));
@@ -445,8 +479,11 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.request_draft_tokens"] = joined(depths);
     out["speculative.ngram_draft_tokens"]   = number(s.ngram_draft_tokens);
     out["speculative.ngram_min_match"]      = number(s.ngram_min_match);
+    out["speculative.copy_costs"]              = copy_costs_text(s.copy_costs);
     out["speculative.side_draft_tokens"]       = number(s.side_draft_tokens);
     out["speculative.side_drafts"]             = side_drafts_text(s.side_drafts);
+    out["speculative.stop_chains"]             = flag(s.stop_chains);
+    out["speculative.sure_chains"]             = sure_chains_text(s.sure_chains);
     out["speculative.proposal_head"]        = std::string(head_name(s.proposal_head));
     out["speculative.draft_width"]          = std::string(width_name(s.draft_width));
     out["speculative.drafter_source_identity"] = std::string(drafter_source_identity);
@@ -514,6 +551,7 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
     }
     out["speculative_windows"] = joined(windows);
     out["side_drafts"]         = side_drafts_text(memory.side_drafts);
+    out["sure_chains"]         = sure_chains_text(memory.sure_chains);
     std::vector<std::string> breakpoints;
     for (const std::int32_t t : route_breakpoints) { breakpoints.push_back(number(t)); }
     out["route_breakpoints"] = joined(breakpoints);
@@ -529,6 +567,8 @@ DecisionSection plan_of(const EngineOptions& resolved, const MemorySummary& memo
     out["prefill_chunk"]        = number(memory.prefill_chunk);
     out["kv_tokens"]            = number(memory.kv_capacity);
     out["cached_device_states"] = number(memory.cached_device_states);
+    // Only where the rings are not whole, as in the options.
+    if (plan.chosen.ring_tokens != 0) { out["ring_tokens"] = number(plan.chosen.ring_tokens); }
     return out;
 }
 

@@ -45,7 +45,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--kv-auto-headroom-mib N] "
            "[--max-concurrency N] "
            "[--max-pending-requests N] [--pending-timeout-ms N] "
-           "[--prefill-chunk N] [--kv-lease-window N] [--log-stats-interval-ms N] "
+           "[--prefill-chunk N] [--kv-lease-window N] [--ring-pages N] [--log-stats-interval-ms N] "
            "[--drain-timeout-ms N] "
            "[--health-stall-ms N] [--device N|pci:BUSID|GPU-UUID] "
            "[--context-cost-presets FILE] "
@@ -65,6 +65,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--expert-offload off|auto|MIB [--expert-cpu on|off]] "
            "[--spec none|mtp|dflash|dflash2 --draft-tokens N] "
            "[--ngram-draft-tokens N [--ngram-min-match M]] [--side-drafts auto|off|N] "
+           "[--stop-chains auto|off] "
            "[--drafter DRAFTER.ninferno|REPO[@REV][:FILE]|DIR] [--draft-width block|drafts] "
            "[--spec auto [--spec-select fixed|thinking]] [--spec-load LANES:DEPTH,...|none] "
            "[--spec-profile TUNE.json] "
@@ -73,7 +74,7 @@ std::string serve_usage_text(const char* argv0) {
            "[--repetition-stop N] "
            "[--repetition-thinking stop|conclude] "
            "[--vision] [--remote-media auto|on|off] [--no-cuda-graph] [--no-prefix-reuse] "
-           "[--concurrent-prefill] "
+           "[--concurrent-prefill] [--answer-share PERCENT] "
            "[--chat-template FILE] [--lm-head-draft] [--no-thinking] [--preserve-thinking] "
            "[--no-preserve-thinking] "
            "[--no-auto-system-shared-prefix] [--trust-cache-hints] [--cache-keep-tokens N] "
@@ -187,8 +188,9 @@ std::string serve_usage_text(const char* argv0) {
            "it decodes, releasing idle cached context when the pool is short; when one still "
            "cannot grow, the request admitted last leaves its lane and resumes from its text "
            "once another has finished (a request that cannot: media, penalties, a constraint, "
-           "waits while others run, and ends with its output limit only "
-           "when every running request waits) (default 4096; 0 reserves the whole output)\n"
+           "waits while others run; when every running request waits, the "
+           "one admitted last ends early, reported as device_memory) (default 4096; 0 reserves the "
+           "whole output)\n"
            "       --host-table places a model's host table (Qwen4's engram): auto (pinned host "
            "memory the GPU reads in place; where this machine cannot pin it now, its file on "
            "the disk, read a call at a time through a RAM row cache), device, host or disk "
@@ -222,6 +224,8 @@ std::string serve_usage_text(const char* argv0) {
            "       --concurrent-prefill admits waiting requests while others prefill; the\n"
            "       prefilling requests take chunks in turn (a later request's first token\n"
            "       comes sooner, an earlier long prompt's later; output unchanged)\n"
+           "       --answer-share PERCENT is what running answers keep of the GPU while a long\n"
+           "       prompt is read, 0..90 (default 20; 0 gives them one round a chunk)\n"
            "       context cache defaults: device-state=2x max-concurrency, private=max(2x,+8) "
            "concurrency, "
            "shared=max(max-concurrency,7,device-state+Host state, at most 256), anchors=2; "
@@ -277,7 +281,7 @@ std::string serve_usage_text(const char* argv0) {
            "       class or drafters) refuses start-up.\n"
            "       --spec-shared-floor F: a request below its break-even floor keeps drafting\n"
            "       while another request of its step drafts and it emits F tokens per round or\n"
-           "       more (default 1.4; 1 or less: it stops at its floor).\n"
+           "       more (default 1: whatever it accepts; below 1: it stops at its floor).\n"
            "       --draft-width: the columns a DFlash drafter computes each round: block (every\n"
            "       column it was trained on) or drafts (the anchor and the round's drafts only);\n"
            "       by default block for a round of one request, drafts from two (any case).\n"
@@ -418,6 +422,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.prefill_chunk_explicit = true;
         } else if (arg == "--kv-lease-window") {
             options.kv_lease_window = count("--kv-lease-window");
+        } else if (arg == "--ring-pages") {
+            options.ring_pages = count("--ring-pages");
         } else if (arg == "--context-cost-presets") {
             options.context_cost_presets = require_value("--context-cost-presets");
             if (options.context_cost_presets.empty()) {
@@ -589,6 +595,9 @@ ServeOptions parse_serve_options(int argc, char** argv) {
         } else if (arg == "--side-drafts") {
             options.speculative.side_draft_tokens =
                 product::parse_side_drafts(require_value("--side-drafts"));
+        } else if (arg == "--stop-chains") {
+            options.speculative.stop_chains =
+                product::parse_stop_chains(require_value("--stop-chains"));
         } else if (arg == "--drafter") {
             // A converted drafter file runs under an explicit --spec; anything else names a
             // drafter to check, fetch and attach (ServeOptions::named_drafter).
@@ -638,6 +647,8 @@ ServeOptions parse_serve_options(int argc, char** argv) {
             options.allow_prefix_reuse = false;
         } else if (arg == "--concurrent-prefill") {
             options.concurrent_prefill = true;
+        } else if (arg == "--answer-share") {
+            options.answer_share = count("--answer-share");
         } else if (arg == "--lm-head-draft") {
             options.speculative.proposal_head = ProposalHead::Optimized;
         } else if (arg == "--chat-template") {
@@ -842,6 +853,9 @@ ServeOptions parse_serve_options(int argc, char** argv) {
     }
     if (options.max_pending_requests == 0) {
         throw std::invalid_argument("--max-pending-requests must be positive");
+    }
+    if (options.answer_share > 90) {
+        throw std::invalid_argument("--answer-share must be 0 to 90");
     }
     if (options.pending_timeout_ms == 0) {
         throw std::invalid_argument("--pending-timeout-ms must be positive");

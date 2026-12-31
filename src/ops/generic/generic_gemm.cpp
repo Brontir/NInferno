@@ -13,6 +13,7 @@
 #include "core/layout.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm_internal.h"
+#include "ops/generic/generic_shared_gate.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_ggml_internal.h"
 #include "ops/generic/generic_ring.h"
@@ -24,6 +25,7 @@
 #include "ops/generic/route_query.h"
 #include "ops/generic/route_table.h"
 #include "ops/generic/shortlist.h"
+#include "ops/linear/fp8/fp8_format.h"
 #include "ops/route_pins.h"
 
 #include <cuda_bf16.h>
@@ -315,9 +317,7 @@ namespace {
 // A registered shape's own kernels of these formats compute BF16 activations only (the int8
 // tiers and R8 are the generic path's): a call such a gate keeps on its table is A16. The NVFP4
 // and FP8 shapes choose their quantized kernels themselves (their dispatch notes them).
-bool owned_tables_a16(QType qtype) {
-    return qtype != QType::NVFP4 && qtype != QType::FP8_E4M3FN_ROW_BF16;
-}
+bool owned_tables_a16(QType qtype) { return qtype != QType::NVFP4 && !fp8_row_scaled(qtype); }
 
 
 } // namespace
@@ -543,7 +543,8 @@ bool ggml_vec_admits(const Weight& w, LinearPolicy policy) { return vec_admits(w
 std::optional<Route> volta_fixed_route(const Problem& problem, const Weight& weight,
                                        std::int32_t tokens, bool speed) {
     if (const auto r = volta_tiled_route(weight, problem.policy, tokens, speed)) return r;
-    return volta_hmma_route(problem, weight, tokens, speed);
+    if (const auto r = volta_hmma_route(problem, weight, tokens, speed)) return r;
+    return volta_bf16_route(problem, weight, tokens, speed);
 }
 
 namespace {
@@ -885,8 +886,14 @@ void launch_rmma_codec(WeightCodec codec, int schedule, Epilogue epilogue, const
     }
 }
 
+struct SingleRow {
+    SingleRowLaunch launch;
+    bool used = false;
+};
+
 static void run_resolved(Route route, const Call& ordered, WorkspaceArena* workspace,
-                         cudaStream_t stream, bool* released, Route* executed) {
+                         cudaStream_t stream, bool* released, Route* executed,
+                         SingleRow* compact = nullptr) {
     if (released != nullptr) *released = false;
     validate_call(ordered);
     const Weight& w = *ordered.weight;
@@ -1098,6 +1105,13 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
                                      rmma_group_sums_bytes(codec, w.k, args.tokens),
                                      workspace_free(workspace));
         }
+        // The shared gate may discard the other 15 rows of each accumulator.
+        // Leave route selection, demotions and overlap decisions above intact.
+        if (compact && codec == WeightCodec::Bf16 && call.epilogue == Epilogue::Store &&
+            compact->launch(route.schedule, args, stream)) {
+            compact->used = true;
+            return;
+        }
         launch_rmma_codec(codec, route.schedule, call.epilogue, args, stream);
         return;
     case Family::TiledMma:
@@ -1179,6 +1193,13 @@ static void run_resolved(Route route, const Call& ordered, WorkspaceArena* works
         if (workspace == nullptr) {
             throw std::invalid_argument("generic FP8 block requires caller workspace");
         }
+#ifndef NINFERNO_WITHOUT_NVFP4
+        if (fp8_row_scaled(w.qtype)) {
+            launch_fp8_row_a8(route.schedule, call.epilogue, args,
+                              w.qtype == QType::FP8_E4M3FN_ROW_F32, workspace, stream);
+            return;
+        }
+#endif
         launch_fp8_block_a8(call.epilogue, args, workspace, stream);
         return;
     case Family::RingMma:
@@ -1228,7 +1249,7 @@ void run_route(Route route, const Call& ordered, WorkspaceArena* workspace, cuda
 
 void passes_companion(const Problem& p, cudaStream_t stream) {
     if (!WeightWalk::follows(stream)) return;
-    WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k));
+    WeightWalk::passes(stream, described_weight_bytes(p.qtype, p.epilogue, p.n, p.k), true);
 }
 
 namespace {
@@ -1259,8 +1280,8 @@ void note_launch(const Problem& problem, std::int32_t tokens, const RouteAnswer&
 
 } // namespace
 
-void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
-         bool* released) {
+static void run_selected(const Call& call, LinearPolicy policy, WorkspaceArena* workspace,
+                         cudaStream_t stream, bool* released, SingleRow* compact) {
     const ScopedFollowed followed(WeightWalk::reads_ahead(stream));
     const Problem problem{call.weight->qtype, policy, call.rows, call.weight->k, call.epilogue};
     record_problem(problem, *call.weight);
@@ -1274,9 +1295,22 @@ void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaS
     // Inspect the final route after workspace, layout and alignment demotions. CUDA graph
     // capture records a distinct call once. Replays do not pass through the host selector.
     Route executed = route;
-    run_resolved(route, call, workspace, stream, released, &executed);
+    run_resolved(route, call, workspace, stream, released, &executed, compact);
     if (executed.family != Family::RingMma) passes_companion(problem, stream);
-    note_launch(problem, layout.tokens, answer, executed, {});
+    note_launch(problem, layout.tokens, answer, executed,
+                compact && compact->used ? ".single-row" : "");
+}
+
+void run(const Call& call, LinearPolicy policy, WorkspaceArena* workspace, cudaStream_t stream,
+         bool* released) {
+    run_selected(call, policy, workspace, stream, released, nullptr);
+}
+
+void store_one_row(const Tensor& x, const Weight& w, Tensor& out, WorkspaceArena* workspace,
+                   cudaStream_t stream, SingleRowLaunch launch) {
+    SingleRow compact{launch};
+    run_selected(store_call(x, w, out), LinearPolicy::A16Only, workspace, stream, nullptr,
+                 launch && w.n == 1 ? &compact : nullptr);
 }
 
 void stands_for(const Call& call, LinearPolicy policy, const Launch& launch, std::string_view form,

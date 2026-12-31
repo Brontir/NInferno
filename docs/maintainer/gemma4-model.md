@@ -102,13 +102,19 @@ callers that only take an argmax (verify, greedy acceptance) use the uncapped he
 
 The target keeps `[D, capacity, kv_heads]` K and V planes per layer, in BF16 or one-byte rows, in two pools:
 
-- a sliding layer keeps a ring of `window + 256` slots: the first query of a call reaches
-  `window - 1` keys back, so the ring holds every key any query of a call of up to 256 columns can
-  see. A wider prefill call writes its keys and values into the workspace, one place for all lanes
-  and layers; the attention reads them there and the window before them in the ring, and
-  `gemma4_kv_copy` then takes the call's last rows into the ring. A model
-  whose layers read another layer's keys (E2B, E4B) keeps `window + prefill_chunk` slots instead,
-  for a reader would miss the rows of the call its source no longer holds;
+- a sliding layer keeps a ring of `window + 64` slots, 17 pages of 64 rows read through a block
+  table (the session target: `window + 65` slots in one plane): the first query of a call reaches
+  `window - 1` keys back, so the ring holds every key any query of a call of up to 65 columns can
+  see. The pages come out of one pool for all the state images (`StateImageStore`), and an image has
+  those of its positions, up to 17: a checkpoint of 300 tokens keeps five. On a tight card the pool
+  has fewer than 17 for each request (the plan ladder's rings axis, DECISIONS 294); requests then
+  take pages as they grow, and leave their lane when there are none, as under a short KV pool. A
+  call that runs over a capture of the prompt leaves up to 255 columns past it; three pages beside
+  the pool, lent to one lane at a time, hold them. A wider prefill call writes its keys and values into the
+  workspace, one place for all lanes and layers; the attention reads them there and the window
+  before them in the ring, and `gemma4_kv_copy` then takes the call's last rows into the ring. A
+  model whose layers read another layer's keys (E2B, E4B) keeps `window + prefill_chunk` slots
+  instead, for a reader would miss the rows of the call its source no longer holds;
 - a full layer keeps a plane of `max_context` slots.
 
 Three kernels read them. A decode or verify call (up to 16 tokens) and a prompt's call have their
@@ -119,6 +125,12 @@ rounds the attention weights to a byte, so the exact profile keeps the second. E
 kernels gives a token the same bits wherever the prompt is cut, for a call of one token as for one
 of thousands (DECISIONS 155). On RTX 30 a decode or verify call over int8 rows runs on the third
 too, its keys cut into splits and their sums joined as in the first.
+
+A prompt's call reads few of its outputs: the last token's, and those before the captures it runs
+over. Behind the attention of the last layer with keys and values of its own the call therefore goes
+on with those tokens alone (`KvBindings::outputs`, DECISIONS 277), one of them or a batch of
+one-token rows. On E2B and E4B that leaves out 20 of 35 and 18 of 42 layers, on the others the last
+feed-forward.
 
 Under `k_eq_v` the full layers still store both planes: V is the unweighted, unrotated norm of the
 same projection. The MTP drafter owns no keys or values; it attends over the target's last sliding
@@ -187,6 +199,16 @@ stream equals plain greedy decode depends on the profile:
   either way, unchanged). An earlier trial that forced R8 at every verify width cost 27-63 % of
   speculative throughput (R8's dp4a work grows with T); the width rule keeps R8 where it is not.
 
+### The published NVFP4 scheme
+
+RedHatAI's NVFP4 files mark every matrix of the text model, attention included, for 4-bit activations, and on RTX 50 boards a prompt runs them so. On 1,787 tokens of the 12B's own answers (RTX 5090) such a prompt lies at a KL divergence of 0.11 from the 16-bit one and puts another token first at one place in ten. That is the file's scheme, not an error of the kernels:
+
+- *A matrix at a time.* `tools/bench/nvfp4_reference.py matrices` recomputes q, o_proj and the MLP of the 48 layers over the engine's own inputs by the scheme in plain FP32 (FP4 values in groups of 16, a group's scale rounded to FP8, one global scale a matrix). The engine's outputs lie 0.002 from it, which is the rounding to BF16 its 16-bit path shows as well. Four bits themselves cost 0.047 (q), 0.059 (o_proj) and 0.067 (MLP). The keys and values are not dumped, so only the next check covers them.
+- *The whole model.* `nvfp4_reference.py model` runs transformers' code over the same scheme. Four bits from sixteen: 0.111 here, 0.140 in the reference, 0.131 in the reference with its outputs rounded to BF16 (standard errors 0.007 to 0.012: one text, heavy tails). Sixteen bits here from the reference's: 0.0017.
+- *Two correct 4-bit runs differ as much as four bits cost*: the engine from the reference by 0.17, the reference from itself by 0.146 once its outputs are rounded to BF16.
+
+Over 84,159 tokens of such answers a prompt with eight bits in every matrix lies at 0.0075 for 0.130 with four, and takes 4 to 4.8 times as long (a lab build). The script's header says how to repeat both checks.
+
 ## MTP drafter
 
 A round from the pending token at position P takes k single-token steps. Step i reads
@@ -203,6 +225,10 @@ carried = post_projection(h)                    # H -> backbone
 
 The drafter's layers follow the target's sandwich schedule without an expert branch. The prefill
 writes the first carried state; every accepted round writes the state behind its new pending token.
+
+### Chains that stop themselves
+
+As [the Qwen family's](qwen3_5-model.md#chains-that-stop-themselves), to nine drafts.
 
 ### Side drafts
 
@@ -227,6 +253,7 @@ on from it and yields the token after it too: it is mended.
 - **Which places.** A drafter step returns its eight likeliest tokens with their probabilities `p` in
   the launch that takes its argmax (`ops::draft_choices`). A choice `c` holds at a place the round
   reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 156),
+  a sampled row's `p` weighed with the noise of the target's draw first (DECISIONS 288),
   and the round reaches a place with the product of the chain's chances before it. The columns go to
   the largest products, a draft of the chain and a side draft alike, so an unlikely tail of the
   chain gives its columns to the second choices of its first places
@@ -262,7 +289,8 @@ context.
 Two readings of the published sources were ambiguous and are settled by an FP32 reference of the
 drafter run on the target's own residual stream, whose acceptance was highest with these choices:
 
-- The drafter embeds with the target's table as stored, pre-scaled by `sqrt(H)`.
+- The drafter embeds with the target's rows scaled by `sqrt(H)`: as stored where the conversion folded
+  the scale into the table, scaled after the gather where a GGUF's table is kept as published.
 - The sliding layers are causal inside the block; the full layer sees the whole block.
 
 The engine's round-by-round acceptance length matches that reference.

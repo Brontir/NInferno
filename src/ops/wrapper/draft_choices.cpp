@@ -50,9 +50,26 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
     const std::int32_t counters = choices.arrived.ne[0];
     if (counters < batch) { fail("arrived holds fewer counters than columns"); }
     require(choices.arrived, DType::I32, counters, 1, "arrived");
+    if (choices.noise.configs != nullptr) {
+        require(choices.noise.positions, DType::I32, batch, 1, "noise positions");
+    }
     auto scope    = workspace.scope();
     void* records = workspace.alloc_bytes(draft_choices_workspace_bytes(rows, batch)).data;
     detail::draft_choices_launch(logits, rows, id_map, next, choices, records, stream);
+}
+
+void draft_chain_continue(const Tensor& probabilities, std::int32_t done, float floor,
+                          float row_floor, const Tensor& caps, const Tensor& run_all, Tensor& held,
+                          Tensor& extents, cudaGraphConditionalHandle next, cudaStream_t stream) {
+    const std::int32_t batch = probabilities.ne[1];
+    if (batch < 1 || done < 1) { fail("a chain goes on after a step of at least one row"); }
+    require(probabilities, DType::FP32, kDraftChoices, batch, "probabilities");
+    require(held, DType::FP32, batch, 1, "held");
+    require(extents, DType::I32, batch, 1, "extents");
+    require(caps, DType::I32, batch, 1, "caps");
+    require(run_all, DType::I32, 1, 1, "run_all");
+    detail::draft_chain_continue_launch(probabilities, done, floor, row_floor, caps, run_all, held,
+                                        extents, next, stream);
 }
 
 } // namespace ninferno::ops

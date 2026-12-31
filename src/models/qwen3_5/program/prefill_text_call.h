@@ -12,6 +12,7 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/scalar.h"
+#include "ninferno/ops/suppress_tokens.h"
 
 #include <cuda_runtime.h>
 
@@ -97,6 +98,7 @@ void finish_prefill_text(PrefillContext& state, const PrefillTextCall& call,
     auto scope    = core.work.scope();
     Tensor logits = core.io.logits.slice(1, 0, 1);
     head(core.work, last, logits);
+    ops::suppress_tokens(logits, core.model.traits().suppressed_tokens, s);
     const auto next = static_cast<std::int32_t>(call.base + call.len);
     ops::set_i32_scalar(core.io.pos, next, s);
     ops::set_i32_scalar(core.io.rope_pos, next, s);

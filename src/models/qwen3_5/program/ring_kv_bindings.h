@@ -51,14 +51,20 @@ ring_decoder_bindings(const PagedKVCache& cache, const StateImageDevicePool& ima
             }
             out.push_back(layer);
         } else {
-            const auto planes = images.ring_planes(0, index[i]);
-            ops::Gemma4KvLayer layer{.k      = planes.k,
-                                     .v      = planes.v,
-                                     .window = window,
-                                     .rows   = rows_ring,
-                                     .stored = stored};
+            const auto planes   = images.ring_planes(0, index[i]);
+            const Tensor& table = images.ring_table(0);
+            ops::Gemma4KvLayer layer{.k            = planes.k,
+                                     .v            = planes.v,
+                                     .window       = window,
+                                     .block_tables = table,
+                                     .rows         = rows_ring,
+                                     .stored       = stored};
+            if (table.data != nullptr) {
+                layer.ring_rows = static_cast<std::int32_t>(images.ring_spec(0).capacity);
+            }
             if (planes.k_scale.data != nullptr) {
-                // Scale planes [1, capacity, heads, images]: [capacity, heads, images].
+                // Scale planes [1, capacity, heads, images]: [capacity, heads, images]; paged
+                // [1, 64, pages, heads]: [64, pages, heads].
                 const auto& sc = planes.k_scale;
                 const auto cap = static_cast<std::int32_t>(sc.ne[1]);
                 const auto hkv = static_cast<std::int32_t>(sc.ne[2]);

@@ -3,6 +3,8 @@
 #include "artifact/formats.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/load.h"
+#include "models/qwen3_5/load/bindings.h"
+#include "models/qwen3_5/model.h"
 #include "ops/common/native_nvfp4.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -172,6 +174,51 @@ struct ModelFixture {
     }
 };
 
+// A layer whose input matrices lie in two FP8 objects, one with FP32 multipliers and one with BF16
+// ones: the load places them as one parent, and the plan without the weights describes that parent.
+void joined_input_rows() {
+    ModelFixture fixture;
+    fixture.tensor("fp32-rows", {24, 128}, QType::FP8_E4M3FN_ROW_F32, QuantLayout::RowScale);
+    fixture.tensor("bf16-rows", {24, 128}, QType::FP8_E4M3FN_ROW_BF16, QuantLayout::RowScale);
+    const std::array roles = {"query", "key", "gate", "value"};
+    const std::array rows  = {0, 16, 24, 40, 48};
+    for (std::size_t i = 0; i < roles.size(); ++i) {
+        const int base = i < 2 ? 0 : 24;
+        fixture.file.root["bindings"][std::string("text/layers/0/attention/") + roles[i]] = {
+            {"parts",
+             Json::array({{{"object", i < 2 ? "fp32-rows" : "bf16-rows"},
+                           {"range", {(rows[i] - base) * 128, (rows[i + 1] - base) * 128}}}})}};
+    }
+    fixture.file.root["files"][0]["payload_bytes"] = fixture.file.payload.size();
+    fixture.file.write();
+    const artifact::Reader reader(fixture.file.entry);
+    const auto plan    = qwen::plan_load(reader);
+    std::size_t joined = 0;
+    for (const auto& placement : plan.materialization().device_objects) {
+        if (placement.joined.empty()) { continue; }
+        ++joined;
+        require(placement.object == reader.find("fp32-rows") &&
+                    placement.joined ==
+                        std::vector<artifact::ObjectHandle>{reader.find("bf16-rows")} &&
+                    placement.bytes == 48 * 128 + 48 * 4,
+                "the load does not place a layer's FP8 input rows as one parent");
+    }
+    require(joined == 1, "a layer's FP8 input rows with both scale words stay apart");
+    auto directory = reader.directory();
+    for (auto& [key, use] : directory.uses) { use.auxiliaries.clear(); }
+    const auto described = qwen::describe_model(directory, {}, 265);
+    const auto& attention =
+        std::get<qwen::AttentionWeights>(described->weights().text.layers[0].mixer);
+    WeightView all{{48, 128}, {}};
+    for (const auto id : {attention.query, attention.key, attention.gate, attention.value}) {
+        const auto& view = described->weight(id).view;
+        all.parts.insert(all.parts.end(), view.parts.begin(), view.parts.end());
+    }
+    require(is_complete_weight(all) &&
+                all.parts.front().parent->geometry.format == QType::FP8_E4M3FN_ROW_F32,
+            "the plan without the weights describes other parents than the load makes");
+}
+
 void logical_data_and_instances() {
     ModelFixture fixture;
     fixture.file.root["components"]["vision"] = {{"config", Json::object()}, {"target", "text"}};
@@ -209,15 +256,14 @@ void logical_data_and_instances() {
                     described->weight(described->weights().text.output_head).view.shape ==
                         std::vector<std::uint64_t>{272, 128},
                 "the directory-only binding differs from plan_load's");
-        // Of this program only Qwen4 binds its experts in host memory: the load itself refuses
-        // --expert-offload for any other, with the words of the plan and the Engine.
+        // A dense model has no experts to bind in host memory: the load itself refuses
+        // --expert-offload, with the words of the plan and the Engine.
         std::string refused;
         try {
             (void)qwen::describe_model(divisorless, {.experts_mapped = true}, 265);
         } catch (const std::invalid_argument& e) { refused = e.what(); }
         require(refused == runtime::expert_offload_refusal("Qwen3_5ForCausalLM") &&
-                    !runtime::expert_offload_family("qwen3_5_text") &&
-                    !runtime::expert_offload_family("qwen3_5_moe_text"),
+                    !runtime::expert_offload_family("qwen3_5_text"),
                 "a Qwen 3.5 load accepted --expert-offload");
     }
     {
@@ -375,6 +421,36 @@ void separate_drafter_counted() {
     require(bytes != 0 && counted() == bytes, "a drafter in a file of its own was not counted");
 }
 
+// A file's FP8 matrices take the four-bit policy of its NVFP4 ones, only where those read their
+// activations in four bits; an FP8 use kept at 16 bits stays there.
+void four_bit_policy_is_shared() {
+    const std::array<std::uint64_t, 2> shape{128, 64};
+    std::vector<std::byte> bytes(1 << 16);
+    const WeightParent nvfp4{weight_geometry(QType::NVFP4, QuantLayout::BlockScaleK16M128x4, shape),
+                             bytes.data(), 8.0F};
+    const WeightParent fp8{weight_geometry(QType::FP8_E4M3FN_ROW_F32, QuantLayout::RowScale, shape),
+                           bytes.data()};
+    const auto weights = [&](ops::LinearPolicy experts, std::optional<float> divisor) {
+        return std::vector<qwen::BoundWeight>{
+            {"expert", {}, {{128, 64}, {{&nvfp4, 0, 8192}}}, {{"x", experts, divisor}}},
+            {"mixer", {}, {{128, 64}, {{&fp8, 0, 8192}}}, {{"x", ops::LinearPolicy::AllowA8, {}}}},
+            {"kept", {}, {{128, 64}, {{&fp8, 0, 8192}}}, {{"x", ops::LinearPolicy::A16Only, {}}}}};
+    };
+    const auto mixer = [&](ops::LinearPolicy experts, std::optional<float> divisor) {
+        auto all = weights(experts, divisor);
+        qwen::share_four_bit_policy(all);
+        require(all[0].uses[0].policy == experts &&
+                    all[2].uses[0].policy == ops::LinearPolicy::A16Only,
+                "sharing the four-bit policy moved an NVFP4 use or one kept at 16 bits");
+        return all[1].uses[0].policy;
+    };
+    require(mixer(ops::LinearPolicy::AllowA4, 2.0F) == ops::LinearPolicy::AllowA4,
+            "an FP8 matrix beside W4A4 ones kept its own policy");
+    require(mixer(ops::LinearPolicy::AllowA4, {}) == ops::LinearPolicy::AllowA8 &&
+                mixer(ops::LinearPolicy::AllowA8, 2.0F) == ops::LinearPolicy::AllowA8,
+            "an FP8 matrix took a four-bit policy no NVFP4 matrix of its file runs");
+}
+
 void native_uses() {
     const std::array<std::uint64_t, 2> shape{128, 64};
     const auto geometry = weight_geometry(QType::NVFP4, QuantLayout::BlockScaleK16M128x4, shape);
@@ -495,6 +571,12 @@ void moe_path_selection() {
             ops::detail::kNativeNvfp4
                 ? "the NVFP4 SparseMoe profile was sent to the generic MoE path"
                 : "the NVFP4 SparseMoe profile was admitted without the sm_120a expert kernels");
+    // By the width of the call: the NVFP4 profile alone.
+    require(ops::sparse_moe_wide_only(layer(fp4, fp4, fp4, fp4)) == ops::detail::kNativeNvfp4 &&
+                !ops::sparse_moe_wide_only(layer(fp4, fp4, q8, q8)) &&
+                !ops::sparse_moe_wide_only(layer(q4, q5, q8, q8)) &&
+                !ops::sparse_moe_wide_only(layer(q8, q8, q8, q8)),
+            "another profile than NVFP4's leaves its narrow rounds to the generic MoE path");
     require(!ops::sparse_moe_admits(layer(q8, q6, q8, q8)) &&
                 !ops::sparse_moe_admits(layer(q4, q8, q8, q8)) &&
                 !ops::sparse_moe_admits(layer(q8, q5, q8, q8)) &&
@@ -677,12 +759,66 @@ void qwen4_kernel_geometry() {
     q35::require_qwen4_kernel_geometry(flash);
 }
 
+// The proposal head keeps the rows its most demanding drafter asks for; a load takes those of its
+// own drafter alone, the leading ones, and their ids. DFlash2 reads all of them.
+void proposal_rows_per_drafter() {
+    ModelFixture fixture;
+    fixture.tensor("proposal/head", {64, 128}, QType::Q4_G64_FP16, QuantLayout::RowSplit);
+    fixture.tensor("proposal/head-fp8", {64, 128}, QType::FP8_E4M3FN_ROW_BF16,
+                   QuantLayout::RowScale);
+    fixture.tensor("proposal/token_ids", {64}, QType::INT32);
+    const auto ids = fixture.file.root["objects"].back()["offset"].get<std::size_t>();
+    for (std::size_t i = 0; i < 64; ++i) { put_word(fixture.file.payload, ids + 4 * i, 63 - i, 4); }
+    fixture.file.root["bindings"]["proposal/token_ids"] = {{"object", "proposal/token_ids"}};
+    for (const char* drafter : {"mtp", "dflash", "dflash2"}) {
+        fixture.use("proposal/head", std::string(drafter) + "/final_hidden");
+    }
+    fixture.file.root["files"] =
+        Json::array({{{"path", nullptr}, {"payload_bytes", fixture.file.payload.size()}}});
+    artifact::Proposal proposal;
+    proposal.indexed      = true;
+    proposal.rows         = 64;
+    proposal.drafter_rows = {{"mtp", 24}, {"dflash2", 48}};
+    qwen::TextConfig text;
+    text.hidden_size = 128;
+    text.vocab_size  = 272;
+    const auto check = [&](const char* object, SpeculativeBackend backend, std::uint64_t rows) {
+        fixture.file.root["bindings"]["proposal/head"] = {{"object", object}};
+        fixture.file.write();
+        const artifact::Reader reader(fixture.file.entry);
+        artifact::Binder binder(reader);
+        qwen::loading::Bindings bindings(binder);
+        const auto bound =
+            qwen::loading::bind_proposal(bindings, proposal, text, {.speculative = backend}, 272);
+        require(bound.rows == rows && bound.global_token_ids.size() == rows &&
+                    bound.global_token_ids.front() == 63 &&
+                    bindings.at(bound.head).reference.shape == artifact::Shape{rows, 128} &&
+                    bindings.at(*bound.token_ids).reference.shape == artifact::Shape{rows},
+                "a drafter binds other rows of the proposal head than its own");
+        const auto plan = std::move(binder).finish();
+        require(plan.device_objects.size() == 2, "the proposal head places more than head and ids");
+        for (const auto& placed : plan.device_objects) {
+            const auto geometry = artifact::device_geometry(reader, placed);
+            require(geometry.shape.at(0) == rows && placed.bytes == geometry.bytes,
+                    "rows no drafter reads take device memory");
+        }
+    };
+    check("proposal/head", SpeculativeBackend::Mtp, 24);
+    check("proposal/head", SpeculativeBackend::DFlash, 64);
+    check("proposal/head", SpeculativeBackend::DFlash2, 64);
+    // Row-scaled FP8 is read whole.
+    check("proposal/head-fp8", SpeculativeBackend::Mtp, 64);
+}
+
 int main() {
     try {
         text_only_artifact();
+        proposal_rows_per_drafter();
         draft_positions();
+        joined_input_rows();
         logical_data_and_instances();
         separate_drafter_counted();
+        four_bit_policy_is_shared();
         native_uses();
         u4_expert_bank();
         invalid_model_data();

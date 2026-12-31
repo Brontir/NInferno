@@ -324,7 +324,10 @@ public:
         (void)receive();
     }
 
-    Image rgb(const AVFrame* frame, int orientation, bool composite_alpha = false) {
+    // A pixel that shows its background shows white: the reference processors composite on white
+    // (transformers convert_to_rgb, qwen_vl_utils to_rgb), and dropping the alpha channel instead
+    // uncovers the colour stored under it, black in most drawings, which hides black text.
+    Image rgb(const AVFrame* frame, int orientation) {
         const int width  = frame->width;
         const int height = frame->height;
         if (width <= 0 || height <= 0) {
@@ -338,8 +341,8 @@ public:
         out.height = height;
         const AVPixFmtDescriptor* descriptor =
             av_pix_fmt_desc_get(static_cast<AVPixelFormat>(frame->format));
-        const bool alpha = composite_alpha && descriptor != nullptr &&
-                           (descriptor->flags & AV_PIX_FMT_FLAG_ALPHA) != 0;
+        const bool alpha =
+            descriptor != nullptr && (descriptor->flags & AV_PIX_FMT_FLAG_ALPHA) != 0;
         const AVPixelFormat destination_format = alpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24;
         AvImageBuffer converted(width, height, destination_format);
         sws_ = sws_getCachedContext(sws_, width, height, static_cast<AVPixelFormat>(frame->format),
@@ -692,10 +695,10 @@ Video decode_video(std::span<const std::uint8_t> bytes, const Policy& policy, do
     out.duration =
         plan.duration > 0.0 ? plan.duration : static_cast<double>(plan.total_frames) / plan.fps;
     out.frames.reserve(plan.indices.size());
-    const VideoScan scan = scan_video(
-        bytes, policy, plan, [&](Decoder& decoder, const AVFrame* frame, int orientation) {
-            out.frames.push_back(decoder.rgb(frame, orientation, true));
-        });
+    const VideoScan scan = scan_video(bytes, policy, plan,
+                                      [&](Decoder& decoder, const AVFrame* frame, int orientation) {
+                                          out.frames.push_back(decoder.rgb(frame, orientation));
+                                      });
     out.width   = scan.first_frame.width;
     out.height  = scan.first_frame.height;
     out.indices = std::move(plan.indices);

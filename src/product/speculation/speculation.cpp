@@ -430,6 +430,7 @@ SpeculativeOptions with_given_settings(SpeculativeOptions picked, const Speculat
     picked.watchdog_window     = given.watchdog_window;
     picked.watchdog_min_rounds = given.watchdog_min_rounds;
     picked.shared_trip_floor   = given.shared_trip_floor;
+    picked.stop_chains         = given.stop_chains;
     if (drafts_beside_chains(picked.backend)) {
         picked.side_draft_tokens = given.side_draft_tokens;
         // DFlash2 verifies copies only where it verifies side drafts.
@@ -538,6 +539,8 @@ ServedSpeculation served_of(const spec::Profile& profile, const spec::Choice& pr
                             "; each choice at its own depth: " + spec::load_label(profile.load));
     }
     out.engine.side_drafts      = priced_side_drafts(out.engine, profile);
+    out.engine.copy_costs       = priced_copy_costs(out.engine, profile);
+    out.engine.sure_chains      = priced_sure_chains(out.engine, profile, can.mtp_depth);
     out.load_basis              = profile.load_basis;
     out.engine.context_limit = profile.context_limit;
     out.engine.decision_sources = decision_sources_of(resolved);
@@ -739,7 +742,13 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
             p.portable.reset();
         }
     } else {
-        std::erase_if(p.measurements, [&](const spec::Measurement& m) {
+        // The other drafters' measurements stay beside it, in the profile as it was: where this
+        // mode's drafter does not fit, the model's MTP head is priced from them
+        // (head_priced_profile). Without them the head had no gain, and decoded plainly from two
+        // requests on.
+        spec::ResolvedSpeculation whole = *subject.resolved;
+        whole.other_kinds.clear();
+        const auto others = std::erase_if(p.measurements, [&](const spec::Measurement& m) {
             return m.config.enabled() && m.config.mode != mode;
         });
         p.served.reset();
@@ -748,6 +757,10 @@ SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) 
         options.portable_within = 0;
         options.served          = subject.support; // the choices the Engine runs
         spec::select(p, options);
+        if (others > 0) {
+            auto& kinds = subject.resolved->other_kinds;
+            kinds.insert(kinds.begin(), std::move(whole));
+        }
     }
     // A table derived from the facts (a pair priced for this card) is derived again for the
     // choices of this mode: the old one bounded the choices before the reselection, which may run
@@ -978,6 +991,17 @@ std::optional<spec::Mode> pool_running_mode(const ServedSpeculation& served) {
     return served.menu.mode;
 }
 
+namespace {
+
+// A priced pool in the start's log: " pays (2.10 of plain decode)".
+std::string weighed_price(const HeadPrice& price) {
+    char of[40];
+    std::snprintf(of, sizeof of, " (%.2f of plain decode)", *price.over_plain);
+    return (price.pays ? " pays" : " does not pay") + std::string(of);
+}
+
+} // namespace
+
 PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                        std::uint32_t with_drafter, std::uint32_t concurrency,
                        const std::function<PoolSize()>& plain_pool,
@@ -1034,22 +1058,24 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
                 [&](std::uint32_t streams) { return plain_step_price(priced, streams); }, prefill);
             out.head_price = price.over_plain;
             out.priced     = "the MTP head";
-            out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+            out.weighed += price.over_plain ? weighed_price(price)
                                             : (price.pays ? " (unpriced, holds four fifths)"
                                                           : " (unpriced, below four fifths)");
             if (price.pays) {
                 out.keep = PoolKeep::Head;
                 out.head = std::move(head);
-                return out;
+                // Priced, it is held against the drafter below; a literal's word is the last one.
+                if (!price.over_plain) { return out; }
             }
         }
     }
     // The drafter itself, whatever its mode (the model's MTP, the profile's or the built-in
-    // default where no profile applies, or a separate DFlash), where no head pays in its place: its
-    // own pool is priced against plain decode's the same way, from the profile that measured its
-    // mode, and stays where it pays (RTX 4090, Qwen3.8 27B at 32K x 8: the built-in mtp K=5 leaves
-    // 4 of 8 contexts, plain 5; the published 366 tok/s at C8 against plain decode's 255. #1337:
-    // RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in 4.7 of 8 contexts, 308.7 at C8 against 278.6).
+    // default where no profile applies, or a separate DFlash), where no head pays in its place or
+    // the head's price is less than its own: its pool is priced against plain decode's the same
+    // way, from the profile that measured its mode, and stays where it pays (RTX 4090, Qwen3.8 27B
+    // at 32K x 8: the built-in mtp K=5 leaves 4 of 8 contexts, plain 5; the published 366 tok/s at
+    // C8 against plain decode's 255. #1337: RTX 3060, Qwen3.5-9B at 32K x 8, dflash K=7 in 4.7 of 8
+    // contexts, 308.7 at C8 against 278.6).
     if (drafted != nullptr && drafted->menu.mode != spec::Mode::None && drafted_pool) {
         const std::string label = drafted->menu.primary.config.label();
         if (!out.weighed.empty()) { out.weighed += "; "; }
@@ -1065,14 +1091,17 @@ PoolDecision pool_rule(const SpeculationSubject& subject, bool per_request,
         // #1341: a built-in DFlash's table is a literal, never a price).
         const bool literal = !price.over_plain && drafted->menu.mode != spec::Mode::Mtp;
         if (literal) { price.pays = false; }
-        out.weighed += price.over_plain ? (price.pays ? " pays" : " does not pay")
+        out.weighed += price.over_plain ? weighed_price(price)
                        : literal        ? " (unpriced: gives way)"
                                         : (price.pays ? " (unpriced, holds four fifths)"
                                                       : " (unpriced, below four fifths)");
-        if (price.pays) {
+        const bool better =
+            out.keep != PoolKeep::Head || (price.over_plain && *price.over_plain > *out.head_price);
+        if (price.pays && better) {
             out.keep       = PoolKeep::Drafter;
             out.head_price = price.over_plain;
             out.priced     = label;
+            out.head.reset();
         } else if (!out.head_price) {
             out.head_price = price.over_plain;
             out.priced     = label;
@@ -1522,6 +1551,10 @@ bool snap_load_to_captured(SpeculativeOptions& options, std::uint32_t max_concur
         bound.draft_tokens = above == captured.begin() ? captured.front() : *std::prev(above);
         moved              = true;
     }
+    if (!options.sure_chains.empty()) {
+        options.sure_chains.clear();
+        moved = true;
+    }
     return moved;
 }
 
@@ -1563,6 +1596,61 @@ std::vector<SideDrafts> priced_side_drafts(const SpeculativeOptions& options,
     if (!drafts_beside_chains(options.backend) || !subject.resolved) { return {}; }
     return priced_side_drafts(options,
                               drafter_priced_profile(subject, side_draft_mode(options.backend)));
+}
+
+std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                         const spec::Profile& priced) {
+    std::vector<CopyCosts> out;
+    if (!drafts_beside_chains(options.backend)) { return out; }
+    const spec::Mode mode      = side_draft_mode(options.backend);
+    const std::uint32_t window = speculative_window(options);
+    for (std::uint32_t depth = 1; depth <= window; ++depth) {
+        const spec::SpecConfig config{.mode = mode,
+                                      .k    = static_cast<std::int32_t>(depth),
+                                      .proposal_head =
+                                          options.proposal_head == ProposalHead::Optimized};
+        for (std::uint32_t rows = 1; rows <= kMaximumConcurrency; ++rows) {
+            const auto tokens =
+                spec::priced_copy_tokens(priced, config, static_cast<std::int32_t>(rows));
+            if (tokens) {
+                out.push_back(
+                    {.draft_tokens = depth, .rows = rows, .tokens = static_cast<float>(*tokens)});
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
+                                         const SpeculationSubject& subject) {
+    if (!drafts_beside_chains(options.backend) || !subject.resolved) { return {}; }
+    return priced_copy_costs(options,
+                             drafter_priced_profile(subject, side_draft_mode(options.backend)));
+}
+
+std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                           const spec::Profile& priced, std::int32_t deepest) {
+    if (options.backend != SpeculativeBackend::Mtp || deepest <= 0) { return {}; }
+    const spec::SpecConfig config{.mode = spec::Mode::Mtp,
+                                  .k    = static_cast<std::int32_t>(options.draft_tokens),
+                                  .proposal_head =
+                                      options.proposal_head == ProposalHead::Optimized};
+    const auto floor         = spec::priced_chain_floor(priced, config, 1);
+    const std::uint32_t most = std::min(kDeepestSureChain, static_cast<std::uint32_t>(deepest));
+    if (!floor || most < options.draft_tokens) { return {}; }
+    SureChains chains{.rows = 1, .most = most, .floor = static_cast<float>(*floor)};
+    for (std::uint32_t drafts = 1; drafts <= most; ++drafts) {
+        chains.sides.at(drafts - 1U) = static_cast<std::uint8_t>(
+            spec::stopped_side_drafts(priced, config, static_cast<std::int32_t>(drafts)));
+    }
+    return {chains};
+}
+
+std::vector<SureChains> priced_sure_chains(const SpeculativeOptions& options,
+                                           const SpeculationSubject& subject) {
+    if (options.backend != SpeculativeBackend::Mtp || !subject.resolved) { return {}; }
+    return priced_sure_chains(options, drafter_priced_profile(subject, spec::Mode::Mtp),
+                              subject.support.mtp_depth);
 }
 
 std::vector<SpeculationLoad> engine_load(const std::vector<spec::LoadBound>& load,

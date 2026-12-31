@@ -9,6 +9,7 @@
 #include "models/qwen3_5/program/context.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/ordinary_decode.h"
+#include "models/qwen3_5/program/speculative/draft_chain.h"
 #include "models/qwen3_5/program/speculative/mtp_verify_accept.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/ring_kv_bindings.h"
@@ -32,6 +33,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace ninferno::models::gemma4 {
@@ -214,17 +216,21 @@ static_assert(gemma4::kMaximumMtpDraftTokens + 1 <= program::kNarrowCallTokens &
 class Gemma4Execution final : public ModelExecution {
 public:
     Gemma4Execution(const Model& model, const Drafter* drafter, DeviceContext& device,
-                    std::int32_t public_tokens, ActivationMode activations, EnginePurpose purpose)
+                    std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                    ActivationMode activations, EnginePurpose purpose)
         : model_(model), c_(model.config()), pass_(model, device), drafter_(drafter),
           invariant_(activations == ActivationMode::Exact), purpose_(purpose),
-          traits_{.hidden         = c_.hidden_size,
-                  .output_rows    = c_.vocab_size,
-                  .public_tokens  = public_tokens,
-                  .weight_bytes   = model.device_bytes(),
-                  .max_positions  = static_cast<std::uint64_t>(c_.max_positions),
-                  .copy_rounds    = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
-                  .side_drafts    = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
-                  .joined_prefill = family_joins_prefill(StateFamily::Gemma4)} {
+          traits_{.hidden            = c_.hidden_size,
+                  .output_rows       = c_.vocab_size,
+                  .public_tokens     = public_tokens,
+                  .suppressed_tokens = std::move(suppressed_tokens),
+                  .weight_bytes      = model.device_bytes(),
+                  .max_positions     = static_cast<std::uint64_t>(c_.max_positions),
+                  .copy_rounds       = qwen3_5::detail::family_copy_rounds(StateFamily::Gemma4),
+                  .side_drafts       = qwen3_5::detail::family_side_drafts(StateFamily::Gemma4),
+                  .joined_prefill    = family_joins_prefill(StateFamily::Gemma4),
+                  .ring_pages =
+                      qwen3_5::detail::shared_ring_pages(gemma4::state_shape(c_, public_tokens))} {
         if (public_tokens <= 0 || public_tokens > c_.vocab_size) {
             throw std::invalid_argument("Gemma 4 public token domain exceeds the embedding rows");
         }
@@ -243,7 +249,9 @@ public:
         if (full_layers_ == 0 || sliding_layers_ == 0) {
             throw std::invalid_argument("Gemma 4 Program requires full and sliding layers");
         }
-        if (drafter_ != nullptr) { drafter_pass_.emplace(*drafter_, model, device); }
+        if (drafter_ != nullptr) {
+            drafter_pass_.emplace(*drafter_, model, device, traits_.suppressed_tokens);
+        }
         if (model.vision_config()) {
             encoder_.emplace(*model.vision_config(), *model.vision_weights());
         }
@@ -251,13 +259,12 @@ public:
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
 
-    void between_rounds(cudaStream_t stream) const override {
-        if (ExpertCache* cache = model_.expert_cache()) { cache->between_rounds(stream); }
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept override {
+        return model_.expert_cache();
     }
 
-    void report_expert_cache(RuntimeStats& out) const noexcept override {
-        if (ExpertCache* cache = model_.expert_cache()) { cache->report(out); }
-    }
+    [[nodiscard]] models::VerifyHead* verify_head() const override { return model_.verify_head(); }
+
     [[nodiscard]] std::vector<std::string> tune_routes(cudaStream_t stream) const override {
         return qwen3_5::detail::tune_moe_layers(stream, [&](const auto& tune) {
             for (const auto& layer : model_.weights().layers) {
@@ -267,15 +274,13 @@ public:
     }
 
     [[nodiscard]] models::LoadOptions load_options() const override {
-        const ExpertOffloadLoad& offload = model_.expert_offload();
-        return {.purpose            = purpose_,
-                .vision             = encoder_.has_value(),
-                .speculative        = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
-                .activations        = invariant_ ? ActivationMode::Exact : ActivationMode::Fast,
-                .experts_mapped     = offload.mapped,
-                .expert_cache_mib   = offload.cache_mib,
-                .expert_file_layers = offload.file_layers,
-                .expert_cpu         = offload.cpu};
+        models::LoadOptions out{
+            .purpose     = purpose_,
+            .vision      = encoder_.has_value(),
+            .speculative = drafter_ ? SpeculativeBackend::Mtp : SpeculativeBackend::None,
+            .activations = invariant_ ? ActivationMode::Exact : ActivationMode::Fast};
+        model_.expert_offload().write(out);
+        return out;
     }
 
     void validate_options(DeviceContext& device, const EngineOptions& options) const override {
@@ -362,7 +367,8 @@ public:
                 Target::workspace_bytes(model_, context, columns, columns, coded) +
                 ops::speculative_accept_greedy_drafts_workspace_capacity_bytes(
                     traits_.public_tokens, 1, width - 1, 1, rows) +
-                DrafterPass::workspace_bytes(*drafter_, context, rows, plan.side_drafts, coded) +
+                DrafterPass::workspace_bytes(*drafter_, context, rows,
+                                             qwen3_5::detail::reports_choices(plan), coded) +
                 1024;
         }
         // Causal scoring (ninferno-perplexity): the Program's scoring tiles over the output head.
@@ -578,8 +584,41 @@ private:
     [[nodiscard]] std::vector<ops::Gemma4KvLayer> sequence_bindings(program::PrefillContext& state,
                                                                     std::int32_t slot,
                                                                     Tensor& rows) const {
-        return program::ring_decoder_sequence_bindings(
-            state, slot, rows, [&](const auto&... args) { return bindings(args...); });
+        return held_by(
+            state, slot,
+            program::ring_decoder_sequence_bindings(
+                state, slot, rows, [&](const auto&... args) { return bindings(args...); }));
+    }
+
+    // The bindings of image `slot`, whose rings may keep more than their own rows while a call
+    // has run past a capture (StateImageDevicePool::widen_rings).
+    [[nodiscard]] static std::vector<ops::Gemma4KvLayer>
+    held_by(const program::PrefillContext& state, std::int32_t slot,
+            std::vector<ops::Gemma4KvLayer> layers) {
+        for (ops::Gemma4KvLayer& layer : layers) {
+            if (layer.ring_rows == 0) { continue; }
+            layer.ring_rows =
+                static_cast<std::int32_t>(state.execution.state_images.ring_rows(0, slot));
+        }
+        return layers;
+    }
+
+    // The same sequence as `count` batch rows, for a call that goes on with some of its tokens
+    // (KvBindings::outputs); the rows live in the work arena.
+    [[nodiscard]] std::vector<ops::Gemma4KvLayer>
+    sequence_bindings(program::PrefillContext& state, std::int32_t slot, std::int32_t count) const {
+        program::ExecutionCore& core = state.execution;
+        Tensor rows                  = core.work.alloc(DType::I32, {count, 2});
+        std::vector<std::int32_t> host(2U * static_cast<std::size_t>(count), 0);
+        std::fill(host.begin() + count, host.end(), slot);
+        CUDA_CHECK(cudaMemcpyAsync(rows.data, host.data(), rows.bytes(), cudaMemcpyHostToDevice,
+                                   core.device.stream));
+        const Tensor row_table = state.text_kv.layer_view(0).block_table;
+        return held_by(state, slot,
+                       bindings(state.text_cache, core.state_images,
+                                Tensor(row_table.data, DType::I32, {row_table.ne[0], 1}),
+                                rows.slice(1, 0, 1).view({count}),
+                                rows.slice(1, 1, 1).view({count})));
     }
 
     // Drafts `extent` tokens for one sequence into the prefill proposal: the first step reads the
@@ -621,7 +660,7 @@ private:
             const std::uint32_t depth = state.draft_depth == 0 ? k : state.draft_depth;
             if (!drafter_pass_ || batch_size <= 0 ||
                 !qwen3_5::holds_rows(static_cast<std::uint64_t>(batch_size), k) ||
-                depth > std::min<std::uint32_t>(k, gemma4::kMaximumMtpDraftTokens)) {
+                depth > gemma4::kMaximumMtpDraftTokens) {
                 throw std::logic_error("Gemma 4 MTP decode batch state is incomplete");
             }
             program::ExecutionCore& core   = state.execution;
@@ -667,12 +706,18 @@ private:
                                                    .last_columns  = fb.last_columns,
                                                    .moved_from    = fb.moved_from,
                                                    .moved_to      = fb.moved_to};
+            // The argmax and the acceptance are all that reads these logits.
+            ops::HeadReading reading{.token_domain = traits_.public_tokens,
+                                     .configs      = frame.sampling,
+                                     .lane_columns = width,
+                                     .ids = static_cast<const std::int32_t*>(fb.verify_ids.data)};
+            const bool bounded = reading.suppress(traits_.suppressed_tokens);
             program::mtp_verify_accept(
-                fb, frame.sampling, c_.hidden_size, columns, traits_.public_tokens,
+                fb, frame.sampling, traits_, columns,
                 static_cast<std::int32_t>(state.text_cache.max_context()),
                 state.continuation_hidden_store, core.work, s,
-                [this](auto& work, const Tensor& hidden, Tensor& logits) {
-                    pass_.head(work, hidden, logits);
+                [&](auto& work, const Tensor& hidden, Tensor& logits) {
+                    pass_.head(work, hidden, logits, bounded ? &reading : nullptr);
                 },
                 static_cast<std::int32_t>(depth), state.verifies_sides() ? &sides : nullptr);
             // An accepted side draft's keys and values go to its place, where the drafter below
@@ -692,27 +737,22 @@ private:
             ops::offset_i32_immediate(fb.base_frontiers, -1, key_positions, s);
             const ops::Gemma4AttentionEnvelope envelope{envelopes.target_verify.max_visible_keys,
                                                         1};
-            for (std::uint32_t step = 0; step < depth; ++step) {
+            program::draft_chain(state, fb, depth, [&](std::uint32_t step) {
                 const auto i = static_cast<std::int32_t>(step);
                 const Tensor input =
                     i == 0 ? fb.anchors : fb.next_drafts.slice(1, i - 1, 1).view({b});
                 Tensor next = fb.next_drafts.slice(1, i, 1).view({b});
-                static_assert(ops::kDraftChoices == qwen3_5::detail::kDraftStepChoices);
                 ops::DraftChoices choices;
-                if (state.side_drafts) {
-                    choices = {fb.next_choices.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.next_probabilities.slice(2, i, 1).view({ops::kDraftChoices, b}),
-                               fb.choices_arrived};
-                }
+                if (state.draft_choices) { choices = program::step_choices(fb, step); }
                 drafter_pass_->step(
                     core.work, input, i == 0 ? fb.target_continuation_hidden : fb.ar_hidden,
                     fb.base_frontiers, key_positions, layers[drafter_pass_->sliding_source()],
                     layers[drafter_pass_->full_source()], envelope, next, fb.ar_hidden,
-                    state.side_drafts ? &choices : nullptr);
-            }
+                    state.draft_choices ? &choices : nullptr);
+            });
             ops::copy_to_pinned_host(&state.host_egress, frame.egress.data,
-                                     state.side_drafts ? sizeof(qwen3_5::MtpDecodeEgress)
-                                                       : qwen3_5::kMtpDecodeChainEgressBytes,
+                                     state.draft_choices ? sizeof(qwen3_5::MtpDecodeEgress)
+                                                         : qwen3_5::kMtpDecodeChainEgressBytes,
                                      s);
         };
     }
@@ -845,21 +885,51 @@ program::PrefillChunkResult Gemma4Execution::run_prefill_call(
         // A fork's first write: the destination takes the source's rings, then runs in place.
         core.state_images.copy_rings(state.state_source_slot, state.state_destination_slot, s);
     }
+    if (!state.passed_frontiers.empty()) {
+        core.state_images.widen_rings(state.state_destination_slot, state.passed_frontiers.front(),
+                                      std::uint64_t{base} + len);
+    }
     auto [device_ids, positions] = program::upload_prefill_text(core, ids, call);
     Tensor rows       = core.work.alloc(DType::I32, {2});
     const auto layers = sequence_bindings(state, state.state_destination_slot, rows);
     ops::set_i32_scalar(core.io.rope_delta, 0, s);
 
     Tensor hidden = core.prefill_hidden.slice(1, 0, t);
+    // Scoring reads every output of a prompt's call, the Program those before the captures it
+    // passes and the last.
+    std::vector<std::int32_t> outputs;
+    std::vector<ops::Gemma4KvLayer> output_layers;
+    if (purpose_ != EnginePurpose::CausalScoring) {
+        for (const std::uint32_t frontier : state.passed_frontiers) {
+            outputs.push_back(static_cast<std::int32_t>(frontier - base) - 1);
+        }
+        if (outputs.empty() || outputs.back() != t - 1) { outputs.push_back(t - 1); }
+        if (outputs.size() > 1) {
+            output_layers = sequence_bindings(state, state.state_destination_slot,
+                                              static_cast<std::int32_t>(outputs.size()));
+        }
+    }
     {
         auto scope          = core.work.scope();
-        const Tensor normed = pass_.forward(
-            core.work, device_ids, positions,
-            {.layers = layers, .image_block = embeddings != nullptr},
-            {.max_visible_keys = base + len, .max_tokens = t}, Activations::Recorded, nullptr,
-            embeddings);
-        CUDA_CHECK(cudaMemcpyAsync(hidden.data, normed.data, hidden.bytes(),
-                                   cudaMemcpyDeviceToDevice, s));
+        const Tensor normed = pass_.forward(core.work, device_ids, positions,
+                                            {.layers        = layers,
+                                             .image_block   = embeddings != nullptr,
+                                             .outputs       = outputs,
+                                             .output_layers = output_layers},
+                                            {.max_visible_keys = base + len, .max_tokens = t},
+                                            Activations::Recorded, nullptr, embeddings);
+        const auto keep     = [&](const Tensor& to, const Tensor& from) {
+            CUDA_CHECK(
+                cudaMemcpyAsync(to.data, from.data, to.bytes(), cudaMemcpyDeviceToDevice, s));
+        };
+        if (normed.ne[1] == t) {
+            keep(hidden, normed);
+        } else {
+            for (std::int32_t j = 0; j < normed.ne[1]; ++j) {
+                keep(hidden.slice(1, outputs[static_cast<std::size_t>(j)], 1),
+                     normed.slice(1, j, 1));
+            }
+        }
     }
     const Tensor last = hidden.slice(1, t - 1, 1);
     program::finish_prefill_text(
@@ -925,14 +995,12 @@ StateShape state_shape(const Config& config, std::int32_t public_tokens) {
     return out;
 }
 
-std::unique_ptr<const ModelExecution> make_program_execution(const Model& model,
-                                                             const Drafter* drafter,
-                                                             DeviceContext& device,
-                                                             std::int32_t public_tokens,
-                                                             ActivationMode activations,
-                                                             EnginePurpose purpose) {
-    return std::make_unique<const Gemma4Execution>(model, drafter, device, public_tokens,
-                                                   activations, purpose);
+std::unique_ptr<const ModelExecution>
+make_program_execution(const Model& model, const Drafter* drafter, DeviceContext& device,
+                       std::int32_t public_tokens, std::vector<TokenId> suppressed_tokens,
+                       ActivationMode activations, EnginePurpose purpose) {
+    return std::make_unique<const Gemma4Execution>(
+        model, drafter, device, public_tokens, std::move(suppressed_tokens), activations, purpose);
 }
 
 } // namespace ninferno::models::gemma4

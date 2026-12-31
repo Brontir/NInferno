@@ -12,6 +12,7 @@
 #include "ops/linear/linear_registry.h"
 #include "ops/linear/bf16/bf16_dispatch.h"
 #include "ops/linear/fp8/fp8_dispatch.h"
+#include "ops/linear/fp8/fp8_policy.h"
 #include "ops/linear/nvfp4/nvfp4_dispatch.h"
 #include "ops/linear/q4/q4_dispatch.h"
 #include "ops/linear/q5/q5_dispatch.h"
@@ -52,9 +53,9 @@ bool linear_shape_registered(QType qtype, std::int32_t n, std::int32_t k) {
         return nvfp4_linear_registered(n, k);
 #endif
     case QType::FP8_E4M3FN_ROW_BF16:
-        return fp8_linear_registered(n, k);
-    case QType::MXFP4:
     case QType::FP8_E4M3FN_ROW_F32:
+        return fp8_shape_kernels(qtype) && fp8_linear_registered(n, k);
+    case QType::MXFP4:
     case QType::FP8_E4M3FN_B128_F32:
     case QType::U4_G128_ZP_FP16:
     case QType::U4_G32_ZP_FP16:
@@ -440,10 +441,10 @@ bool dispatch_linear(const Tensor& x, const Weight& w, Tensor& out, LinearPolicy
 #endif
         return false;
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         detail::fp8_dispatch(x, w, out, policy, workspace, stream);
         return false;
     case QType::MXFP4:
-    case QType::FP8_E4M3FN_ROW_F32:
     case QType::FP8_E4M3FN_B128_F32:
     case QType::U4_G128_ZP_FP16:
     case QType::U4_G32_ZP_FP16:
@@ -544,10 +545,10 @@ static std::size_t own_linear_workspace_capacity_bytes(QType qtype, std::int32_t
                                                              min_tokens, max_tokens);
 #endif
     case QType::FP8_E4M3FN_ROW_BF16:
+    case QType::FP8_E4M3FN_ROW_F32:
         return detail::fp8_linear_workspace_capacity_bytes(output_rows, input_rows, policy,
                                                            min_tokens, max_tokens);
     case QType::MXFP4:
-    case QType::FP8_E4M3FN_ROW_F32:
     case QType::FP8_E4M3FN_B128_F32:
     case QType::U4_G128_ZP_FP16:
     case QType::U4_G32_ZP_FP16:

@@ -76,25 +76,41 @@ enum class MoeEpilogue : std::uint8_t {
  *   up rows where the file stores gate and up in two formats; shared_gate_up then holds the gate
  *   rows [Fs, H] alone. Empty Weights (qdata null) are absent.
  */
-/// The expert offload's device-side cache of one MoE layer (CLOCK with fetch admission): a
-/// staged call copies each missed expert it sends over PCIe straight into a slot, the slot of the
-/// first expert the clock hand finds unreferenced (not routed since the hand last passed), and
-/// rewrites both experts' table entries; a routed held expert sets its slot's reference.
+/// The planes an expert is moved by, in this order: gate/up's code, high and scale, down's, then
+/// those of the ups where they are a bank of their own (MoeWeights::up; else empty).
+inline constexpr int kExpertPlanes = 9;
+
+/// The assignments after which having been routed counts half (MoeDeviceCache::heat): 24 tokens of
+/// eight experts each.
+inline constexpr int kExpertHeatHalf = 192;
+
+/// The expert offload's device-side cache of one MoE layer: a staged call copies each missed
+/// expert it sends over PCIe straight into a slot, that of the coldest expert the call does not
+/// route, and rewrites both experts' table entries. An expert's heat is how many of the layer's
+/// admitting calls routed it, one kExpertHeatHalf assignments ago counting half. Over
+/// the routing of 14,000 answered tokens that is 4 to 14 % fewer misses than a CLOCK with half the
+/// experts held (Qwen3.6-35B, Gemma 4 26B; decision 344).
 struct MoeDeviceCache {
     int* slot_of                = nullptr; // [E] slot or -1 (device)
     int* expert_of              = nullptr; // [slots] expert or -1 (device)
-    unsigned char* ref          = nullptr; // [slots] (device)
-    int* hand                   = nullptr; // (device)
+    float* heat                 = nullptr; // [E], in units that grow with `routed` (device)
+    int* routed                 = nullptr; // assignments since the heats were scaled down (device)
     int slots                   = 0;
     std::uint8_t* slot_base     = nullptr;
     std::size_t slot_bytes      = 0;
-    const std::uint8_t* bank[6] = {}; // gate/up's code, high, scale, then down's (mapped)
-    std::size_t plane[6]        = {}; // one expert's bytes in each
+    const std::uint8_t* bank[kExpertPlanes] = {}; // the mapped banks' planes
+    std::size_t plane[kExpertPlanes]        = {}; // one expert's bytes in each
     // A call of more assignments (prefill) stages without admitting: a prompt routes nearly every
     // expert of every layer, so admitting it thrashes the cache (admitting all: prefill -4..0 %,
     // RTX 5090 / 3090 / 4070 Ti).
     int admit_assignments = 256;
 };
+
+/// The bytes of a staged call's copy plan (MoeWeights::stage_plan): a count, then each copy's
+/// source planes and its slot, for the most experts a staged layer has.
+inline constexpr int kMoeStageMaxExperts = 1024;
+inline constexpr std::size_t kMoeStagePlanBytes =
+    16 + kMoeStageMaxExperts * (kExpertPlanes + 1) * sizeof(void*);
 
 /// The expert offload's prestaging (#1578), shared by a trunk's MoE layers: once a prefill-width
 /// call (at least min_assignments_per_expert assignments an expert: nearly every expert routed) of
@@ -108,7 +124,7 @@ struct MoePrestage {
     int slots                        = 0; // slots of slot_bytes in the bank
     std::size_t slot_bytes           = 0;
     int* slot_of                     = nullptr; // [E] expert -> its bank slot or -1 (device)
-    void* plan                       = nullptr; // the copy plan, kStagePlanBytes (device)
+    void* plan                       = nullptr; // the copy plan, kMoeStagePlanBytes (device)
     cudaStream_t stream              = nullptr;
     cudaEvent_t fork                 = nullptr;
     cudaEvent_t join                 = nullptr;
@@ -116,6 +132,17 @@ struct MoePrestage {
     const struct MoeWeights* pending = nullptr;
     bool recorded                    = false;
 };
+
+/// The most tokens of an offloaded call (MoeWeights::offloaded) whose experts are computed
+/// together: a wider prompt call copies the missed experts once for all of its tokens (DECISIONS
+/// 339), and its workspace stays that of 4096, by which every expert has the rows its tiles take.
+inline constexpr std::int32_t kMoeOffloadTile = 4096;
+
+/// The width of the tiles of `tokens`: even ones, so that none is short.
+[[nodiscard]] constexpr std::int32_t moe_offload_tile(std::int32_t tokens) noexcept {
+    const std::int32_t tiles = (tokens + kMoeOffloadTile - 1) / kMoeOffloadTile;
+    return ((tokens + tiles - 1) / tiles + 63) / 64 * 64;
+}
 
 struct MoeWeights {
     Weight router;
@@ -161,23 +188,28 @@ struct MoeWeights {
     /// the bank (the same row bytes per plane and order), instead of at its place in the bank.
     /// gate_up and down still give each bank's format and geometry. A table entry may point at
     /// device memory or at mapped pinned host memory, and may change between calls (it is read on
-    /// the device at every call, so a captured graph follows it). Banks with per-source divisors
-    /// (NVFP4) do not relocate; a table there throws. Both null: the banks as stored. The result is
+    /// the device at every call, so a captured graph follows it). An NVFP4 bank's
+    /// divisors stay the bank's, at weight_divisors. Both null: the banks as stored. The result is
     /// the same with or without a table whose rows hold the bank's bytes.
     const std::uint8_t* const* gate_up_experts = nullptr;
     const std::uint8_t* const* down_experts    = nullptr;
+    /// `up`'s, where the ups are a bank of their own (gate_up_experts then holds the gates' rows).
+    const std::uint8_t* const* up_experts = nullptr;
     /// Miss staging (optional, with the relocation tables). A call of at most 256 (token, expert)
     /// assignments first copies the planes of each routed expert whose code-plane entry lies
     /// outside [held_begin, held_end) (the cache's VRAM) into a slot of `staging` at a copy
-    /// kernel's full PCIe rate, writes the call's own tables into `call_tables` (6E entries: 3E
-    /// gate/up, 3E down) and runs the expert stages on those. A miss beyond `staging`'s slots of
-    /// moe_expert_slot_bytes(gate_up, down, E) (and the device cache's) is read in place. All are
-    /// device memory the caller owns; the result is the same.
+    /// kernel's full PCIe rate, writes the call's own tables into `call_tables` (kExpertPlanes * E
+    /// entries: 3E gate/up, 3E down, 3E up) and runs the expert stages on those. A miss beyond
+    /// `staging`'s slots of moe_expert_slot's bytes (and the device cache's) is read in place. All
+    /// are device memory the caller owns; the result is the same.
     const std::uint8_t* held_begin   = nullptr;
     const std::uint8_t* held_end     = nullptr;
     std::uint8_t* staging            = nullptr;
     std::size_t staging_bytes        = 0;
     const std::uint8_t** call_tables = nullptr;
+    /// The banks lie in host memory (expert offload): a call past kMoeOffloadTile tokens routes all
+    /// of them and stages their misses once, then computes in tiles of at most that many.
+    bool offloaded = false;
     /// CPU experts (with staging; ops/host_moe): of a staged call's misses the share
     /// pcie_share256 / 256 with the most tokens is copied over PCIe, the rest is computed by the
     /// host pool behind `cpu_mailbox` (a mapped host_moe::Mailbox, its device pointer) and added
@@ -195,12 +227,12 @@ struct MoeWeights {
     unsigned long long* stage_stats = nullptr;
     /// The device-side cache (optional, with staging): misses are admitted into it.
     const MoeDeviceCache* device_cache = nullptr;
-    /// Device scratch the staging's two kernels hand the copies over in (64 KiB).
+    /// Device scratch the staging's two kernels hand the copies over in (kMoeStagePlanBytes).
     void* stage_plan = nullptr;
     /// Prestaging (optional, with staging and the device cache; #1578): the trunk's shared state,
     /// the next MoE layer (null: none) and this layer's bank (its trunk index % 2).
     MoePrestage* prestage           = nullptr;
-    /// A prefetch's plan scratch (moe_prefetch; kStagePlanBytes, its own: a prefetch runs beside
+    /// A prefetch's plan scratch (moe_prefetch; kMoeStagePlanBytes, its own: a prefetch runs beside
     /// another layer's call, whose plan is `stage_plan`).
     void* prefetch_plan             = nullptr;
     const MoeWeights* prestage_next = nullptr;
@@ -214,20 +246,38 @@ struct MoeWeights {
     void* fetch_box                  = nullptr;
     const std::uint8_t* fetch_bounce = nullptr;
     unsigned* fetch_state            = nullptr;
+    /// A gated bank whose gate and up rows have two formats (a GGUF mixed tensor by tensor:
+    /// unsloth's Qwen4 IQ1 and IQ2 files): gate_up then holds the gate rows alone, [E * F, K], and
+    /// this one the up rows, likewise. The first stage runs as two launches. Formats of GGUF
+    /// tensors only; no expert biases.
+    Weight up;
 };
 
 /// One expert's bytes in each plane of a relocatable bank (MoeWeights::gate_up_experts): {code,
 /// high, scale}, 0 for a plane the bank lacks; rows / experts rows at the bank's row bytes per
 /// plane. The bank's planes start at qdata, qhigh and scales, expert e's rows of a plane at e times
-/// its bytes there. Throws for a layout whose rows are not row-major planes (or with divisors).
+/// its bytes there, but for the scales of a bank whose experts share scale tiles
+/// (moe_shares_scale_tiles). Throws for a layout an expert is not one run of per plane.
 [[nodiscard]] std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank,
                                                                 std::int32_t experts);
-/// One staged or cached expert's bytes: its six planes (gate/up's then down's, from
-/// moe_expert_plane_bytes), each from a 256-byte boundary. `at`, when given, gets each plane's
-/// offset.
-[[nodiscard]] std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down,
-                                                std::int32_t experts,
-                                                std::array<std::size_t, 6>* at = nullptr);
+
+/// Whether the experts of an NVFP4 bank end inside a scale tile of 128 rows (Nemotron 3.5's have
+/// 1,856): the tile holds the scales of two, and neither moves alone. Its scales for that, every
+/// expert's in tiles of its own, the last one filled up: moe_expert_plane_bytes says how many, and
+/// moe_own_scale_tiles writes them to host memory, expert after expert, from those of the bank.
+[[nodiscard]] bool moe_shares_scale_tiles(const Weight& bank, std::int32_t experts) noexcept;
+void moe_own_scale_tiles(const Weight& bank, std::int32_t experts, const std::uint8_t* scales,
+                         std::uint8_t* out);
+
+/// A staged or cached expert of a layer: one expert's bytes in each of its planes
+/// (moe_expert_plane_bytes of the layer's banks) and where each starts, on a 256-byte boundary.
+struct MoeExpertSlot {
+    std::array<std::size_t, kExpertPlanes> plane{};
+    std::array<std::size_t, kExpertPlanes> at{};
+    std::size_t bytes = 0;
+};
+
+[[nodiscard]] MoeExpertSlot moe_expert_slot(const MoeWeights& weights, std::int32_t experts);
 /// A MoE pair's policy from its two projections' (the routed banks, or the shared expert's gate/up
 /// and down): A16Only unless both allow A8; then AllowA4 where either allows A4, else AllowA8.
 /// Where the build has W4A4 kernels (sm_120a) an AllowA4 pair's NVFP4 projections stay A16 at every
@@ -253,6 +303,9 @@ struct MoeConfig {
     /// Programmatic dependent launches through the decode chain where the device and the layer
     /// take them; false keeps a pass's chain on plain launches (a drafter's: Nemotron 3.5 MTP).
     bool pdl = true;
+    /// Read the final router logits directly from router_input, bypassing the
+    /// router matrix. The activation used by the experts remains x.
+    bool router_input_logits = false;
 };
 
 /**
@@ -272,13 +325,21 @@ struct MoeConfig {
                                                std::int32_t tokens);
 
 /// Expert offload: the experts `ids` routes (device, `assignments` entries in [0, E)) that the
-/// layer's device cache misses are copied into it (admitted by its clock), nothing computed: a
+/// layer's device cache misses are copied into it (admitted by its rule), nothing computed: a
 /// prefetch of a predicted routing, on its own stream beside another layer's call (whose call
 /// tables, staging and plan it never touches). `ctas` copy CTAs (0: a quarter of the SMs, at
 /// least 16: the link's rate beside the other stream's work). False, nothing launched, where
 /// the layer has no device cache or its banks stay in the file.
 bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int* ids,
                   int assignments, int ctas, cudaStream_t stream);
+
+/// The slots [first, first + count) of a layer's device cache lent to other work (#2335): their
+/// experts' table entries point at the bank until moe_take_back, which copies them into their slots
+/// again (`ctas` copy CTAs) and puts the entries right. Between the two no call may admit into the
+/// cache (MoeDeviceCache::admit_assignments): the slots stay their experts' in its books. Both run
+/// in the stream's order. For a layer with a device cache whose banks are in host memory.
+void moe_lend(const MoeWeights& weights, int first, int count, cudaStream_t stream);
+void moe_take_back(const MoeWeights& weights, int first, int count, cudaStream_t stream);
 
 /**
  * Op: moe
@@ -321,6 +382,9 @@ bool moe_prefetch(const MoeWeights& weights, const MoeConfig& config, const int*
  *
  * router_input, when given, is what the router reads instead of x (contiguous BF16 [H, T], the
  * same T): a family whose router sees a differently normalized stream (Gemma 4) passes it.
+ * With router_input_logits, router_input is required and instead contains the final logits
+ * as contiguous BF16 [E,T], promoted to FP32 before selection. No router bias is allowed.
+ * The router weight still defines the layer geometry and plan, but its values are not read.
  */
 void moe(const Tensor& x, const MoeWeights& weights, const MoeConfig& config, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,

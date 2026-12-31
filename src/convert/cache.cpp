@@ -325,6 +325,95 @@ bool qwen4_gguf_normalizer_outdated(const std::filesystem::path& artifact, int r
     } catch (const std::exception&) { return false; }
 }
 
+// Revision 13's: a Qwen4 artifact from before it whose MTP block is in BF16. One of the options
+// that keep BF16 everywhere holds its text layers so too, and is as it was asked for. An unreadable
+// report: not.
+bool qwen4_mtp_block_outdated(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 13) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        if (report.at("components").at("text").at("config").value("model_type", std::string()) !=
+                "qwen4_moe_text" ||
+            report.contains("gguf")) {
+            return false;
+        }
+        bool block = false, text = false;
+        for (const auto& method : report.at("methods")) {
+            if (method.value("format", std::string()) != "bf16") { continue; }
+            for (const auto& name : method.at("parameters")) {
+                const auto& n = name.get_ref<const std::string&>();
+                block         = block || n == "mtp/layers/0/moe/experts/0/down";
+                text          = text || n == "text/layers/0/moe/experts/0/down";
+            }
+        }
+        return block && !text;
+    } catch (const std::exception&) { return false; }
+}
+
+// Revision 14: an Inkling 2 artifact from a GGUF whose experts were requantized from NVFP4, made
+// without the scales they still need. Its published files have them in the first layer or nowhere.
+bool inkling2_scales_left_out(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 14) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        if (report.at("components").at("text").at("config").value("model_type", std::string()) !=
+                "inkling2_text" ||
+            !report.contains("gguf")) {
+            return false;
+        }
+        for (const auto& method : report.at("methods")) {
+            if (method.value("format", std::string()) == "nvfp4") { continue; }
+            for (const auto& name : method.at("parameters")) {
+                const auto& n = name.get_ref<const std::string&>();
+                if (n == "text/layers/0/moe/experts/0/gate_up" ||
+                    n == "text/layers/0/moe/experts/0/down") {
+                    return true;
+                }
+            }
+        }
+    } catch (const std::exception&) { return false; }
+    return false;
+}
+
+// Revision 15: an artifact from a GGUF whose experts' gates and ups have two formats, stored a
+// matrix at a time: the Engine reads a bank and refused to start on it.
+bool experts_apart(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 15) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        if (!report.contains("gguf")) { return false; }
+        for (const auto& method : report.at("methods")) {
+            const auto& names = method.at("parameters");
+            if (names.size() == 1 &&
+                names[0].get_ref<const std::string&>().ends_with("/experts/0/gate")) {
+                return true;
+            }
+        }
+    } catch (const std::exception&) { return false; }
+    return false;
+}
+
+// Revision 16: an artifact of Gemma 4 12B from a GGUF, made without the list of tokens the model
+// may never generate. Its report does not say whether the file had one; every known file has.
+bool gemma4_suppressed_left_out(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 16) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        const OJson& text  = report.at("components").at("text").at("config");
+        return report.contains("gguf") &&
+               text.value("model_type", std::string()) == "gemma4_text" &&
+               text.value("num_hidden_layers", 0) == 48 && text.value("hidden_size", 0) == 3840;
+    } catch (const std::exception&) { return false; }
+}
+
 // How a cached artifact stands to this converter's rules.
 struct Standing {
     int revision   = 1;
@@ -339,7 +428,11 @@ Standing standing_of(const std::filesystem::path& artifact) {
         if (stamp.ranking_missing) { out.head = DraftHead::Full; }
     } else if (stamp.revision < 3 || unquantized_drafter_attention(artifact) ||
                gguf_tokenizer_outdated(artifact, stamp.revision) ||
-               qwen4_gguf_normalizer_outdated(artifact, stamp.revision)) {
+               qwen4_gguf_normalizer_outdated(artifact, stamp.revision) ||
+               qwen4_mtp_block_outdated(artifact, stamp.revision) ||
+               inkling2_scales_left_out(artifact, stamp.revision) ||
+               experts_apart(artifact, stamp.revision) ||
+               gemma4_suppressed_left_out(artifact, stamp.revision)) {
         return out;
     } else {
         out.head = draft_head_at(artifact, stamp.revision);
@@ -566,7 +659,7 @@ std::vector<std::string> remove_orphan_sidecars(const std::filesystem::path& art
     // .journal.inputs: a --consume-source run writes it before its journal, and a fresh run
     // writes it anew.
     static constexpr const char* kSidecars[] = {
-        ".conversion.json", ".options", ".options-id",       ".snapshot-resources",
+        ".conversion.json", ".options", ".options-id",       ".snapshot-resources", ".by-name",
         ".revision",        ".source",  ".speculation.json", ".spec_profile.json"};
     const auto part_of = [&](const std::string& file) { // <name>.part-<digits>, the split files
         const std::string prefix = name + ".part-";

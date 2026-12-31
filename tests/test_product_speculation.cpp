@@ -653,6 +653,21 @@ int main() {
                 head && engine_label(*head) == "2:3,3:0" && head->load_basis == "facts",
                 "the head's table from the facts: " +
                     (head ? engine_label(*head) + "/" + head->load_basis : std::string("none")));
+            // The same where the server chose the drafter's mode first (subject_of_mode): the
+            // head's measurements are the profile's still.
+            {
+                namespace pr                 = ninferno::product;
+                sp::Profile both             = p;
+                both.measurements            = measured({{"mtp:3", 0.5}, {"dflash:7", 0.45}});
+                both.joint_scale["dflash:7"] = {{2, 0.7}};
+                const auto drafted = pr::subject_of_mode(subject_of(both), sp::Mode::DFlash);
+                const auto beside  = pr::served_head_fallback(drafted, false, sp::Mode::DFlash);
+                failures += check(beside && engine_label(*beside) == "2:3,3:0" &&
+                                      beside->load_basis == "facts",
+                                  "the head's table where the drafter's mode was chosen: " +
+                                      (beside ? engine_label(*beside) + "/" + beside->load_basis
+                                              : std::string("none")));
+            }
             // The profile's own table measured (a class table where its DFlash choice is not
             // priced, #1321): it bounds the profile's choices, and the facts still price the head,
             // which runs alone.
@@ -821,6 +836,42 @@ int main() {
                 }
             } else {
                 failures += check(false, "no head to price the running MTP's pool as");
+            }
+            // Head and drafter both priced: the one that gains more over plain decode at the mix
+            // stays. A DFlash2 of a greater gain keeps its place while its pool holds the chats
+            // (RTX 5070 Ti, Qwen3.8 27B at 16K x 8: 714 tok/s in 4 contexts, the head's 695 in 6)
+            // and gives it to the head where it holds one of them.
+            {
+                sp::Profile both = p;
+                both.overall = both.thinking = both.non_thinking =
+                    chosen("dflash2:7", "dflash2", 2.6);
+                both.measurements = measured({{"mtp:3", 0.5}, {"dflash2:7", 1.0 / 2.6}});
+                both.load.clear();
+                for (std::int32_t c = 2; c <= 8; ++c) {
+                    both.joint_scale["mtp:3"][c]     = 0.9;
+                    both.joint_scale["dflash2:7"][c] = 0.9;
+                }
+                const auto subject = pr::subject_of_mode(subject_of(both), sp::Mode::DFlash2);
+                const auto drafter = pr::served_speculation(subject, false, false);
+                const auto keep    = [&](std::uint32_t contexts) {
+                    return pr::pool_rule(
+                        subject, false, contexts, 4, [&] { return pool(4, chat); },
+                        [&](const pr::ServedSpeculation&) -> std::optional<pr::PoolSize> {
+                            return pool(4, chat);
+                        },
+                        sp::Mode::DFlash2, &*drafter, pool(contexts, chat));
+                };
+                if (check(drafter && drafter->load_basis == "facts", "no priced DFlash2") == 0) {
+                    const auto roomy = keep(3), starved = keep(1);
+                    failures += check(roomy.keep == pr::PoolKeep::Drafter && !roomy.head,
+                                      "the better drafter gave way to the head: " + roomy.weighed);
+                    failures += check(starved.keep == pr::PoolKeep::Head && starved.head &&
+                                          starved.priced == "the MTP head",
+                                      "a drafter with one chat's pool kept over the head: " +
+                                          starved.weighed);
+                } else {
+                    ++failures;
+                }
             }
             failures += check(pr::pool_slots(pool(4, 32768)) == 51 &&
                                   pr::pool_slots(pool(3, 1024)) == 3 && pr::pool_slots({}) == 0,
@@ -2074,6 +2125,18 @@ int main() {
                 dflash2_batches[0] == batches({2, 3, 4}) && dflash2_batches[1] == batches({1}) &&
                 dflash2_batches[2] == batches({1, 2, 3, 4}),
             "a DFlash2 engine's copy window runs up to four rows beside its depths");
+        // Without side drafts its rounds choose no columns: one row's copy alone, at any length.
+        dflash_copies.side_draft_tokens = 0;
+        for (const std::uint32_t copied : {8U, 63U}) {
+            dflash_copies.ngram_draft_tokens = copied;
+            const auto chains                = plan::launch_window_shapes(dflash_copies, 4);
+            failures += check(chains.size() == 3 && chains[1].drafts == 3 && !chains[1].copies &&
+                                  chains[2].drafts == copied && chains[2].alone &&
+                                  chains[2].copies && plan::window_chain(chains[2]) == copied &&
+                                  plan::launch_window_batches(chains, copies.load, 4, 4).back() ==
+                                      batches({1}),
+                              "a DFlash2 engine without side drafts verifies a copy alone");
+        }
 
         // Side drafts (SpeculativeOptions::side_drafts): MTP 5 at C=4 with ten of them for one
         // row, two for two and three, and copy rounds. Depth 5 has a window for each number of
@@ -2126,6 +2189,54 @@ int main() {
         failures += check(plan::launch_window_shapes(masked, 4).size() == 1 &&
                               plan::launch_window_shapes(masked, 4)[0].drafts == 5,
                           "side drafts are MTP's");
+
+        // Chains that stop themselves (SpeculativeOptions::sure_chains): one row's launches have a
+        // window for every depth to the entry's most, beside the load bound's for more rows; the
+        // rows of an entry past the engine's count for nothing.
+        ninferno::SpeculativeOptions stopping;
+        stopping.backend            = SpeculativeBackend::Mtp;
+        stopping.draft_tokens       = 3;
+        stopping.load               = {{.lanes = 2, .draft_tokens = 2}};
+        stopping.ngram_draft_tokens = 0;
+        stopping.side_draft_tokens  = 0;
+        stopping.sure_chains        = {{.rows = 1, .most = 5, .floor = 0.7F},
+                                       {.rows = 8, .most = 5, .floor = 0.7F}};
+        const auto stop_shapes      = plan::launch_window_shapes(stopping, 4);
+        const auto stop_batches =
+            plan::launch_window_batches(stop_shapes, stopping.load, 4, 4, stopping.sure_chains);
+        failures +=
+            check(stop_shapes.size() == 5 && plan::launch_window_of(stop_shapes, 1, 1) == 0U &&
+                      plan::launch_window_of(stop_shapes, 2, 1) == 1U &&
+                      plan::launch_window_of(stop_shapes, 5, 1) == 4U &&
+                      plan::launch_window_of(stop_shapes, 1, 2) == 1U &&
+                      stop_batches ==
+                          std::vector<std::uint32_t>{batches({1}), batches({1, 2, 3, 4}),
+                                                     batches({1}), batches({1}), batches({1})},
+                  "a chain that stops itself has a window for each of its depths");
+        failures += check(plan::sure_chains_of(stopping.sure_chains, 1)->most == 5 &&
+                              plan::sure_chains_of(stopping.sure_chains, 2) == nullptr,
+                          "only the rows an entry names stop their chains");
+        ninferno::SpeculativeOptions filled = stopping;
+        filled.side_draft_tokens            = ninferno::SpeculativeOptions::kSideDraftsAuto;
+        filled.sure_chains[0] = {.rows = 1, .most = 9, .floor = 0.7F, .sides = {2, 0, 1}};
+        filled.side_drafts    = {{.draft_tokens = 2, .rows = 1, .columns = 4},
+                                 {.draft_tokens = 2, .rows = 2, .columns = 3},
+                                 {.draft_tokens = 11, .rows = 1, .columns = 9}};
+        failures += check(plan::side_draft_columns(filled, 1, 1) == 2 &&
+                              plan::side_draft_columns(filled, 2, 1) == 0 &&
+                              plan::side_draft_columns(filled, 3, 1) == 1 &&
+                              plan::side_draft_columns(filled, 9, 1) == 0,
+                          "a chain that stopped itself has the side drafts of its own length");
+        failures += check(plan::side_draft_columns(filled, 2, 2) == 3 &&
+                              plan::side_draft_columns(filled, 11, 1) == 4,
+                          "a chain as deep as its launch has those of the launch, to 15 drafts");
+        filled.side_draft_tokens = 3;
+        failures += check(plan::side_draft_columns(filled, 1, 1) == 3,
+                          "a number that was asked for goes before the price's");
+        failures += check(ninferno::product::snap_load_to_captured(stopping, 4) &&
+                              stopping.sure_chains.empty() &&
+                              plan::launch_window_shapes(stopping, 4).size() == 1,
+                          "a start short of graph memory drafts at its one depth");
 
         // Which places a row's columns hold: the likeliest to bring a token, a place's chance being
         // that the target takes every draft before it and then it (choose_draft_columns).
@@ -2253,14 +2364,22 @@ int main() {
         // recurring suffix, at most `limit` tokens; nothing below the minimum match.
         {
             using ninferno::models::qwen3_5::detail::copy_proposal;
-            using ninferno::models::qwen3_5::detail::copy_window_pays;
-            // A copy that holds promises some seven tokens past eight columns: one is enough at one
-            // row or two, two of them at four rows and five at eight (#1559).
-            failures += check(copy_window_pays(1.5F, 1) && !copy_window_pays(1.4F, 1) &&
-                                  copy_window_pays(7.0F, 2) && !copy_window_pays(7.0F, 4) &&
-                                  copy_window_pays(14.0F, 4) && !copy_window_pays(28.0F, 8) &&
-                                  copy_window_pays(35.0F, 8) && !copy_window_pays(0.0F, 4),
-                              "a launch takes the copy window where its copies pay for it");
+            using ninferno::models::qwen3_5::detail::copy_window_cost;
+            // Nobody priced the round: a token and a half at one row, else rows^2 / 2 (#1559).
+            failures +=
+                check(copy_window_cost({}, 3, 1) == 1.5F && copy_window_cost({}, 3, 2) == 2.0F &&
+                          copy_window_cost({}, 3, 4) == 8.0F && copy_window_cost({}, 3, 8) == 32.0F,
+                      "copies of a round without a price follow the fixed rule");
+            // Priced: the entry of the launch's rows and depth, of the nearest shallower depth for
+            // a chain that went deeper, the fixed rule where no entry is as shallow or for its
+            // rows.
+            const std::vector<ninferno::CopyCosts> costs{{2, 1, 4.0F}, {4, 1, 2.5F}, {2, 2, 9.5F}};
+            failures += check(
+                copy_window_cost(costs, 2, 1) == 4.0F && copy_window_cost(costs, 3, 1) == 4.0F &&
+                    copy_window_cost(costs, 9, 1) == 2.5F &&
+                    copy_window_cost(costs, 2, 2) == 9.5F &&
+                    copy_window_cost(costs, 1, 1) == 1.5F && copy_window_cost(costs, 2, 3) == 4.5F,
+                "a launch takes the copy window where its copies pay for it");
             std::int32_t out[16] = {};
             // 1 2 3 4 5 6 | 9 | 1 2 3 4 5 6 | 7 8 | 3 4 5 6: suffix 3 4 5 6 recurs twice; the
             // most recent occurrence of the longest match (4) continues with 7 8 3 4 5 6.

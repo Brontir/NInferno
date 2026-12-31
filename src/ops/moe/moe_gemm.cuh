@@ -87,6 +87,36 @@ __device__ __forceinline__ float moe_up_activation(const GemmArgs& a, float u) {
     return moe_activation(a, u, u);
 }
 
+// One half of a gated activation (Stage::Half), v the row's sum: every one of them is a function of
+// the gate times a function of the up. The gate's half runs first; the up's reads what it stored.
+__device__ __forceinline__ __nv_bfloat16 moe_half(const GemmArgs& a, float v,
+                                                  const __nv_bfloat16* stored) {
+    const int kind = a.activation & (kUpHalf - 1);
+    float value;
+    if ((a.activation & kUpHalf) == 0) {
+        switch (kind) {
+        case 1: // GeGluTanh
+            value = 0.5F * v * (1.0F + tanhf(0.7978845608028654F * (v + 0.044715F * v * v * v)));
+            break;
+        case 2: { // ClampedSwiGlu
+            const float gc = fminf(v, a.limit);
+            value          = gc * moe_sigmoid(a.alpha * gc);
+            break;
+        }
+        case 4: // Situ
+            value = a.alpha * tanhf(v / a.alpha) * moe_sigmoid(v);
+            break;
+        default: // SwiGlu
+            value = v * moe_sigmoid(v);
+        }
+    } else {
+        if (kind == 2) { v = fminf(fmaxf(v, -a.limit), a.limit) + 1.0F; }
+        if (kind == 4) { v = a.limit * tanhf(v / a.limit); }
+        value = __bfloat162float(*stored) * v;
+    }
+    return __float2bfloat16_rn(value);
+}
+
 inline constexpr int kRouterBatch = 16;
 
 // As the generic path's rmma_kernel, a one-tile expert stage (the decode shapes: latency-bound)
@@ -98,6 +128,7 @@ __global__
 __launch_bounds__(Schedule::kThreads,
                   S == Stage::Router ? 1 : Schedule::kMinBlocks) void moe_gemm_kernel(GemmArgs a) {
     constexpr bool kRelocated = false;
+    constexpr bool kSingleSubtile = false;
 #include "ops/moe/moe_gemm_body.inc"
 }
 
@@ -107,6 +138,7 @@ __global__ __launch_bounds__(Schedule::kThreads,
                                  ? 1
                                  : Schedule::kMinBlocks) void relocated_moe_gemm(GemmArgs a) {
     constexpr bool kRelocated = true;
+    constexpr bool kSingleSubtile = false;
 #include "ops/moe/moe_gemm_body.inc"
 }
 
@@ -157,6 +189,14 @@ void launch_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid, cuda
     case Stage::Up:
         launch_moe_stage<Decoder, Stage::Up>(schedule, args, grid, stream);
         return;
+    case Stage::Half:
+        // The formats a GGUF mixes tensor by tensor (moe_half_format).
+#ifdef NINFERNO_MOE_HALVES
+        launch_moe_stage<Decoder, Stage::Half>(schedule, args, grid, stream);
+        return;
+#else
+        throw std::invalid_argument("moe: no half stage for this format");
+#endif
     }
 }
 

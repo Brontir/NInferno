@@ -12,6 +12,7 @@
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/suppress_tokens.h"
 
 #include <algorithm>
 #include <cmath>
@@ -451,7 +452,7 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
 }
 
 void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor& tokens,
-                      std::int32_t public_tokens) const {
+                      std::int32_t public_tokens, std::span<const TokenId> suppressed) const {
     const cudaStream_t s = device_.stream;
     const std::int32_t b = u.ne[1];
     auto scope           = work.scope();
@@ -478,6 +479,7 @@ void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor
         const auto& out = target_.weights().output_head;
         ops::linear(normed, out.weight, logits, out.policy, work, s);
     }
+    ops::suppress_tokens(logits, suppressed, s);
     ops::argmax(logits, tokens, public_tokens, s);
 }
 

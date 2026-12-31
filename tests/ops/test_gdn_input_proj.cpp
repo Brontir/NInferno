@@ -388,7 +388,7 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPol
     Tensor qkv_output          = qkv.tensor();
     Tensor z_output            = z.tensor();
     const std::size_t capacity = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, policy, tokens, tokens);
+        parent.view().qtype, kRows, kHidden, policy, tokens, tokens);
     GuardedDeviceBuffer scratch(std::max<std::size_t>(capacity, 256));
     WorkspaceArena workspace(DeviceSpan{scratch.data(), std::max<std::size_t>(capacity, 256)});
     DeviceContext context;
@@ -456,30 +456,29 @@ int run_fp8_case(DevicePackedWeight& parent, std::int32_t tokens, ops::LinearPol
     return failures;
 }
 
-int run_fp8() {
+int run_fp8(QType qtype) {
     constexpr std::int32_t kHidden = 5120;
     constexpr std::int32_t kRows   = 16384;
-    DevicePackedWeight parent(
-        quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, 613U));
+    DevicePackedWeight parent(quantized_weight::make_patterned_weight(qtype, kRows, kHidden, 613U));
 
     int failures = 0;
     for (int columns : {5, 8, 16, 24, 32, 33, 64, 65, 96, 97, 128, 129}) {
         failures += run_fp8_case(parent, columns, ops::LinearPolicy::A16Only);
     }
     const std::size_t one = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, 1, 1);
+        qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, 1, 1);
     const std::size_t sixteen = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, 16, 16);
+        qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, 16, 16);
     const std::size_t seventeen = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, 17, 17);
+        qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, 17, 17);
     const std::size_t forty_eight = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, 48, 48);
+        qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, 48, 48);
     const std::size_t hot_interval = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, 1, 48);
+        qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, 1, 48);
     const std::size_t exact_1024 = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::AllowA8, 1024, 1024);
+        qtype, kRows, kHidden, ops::LinearPolicy::AllowA8, 1024, 1024);
     const std::size_t a16 = ops::gdn_input_proj_workspace_capacity_bytes(
-        QType::FP8_E4M3FN_ROW_BF16, kRows, kHidden, ops::LinearPolicy::A16Only, 1, 2048);
+        qtype, kRows, kHidden, ops::LinearPolicy::A16Only, 1, 2048);
     const bool contract =
         fp8_mma_available()
             ? one == 0 && sixteen == 0 && seventeen != 0 && forty_eight > seventeen &&
@@ -517,7 +516,8 @@ int main() {
     failures += run_q4_q5();
     failures += run_q8();
     failures += run_nvfp4();
-    failures += run_fp8();
+    failures += run_fp8(QType::FP8_E4M3FN_ROW_BF16);
+    failures += run_fp8(QType::FP8_E4M3FN_ROW_F32);
     std::cout << (failures == 0 ? "OK" : "FAIL") << " gdn_input_proj\n";
     return failures == 0 ? 0 : 1;
 }

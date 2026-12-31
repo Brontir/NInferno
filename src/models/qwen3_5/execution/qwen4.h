@@ -43,9 +43,14 @@ struct Qwen4RuntimeState {
     std::size_t tail_layer_bytes = 0;
     std::int32_t tail_rows       = 0;
     // A verify round's state its commit reads after the acceptance: the QSA layers' raw indexer
-    // keys BF16 [128, columns, layers], and the PLE convolution inputs FP32 [S*H, columns].
+    // keys BF16 [128, columns, layers], and the PLE convolution inputs FP32 [S*H, columns]. The
+    // alignment's raw keys of the MTP block, BF16 [128, columns], and row b's slot as the round
+    // found it, FP32 [S*H, conv_rows + 1, kMaximumConcurrency], serve a second commit: the host may
+    // keep fewer tokens than the device accepted (TextContext::qwen4_recommit_round).
     Tensor round_index_keys;
     Tensor round_ple_inputs;
+    Tensor round_mtp_index_keys;
+    Tensor round_slots;
     DeviceBuffer round_storage;
     // --host-table disk: the engram table's rows the host stages before every call
     // (ProgramImpl::engram_stage); null where the table is in Device or pinned memory.
@@ -92,10 +97,15 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
                     const Tensor& hnorm, float eps, Tensor& out, cudaStream_t stream);
 
 // Before a call that writes sequence b's PLE state at destination[b] from source[b]: copies the
-// convolution and token history of each sequence whose slots differ. Device I32 [B] slots.
+// convolution and token history of each sequence whose slots differ. Device I32 [B] slots. `keep`:
+// source[b] also goes to round_slots, row b.
 void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
                           const std::int32_t* destination, std::int32_t sequences,
-                          cudaStream_t stream);
+                          cudaStream_t stream, bool keep = false);
+
+// Row b's slot as its round found it (round_slots) back into destination[b], device I32 [B].
+void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destination,
+                        std::int32_t sequences, cudaStream_t stream);
 
 // After a plain call of `rows` rows a sequence: the token history of slot slots[b] (device I32
 // [B]) becomes its last two tokens, tokens[t + rows * b] (device I32), older entries shifting in

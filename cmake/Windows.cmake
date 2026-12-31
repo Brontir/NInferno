@@ -27,7 +27,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 
 # The programs a user runs read and write paths in UTF-8 (the narrow Win32 calls and the C runtime take
 # UTF-8 with this manifest; without it a non-ASCII user name breaks the hub cache's paths).
+# Their threads reserve 8 MiB of stack, as on Linux, not the linker's 1 MiB: what a client nests
+# (schemas, patterns, documents) is read by functions that call themselves.
 set(NINFERNO_WINDOWS_MANIFEST "${CMAKE_CURRENT_LIST_DIR}/windows-utf8.manifest")
 function(ninferno_windows_executable target)
   target_sources(${target} PRIVATE "${NINFERNO_WINDOWS_MANIFEST}")
+  target_link_options(${target} PRIVATE "$<HOST_LINK:/STACK:8388608>")
 endfunction()

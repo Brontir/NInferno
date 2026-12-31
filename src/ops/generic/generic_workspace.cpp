@@ -17,6 +17,7 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_wide.h"
 #include "ops/generic/ggml_mmq/ggml_mmq.h"
+#include "ops/linear/nvfp4/nvfp4_layout.h"
 #include "ops/route_pins.h"
 
 #include <algorithm>
@@ -57,9 +58,9 @@ ActivationPlanes activation_planes(Route route, std::int32_t k, std::int32_t tok
     }
     case Family::W4a4Mma: {
         const auto t = static_cast<std::size_t>(tokens);
-        return {t * static_cast<std::size_t>(k / 2), t * static_cast<std::size_t>(k / 16), 0};
+        return {t * static_cast<std::size_t>(k / 2), nvfp4_a4_scale_bytes(tokens, k), 0};
     }
-    case Family::Fp8BlockMma: { // an E4M3 code a value, an FP32 scale a 128 (generic_fp8_block.cu)
+    case Family::Fp8BlockMma: { // an E4M3 code a value, at most an FP32 scale a 128
         const auto t = static_cast<std::size_t>(tokens);
         return {t * static_cast<std::size_t>(k),
                 t * static_cast<std::size_t>(k / kFp8BlockK) * sizeof(float), 0};
@@ -174,7 +175,7 @@ std::size_t route_planes_capacity_bytes(const Problem& problem, const Weight* we
                                         std::int32_t min_tokens, std::int32_t max_tokens);
 } // namespace
 
-// The route planes, and a prefill call of a block-scaled FP8 weight on the E4M3 MMA (#1254): its
+// The route planes, and a prefill call of an FP8 weight on the E4M3 MMA (fp8_block_a8_admits): its
 // activation codes and scales (Fp8BlockMma's planes), sized wherever its rule can act. Under
 // --prefill-route a16 the pinned walk never reaches that rule: no planes are reserved for it.
 std::size_t laid_out_capacity_bytes(const Problem& problem, const Weight* weight,

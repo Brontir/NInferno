@@ -635,11 +635,11 @@ int main() {
     failures += check(widths.speculation_load && widths.speculation_load->size() == 2 &&
                           (*widths.speculation_load)[0].width == ninferno::spec::DraftWidth::Drafts,
                       "--spec-load did not read a bound's draft width");
-    failures += check(profiled.speculative.shared_trip_floor == 1.4 &&
+    failures += check(profiled.speculative.shared_trip_floor == 1.0 &&
                           parse({"ninferno-serve", "model.ninferno", "--spec", "auto",
                                  "--spec-shared-floor", "0"})
                                   .speculative.shared_trip_floor == 0.0,
-                      "--spec-shared-floor was not parsed (default 1.4)");
+                      "--spec-shared-floor was not parsed (default 1)");
     failures += check(
         profiled.speculative.draft_width == ninferno::DFlashDraftWidth::Default &&
             parse({"ninferno-serve", "model.ninferno", "--spec", "dflash", "--draft-tokens", "3",
@@ -658,8 +658,15 @@ int main() {
                   side_drafts("auto") == SpeculativeOptions::kSideDraftsAuto &&
                   side_drafts("off") == 0 && side_drafts("0") == 0 && side_drafts("14") == 14,
               "--side-drafts was not parsed (default: by the round's price)");
+    failures += check(profiled.speculative.stop_chains &&
+                          parse({"ninferno-serve", "model.ninferno", "--stop-chains", "auto"})
+                              .speculative.stop_chains &&
+                          !parse({"ninferno-serve", "model.ninferno", "--stop-chains", "off"})
+                               .speculative.stop_chains,
+                      "--stop-chains was not parsed (default: auto)");
     for (const std::vector<std::string>& bad :
-         {std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "auto",
+         {std::vector<std::string>{"ninferno-serve", "model.ninferno", "--stop-chains", "on"},
+          std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "auto",
                                    "--draft-tokens", "3"},
           std::vector<std::string>{"ninferno-serve", "model.ninferno", "--spec", "dflash",
                                    "--draft-tokens", "3", "--draft-width", "half"},
@@ -1089,6 +1096,10 @@ int main() {
         parse({"ninferno-serve", "model.ninferno", "--kv-lease-window", "0"});
     failures += check(chunk_default.kv_lease_window == 4096 && unleased.kv_lease_window == 0,
                       "--kv-lease-window did not reach serving options, or its default is not 4096");
+    failures +=
+        check(chunk_default.ring_pages == 0 &&
+                  parse({"ninferno-serve", "model.ninferno", "--ring-pages", "5"}).ring_pages == 5,
+              "--ring-pages did not reach serving options, or its default is not the plan's");
 
     const ServeOptions logged = parse({"ninferno-serve", "model.ninferno", "--request-log-jsonl",
                                        "requests.jsonl", "--api-key", "do-not-log"});

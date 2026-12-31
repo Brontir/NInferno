@@ -274,7 +274,7 @@ column where the source fixes them.
 | `ninferno_gdn_gating_proj_bench` | `gdn_norm_gating_proj` (`--op norm`) or `gdn_gating_proj` (`--op control`) | `--geometry 27b\|35b`, `--weights parent\|split`, `--op` | 10 / 61 |
 | `ninferno_gdn_gating_bench` | `gdn_gating` at the 27B gate shape | `--decode`, `--prefill` | n/a |
 | `ninferno_gated_delta_net_bench` | BF16 Gated DeltaNet (state/head dim 128) | `--running`, `--batch-update`, `--force-chunked`, `--recurrent-only`, `--chunked-only`, `--breakdown`, `--qk-norm composed\|fused`, `--value-heads`, `--qk-heads`, `--sweep`, `--csv` | 20 / 100 |
-| `ninferno_gdn_replay_bench` | ReplaySSM: `gated_delta_net_mix_record` and the all-layer Fold | `--profile 27b\|35b\|all`, `--component fold\|recurrent\|all`, `--batch`, `--commits`, `--valid`, `--width` | 10 / 50 |
+| `ninferno_gdn_replay_bench` | ReplaySSM: `gated_delta_net_mix_record` and the all-layer Fold | `--profile 27b\|35b\|all`, `--component fold\|recurrent\|all`, `--batch`, `--commits`, `--valid`, `--width`, `--fp16-state`, `--sigmoid-gate` | 10 / 50 |
 | `ninferno_causal_softmax_attention_bench` | Causal cache entries: append-and-attend and cached-only; D256 H24/KV4 and H16/KV2; BF16, INT8-G64, FP8-row256, NVFP4-G16, K8V4 | `--entry append\|cached\|both`, `--geometry`, `--kv-dtype`, `--batch`, `--context`, `--mapping`, `--row-contexts`, `--valid-columns`, `--table-rows`, `--envelope-max` | 5 / 30 |
 | `ninferno_kv_decode_attention_bench` | One ordinary decode step of the causal cache Op as the Qwen3.5 decoder calls it (append, W=1, gate; D256 H16/KV4) over `--layers` caches, at each `--context` depth, L2 evicted before each timed step; prints the Op's plan, each kernel's grid, registers and resident CTAs, the server's graph-profile envelope, the read rate as the slope between depths (census convention) with the fixed part as its intercept, and the `ncu --launch-skip` of the timed steps | `--codec bf16\|int8\|fp8\|nvfp4\|k8v4`, `--context N[,N...]` (default 7843,21961), `--layers` (default 8), `--execution eager\|graph`, `--activations fast\|exact`, `--no-flush`, `--capacity`, `--envelope MIN,MAX` | 5 / 50 |
 | `ninferno_context_softmax_attention_bench` | Read-only context-plus-query attention, Q32/KV8/D128 BF16 | `--tokens`, `--context` | 5 / 50 |
@@ -295,10 +295,11 @@ column where the source fixes them.
 | `ninferno_mtp_pack_bench` | Bit-exact MTP pack or attention-split | `--op pack\|split`, `--d 2048\|5120`, `--tokens` | n/a |
 | `ninferno_proposal_remap_bench` | Proposal token-id remap | `--tokens` | n/a |
 | `ninferno_argmax_bench` | Public `argmax` on the full vocabulary and the 131072-row shortlist | `--shape full\|shortlist`, `--cols` | n/a |
+| `ninferno_inkling2_attention_bench` | Inkling 2 Mini's attention: a sliding layer's call and a full one's by the keys it sees | `--tokens`, `--keys` | 3 / 15 |
 | `ninferno_planes_bench` | #616 step 6: R8's Q6_K group loads over the three-plane layout against an interleaved block, work 0, cold L2 | `--rows`, `--k`, `--warps`, `--repeat` | n/a |
 | `ninferno_sampling_select_bench` | Sampling, MTP window selection and DFlash2 sparse-q acceptance | `--matrix`, `--sample`, `--mtp`, `--dflash2`, `--mode greedy\|stochastic`, `--batch`, `--top-k`, `--mtp-k`, `--drafts`, `--extent`, `--mixed`, `--general`, `--no-counts`, `--reject-at`, `--graph-calls` | 8 / 60 |
 | `ninferno_candidate_selector_bench` | Conditional candidate selector, `K=1..15`, `B=1..8`, 16 candidates, rank 256, BF16 codebooks `[256,248320]`; greedy, stochastic and mixed | `--steps`, `--batch`, `--flush-mib` | 8 / 50 |
-| `ninferno_sparse_moe_bench` | 35B routed-plus-shared post-mixer Op | `--codec q4-q5\|q4-q6\|q8-q8\|nvfp4\|all`, `--distribution trace-like\|independent\|same`, `--seed`, `--sweep` | 5 / 50 |
+| `ninferno_sparse_moe_bench` | 35B routed-plus-shared post-mixer Op | `--codec q4-q5\|q4-q6\|q8-q8\|nvfp4\|all`, `--distribution trace-like\|independent\|same`, `--path fused\|generic` (SparseMoe or the generic MoE Op on the same banks), `--seed`, `--sweep` | 5 / 50 |
 | `ninferno_moe_bench` | Generic MoE Op, any geometry and expert format | see [below](#generic-moe-and-gemma-4-moe) | repeat 20 |
 | `ninferno_gemma4_moe_bench` | Gemma 4 26B-A4B MoE, route by route | `--arms`, `--passes`, `--duplicate` | 3 / 20 |
 

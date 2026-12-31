@@ -47,7 +47,7 @@ public:
 
 private:
     struct Slot {
-        DeviceBuffer k, v, conv; // KV planes [D, capacity, Hkv]; conv state FP32 [C, 3]
+        DeviceBuffer k, v, conv; // KV planes [D, capacity, Hkv]; conv ring BF16 [C, rows]
         std::int32_t capacity = 0;
     };
 

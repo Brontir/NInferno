@@ -64,6 +64,12 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
                                                       const ninferno::EngineOptions& options,
                                                       int compute_capability);
 
+// EngineOptions::prompt_rate for an Engine built with `options`: the rate of the same price, at its
+// chunk and with all weights in Device memory; 0 where the choice has none.
+[[nodiscard]] double prompt_rate_of(const PlanSourceFacts& facts,
+                                    const runtime::PlanDeviceFacts& device, const spec::GpuKey& gpu,
+                                    const ninferno::EngineOptions& options);
+
 // The drafter axis: beside plain decode, one option per speculation
 // mode the subject's profile chose or measured and its Engine runs. A profile with measurements
 // (a lab pair's, a local tune's) chooses each mode again over that mode's measurements alone; one
@@ -74,18 +80,17 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
 // table decodes plainly.
 //
 // The default (the drafter the choice keeps where the worth does not decide the axis) is the one a
-// server of `concurrency` streams gains most with over the loads it runs (#1412, DECISIONS 117):
-// each option's load_price, its served table's depth and gain at each load, 1, 2, 4, ... and
-// `concurrency`, where every option is priced at every load (`by_load`: the worth then weighs plain
-// decode against that default only). The subject's own served choice (`profile_drafter`) stays
-// the default otherwise, at one stream (its one-request choice is the profile's measurement), and
-// where no option is strictly faster.
+// server of `concurrency` streams gains most with over the loads it runs (#1412, DECISIONS 117,
+// 334): each option's load_price, its served table's depth and gain at each load, 1, 2, 4, ... and
+// `concurrency`, over the whole mix, where every option is priced at every load (`by_load`: the
+// worth then weighs plain decode against that default only). The subject's own served choice
+// (`profile_drafter`) stays the default otherwise, and where no option is strictly faster.
 struct DrafterAxis {
     std::vector<choice::DrafterOption> options;
     std::vector<ServedSpeculation> served;
     std::size_t default_drafter = 0; // the default above (0: plain)
     std::size_t profile_drafter = 0; // the subject's own served choice (0: plain)
-    // The default was ranked by the load price (every option priced, two streams or more): where
+    // The default was ranked by the load price (every option priced at every load): where
     // the worth decides, it decides plain decode against drafting, and the load price among the
     // drafters that beat plain decode (choice::ModelFacts::drafter_load_price).
     bool by_load = false;
@@ -203,7 +208,7 @@ void refuse_unrun_kv_at_start(const std::filesystem::path& artifact, KvCacheStor
 
 // Why a start refuses an explicit --spec for this model ("" when it runs it, or under --spec auto,
 // or the model type is unread): a backend or depth its Engine family does not run
-// (spec::engine_support, which every family's validate_options is held to; Inkling 2 runs none).
+// (spec::engine_support, which every family's validate_options is held to).
 [[nodiscard]] std::string spec_refusal(const PlanSourceFacts& facts, const SpeculationAsk& ask);
 // A start of `artifact` with an explicit --spec (`given`, as the user gave it): throws
 // std::invalid_argument with spec_refusal's words when the model does not run it, before any

@@ -30,7 +30,8 @@ struct CompletionTimings {
     double prompt_ms               = 0.0;
     double prompt_per_token_ms     = 0.0;
     double prompt_per_second       = 0.0;
-    std::uint32_t predicted_n      = 0;
+    std::uint32_t predicted_n      = 0; // decoded tokens
+    std::uint32_t injected_n       = 0; // the Engine's own, in the usage beside them
     double predicted_ms            = 0.0;
     double predicted_per_token_ms  = 0.0;
     double predicted_per_second    = 0.0;
@@ -56,7 +57,8 @@ double tokens_per_second(std::uint32_t tokens, double milliseconds) {
 }
 
 CompletionTimings make_completion_timings(std::uint32_t prompt_tokens, std::uint32_t cached_tokens,
-                                          std::uint32_t generated_tokens, double prompt_ms,
+                                          std::uint32_t generated_tokens,
+                                          std::uint32_t injected_tokens, double prompt_ms,
                                           double generation_ms, std::uint64_t draft_tokens = 0,
                                           std::uint64_t accepted_draft_tokens = 0) {
     CompletionTimings timings;
@@ -66,9 +68,10 @@ CompletionTimings make_completion_timings(std::uint32_t prompt_tokens, std::uint
     timings.prompt_per_token_ms = milliseconds_per_token(timings.prompt_n, timings.prompt_ms);
     timings.prompt_per_second   = tokens_per_second(timings.prompt_n, timings.prompt_ms);
 
-    timings.predicted_n                  = generated_tokens;
+    timings.injected_n                   = std::min(injected_tokens, generated_tokens);
+    timings.predicted_n                  = generated_tokens - timings.injected_n;
     timings.predicted_ms                 = finite_nonnegative(generation_ms);
-    const std::uint32_t decode_intervals = generated_tokens > 0 ? generated_tokens - 1 : 0;
+    const std::uint32_t decode_intervals = timings.predicted_n > 0 ? timings.predicted_n - 1 : 0;
     timings.predicted_per_token_ms = milliseconds_per_token(decode_intervals, timings.predicted_ms);
     timings.predicted_per_second   = tokens_per_second(decode_intervals, timings.predicted_ms);
     timings.draft_n                = draft_tokens;
@@ -86,6 +89,7 @@ Json timings_json(const CompletionTimings& timings) {
                    {"predicted_ms", timings.predicted_ms},
                    {"predicted_per_token_ms", timings.predicted_per_token_ms},
                    {"predicted_per_second", timings.predicted_per_second}};
+    if (timings.injected_n != 0) { output["injected_n"] = timings.injected_n; }
     if (timings.draft_n != 0) {
         output["draft_n"]          = timings.draft_n;
         output["draft_n_accepted"] = timings.draft_n_accepted;
@@ -103,7 +107,7 @@ CompletionTimings outcome_timings(const GenerationOutcome& outcome) {
         static_cast<std::uint32_t>(std::max(0, outcome.prompt_tokens)),
         outcome.metrics.prefix_cache_hit_tokens,
         static_cast<std::uint32_t>(std::max(0, outcome.completion_tokens)),
-        outcome.metrics.prompt_wall_seconds * 1000.0,
+        outcome.thinking.injected_tokens, outcome.metrics.prompt_wall_seconds * 1000.0,
         outcome.metrics.generation_wall_seconds * 1000.0, outcome.metrics.speculative_draft_tokens,
         outcome.metrics.speculative_accepted_tokens);
     timings.constraint_masked_n = outcome.metrics.constraint_masked_positions;
@@ -137,7 +141,7 @@ CompletionTimings observation_timings(std::uint32_t prompt_tokens, std::uint32_t
                                       const ninferno::GenerationTimingObservation& observation) {
     constexpr double kNanosecondsToMilliseconds = 1.0e-6;
     return make_completion_timings(
-        prompt_tokens, cached_tokens, observation.generated_tokens,
+        prompt_tokens, cached_tokens, observation.generated_tokens, observation.injected_tokens,
         static_cast<double>(observation.prompt_elapsed_ns) * kNanosecondsToMilliseconds,
         static_cast<double>(observation.generation_elapsed_ns) * kNanosecondsToMilliseconds);
 }
@@ -172,6 +176,7 @@ const char* finish_reason(ninferno::FinishReason reason) {
     switch (reason) {
     case ninferno::FinishReason::OutputLimit:
     case ninferno::FinishReason::ContextCapacity:
+    case ninferno::FinishReason::DeviceMemory:
     case ninferno::FinishReason::Repetition:
         return "length";
     case ninferno::FinishReason::None:
@@ -185,6 +190,14 @@ const char* finish_reason(ninferno::FinishReason reason) {
 
 const char* chat_finish_reason(const GenerationOutcome& outcome) {
     return calls_end_turn(outcome) ? "tool_calls" : finish_reason(outcome.finish_reason);
+}
+
+// `length` is the only name the schema has for an answer the device's memory cut, and it reads as
+// the client's own limit. vLLM's `stop_reason` beside it says what ended the answer.
+void name_memory_cut(Json& choice, const GenerationOutcome& outcome) {
+    if (outcome.finish_reason == ninferno::FinishReason::DeviceMemory) {
+        choice["stop_reason"] = ninferno::finish_reason_name(outcome.finish_reason);
+    }
 }
 
 std::vector<ToolCall>
@@ -250,10 +263,12 @@ Json stream_choice(Json delta, Json finish_reason = nullptr, Json logprobs = nul
 std::string event(Json payload) { return "data: " + payload.dump() + "\n\n"; }
 
 std::string chunk(const OpenAIChatResponseIdentity& identity, Json delta, Json finish_reason,
-                  bool include_usage, Json timings = nullptr, Json logprobs = nullptr) {
+                  bool include_usage, Json timings = nullptr, Json logprobs = nullptr,
+                  const GenerationOutcome* outcome = nullptr) {
     Json payload       = base_payload(identity, "chat.completion.chunk");
     payload["choices"] = Json::array(
         {stream_choice(std::move(delta), std::move(finish_reason), std::move(logprobs))});
+    if (outcome != nullptr) { name_memory_cut(payload["choices"][0], *outcome); }
     if (include_usage) { payload["usage"] = nullptr; }
     if (!timings.is_null()) { payload["timings"] = std::move(timings); }
     return event(std::move(payload));
@@ -306,6 +321,7 @@ std::string make_chat_completion_response(const OpenAIChatResponseIdentity& iden
                                              {"refusal", nullptr}}
                                       : Json(nullptr)},
         {"finish_reason", Json(chat_finish_reason(outcome))}}});
+    name_memory_cut(payload["choices"][0], outcome);
     payload["usage"]   = usage_json(usage_from(outcome));
     payload["timings"] = timings_json(outcome_timings(outcome));
     return payload.dump();
@@ -336,14 +352,15 @@ Json OpenAIChatStream::opening(Json delta) {
     return delta;
 }
 
-std::string OpenAIChatStream::stream_event(Json delta, Json finish_reason, Json timings) {
+std::string OpenAIChatStream::stream_event(Json delta, Json finish_reason, Json timings,
+                                           const GenerationOutcome* outcome) {
     Json logprobs = nullptr;
     if (!pending_logprobs_.empty()) {
         logprobs          = Json{{"content", std::move(pending_logprobs_)}, {"refusal", nullptr}};
         pending_logprobs_ = Json::array();
     }
     return chunk(identity_, opening(std::move(delta)), std::move(finish_reason), include_usage_,
-                 std::move(timings), std::move(logprobs));
+                 std::move(timings), std::move(logprobs), outcome);
 }
 
 void OpenAIChatStream::note_logprobs(const std::vector<ServedLogprob>& entries) {
@@ -443,6 +460,26 @@ std::string OpenAIChatStream::content_delta(const std::string& text) {
     return stream_event(Json{{"content", text}}, nullptr, live_timings_json());
 }
 
+std::vector<std::string> OpenAIChatStream::tool_call_delta(const ninferno::ToolCallDelta& delta) {
+    if (!started_ || finished_) {
+        throw std::logic_error("invalid OpenAI Chat tool-call delta state");
+    }
+    Json call{{"index", 0}, {"function", Json{{"arguments", delta.arguments}}}};
+    if (!delta.name.empty()) {
+        const std::vector<std::string>& custom = identity_.custom_tools;
+        if (std::find(custom.begin(), custom.end(), delta.name) != custom.end()) { return {}; }
+        call_.id                 = new_openai_chat_tool_call_id();
+        call_.name               = delta.name;
+        call["id"]               = call_.id;
+        call["type"]             = "function";
+        call["function"]["name"] = delta.name;
+    }
+    if (!call_.sent()) { return {}; }
+    call_.arguments += delta.arguments;
+    return {stream_event(Json{{"tool_calls", Json::array({std::move(call)})}}, nullptr,
+                         live_timings_json())};
+}
+
 std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outcome) {
     if (!started_ || finished_) {
         throw std::logic_error("invalid OpenAI Chat stream finish state");
@@ -468,15 +505,21 @@ std::vector<std::string> OpenAIChatStream::finish(const GenerationOutcome& outco
     }
 
     if (!outcome.tool_calls.empty()) {
-        const std::vector<ToolCall> calls = materialize_tool_calls(outcome.tool_calls);
+        Json calls = tool_calls_json(materialize_tool_calls(outcome.tool_calls), true,
+                                     identity_.custom_tools);
+        if (const std::optional<std::string> rest = call_.rest(outcome.tool_calls);
+            call_.sent() && rest) {
+            calls[0] = Json{{"index", 0}, {"function", Json{{"arguments", *rest}}}};
+        } else if (call_.sent()) {
+            for (Json& call : calls) { call["index"] = call["index"].get<int>() + 1; }
+        }
         events.push_back(
-            stream_event(Json{{"tool_calls", tool_calls_json(calls, true, identity_.custom_tools)}},
-                         nullptr, output_timings));
+            stream_event(Json{{"tool_calls", std::move(calls)}}, nullptr, output_timings));
     }
     // The terminal event carries the final timings unless the usage chunk that follows does.
     const char* reason = chat_finish_reason(outcome);
-    events.push_back(
-        stream_event(Json::object(), reason, include_usage_ ? Json(nullptr) : final_timings));
+    events.push_back(stream_event(Json::object(), reason,
+                                  include_usage_ ? Json(nullptr) : final_timings, &outcome));
     if (include_usage_) {
         events.push_back(
             usage_chunk(identity_, usage_from(outcome), final_timings, usage_chunk_choice_));

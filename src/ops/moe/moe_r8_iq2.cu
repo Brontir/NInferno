@@ -12,7 +12,7 @@ bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int 
     }
     switch (codec) {
     case generic::WeightCodec::GgmlIq2Xxs:
-        launch_moe_r8<W4a8Iq2XxsLevels>(stage, schedule, slots, args, grid, stream);
+        launch_paired_moe_r8<W4a8Iq2XxsLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xs:
         launch_moe_r8<W4a8Iq2XsLevels>(stage, schedule, slots, args, grid, stream);

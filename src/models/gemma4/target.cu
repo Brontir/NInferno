@@ -2,17 +2,21 @@
 #include "models/gemma4/workspace.h"
 
 #include "core/debug_poison.h"
+#include "core/decode_graph.h"
 #include "core/nvtx.h"
 #include "core/weight_walk.h"
 #include "models/common/layer_dump.h"
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gemma4_fused.h"
+#include "ninferno/ops/gemma4_ple_gate.h"
+#include "ninferno/ops/gemma4_ple_output.h"
 #include "ninferno/ops/linear_swiglu.h"
 #include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/sampling.h"
 #include "ninferno/ops/segmented_projection.h"
 #include "ops/linear/linear_registry.h"
+#include "ops/moe/moe_internal.h"
 #include "ops/softmax_attention/gemma4/row_codec.h"
 
 #include <algorithm>
@@ -57,17 +61,21 @@ void dump_tensor(const Tensor& tensor, std::int32_t t, long long p0, std::int32_
 // window + tokens - 1 rows, so a call's writes would overwrite keys inside its first query's
 // window. The binding says it, not
 // the allocator's convention (#1266): a ring sized for the whole chunk (KV sharing) never
-// splits, and the planner and the pass cannot disagree. A paged or full binding holds no ring.
+// splits, and the planner and the pass cannot disagree. Pages are a ring where their table names
+// them again (Gemma4KvLayer::ring_rows). A full binding holds no ring.
 bool ring_short(const ops::Gemma4KvLayer& binding, std::int32_t tokens) {
-    if (binding.window <= 0 || binding.block_tables.data != nullptr) return false;
-    return binding.k.ne[1] < static_cast<std::int64_t>(binding.window) + tokens - 1;
+    if (binding.window <= 0) return false;
+    if (binding.block_tables.data != nullptr && binding.ring_rows == 0) return false;
+    const std::int32_t rows =
+        binding.block_tables.data != nullptr ? binding.ring_rows : binding.k.ne[1];
+    return rows < static_cast<std::int64_t>(binding.window) + tokens - 1;
 }
 
 // Slot storage in the workspace for the keys and values of a call of `tokens` columns that `ring`
 // is too short for (target_op_bytes counts it).
 ops::Gemma4KvLayer call_storage(DeviceArena& work, const ops::Gemma4KvLayer& ring,
                                 std::int32_t tokens) {
-    const std::int32_t heads = ring.k.ne[2];
+    const std::int32_t heads = ring.block_tables.data != nullptr ? ring.k.ne[3] : ring.k.ne[2];
     ops::Gemma4KvLayer rows{.k      = work.alloc(ring.k.dtype, {ring.k.ne[0], tokens, heads}),
                             .v      = work.alloc(ring.k.dtype, {ring.k.ne[0], tokens, heads}),
                             .window = ring.window};
@@ -261,18 +269,18 @@ std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context
 // `h` enters holding input_norm(x) of layer 0 and leaves holding final_norm(x): each layer's
 // closing residual update writes the next reader's normalized input in the same launch.
 // FUSION-SITE: gemma4_target_geglu
-void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& pos, KvBindings kv,
+void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, Tensor pos, KvBindings kv,
                         ops::Gemma4AttentionEnvelope envelope, Activations activations,
                         const FeatureTap* tap, const Tensor* ple,
                         const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
-    const std::int32_t t     = x.ne[1];
-    const std::int32_t batch = kv.batch;
+    std::int32_t t           = x.ne[1];
+    std::int32_t batch       = kv.batch;
     if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
         throw std::invalid_argument("Gemma 4 forward: KV bindings do not match the layers or T");
     }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
-    const std::int32_t row_tokens = t / batch;
+    std::int32_t row_tokens = t / batch;
     // Only a one-row call keeps its rows in the workspace (below), so a batched call must fit every
     // sliding ring whole.
     if (batch > 1) {
@@ -283,7 +291,7 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             }
         }
     }
-    const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_pos = batch == 1 ? pos : pos.view({row_tokens, batch});
     Tensor attention_places;
     if (kv.places != nullptr) {
         attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});
@@ -299,6 +307,20 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
         p0 = first;
         dump_tensor(h, t, p0, 0, "in");
     }
+    // Behind the attention of the last layer with keys and values of its own nothing of a token but
+    // its output is left to compute, so the call goes on with the tokens whose outputs are read
+    // (KvBindings::outputs): the feed-forward of that layer, and the layers behind it that read
+    // another's keys (E2B: 20 of 35).
+    std::int32_t last_owner = c_.layers - 1;
+    while (last_owner > 0 && !c_.owns_kv(last_owner)) { --last_owner; }
+    const auto outputs = static_cast<std::int32_t>(kv.outputs.size());
+    const bool narrows = outputs != 0 && outputs < t;
+    if (narrows && (batch != 1 || tap != nullptr || final_output != nullptr || places != nullptr ||
+                    (outputs > 1 && kv.output_layers.size() != kv.layers.size()))) {
+        throw std::invalid_argument("Gemma 4 forward: only a prompt's call returns some of its "
+                                    "outputs, and it taps no layer");
+    }
+    Tensor ple_rows = ple != nullptr ? *ple : Tensor{};
     for (std::int32_t i = 0; i < c_.layers; ++i) {
         const auto& layer       = model_.weights().layers[i];
         const auto& g           = c_.geometry(layer.kind);
@@ -380,7 +402,13 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
             // workspace until the layer has attended: in the ring they would overwrite keys its
             // first queries still see. Only a model whose layers read no other layer's ring has
             // rings so short (Config::short_rings: a reader finds the source's last rows alone).
-            const bool apart = batch == 1 && c_.short_rings() && ring_short(kv.layers[i], t);
+            // Pages take a call straight as long as it ends within their rows: nothing is
+            // overwritten yet.
+            const bool turns =
+                kv.layers[i].ring_rows == 0 ||
+                envelope.max_visible_keys > static_cast<std::uint32_t>(kv.layers[i].ring_rows);
+            const bool apart =
+                batch == 1 && c_.short_rings() && turns && ring_short(kv.layers[i], t);
             // The attention checks the ring against its envelope: this call's own width, where the
             // ring does not hold the widest one.
             const ops::Gemma4AttentionEnvelope promise{
@@ -424,6 +452,34 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 }
                 if (apart) { ops::gemma4_kv_copy(rows, kv.layers[i], pos, s); }
             }
+            if (narrows && i == last_owner) {
+                const auto keep = [&](Tensor& columns, int dim) {
+                    const Tensor all = columns;
+                    if (outputs == 1) {
+                        columns = all.slice(dim, kv.outputs[0], 1);
+                        return;
+                    }
+                    // In place: a column moves toward the front, past none that is still to move.
+                    for (std::int32_t j = 0; j < outputs; ++j) {
+                        if (kv.outputs[j] == j) { continue; }
+                        const Tensor from = all.slice(dim, kv.outputs[j], 1);
+                        CUDA_CHECK(cudaMemcpyAsync(all.slice(dim, j, 1).data, from.data,
+                                                   from.bytes(), cudaMemcpyDeviceToDevice, s));
+                    }
+                    columns = all.slice(dim, 0, outputs);
+                };
+                keep(context, 2);
+                keep(x, 1);
+                keep(h, 1);
+                keep(pos, 0);
+                if (ple != nullptr) { keep(ple_rows, 1); }
+                t                   = outputs;
+                batch               = outputs;
+                row_tokens          = 1;
+                envelope.max_tokens = 1;
+                attention_pos       = batch == 1 ? pos : pos.view({row_tokens, batch});
+                if (batch > 1) { kv.layers = kv.output_layers; }
+            }
             if (dump) {
                 dump_tensor(q, t, p0, i, "q");
                 dump_tensor(context, t, p0, i, "attn");
@@ -450,8 +506,22 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                                                           {layer.pre_moe_norm, expert_input},
                                                           {layer.router_norm, router_input}};
             const std::size_t outputs = layer.generic_moe ? 3 : layer.has_moe() ? 2 : 1;
-            ops::gemma4_residual_norm(x, {branch}, layer.post_attention_norm, eps, 1.0F,
-                                      std::span(ffn_inputs, outputs), s, released);
+            Tensor product;
+            bool prepared_geglu   = false;
+            const auto ffn_policy = activations == Activations::Verify
+                                        ? ops::verify_linear_policy(layer.gate_up.policy)
+                                        : layer.gate_up.policy;
+            if (!dump && !layer.has_moe() && t <= 8 && ops::allows_a8(ffn_policy) &&
+                ops::linear_geglu_supports(layer.gate_up.weight)) {
+                product        = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+                prepared_geglu = ops::try_gemma4_residual_geglu(
+                    x, branch, layer.post_attention_norm, eps, ffn_inputs[0], layer.gate_up.weight,
+                    product, ffn_policy, work_, s, released);
+            }
+            if (!prepared_geglu) {
+                ops::gemma4_residual_norm(x, {branch}, layer.post_attention_norm, eps, 1.0F,
+                                          std::span(ffn_inputs, outputs), s, released);
+            }
             if (dump) {
                 dump_tensor(x, t, p0, i, "h1");
                 dump_tensor(ffn_input, t, p0, i, "ffin");
@@ -488,25 +558,30 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                                 side_.get(), layer.moe_activations);
                 join_.record(side_.get());
             }
-            Tensor product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
-            if (ops::linear_geglu_supports(layer.gate_up.weight)) {
+            if (!product.data) product = work_.alloc(DType::BF16, {c_.intermediate[i], t});
+            if (!prepared_geglu && ops::linear_geglu_supports(layer.gate_up.weight)) {
                 // GeGLU in the projection's epilogue: no BF16 gate/up plane, no second kernel.
-                auto geglu_scope  = work_.scope();
-                const auto policy = activations == Activations::Verify ? ops::verify_linear_policy(layer.gate_up.policy)
-                                                                        : layer.gate_up.policy;
+                auto geglu_scope = work_.scope();
                 WorkspaceArena scratch(work_.alloc_bytes(
                     std::max<std::size_t>(ops::linear_geglu_workspace_capacity_bytes(
                                               layer.gate_up.weight.qtype, layer.gate_up.weight.n,
-                                              layer.gate_up.weight.k, policy, t, t),
+                                              layer.gate_up.weight.k, ffn_policy, t, t),
                                           256)));
-                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, policy, scratch, s);
-            } else {
+                ops::linear_geglu(ffn_input, layer.gate_up.weight, product, ffn_policy, scratch, s);
+            } else if (!prepared_geglu) {
                 Tensor gate_up = work_.alloc(DType::BF16, {layer.gate_up.weight.n, t});
                 project(ffn_input, layer.gate_up, gate_up, work_, s, activations);
                 ops::gelu_tanh_mul(gate_up, product, s);
             }
             project(product, layer.down, branch, work_, s, activations);
             if (layer.has_moe()) {
+                // Above the calls whose router selects and plans too, this last kernel becomes
+                // ready together with the experts' first stage, and behind it it waited until all
+                // of that stage had its place: 25 us a layer on an RTX 3090. In a shorter call the
+                // stage runs by then, and going ahead only made it longer.
+                if (t > ops::detail::moe::kRouterSimtMaxTokens) {
+                    DecodeGraphDefinition::urgent(s);
+                }
                 join_.wait(s);
                 WeightWalk::passes(s, layer.generic_moe
                                           ? ops::moe_expected_bytes(*layer.generic_moe,
@@ -555,9 +630,22 @@ void TargetPass::layers(DeviceArena& work_, Tensor& x, Tensor& h, const Tensor& 
                 const std::int32_t pw = c_.ple_width;
                 Tensor gate           = work_.alloc(DType::BF16, {pw, t});
                 Tensor gated          = work_.alloc(DType::BF16, {pw, t});
-                project(x, layer.ple_gate, gate, work_, s, activations);
-                ops::gelu_tanh_mul(gate, ple->slice(0, i * pw, pw), gated, s);
-                project(gated, layer.ple_output, branch, work_, s, activations);
+                const auto up         = ple_rows.slice(0, i * pw, pw);
+                const auto policy_of  = [&](const auto& projection) {
+                    return activations == Activations::Verify
+                                ? ops::verify_linear_policy(projection.policy)
+                                : projection.policy;
+                };
+                if (!ops::try_gemma4_ple_gate(x, layer.ple_gate.weight, up, gated,
+                                              policy_of(layer.ple_gate), work_, s)) {
+                    project(x, layer.ple_gate, gate, work_, s, activations);
+                    ops::gelu_tanh_mul(gate, up, gated, s);
+                }
+                const auto& output = layer.ple_output;
+                if (!ops::try_gemma4_ple_output(gated, output.weight, branch, policy_of(output),
+                                                work_, s)) {
+                    project(gated, output, branch, work_, s, activations);
+                }
                 ops::gemma4_residual_norm(x, {branch}, layer.post_ple_norm, eps, layer.output_scale,
                                           {{next_norm, h}}, s, false, destination);
             } else {
@@ -634,9 +722,16 @@ Tensor TargetPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& p
     return h;
 }
 
-void TargetPass::head(DeviceArena& work, const Tensor& normed, Tensor& out) const {
+void TargetPass::head(DeviceArena& work, const Tensor& normed, Tensor& out,
+                      const ops::HeadReading* reading) const {
     const cudaStream_t s = device_.stream;
-    project(normed, model_.weights().output_head, out, work, s);
+    bool projected       = false;
+    if (reading != nullptr) {
+        ops::HeadReading capped = *reading;
+        capped.softcap          = c_.softcap.value_or(0.0F);
+        projected               = model_.verify_head()->project(normed, out, capped, work, s);
+    }
+    if (!projected) { project(normed, model_.weights().output_head, out, work, s); }
     if (c_.softcap) { ops::logit_softcap(out, *c_.softcap, s); }
 }
 
@@ -672,8 +767,9 @@ void Target::greedy_logits(const Tensor& normed, Tensor& out, bool verify) {
 }
 
 void Target::draft_embedding(const Tensor& ids, Tensor& out) {
-    // The table is stored pre-scaled by sqrt(H): exactly the drafter's input.
-    ops::embedding(ids, model_.weights().token_embedding, out, device_.stream);
+    // The drafter reads the rows scaled by sqrt(H). A table kept as published (a GGUF's) has not
+    // absorbed that scale.
+    model_.embed(ids, out, device_.stream);
 }
 
 } // namespace ninferno::models::gemma4

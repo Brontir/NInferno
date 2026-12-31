@@ -193,6 +193,10 @@ def main() -> int:
     hub.add_repo("org/sidecar-drafter", {
         "m-Q2_K.gguf": gguf_blocks("nemotron_h_moe", 1, 0, trunk),
         "mtp-m-Q8_0.gguf": gguf_blocks("nemotron_h_moe", 2, 1, mtp_block)})
+    # A split model, its last part a table of its own (Qwen4's n-gram table).
+    hub.add_repo("org/split", {
+        "m-Q2_K-00001-of-00002.gguf": gguf_blocks("qwen35", 2, 1, trunk + mtp_block[1:]),
+        "m-Q2_K-00002-of-00002.gguf": gguf_blocks("qwen35", 2, 1, ["per_layer_token_embd.weight"])})
     # A small vision projector without a quantization in its name, beside a model.
     hub.add_repo("org/smallproj", {"m-Q4_0.gguf": blob(MIB, 52), "mmproj-model.gguf": blob(MIB, 53)})
     # File roles by name: a model named iMatrix in the middle and one named DFlash2 are models; an
@@ -663,6 +667,18 @@ def main() -> int:
                  and model_header("org/sidecar", "Q8_0") == {**both, "joined_bytes": 0}
                  and model_header("org/sidecar-drafter", "Q2_K")
                  == {"tensors": trunk, "joined_bytes": 0, "blocks": 1, "mtp_layers": 0})
+
+            # A split model's header is that of all its parts, offline too; of the first alone where
+            # another is not here.
+            joined = model_header("org/split", "Q2_K")
+            fetch("org/split", "--quant", "Q2_K", cache="cache-split")
+            offline = model_header("org/split", "Q2_K", "cache-split", {"HF_HUB_OFFLINE": "1"})
+            for part in (work / "cache-split").glob("models--org--split/snapshots/*/m-Q2_K-00002-of-00002.gguf"):
+                part.unlink()
+            first = model_header("org/split", "Q2_K", "cache-split", {"HF_HUB_OFFLINE": "1"})
+            case("a split model's header offline",
+                 joined.get("tensors") == trunk + mtp_block[1:] + ["per_layer_token_embd.weight"]
+                 and offline == joined and first.get("tensors") == trunk + mtp_block[1:])
 
             # A small file of a commit (a drafter's config.json) is kept too; a branch's is asked for.
             pinned = "org/ggufmodels@c0ffee0123456789abcdef0123456789abcdef01"

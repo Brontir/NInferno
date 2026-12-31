@@ -1178,6 +1178,8 @@ struct RegexStackEntry {
   std::variant<RegexIR::State, char> item;
   int span_begin = 0;
   int span_end = 0;
+  // NInferno local change (see README.ninferno.md): the levels of the IR node, one of a leaf.
+  int depth = 1;
 };
 
 /*! \brief Skip a character class starting at regex[pos] == '['. Returns the position right after
@@ -1230,6 +1232,12 @@ Result<RegexIR> ParseRegexToIR(
            ": " + message;
   };
 
+  // NInferno local change (see README.ninferno.md): the IR is built, visited and freed by functions
+  // that call themselves once a level.
+  constexpr int kMaxDepth = 200;
+  const std::string too_deep =
+      "Groups and quantifiers are nested deeper than " + std::to_string(kMaxDepth) + " levels";
+
   std::vector<RegexStackEntry> stack;
   int size = static_cast<int>(regex.size());
   for (int i = 0; i < size; i++) {
@@ -1271,6 +1279,9 @@ Result<RegexIR> ParseRegexToIR(
             error_at(i, std::string("There is nothing to repeat before '") + current_char + "'")
         );
       }
+      if (stack.back().depth >= kMaxDepth) {
+        return ResultErr(error_at(i, too_deep));
+      }
       RegexStackEntry atom = std::move(stack.back());
       stack.pop_back();
       RegexIR::Symbol symbol;
@@ -1294,7 +1305,7 @@ Result<RegexIR> ParseRegexToIR(
       if (i + 1 < size && regex[i + 1] == '?') {
         i++;
       }
-      stack.push_back({std::move(symbol), atom.span_begin, i + 1});
+      stack.push_back({std::move(symbol), atom.span_begin, i + 1, atom.depth + 1});
       continue;
     }
     // Handle groups and alternation.
@@ -1376,6 +1387,7 @@ Result<RegexIR> ParseRegexToIR(
       bool paired = false;
       bool unioned = false;
       int group_begin = 0;
+      int depth = 1;
       while (!stack.empty()) {
         RegexStackEntry entry = std::move(stack.back());
         stack.pop_back();
@@ -1389,10 +1401,16 @@ Result<RegexIR> ParseRegexToIR(
           XGRAMMAR_DCHECK(marker == '|');
           unioned = true;
         }
+        depth = std::max(depth, entry.depth + 1);
         popped.push_back(std::move(entry));
       }
       if (!paired) {
         return ResultErr(error_at(i, "Unmatched ')'"));
+      }
+      // A union holds each of its branches in a bracket of its own.
+      depth += unioned ? 1 : 0;
+      if (depth > kMaxDepth) {
+        return ResultErr(error_at(i, too_deep));
       }
       // `popped` stores the group content from right to left.
       if (!unioned) {
@@ -1401,7 +1419,7 @@ Result<RegexIR> ParseRegexToIR(
           bracket.states.push_back(std::move(std::get<RegexIR::State>(it->item)));
         }
         // An empty bracket (e.g. "()") matches the empty string.
-        stack.push_back({std::move(bracket), group_begin, i + 1});
+        stack.push_back({std::move(bracket), group_begin, i + 1, depth});
       } else {
         RegexIR::Union union_state;
         RegexIR::Bracket bracket;
@@ -1416,7 +1434,7 @@ Result<RegexIR> ParseRegexToIR(
           bracket.states.push_back(std::move(std::get<RegexIR::State>(it->item)));
         }
         union_state.states.push_back(std::move(bracket));
-        stack.push_back({std::move(union_state), group_begin, i + 1});
+        stack.push_back({std::move(union_state), group_begin, i + 1, depth});
       }
       continue;
     }
@@ -1424,6 +1442,9 @@ Result<RegexIR> ParseRegexToIR(
     if (current_char == '{') {
       if (stack.empty() || std::holds_alternative<char>(stack.back().item)) {
         return ResultErr(error_at(i, "There is nothing to repeat before the repetition"));
+      }
+      if (stack.back().depth >= kMaxDepth) {
+        return ResultErr(error_at(i, too_deep));
       }
       RegexStackEntry atom = std::move(stack.back());
       stack.pop_back();
@@ -1468,15 +1489,16 @@ Result<RegexIR> ParseRegexToIR(
             bracket.states.push_back(RegexIR::RepeatSubrule{inner_rule_id, lower_bound, lower_bound}
             );
             bracket.states.push_back(std::move(star_symbol));
-            stack.push_back({std::move(bracket), atom.span_begin, i + 1});
+            stack.push_back({std::move(bracket), atom.span_begin, i + 1, atom.depth + 1});
           } else {
-            stack.push_back({std::move(star_symbol), atom.span_begin, i + 1});
+            stack.push_back({std::move(star_symbol), atom.span_begin, i + 1, atom.depth + 1});
           }
         } else {
           stack.push_back(
               {RegexIR::RepeatSubrule{inner_rule_id, lower_bound, upper_bound},
                atom.span_begin,
-               i + 1}
+               i + 1,
+               atom.depth + 1}
           );
         }
       } else {
@@ -1484,7 +1506,7 @@ Result<RegexIR> ParseRegexToIR(
         repeat.lower_bound = lower_bound;
         repeat.upper_bound = upper_bound;
         repeat.states.push_back(std::move(std::get<RegexIR::State>(atom.item)));
-        stack.push_back({std::move(repeat), atom.span_begin, i + 1});
+        stack.push_back({std::move(repeat), atom.span_begin, i + 1, atom.depth + 1});
       }
       continue;
     }

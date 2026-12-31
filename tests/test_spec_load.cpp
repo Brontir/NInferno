@@ -112,6 +112,85 @@ int main() {
                    "a choice with another head says nothing of it");
         }
     }
+    // What copies must promise: C x E x (the round of 15 drafts a row / the own round - 1).
+    {
+        sp::Profile p;
+        p.overall.config           = sp::SpecConfig::parse("mtp:13");
+        p.overall.tokens_per_round = 2.5;
+        p.side_price               = {{"mtp:13", {{1, {1.1, 1.4}}, {2, {1.5, 2.0}}, {3, {1.2}}}}};
+        const auto tokens          = [&](const char* config, std::int32_t streams) {
+            return sp::priced_copy_tokens(p, sp::SpecConfig::parse(config), streams);
+        };
+        expect(tokens("mtp:13", 1) && near(*tokens("mtp:13", 1), 1.0, 1e-9) &&
+                   near(*tokens("mtp:13", 2), 5.0, 1e-9),
+               "copies pay for the time of the wider round");
+        expect(tokens("mtp:13+head", 2).has_value(), "a head nobody priced reads the other one's");
+        expect(!tokens("mtp:13", 3) && !tokens("mtp:13", 4) && !tokens("mtp:5", 1),
+               "none where the round of 15 drafts has no price");
+        p.side_price["mtp:13"][1] = {0.9, 0.95};
+        expect(tokens("mtp:13", 1) == 0.0, "a wider round that costs no more asks none");
+        // Beside a round with side drafts of its own: over that round's price and tokens.
+        p.draft_columns           = true;
+        p.side_price["mtp:13"][1] = {1.001, 1.4};
+        const auto own            = sp::columns_served(p, sp::SpecConfig::parse("mtp:13"), 1);
+        expect(own.over == 1.001 && own.yield > 1.0 &&
+                   near(*tokens("mtp:13", 1), 2.5 * own.yield * (1.4 / 1.001 - 1.0), 1e-9),
+               "a round's own side drafts count");
+        p.overall = {};
+        expect(!tokens("mtp:13", 1), "none where the rounds' tokens are not known");
+    }
+    // The floor of a chain that stops itself: (c x E / 0.7)^0.4 of the next draft's price c and the
+    // chain's tokens E.
+    {
+        sp::Profile p;
+        p.overall.config           = sp::SpecConfig::parse("mtp:3");
+        p.overall.tokens_per_round = 2.5;
+        p.next_draft               = {{"mtp:3", {{1, 0.123}, {2, 0.0}}}};
+        const auto floor_of        = [&](const char* config, std::int32_t streams) {
+            return sp::priced_chain_floor(p, sp::SpecConfig::parse(config), streams);
+        };
+        expect(floor_of("mtp:3", 1) && near(*floor_of("mtp:3", 1), 0.719613, 1e-5),
+               "a draft of 0.31 tokens' time goes on at 0.72");
+        expect(floor_of("mtp:3+head", 1).has_value(), "a head nobody priced reads the other one's");
+        expect(!floor_of("mtp:3", 2) && !floor_of("mtp:3", 3) && !floor_of("mtp:2", 1),
+               "none where the next draft has no price");
+        p.next_draft["mtp:3"][1] = 0.02;
+        const auto cheap         = floor_of("mtp:3", 1);
+        p.overall                = {};
+        expect(cheap && *cheap < 0.4 && !floor_of("mtp:3", 1),
+               "a cheap draft goes on sooner; none where the rounds' tokens are not known");
+    }
+    // The side drafts of a chain that stopped itself: the count whose tokens are worth most more
+    // than their time, a round of the whole chain being worth its own E tokens.
+    {
+        expect(sp::stopped_side_tokens(0) == 0 && sp::stopped_side_tokens(-1) == 0 &&
+                   near(sp::stopped_side_tokens(1), 0.18, 1e-9) &&
+                   near(sp::stopped_side_tokens(5), 0.42, 1e-9),
+               "the tokens side drafts add where a drafter was in doubt");
+        sp::Profile p;
+        p.overall.config           = sp::SpecConfig::parse("mtp:3");
+        p.overall.tokens_per_round = 2.5;
+        // A column of 0.07 of the round takes the time of 0.175 tokens, one of 0.08 that of 0.2.
+        p.stopped_price     = {{"mtp:3",
+                                {{0.5, 0.57, 0.64},
+                                 {0.8, 0.88, 0.96},
+                                 {1.0, 1.02, 1.04, 1.06, 1.08},
+                                 {1.1, 1.3, 1.11},
+                                 {1.2}}}};
+        const auto sides_of = [&](const char* config, std::int32_t drafts) {
+            return sp::stopped_side_drafts(p, sp::SpecConfig::parse(config), drafts);
+        };
+        expect(sides_of("mtp:3", 1) == 1, "the first is worth its column, the second is not");
+        expect(sides_of("mtp:3", 2) == 0, "none where the first costs more than it brings");
+        expect(sides_of("mtp:3", 3) == 3, "cheap columns are taken until the gain flattens");
+        expect(sides_of("mtp:3", 4) == 2, "a dear first column does not hide the next");
+        expect(sides_of("mtp:3", 5) == 0 && sides_of("mtp:3", 6) == 0 && sides_of("mtp:3", 0) == 0,
+               "none where no more columns are priced");
+        expect(sides_of("mtp:3+head", 1) == 1, "a head nobody priced reads the other one's");
+        expect(sides_of("mtp:2", 1) == 0, "none for a chain nobody priced");
+        p.overall = {};
+        expect(sides_of("mtp:3", 1) == 0, "none where the rounds' tokens are not known");
+    }
     // facts_load on its own (synthetic tables): at each count the depth whose gain times
     // R_1 / R_C is above 1, plain decode where none is (a product of exactly 1 included), and the
     // table ends at the first plain count.

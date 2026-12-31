@@ -2,7 +2,10 @@ set(ninferno_op_tests
   add_bias
   gelu
   logit_softcap
+  suppress_tokens
+  pruned_head
   dense_fused
+  moe_projected
   gemma4_fused
   inkling2
   qwen4_hc
@@ -73,7 +76,7 @@ ninferno_add_op_test(ninferno_moe_route_test
 # independent, so ctest -j spreads them. ninferno_moe_test keeps its name for the layers.
 ninferno_add_op_test(ninferno_moe_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe.cpp"
-  LIBRARIES ninferno_ops ninferno::json
+  LIBRARIES ninferno_ops ninferno_model_common ninferno::json
   NO_DEFAULT_TEST)
 add_test(NAME ninferno_moe_test COMMAND ninferno_moe_test --part layers)
 ninferno_label_tests(ninferno_moe_test LABELS gpu slow)
@@ -93,7 +96,14 @@ ninferno_label_tests(ninferno_moe_int8_test LABELS gpu)
 # tickets (#882).
 add_test(NAME ninferno_moe_streams_test COMMAND ninferno_moe_test --part streams)
 ninferno_label_tests(ninferno_moe_streams_test LABELS gpu)
-list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_int8_test ninferno_moe_streams_test)
+# Experts whose gates and ups are two banks of two formats (MoeWeights::up).
+add_test(NAME ninferno_moe_halves_test COMMAND ninferno_moe_test --part halves)
+ninferno_label_tests(ninferno_moe_halves_test LABELS gpu)
+# The copies a prompt's call starts for the next layer, in the experts' cache (#2359).
+add_test(NAME ninferno_moe_cache_test COMMAND ninferno_moe_test --part cache)
+ninferno_label_tests(ninferno_moe_cache_test LABELS gpu)
+list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_int8_test ninferno_moe_streams_test
+  ninferno_moe_halves_test ninferno_moe_cache_test)
 set_tests_properties(${ninferno_moe_runs} PROPERTIES SKIP_RETURN_CODE 77)
 
 ninferno_add_op_test(ninferno_linear_topk_test
@@ -275,6 +285,10 @@ ninferno_add_op_test(ninferno_moe_frag_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_frag.cpp"
   LIBRARIES ninferno_ops)
 
+ninferno_add_op_test(ninferno_sparse_prefill_select_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_sparse_prefill_select.cu"
+  LIBRARIES ninferno_ops)
+
 ninferno_add_op_test(ninferno_sparse_moe_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_sparse_moe.cpp"
   LIBRARIES ninferno_ops)
@@ -366,6 +380,11 @@ ninferno_add_op_test(ninferno_speculative_round_test
 # Rows that go on from a side draft (SpeculativeSideDrafts) against an FP64 oracle of the rule.
 ninferno_add_op_test(ninferno_speculative_side_drafts_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_side_drafts.cpp"
+  LIBRARIES ninferno_ops)
+
+# A round's sampled tokens: plain decoding's, and their frequencies the exact probabilities.
+ninferno_add_op_test(ninferno_speculative_draws_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_speculative_draws.cpp"
   LIBRARIES ninferno_ops)
 
 # Which places of a row's draft tree its columns hold, against an FP64 oracle and the host's choice.

@@ -50,7 +50,8 @@ struct ToolCallOutputContract {
     struct Tool {
         std::string name;
         std::vector<Parameter> parameters;
-        bool unambiguous = true;
+        bool unambiguous        = true;
+        bool requires_arguments = false; // the schema names a required parameter
     };
 
     std::vector<Tool> tools;
@@ -73,6 +74,7 @@ struct ToolCallOutputContract {
 struct ParsedToolCallOutput {
     bool is_tool_call_response = false;
     std::string content;
+    bool content_follows_calls = false; // no text stands before the first call
     std::vector<GeneratedToolCall> tool_calls;
     ToolCallParseDiagnostics diagnostics;
 };
@@ -104,7 +106,15 @@ public:
     // Whether `held` (bytes the streaming decoder has not published) begins this syntax's call
     // region. The default: whitespace, an optional lead() and whitespace, then open(). A syntax
     // whose region opens with a header that names the function overrides it.
-    [[nodiscard]] virtual ToolCallStart match_start(std::string_view held) const;
+    [[nodiscard]] virtual ToolCallStart match_start(std::string_view held,
+                                                    const ToolCallOutputContract& contract) const;
+
+    // The region (or the held start of one) completed where the model ended its turn before the
+    // last call's closing tags, for parse() to judge; nothing when it ends elsewhere.
+    [[nodiscard]] virtual std::optional<std::string>
+    ended_region(std::string_view /*region*/) const {
+        return std::nullopt;
+    }
 
     // The header a call of this syntax begins with right after its open marker ({"name": " for
     // JSON calls, call: for Gemma 4's), followed by a declared tool's name. A model kept from the
@@ -177,6 +187,39 @@ build_tool_call_structural_tag(std::span<const ToolCallConstraintTool> tools,
                                ToolCallRequirement requirement, std::string_view named_tool,
                                bool parallel_tool_calls);
 
+// Reads the first call of a Qwen XML region while the model writes it, and gives out the bytes of
+// its arguments_json that hold however the region ends, provided it ends as a call: an argument up
+// to the first tag that might end it, and that tag only where the next parameter follows. What
+// comes after waits for the parser, which reads the region whole.
+class WrittenToolCall {
+public:
+    // `region` is the call region so far; it only grows from one call to the next.
+    [[nodiscard]] std::optional<ToolCallDelta> advance(std::string_view region,
+                                                       const ToolCallOutputContract& contract);
+
+private:
+    enum class At : std::uint8_t { Header, Parameter, Value, End };
+
+    // Each reads on from pos_; false when it waits for more of the region.
+    bool read_header(std::string_view region, const ToolCallOutputContract& contract);
+    bool read_parameter(std::string_view region);
+    bool read_value(std::string_view region);
+    void write_value(std::string_view value, bool closed);
+    void write_name();
+
+    At at_                                         = At::Header;
+    const ToolCallOutputContract::Tool* tool_      = nullptr;
+    const ToolCallOutputContract::Parameter* type_ = nullptr; // of the parameter being read
+    std::vector<std::string> names_;                          // of the parameters, it the last
+    std::size_t pos_   = 0;     // the value's begin, while one is read
+    std::size_t scan_  = 0;     // no tag of the value's stands before it
+    std::size_t given_ = 0;     // bytes of the value written
+    bool open_         = false; // the value's string is
+    bool any_          = false; // a parameter was written
+    bool named_        = false; // the call's name was given out
+    std::string ready_;
+};
+
 // Incrementally publishes bytes that are provably outside a possible terminal tool-call suffix
 // (in the contract's format). At terminal time, valid calls are retained structurally; malformed output is restored
 // verbatim.
@@ -192,6 +235,8 @@ public:
                           std::size_t max_tool_name_length);
 
     [[nodiscard]] std::string feed(std::string_view text);
+    // What feed() has made certain of a call that is long in the writing (WrittenToolCall).
+    [[nodiscard]] std::optional<ToolCallDelta> take_written();
     // `cut_off`: the output limit, the context capacity or (for a forced call) a stop string ended
     // the output. When the call region does not parse, the
     // complete calls before its last open marker are then the turn's calls, and that last,
@@ -235,7 +280,7 @@ private:
     std::optional<Terminal> finish_bare_region();
     std::optional<Terminal> finish_bare_name_cut();
     std::optional<Terminal> finish_parsed_calls(RegionParse& region);
-    std::optional<Terminal> finish_qwen_after_parameter(RegionParse& region);
+    std::optional<Terminal> finish_ended_call(RegionParse& region);
     std::optional<Terminal> finish_stop_swallowed_close(RegionParse& region);
     std::optional<Terminal> finish_cut_last_call(RegionParse& region);
     std::optional<Terminal> finish_forced_stop(RegionParse& region);
@@ -249,6 +294,7 @@ private:
     // Bytes that may still begin the call region (ToolCallSyntax::match_start).
     std::string held_;
     std::string tool_region_;
+    WrittenToolCall written_;
     std::size_t max_tool_name_length_ = 0;
     bool saw_tool_marker_             = false;
     bool finished_                    = false;

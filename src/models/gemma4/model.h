@@ -5,7 +5,8 @@
 // execution, which lives in Session.
 
 #include "core/device.h"
-#include "models/common/expert_cache.h"
+#include "models/common/expert_offload.h"
+#include "models/common/verify_head.h"
 #include "models/gemma4/config.h"
 #include "models/gemma4/weights.h"
 #include "ninferno/types.h"
@@ -15,7 +16,9 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace ninferno::models {
 // Everything a loaded model's weights point into (models/common/loading.h): its materialized
@@ -38,18 +41,6 @@ using models::ArtifactBacking;
 // already run the expert bank in BF16 under every profile.
 enum class ActivationProfile : std::uint8_t { Artifact, A16, A16Full };
 
-// Expert offload (EngineOptions::expert_offload): the routed experts bound in mapped pinned host
-// memory and a Device cache of `cache_mib` of them (models/common/expert_cache.h); `cpu`: the CPU
-// computes a share of each call's misses (EngineOptions::expert_cpu).
-struct ExpertOffloadLoad {
-    bool mapped             = false;
-    std::uint32_t cache_mib = 0;
-    bool cpu                = false;
-    // The last file_layers layers' experts stay in the artifact's file: the host could not pin
-    // them (LoadOptions::expert_file_layers, #1574).
-    std::uint32_t file_layers = 0;
-};
-
 class Model {
 public:
     // `vision`: also bind the artifact's vision tower (its "vision" component; refused when it
@@ -66,6 +57,9 @@ public:
 
     // The expert offload's cache (null without offload): between_rounds lands its counters.
     [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
+
+    // The output head as a round's verify reads it.
+    [[nodiscard]] VerifyHead* verify_head() const noexcept { return verify_head_.get(); }
 
     // The expert offload the model was loaded with (its load options name it, as the plan's do).
     [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
@@ -93,6 +87,7 @@ private:
     std::optional<VisionWeights> vision_weights_;
     ExpertOffloadLoad offload_;
     std::unique_ptr<ExpertCache> expert_cache_;
+    std::unique_ptr<VerifyHead> verify_head_;
 };
 
 class Drafter {
@@ -108,6 +103,9 @@ public:
 
     [[nodiscard]] const DrafterWeights& weights() const noexcept { return weights_; }
 
+    // The rows of its head that score `tokens`: those of a restricted head's shortlist it has.
+    [[nodiscard]] std::vector<TokenId> head_rows(std::span<const TokenId> tokens) const;
+
     [[nodiscard]] std::uint64_t device_bytes() const noexcept;
 
 private:
@@ -115,6 +113,7 @@ private:
     std::unique_ptr<ArtifactBacking> backing_;
     DrafterConfig config_;
     DrafterWeights weights_;
+    std::vector<std::int32_t> shortlist_; // weights_.head_token_ids on the host
 };
 
 // z-lab's DFlash drafter: the one every target runs (models/speculation/dflash.h).

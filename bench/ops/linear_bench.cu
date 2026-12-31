@@ -12,6 +12,7 @@
 
 #include "core/weight.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include "core/device.h"
 #include "direct_bf16_weight.cuh"
@@ -155,6 +156,7 @@ struct Options {
     bool have_suite     = false;
     bool profile        = false;
     bool graph          = false;
+    bool prefill        = false;
     int graph_calls     = 1;
     QType qtype         = QType::Q4_G64_FP16;
     LinearPolicy policy = LinearPolicy::A16Only;
@@ -369,24 +371,26 @@ Sweep parse_sweep(std::string_view text) {
 }
 
 void usage(const char* argv0) {
-    std::fprintf(stderr,
-                 "Usage:\n"
-                 "  %s --qtype Q4|Q5|Q6|Q8|BF16|NVFP4|FP8|FP8R32 --n N --k K --t T [options]\n"
-                 "  %s --qtype Q4|Q5|Q6|Q8|BF16|NVFP4|FP8|FP8R32 --n N --k K --sweep START:END[:STEP] "
-                 "[options]\n"
-                 "  %s --suite qwen3_6_27b|qwen3_6_35b_a3b|gemma4_mtp|gemma4_dflash|all "
-                 "[options]\n\n"
-                 "Options:\n"
-                 "  --policy a16|a8|a4 Activation-compute policy (default a16).\n"
-                 "  --execution MODE   eager (default) or graph; time the complete Op.\n"
-                 "  --graph-calls N    Calls per timed graph (1..64, default 1); report per call.\n"
-                 "  --profile          Capture exactly one post-warmup public Linear call.\n"
-                 "  --warmup N         Warmup calls per point (default %d).\n"
-                 "  --repeat N         Measured cold-cache samples per point (default %d).\n"
-                 "  --flush-mib N      L2 eviction buffer size (default 256 MiB).\n"
-                 "  --csv-out PATH     Write all ordinary measurement rows as CSV.\n"
-                 "  -h, --help         Show this text.\n",
-                 argv0, argv0, argv0, kDefaultWarmup, kDefaultRepeat);
+    std::fprintf(
+        stderr,
+        "Usage:\n"
+        "  %s --qtype Q4|Q5|Q6|Q8|BF16|NVFP4|FP8|FP8R32 --n N --k K --t T [options]\n"
+        "  %s --qtype Q4|Q5|Q6|Q8|BF16|NVFP4|FP8|FP8R32 --n N --k K --sweep START:END[:STEP] "
+        "[options]\n"
+        "  %s --suite qwen3_6_27b|qwen3_6_35b_a3b|gemma4_mtp|gemma4_dflash|all "
+        "[options]\n\n"
+        "Options:\n"
+        "  --policy a16|a8|a4 Activation-compute policy (default a16).\n"
+        "  --execution MODE   eager (default) or graph; time the complete Op.\n"
+        "  --prefill          The routes of a prompt's calls (default a round's).\n"
+        "  --graph-calls N    Calls per timed graph (1..64, default 1); report per call.\n"
+        "  --profile          Capture exactly one post-warmup public Linear call.\n"
+        "  --warmup N         Warmup calls per point (default %d).\n"
+        "  --repeat N         Measured cold-cache samples per point (default %d).\n"
+        "  --flush-mib N      L2 eviction buffer size (default 256 MiB).\n"
+        "  --csv-out PATH     Write all ordinary measurement rows as CSV.\n"
+        "  -h, --help         Show this text.\n",
+        argv0, argv0, argv0, kDefaultWarmup, kDefaultRepeat);
 }
 
 Options parse_args(int argc, char** argv) {
@@ -424,6 +428,8 @@ Options parse_args(int argc, char** argv) {
             opt.graph = mode == "graph";
         } else if (arg == "--graph-calls") {
             opt.graph_calls = parse_nonnegative_int(next("graph-calls"), "graph-calls");
+        } else if (arg == "--prefill") {
+            opt.prefill = true;
         } else if (arg == "--profile") {
             opt.profile = true;
         } else if (arg == "--warmup") {
@@ -938,6 +944,7 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        const ops::ScopedPrefillRoutes prefill(opt.prefill);
         cudaStream_t stream = nullptr;
         CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         bench::L2FlushBuffer flush(opt.flush_bytes);

@@ -170,11 +170,16 @@ struct SequencePlanningInputs {
     std::uint32_t context_limit       = 0;        // SpeculativeOptions::context_limit
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
-    double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
+    double shared_trip_floor          = 1.0; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
+    std::vector<CopyCosts> copy_costs;       // SpeculativeOptions::copy_costs
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
+    std::vector<SureChains> sure_chains;       // SpeculativeOptions::sure_chains
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
+    bool prefill_chunk_automatic      = false; // EngineOptions: a call may be wider (lent_prompt.h)
+    double prompt_rate                = 0;     // EngineOptions::prompt_rate
+    std::uint32_t ring_pages          = 0;   // EngineOptions::ring_pages
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
     bool use_cuda_graph               = true;
@@ -203,6 +208,7 @@ struct SequencePlanImpl {
     std::vector<LaunchWindowShape> launch_window_shapes; // SequencePlanningInputs
     std::vector<std::uint32_t> launch_window_batches;    // SequencePlanningInputs
     bool side_drafts                       = false;      // as SequencePlanningInputs'
+    std::vector<SureChains> sure_chains;                 // SequencePlanningInputs
     std::uint32_t speculative_batch_limit  = 0;         // SequencePlanningInputs
     std::uint32_t default_draft_depth      = 0;
     SpeculativeBackend speculative_backend = SpeculativeBackend::None;
@@ -217,10 +223,14 @@ struct SequencePlanImpl {
     std::uint32_t context_limit       = 0;        // SpeculativeOptions::context_limit
     std::uint32_t watchdog_window     = 32;
     std::uint32_t watchdog_min_rounds = 16;
-    double shared_trip_floor          = 1.4; // SpeculativeOptions::shared_trip_floor
+    double shared_trip_floor          = 1.0; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
+    std::vector<CopyCosts> copy_costs;       // SpeculativeOptions::copy_costs
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
+    bool prefill_chunk_automatic      = false; // EngineOptions: a call may be wider (lent_prompt.h)
+    double prompt_rate                = 0;     // EngineOptions::prompt_rate
+    std::uint32_t ring_pages          = 0;   // EngineOptions::ring_pages
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
     bool use_cuda_graph               = true;
@@ -239,6 +249,12 @@ struct SequencePlanImpl {
     std::size_t device_reservation_bytes = 0;
 };
 
+// Whether an MTP round's drafter reports each step's best tokens and their chances
+// (ops::draft_choices): for side drafts, and for chains that stop themselves.
+[[nodiscard]] inline bool reports_choices(const SequencePlanImpl& plan) noexcept {
+    return plan.side_drafts || !plan.sure_chains.empty();
+}
+
 // The most drafts a row verifies in any launch window.
 [[nodiscard]] inline std::uint32_t widest_window(const SequencePlanImpl& plan) noexcept {
     return std::max(plan.draft_window, plan.copy_window);
@@ -252,6 +268,17 @@ struct SequencePlanImpl {
         if (!window.copies) { widest = std::max(widest, window.drafts); }
     }
     return widest;
+}
+
+// The deepest chain a masked drafter proposes: the widest window's drafts, but for its side drafts
+// (nothing is proposed in one row's copy alone).
+[[nodiscard]] inline std::uint32_t masked_draft_chain(const SequencePlanImpl& plan) noexcept {
+    if (!plan.features.masked_draft()) { return 0; }
+    std::uint32_t out = 0;
+    for (const LaunchWindowShape& window : plan.launch_window_shapes) {
+        if (!window.alone) { out = std::max(out, window_chain(window)); }
+    }
+    return out == 0 ? plan.draft_window : out;
 }
 
 // How many rows a speculative round's workspace is planned for: the widest speculative launch.

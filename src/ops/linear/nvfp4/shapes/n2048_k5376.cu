@@ -42,7 +42,7 @@ Nvfp4A4Route select_a4(std::int32_t tokens) {
     if (tokens <= 640) return nvfp4_a4_mma_route<Geometry, T64R128>();
     if (!sm_rules::grid_passes_wave(tokens, sm_count(), 2048 / 128, 128, 1))
         return nvfp4_a4_mma_route<Geometry, T128R128Pipelined>();
-    return nvfp4_a4_tma_route<Nvfp4GeometryId::N2048K5376>();
+    return nvfp4_a4_tma_route<>();
 }
 
 bool uses_a4(std::int32_t, std::int32_t max_tokens) { return max_tokens >= 12; }

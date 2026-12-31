@@ -249,15 +249,23 @@ struct Profile {
     // What side drafts do to a round's price (SpeculativeOptions::side_draft_tokens), by
     // configuration label (MTP's) and number of streams, 1..kPricedStreams: entry m - 1 is the
     // round whose every row verifies m more columns over the round of the chains alone, for m from
-    // 1 on as far as 15 drafts a row and the price go (not for a MoE). Priced with joint_scale. Not
+    // 1 on as far as 15 drafts a row and the price go. Priced with joint_scale. Not
     // written to a profile file; empty where nobody priced it (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
-    // The gain a depth needs at two streams or more for the load bounds to keep it (load_over):
-    // 1 (any gain), 1.10 where the expert offload priced the joint verify (price_expert_offload,
-    // #1570): its misses there were priced 8-35 % over what the cards measured (a deep verify's
-    // share of the misses at two requests, the step's growth at eight), every error towards the
-    // deeper verify. Not written to a profile file.
-    double load_min_gain = 1.0;
+    // The price of one draft more a row (Profile::side_price's peer for a longer chain): the round
+    // of k + 1 drafts over the round of k, less one, by the label at k (MTP's) and number of
+    // streams. Priced with joint_scale. Not written to a profile file; empty where nobody priced
+    // it.
+    std::map<std::string, std::map<std::int32_t, double>> next_draft;
+    // What a round takes whose chain stopped itself (SpeculativeOptions::sure_chains), one request,
+    // over the round of the whole chain, by its label (MTP's): entry [k - 1][m] is the round of k
+    // drafts and m side drafts beside them, for k to kMostStoppedDrafts and k + m to 15. Priced
+    // with joint_scale. Not written to a profile file; empty where nobody priced it.
+    std::map<std::string, std::vector<std::vector<double>>> stopped_price;
+    // Under the expert offload: what a start with the drafter serves over one without it, whose
+    // cache holds more of the experts (price_expert_offload); 0: not weighed. Below 1 the profile
+    // is plain. Not written to a profile file.
+    double drafter_start = 0;
     // The deepest a load bound may run at each count (empty: any): where the expert offload priced
     // the profile, the bounds it had without the offload (price_expert_offload). The misses add to
     // a deeper verify's round more than to a shallower one's, so no count drafts deeper with them;
@@ -308,7 +316,7 @@ struct SelectOptions {
     // A default runs every section it covers, and one that loses to plain decode on any of them
     // is no candidate: here, a section may run at this fraction of plain decode's speed. 1 from
     // measurements; under the expert offload's price (an estimate of every round's misses) 0.90,
-    // the price's own margin (Profile::load_min_gain 1.10): on the RTX 3090 at a 6 GiB cache the
+    // the price's own margin: on the RTX 3090 at a 6 GiB cache the
     // priced prose section (gain 1.21 measured without misses) vetoed mtp:2 for every answer,
     // which runs one request 22 % slower than master's mtp:2 (#1570).
     double section_floor = 1.0;
@@ -424,6 +432,58 @@ struct ColumnsServed {
 // rounds. A configuration not priced with its proposal head is read as with the other.
 [[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
                                               std::int32_t streams);
+
+// The tokens that copies from the context must promise past a round of `config` at `streams`
+// requests before the round verifies kCopyRoundDrafts drafts a row instead. Both take the time of
+// their price (Profile::side_price, the round's own side drafts counted), and a round of C requests
+// brings C x E tokens, E as priced_side_drafts has it:
+//
+//     C x E x (the wide round's price / the round's own - 1).
+//
+// nullopt where the wide round is not priced, or nothing is known of the chain's rounds.
+inline constexpr std::int32_t kCopyRoundDrafts = 15;
+[[nodiscard]] std::optional<double>
+priced_copy_tokens(const Profile& profile, const SpecConfig& config, std::int32_t streams);
+
+// The drafts a chain that stops itself goes to at most (product::kDeepestSureChain).
+inline constexpr std::int32_t kMostStoppedDrafts = 9;
+
+// The tokens that `sides` side drafts add to a round whose chain stopped itself:
+//
+//     0.63 sides / (sides + 2.5).
+//
+// One curve for a chain of any length: it stopped at the place where its drafter was in doubt, and
+// how many drafts stand before that place says nothing of it. Fitted on 16,822 rounds of forty
+// questions whose drafters' choices were recorded, chains to nine drafts replayed at the floors
+// 0.4, 0.6 and 0.78: Gemma 4 26B and 12B and Qwen4 35B, each on an RTX 4090 and an RTX 5090. It
+// says each length's gain within 0.04 of a token (rms) on the rounds it was fitted on and on those
+// of a model or a board left out alike. mended_share is the law of chains as deep as their launch,
+// which break anywhere.
+[[nodiscard]] double stopped_side_tokens(std::int32_t sides) noexcept;
+
+// The side drafts beside a chain of `config` that stopped itself after `drafts` drafts, one
+// request: the count m whose tokens (stopped_side_tokens) are worth most more than the time they
+// take, at the rate of the whole chain's rounds, E tokens in the time of one
+// (Profile::stopped_price; E as priced_chain_floor has it). 0 where they are not priced, or nothing
+// is known of the chain's rounds.
+[[nodiscard]] std::int32_t stopped_side_drafts(const Profile& profile, const SpecConfig& config,
+                                               std::int32_t drafts);
+
+// The least chance a chain of `config` should hold at for its drafter to go on by a draft, in a
+// launch of `streams` rows whose chains stop themselves (SpeculativeOptions::sure_chains). A round
+// of k drafts yields E tokens in the time t, and a draft more takes c x t (Profile::next_draft),
+// the time of c x E tokens. It is worth that where the chain holds to its end and the draft too.
+// The drafter knows the first at that point and not the second: over the rounds recorded of Qwen4
+// on an RTX 3090 and an RTX 5090 and of Gemma 4 12B on an RTX 4070 Ti SUPER the floor of the least
+// time is
+//
+//     (c x E / 0.7)^0.4,
+//
+// flat around it: a floor 0.15 off costs at most 1 % of the time. E is the mix's, as
+// priced_side_drafts has it. nullopt where the draft is not priced, or nothing is known of the
+// chain's rounds.
+[[nodiscard]] std::optional<double>
+priced_chain_floor(const Profile& profile, const SpecConfig& config, std::int32_t streams);
 
 // ---------------------------------------------------------------------------------------------
 // Published profiles: the "profiles" list of a registry model entry or a bundle declaration, one

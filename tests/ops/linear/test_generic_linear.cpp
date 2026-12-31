@@ -866,6 +866,7 @@ int check_invariance(const Format& f, Op op, std::int32_t out_rows, std::int32_t
         {generic::route_workspace_bytes(generic::Route{generic::Family::W4a4Mma, 0}, k, wide),
          generic::route_workspace_bytes(generic::Route{generic::Family::W4a8Mma, 0}, k, wide),
          generic::route_workspace_bytes(generic::Route{generic::Family::I8Mma, 0}, k, wide),
+         generic::route_workspace_bytes(generic::Route{generic::Family::Fp8BlockMma, 0}, k, wide),
          generic::rmma_group_sums_bytes(generic::codec_of(device.weight), k, wide),
          std::size_t{256}}));
     const std::uint64_t demotions = generic::route_demotion_count();
@@ -2193,6 +2194,57 @@ int check_nvfp4_tiled_order(const Format& f, Op op, std::int32_t k, std::uint32_
     return failures;
 }
 
+// A W4A4 call on rows that start and end inside the 128-row tiles of weight scales, its outputs in
+// two segments split off the eight a store writes, against the call on every row: the same bytes.
+int check_w4a4_row_range(const Format& f, Op op, std::int32_t k, std::uint32_t seed,
+                         generic::Route route) {
+    constexpr std::int32_t kRows = 512, kTokens = 300, kBegin = 100, kCount = 333, kSplit = 75;
+    const HostWeight host = make_weight(f.qtype, gated(op) ? 2 * kRows : kRows, k, seed);
+    DeviceWeight device   = upload_weight(host);
+    const auto activation = make_linear_activation(k, kTokens, seed + 5U, ActivationCompute::A4);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    const auto residual = make_linear_activation(kRows, kTokens, seed + 7U, ActivationCompute::A16);
+    DeviceArena workspace(generic::route_workspace_bytes(route, k, kTokens));
+    const auto run = [&](std::int32_t begin, std::int32_t rows, std::int32_t split) {
+        DeviceBuffer out(residual.size() * 2);
+        out.copy_from_host(residual.data(), out.bytes);
+        Tensor tx(x.p, DType::BF16, {k, kTokens});
+        Tensor whole(out.p, DType::BF16, {kRows, kTokens});
+        generic::Call call;
+        call.x         = &tx;
+        call.weight    = &device.weight;
+        call.row_begin = begin;
+        call.rows      = rows;
+        call.up_offset = gated(op) ? kRows : 0;
+        call.gelu_gate = op == Op::GeGlu;
+        call.relu2     = op == Op::Relu2;
+        call.epilogue  = gated(op)       ? generic::Epilogue::SwiGlu
+                         : op == Op::Add ? generic::Epilogue::AddResidual
+                                         : generic::Epilogue::Store;
+        call.segments  = split < rows ? 2 : 1;
+        for (int s = 0; s < call.segments; ++s) {
+            call.out[s]            = &whole;
+            call.out_row_offset[s] = begin + (s == 0 ? 0 : split);
+            call.segment_rows[s]   = s == 0 ? std::min(split, rows) : rows - split;
+        }
+        generic::run_route(route, call, &workspace, nullptr);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        return download_bf16(out.p, residual.size());
+    };
+    auto want      = run(0, kRows, kRows);
+    const auto got = run(kBegin, kCount, kSplit);
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const auto row = static_cast<std::int32_t>(i % kRows);
+        if (row < kBegin || row >= kBegin + kCount) want[i] = residual[i];
+    }
+    if (want == got) return 0;
+    std::cerr << "FAIL " << f.name << ' ' << op_name(op) << " K=" << k << ' '
+              << generic::route_name(route) << ": rows " << kBegin << '+' << kCount
+              << " differ from the call on every row\n";
+    return 1;
+}
+
 } // namespace
 
 // IQ3_XXS with its sign plane 4 bytes off an 8-byte boundary: route admission refuses the
@@ -2584,16 +2636,18 @@ int check_nvfp4_a8_routes() {
     return failures;
 }
 
-// A prefill call of a block-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA takes the
-// FP8 tile (generic_fp8_block.cu, #1254): its output against the same call under A16Only (the
-// register MMA on the decoded codes) is within the E4M3 activation's rounding, every output is
-// written, and the route ran (fp8_block_a8_call_count). Outside the prefill profile, and on a chip
-// without the MMA, the call keeps the A16 route. Under a prefill pin (`pin`): A16 keeps the A16
-// route; a family this format has no kernel of leaves the call to the tile, and the pin ledger
-// notes the band as one that pin could not take, the A16 route the one it could.
-int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
-                       bool in_prefill, std::uint32_t seed,
-                       ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto) {
+// A prefill call of a block-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA, and of a
+// row-scaled one under AllowA4 where W4A4 runs, takes the FP8 tile (generic_fp8_block.cu, #1254;
+// generic_fp8_row.cu): its output against the same call under A16Only (the register MMA on the
+// decoded codes) is within the E4M3 activation's rounding, every output is written, and the route
+// ran (fp8_block_a8_call_count). Outside the prefill profile, and on a chip without the MMA, the
+// call keeps the A16 route. Under a prefill pin
+// (`pin`): A16 keeps the A16 route; a family this format has no kernel of leaves the call to the
+// tile, and the pin ledger notes the band as one that pin could not take, the A16 route the one it
+// could.
+int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std::int32_t t,
+                 bool in_prefill, std::uint32_t seed,
+                 ninferno::PrefillRoute pin = ninferno::PrefillRoute::Auto) {
     const ops::ScopedPrefillRoutes prefill(in_prefill);
 
     struct PinScope {
@@ -2610,7 +2664,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     } const pin_scope(pin);
 
     const std::int32_t rows_n        = gated(op) ? 2 * out_rows : out_rows;
-    const HostWeight host            = make_weight(QType::FP8_E4M3FN_B128_F32, rows_n, k, seed);
+    const HostWeight host            = make_weight(qtype, rows_n, k, seed);
     DeviceWeight device              = upload_weight(host);
     const generic::Epilogue epilogue = gated(op)       ? generic::Epilogue::SwiGlu
                                        : op == Op::Add ? generic::Epilogue::AddResidual
@@ -2639,7 +2693,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
         std::uniform_real_distribution<float> u(-0.5F, 0.5F);
         for (auto& v : residual) v = f32_to_bf16(u(rng));
     }
-    const std::string label = std::string("fp8b128 A8 ") + op_name(op) + " [" +
+    const std::string label = std::string(format_of(qtype).name) + " A8 " + op_name(op) + " [" +
                               std::to_string(rows_n) + "," + std::to_string(k) +
                               "] T=" + std::to_string(t) + (in_prefill ? " prefill" : " speed") +
                               (pin == ninferno::PrefillRoute::Auto ? "" : " pinned");
@@ -2650,7 +2704,7 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
         } else {
             cuda_check(cudaMemset(out.p, 0xff, out.bytes), "poison");
         }
-        const generic::Problem problem{QType::FP8_E4M3FN_B128_F32, policy, out_rows, k, epilogue};
+        const generic::Problem problem{qtype, policy, out_rows, k, epilogue};
         DeviceArena workspace(std::max<std::size_t>(
             generic::workspace_capacity_bytes(problem, &device.weight, t, t), 256));
         Tensor tx(x.p, DType::BF16, {k, t});
@@ -2671,9 +2725,13 @@ int check_fp8_block_a8(Op op, std::int32_t out_rows, std::int32_t k, std::int32_
     run(ops::LinearPolicy::A16Only, a16);
     ops::clear_route_pin_ledger();
     const std::uint64_t before = generic::fp8_block_a8_call_count();
-    run(ops::LinearPolicy::AllowA8, a8);
+    // A weight with a multiplier a row takes it where the policy and the board run W4A4.
+    const auto policy =
+        generic::fp8_row_scaled(qtype) ? ops::LinearPolicy::AllowA4 : ops::LinearPolicy::AllowA8;
+    run(policy, a8);
     const bool took   = generic::fp8_block_a8_call_count() != before;
-    const bool expect = in_prefill && t >= generic::kPrefillBandMinTokens &&
+    const bool expect = (!generic::fp8_row_scaled(qtype) || generic::fp8_row_a8_policy(policy)) &&
+                        in_prefill && t >= generic::kPrefillBandMinTokens &&
                         current_device_class().features.mma_fp8 &&
                         pin != ninferno::PrefillRoute::A16;
     int failures = 0;
@@ -2910,7 +2968,9 @@ int main() {
     // 2. NVFP4 W4A4 through the public entry points (AllowA4, T >= 17 takes it).
     const Format& nvfp4 = format_of(QType::NVFP4);
     std::vector<std::pair<std::int32_t, std::int32_t>> w4a4_shapes;
-    if (kNativeNvfp4) { w4a4_shapes = {{384, 1088}, {1152, 960}, {256, 3840}, {200, 1088}}; }
+    if (kNativeNvfp4) {
+        w4a4_shapes = {{384, 1088}, {1152, 960}, {256, 3840}, {200, 1088}, {40, 64}};
+    }
     for (const auto& [n, k] : w4a4_shapes) {
         for (const std::int32_t t : {1, 16, 17, 64, 200}) {
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
@@ -3469,6 +3529,105 @@ int main() {
         failures += check_mmq_code_sums(f);
     }
 
+    // IQ1_S: a partial final row tile and one 256-value block leave empty K
+    // warps. Exercise both sides of the one-tile latency boundary and a
+    // full 5120-value reduction, including a non-default gate.
+    {
+        const auto& f = format_of(QType::GGML_IQ1_S);
+        for (const int index : {0, 1}) {
+            if (!on_build(f) || !rmma_compiled(f.qtype, index, 256)) continue;
+            const generic::Route route{generic::Family::RegisterMma,
+                                       static_cast<std::uint8_t>(index)};
+            for (const int tokens : {1, 7, 8, 9}) {
+                for (const Op op : {Op::Linear, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                    failures += check_case(f, op, 65, 256, tokens, ops::LinearPolicy::A16Only, 107U,
+                                           &route, ActivationCompute::A16);
+                }
+            }
+            failures += check_case(f, Op::SwiGlu, 144, 5120, 6, ops::LinearPolicy::A16Only, 109U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
+    // Q3_K Store, four-way reduction. The complete tile needs two m16
+    // fragments and at least one full four-warp K step. Also force its
+    // neighboring fallback shapes through the same public route.
+    {
+        const auto& f = format_of(QType::GGML_Q3_K);
+        const generic::Route route{generic::Family::RegisterMma, 0};
+        if (on_build(f) && rmma_compiled(f.qtype, 0, 512)) {
+            for (const int tokens : {1, 2, 6, 7, 8, 9}) {
+                for (const int rows : {31, 32, 48, 64}) {
+                    for (const int k : {256, 512, 768, 1536}) {
+                        failures +=
+                            check_case(f, Op::Linear, rows, k, tokens, ops::LinearPolicy::A16Only,
+                                       127U, &route, ActivationCompute::A16);
+                    }
+                }
+            }
+            failures += check_case(f, Op::Linear, 96, 5120, 6, ops::LinearPolicy::A16Only, 131U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
+    // FP8 row-F32, one 16-row tile split over four K warps and four token tiles.
+    // Peel a partial K step on each possible warp, including an empty full-step loop.
+    // Exercise both latency widths, the real 5120x6144 Add and a 16384x5120 Store.
+    {
+        const auto& f = format_of(QType::FP8_E4M3FN_ROW_F32);
+        const generic::Route route{generic::Family::RegisterMma, 15};
+        if (on_build(f) && rmma_compiled(f.qtype, route.schedule, 16)) {
+            for (const int k : {16, 80, 160, 240, 512, 6160}) {
+                failures += check_case(f, Op::Add, 65, k, 31, ops::LinearPolicy::A16Only, 89U,
+                                       &route, ActivationCompute::A16);
+                failures += check_case(f, Op::Linear, 65, k, 23, ops::LinearPolicy::A16Only, 91U,
+                                       &route, ActivationCompute::A16);
+            }
+            for (const int tokens : {16, 17, 32, 33}) {
+                failures += check_case(f, Op::Add, 65, 6160, tokens, ops::LinearPolicy::A16Only,
+                                       95U, &route, ActivationCompute::A16);
+            }
+            for (const int tokens : {16, 17, 24, 25}) {
+                for (const auto op : {Op::Linear, Op::Relu2}) {
+                    failures += check_case(f, op, 65, 6160, tokens, ops::LinearPolicy::A16Only, 99U,
+                                           &route, ActivationCompute::A16);
+                }
+            }
+            failures += check_case(f, Op::Linear, 16384, 5120, 24, ops::LinearPolicy::A16Only, 101U,
+                                   &route, ActivationCompute::A16);
+            failures += check_case(f, Op::Add, 5120, 6144, 24, ops::LinearPolicy::A16Only, 97U,
+                                   &route, ActivationCompute::A16);
+        }
+    }
+
+    // Q4_K / Q5_K Store, the eight- and sixteen-way K orders. Force
+    // both sides of each complete-tile, wave, width and K boundary.
+    for (const QType qtype : {QType::GGML_Q4_K, QType::GGML_Q5_K}) {
+        const auto& f = format_of(qtype);
+        if (!on_build(f)) continue;
+        const int sms = ninferno::device_class().sms;
+        for (const int schedule : {1, 19}) {
+            const auto info = generic::rmma_schedule_info(schedule);
+            const int rows  = 16 * (info.warps_k == 16 ? sms : sms + 1);
+            const int k     = 256 * info.warps_k;
+            if (!rmma_compiled(qtype, schedule, k)) continue;
+            const generic::Route route{generic::Family::RegisterMma,
+                                       static_cast<std::uint8_t>(schedule)};
+            for (const int tokens : {1, 2, 3, 4, 5}) {
+                failures += check_case(f, Op::Linear, rows, k, tokens, ops::LinearPolicy::A16Only,
+                                       137U, &route, ActivationCompute::A16);
+            }
+            for (const int n : {rows - 16, rows - 1, rows + 16}) {
+                failures += check_case(f, Op::Linear, n, k, 4, ops::LinearPolicy::A16Only, 139U,
+                                       &route, ActivationCompute::A16);
+            }
+            for (const int cols : {k - 256, k + 256, 2 * k, 4 * k, 4 * k + k / 2}) {
+                failures += check_case(f, Op::Linear, rows, cols, 3, ops::LinearPolicy::A16Only,
+                                       149U, &route, ActivationCompute::A16);
+            }
+        }
+    }
+
     // 3. Every compiled route qualified on one awkward shape per format and epilogue.
     for (const Format& f : kFormats) {
         if (!on_build(f)) continue;
@@ -3506,17 +3665,22 @@ int main() {
         const generic::Route r{generic::Family::W4a4Mma, static_cast<std::uint8_t>(i)};
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
             for (const std::int32_t n : {384, 200}) {
-                failures += check_case(nvfp4, op, n, 1088, 77, ops::LinearPolicy::AllowA4, 9U + i,
-                                       &r, ActivationCompute::A4);
+                for (const std::int32_t t : {77, 300}) {
+                    failures += check_case(nvfp4, op, n, 1088, t, ops::LinearPolicy::AllowA4,
+                                           9U + i, &r, ActivationCompute::A4);
+                }
+            }
+            for (const std::int32_t k : {1088, 128, 64}) {
+                failures += check_w4a4_row_range(nvfp4, op, k, 87U + k, r);
             }
         }
     }
     // W4A4 route names parse on every build (a shipped Blackwell table names them); a build without
     // the NVFP4 MMA refuses them in admission and on the explicit-route path.
     {
-        const auto route = generic::parse_route("w4a4.32x64");
+        const auto route = generic::parse_route("w4a4.128x128");
         if (!route || route->family != generic::Family::W4a4Mma) {
-            std::cerr << "FAIL w4a4.32x64 does not parse as a W4A4 route\n";
+            std::cerr << "FAIL w4a4.128x128 does not parse as a W4A4 route\n";
             ++failures;
         } else {
             const HostWeight host = make_weight(QType::NVFP4, 256, 1024, 41U);
@@ -3524,7 +3688,7 @@ int main() {
             const bool admitted =
                 generic::route_admits(*route, device.weight, ops::LinearPolicy::AllowA4);
             if (admitted != kNativeNvfp4) {
-                std::cerr << "FAIL w4a4.32x64 admitted=" << admitted << " on a build with"
+                std::cerr << "FAIL w4a4.128x128 admitted=" << admitted << " on a build with"
                           << (kNativeNvfp4 ? "" : "out") << " the NVFP4 MMA\n";
                 ++failures;
             }
@@ -3715,19 +3879,35 @@ int main() {
         std::cout << "group-sums plane: " << plane_taken << " of " << plane_calls
                   << " prefill calls read it, each within one BF16 ulp of the MMA with ones\n";
     }
-    // Block-scaled FP8 at prefill widths on the E4M3 MMA (#1254): every epilogue, a partial token
+    // FP8 at prefill widths on the E4M3 MMA (block scales: #1254): every epilogue, a partial token
     // tile, two K blocks and more, and the speed profile keeping A16.
-    for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
-        failures += check_fp8_block_a8(op, 256, 512, 200, true, 301U);
-        failures += check_fp8_block_a8(op, 128, 256, 17, true, 307U);
-        failures += check_fp8_block_a8(op, 256, 512, 32, false, 311U);
+    for (const QType fp8 :
+         {QType::FP8_E4M3FN_B128_F32, QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
+        for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+            failures += check_fp8_a8(fp8, op, 256, 512, 200, true, 301U);
+            failures += check_fp8_a8(fp8, op, 128, 384, 17, true, 307U);
+            failures += check_fp8_a8(fp8, op, 256, 512, 32, false, 311U);
+        }
+    }
+    // Every depth of the row-scaled tile gives a token the same bytes, whatever the call's width.
+    if (generic::fp8_row_a8_policy(ops::LinearPolicy::AllowA4)) {
+        const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 0},
+                                                   {generic::Family::Fp8BlockMma, 1},
+                                                   {generic::Family::Fp8BlockMma, 2},
+                                                   {generic::Family::Fp8BlockMma, 3}};
+        for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
+            for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
+                failures += check_invariance(format_of(fp8), op, 256, 640,
+                                             ops::LinearPolicy::AllowA4, 319U, &tiles);
+            }
+        }
     }
     // Under a pin: W4A8 has no kernel of the format (the tile runs, the ledger notes the band), A16
     // keeps the A16 route.
-    failures +=
-        check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 313U, ninferno::PrefillRoute::W4a8);
-    failures +=
-        check_fp8_block_a8(Op::Linear, 256, 512, 200, true, 317U, ninferno::PrefillRoute::A16);
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Linear, 256, 512, 200, true, 313U,
+                             ninferno::PrefillRoute::W4a8);
+    failures += check_fp8_a8(QType::FP8_E4M3FN_B128_F32, Op::Linear, 256, 512, 200, true, 317U,
+                             ninferno::PrefillRoute::A16);
     // BF16 at a K the staged schedules admit: they join the register-MMA routes' bytes.
     failures += check_invariance(bf16, Op::Linear, 136, 1088, ops::LinearPolicy::A16Only, 59U);
     failures += check_invariance(bf16, Op::SwiGlu, 136, 1088, ops::LinearPolicy::A16Only, 61U);

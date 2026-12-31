@@ -47,6 +47,7 @@ inline constexpr std::string_view kGeneration    = "src/core/generation.h";
 inline constexpr std::string_view kRoundCost     = "src/spec/round_cost.h";
 inline constexpr std::string_view kCostConstants = "src/core/cost_constants.h";
 inline constexpr std::string_view kMoeSpread     = "src/spec/moe_spread.h";
+inline constexpr std::string_view kOffloadPrice  = "src/spec/offload_price.h";
 inline constexpr std::string_view kWave          = "src/ops/common/sm_wave_rules.h";
 inline constexpr std::string_view kWideShape     = "src/ops/generic/generic_wide_shape.h";
 inline constexpr std::string_view kRouteRules    = "src/ops/generic/route_rules.h";
@@ -253,6 +254,14 @@ inline constexpr Holdout h_prompt_schedule = Holdout::checked(
     "the error of a call's time, and what the schedules so chosen take over the fastest measured",
     kPromptAttentionHeldOut, kPromptAttentionFit,
     "it picks one of the schedules that give the same bytes");
+// Qwen4's sparse attention in a prompt, the keys of each kernel's rows: its script's --holdout
+// line. The 51 % are one call; the other pairs lie within 6.
+inline constexpr Holdout h_qwen4_prompt = Holdout::checked(
+    "one layer's calls of 1024 and 4096 tokens over BF16, FP8 and INT8 keys after 2K to 61K on "
+    "seven boards, the figures one for all",
+    "each board by the fit of the others", "the error of a call's time",
+    "at most bf16 mask 28 %, bf16 pairs 51 %, fp8 mask 29 %, int8 rows 23 %, union of eight 18 %",
+    "tools/fits/prefill/fit_qwen4_prompt.py (DECISIONS 348)");
 inline constexpr Holdout h_prompt_half = Holdout::none(
     "`half`: a sweep of CTAs of half the height against one of full ones: 65 and 66 % of a CTA's "
     "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
@@ -425,6 +434,21 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
                       "the error of a call's time, and what the schedules so chosen take over the "
                       "fastest measured",
                       kPromptAttentionHeldOut, kPromptAttentionFit)},
+    {kChoice, "kQwen4PromptCost", h_qwen4_prompt},
+    {kChoice, "kQwen4UnionKey", h_qwen4_prompt},
+    {kChoice, "kQwen4UnionGrowth",
+     Holdout::none(
+         "the blocks that six neighbouring rows of a text choose between them, 2.3 to 2.8 "
+         "times one row's; n rows n to this power",
+         "one width: none left out; a served pair on an RTX 3090 (FP8 against INT8 at "
+         "31300 tokens) 607 ms, by the price 547",
+         "DECISIONS 142, 348")},
+    {kChoice, "kQwen4TuringKeyClocks",
+     Holdout::none("the RTX 2080 Ti's calls of 1024 and 4096 tokens over BF16 keys without a mask, "
+                   "after 0 to 13K",
+                   "one board: transferred; the kernels' figures it is multiplied by are of the "
+                   "other boards (BF16 +14 .. +34 %, FP8 and INT8 +17 .. +60 %)",
+                   "DECISIONS 348")},
     {kChoice, "kGemmaAttentionCost",
      Holdout::none(
          "Gemma 4 12B Q4_K_M's 7K and 21K prompts (nsys, a layer's median a 1024-token chunk): RTX "
@@ -590,6 +614,24 @@ inline constexpr Holdout h_moe_spread = Holdout::checked(
     "distinct experts read / the law's, rms over the calls' means", "9.8 %",
     "tests/test_spec_step_exam.cpp");
 
+// The experts a side draft reads: a share of a row of its chain, one for every model.
+inline constexpr Holdout h_moe_sides = Holdout::checked(
+    "the experts that verify calls of one request select, one to six side drafts beside chains of "
+    "one and three drafts, Gemma 4 26B and Qwen3.6 35B "
+    "(tests/fixtures/round_cost/expert_sides.json)",
+    "each model in turn left out of the fit",
+    "distinct experts over the chain's alone / the law's, rms over the calls' means", "4.9 %",
+    "tests/test_spec_step_exam.cpp");
+
+// The share of a call's experts the offload's cache misses: a power of what it lacks for each model
+// type, the rest in common.
+inline constexpr Holdout h_offload_misses = Holdout::checked(
+    "the decode calls of servers with their experts offloaded, one to eight requests, no draft to "
+    "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
+    "each start of a server in turn left out of the fit",
+    "the price of a step by the misses counted / by the law's, rms over the starts' cells", "9.5 %",
+    "tests/test_spec_step_exam.cpp");
+
 inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kCostConstants, "kLaunchNode", h_launch_node},
     {kRoundCost, "kLaunches", h_launches},
@@ -598,6 +640,11 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kRoundCost, "kRecurrentRow", h_step},
     {kMoeSpread, "kMoePopularity", h_moe_spread},
     {kMoeSpread, "kMoeRowPower", h_moe_spread},
+    {kMoeSpread, "kMoeSideRow", h_moe_sides},
+    {kOffloadPrice, "kOffloadMisses", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissStreams", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissAddedPower", h_offload_misses},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {
@@ -683,6 +730,25 @@ inline constexpr FittedHoldout kRouteRuleHoldouts[] = {
          "route_rules.h at kSpeedFill; generic_gemm.h")},
     {kRouteRules, "heuristic_rmma: speed rule token tiles", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: sixteen warps from 72 K steps", h_speed_rule_edge},
+    {kRouteRules, "heuristic_w4a4: turns of a 256-token tile",
+     Holdout::none("103 calls of ten NVFP4 shapes, 64 to 4096 tokens, at both depths on the RTX "
+                   "5090 and the RTX 5070 Ti",
+                   "both boards are its fit: none left out; the tile it names costs 0.07 % more "
+                   "than the better one on average, 4.6 % at most",
+                   "docs/maintainer/decisions.md, decision 285")},
+    {kRouteRules, "heuristic_fp8_block: turns of a 256-row tile",
+     Holdout::none(
+         "five FP8 shapes at 32, 64 and 4096 tokens at the tile's three depths on the RTX "
+         "4090, RTX 4070 Ti SUPER, RTX 5090 and RTX 5070 Ti",
+         "all four boards are its fit: none left out; it names the fastest depth of every "
+         "cell within the bench's 2 us clock",
+         "docs/maintainer/decisions.md, decision 335")},
+    {kRouteRules, "heuristic_fp8_block: a call of up to 32 tokens",
+     Holdout::none(
+         "four FP8 shapes at 32 tokens, 32 x 128 against 64 x 64, on the same four boards",
+         "all four boards are its fit: none left out; the tile it names is within 2 us of "
+         "the faster one in all 16 cells",
+         "docs/maintainer/decisions.md, decision 335")},
     {kRouteRules, "heuristic_rmma: Q4_K tall tile", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: token tile ladder", h_speed_rule_edge},
     {kRouteRules, "heuristic_rmma: stream regime tiles", h_speed_rule_edge},

@@ -1463,6 +1463,41 @@ int test_stops_and_ranges() {
     body              = base_request();
     body["n_predict"] = -1;
     failures += check(!parse(body).output_tokens_explicit, "n_predict -1 means the default");
+    for (const char* name : {"thinking_token_budget", "thinking_budget", "thinking_budget_tokens",
+                             "reasoning_budget_tokens", "thinking", "custom_params"}) {
+        const auto with = [&](const Json& value) {
+            Json sent  = base_request();
+            sent[name] = value;
+            if (name == std::string("thinking")) { sent[name] = Json{{"budget_tokens", value}}; }
+            if (name == std::string("custom_params")) {
+                sent[name] = Json{{"thinking_budget", value}};
+            }
+            return sent;
+        };
+        const GenerationRequest capped = parse(with(512)).generation;
+        failures += check(capped.thinking_budget == 512U && capped.notes.empty() &&
+                              options(capped).execution.thinking.budget == 512U,
+                          "a thinking budget reaches the Engine under other servers' names");
+        for (const Json& none : {Json(-1), Json(nullptr)}) {
+            failures += check(!parse(with(none)).generation.thinking_budget,
+                              "a thinking budget of -1 or null is none of the request's own");
+        }
+        for (const Json& bad : {Json(0), Json(-2), Json(1.5), Json("512"), Json(true),
+                                Json(std::uint64_t{1} << 40U)}) {
+            failures += check(api_error([&] { (void)parse(with(bad)); }).status == 400,
+                              "a thinking budget that is not a positive integer is refused");
+        }
+        body                          = with(512);
+        body["thinking_token_budget"] = 512;
+        failures += check(parse(body).generation.thinking_budget == 512U,
+                          "equal thinking budgets under two names agree");
+        if (name != std::string("thinking_token_budget")) {
+            body["thinking_token_budget"] = 256;
+            failures +=
+                check(api_error([&] { (void)parse(body); }).code == "conflicting_template_option",
+                      "conflicting thinking budgets rejected");
+        }
+    }
     body = base_request();
     body["think"] = false;
     failures += check(parse(body).generation.enable_thinking == std::optional<bool>(false),
@@ -1550,6 +1585,17 @@ int test_aggregate_response() {
             response["timings"]["draft_n"] == 9 && response["timings"]["draft_n_accepted"] == 6,
         "aggregate timings use exact cache and N-1 generation intervals");
 
+    // The tokens the Engine commits to close the thinking are used, not decoded (#2329).
+    GenerationOutcome closed        = sample_outcome();
+    closed.thinking.injected_tokens = 3;
+    const Json closed_response = Json::parse(make_chat_completion_response(identity(), closed));
+    failures += check(closed_response["usage"]["completion_tokens"] == 7 &&
+                          closed_response["timings"]["predicted_n"] == 4 &&
+                          closed_response["timings"]["injected_n"] == 3 &&
+                          closed_response["timings"]["predicted_per_second"] == 100.0 &&
+                          !response["timings"].contains("injected_n"),
+                      "a rate counts decoded tokens, the usage those injected too");
+
     failures += check(!response["timings"].contains("speculation"),
                       "a request without a speculation config carries no timings.speculation");
     GenerationOutcome fell             = sample_outcome();
@@ -1610,12 +1656,16 @@ int test_aggregate_response() {
     // length, whether the limit, the context or a repetition loop ended it.
     for (const auto cut :
          {ninferno::FinishReason::OutputLimit, ninferno::FinishReason::ContextCapacity,
-          ninferno::FinishReason::Repetition}) {
+          ninferno::FinishReason::Repetition, ninferno::FinishReason::DeviceMemory}) {
         outcome.finish_reason = cut;
         response              = Json::parse(make_chat_completion_response(identity(), outcome));
         failures += check(response["choices"][0]["finish_reason"] == "length" &&
                               response["choices"][0]["message"]["tool_calls"].size() == 1,
                           "a cut turn reports length and keeps its complete calls");
+        const bool memory = cut == ninferno::FinishReason::DeviceMemory;
+        failures += check(response["choices"][0].value("stop_reason", "") ==
+                              (memory ? "device_memory" : ""),
+                          "only an answer the device's memory cut says so beside length");
     }
     outcome.finish_reason = ninferno::FinishReason::StopString;
     response              = Json::parse(make_chat_completion_response(identity(), outcome));
@@ -1699,6 +1749,39 @@ int test_stream_response() {
             parse_sse(tool_events[1])["choices"][0]["finish_reason"] == "tool_calls" &&
             !parse_sse(tool_events[1])["choices"][0]["delta"].contains("role"),
         "stream encoder owns stable OpenAI tool-call shape; a call-only turn carries the role");
+
+    // A call that was sent in parts while the model wrote it: one id, and the rest at the end. One
+    // the output limit cut off stays unfinished, as the length says.
+    for (const bool cut : {false, true}) {
+        OpenAIChatStream written(identity(), false);
+        (void)written.start();
+        std::vector<std::string> events =
+            written.tool_call_delta({"Edit", R"({"file_path":"/tmp)"});
+        for (std::string& event : written.tool_call_delta({"", "/pro"})) {
+            events.push_back(std::move(event));
+        }
+        GenerationOutcome end = tool_outcome;
+        if (cut) {
+            end.tool_calls.clear();
+            end.finish_reason = ninferno::FinishReason::OutputLimit;
+        }
+        for (std::string& event : written.finish(end)) { events.push_back(std::move(event)); }
+        std::string ids, arguments, reason;
+        for (const std::string& event : events) {
+            if (event.starts_with("data: [DONE]")) { continue; }
+            const Json choice = parse_sse(event)["choices"][0];
+            if (choice["finish_reason"].is_string()) { reason = choice["finish_reason"]; }
+            if (!choice["delta"].contains("tool_calls")) { continue; }
+            const Json& call = choice["delta"]["tool_calls"][0];
+            failures += check(call["index"] == 0, "a written call changed its index");
+            ids += call.contains("id") ? "id " : "";
+            arguments += call["function"]["arguments"].get<std::string>();
+        }
+        failures += check(ids == "id " && reason == (cut ? "length" : "tool_calls") &&
+                              arguments == (cut ? R"({"file_path":"/tmp/pro)"
+                                                : tool_outcome.tool_calls[0].arguments_json),
+                          "a call sent in parts: " + arguments + ", " + reason);
+    }
 
     OpenAIChatStream cut_stream(identity(), false);
     (void)cut_stream.start();

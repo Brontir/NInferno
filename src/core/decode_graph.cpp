@@ -3,6 +3,7 @@
 
 #include "core/device.h"
 #include "core/nvtx.h"
+#include "core/pdl.cuh"
 #include "core/units.h"
 
 #include <atomic>
@@ -111,6 +112,28 @@ std::uint32_t count_kernel_nodes(cudaGraph_t graph) noexcept {
     return kernels;
 }
 
+// The graph a capturing stream captures into, and the nodes its next launch will depend on.
+struct CaptureEnd {
+    cudaGraph_t graph = nullptr;
+    std::vector<cudaGraphNode_t> last;
+};
+
+CaptureEnd capture_end(cudaStream_t stream) {
+    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+    cudaGraph_t graph              = nullptr;
+    const cudaGraphNode_t* last    = nullptr;
+    std::size_t count              = 0;
+#if CUDART_VERSION >= 13000
+    CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, nullptr, &count));
+#else
+    CUDA_CHECK(cudaStreamGetCaptureInfo(stream, &status, nullptr, &graph, &last, &count));
+#endif
+    if (status != cudaStreamCaptureStatusActive) {
+        throw std::logic_error("a decode graph's capture has failed");
+    }
+    return {graph, {last, last + count}};
+}
+
 void discard_capture(cudaStream_t stream) noexcept {
     cudaGraph_t discard = nullptr;
     log_cuda_error("cudaStreamEndCapture(discard)", cudaStreamEndCapture(stream, &discard));
@@ -170,7 +193,8 @@ DecodeGraphDefinition::~DecodeGraphDefinition() { reset(); }
 
 DecodeGraphDefinition::DecodeGraphDefinition(DecodeGraphDefinition&& other) noexcept
     : parts_(std::exchange(other.parts_, {})), trace_id_(std::exchange(other.trace_id_, 0)),
-      kernel_nodes_(std::exchange(other.kernel_nodes_, 0)) {}
+      kernel_nodes_(std::exchange(other.kernel_nodes_, 0)),
+      conditional_(std::exchange(other.conditional_, false)) {}
 
 DecodeGraphDefinition& DecodeGraphDefinition::operator=(DecodeGraphDefinition&& other) noexcept {
     if (this == &other) { return *this; }
@@ -179,6 +203,7 @@ DecodeGraphDefinition& DecodeGraphDefinition::operator=(DecodeGraphDefinition&& 
     parts_        = std::exchange(other.parts_, {});
     trace_id_     = std::exchange(other.trace_id_, 0);
     kernel_nodes_ = std::exchange(other.kernel_nodes_, 0);
+    conditional_  = std::exchange(other.conditional_, false);
     return *this;
 }
 
@@ -207,6 +232,76 @@ void DecodeGraphDefinition::seam(cudaStream_t stream) {
     capture->begin();
 }
 
+void DecodeGraphDefinition::urgent(cudaStream_t stream) {
+    const Capture* const capture = Capture::now;
+    if (capture == nullptr || capture->stream != stream) { return; }
+    const std::vector<cudaGraphNode_t> last = capture_end(stream).last;
+    if (last.size() != 1) { return; }
+    cudaGraphNodeType type{};
+    CUDA_CHECK(cudaGraphNodeGetType(last[0], &type));
+    if (type != cudaGraphNodeTypeKernel) { return; }
+    cudaLaunchAttributeValue value{};
+    value.priority = pdl::urgent_priority();
+    CUDA_CHECK(cudaGraphKernelNodeSetAttribute(last[0], cudaLaunchAttributePriority, &value));
+}
+
+void DecodeGraphDefinition::part(cudaStream_t stream,
+                                 const std::function<void(cudaGraphConditionalHandle)>& condition,
+                                 const std::function<void()>& body) {
+    Capture* const capture = Capture::now;
+    if (capture == nullptr || capture->stream != stream) {
+        body();
+        return;
+    }
+    if (capture->walk != nullptr) { capture->walk->close(); }
+    cudaGraph_t const graph = capture_end(stream).graph;
+    cudaGraphConditionalHandle handle{};
+    CUDA_CHECK(cudaGraphConditionalHandleCreate(&handle, graph, 0, cudaGraphCondAssignDefault));
+    condition(handle);
+
+    // A stream captures into one graph at a time: leave this one, capture the part into the graph
+    // its node brings, and go on here behind the node.
+    const std::vector<cudaGraphNode_t> before = capture_end(stream).last;
+    cudaGraphNodeParams part{};
+    part.type               = cudaGraphNodeTypeConditional;
+    part.conditional.handle = handle;
+    part.conditional.type   = cudaGraphCondTypeIf;
+    part.conditional.size   = 1;
+    cudaGraphNode_t node    = nullptr;
+#if CUDART_VERSION >= 13000
+    CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), nullptr, before.size(), &part));
+#else
+    CUDA_CHECK(cudaGraphAddNode(&node, graph, before.data(), before.size(), &part));
+#endif
+    const cudaGraph_t part_graph = part.conditional.phGraph_out[0];
+
+    // Whatever happens in the part, the stream captures into `graph` again afterwards: the
+    // definition's own capture ends there.
+    const auto resume = [&] {
+        return cudaStreamBeginCaptureToGraph(stream, graph, &node, nullptr, 1,
+                                             cudaStreamCaptureModeThreadLocal);
+    };
+    cudaGraph_t ended = nullptr;
+    CUDA_CHECK(cudaStreamEndCapture(stream, &ended));
+    cudaError_t error = cudaStreamBeginCaptureToGraph(stream, part_graph, nullptr, nullptr, 0,
+                                                      cudaStreamCaptureModeThreadLocal);
+    if (error == cudaSuccess) {
+        try {
+            body();
+        } catch (...) {
+            log_cuda_error("cudaStreamEndCapture(part)", cudaStreamEndCapture(stream, &ended));
+            log_cuda_error("cudaStreamBeginCaptureToGraph(resume)", resume());
+            throw;
+        }
+        error = cudaStreamEndCapture(stream, &ended);
+    }
+    const cudaError_t resumed = resume();
+    CUDA_CHECK(error);
+    CUDA_CHECK(resumed);
+    capture->into.kernel_nodes_ += count_kernel_nodes(part_graph);
+    capture->into.conditional_ = true;
+}
+
 bool DecodeGraphDefinition::ready() const noexcept { return !parts_.empty(); }
 
 void DecodeGraphDefinition::reset() noexcept {
@@ -214,6 +309,7 @@ void DecodeGraphDefinition::reset() noexcept {
     parts_.clear();
     trace_id_     = 0;
     kernel_nodes_ = 0;
+    conditional_  = false;
 }
 
 DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
@@ -221,7 +317,8 @@ DecodeGraphExecutable::~DecodeGraphExecutable() { reset(); }
 DecodeGraphExecutable::DecodeGraphExecutable(DecodeGraphExecutable&& other) noexcept
     : parts_(std::exchange(other.parts_, {})), trace_id_(std::exchange(other.trace_id_, 0)),
       kernel_nodes_(std::exchange(other.kernel_nodes_, 0)),
-      uploaded_(std::exchange(other.uploaded_, false)) {}
+      uploaded_(std::exchange(other.uploaded_, false)),
+      parts_unrun_(std::exchange(other.parts_unrun_, false)) {}
 
 DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& other) noexcept {
     if (this == &other) { return *this; }
@@ -231,6 +328,7 @@ DecodeGraphExecutable& DecodeGraphExecutable::operator=(DecodeGraphExecutable&& 
     trace_id_     = std::exchange(other.trace_id_, 0);
     kernel_nodes_ = std::exchange(other.kernel_nodes_, 0);
     uploaded_     = std::exchange(other.uploaded_, false);
+    parts_unrun_  = std::exchange(other.parts_unrun_, false);
     return *this;
 }
 
@@ -335,6 +433,7 @@ void DecodeGraphExecutable::install(const DecodeGraphDefinition& definition) {
     }
     trace_id_     = definition.trace_id_;
     kernel_nodes_ = definition.kernel_nodes_;
+    parts_unrun_  = definition.conditional_;
 }
 
 void DecodeGraphExecutable::upload(cudaStream_t stream) {
@@ -355,6 +454,7 @@ void DecodeGraphExecutable::launch(cudaStream_t stream) {
         CUDA_CHECK(cudaGraphLaunch(exec, stream));
         if (companion.plan != nullptr) { companion.walk->launched(*companion.plan, stream); }
     }
+    parts_unrun_ = false;
     if (std::exchange(uploaded_, false)) {
         g_graph_uploads_unlaunched.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -383,6 +483,7 @@ void DecodeGraphExecutable::reset() noexcept {
     trace_id_     = 0;
     kernel_nodes_ = 0;
     uploaded_     = false; // an upload never launched stays counted
+    parts_unrun_  = false;
 }
 
 } // namespace ninferno

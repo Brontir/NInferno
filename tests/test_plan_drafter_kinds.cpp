@@ -4,6 +4,7 @@
 // carries resolves by itself, the drafter axis offers both, and the chosen one serves from its own
 // resolution. Rounds priced as a start prices them (spec/analyzer_price.h). CPU.
 
+#include "convert/drafters.h"
 #include "product/plan/plan_choice.h"
 #include "product/plan/plan_facts.h"
 #include "product/plan/plan_quants.h"
@@ -714,10 +715,10 @@ void test_one_configuration_tables() {
 
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
-// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. At
-// one stream the profile's choice, DFlash, stands. Over the loads of eight MTP prices above it, on
-// an RTX 3090 as on an RTX 2070, whose rounds past 16 columns cost twice as much, and is the
-// default.
+// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. The
+// profile's choice for a server that thinks is DFlash, by the thinking section alone. Over the
+// whole mix MTP prices above it at one stream (DECISIONS 334) and over the loads of eight, on an
+// RTX 3090 as on an RTX 2070, whose rounds past 16 columns cost twice as much, and is the default.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -751,10 +752,10 @@ void test_drafter_kind_over_loads() {
         const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
         check(one.options.size() == 2 && many.options.size() == 2,
               name + ": the axis offers DFlash and MTP");
-        check(one.default_drafter == one.profile_drafter &&
-                  label_of(one, one.default_drafter).rfind("dflash:", 0) == 0,
-              name + " at one stream: the profile's " + label_of(one, one.profile_drafter) +
-                  " stands (default " + label_of(one, one.default_drafter) + ")");
+        check(label_of(one, one.profile_drafter).rfind("dflash:", 0) == 0 &&
+                  label_of(one, one.default_drafter).rfind("mtp:", 0) == 0,
+              name + " at one stream: " + label_of(one, one.default_drafter) +
+                  " for the profile's " + label_of(one, one.profile_drafter));
         check(many.load_price.size() == 2 && many.load_price[0] && many.load_price[1],
               name + " at C8: a load price beside each option");
         if (many.load_price.size() != 2 || !many.load_price[0] || !many.load_price[1] ||
@@ -777,8 +778,8 @@ void test_drafter_kind_over_loads() {
 // may take a drafter that the converted file's next one does not. unsloth's Qwen3.5-9B-MTP
 // UD-Q5_K_XL on an RTX 4070 Ti, whose Q4_K_M was served there: DFlash with seven drafts for MTP
 // with five and its side drafts gives a request 2 and 1 % more tokens a second at one and two
-// requests, 1 and 8 % fewer at four and eight (DECISIONS 232). A start for one request takes
-// DFlash, one for several MTP.
+// requests, 1 and 8 % fewer at four and eight (DECISIONS 232). By the price MTP leads at every
+// count (DECISIONS 334).
 void test_planned_draft_head() {
     pr::PlanSourceFacts facts;
     facts.model.model_type        = "qwen3_5_text";
@@ -828,6 +829,18 @@ void test_planned_draft_head() {
     check(rows.of("mtp") == 81920, "MTP's rows: " + std::to_string(rows.of("mtp")));
     check(rows.of("dflash") == 155648, "DFlash's rows: " + std::to_string(rows.of("dflash")));
     check(rows.q4, "of a Q6_K head, in Q4");
+    check(subject.proposal_drafters.contains("mtp") && unread.proposal_drafters.empty(),
+          "the drafters planned with rows have the short head, as the converted file's");
+    // A table that stays in host memory is read by the row, by no pass whole (Qwen4's per-layer
+    // token embeddings): the file with one keeps the rows of the file without.
+    pr::PlanSourceFacts with_table    = facts;
+    with_table.model.host_table_bytes = 11520258048;
+    with_table.model.weight_bytes += with_table.model.host_table_bytes;
+    const pr::SpeculationSubject beside = subject_of(with_table);
+    check(beside.resolved && beside.resolved->planned_rows &&
+              beside.resolved->planned_rows->of("mtp") == rows.of("mtp") &&
+              beside.resolved->planned_rows->of("dflash") == rows.of("dflash"),
+          "a table in host memory leaves the draft head's rows as they are");
     const spec::ProposalRows tuned =
         unread.resolved ? unread.resolved->profile.proposal_rows : spec::ProposalRows{};
     for (const std::uint32_t streams : {1U, 4U, 8U}) {
@@ -852,8 +865,7 @@ void test_planned_draft_head() {
                       " is priced over the rows its conversion keeps");
         }
         std::cout << '\n';
-        check(label.rfind(streams == 1 ? "dflash:" : "mtp:", 0) == 0,
-              std::to_string(streams) + " streams plan " + label);
+        check(label.rfind("mtp:", 0) == 0, std::to_string(streams) + " streams plan " + label);
     }
 }
 
@@ -1251,6 +1263,37 @@ std::filesystem::path without_dflash2() {
     return path;
 }
 
+// A plan that does not find the token ranking the drafters' short output head is made by says so,
+// and that they then read the full one; one that finds it says neither.
+void test_a_missing_ranking_is_said() {
+    std::string error;
+    const auto device = pr::plan_device_of_board("RTX 4090,linux,headless", &error);
+    check(device.has_value(), "RTX 4090: " + error);
+    if (!device) { return; }
+    const auto facts   = qwen27b_facts();
+    const auto planned = [&](const pr::SpeculationSubject& subject) {
+        pr::DryRunInputs inputs;
+        inputs.device  = *device;
+        inputs.gpu     = pr::gpu_key_of(*device);
+        inputs.subject = &subject;
+        return pr::to_json(pr::plan_model(facts, inputs).speculation);
+    };
+    const auto with = planned(qwen27b_on("RTX 4090"));
+    ninferno::convert::ranking_dirs_for_test(std::vector<std::filesystem::path>{});
+    const auto without = planned(qwen27b_on("RTX 4090"));
+    ninferno::convert::ranking_dirs_for_test(std::nullopt);
+    check(with.at("ranking_found") == true && with.at("full_head").is_null(),
+          "a plan says it found the ranking: " + with.at("full_head").dump());
+    check(without.at("ranking_found") == false && without.at("full_head").is_string() &&
+              without.at("full_head").get<std::string>().find("full output head") !=
+                  std::string::npos,
+          "and that it did not, and what the drafters then read: " +
+              without.at("full_head").dump());
+    pr::SpeculationSubject none = qwen27b_on("RTX 4090");
+    none.ranking_found.reset();
+    check(planned(none).at("ranking_found").is_null(), "nothing where no conversion asks for it");
+}
+
 int main() {
     spec::register_analyzer_linear_price();
     spec::Registry::use_file(without_dflash2());
@@ -1267,6 +1310,7 @@ int main() {
     test_drafter_downloads_off();
     test_drafting_file_is_read();
     test_a_file_is_judged_by_its_start();
+    test_a_missing_ranking_is_said();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

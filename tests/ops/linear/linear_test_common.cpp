@@ -7,7 +7,9 @@
 #include "ninferno/ops/prefill_routes.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/generic_ring_shape.h"
+#include "ops/generic/registered_claim.h"
 #include "ops/generic/route_authorities.h"
+#include "ops/linear/linear_registry.h"
 #include "ops/nvfp4_activation.h"
 #include "ops/op_tester.h"
 
@@ -345,6 +347,11 @@ quantized_weight::PackedWeight make_fp8_weight(std::int32_t n, std::int32_t k, s
     return quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_BF16, n, k, seed);
 }
 
+quantized_weight::PackedWeight make_fp8_f32_weight(std::int32_t n, std::int32_t k,
+                                                   std::uint32_t seed) {
+    return quantized_weight::make_patterned_weight(QType::FP8_E4M3FN_ROW_F32, n, k, seed);
+}
+
 void cpu_linear_gemm_fp64(const float* weight, const float* activation, double* output,
                           std::int32_t n, std::int32_t k, std::int32_t t) {
     if (weight == nullptr || activation == nullptr || output == nullptr || n <= 0 || k <= 0 ||
@@ -467,21 +474,31 @@ int run_shape(std::string_view label, ActivationCompute activation_compute,
                                                               invocation.t))
                 ? ActivationCompute::A8
                 : activation_compute;
-        // A round's NVFP4 call that may take int8 activations takes the ring tile where its rule
-        // has it: its outputs are the sums of what that tile's quantizer makes of the activation.
-        const auto ring = ops::detail::generic::ring_verify_answer(
-            ops::detail::generic::resolve_ask(invocation.t, false),
-            {weight.qtype, invocation.policy, shape.n, shape.k,
-             ops::detail::generic::Epilogue::Store},
-            weight);
-        const bool int8_ring = weight.qtype == QType::NVFP4 && ring &&
-                               ring->schedule != ops::detail::generic::kRingExact;
         GuardedOutput output(checked_elements(shape.n, invocation.t, "guarded output"));
         Tensor input(device_activation.p, DType::BF16, {shape.k, invocation.t});
         Tensor destination(output.data(), DType::BF16, {shape.n, invocation.t});
         const std::size_t capacity = ops::linear_workspace_capacity_bytes(
             weight.qtype, shape.n, shape.k, invocation.policy, invocation.t, invocation.t);
         DeviceArena workspace(std::max<std::size_t>(capacity, 256));
+        // An NVFP4 call that the shape's own kernels leave to the generic path and that may take
+        // int8 activations takes the ring tile where its rule or the ranking gives it: its outputs
+        // are the sums of what that tile's quantizer makes of the activation. The tile needs
+        // workspace, so the question names the call's.
+        ops::detail::generic::CallLayout layout{
+            .ldx = shape.k, .tokens = invocation.t, .rows = shape.n};
+        if (invocation.call_form != CallForm::A16Convenience) {
+            layout.workspace_free = workspace.capacity();
+        }
+        const auto decision = ops::detail::linear_decision(weight, invocation.policy, invocation.t);
+        const auto taken =
+            ops::detail::generic::launch_answer({weight.qtype, decision.policy, shape.n, shape.k,
+                                                 ops::detail::generic::Epilogue::Store},
+                                                weight, false, layout)
+                .executed;
+        const bool int8_ring = weight.qtype == QType::NVFP4 &&
+                               decision.claim != ops::detail::generic::RegisteredClaim::Owned &&
+                               taken.family == ops::detail::generic::Family::RingMma &&
+                               taken.schedule != ops::detail::generic::kRingExact;
         std::unique_ptr<DeviceContext> graph_context;
         DecodeGraphDefinition graph_definition;
         DecodeGraphExecutable graph;

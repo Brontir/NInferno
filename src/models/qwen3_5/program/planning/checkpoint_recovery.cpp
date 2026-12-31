@@ -596,15 +596,7 @@ std::optional<qwen3_5::detail::PressureDecision> ProgramImpl::inspect_checkpoint
                        sequence.long_anchors[index].state == state;
         }
         if (survives || !state_exclusive_to_sequence(sequence, state)) { continue; }
-        const StateReplicaResidency residency = state_store->residency(state);
-        if (residency == StateReplicaResidency::DeviceOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++option.effect.removed.device.state_slots;
-        }
-        if (residency == StateReplicaResidency::HostOnly ||
-            residency == StateReplicaResidency::Both) {
-            ++option.effect.removed.host.state_slots;
-        }
+        option.effect.removed = checked_resource_sum(option.effect.removed, state_resources(state));
     }
 
     const auto append_suffix_effect =

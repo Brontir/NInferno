@@ -84,7 +84,7 @@ public:
     EngineCore(Instance& instance, DeviceContext& device, const EngineOptions& options,
                ContextMachineCostModel context_cost)
         : instance_(instance), device_(device), max_context_(options.max_context),
-          max_concurrency_(options.max_concurrency),
+          max_concurrency_(options.max_concurrency), answer_share_(options.answer_share),
           max_outstanding_(static_cast<std::size_t>(options.max_concurrency) +
                            options.max_pending_requests),
           pending_timeout_(std::chrono::milliseconds(options.pending_timeout_ms)),
@@ -717,6 +717,8 @@ private:
                         } else if (auto* logprobs =
                                        std::get_if<std::vector<GeneratedLogprob>>(&event)) {
                             sink->logprobs(std::move(*logprobs));
+                        } else if (auto* call = std::get_if<ToolCallDelta>(&event)) {
+                            sink->tool_call(std::move(*call));
                         } else {
                             sink->publish(std::move(std::get<OutputDelta>(event)));
                         }
@@ -809,6 +811,7 @@ private:
         }
         return GenerationTimingObservation{
             .generated_tokens      = static_cast<std::uint32_t>(request->generated.size()),
+            .injected_tokens       = request->injected,
             .prompt_elapsed_ns     = elapsed_ns(*request->admitted_at, *request->first_token),
             .generation_elapsed_ns = elapsed_ns(*request->first_token, *request->last_token),
         };
@@ -853,6 +856,9 @@ private:
                                                                               : request->content;
                 full += delta.text;
                 if (streaming) { request->events.emplace_back(std::move(delta)); }
+            }
+            if (streaming && output.tool_call) {
+                request->events.emplace_back(std::move(*output.tool_call));
             }
         }
         if (streaming) { request->cv.notify_one(); }
@@ -1000,6 +1006,7 @@ private:
                                       : request->output.reasoning_tokens();
         result.reasoning_span_tokens   = request->output.reasoning_span_tokens();
         result.finish_reason           = reason;
+        result.preemptions             = request->preemptions;
         result.matched_stop_string     = request->output.matched_stop_string();
         result.timings.prepare_seconds = request->prepare_seconds;
         if (request->begin) {
@@ -1038,10 +1045,48 @@ private:
         request->cv.notify_one();
     }
 
+    // One step of reading a request's output: its text, channels and stop strings, the calls of its
+    // tool syntax. It works on whatever bytes the model wrote, so what it throws is the failure of
+    // this request alone, which ends with it once its lane can be released; the others go on. False
+    // when it threw, now or before. Running out of host memory is nobody's own and is passed on.
+    template <typename Step>
+    [[nodiscard]] bool read_output(Request& request, Step&& step) {
+        if (request.output_error) { return false; }
+        try {
+            step();
+            return true;
+        } catch (const std::bad_alloc&) { throw; } catch (const std::exception& failure) {
+            // Not the exception's own type: an invalid_argument would blame the client's request.
+            request.output_error = std::make_exception_ptr(std::runtime_error(
+                std::string("the model's output could not be read: ") + failure.what()));
+            std::fprintf(
+                stderr,
+                "ninferno: a request's output could not be read (%s) after %zu tokens; the "
+                "request fails, the others go on\n",
+                failure.what(), request.generated.size());
+            return false;
+        }
+    }
+
+    // Ends the output of a cancelled request; false when reading it threw.
+    [[nodiscard]] bool finish_cancelled_output(const std::shared_ptr<Request>& request) {
+        PublishedOutput output;
+        if (!read_output(*request, [&] {
+                (void)request->output.preview_terminal(FinishReason::Cancelled);
+                output = request->output.commit_preview();
+            })) {
+            return false;
+        }
+        append_output(request, std::move(output));
+        return true;
+    }
+
     void complete_cancelled(const std::shared_ptr<Request>& request) {
-        (void)request->output.preview_terminal(FinishReason::Cancelled);
-        append_output(request, request->output.commit_preview());
-        complete_success(request, FinishReason::Cancelled);
+        if (finish_cancelled_output(request)) {
+            complete_success(request, FinishReason::Cancelled);
+        } else {
+            complete_error(request, request->output_error);
+        }
     }
 
     void complete_detached_cancelled(const std::shared_ptr<Request>& request) {
@@ -1081,13 +1126,19 @@ private:
     };
 
     // Completes the released rows of a commit: the terminal ones with their reason, the faulted
-    // ones (a NaN or an infinity, or a token outside the vocabulary) with a numerical failure.
+    // ones (a NaN or an infinity, or a token outside the vocabulary) with a numerical failure, or
+    // with what reading their output threw.
     void complete_released(const ReleasedRows& terminal, const ReleasedRows& faulted) {
         for (std::size_t index = 0; index < terminal.count; ++index) {
             complete_success(terminal.requests[index], terminal.reasons[index]);
             remove_completed_slot(terminal.lanes[index]);
         }
         for (std::size_t index = 0; index < faulted.count; ++index) {
+            if (faulted.requests[index]->output_error) {
+                complete_error(faulted.requests[index], faulted.requests[index]->output_error);
+                remove_completed_slot(faulted.lanes[index]);
+                continue;
+            }
             const std::size_t generated = faulted.requests[index]->generated.size();
             const std::string where =
                 generated == 0 ? std::string("at the end of the prompt")
@@ -1153,7 +1204,11 @@ private:
             request->terminal_reason.reset();
 
             finish_engine_phase(boundary, EngineHostPhase::Boundary);
-            complete_success(request, reason);
+            if (request->output_error) {
+                complete_error(request, request->output_error);
+            } else {
+                complete_success(request, reason);
+            }
             remove_completed_slot(lane);
             boundary = begin_host_phase();
             changed  = true;
@@ -1168,12 +1223,13 @@ private:
         bool changed = false;
         for (std::uint32_t lane = 0; lane < max_concurrency_; ++lane) {
             const auto& request = slots_[lane];
-            if (request == nullptr || !cancelled_at_boundary[lane]) { continue; }
+            if (request == nullptr || (!cancelled_at_boundary[lane] && !request->output_error)) {
+                continue;
+            }
             if (request->capture_pending) { continue; }
             if (!request->sequence || !request->lane || request->lane->value != lane) {
                 throw std::logic_error("active cancellation has no sequence binding");
             }
-            (void)request->output.preview_terminal(FinishReason::Cancelled);
             // Catalogued at its committed frontier where the Program can, so the conversation the
             // request consumed stays reusable; discarded otherwise.
             auto settled = resources_.finish(*instance_.program, *request->lane, *request->sequence,
@@ -1181,9 +1237,8 @@ private:
             request->generation_timings = settled.timings;
             request->speculative_stats  = std::move(settled.speculative);
             if (scheduler_.owns_prefill_lane(lane)) { scheduler_.clear_prefill_lane(lane); }
-            append_output(request, request->output.commit_preview());
             finish_engine_phase(boundary, EngineHostPhase::Boundary);
-            complete_success(request, FinishReason::Cancelled);
+            complete_cancelled(request);
             remove_completed_slot(lane);
             boundary = begin_host_phase();
             changed  = true;
@@ -1291,6 +1346,8 @@ private:
             }
             generated_staged = false;
         };
+        constexpr CommitDecision kReleasedRow{
+            .accepted_tokens = 0, .terminal = true, .cancelled = true};
         try {
             for (std::size_t row = 0; row < row_count; ++row) {
                 const std::uint32_t lane = lane_indices[row];
@@ -1305,6 +1362,8 @@ private:
                 } else if (!pending.row_faults().empty() && pending.row_faults()[row] != 0U) {
                     releases[row]  = RowRelease::Faulted;
                     row_fault[row] = pending.row_faults()[row];
+                } else if (request->output_error) {
+                    releases[row] = RowRelease::Faulted;
                 }
                 const std::int32_t raw_count =
                     pending.row_counts().empty() ? 1 : pending.row_counts()[row];
@@ -1316,19 +1375,19 @@ private:
                                                                      static_cast<std::size_t>(count));
                 generated_sizes[row]      = request->generated.size();
                 if (released(row)) {
-                    if (releases[row] == RowRelease::Cancelled) {
-                        (void)request->output.preview_terminal(FinishReason::Cancelled);
-                        finish_reasons[row] = FinishReason::Cancelled;
-                    }
-                    decisions[row] = CommitDecision{
-                        .accepted_tokens = 0,
-                        .terminal        = true,
-                        .cancelled       = true,
-                    };
+                    decisions[row] = kReleasedRow;
                     continue;
                 }
-                const OutputDecision decision = request->output.preview_model(
-                    row_tokens, request->budget->remaining(), request->budget->limit_reason());
+                OutputDecision decision;
+                if (!read_output(*request, [&] {
+                        decision =
+                            request->output.preview_model(row_tokens, request->budget->remaining(),
+                                                          request->budget->limit_reason());
+                    })) {
+                    releases[row]  = RowRelease::Faulted;
+                    decisions[row] = kReleasedRow;
+                    continue;
+                }
                 if (decision.accepted_tokens == 0 || decision.accepted_tokens > count ||
                     (!decision.finished() && decision.accepted_tokens != count) ||
                     (decision.finished() && decision.continuation != ContinuationAction::Decode) ||
@@ -1345,6 +1404,12 @@ private:
                 };
                 finish_reasons[row] = decision.finish_reason;
                 continuations[row]  = decision.continuation;
+            }
+            // A cancellation waits for the end of an open transaction (snapshot_cancellations). A
+            // fault cannot: the round is computed and its row commits nothing.
+            if (std::any_of(releases.begin(), releases.end(),
+                            [](RowRelease release) { return release != RowRelease::None; })) {
+                finish_context_transaction();
             }
             generated_staged = true;
             for (std::size_t row = 0; row < row_count; ++row) {
@@ -1444,27 +1509,33 @@ private:
                     faulted_rows.add(request, lane, FinishReason::None, row_fault[row]);
                     continue;
                 }
-                const std::uint32_t accepted = decisions[row].accepted_tokens;
-                if (!released(row)) {
-                    request->budget->commit(accepted);
-                    if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
-                    // The constraint advances only along the committed prefix: rejected drafts
-                    // and tokens after an accepted stop never reach it.
-                    if (request->constraint && accepted != 0) {
-                        request->constraint->commit(
-                            std::span<const TokenId>(request->generated).last(accepted));
+                if (releases[row] == RowRelease::Cancelled) {
+                    if (finish_cancelled_output(request)) {
+                        terminal_rows.add(request, lane, FinishReason::Cancelled);
+                    } else {
+                        faulted_rows.add(request, lane);
                     }
+                    continue;
                 }
-                auto published = request->output.commit_preview();
-                auto timing    = record_committed_output(request, accepted);
+                const std::uint32_t accepted = decisions[row].accepted_tokens;
+                request->budget->commit(accepted);
+                if (decode_round) { Scheduling::consume_service_work(*request, accepted); }
+                // The constraint advances only along the committed prefix: rejected drafts
+                // and tokens after an accepted stop never reach it.
+                if (request->constraint && accepted != 0) {
+                    request->constraint->commit(
+                        std::span<const TokenId>(request->generated).last(accepted));
+                }
+                PublishedOutput published;
+                if (!read_output(*request, [&] { published = request->output.commit_preview(); })) {
+                    // The row is committed: it ends at the next boundary, as a cancelled one does.
+                    continuations[row] = ContinuationAction::Decode;
+                }
+                auto timing = record_committed_output(request, accepted);
                 append_output(request, std::move(published), std::move(timing));
                 if (decisions[row].terminal) {
-                    if (released(row)) {
-                        terminal_rows.add(request, lane, finish_reasons[row]);
-                    } else {
-                        request->model_state     = EngineRequestState::ModelFinished;
-                        request->terminal_reason = finish_reasons[row];
-                    }
+                    request->model_state     = EngineRequestState::ModelFinished;
+                    request->terminal_reason = finish_reasons[row];
                 } else if (committed.captures[row]) {
                     if (!request->is_prefilling()) {
                         throw std::logic_error("prompt-frontier capture lost its prefill owner");
@@ -1516,9 +1587,22 @@ private:
             throw std::logic_error("committed capture offer has invalid Engine ownership");
         }
         std::uint64_t waiting = 0;
+        std::vector<std::shared_ptr<Request>> next; // the requests the lanes take next
         {
             std::lock_guard lock(queue_mutex_);
             waiting = pending_.size();
+            next.assign(pending_.begin(),
+                        pending_.begin() + static_cast<std::ptrdiff_t>(
+                                               std::min<std::size_t>(waiting, max_concurrency_)));
+        }
+        std::vector<const BasePlan*> next_plans;
+        for (const std::shared_ptr<Request>& candidate : next) {
+            if (!candidate->options.execution.allow_prefix_reuse) { continue; }
+            // A prompt that cannot be planned is refused where it is admitted.
+            try {
+                ensure_base_plan(candidate);
+                next_plans.push_back(&*candidate->base_plan);
+            } catch (const std::exception&) {}
         }
         std::uint64_t blocked = waiting;
         for (const auto& active : slots_) {
@@ -1536,7 +1620,7 @@ private:
         const auto decision_started = std::chrono::steady_clock::now();
         const auto reserved         = resources_.reserve_active_capture(
             *instance_.program, *request->lane, std::move(offer), saturate(blocked),
-            saturate(waiting), CancellationFlagView{&request->cancelled});
+            saturate(waiting), CancellationFlagView{&request->cancelled}, next_plans);
         if (const std::uint32_t targets = resources_.last_capture_targets(); targets != 0) {
             const auto elapsed =
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1562,7 +1646,9 @@ private:
         ++cumulative_stats_.host_work.prefill_units;
         ++request->host_timing.prefill_units;
         cumulative_stats_.computed_prefill_tokens += progress.processed_prompt_tokens;
-        Scheduling::consume_service_work(*request, 1);
+        if (progress.service_units != 0) {
+            Scheduling::consume_service_work(*request, progress.service_units);
+        }
         if (!request->admitted_begin) {
             throw std::logic_error("prefill progress has no committed admission summary");
         }
@@ -1636,11 +1722,32 @@ private:
             throw std::logic_error("prefill request has no sequence handle");
         }
         setup.finish();
+        // Past its head start beside running answers, a prompt's chunk is as short as keeps them
+        // going.
+        const bool beside = answer_share_ != 0 && !scheduler_.concurrent_prefill() &&
+                            !scheduler_.build_round_membership(slots_, max_concurrency_).empty();
+        const bool shares = beside && request->beside_answers_ns > kPromptHeadStartNs;
+        const std::uint32_t widest =
+            shares ? beside_chunk_tokens(instance_.program->prefill_chunk(), prompt_token_ns_) : 0;
+        const auto unit_started = std::chrono::steady_clock::now();
         ProgramCallScope program_call(*this);
         const std::array<std::uint32_t, 1> prefill_lanes{lane};
         UnitMasks masks(*this, prefill_lanes);
         auto progress = instance_.program->advance_prefill(
-            *request->sequence, &program_call.failed_timing(), masks.source());
+            *request->sequence, &program_call.failed_timing(), masks.source(), widest);
+        const auto unit_ns =
+            static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                           std::chrono::steady_clock::now() - unit_started)
+                                           .count());
+        if (progress.work.tokens >= kBesideChunkTokens && progress.work.vision_items == 0) {
+            prompt_token_ns_ = unit_ns / progress.work.tokens;
+        }
+        // Nothing is owed after a prompt's last chunk: its request decodes with the rest.
+        answers_owed_ns_ = 0;
+        if (beside) { request->beside_answers_ns += unit_ns; }
+        if (shares && !progress.complete) {
+            answers_owed_ns_ = answer_share_credit(unit_ns, answer_share_);
+        }
         program_call.finish(progress.timing);
         vision_handoff_lane_ =
             progress.holds_vision_handoff ? std::optional<std::uint32_t>(lane) : std::nullopt;
@@ -1673,6 +1780,9 @@ private:
 
     void ensure_base_plan(const std::shared_ptr<Request>& request) {
         if (!request->base_plan) {
+            if constexpr (kPreemptible) {
+                request->options.execution.resumable = resumable(*request);
+            }
             request->base_plan.emplace(
                 instance_.program->plan_request(request->prompt, request->options.execution));
         }
@@ -1815,6 +1925,17 @@ private:
                 throw std::logic_error("unknown resource transaction outcome");
             },
             std::move(outcome));
+    }
+
+    // Waits for the end of the open resource transaction, if any: the copies of an admission or of
+    // a capture, a few milliseconds.
+    void finish_context_transaction() {
+        while (instance_.program->has_context_transaction()) {
+            (void)progress_context_transaction(false);
+            if (instance_.program->has_context_transaction()) {
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        }
     }
 
     [[nodiscard]] AdmissionProgress
@@ -2159,14 +2280,17 @@ private:
         publish_runtime_stats();
     }
 
-    // KV lease (EngineOptions::kv_lease_window): a decoding sequence whose lease its pools could not
-    // extend first gets cached context released for it, and grows again. When one is still short,
-    // the request admitted last that can resume from its text leaves its lane and its pages go to
-    // the others (vLLM's recompute preemption: the older requests keep running). Where none can,
-    // one still short waits, its pages kept and no request admitted meanwhile, while any other
-    // request can run: those finish and free pages. Only when every running request is short does
-    // one, the one furthest into its answer, have its remaining budget bounded to what its lease
-    // covers, so it ends with its output limit instead of a launch past its pages.
+    // KV lease (EngineOptions::kv_lease_window): a decoding sequence whose lease its pools could
+    // not extend first gets what no running request reads: checkpoints move to Host, cached context
+    // is released, then what cached conversations hold only together, then checkpoints of the
+    // running requests, its own last. When one is still short, the request admitted last that can
+    // resume from its text leaves its lane and its pages go to the others (vLLM's recompute
+    // preemption: the older requests keep running). Where none can, one still short waits, its
+    // pages kept and no request admitted meanwhile, while any other request can run: those finish
+    // and free pages. Only when every running request is short and none can resume does the one
+    // admitted last have its remaining budget bounded to what its lease covers, so it ends there
+    // (FinishReason::DeviceMemory) instead of a launch past its pages. So the oldest request always
+    // reaches its end, and one alone does: every pool holds a whole request.
     void apply_device_kv_lease_settlements() {
         // Room kept for a forced thinking-control span (a few tokens of the chat template).
         constexpr std::uint32_t kControlReserveTokens = 16;
@@ -2181,20 +2305,29 @@ private:
             if (request == nullptr) { continue; }
             request->lease_parked = false;
             if (!request->is_decode_ready() || !request->sequence || !request->budget) {
-                // A prefill or a control span runs on pages it already holds.
-                progress = progress || request->is_prefilling() || request->is_control_ready();
+                // A prefill or a control span runs on pages it already holds, a finished answer
+                // gives its pages back.
+                progress = true;
                 continue;
             }
-            if (const auto shortfall =
-                    instance_.program->device_kv_lease_shortfall(*request->sequence)) {
+            if (auto shortfall = instance_.program->device_kv_lease_shortfall(*request->sequence)) {
                 if (!transaction) {
-                    (void)resources_.reclaim_device_kv_for_lease(
-                        *instance_.program, shortfall->full.main, shortfall->full.backend,
-                        shortfall->minimum.main, shortfall->minimum.backend);
+                    // Of ring pages a checkpoint gives its own without going itself.
+                    if (shortfall->full.ring != 0 &&
+                        instance_.program->move_checkpoints_for_rings(shortfall->full.ring)) {
+                        shortfall =
+                            instance_.program->device_kv_lease_shortfall(*request->sequence);
+                    }
+                    if (shortfall) {
+                        (void)resources_.reclaim_device_kv_for_lease(
+                            *instance_.program, shortfall->full, shortfall->minimum);
+                        give_way_for_lease(*request->sequence);
+                    }
                 }
                 if (transaction || !instance_.program->resume_device_kv_lease(*request->sequence)) {
                     short_lane[lane] = true;
-                    if (!victim || request->generated.size() > slots_[*victim]->generated.size()) {
+                    if (!victim ||
+                        request->publication_order > slots_[*victim]->publication_order) {
                         victim = lane;
                     }
                     continue;
@@ -2237,10 +2370,7 @@ private:
             }
             if (!request->lease_shortfall_reported) {
                 request->lease_shortfall_reported = true;
-                std::fprintf(stderr,
-                             "[engine] KV lease of lane %u cannot grow and every running request "
-                             "waits on pages: the answer ends at its output limit\n",
-                             lane);
+                report_lease_cut(lane);
             }
             if (const std::optional<std::uint32_t> limit =
                     instance_.program->device_kv_lease_settlement_tokens(*request->sequence,
@@ -2250,18 +2380,55 @@ private:
         }
     }
 
-    // A request resumable from text: its prompt has no media and nothing it generated shapes its
-    // sampling past what the text says (penalties count generated tokens, a constraint its grammar
-    // state). A thinking budget counts in the request's own OutputSession, which the resumed
-    // request keeps (preempt_lease_victim), so it resumes where it was; preemptible() never takes
-    // a request whose control suffix is pending.
+    // Takes from cached context what the sequence's smallest step still lacks, one owner at a time.
+    void give_way_for_lease(const SequenceHandle& sequence) {
+        for (;;) {
+            const auto shortfall = instance_.program->device_kv_lease_shortfall(sequence);
+            if (!shortfall) { return; }
+            const auto& lacking = shortfall->minimum;
+            if (lacking.main == 0 && lacking.backend == 0 && lacking.ring == 0) { return; }
+            // A Host image that an owner gave up takes a checkpoint.
+            if (lacking.ring != 0 && instance_.program->move_checkpoints_for_rings(lacking.ring)) {
+                continue;
+            }
+            if (!resources_.give_way_for_lease(*instance_.program, sequence, lacking)) { return; }
+        }
+    }
+
+    // An answer ends for want of pages. Only other running requests may hold those: anything else
+    // is a fault of this engine, and the line names it.
+    void report_lease_cut(std::uint32_t lane) {
+        const auto& cut       = slots_[lane];
+        const auto shortfall  = instance_.program->device_kv_lease_shortfall(*cut->sequence);
+        const auto lacking    = shortfall ? shortfall->minimum : decltype(shortfall->minimum){};
+        const auto idle       = instance_.program->idle_device_kv_pages();
+        std::uint32_t running = 0;
+        bool oldest           = true;
+        for (std::uint32_t other = 0; other < max_concurrency_; ++other) {
+            if (slots_[other] == nullptr) { continue; }
+            ++running;
+            oldest = oldest && slots_[other]->publication_order >= cut->publication_order;
+        }
+        const bool fault = oldest || (lacking.main != 0 && idle.main != 0) ||
+                           (lacking.backend != 0 && idle.backend != 0) ||
+                           (lacking.ring != 0 && idle.ring != 0);
+        std::fprintf(stderr,
+                     "[engine] %sthe answer of lane %u ends after %zu tokens for want of device "
+                     "memory: it lacks %u KV pages, %u of the drafter and %u of the sliding rings; "
+                     "%u running requests hold them, and cached context %u, %u and %u\n",
+                     fault ? "ERROR, please report: " : "", lane, cut->generated.size(),
+                     lacking.main, lacking.backend, lacking.ring, running, idle.main, idle.backend,
+                     idle.ring);
+    }
+
+    // A request resumable from text: its prompt has no media. What it generated shapes its answer
+    // in more ways than the text says, and the resumed request keeps them (preempt_lease_victim):
+    // the grammar state of a constraint and the count of a thinking budget, in the request's own
+    // RequestConstraint and OutputSession, and the tokens that presence and frequency penalties
+    // count. A repetition penalty marks the prompt's tokens and the output's alike. preemptible()
+    // never takes a request whose control suffix is pending.
     [[nodiscard]] bool resumable(const Request& request) const {
-        const ResolvedExecutionOptions& execution = request.options.execution;
-        return instance_.frontend.resumable(request.prompt) &&
-               execution.sampling.presence_penalty == 0.0F &&
-               execution.sampling.frequency_penalty == 0.0F &&
-               execution.sampling.repetition_penalty == 1.0F &&
-               !request.options.constraint.compiled;
+        return instance_.frontend.resumable(request.prompt);
     }
 
     // A request that can leave its lane and resume: it kept its prompt, has budget beyond the
@@ -2296,6 +2463,8 @@ private:
         request->speculative_stats  = std::move(settled.speculative);
         request->prompt = instance_.frontend.continued(*request->preempt_source, request->generated);
         request->options.execution.requested_output_tokens = remaining;
+        request->options.execution.answered_tokens =
+            static_cast<std::uint32_t>(request->generated.size());
         request->budget.reset();
         request->sequence.reset();
         request->lane.reset();
@@ -2308,6 +2477,7 @@ private:
         request->model_state            = EngineRequestState::Waiting;
         request->deadline               = Clock::time_point::max();
         request->resumed                = true;
+        ++request->preemptions;
         std::fprintf(stderr,
                      "[engine] KV leases cannot grow: the request of lane %u leaves its lane "
                      "after %zu tokens and resumes later\n",
@@ -2428,8 +2598,11 @@ private:
             }
             Scheduling::consume_service_work(*request, membership.row_stride);
             cumulative_stats_.committed_decode_tokens += membership.row_stride;
+            request->injected += membership.row_stride;
             auto timing = record_committed_output(request, membership.row_stride);
-            append_output(request, request->output.commit_preview(), std::move(timing));
+            PublishedOutput published;
+            (void)read_output(*request, [&] { published = request->output.commit_preview(); });
+            append_output(request, std::move(published), std::move(timing));
             request->model_state = EngineRequestState::DecodeReady;
         }
         publish_runtime_stats();
@@ -2661,7 +2834,7 @@ private:
                 }
                 const ExecutionAction action = scheduler_.choose_execution(
                     !membership.empty(), prefill_runnable, previous_unit_was_decode,
-                    scheduler_.concurrent_prefill() && decode_credit > 0);
+                    scheduler_.concurrent_prefill() ? decode_credit > 0 : answers_owed_ns_ > 0);
                 if (action == ExecutionAction::Prefill) {
                     set_host_work_class(HostWorkClass::Prefill);
                     finish_engine_phase(boundary, EngineHostPhase::Boundary);
@@ -2701,8 +2874,14 @@ private:
                         1, decode_round_ns(resources_.cost_model().prefill,
                                            instance_.decode_round_shape,
                                            std::span<const std::uint64_t>(contexts.data(), lanes)));
+                    const auto round_started = std::chrono::steady_clock::now();
                     run_decode_round(membership, cancelled_at_unit_start);
                     decode_credit -= std::min(decode_credit, round_ns);
+                    const auto took = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - round_started)
+                            .count());
+                    answers_owed_ns_ -= std::min(answers_owed_ns_, took);
                     previous_unit_was_decode = true;
                     continue;
                 }
@@ -2735,6 +2914,7 @@ private:
                     if (const std::shared_ptr<Request> subject = std::move(admission_subject_)) {
                         (void)remove_pending_error(subject, failure.error);
                     }
+                    ++cumulative_stats_.engine_resets;
                     recover_after_transient_locked(
                         unavailable("a request in flight failed and the Engine was reset (" +
                                     failure.detail + "); retry the request"));
@@ -2764,6 +2944,7 @@ private:
                                      "ninferno: transient error (%s); the unit's requests failed, "
                                      "the Engine goes on\n",
                                      failure.detail.c_str());
+                        ++cumulative_stats_.engine_resets;
                         recover_after_transient_locked(failure.error);
                         try {
                             publish_runtime_stats();
@@ -2803,6 +2984,9 @@ private:
     DeviceContext& device_;
     const std::uint32_t max_context_;
     const std::uint32_t max_concurrency_;
+    const std::uint32_t answer_share_;  // percent of the GPU beside a prompt (EngineOptions)
+    std::uint64_t prompt_token_ns_ = 0; // of the last wide prefill unit, as timed
+    std::uint64_t answers_owed_ns_ = 0; // decode owed before the prompt's next chunk
     const std::size_t max_outstanding_;
     const std::chrono::milliseconds pending_timeout_;
     const bool kv_lease_;

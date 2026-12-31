@@ -2,6 +2,7 @@
 
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/prompt_layout.h"
+#include "text/ordered_json.h"
 #include "text/unicode.h"
 
 #include <algorithm>
@@ -54,7 +55,7 @@ void merge_option(Json& context, std::string_view key, const Json& value) {
 Json template_parameters(const ChatRenderOptions& options, const Json& special_tokens) {
     Json context = options.chat_template_kwargs_json.empty()
                        ? Json::object()
-                       : Json::parse(options.chat_template_kwargs_json);
+                       : text::parse_ordered_json(options.chat_template_kwargs_json);
     if (!context.is_object()) throw std::invalid_argument("chat_template_kwargs must be an object");
     for (const auto& item : context.items()) {
         const auto& key = item.key();
@@ -323,7 +324,7 @@ RenderedChat CompiledChatTemplate::render_retrying(const std::vector<ChatMessage
         // an empty description instead.
         std::optional<ChatRenderOptions> described;
         for (std::size_t i = 0; i < options.tool_jsons.size(); ++i) {
-            Json tool = Json::parse(options.tool_jsons[i], nullptr, false);
+            Json tool = text::parse_ordered_json(options.tool_jsons[i]);
             if (tool.is_discarded() || !tool.is_object()) continue;
             Json& function =
                 tool.contains("function") && tool["function"].is_object() ? tool["function"] : tool;
@@ -484,7 +485,7 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
                 // every template can render.
                 Json arguments = Json::object();
                 if (!call.arguments_json.empty()) {
-                    arguments = Json::parse(call.arguments_json, nullptr, false);
+                    arguments = text::parse_ordered_json(call.arguments_json);
                     if (arguments.is_discarded() || !arguments.is_object()) {
                         arguments = Json{{"raw", call.arguments_json}};
                     }
@@ -502,7 +503,9 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
     if (!options.tool_jsons.empty()) {
         context["tools"] = Json::array();
         for (std::size_t i = 0; i < options.tool_jsons.size(); ++i) {
-            context["tools"].push_back(Json::parse(options.tool_jsons[i]));
+            Json tool = text::parse_ordered_json(options.tool_jsons[i]);
+            if (tool.is_discarded()) throw std::invalid_argument("tool definition is not JSON");
+            context["tools"].push_back(std::move(tool));
             tool_tags.push_back(tag("/tools/" + std::to_string(i)));
         }
     } else {
@@ -513,6 +516,7 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
     std::vector<std::string> control_variables;
     for (const auto& item : special_tokens_.items()) control_variables.push_back(item.key());
     text::TemplateRenderOptions execution{
+        .timestamp         = options.timestamp,
         .checkpoint        = [&] { check_preparation_control(control, "chat template"); },
         .regions           = regions,
         .control_variables = control_variables,
@@ -554,15 +558,34 @@ RenderedChat CompiledChatTemplate::render_once(const std::vector<ChatMessage>& m
             throw std::invalid_argument(
                 "chat template cannot continue the final assistant content unambiguously");
         }
-        output.text.resize(content->end);
-        std::erase_if(output.regions,
-                      [&](const auto& region) { return region.begin > output.text.size(); });
-        for (auto& region : output.regions) region.end = std::min(region.end, output.text.size());
-        std::erase_if(output.literal_spans,
-                      [&](auto span) { return span.begin >= output.text.size(); });
-        if (!output.literal_spans.empty())
-            output.literal_spans.back().end =
-                std::min(output.literal_spans.back().end, output.text.size());
+        const auto cut = [&](std::size_t size) {
+            output.text.resize(size);
+            std::erase_if(output.regions, [&](const auto& region) { return region.begin > size; });
+            for (auto& region : output.regions) region.end = std::min(region.end, size);
+            std::erase_if(output.literal_spans, [&](auto span) { return span.begin >= size; });
+            if (!output.literal_spans.empty())
+                output.literal_spans.back().end = std::min(output.literal_spans.back().end, size);
+        };
+        cut(content->end);
+        // Templates trim a message's text, and the model goes on from exactly the client's: a
+        // prefill that ends inside an indentation keeps it. Where the template did more than trim,
+        // its text stands.
+        std::string given;
+        for (const auto& part : messages.back().parts) given += part.text;
+        if (trim_unicode_whitespace(given) ==
+            trim_unicode_whitespace(std::string_view(output.text).substr(content->begin))) {
+            cut(content->begin);
+            output.text += given;
+            for (auto& region : output.regions) {
+                if (region.tag != sources.back().tag) continue;
+                region.end           = output.text.size();
+                region.source_offset = 0;
+            }
+            if (!output.literal_spans.empty() && output.literal_spans.back().end == content->begin)
+                output.literal_spans.back().end = output.text.size();
+            else
+                output.literal_spans.push_back({content->begin, output.text.size()});
+        }
         layout = inspect_prompt_layout(output, media, conventions_);
     }
     RenderedChat result;

@@ -59,6 +59,31 @@ ninferno::PromptInput media_prompt(ninferno::MediaKind kind) {
     input.options.enable_thinking = false;
     return input;
 }
+
+// A capture forks the prefilling lane onto a new StateImage in the middle of a chat prompt. The
+// prefill's drafter context follows the lane, so the cold run that captures and the restore at its
+// checkpoint draft the same tokens. An engine of its own: under fast a token's bytes follow the
+// size of its call, and a restore reads the rest alone.
+void capture_and_restore_draft_alike(ninferno::EngineOptions options) {
+    options.activations = ninferno::ActivationMode::Exact;
+    ninferno::Engine engine(std::move(options));
+    ninferno::PromptInput chat;
+    chat.options.enable_thinking = false;
+    ninferno::ChatMessage user;
+    user.role = ninferno::ChatRole::User;
+    user.parts.push_back({.kind  = ninferno::MessagePartKind::Text,
+                          .text  = "Write two sentences about lighthouses.",
+                          .media = {}});
+    chat.messages.push_back(std::move(user));
+    const auto cold = engine.generate(engine.prepare(chat), request(32, true));
+    const auto warm = engine.generate(engine.prepare(chat), request(32, true));
+    valid(cold, 32);
+    valid(warm, 32);
+    require(warm.reused_prompt_tokens != 0 &&
+                cold.generated_token_ids == warm.generated_token_ids &&
+                cold.speculative.accepted_per_position == warm.speculative.accepted_per_position,
+            "DFlash2 restore drafts differently from the cold run that captured it");
+}
 } // namespace
 
 // Optional K, Graph, optimized-head, B and KV codec arguments select representative integration
@@ -98,6 +123,7 @@ int main(int argc, char** argv) {
         options.speculative.proposal_head = ninferno::test::proposal_head(
             artifact, optimized ? ninferno::ProposalHead::Optimized : ninferno::ProposalHead::Full,
             ninferno::SpeculativeBackend::DFlash2);
+        capture_and_restore_draft_alike(options);
         ninferno::Engine engine(options);
         require(engine.memory_summary().kv_cache == options.kv_cache,
                 "Engine did not select the requested KV dtype");
@@ -159,27 +185,6 @@ int main(int argc, char** argv) {
         valid(fresh, 8);
         require(reused.reused_prompt_tokens != 0 && fresh.reused_prompt_tokens == 0,
                 "DFlash2 prefix restore did not reuse its retained frontier");
-
-        // A capture forks the prefilling lane onto a new StateImage in the middle of a chat
-        // prompt. The prefill's drafter context follows the lane, so the cold run that captures
-        // and the restore at its checkpoint draft the same tokens.
-        ninferno::PromptInput chat;
-        chat.options.enable_thinking = false;
-        ninferno::ChatMessage user;
-        user.role = ninferno::ChatRole::User;
-        user.parts.push_back({.kind  = ninferno::MessagePartKind::Text,
-                              .text  = "Write two sentences about lighthouses.",
-                              .media = {}});
-        chat.messages.push_back(std::move(user));
-        const auto cold_chat = engine.generate(engine.prepare(chat), request(32, true));
-        const auto warm_chat = engine.generate(engine.prepare(chat), request(32, true));
-        valid(cold_chat, 32);
-        valid(warm_chat, 32);
-        require(warm_chat.reused_prompt_tokens != 0 &&
-                    cold_chat.generated_token_ids == warm_chat.generated_token_ids &&
-                    cold_chat.speculative.accepted_per_position ==
-                        warm_chat.speculative.accepted_per_position,
-                "DFlash2 restore drafts differently from the cold run that captured it");
 
         if (k >= 7) {
             bool checked_partial = false;

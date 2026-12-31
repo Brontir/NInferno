@@ -240,6 +240,11 @@ DryRunInputs inputs_for(const DryRunInputs& inputs, const QuantListing& quant) {
 convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
     const auto& m = facts.model;
     if (!inputs.proposal_planned) { return {}; }
+    // What the passes read: without a table that stays in host memory (Qwen4's per-layer token
+    // embeddings, 11.5 GB of a file of 28.7), of which a token takes a row. With it the verify
+    // looked heavier than it is, and the head was planned at 147,456 rows where the converter
+    // keeps 81,920.
+    const std::uint64_t read_bytes = m.weight_bytes - std::min(m.host_table_bytes, m.weight_bytes);
     // The quantization's own MTP layers (its subject's components: a repository's quantizations
     // differ), their bytes where the facts count them, else one decoder layer's share of the
     // weights without the head and the embedding table (a checkpoint keeping mtp.* inside its
@@ -253,13 +258,10 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         // One decoder layer and the MTP layer's own input projection (eh_proj: [H, 2H]) at the
         // weights' bits (Codex on #192: the projection is the MTP pass's, not a layer's share).
         const double trunk = static_cast<double>(
-            m.weight_bytes > 2 * m.head_bytes ? m.weight_bytes - 2 * m.head_bytes : m.weight_bytes);
+            read_bytes > 2 * m.head_bytes ? read_bytes - 2 * m.head_bytes : read_bytes);
         const double hidden     = static_cast<double>(m.hidden);
         const double projection =
-            2 * hidden * hidden *
-            m.bits_per_weight(static_cast<double>(m.weight_bytes -
-                                                  std::min(m.host_table_bytes, m.weight_bytes))) /
-            8;
+            2 * hidden * hidden * m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
         mtp_bytes = trunk / static_cast<double>(facts.shape.num_hidden_layers) + projection;
     }
     // A MoE MTP layer's routed experts are read as its one row routes them (the converter's
@@ -296,10 +298,12 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
     {
         double embedding = static_cast<double>(m.embedding_bytes);
         if (embedding == 0 && !facts.shape.tied_embeddings && m.params > 0) {
+            // At the bits of the weights the passes read: neither the parameters nor the bytes
+            // here count a table in host memory.
             embedding = static_cast<double>(m.vocab) * static_cast<double>(m.hidden) *
-                        static_cast<double>(m.weight_bytes) / m.params;
+                        m.bits_per_weight(static_cast<double>(read_bytes)) / 8;
         }
-        const double stored = static_cast<double>(m.weight_bytes) - mtp_bytes - embedding;
+        const double stored = static_cast<double>(read_bytes) - mtp_bytes - embedding;
         const bool routed   = facts.shape.experts > 0 && facts.shape.experts_per_token > 0 &&
                             (m.routed_expert_bytes != 0 || by_params);
         if (stored > 0 && (embedding > 0 || routed)) {
@@ -317,7 +321,7 @@ convert::PlannedProposal proposal_at(const PlanSourceFacts& facts, const DryRunI
         }
     }
     return convert::planned_proposal(
-        head, static_cast<double>(m.weight_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
+        head, static_cast<double>(read_bytes), mtp_bytes, inputs.proposal_drafter, m.vocab,
         m.hidden, facts.shape.experts > 0, mtp_read, target ? &*target : nullptr);
 }
 
@@ -335,6 +339,14 @@ PlannedSpeculation plan_model(const PlanSourceFacts& facts, const DryRunInputs& 
         at.model.proposal_serves_mtp     = proposal.rows.of("mtp") != 0;
         at.model.proposal_serves_dflash  = proposal.rows.of("dflash") != 0;
         at.model.proposal_serves_dflash2 = proposal.rows.of("dflash2") != 0;
+        // Each row and its id take the same bytes: a drafter's own rows their share.
+        std::uint64_t rows = 0;
+        for (const auto& [mode, asked] : proposal.rows.rows) { rows = std::max(rows, asked); }
+        const auto share = [&](std::string_view mode) {
+            return rows != 0 ? proposal.bytes / rows * proposal.rows.of(mode) : 0;
+        };
+        at.model.proposal_mtp_bytes    = share("mtp");
+        at.model.proposal_dflash_bytes = share("dflash");
     }
     at.model.drafter_geometry = inputs.drafter_geometry;
     return plan_with_speculation(at, inputs.device, inputs.options, inputs.subject, inputs.ask,
@@ -1566,30 +1578,32 @@ Json plan_json(const runtime::DryRunPlan& plan, bool ladder) {
                     {"kv_tokens",
                      static_cast<std::uint64_t>(r.rung.kv_pages) * runtime::kAutomaticContextGrain},
                     {"cached_states", r.rung.cached_states},
+                    {"ring_tokens", r.rung.ring_pages * runtime::kAutomaticContextGrain},
                     {"prefill_chunk", r.rung.prefill_chunk},
                     {"step", std::string(runtime::plan_step_name(r.rung.step))},
                     {"survival", r.rung.survival},
                     {"bytes", bytes_json(r.bytes)},
                     {"needed_bytes", r.needed}};
     };
-    Json out                    = {{"planned", plan.planned},
-                                   {"fits", plan.fits},
-                                   {"estimate", true},
-                                   {"kv_dtype", std::string(kv_cache_storage_name(plan.kv_cache))},
-                                   {"state_dtype", plan.recurrent == RecurrentStateStorage::FP32 ? "fp32"
-                                                   : plan.recurrent == RecurrentStateStorage::BF16 ? "bf16"
-                                                                                                   : "f16"},
-                                   {"rungs", plan.ladder.size()},
-                                   {"weights_bytes", plan.weight_bytes},
-                                   {"free_bytes", plan.free_bytes},
-                                   {"free_after_weights_bytes", plan.free_after_weights},
-                                   {"class_reserve_bytes", plan.axes.class_reserve},
-                                   {"base_margin_bytes", plan.margins.base},
-                                   {"allowance_bytes", plan.margins.allowance},
-                                   {"context_ceiling", plan.axes.context_ceiling},
-                                   {"estimate_basis", plan.estimate_basis},
-                                   {"estimate_reason", plan.estimate_reason},
-                                   {"reason", plan.reason}};
+    Json out = {{"planned", plan.planned},
+                {"fits", plan.fits},
+                {"estimate", true},
+                {"kv_dtype", std::string(kv_cache_storage_name(plan.kv_cache))},
+                {"state_dtype", plan.recurrent == RecurrentStateStorage::FP32   ? "fp32"
+                                : plan.recurrent == RecurrentStateStorage::BF16 ? "bf16"
+                                                                                : "f16"},
+                {"rungs", plan.ladder.size()},
+                {"weights_bytes", plan.weight_bytes},
+                {"free_bytes", plan.free_bytes},
+                {"free_after_weights_bytes", plan.free_after_weights},
+                {"head_bound_bytes", plan.head_bound_bytes},
+                {"class_reserve_bytes", plan.axes.class_reserve},
+                {"base_margin_bytes", plan.margins.base},
+                {"allowance_bytes", plan.margins.allowance},
+                {"context_ceiling", plan.axes.context_ceiling},
+                {"estimate_basis", plan.estimate_basis},
+                {"estimate_reason", plan.estimate_reason},
+                {"reason", plan.reason}};
     if (!plan.host_table_placement.empty()) {
         out["host_table"] = {{"placement", plan.host_table_placement},
                              {"host_bytes", plan.host_table_bytes},
@@ -1679,6 +1693,13 @@ Json device_json(const runtime::PlanDeviceFacts& device, const runtime::DryRunPl
     return out;
 }
 
+// Whether the plan read what the model's passes read off its own tensors (an artifact's directory,
+// a GGUF's header); else the registry's record of the model prices its rounds.
+bool priced_from_own_tensors(const PlanSourceFacts& facts) {
+    return facts.round_facts != nullptr ||
+           facts.model.weight_basis == runtime::WeightBasis::Artifact;
+}
+
 Json model_json(const PlanSourceFacts& facts, const std::string& source, const std::string& kind) {
     const runtime::PlanModelFacts& m = facts.model;
     return {{"source", source},
@@ -1690,6 +1711,7 @@ Json model_json(const PlanSourceFacts& facts, const std::string& source, const s
             {"shape_known", m.known()},
             {"weights_bytes", m.weight_bytes},
             {"weights_basis", std::string(runtime::weight_basis_name(m.weight_basis))},
+            {"own_facts", priced_from_own_tensors(facts)},
             {"kv_bytes_per_token",
              {{"bf16", runtime::plan_kv_bytes_per_token(m, KvCacheStorage::BFloat16)},
               {"int8", runtime::plan_kv_bytes_per_token(m, KvCacheStorage::Int8Group64)},
@@ -1828,6 +1850,12 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
     out << "model  | " << source << " (" << facts.model.architecture << ", family "
         << (facts.model.model_type.empty() ? std::string("none") : facts.model.model_type)
         << ", own context " << grouped(facts.model.native_context) << ")\n";
+    if (!priced_from_own_tensors(facts)) {
+        out << "facts  | the file's tensors were not read (a checkpoint, or no listing and no "
+               "header "
+               "here): a round is priced from the registry's record of the model, and what a start "
+               "keeps in host memory counts as the GPU's. A plan that does not fit may fit\n";
+    }
     out << "device | " << device.name << " (" << device.source << ", " << class_text(device)
         << (device.paravirtual ? ", WDDM" : "") << (device.drives_display ? ", display" : "")
         << "), " << (device.free_bytes ? "free now " : "idle card ") << gib(plan.free_bytes)
@@ -1913,6 +1941,13 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
                        std::min(rung.max_context, runtime::kPlanUsefulContext))
                 << "\n";
         }
+        if (const runtime::PlanRung& rung = plan.ladder[plan.rung].rung;
+            rung.ring_pages != 0 && plan.axes.whole_ring_pages != 0) {
+            out << "plan   | the sliding layers' rings: one pool of "
+                << runtime::describe_ring_share(rung.ring_pages, plan.axes.whole_ring_pages,
+                                                plan.axes.concurrency, rung.cached_states)
+                << "\n";
+        }
         if (plan.host_table_placement == "disk") {
             out << "plan   | the host table is read from the disk a call at a time: this machine "
                    "can pin "
@@ -1933,8 +1968,12 @@ std::string render_dry_plan_text(const PlanSourceFacts& facts, const std::string
         out << "         load " << spec::load_label(s.load) << ", at "
             << inputs.options.max_concurrency << " streams depth " << s.depth_at_concurrency;
         if (!s.side_drafts.empty()) { out << ", side drafts " << side_drafts_label(s.side_drafts); }
+        if (!s.sure_chains.empty()) {
+            out << ", chains stop themselves " << sure_chains_label(s.sure_chains);
+        }
         out << "\n";
     }
+    if (!s.full_head.empty()) { out << "         " << s.full_head << "\n"; }
     if (s.with_thinking && s.without_thinking) {
         const auto text = [](const SpeculationReport::ThinkingVariant& v) {
             std::ostringstream o;
@@ -2009,6 +2048,7 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
     if (named) { table.linears = facts.model.linears; }
     table.expert_layers          = facts.model.expert_layers;
     table.routed_layer_bytes     = facts.model.routed_layer_bytes;
+    table.own_scale_bytes        = facts.model.own_scale_bytes;
     table.expert_prefill         = facts.model.expert_prefill;
     table.expert_prefill_int8    = facts.model.expert_prefill_int8;
     table.expert_prefill_assumed = facts.model.expert_prefill_assumed;
@@ -2073,6 +2113,7 @@ PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row) {
                                                 : std::vector<runtime::PlanExpertLayers>{};
     out.model.routed_layer_bytes =
         row.listing.table ? row.listing.table->routed_layer_bytes : std::vector<std::uint64_t>{};
+    out.model.own_scale_bytes = row.listing.table ? row.listing.table->own_scale_bytes : 0;
     // Its banks' prefill route likewise (#775): the shape's is another file's formats and policy
     // even at equal bytes; without its table, Unknown (choice prefill_linears_seconds: the MoE
     // rows price the whole prefill).

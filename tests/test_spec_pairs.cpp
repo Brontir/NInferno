@@ -586,6 +586,46 @@ int main() {
                "measured with another drafter: the carried drafter's group");
         expect(!sp::pair_choice(all, "sha:x", "gemma4", {"gemma4_assistant"}, 4.5),
                "no measurement and no group: nothing");
+        // A record answers for the drafter measured, and for the one it names (answers_for).
+        auto record        = bw_q4;
+        record.drafters    = {{"dflash", "o/drafter@aaaa1111"}};
+        record.answers_for = {{"dflash", "o/trained-further@bbbb2222"}};
+        const auto of      = [&](const sp::MeasuredPair& pair, const char* drafter) {
+            return sp::pair_choice({pair}, bw_q4.target, "qwen3_5", {"dflash"}, 4.9, {},
+                                        {{"dflash", drafter}});
+        };
+        const auto read = sp::parse_pair(sp::pair_json(record));
+        for (const char* drafter : {"o/drafter@aaaa1111", "o/trained-further@bbbb2222"}) {
+            const auto got = of(read, drafter);
+            expect(got && got->basis == "measured" &&
+                       got->profile.thinking.config.label() == "dflash:7",
+                   std::string("a record answers for ") + drafter);
+        }
+        const auto third = of(read, "o/other@cccc3333");
+        expect(!third || third->basis != "measured", "and for no third drafter");
+        record.answers_for.clear();
+        const auto bare = of(record, "o/trained-further@bbbb2222");
+        expect(!bare || bare->basis != "measured", "nor for one it does not name");
+    }
+    // What a record answers for is the drafter its model's registry entry attaches: a name left
+    // behind after the entry moved on would serve nobody.
+    // Parsed here: use_file() below wants a process that has not read builtin() yet.
+    std::ifstream shipped_file(std::string(NINFERNO_SOURCE_DIR) +
+                               "/src/spec/data/drafter_registry.json");
+    const std::string shipped_text((std::istreambuf_iterator<char>(shipped_file)), {});
+    const sp::Registry shipped_registry = sp::Registry::parse(shipped_text);
+    for (const sp::MeasuredPair& pair : shipped_registry.pairs()) {
+        for (const auto& [kind, id] : pair.answers_for) {
+            const std::string repo = pair.target_repo.substr(0, pair.target_repo.find('@'));
+            const auto* entry      = shipped_registry.by_repo(repo);
+            const bool attached =
+                entry != nullptr &&
+                std::any_of(entry->drafters.begin(), entry->drafters.end(), [&](const auto& d) {
+                    return d.kind == kind && d.repo + "@" + d.revision == id;
+                });
+            expect(attached && pair.drafters.contains(kind) && pair.drafters.at(kind) != id,
+                   pair.target_repo + ": answers for the registry's own " + kind);
+        }
     }
     // A repository's model by its name: the owner, a quantizer's prefix and the words that say how
     // the weights are stored aside; a fine-tune names its own.

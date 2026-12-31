@@ -1,3 +1,4 @@
+#include "models/common/expert_cache.h"
 #include "models/qwen3_5/program/internal.h"
 #include "models/qwen3_5/frontend/prepared_prompt.h"
 #include "models/qwen3_5/program/planning/startup.h"
@@ -348,9 +349,11 @@ bool Program::has_unsettled_state_fork() const noexcept {
 
 PrefillProgress Program::advance_prefill(SequenceHandle sequence,
                                          runtime::ExecutionTiming* failed_timing,
-                                         runtime::TokenMaskSource* masks) {
-    return impl_->advance_prefill(sequence, failed_timing, masks);
+                                         runtime::TokenMaskSource* masks, std::uint32_t widest) {
+    return impl_->advance_prefill(sequence, failed_timing, masks, widest);
 }
+
+std::uint32_t Program::prefill_chunk() const noexcept { return impl_->prefill_chunk; }
 
 CaptureAssessment
 Program::inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
@@ -475,6 +478,10 @@ bool Program::resume_device_kv_lease(SequenceHandle sequence) noexcept {
     return impl_->resume_device_kv_lease(sequence);
 }
 
+bool Program::move_checkpoints_for_rings(std::uint32_t pages) {
+    return impl_->move_checkpoints_for_rings(pages);
+}
+
 DeviceKVPages
 Program::retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept {
     return impl_->retained_device_kv_pages(continuation);
@@ -482,6 +489,32 @@ Program::retained_device_kv_pages(const ContinuationHandle& continuation) const 
 
 DeviceKVPages Program::retained_device_kv_pages(const SharedPrefixHandle& shared) const noexcept {
     return impl_->retained_device_kv_pages(shared);
+}
+
+bool Program::gives_way(const ContinuationHandle& continuation,
+                        const DeviceKVPages& lacking) const noexcept {
+    return impl_->gives_way(continuation, lacking);
+}
+
+bool Program::gives_way(const SharedPrefixHandle& shared,
+                        const DeviceKVPages& lacking) const noexcept {
+    return impl_->gives_way(shared, lacking);
+}
+
+void Program::forget_source(const ContinuationHandle& continuation) noexcept {
+    impl_->forget_source(continuation);
+}
+
+void Program::forget_source(const SharedPrefixHandle& shared) noexcept {
+    impl_->forget_source(shared);
+}
+
+bool Program::drop_running_checkpoint(SequenceHandle needing) {
+    return impl_->drop_running_checkpoint(needing);
+}
+
+DeviceKVPages Program::idle_device_kv_pages() const noexcept {
+    return impl_->idle_device_kv_pages();
 }
 
 ReleaseResult Program::release_continuation(ContinuationHandle&& continuation) noexcept {
@@ -510,8 +543,10 @@ runtime::ProgramResourceRevision Program::resource_revision() const noexcept {
 
 PhysicalUsageSnapshot Program::physical_usage() const noexcept { return impl_->physical_usage(); }
 
+TransferWork Program::state_copy_work() const noexcept { return impl_->state_copy_work(); }
+
 void Program::report_expert_cache(RuntimeStats& out) const noexcept {
-    impl_->model.report_expert_cache(out);
+    if (const ExpertCache* cache = impl_->model.expert_cache()) { cache->report(out); }
 }
 
 void Program::report_weight_walk(RuntimeStats& out) const noexcept {

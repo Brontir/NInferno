@@ -1,6 +1,7 @@
 #include "models/qwen3_5/execution/qwen4.h"
 
 #include "core/device.h"
+#include "ninferno/types.h"
 
 #include <cuda_bf16.h>
 
@@ -100,20 +101,37 @@ __global__ void gdn_gating_kernel(const __nv_bfloat16* ba, const float* a_log, c
     beta[i]              = 1.0F / (1.0F + expf(-b));
 }
 
+// `kept` (or null): row b's source slot goes there too.
 __global__ void move_slots_kernel(const std::int32_t* source, const std::int32_t* destination,
-                                  float* conv, std::int64_t conv_stride, std::int32_t* tokens) {
-    const int b = blockIdx.y;
-    const int s = source[b];
-    const int d = destination[b];
-    if (s == d) { return; }
+                                  float* conv, std::int64_t conv_stride, std::int32_t* tokens,
+                                  float* kept) {
+    const int b      = blockIdx.y;
+    const int s      = source[b];
+    const int d      = destination[b];
+    const bool moves = s != d;
+    if (!moves && kept == nullptr) { return; }
     const auto* from = reinterpret_cast<const float4*>(conv + s * conv_stride);
     auto* to         = reinterpret_cast<float4*>(conv + d * conv_stride);
+    auto* copy = kept == nullptr ? nullptr : reinterpret_cast<float4*>(kept + b * conv_stride);
+    for (std::int64_t i = blockIdx.x * blockDim.x + threadIdx.x; i < conv_stride / 4;
+         i += std::int64_t(gridDim.x) * blockDim.x) {
+        const float4 v = from[i];
+        if (moves) { to[i] = v; }
+        if (copy != nullptr) { copy[i] = v; }
+    }
+    if (moves && blockIdx.x == 0 && threadIdx.x < 2) {
+        tokens[2 * d + threadIdx.x] = tokens[2 * s + threadIdx.x];
+    }
+}
+
+__global__ void return_slots_kernel(const float* kept, const std::int32_t* destination, float* conv,
+                                    std::int64_t conv_stride) {
+    const int b      = blockIdx.y;
+    const auto* from = reinterpret_cast<const float4*>(kept + b * conv_stride);
+    auto* to         = reinterpret_cast<float4*>(conv + destination[b] * conv_stride);
     for (std::int64_t i = blockIdx.x * blockDim.x + threadIdx.x; i < conv_stride / 4;
          i += std::int64_t(gridDim.x) * blockDim.x) {
         to[i] = from[i];
-    }
-    if (blockIdx.x == 0 && threadIdx.x < 2) {
-        tokens[2 * d + threadIdx.x] = tokens[2 * s + threadIdx.x];
     }
 }
 
@@ -344,11 +362,19 @@ void qwen4_bind_state(Qwen4RuntimeState& state, const Tensor& plane, std::int32_
         constexpr std::int32_t kRoundColumns = 8 * 32;
         const std::size_t keys_bytes         = align(std::size_t(128) * kRoundColumns * 2 * 16);
         const std::size_t inputs_bytes = align(std::size_t(conv_history.ne[0]) * kRoundColumns * 4);
-        state.round_storage            = DeviceBuffer(keys_bytes + inputs_bytes);
+        const std::size_t mtp_bytes    = align(std::size_t(128) * kRoundColumns * 2);
+        const std::size_t slots_bytes  = std::size_t(conv_history.ne[0]) * conv_history.ne[1] *
+                                        kMaximumConcurrency * sizeof(float);
+        state.round_storage = DeviceBuffer(keys_bytes + inputs_bytes + mtp_bytes + slots_bytes);
         auto* round                    = static_cast<std::byte*>(state.round_storage.p);
         state.round_index_keys         = Tensor(round, DType::BF16, {128, kRoundColumns, 16});
         state.round_ple_inputs =
             Tensor(round + keys_bytes, DType::FP32, {conv_history.ne[0], kRoundColumns});
+        round += keys_bytes + inputs_bytes;
+        state.round_mtp_index_keys = Tensor(round, DType::BF16, {128, kRoundColumns});
+        state.round_slots          = Tensor(round + mtp_bytes, DType::FP32,
+                                            {conv_history.ne[0], conv_history.ne[1],
+                                             static_cast<std::int32_t>(kMaximumConcurrency)});
     }
     // The QSA tails: per layer BF16 [128, 4, rows], then I32 [3, rows], then I32 [1, rows].
     const std::size_t key_bytes  = align(std::size_t(128) * 4 * table_rows * 2);
@@ -454,14 +480,30 @@ void qwen4_gdn_gating(const Tensor& ba, const Tensor& a_log, const Tensor& dt_bi
 
 void qwen4_ple_move_slots(Qwen4RuntimeState& state, const std::int32_t* source,
                           const std::int32_t* destination, std::int32_t sequences,
-                          cudaStream_t stream) {
+                          cudaStream_t stream, bool keep) {
     if (state.conv_history.data == nullptr) {
         throw std::logic_error("Qwen4 PLE state is unbound");
+    }
+    if (keep && sequences > state.round_slots.ne[2]) {
+        throw std::logic_error("Qwen4 verify round exceeds its kept slots");
     }
     const std::int64_t stride = std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1];
     move_slots_kernel<<<dim3(16, sequences), 256, 0, stream>>>(
         source, destination, static_cast<float*>(state.conv_history.data), stride,
-        static_cast<std::int32_t*>(state.token_history.data));
+        static_cast<std::int32_t*>(state.token_history.data),
+        keep ? static_cast<float*>(state.round_slots.data) : nullptr);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void qwen4_return_slots(Qwen4RuntimeState& state, const std::int32_t* destination,
+                        std::int32_t sequences, cudaStream_t stream) {
+    if (state.conv_history.data == nullptr || sequences > state.round_slots.ne[2]) {
+        throw std::logic_error("Qwen4 keeps no slots of this round");
+    }
+    return_slots_kernel<<<dim3(16, sequences), 256, 0, stream>>>(
+        static_cast<const float*>(state.round_slots.data), destination,
+        static_cast<float*>(state.conv_history.data),
+        std::int64_t(state.conv_history.ne[0]) * state.conv_history.ne[1]);
     CUDA_CHECK(cudaGetLastError());
 }
 

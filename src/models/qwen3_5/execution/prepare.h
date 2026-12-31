@@ -56,18 +56,6 @@ public:
                             [&] { return ops::prepare_linear_weight(model_.input(id)); });
     }
 
-    // The leading `rows` rows of a projection (weight_row_prefix); none where its layout has no
-    // row views.
-    std::optional<LinearParameters> linear_rows(WeightId id, std::uint32_t rows) const {
-        return with_context(model_.weight(id).name, [&]() -> std::optional<LinearParameters> {
-            const auto input = model_.input(id);
-            const auto view  = weight_row_prefix(input.weight, rows);
-            if (!view) { return std::nullopt; }
-            return ops::prepare_linear_weight(
-                ops::WeightInput{*view, input.policy, input.activation_input_divisor});
-        });
-    }
-
     // A row table read by id (DFlash2 codebooks): the stored matrix as it is, any format.
     Weight codebook(WeightId id) const {
         const auto& bound = model_.weight(id);
@@ -144,19 +132,30 @@ public:
                  std::any_of(down.begin(), down.end(), held) ||
                  held(model_.input(moe.shared.gate)) || held(model_.input(moe.shared.up)) ||
                  held(model_.input(moe.shared.down)));
-            // --moe-path (ops/route_pins.h): auto takes SparseMoe where it runs the layer, generic
-            // never, fused refuses a layer it cannot run.
-            const bool fused_ready = top_k == 8 && !a4_held && ops::sparse_moe_admits(generic);
+            // --moe-path (ops/route_pins.h): auto takes SparseMoe where it runs the layer, for the
+            // prompt and the wide rounds alone where the generic Op runs the narrow ones faster;
+            // generic never; fused for every call, and refuses a layer it cannot run.
+            // Experts in host memory (--expert-offload) are read through their cache, by the
+            // generic Op alone.
+            const bool mapped = model_.options().experts_mapped;
+            const bool fused_ready =
+                top_k == 8 && !a4_held && !mapped && ops::sparse_moe_admits(generic);
             const std::string why_not =
                 top_k != 8 ? "top-k " + std::to_string(top_k) + ", SparseMoe takes 8"
+                : mapped   ? "the experts are offloaded, SparseMoe reads them in Device memory"
                 : a4_held  ? "the NVFP4 experts are held above four-bit activations "
                              "(--activations int8 or exact), SparseMoe encodes its prefill in four"
                            : "SparseMoe does not read these experts' format or shape";
+            std::optional<ops::SparseMoeWeights> wide;
             if (ops::moe_takes_fused(fused_ready, why_not, note_)) {
-                return ops::prepare_sparse_moe_weights(
+                auto fused = ops::prepare_sparse_moe_weights(
                     model_.input(moe.router), model_.input(moe.shared_score), gate_up, down,
                     model_.input(moe.shared.gate), model_.input(moe.shared.up),
                     model_.input(moe.shared.down));
+                const bool by_width =
+                    ops::route_pins().moe == MoePath::Auto && ops::sparse_moe_wide_only(generic);
+                if (!by_width) { return fused; }
+                wide = std::move(fused);
             }
             // Qwen3.5-MoE routing: softmax over every expert, top-k renormalized, SwiGLU experts
             // with gate rows before up rows, the shared expert behind sigmoid(shared_score . x).
@@ -166,7 +165,8 @@ public:
             config.renormalize    = true;
             config.activation     = ops::MoeActivation::SwiGlu;
             config.gate_up_layout = ops::MoeGateUpLayout::Concatenated;
-            return GenericMoeParameters{std::move(generic), config};
+            generic.offloaded     = mapped;
+            return GenericMoeParameters{std::move(generic), config, std::move(wide)};
         });
     }
 
@@ -552,15 +552,8 @@ PreparedParameters prepare_parameters(const Source& source, bool note_moe_choice
                                  [&] { return prepare.draft(*w.draft); });
     }
     if (w.proposal) {
-        // The loaded drafter's rows: a prefix of the head where it asks fewer (its layout keeping
-        // row views), the whole head otherwise.
-        auto prefix = w.proposal->draft_rows < w.proposal->rows
-                          ? prepare.linear_rows(w.proposal->head, w.proposal->draft_rows)
-                          : std::nullopt;
         out.proposal =
-            prefix ? ProposalParameters{std::move(*prefix), std::nullopt, w.proposal->draft_rows}
-                   : ProposalParameters{prepare.linear(w.proposal->head), std::nullopt,
-                                        w.proposal->rows};
+            ProposalParameters{prepare.linear(w.proposal->head), std::nullopt, w.proposal->rows};
         if (w.proposal->token_ids) {
             out.proposal->token_ids = prepare.tensor(*w.proposal->token_ids);
         }

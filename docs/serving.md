@@ -203,7 +203,7 @@ remove a repository that way): the converted model is inside it.
 | `--drafter-download auto\|off` | `auto` | `off` never downloads a separate drafter, a checkpoint's included; the model's own MTP layers still draft, a drafter whose files are here already still attaches, and the start serves what runs without the others. The plan (`--plan`, the quantization a start picks, the fit check before a download) counts no such drafter either, only one already in a conversion here or given with `--drafter`. Not with `--with-drafters`, nor with `--spec dflash`/`dflash2` without `--drafter` |
 | `--host-table auto\|device\|host\|disk` | `auto` | where a model's host table lives (today Qwen4's 11.5 GB engram table): `auto` keeps it in pinned system RAM the GPU reads over PCIe (a lookup of 16 rows a token: the GPU memory goes to the KV instead); when the RAM this machine can pin now is short of the table, `auto` reads it from the model's file on the disk a call at a time, through a RAM cache of its most used rows (`--host-table-cache`, 3 % of them by default), a few percent slower; `device` forces GPU memory |
 | `--host-table-cache PERCENT` | `3` | the share of the engram table's rows kept in RAM when it is read from the disk |
-| `--expert-offload off\|auto\|MIB` | `off` | runs a MoE model whose experts do not fit the GPU: the experts stay in system RAM and the most used ones are cached on the GPU (`auto`: as much as fits beside the KV; or a size in MiB); with too little RAM for all of them, the rest are read from the model file as calls need them (slower, but the model runs); Qwen4 and Gemma 4 MoE models |
+| `--expert-offload off\|auto\|MIB` | `off` | runs a MoE model whose experts do not fit the GPU: the experts stay in system RAM and the most used ones are cached on the GPU (`auto`: as much as fits beside the KV; or a size in MiB); with too little RAM for all of them, the rest are read from the model file as calls need them (slower, but the model runs); every MoE family: Qwen4, Qwen3.5 and 3.6, Gemma 4, gpt-oss, Nemotron, Inkling 2 and Mistral 5 Nano |
 | `--expert-cpu on\|off` | `off` | with `--expert-offload`, lets the CPU compute part of the experts the GPU cache misses (K-quant models such as Q4_K_M: 9-17 % faster on 12-24 GB cards); the answers then change slightly (KLD about 0.01 against the GPU) and depend on what earlier requests left in the cache |
 | `--draft-tokens N` | profile's depth, else 3 (MTP) or 7 (DFlash) | draft depth, `1..15` |
 | `--vision` | off | accept image input (Qwen3.5, 3.6, 3.8, Gemma 4 26B-A4B and 31B) and video input (Qwen); a GGUF needs its `mmproj` file beside it |
@@ -463,10 +463,14 @@ Notes that often matter:
   model's own argmax and then emits the model's token, so the output equals `--spec none` token for
   token; under the default `--activations fast` the verify is a wider call with encoded activations
   ([precision](cli.md#activation-precision)), so a near-tie between two tokens may round the other way (`--activations exact` makes it the
-  same whatever the speculation). With sampling, a draft is accepted with probability
-  min(1, p/q) and a rejection samples from the normalized max(p − q, 0) (speculative rejection
-  sampling), which keeps the model's own distribution. `--spec none` is no more accurate; it is
-  only slower.
+  same whatever the speculation). With sampling, a token is a pure function of the model's
+  distribution, the request's seed and the token's place, so a round draws the tokens that
+  `--spec none` draws for the same seed, with the same condition on near-ties, and a draft holds
+  where it names the drawn token. `--spec none` is no more accurate; it is only slower.
+- Where a model has two drafters and no `--max-context` is given, the start compares what each gains
+  with the context it leaves your requests. The `choice | ...` line in the log names the one it did
+  not take: `weighed against mtp:3+head over KV k8v4, 149248 tokens in all, x0.89 as fast`. An
+  explicit `--spec` or `--max-context` is held as asked.
 - Force a backend with `--spec mtp`, `--spec dflash` or `--spec dflash2`, and a depth with
   `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head. An explicit `--spec`
   drafts at that depth at every load unless `--spec-load` bounds it (below).

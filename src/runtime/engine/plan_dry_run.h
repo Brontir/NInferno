@@ -36,6 +36,7 @@
 #include "runtime/contract/expert_offload.h"
 #include "runtime/engine/plan_ladder.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -84,6 +85,10 @@ struct PlanAxes {
     std::uint64_t class_reserve  = 0; // plan_class_reserve of the device
     std::uint64_t warm_up        = 0; // plan_warm_up_allowance of the device
     std::uint32_t round_tokens   = 1; // the widest decode round: draft window + 1
+    // PlanLadderInputs': none without a KV lease.
+    std::uint32_t whole_ring_pages  = 0;
+    std::uint32_t ring_pages_pinned = 0;
+    bool dense                      = false;
 };
 
 // The widest decode round a request asks for, the axes' round_tokens: the deepest launch window
@@ -134,12 +139,12 @@ struct HostTierSpec {
 // The axes of `options` (normalized: normalize_engine_options) for a model of `native_context`.
 // `experts`, `experts_per_token`: the model's routed experts and how many a token selects (0:
 // dense), for the widest automatic chunk (plan_ladder.h plan_widest_chunk); `model_type`, the
-// family's (plan_family_widens).
+// family's (plan_family_widens); `ring_pages`: a whole sliding ring's (ModelTraits::ring_pages).
 [[nodiscard]] PlanAxes plan_axes(const EngineOptions& options, std::uint32_t native_context,
                                  bool host_states_configured, std::uint64_t class_reserve,
                                  std::uint64_t warm_up, std::uint32_t experts = 0,
                                  std::uint32_t experts_per_token = 0,
-                                 std::string_view model_type     = {});
+                                 std::string_view model_type = {}, std::uint32_t ring_pages = 0);
 
 // The ladder inputs of a concurrency: `pins` false gives an advice ladder (every sizing axis
 // automatic but the chunk, which `chunk_pinned` keeps).
@@ -256,14 +261,15 @@ struct PlanLinear {
 // gguf_expert_policy); A16Only where either bank, or any object of a bank, is known A16 (#796);
 // else Unknown where a bank records none, or the recipe or the weights' bytes
 // decide (a GGUF NVFP4 bank with an activation divisor, Gemma 4's MXFP4 experts). A layer whose
-// banks are not read whole (a format not parsed, a bank missing, gate and up of two formats) is one
-// kind with empty formats (and Unknown policy): the query is not asked for it, and its bytes are
-// priced as an unknown route.
+// banks are not read whole (a format not parsed, a bank missing) is one kind with empty formats
+// (and Unknown policy): the query is not asked for it, and its bytes are priced as an unknown
+// route. A layer whose gates and ups have two formats names the second in up_format (else empty).
 enum class PlanExpertPolicy : std::uint8_t { Unknown, A16Only, AllowA8, AllowA4 };
 
 struct PlanExpertLayers {
     std::string gate_up_format, down_format;
     std::string gate_up_layout, down_layout;
+    std::string up_format, up_layout;
     std::uint64_t gate_up_k = 0, down_k = 0;
     bool gated              = true;
     PlanExpertPolicy policy = PlanExpertPolicy::Unknown;
@@ -324,7 +330,8 @@ struct PlanModelFacts {
     std::uint32_t full_value_dim      = 0;
     // Sliding-window layers (a ring of window + the widest ring call - 1 rows per sequence, at
     // most max_context: the chunk, or where the family's rings are short
-    // min(chunk, StateShape::ring_call) and never under a decode round).
+    // min(chunk, StateShape::ring_call) and never under a decode round; Gemma 4's in whole pages,
+    // with a few spare ones for all the lanes, ring_pages).
     std::uint32_t sliding_layers         = 0;
     std::uint32_t sliding_kv_heads_total = 0;
     std::uint32_t sliding_key_dim        = 0;
@@ -396,6 +403,16 @@ struct PlanModelFacts {
     bool proposal_serves_mtp     = false;
     bool proposal_serves_dflash  = false;
     bool proposal_serves_dflash2 = false;
+    // What MTP and DFlash load of them where each reads its own leading rows alone (0: all).
+    std::uint64_t proposal_mtp_bytes    = 0;
+    std::uint64_t proposal_dflash_bytes = 0;
+
+    [[nodiscard]] std::uint64_t proposal_loaded(SpeculativeBackend backend) const noexcept {
+        const std::uint64_t own = backend == SpeculativeBackend::Mtp      ? proposal_mtp_bytes
+                                  : backend == SpeculativeBackend::DFlash ? proposal_dflash_bytes
+                                                                          : 0;
+        return own != 0 ? own : proposal_bytes;
+    }
 
     [[nodiscard]] bool proposal_serves(SpeculativeBackend backend) const noexcept {
         return backend == SpeculativeBackend::Mtp       ? proposal_serves_mtp
@@ -435,6 +452,10 @@ struct PlanModelFacts {
     // leaves the rest in the file, #1574; expert_layers coalesces kinds out of order). Empty:
     // not read, the kinds expanded stand in.
     std::vector<std::uint64_t> routed_layer_bytes;
+    // What an expert cache that does not hold every expert pins beside the banks: the scales of
+    // NVFP4 experts that share a tile, laid out anew (models::ExpertCache::own_scale_tiles). An
+    // artifact's; 0: none share one.
+    std::uint64_t own_scale_bytes = 0;
     // Where a whole GGUF's tensor data starts (its tensor table ends just before), 0: not a GGUF.
     std::uint64_t gguf_data_offset = 0;
     // A drafter's full-attention KV per token (DFlash's own layers), 0 when none or unknown: the
@@ -809,7 +830,9 @@ struct DryRunPlan {
     // The target's (its MTP layers under MTP only, its own drafter under DFlash only), a separate
     // drafter's, the vision encoder's under --vision.
     std::uint64_t weight_bytes       = 0;
-    std::uint64_t free_after_weights = 0;
+    std::uint64_t free_after_weights = 0; // less head_bound_bytes
+    // What the start gives the output head's bound (LoadSummary::head_bound_bytes).
+    std::uint64_t head_bound_bytes = 0;
     // The model's host table (PlanModelFacts::host_table_bytes): "host" (pinned, read through its
     // device mapping; not in weight_bytes, its bytes in host_table_bytes), "device" only under
     // --host-table device or where the host cannot pin it (host_ram_short); "" without one.
@@ -830,10 +853,12 @@ struct DryRunPlan {
     // 0: every layer pinned (or the limit unread).
     std::uint32_t expert_file_layers        = 0;
     std::uint32_t expert_bank_layers        = 0; // the routed layers counted (MTP's included)
-    std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks
+    std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks, own_scale_bytes
     std::uint64_t expert_fetch_bounce_bytes = 0;
     // The side drafts the served start's launches would run (MemorySummary::side_drafts).
     std::vector<SideDrafts> side_drafts;
+    // Its launches whose chains stop themselves (MemorySummary::sure_chains).
+    std::vector<SureChains> sure_chains;
     // Where the rung bytes come from: "family_planner" (the family planner's byte functions; the
     // workspace estimated) or "approximate" (plan_rung_estimate), and why.
     std::string estimate_basis = "approximate";
@@ -859,6 +884,11 @@ struct DryRunPlan {
     // step below C contexts), not a survival rung.
     [[nodiscard]] bool private_contexts() const noexcept;
 };
+
+// Whether `wide`, the plan at a wider prefill `chunk`, serves that chunk with the context, the pool
+// and the cached states of `plan`: from memory that nothing else would take.
+[[nodiscard]] bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk,
+                                    const DryRunPlan& plan);
 
 // The plan of `options` for a model and a device from facts (see the header comment). `options`
 // as the server builds them (kv_cache_automatic, recurrent_state_automatic, context-cache defaults

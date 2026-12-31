@@ -161,6 +161,39 @@ void num_target_layers() {
            "a checkpoint drafter without num_target_layers is refused", d.reason);
 }
 
+// A drafter of a looped model (Inkling 2's DFlash2) counts the visits of its layers and may tap the
+// final norm's output, one place past them; a model without a loop has no such place.
+void looped_target() {
+    cv::DrafterTarget t;
+    t.repo         = "org/looped";
+    t.engine       = "inkling2";
+    t.architecture = "Inkling2LoopForCausalLM";
+    t.geometry = spec::Geometry{.hidden_size = 2304, .num_hidden_layers = 24, .vocab_size = 201024};
+    t.layer_visits    = 48;
+    const auto config = [](Json taps) {
+        return Json{{"architectures", Json::array({"DFlash2DraftModel"})},
+                    {"model_type", "qwen3"},
+                    {"hidden_size", 2304},
+                    {"vocab_size", 201024},
+                    {"num_target_layers", 48},
+                    {"dflash_config",
+                     {{"target_layer_ids", std::move(taps)},
+                      {"block_size", 8},
+                      {"mask_token_id", 200056}}}};
+    };
+    const auto checked = [&](const cv::DrafterTarget& target, Json taps) {
+        cv::PlannedDrafter d;
+        cv::check_named_drafter_config(target, config(std::move(taps)), "", d, builtin());
+        return d;
+    };
+    const auto fits = checked(t, {5, 23, 41, 48});
+    expect(fits.compatible && fits.supported && fits.decl.recipe == "dflash_q8",
+           "a looped target's drafter taps its visits and the final norm", fits.reason);
+    expect(!checked(t, {5, 23, 41, 49}).compatible, "no place past the final norm");
+    t.layer_visits = 0;
+    expect(!checked(t, {5, 23, 41, 48}).compatible, "a target without a loop has 24 layers");
+}
+
 // A DSpine draft is a DFlash draft by architecture name but not by arithmetic: the check reads its
 // code bridge, and the plan never calls it usable (the engine does not run it).
 void dspine_is_no_dflash() {
@@ -1793,10 +1826,29 @@ void base_model_of_fine_tunes() {
            similar_plan.matched_by + " " + similar_plan.base_model);
 }
 
+// A drafter built into the artifact is the one it was converted from (its provenance), whatever the
+// registry names by now: the snapshot's directory in the hub cache holds the repository and commit.
+void built_in_identity() {
+    const auto from = [](const std::string& path) {
+        const ninferno::artifact::Json provenance{{"sources", {{"dflash2", {{"path", path}}}}}};
+        return cv::built_from(provenance, "dflash2").id();
+    };
+    expect(from("/c/hub/models--org--A-Drafter/snapshots/abc123") == "org/A-Drafter@abc123",
+           "a snapshot of the hub cache names its repository and commit");
+    expect(from("/c/hub/models--org--A-Drafter/snapshots/abc123/draft.gguf") ==
+               "org/A-Drafter@abc123",
+           "a file of the snapshot too");
+    expect(from("/home/me/drafter").empty() && from("").empty(),
+           "a drafter from a local directory has no hub name");
+    expect(cv::built_from(ninferno::artifact::Json::object(), "dflash2").empty(),
+           "a component no source is recorded for has none");
+}
+
 } // namespace
 
 int main() {
     num_target_layers();
+    looped_target();
     dspine_is_no_dflash();
     keeps_given_drafters();
     keeps_earlier_drafter();
@@ -1821,6 +1873,7 @@ int main() {
     named_placement();
     base_model_of_fine_tunes();
     drafter_without_ranking();
+    built_in_identity();
     if (failures == 0) { std::cout << "drafter plan: ok\n"; }
     return failures == 0 ? 0 : 1;
 }

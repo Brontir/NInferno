@@ -1,5 +1,5 @@
 // The Qwen4 hyper-connection Ops (ninferno/ops/qwen4_hc.h) against an FP64 oracle of their stated
-// mathematics (llama.cpp qwen4exp.cpp build_hc_mix / build_hc_combine / hc_stream_mean), evaluated
+// mathematics (llama.cpp qwen4exp.cpp build_hc_mix / build_hc_combine), evaluated
 // from the represented inputs and the weights' logical (dequantized) values. Shapes are the model's
 // (H 2048, 4 streams, rank 256, 4 inject rows); the formats are those unsloth's quantizations ship.
 #include "core/arena.h"
@@ -144,9 +144,11 @@ void round_codes(std::vector<double>& v, double largest) {
     }
 }
 
+double to_bf16(double v) { return bf16_to_f32(f32_to_bf16(static_cast<float>(v))); }
+
 // `apart`: inject rows stored apart from down (FP32 [S, K]), or empty. The rank is up's columns.
 // `int8`: the projections' inputs rounded as the int8 form rounds them, down's to an int8, up's to
-// two.
+// two, and either to BF16 against BF16 weights.
 Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, const TestWeight& up,
                 const std::vector<float>& apart, int tokens, bool int8 = false) {
     const int rank = up.k;
@@ -185,7 +187,11 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
         }
         for (int k = 0; k < K; ++k) { xn[k] = r[k] * rstd[k / H] * in.gamma[k]; }
         std::vector<double> x = xn;
-        if (int8) { round_codes(x, 127.0); }
+        if (int8 && down.weight.qtype == QType::BF16) { // rounded before its stream's norm
+            for (int k = 0; k < K; ++k) { x[k] = to_bf16(r[k] * in.gamma[k]) * rstd[k / H]; }
+        } else if (int8) {
+            round_codes(x, 127.0);
+        }
         for (int n = 0; n < down.n; ++n) {
             const double* w = down.dense.data() + std::size_t(n) * K;
             double y        = 0;
@@ -202,7 +208,11 @@ Expected oracle(Qwen4HcEntry kind, const Inputs& in, const TestWeight& down, con
             for (int k = 0; k < K; ++k) { y += double(apart[std::size_t(r) * K + k]) * xn[k]; }
             e.inject[t * S + r] = y / S;
         }
-        if (int8) { round_codes(lo, 127.0 * 256.0 + 127.0); }
+        if (int8 && up.weight.qtype == QType::BF16) {
+            for (double& v : lo) { v = to_bf16(v); }
+        } else if (int8) {
+            round_codes(lo, 127.0 * 256.0 + 127.0);
+        }
         for (int k = 0; k < K; ++k) {
             const double* w = up.dense.data() + std::size_t(k) * rank;
             double g        = 0;
@@ -483,60 +493,6 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     DeviceBuffer d_block = to_device_bf16(in.block), d_gamma = to_device_f32(in.gamma);
     const std::string t = " T=" + std::to_string(tokens);
 
-    DeviceBuffer tap(std::size_t(H) * tokens * 2);
-    Tensor tapped(tap.p, DType::BF16, {H, tokens});
-    ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
-                               Tensor(d_block.p, DType::BF16, {H, tokens}),
-                               Tensor(d_inj.p, DType::FP32, {S, tokens}), tapped, nullptr);
-
-    // Place a middle layer in prefill and in a narrower verification window. Check
-    // untouched layers, inactive lanes, padded columns and the gap between lanes.
-    const auto reference = from_device<std::uint16_t>(tap, std::size_t(H) * tokens);
-    for (bool batch : {false, true}) {
-        if (batch && tokens != 12) continue;
-        const int width = batch ? 4 : tokens, capacity = batch ? 5 : 1;
-        const std::vector<int> lanes{4, 0, 2}, counts{4, 2, 0};
-        const auto dl = to_device_i32(lanes), dc = to_device_i32(counts);
-        const Tensor l(dl.p, DType::I32, {3}), c(dc.p, DType::I32, {3});
-        std::vector<std::uint16_t> expected(3 * H * (width + 1) * capacity, 0x5555);
-        DeviceBuffer output = to_device(expected);
-        Tensor target       = Tensor(output.p, DType::BF16, {3 * H, width + 1, capacity})
-                            .slice(0, H, H)
-                            .slice(1, 0, width);
-        ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
-                                   Tensor(d_block.p, DType::BF16, {H, tokens}),
-                                   Tensor(d_inj.p, DType::FP32, {S, tokens}), target, nullptr,
-                                   batch ? &l : nullptr, batch ? &c : nullptr);
-        for (int i = 0; i < tokens; ++i) {
-            const int row = i / width, col = i % width;
-            if (batch && col >= counts[row]) continue;
-            const int lane = batch ? lanes[row] : 0;
-            const int at   = ((lane * (width + 1) + col) * 3 + 1) * H;
-            std::copy_n(reference.begin() + i * H, H, expected.begin() + at);
-        }
-        if (from_device<std::uint16_t>(output, expected.size()) != expected) {
-            std::cerr << "qwen4_hc_combine_mean misplaced feature slice" << t << "\n";
-            ++failures;
-        }
-    }
-
-    auto rejects = [&](Tensor out, const Tensor* lanes = nullptr) {
-        try {
-            ops::qwen4_hc_combine_mean(Tensor(d_res.p, DType::FP32, {K, tokens}),
-                                       Tensor(d_block.p, DType::BF16, {H, tokens}),
-                                       Tensor(d_inj.p, DType::FP32, {S, tokens}), out, nullptr,
-                                       lanes);
-            ++failures;
-        } catch (const std::invalid_argument&) {}
-    };
-    Tensor malformed = tapped;
-    malformed.nb[1] -= 2;
-    rejects(malformed);
-    rejects(Tensor(d_block.p, DType::BF16, {H, tokens}));
-    const auto row = to_device_i32({0});
-    const Tensor lane(row.p, DType::I32, {1});
-    rejects(tapped, &lane); // missing valid columns
-
     // combine, in place
     std::vector<double> combined(std::size_t(K) * tokens);
     for (int c = 0; c < tokens; ++c) {
@@ -560,15 +516,10 @@ int standalone_cases(int tokens, std::uint32_t seed) {
     failures += verify_pointwise("qwen4_hc_combine" + t, from_device_f32(d_res, combined.size()),
                                  combined, fp32_out(max_abs(combined)));
 
-    // stream mean and grouped norm of the combined residual (as the device holds it)
+    // grouped norm of the combined residual (as the device holds it)
     const auto r = from_device_f32(d_res, combined.size());
-    std::vector<double> mean(std::size_t(H) * tokens), normed(std::size_t(K) * tokens);
+    std::vector<double> normed(std::size_t(K) * tokens);
     for (int c = 0; c < tokens; ++c) {
-        for (int h = 0; h < H; ++h) {
-            double m = 0;
-            for (int s = 0; s < S; ++s) { m += r[std::size_t(c) * K + s * H + h]; }
-            mean[std::size_t(c) * H + h] = m / S;
-        }
         for (int s = 0; s < S; ++s) {
             double ss = 0;
             for (int h = 0; h < H; ++h) {
@@ -581,18 +532,12 @@ int standalone_cases(int tokens, std::uint32_t seed) {
             }
         }
     }
-    DeviceBuffer d_mean(std::size_t(H) * tokens * 2), d_norm(std::size_t(K) * tokens * 2);
-    Tensor t_mean(d_mean.p, DType::BF16, {H, tokens}), t_norm(d_norm.p, DType::BF16, {K, tokens});
-    ops::qwen4_hc_stream_mean(res, t_mean, nullptr);
+    DeviceBuffer d_norm(std::size_t(K) * tokens * 2);
+    Tensor t_norm(d_norm.p, DType::BF16, {K, tokens});
     ops::qwen4_hc_group_rmsnorm(res, Tensor(d_gamma.p, DType::FP32, {K}), kEps, t_norm, nullptr);
     cuda_synchronize();
-    failures += verify_reduction("qwen4_hc_stream_mean" + t, from_device_bf16(d_mean, mean.size()),
-                                 mean, kBf16Out);
     failures += verify_reduction("qwen4_hc_group_rmsnorm" + t,
                                  from_device_bf16(d_norm, normed.size()), normed, kBf16Out);
-    failures += verify_reduction("qwen4_hc_combine_mean" + t, from_device_bf16(tap, mean.size()),
-                                 mean, kBf16Out);
-    if (from_device_bf16(tap, mean.size()) != from_device_bf16(d_mean, mean.size())) ++failures;
     return failures;
 }
 

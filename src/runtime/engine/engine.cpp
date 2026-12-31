@@ -7,6 +7,7 @@
 #include "core/device_class.h"
 #include "core/host_memory.h"
 #include "core/nvtx.h"
+#include "core/paged_kv_cache.h"
 #include "core/sha256.h"
 #include "core/startup.h"
 #include "models/qwen3_5/execution/prefill_cuts.h"
@@ -33,6 +34,7 @@
 #include "structured/constraint.h"
 #include "structured/output_constraint.h"
 #include "structured/schema_support.h"
+#include "text/ordered_json.h"
 
 #include <cuda_runtime_api.h>
 #include <nlohmann/json.hpp>
@@ -326,6 +328,11 @@ const PromptPreparationStats& PreparedPrompt::preparation_stats() const noexcept
     return impl_ != nullptr ? impl_->prepare : empty;
 }
 
+std::span<const TokenId> PreparedPrompt::token_ids() const noexcept {
+    return impl_ != nullptr && impl_->value ? impl_->value->token_ids()
+                                            : std::span<const TokenId>{};
+}
+
 PreparedPrompt::operator bool() const noexcept { return impl_ != nullptr; }
 
 class GenerationHandle::Impl {
@@ -411,6 +418,7 @@ public:
         const MemorySummary memory               = backend->memory_summary();
         options.max_context                      = memory.max_context;
         options.prefill_chunk                    = memory.prefill_chunk;
+        options.ring_pages                       = paged_kv_pages(memory.plan.chosen.ring_tokens);
         options.context_cache.device_state_slots = memory.cached_device_states;
         if (memory.host_tier_automatic) {
             options.context_cache.host_state_slots       = memory.host_state_capacity_slots;
@@ -581,29 +589,32 @@ ModelSamplingDefaults Engine::sampling_defaults() const {
 }
 
 std::shared_ptr<const OutputConstraint>
-Engine::compile_output_constraint(const OutputConstraintSpec& spec) const {
+Engine::compile_output_constraint(const OutputConstraintSpec& spec,
+                                  const CancellationView& cancellation) const {
     if (impl_ == nullptr) { throw std::logic_error("Engine is moved from"); }
     if (impl_->options.purpose != EnginePurpose::Generation) {
         throw std::logic_error("compile_output_constraint requires a Generation Engine");
     }
     structured::ConstraintCompiler& compiler = impl_->constraint_compiler();
+    const auto given_up                      = [&] { return cancellation.requested(); };
     if (spec.kind != OutputConstraintKind::ToolCalls) {
         if (!spec.engine_rendered) {
-            return std::make_shared<const OutputConstraint>(compiler.compile(spec), &compiler);
+            return std::make_shared<const OutputConstraint>(compiler.compile(spec, given_up),
+                                                            &compiler);
         }
         // Only the tool-call markup rendered below is the Engine's own: a caller's structural tag
         // keeps its EBNF formats priced as free grammars (structured::declares_free_grammar).
         OutputConstraintSpec caller = spec;
         caller.engine_rendered      = false;
-        return std::make_shared<const OutputConstraint>(compiler.compile(caller), &compiler);
+        return std::make_shared<const OutputConstraint>(compiler.compile(caller, given_up),
+                                                        &compiler);
     }
     // Tool calls are model markup: the Frontend renders it as a structural tag after every strict
     // argument schema passed the same support policy as a response_format schema.
     std::vector<ToolCallConstraintTool> tools = spec.tools;
     for (ToolCallConstraintTool& tool : tools) {
         if (!tool.strict) { continue; }
-        const nlohmann::ordered_json schema =
-            nlohmann::ordered_json::parse(tool.parameters_json, nullptr, false);
+        const nlohmann::ordered_json schema = text::parse_ordered_json(tool.parameters_json);
         if (schema.is_discarded() || !schema.is_object()) {
             throw OutputConstraintError("invalid_schema", "tool '" + tool.name +
                                                               "' parameters are not a JSON object");
@@ -630,7 +641,8 @@ Engine::compile_output_constraint(const OutputConstraintSpec& spec) const {
     } catch (const std::invalid_argument& error) {
         throw OutputConstraintError("invalid_tool_constraint", error.what());
     }
-    return std::make_shared<const OutputConstraint>(compiler.compile(rendered), &compiler);
+    return std::make_shared<const OutputConstraint>(compiler.compile(rendered, given_up),
+                                                    &compiler);
 }
 
 GenerationHandle Engine::submit(PreparedPrompt prompt, RequestOptions options,

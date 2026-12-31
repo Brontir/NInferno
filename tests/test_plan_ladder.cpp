@@ -9,6 +9,7 @@
 #include "runtime/engine/kv_capacity.h"
 #include "core/device_class.h"
 #include "runtime/engine/plan_ladder.h"
+#include "runtime/engine/quant_rule.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -465,6 +466,25 @@ int check_moves_down_from_its_rung() {
     return failures;
 }
 
+// What a round's speed may cost of the memory: nothing of the rung, or a sixteenth.
+int gives_a_little() {
+    const PlanRung top{.max_context = 262144, .kv_pages = 4096};
+    const PlanRung less{.max_context = 250048, .kv_pages = 3907};
+    PlanRung last = less;
+    last.survival = true;
+    int failures  = 0;
+    failures +=
+        check(rt::plan_gives(3 * kGiB, 8 * kGiB, &top, &top), "a rung that stays gives any");
+    failures += check(rt::plan_gives(kGiB / 2, 8 * kGiB, &top, &less) &&
+                          !rt::plan_gives(kGiB / 2 + 1, 8 * kGiB, &top, &less),
+                      "a rung steps down for a sixteenth and no more");
+    failures += check(!rt::plan_gives(kMiB, 8 * kGiB, &top, &last), "no step into survival");
+    failures += check(!rt::plan_gives(kMiB, 8 * kGiB, &top, nullptr) &&
+                          !rt::plan_gives(kMiB, 8 * kGiB, nullptr, nullptr),
+                      "nothing given where nothing fits");
+    return failures;
+}
+
 // The Engine's sequence (model_instance.cpp): select on the free memory after the weights, hold
 // the graphs from the start on a WarmUp admission (plan_graphs_held), then the warm-up loop's
 // first check (plan_warm_up_check) after the prefill-width probe took its 6-40 MiB, and again
@@ -623,6 +643,97 @@ int pins() {
     all.states_pinned    = 1;
     all.chunk_pinned     = true;
     failures += check(rt::plan_ladder(all).size() == 1, "every axis pinned: one rung");
+    return failures;
+}
+
+// #2229: a model with sliding rings, 17 pages a whole one. They stay whole while the context is the
+// useful one, then give way to it, and to the floor.
+int rings() {
+    int failures                        = 0;
+    PlanLadderInputs in                 = automatic(262144, 8);
+    in.states_minimum                   = 0;
+    const std::vector<PlanRung> without = rt::plan_ladder(in);
+    in.whole_ring_pages                 = 17;
+    in.drafts                           = true;
+    const std::vector<PlanRung> ladder  = rt::plan_ladder(in);
+    std::vector<PlanRung>
+        others; // the rungs that step no ring, as a plan without the axis has them
+    bool order = true, whole = true;
+    for (std::size_t i = 0; i < ladder.size(); ++i) {
+        const PlanRung& r           = ladder[i];
+        const std::uint32_t pages   = r.ring_pages != 0 ? r.ring_pages : 17;
+        const std::uint32_t context = r.max_context;
+        whole =
+            whole && (pages == 17 || context < rt::kPlanUsefulContext || r.step == PlanStep::Rings);
+        order =
+            order && (context <= 8192 || pages >= rt::kPlanRingPages) &&
+            (context >= rt::kPlanUsefulContext || context <= 8192 || pages == rt::kPlanRingPages);
+        if (r.step == PlanStep::Rings) {
+            const std::uint32_t before = ladder[i - 1].ring_pages;
+            order                      = order && pages + 1 == (before != 0 ? before : 17U) &&
+                    context == ladder[i - 1].max_context && !r.survival;
+            continue;
+        }
+        others.push_back(r);
+        others.back().ring_pages = 0;
+    }
+    failures += check(whole, "the rings are whole while the context is the useful one");
+    failures += check(order && ladder.back().ring_pages == rt::kPlanFewestRingPages,
+                      "they step a page at a time, to twelve before the context and to five at its "
+                      "floor");
+    failures += check(others == without, "the other axes step as without rings");
+
+    // Plain decode shortens its context to 16K before its rings.
+    in.drafts                         = false;
+    const std::vector<PlanRung> plain = rt::plan_ladder(in);
+    const auto first_step             = std::find_if(plain.begin(), plain.end(),
+                                                     [](const PlanRung& r) { return r.ring_pages != 0; });
+    failures += check(plain.size() == ladder.size() && first_step != plain.end() &&
+                          first_step->max_context == rt::kPlanSteppedContext,
+                      "without a drafter the rings are whole down to 16K of context");
+    in.drafts = true;
+
+    // A dense model's chunk goes to 512 before the first of them, and nothing else moves.
+    in.dense                          = true;
+    const std::vector<PlanRung> dense = rt::plan_ladder(in);
+    const auto halved                 = std::find_if(dense.begin(), dense.end(),
+                                                     [](const PlanRung& r) { return r.prefill_chunk == 512; });
+    failures +=
+        check(halved != dense.end() && halved->step == PlanStep::Chunk && !halved->survival &&
+                  halved->ring_pages == 0 && halved->max_context >= rt::kPlanUsefulContext &&
+                  std::next(halved)->ring_pages == 16 && dense.size() == ladder.size(),
+              "a dense model's chunk gives way before its rings");
+    in.dense = false;
+
+    in.ring_pages_pinned               = 9;
+    const std::vector<PlanRung> pinned = rt::plan_ladder(in);
+    failures += check(pinned.size() == without.size() &&
+                          std::all_of(pinned.begin(), pinned.end(),
+                                      [](const PlanRung& r) { return r.ring_pages == 9; }),
+                      "--ring-pages pins them");
+    // A context asked for: where it would step, the rings do.
+    in.ring_pages_pinned              = 0;
+    in.context_ceiling                = 65536;
+    in.context_pinned                 = true;
+    const std::vector<PlanRung> asked = rt::plan_ladder(in);
+    const auto first                  = std::find_if(asked.begin(), asked.end(),
+                                                     [](const PlanRung& r) { return r.step == PlanStep::Rings; });
+    failures += check(first != asked.end() && first->kv_pages == 1024 &&
+                          first->cached_states == 0 && asked.back().survival &&
+                          asked.back().ring_pages == 5 && asked.back().max_context == 65536,
+                      "a pinned context takes the rings' room before it survives");
+    failures += check(
+        rt::describe_plan_rung(asked.back(), 8).ends_with("sliding rings of 320 tokens a request"),
+        "a rung says what its rings hold");
+    failures += check(
+        rt::describe_ring_share(12, 17, 8, 0)
+                .starts_with(
+                    "6,144 tokens for 8 requests: 1,088 each for up to 5 at once, 768 each "
+                    "for all; ") &&
+            rt::describe_ring_share(1, 17, 2, 0)
+                .starts_with("1,088 tokens for 2 requests: 1,088 each for up to 1 at once, 544 "
+                             "each for all; "),
+        "a start says what the requests' rings hold together");
     return failures;
 }
 
@@ -1206,9 +1317,9 @@ int scenarios() {
 
 int main() {
     int failures = scaled_grid() + ladder_shape() + bytes_never_grow() + selection() +
-                   check_moves_down_from_its_rung() + select_then_check_pass_zero() + pins() +
-                   widest_chunk() + narrowed_chunk() + content_monotone_in_free_memory() +
-                   scenarios();
+                   check_moves_down_from_its_rung() + gives_a_little() +
+                   select_then_check_pass_zero() + pins() + rings() + widest_chunk() +
+                   narrowed_chunk() + content_monotone_in_free_memory() + scenarios();
     if (failures == 0) { std::cout << "plan ladder OK\n"; }
     return failures == 0 ? 0 : 1;
 }

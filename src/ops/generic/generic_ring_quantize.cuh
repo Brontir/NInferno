@@ -301,8 +301,8 @@ __device__ __forceinline__ void put_wide_sum(int group, int sum, int mins, std::
     of[mins + group] = bf16_bits(rest);
 }
 
-// 16 bits: the same. The threads of a pair of blocks exchange words, so that each writes whole
-// chunks.
+// 16 bits: the same, of a pass of the tile or of several, whose planes follow one another. The
+// threads of a pair of blocks exchange words, so that each writes whole chunks.
 template <int Threads = kRingQuantizeThreads>
 __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv_bfloat16* x,
                                                                       int ldx, int k, int tokens,
@@ -320,10 +320,12 @@ __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv
     for (int i = task; i < parts; i += gridDim.x * Threads) out.parts[i] = missing_words();
     const auto q    = quantize_wide_block<32>(in);
     const int stage = b >> 3, block = b & 7;
-    if (own && block == 0) {
-        out.scales[static_cast<std::size_t>(stage) * (columns / 2) + token] =
-            __int_as_float(q.scale);
-    }
+    // The token's pass and its place there. The codes of a pass follow those of the one before it
+    // column by column, the scales and the sums stage by stage.
+    const int each = columns / 2, pass = token / each, mine_of = token - pass * each;
+    const auto stage_of = static_cast<std::size_t>(pass) * static_cast<unsigned>(k / kRingStageK) +
+                          static_cast<unsigned>(stage);
+    if (own && block == 0) out.scales[stage_of * each + mine_of] = __int_as_float(q.scale);
     const BlockPlace at = place_of(layout.pair, block);
 #pragma unroll
     for (int plane = 0; plane < 2; ++plane) {
@@ -343,11 +345,138 @@ __global__ __launch_bounds__(Threads) void ring_quantize_exact_kernel(const __nv
             if (own) to[i] = make_uint4(first.x, first.y, second.x, second.y);
         }
         if (!own) continue;
-        auto* of =
-            out.sums + (static_cast<std::size_t>(stage) * columns + column) * 2 * layout.mins;
+        auto* of = out.sums + (stage_of * columns + 2 * mine_of + plane) * 2 * layout.mins;
         group_sums(q.sums[plane], block, layout.mins,
                    [&](int group, int sum) { put_wide_sum(group, sum, layout.mins, of); });
     }
+}
+
+// The tile's grid already needs one thread per four uint4 sentinels. With at
+// least one sentinel per input value the activation occupies at most half
+// those threads, even when four lanes quantize each block. Keep the same grid.
+[[nodiscard]] constexpr bool packet_fits(int k, int tokens, int parts) {
+    return static_cast<long long>(k) * tokens <= parts;
+}
+
+// One 16-byte input packet per lane. Two words per packet go to the
+// existing MMA layout. For order zero the low and high words of a chunk
+// come from different packets, so exchange them within the four lanes.
+template <int Threads, bool Linear>
+__global__ __launch_bounds__(Threads) void ring_packet_kernel(const __nv_bfloat16* x, int ldx,
+                                                              int k, int tokens, int columns,
+                                                              ActivationLayout layout,
+                                                              Activation out, int parts) {
+    wait_for_producer();
+    release_dependents();
+    const int threads = Linear ? static_cast<int>(blockDim.x) : Threads;
+    const int task    = static_cast<int>(blockIdx.x) * threads + threadIdx.x;
+    const int blocks  = k / 32;
+    const int id = task / 4, lane = task % 4;
+    const bool own  = id < blocks * tokens;
+    const int token = id / blocks, b = id - token * blocks;
+    uint4 packet[1]{};
+    if (own) {
+        const auto* src = x + (Linear ? static_cast<std::size_t>(id) * 32
+                                      : static_cast<std::size_t>(token) * ldx + b * 32);
+        packet[0]       = reinterpret_cast<const uint4*>(src)[lane];
+    }
+    for (int i = task; i < parts; i += gridDim.x * threads) out.parts[i] = missing_words();
+    if (!own) return;
+
+    // K is a multiple of 256. Every warp doing the exchange is complete.
+    float v[8], magnitude[8];
+    values_of(packet, v);
+#pragma unroll
+    for (int j = 0; j < 8; ++j) magnitude[j] = fabsf(v[j]);
+#pragma unroll
+    for (int step = 4; step; step /= 2) {
+#pragma unroll
+        for (int j = 0; j < step; ++j) { magnitude[j] = fmaxf(magnitude[j], magnitude[j + step]); }
+    }
+    float largest       = fmaxf(magnitude[0], 0.0F);
+    largest             = fmaxf(largest, __shfl_xor_sync(0xffffffffU, largest, 1));
+    largest             = fmaxf(largest, __shfl_xor_sync(0xffffffffU, largest, 2));
+    const float inverse = largest > 0.0F ? 127.0F / largest : 0.0F;
+    const float scale   = largest / 127.0F;
+    unsigned words[2], sum = 0;
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        unsigned q[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            q[j] = code_bits(v[4 * i + j], inverse);
+            if constexpr (!Linear) sum += q[j];
+        }
+        words[i] = bytes_of(q, 0);
+    }
+    const int stage = b >> 3, block = b & 7;
+    if constexpr (Linear) {
+        // With consecutive rows, adjacent pairs and natural word order,
+        // two consecutive blocks own one interleaved 64-byte strip.
+        auto* to = out.codes + static_cast<std::size_t>(id >> 1) * 64 + (id & 1) * 8 + lane * 16;
+        *reinterpret_cast<uint2*>(to) = make_uint2(words[0], words[1]);
+        if (lane == 0) out.scales[static_cast<std::size_t>(b) * columns + token] = scale;
+        return;
+    }
+    const BlockPlace at = place_of(layout.pair, block);
+    auto* to            = out.codes + static_cast<std::size_t>(token) * k + stage * kRingStageK +
+               at.chunk * 16 + at.second * 8 + lane * 16;
+    uint2 value = make_uint2(words[0], words[1]);
+    if (layout.order != 1) {
+        const unsigned a  = __shfl_sync(0xffffffffU, words[0], lane / 2, 4);
+        const unsigned b1 = __shfl_sync(0xffffffffU, words[1], lane / 2, 4);
+        const unsigned c  = __shfl_sync(0xffffffffU, words[0], lane / 2 + 2, 4);
+        const unsigned d  = __shfl_sync(0xffffffffU, words[1], lane / 2 + 2, 4);
+        value             = (lane & 1) ? make_uint2(b1, d) : make_uint2(a, c);
+    }
+    *reinterpret_cast<uint2*>(to) = value;
+    if (lane == 0) out.scales[static_cast<std::size_t>(b) * columns + token] = scale;
+    if (layout.mins == 0) return;
+
+    // As in quantize_block, the unsigned sum includes one rounding
+    // constant per value. Remove sixteen from each half before group_sums.
+    sum += __shfl_xor_sync(0xffffffffU, sum, 1);
+    const unsigned other = __shfl_xor_sync(0xffffffffU, sum, 2);
+    if (lane != 0) return;
+    const int halves[2] = {static_cast<int>(sum - 16U * kRoundBits),
+                           static_cast<int>(other - 16U * kRoundBits)};
+    group_sums(halves, block, layout.mins, [&](int group, int total) {
+        auto* of = out.sums + (static_cast<std::size_t>(stage) * columns + token) * 2 * layout.mins;
+        const SumParts p        = sum_parts(scale, total);
+        of[group]               = p.first;
+        of[layout.mins + group] = p.rest;
+    });
+}
+
+// Keep the PDL launch and the host-oracle test on the same grid.
+struct Quantizer {
+    decltype(&ring_quantize_kernel<>) kernel;
+    int ctas, threads;
+};
+
+inline Quantizer quantizer(int planes, int ldx, int k, int tokens, int parts,
+                           ActivationLayout layout, int sms) {
+    constexpr int threads = kRingQuantizeThreads;
+    const int ctas        = ring_quantizer_ctas(k, tokens, parts);
+    if (planes != 1) return {ring_quantize_exact_kernel<>, ctas, threads};
+    // A block of four warps at a time. Spread the input over the SMs,
+    // keeping the active input lanes in a single CTA per SM. A few
+    // extra blocks may clear signals only. Twelve warps use at most
+    // a quarter of the resident threads on the supported architectures.
+    constexpr int unit = 128, limit = 3 * unit;
+    const int lanes = k / 8 * tokens;
+    if (ldx == k && layout.pair == 1 && layout.order == 1 && layout.mins == 0 &&
+        lanes <= limit * sms) {
+        const int wide = lanes <= unit * sms ? unit : (lanes <= 2 * unit * sms ? 2 * unit : limit);
+        const int signals = (parts + 3) / 4;
+        const int count   = lanes > signals ? lanes : signals;
+        return {ring_packet_kernel<limit, true>, (count + wide - 1) / wide, wide};
+    }
+    // With exchange and sum work, keep the input within two small
+    // blocks per SM, and within half the signal grid.
+    if (lanes <= 2 * threads * sms && packet_fits(k, tokens, parts))
+        return {ring_packet_kernel<threads, false>, ctas, threads};
+    return {ring_quantize_kernel<>, ctas, threads};
 }
 
 } // namespace ninferno::ops::detail::generic::ring

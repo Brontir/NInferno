@@ -57,6 +57,7 @@ struct GgufTensorTable {
     std::vector<runtime::PlanExpertLayers> expert_layers;
     // Its routed layers' bytes in layer order (PlanModelFacts::routed_layer_bytes).
     std::vector<std::uint64_t> routed_layer_bytes;
+    std::uint64_t own_scale_bytes = 0; // PlanModelFacts::own_scale_bytes
     // Its routed banks' prefill GEMM (PlanModelFacts::expert_prefill, _int8, _assumed; #769):
     // likewise its own only, whatever its bytes (Unknown: the MoE rows price the whole).
     runtime::ExpertPrefill expert_prefill      = runtime::ExpertPrefill::Unknown;

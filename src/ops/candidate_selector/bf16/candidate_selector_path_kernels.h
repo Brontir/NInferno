@@ -7,8 +7,8 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
                                     const Tensor& anchors,
                                     const SelectorCodebook& predecessor_codebook,
                                     const SelectorCodebook& successor_codebook,
-                                    const Tensor& base_positions,
-                                    const SamplingConfig* configs, Tensor& drafts,
-                                    Tensor& proposal_q, const SelectorWorkspace& workspace,
-                                    cudaStream_t stream);
+                                    const Tensor& base_positions, const SamplingConfig* configs,
+                                    Tensor& drafts, Tensor& proposal_q,
+                                    const SelectorWorkspace& workspace, float softcap,
+                                    cudaStream_t stream, std::optional<SelectorNoise> noise);
 }

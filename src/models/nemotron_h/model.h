@@ -7,6 +7,7 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "models/common/expert_offload.h"
 #include "models/nemotron_h/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -18,7 +19,6 @@
 
 namespace ninferno::models {
 struct ArtifactBacking; // models/common/loading.h
-class ExpertCache;      // models/common/expert_cache.h
 } // namespace ninferno::models
 
 namespace ninferno::artifact {
@@ -80,8 +80,8 @@ struct MlpWeights {
 // The shortcut MoE of a block: the router reads norm(read(streams)) before the mixer writes; the
 // routed experts run in the latent (latent_down, then the MoE Op over `latent` values, then
 // latent_norm and latent_up); the shared expert reads the ffn port after the mixer. moe.router is
-// the identity over the router logits laid in the latent's first rows (Model::identity_router_):
-// the real router is `gate`, applied to the 3072-wide routed input outside the Op.
+// an identity matrix retained for the MoE geometry and plan (Model::identity_router_).
+// The Op takes precomputed scores from the gate applied to the 3072-wide routed input.
 struct ShortcutMoe {
     Tensor read;     // FP32 [streams]
     Tensor norm;     // BF16 [H]
@@ -139,17 +139,6 @@ struct Weights {
 };
 
 enum class ActivationProfile : std::uint8_t { Artifact, A16 };
-
-// Expert offload (models/common/expert_cache.h): the routed experts in mapped pinned host memory
-// and a Device cache of `cache_mib` (NemoChonk; as gemma4::ExpertOffloadLoad).
-struct ExpertOffloadLoad {
-    bool mapped             = false;
-    std::uint32_t cache_mib = 0;
-    bool cpu                = false;
-    // The last file_layers routed layers (the MTP head's last) stay in the artifact's file: the
-    // host could not pin them (LoadOptions::expert_file_layers, #1574).
-    std::uint32_t file_layers = 0;
-};
 
 class Model {
 public:

@@ -137,6 +137,7 @@ nlohmann::json pair_json(const MeasuredPair& pair) {
              {"engine", pair.engine},       {"target_bits", pair.target_bits},
              {"generation", pair.generation}, {"tune", to_json(pair.tune)}};
     if (!pair.drafters.empty()) { out["drafters"] = pair.drafters; }
+    if (!pair.answers_for.empty()) { out["answers_for"] = pair.answers_for; }
     if (pair.round_facts) { out["round_facts"] = round_facts_json(*pair.round_facts); }
     if (pair.lab_board != 0) {
         char id[16];
@@ -157,6 +158,9 @@ MeasuredPair parse_pair(const nlohmann::json& doc) {
         out.tune        = profile_from_json(doc.at("tune"));
         if (const auto it = doc.find("drafters"); it != doc.end()) {
             out.drafters = it->get<std::map<std::string, std::string>>();
+        }
+        if (const auto it = doc.find("answers_for"); it != doc.end()) {
+            out.answers_for = it->get<std::map<std::string, std::string>>();
         }
         if (const auto it = doc.find("round_facts"); it != doc.end()) {
             out.round_facts = parse_round_facts(*it);
@@ -277,6 +281,26 @@ std::vector<double> side_prices(const StepPrices& prices, const SpecConfig& conf
     return over;
 }
 
+// An entry of Profile::stopped_price: empty where a round has no price.
+std::vector<std::vector<double>> stopped_prices(const StepPrices& prices, const SpecConfig& config,
+                                                const ProposalRows& rows) {
+    std::vector<std::vector<double>> out;
+    const auto whole = prices.round(config, rows);
+    if (!whole) { return out; }
+    SpecConfig chain = config;
+    for (chain.k = 1; chain.k <= kMostStoppedDrafts; ++chain.k) {
+        std::vector<double> over;
+        for (std::int32_t sides = 0; chain.k + sides <= kMostRowDrafts; ++sides) {
+            const auto round = prices.round(chain, rows, 1, sides);
+            if (!round) { break; }
+            over.push_back(*round / *whole);
+        }
+        if (over.empty()) { break; }
+        out.push_back(std::move(over));
+    }
+    return out;
+}
+
 // Every configuration `tune` measured, priced by `prices`. `head_rows`: the proposal head of the
 // artifact that runs (nullptr: none known, the tune's own for a "+head" configuration and the full
 // head for any other, as spec-tune drafts).
@@ -381,6 +405,8 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
     p.joint_scale.clear();
     p.round_price_one.clear();
     p.side_price.clear();
+    p.next_draft.clear();
+    p.stopped_price.clear();
     p.plain_step_scale.clear();
     const auto one_step = prices.plain();
     if (!one_step) { return; }
@@ -435,6 +461,18 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
                 continue;
             }
             p.joint_scale[label]     = std::move(by_streams);
+            if (config.mode == Mode::Mtp) {
+                SpecConfig longer = config;
+                ++longer.k;
+                for (std::int32_t streams = 1; streams <= kPricedStreams; ++streams) {
+                    const auto own  = prices.round(config, rows, streams);
+                    const auto next = prices.round(longer, rows, streams);
+                    if (own && next) { p.next_draft[label][streams] = *next / *own - 1.0; }
+                }
+                if (auto stopped = stopped_prices(prices, config, rows); !stopped.empty()) {
+                    p.stopped_price[label] = std::move(stopped);
+                }
+            }
             p.round_price_one[label] = *one;
         }
     }
@@ -767,7 +805,7 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         std::vector<double> gains;
         for (const LoadEntry& e : entries) {
             const auto gain = gain_under(e, bound, streams);
-            if (!gain || *gain <= std::max(1.0, p.load_min_gain)) { return std::vector<double>{}; }
+            if (!gain || *gain <= 1) { return std::vector<double>{}; }
             gains.push_back(*gain);
         }
         std::sort(gains.begin(), gains.end());
@@ -871,6 +909,8 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         profile.joint_scale.clear();
         profile.round_price_one.clear();
         profile.side_price.clear();
+        profile.next_draft.clear();
+        profile.stopped_price.clear();
         profile.plain_step_scale.clear();
         set_unpriced_load(profile);
         return;
@@ -880,6 +920,8 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.round_price_one  = std::move(runnable.round_price_one);
     profile.side_price       = std::move(runnable.side_price);
+    profile.next_draft       = std::move(runnable.next_draft);
+    profile.stopped_price    = std::move(runnable.stopped_price);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
     profile.load_basis       = "facts";
 }
@@ -1150,6 +1192,19 @@ struct PairQuery {
     std::set<Mode> modes;
 };
 
+// Whether the pair's record of `kind` is one of the drafter `id` (repo@revision): it was measured
+// with it, or answers for it (MeasuredPair::answers_for). nullopt: the pair names no drafter of the
+// kind (built into the target, or not recorded).
+std::optional<bool> records_drafter(const MeasuredPair& pair, const std::string& kind,
+                                    std::string_view id) {
+    const auto measured = pair.drafters.find(kind);
+    if (measured == pair.drafters.end()) { return std::nullopt; }
+    const HubRevision asked = HubRevision::parse(id);
+    if (HubRevision::parse(measured->second).same_as(asked)) { return true; }
+    const auto stands = pair.answers_for.find(kind);
+    return stands != pair.answers_for.end() && HubRevision::parse(stands->second).same_as(asked);
+}
+
 // A pair's measurements over the drafters the query's target carries only: nullopt where another
 // engine measured it, or other drafters only.
 std::optional<MeasuredPair> carried_of(const MeasuredPair& pair, const PairQuery& query) {
@@ -1158,11 +1213,7 @@ std::optional<MeasuredPair> carried_of(const MeasuredPair& pair, const PairQuery
     // A kind measured with another drafter than the one attached: not measured for it.
     std::set<Mode> carried = query.modes;
     for (const auto& [kind, id] : query.attached) {
-        const auto measured = p.drafters.find(kind);
-        if (measured == p.drafters.end() ||
-            HubRevision::parse(measured->second).same_as(HubRevision::parse(id))) {
-            continue;
-        }
+        if (records_drafter(p, kind, id).value_or(true)) { continue; }
         if (const auto mode = drafter_kind_mode(kind)) { carried.erase(*mode); }
     }
     std::erase_if(p.tune.measurements, [&](const Measurement& m) {
@@ -1306,9 +1357,7 @@ std::optional<RoundFacts> group_facts(const std::vector<const MeasuredPair*>& gr
     const auto attached = query.attached.find(kind);
     if (!facts || attached == query.attached.end()) { return facts; }
     for (const auto* pair : group) {
-        const auto drafted = pair->drafters.find(kind);
-        if (pair->round_facts && drafted != pair->drafters.end() &&
-            HubRevision::parse(drafted->second).same_as(HubRevision::parse(attached->second))) {
+        if (pair->round_facts && records_drafter(*pair, kind, attached->second).value_or(false)) {
             return facts_beside(*facts, *pair->round_facts);
         }
     }

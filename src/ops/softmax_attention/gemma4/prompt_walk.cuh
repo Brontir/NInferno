@@ -66,7 +66,7 @@ namespace detail {
 // nothing.
 __device__ __forceinline__ void gemma4_copy16(unsigned to, const void* from, int bytes) {
 #if NINFERNO_HAS_CP_ASYNC
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
+    asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16, %2;\n"
                  :
                  : "r"(to), "l"(from), "r"(bytes));
 #endif
@@ -355,7 +355,7 @@ struct Gemma4PromptWalk {
         Gemma4PromptRow row;
         row.own  = !Shape::Cuts && key >= own_from;
         row.seen = key >= seen_lo && key <= seen_hi;
-        if (table != nullptr) {
+        if (table != nullptr && (Step || !row.own)) {
             // The table may end with the call's keys; a prompt's tiles do not cross a page.
             row.at = plane + static_cast<unsigned>(
                                  gemma4_kv_page_slot(table, Step ? min(key, seen_hi) : key));

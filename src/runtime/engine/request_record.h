@@ -111,8 +111,8 @@ struct RequestRecord {
     using OutputSession  = typename ModelContract::OutputSession;
     using BasePlan       = typename ModelContract::RequestBasePlan;
     using SequenceHandle = typename ModelContract::SequenceHandle;
-    using StreamEvent =
-        std::variant<GenerationTimingObservation, OutputDelta, std::vector<GeneratedLogprob>>;
+    using StreamEvent    = std::variant<GenerationTimingObservation, OutputDelta,
+                                        std::vector<GeneratedLogprob>, ToolCallDelta>;
 
     RequestRecord(std::uint64_t request_identity, std::uint64_t publication_sequence,
                   PreparedPrompt input, OutputSession output_session, PromptSummary summary,
@@ -170,6 +170,7 @@ struct RequestRecord {
     std::optional<BeginSummary> admitted_begin;
     std::optional<BeginSummary> begin;
     std::vector<TokenId> generated;
+    std::uint32_t injected = 0; // of `generated`: committed by the Engine without a decode
     // Aligned with `generated` when the request asked (options.execution.sampling.logprobs >= 0);
     // a stream has published the first published_logprobs.
     std::vector<GeneratedLogprob> logprobs;
@@ -191,13 +192,18 @@ struct RequestRecord {
     std::optional<PreparedPrompt> preempt_source;
     // Preempted and queued again to resume its answer: its start, stream and queue wait stand.
     bool resumed = false;
+    std::uint32_t preemptions = 0;
     // Slot releases counted when it was preempted: it resumes after another request has left.
     std::uint64_t resume_after_releases = 0;
     EngineRequestState post_capture_state = EngineRequestState::Prefill;
     std::optional<FinishReason> terminal_reason;
+    // Reading its output threw (EngineCore::read_output): the request ends with this, and its
+    // OutputSession is not touched again.
+    std::exception_ptr output_error;
 
     std::optional<BasePlan> base_plan;
     std::uint64_t remaining_service_work = 0;
+    std::uint64_t beside_answers_ns      = 0; // its prefill units' time beside decoding requests
     std::uint64_t backfill_epoch         = 0;
     BackfillClass backfill_class         = BackfillClass::None;
     std::uint32_t computed_prompt_tokens = 0;

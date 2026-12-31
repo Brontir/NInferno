@@ -127,10 +127,15 @@ struct MtpBatchContext {
     // window and one with side drafts verify more drafts than the drafter proposes).
     std::uint32_t draft_depth = 0;
     // The engine's rounds verify side drafts (SpeculativeOptions::side_draft_tokens): the round
-    // accepts them, and its drafter reports each step's best tokens.
+    // accepts them.
     bool side_drafts = false;
     // One row's copy alone (detail::LaunchWindowShape::alone): a chain without side drafts.
     bool alone = false;
+    // The drafter reports each step's best tokens and their chances.
+    bool draft_choices = false;
+    // The least chance a chain goes on at, to draft_depth (SpeculativeOptions::sure_chains); 0:
+    // every chain is as deep as that.
+    float chain_floor = 0.0F;
 
     [[nodiscard]] bool verifies_sides() const noexcept { return side_drafts && !alone; }
 };
@@ -182,8 +187,6 @@ struct TargetVerifyFrameView {
     Tensor target_tokens;
     Tensor drafts;
     Tensor current_extents;
-    Tensor candidate_ids;
-    Tensor proposal_q;
     Tensor frontiers;
     Tensor anchors;
     Tensor licensed_tokens;
@@ -197,6 +200,17 @@ struct TargetVerifyFrameView {
     // id, hidden, keys and values then stand in its own place, as a chain's would.
     const ops::SpeculativeSideDrafts* side_drafts = nullptr;
     Tensor chain_columns;
+};
+
+// A verify round's rows as its frame still holds them in the round's tail.
+struct VerifiedRows {
+    Tensor ids;
+    Tensor cache_positions;
+    Tensor rope_positions;
+    Tensor valid_columns;
+    Tensor text_kv_table_rows;
+    Tensor mtp_kv_table_rows; // empty: no MTP round
+    Tensor state_destination_slots;
 };
 
 void configure_text_card(TextContext& card, const ExecutionCore& execution,

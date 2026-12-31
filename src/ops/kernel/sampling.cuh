@@ -94,19 +94,12 @@ __launch_bounds__(kSamplerBlock) __global__
                                             cand_val, cand_idx, prob, &n_support);
     }
 
+    if (tid >= 32) { return; }
+    const int rank =
+        sampling_draw_rank(cand_idx, prob, n_support, cfg, logical_positions[row], purpose);
     if (tid != 0) { return; }
-    const int support = n_support;
-    const float u     = sampling_uniform(cfg.seed, logical_positions[row], purpose, 0u);
-    float acc         = 0.0f;
-    int picked        = cand_idx[support - 1];
-    for (int j = 0; j < support; ++j) {
-        acc += prob[j]; // prob is normalized: goal == u
-        if (u < acc) {
-            picked = cand_idx[j];
-            break;
-        }
-    }
-    out[row] = picked;
+    const int picked = cand_idx[rank];
+    out[row]         = picked;
     if (cfg.token_counts != nullptr) { atomicAdd(&cfg.token_counts[picked], 1); }
 }
 
@@ -145,7 +138,7 @@ __launch_bounds__(kSamplerBlock) __global__
                 raw_keys[item]    = sampling_bf16_tile_sort_key(ranked, local);
             }
         }
-        if (greedy) {
+        if (cap == 1) {
             const unsigned int best =
                 sampling_tile_max(max(raw_keys[0], raw_keys[1]), topk_storage.bf16);
             if (threadIdx.x == 0) {
@@ -164,7 +157,7 @@ __launch_bounds__(kSamplerBlock) __global__
         stage = mask_stage;
     }
     sampling_adjusted_tile_keys(logits + base, token_domain, tile_start, cfg, stage, keys);
-    if (greedy) {
+    if (cap == 1) {
         unsigned long long best = keys[0];
 #pragma unroll
         for (int item = 1; item < kSamplerItemsPerThread; ++item) {
@@ -250,19 +243,12 @@ __launch_bounds__(kSamplerGroupBlock) __global__ void sampling_group_finalize_sa
     __syncthreads();
 
     sampling_normalize_support(cfg, cand_val, cand_idx, prob, &n_support, cap);
+    if (tid >= 32) { return; }
+    const int rank =
+        sampling_draw_rank(cand_idx, prob, n_support, cfg, logical_positions[col], purpose);
     if (tid == 0) {
-        const int support = n_support;
-        const float u     = sampling_uniform(cfg.seed, logical_positions[col], purpose, 0u);
-        float acc         = 0.0f;
-        int picked        = cand_idx[support - 1];
-        for (int j = 0; j < support; ++j) {
-            acc += prob[j];
-            if (u < acc) {
-                picked = cand_idx[j];
-                break;
-            }
-        }
-        out[col] = picked;
+        const int picked = cand_idx[rank];
+        out[col]         = picked;
         if (cfg.token_counts != nullptr) { atomicAdd(&cfg.token_counts[picked], 1); }
         workspace.group_done[col] = 0;
     }

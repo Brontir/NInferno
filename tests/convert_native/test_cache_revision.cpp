@@ -87,6 +87,86 @@ void gguf_of(const std::filesystem::path& path, const std::string& architecture)
                static_cast<std::streamsize>(bytes.size()));
 }
 
+// Revision 14: Inkling 2's experts requantized from NVFP4, made without their scales.
+void inkling2_scales(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, const std::string& gate_up,
+                          const std::string& down, bool gguf, const std::string& type) {
+        const auto path = dir / ("inkling-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": ")" << type << R"("}}}, )"
+            << (gguf ? R"("gguf": {}, )" : "")
+            << R"("methods": [{"parameters": ["text/layers/0/moe/experts/0/gate_up"], "format": ")"
+            << gate_up << R"("}, {"parameters": ["text/layers/0/moe/experts/0/down"], "format": ")"
+            << down << R"("}]})";
+        return path;
+    };
+    const std::string inkling = "inkling2_text";
+    check(!cache_current(made("iq3", 13, "ggml_iq2_xxs", "nvfp4", true, inkling)),
+          "Inkling 2's IQ3 file made without its scales is converted again");
+    check(!cache_current(made("iq2", 13, "ggml_iq1_s", "ggml_q2_0", true, inkling)),
+          "and its IQ2 file");
+    check(cache_current(made("q4", 13, "nvfp4", "nvfp4", true, inkling)),
+          "its Q4 file, whose experts are NVFP4, is current");
+    check(cache_current(made("hf", 13, "q8_g32_fp16", "q8_g32_fp16", false, inkling)),
+          "one not from a GGUF is current");
+    check(cache_current(made("now", kCacheRevision, "ggml_iq2_xxs", "nvfp4", true, inkling)),
+          "one made at this revision is current");
+    check(cache_current(made("other", 13, "ggml_iq2_xxs", "nvfp4", true, "gemma4_text")),
+          "another model's is current");
+}
+
+// Revision 15: experts whose gates and ups have two formats, stored a matrix at a time.
+void experts_apart(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, const std::string& gates,
+                          bool gguf = true) {
+        const auto path = dir / ("experts-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": "qwen3_5_moe_text"}}}, )"
+            << (gguf ? R"("gguf": {}, )" : "") << R"("methods": [{"parameters": [)" << gates
+            << R"(], "format": "ggml_iq2_xxs"}]})";
+        return path;
+    };
+    const std::string gate = R"("text/layers/3/moe/experts/0/gate")";
+    const std::string bank = gate + R"(, "text/layers/3/moe/experts/0/up")";
+    check(!cache_current(made("apart", 14, gate)),
+          "experts a matrix at a time are converted again");
+    check(cache_current(made("bank", 14, bank)), "experts in one bank are current");
+    check(cache_current(made("hf", 14, gate, false)), "so are a checkpoint's");
+    check(cache_current(made("now", kCacheRevision, gate)), "and those of this revision");
+}
+
+// Revision 16: Gemma 4 12B from a GGUF, made without its suppress_tokens.
+void gemma4_suppressed(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, int layers, int hidden,
+                          bool gguf) {
+        const auto path = dir / ("gemma-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": "gemma4_text", )"
+            << R"("num_hidden_layers": )" << layers << R"(, "hidden_size": )" << hidden << "}}}, "
+            << (gguf ? R"("gguf": {}, )" : "") << R"("methods": []})";
+        return path;
+    };
+    check(!cache_current(made("12b", 14, 48, 3840, true)),
+          "Gemma 4 12B from a GGUF, made without its suppressed tokens, is converted again");
+    check(cache_current(made("12b-hf", 14, 48, 3840, false)),
+          "one from a safetensors checkpoint has them and is current");
+    check(cache_current(made("31b", 14, 60, 5376, true)), "another Gemma 4 is current");
+    check(cache_current(made("now", kCacheRevision, 48, 3840, true)),
+          "one made at this revision is current");
+}
+
 std::string stamp_text(const std::filesystem::path& artifact) {
     std::ifstream in(artifact.string() + ".revision");
     std::string line;
@@ -274,6 +354,9 @@ int main() {
     using ninferno::convert::cache_current;
     using ninferno::convert::cached_revision;
     using ninferno::convert::kCacheRevision;
+    inkling2_scales(dir);
+    experts_apart(dir);
+    gemma4_suppressed(dir);
     const auto text = artifact(dir, "text", 3, "text/output_head", "bf16");
     check(cache_current(text), "a text-only artifact at revision 3 is current");
     check(cached_revision(text) == kCacheRevision, "and is stamped the current revision");
@@ -313,6 +396,32 @@ int main() {
     check(cache_current(
               artifact(dir, "new", kCacheRevision, "dflash/layers/0/attention/query", "bf16")),
           "this revision is current");
+    // Revision 13: the MTP block a Qwen4 checkpoint left in BF16 is stored in Q8.
+    {
+        const auto report = [&](const std::string& name, const std::string& type,
+                                const std::string& text_format, const std::string& mtp_format) {
+            const auto path = dir / (name + ".ninferno");
+            std::ofstream(path) << "x";
+            std::ofstream(path.string() + ".revision") << 12 << "\n";
+            std::ofstream(path.string() + ".conversion.json")
+                << R"({"components": {"text": {"config": {"model_type": ")" << type
+                << R"("}, "proposal": {"domain": "indexed", "rows": 98304}}}, "methods": [)"
+                << R"({"parameters": ["proposal/head"], "format": "q4_g64_fp16"},)"
+                << R"({"parameters": ["text/layers/0/moe/experts/0/down"], "format": ")"
+                << text_format << R"("}, {"parameters": ["mtp/layers/0/moe/experts/0/down"], )"
+                << R"("format": ")" << mtp_format << R"("}]})";
+            return path;
+        };
+        const auto wide = report("mtp-bf16", "qwen4_moe_text", "nvfp4", "bf16");
+        check(!cache_current(wide) && cached_revision(wide) == 12,
+              "a Qwen4 MTP block in BF16 at revision 12 is converted again");
+        check(cache_current(report("mtp-q8", "qwen4_moe_text", "nvfp4", "q8_g32_fp16")),
+              "one in Q8 is current");
+        check(cache_current(report("mtp-all-bf16", "qwen4_moe_text", "bf16", "bf16")),
+              "one of a model kept in BF16 is current");
+        check(cache_current(report("mtp-qwen36", "qwen3_5_moe_text", "nvfp4", "bf16")),
+              "another family's is current");
+    }
     // Revision 9: a GGUF's tokenizer pair from one source (#1218): an artifact converted from a
     // GGUF (its report's "gguf" summary) is converted again, a checkpoint's is current.
     {
@@ -676,6 +785,34 @@ int main() {
         }
         check(legacy_walk == std::vector<fs::path>{legacy_dir / name},
               "an older release's walk never sees the epoch's conversion");
+        // Another model of the repository under the same label, converted by its name (#1777): a
+        // start that names the label does not get it, whether the label's own conversion is there
+        // or not; its name does.
+        const std::string small = "q-0.6B-Q4_K_M.qwen4_gguf.ninferno";
+        std::ofstream(epoch_dir / small) << "x";
+        std::ofstream(epoch_dir / (small + ".conversion.json"))
+            << R"({"components": {"text": {}, "dflash": {}}})";
+        std::ofstream(epoch_dir / (small + ".by-name")) << "\n";
+        const auto kept_as = [&](const std::string& quant) {
+            const auto found = cv::kept_artifact(root / "hub", "org/q-GGUF", "", quant, "");
+            return found ? found->filename().string() : std::string();
+        };
+        check(kept_as("Q4_K_M") == name && kept_as("4bit") == name && kept_as("") == name &&
+                  kept_as("q-0.6B-Q4_K_M") == small && kept_as("old/q-0.6b-q4_k_m") == small,
+              "a conversion taken by its name answered to a label, or not to its name");
+        fs::rename(epoch_dir / name, epoch_dir / "kept.aside");
+        fs::remove_all(legacy_dir);
+        check(kept_as("Q4_K_M").empty() && kept_as("").empty() &&
+                  !cv::cached_conversion_with_drafters(root / "hub", "org/q-GGUF", "", "Q4_K_M"),
+              "with the label's own conversion gone, another model's was taken for it");
+        fs::rename(epoch_dir / "kept.aside", epoch_dir / name);
+        for (const char* suffix : {"", ".conversion.json", ".by-name"}) {
+            fs::remove(epoch_dir / (small + suffix));
+        }
+        fs::create_directories(legacy_dir);
+        std::ofstream(legacy_dir / name) << "x";
+        std::ofstream(legacy_dir / (name + ".conversion.json"))
+            << R"({"components": {"text": {}}})";
         const auto stamp = cv::conversions_stamp(root / "hub", "org/q-GGUF");
         std::ofstream(epoch_dir / name) << "written again";
         check(cv::conversions_stamp(root / "hub", "org/q-GGUF") != stamp,

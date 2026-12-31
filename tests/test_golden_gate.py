@@ -195,6 +195,7 @@ NOT_DECIDING = {
     "src/ops/common/e2m1.cuh", "src/ops/common/fp8_e4m3.cuh", "src/ops/common/memory.cuh",
     "src/ops/common/mma.cuh", "src/ops/generic/generic_gemm.cuh", "src/ops/generic/ggml_iq_tables.cuh",
     "src/ops/linear/fp8/fp8_a16_codec.cuh",
+    "src/ops/linear/fp8/fp8_format.cpp",  # checks a weight's planes
     # per-op API headers and helpers pulled in beside the selector: they decide nothing
     "include/ninferno/ops/gated_delta_net.h",
     "include/ninferno/ops/gemma4_attention.h", "include/ninferno/ops/gemma4_fused.h",
@@ -221,7 +222,9 @@ NOT_DECIDING = {
     # call of the ring tile is the duel's (route_duel.cpp) and the verify rule's, which know the boards
     # that run one by weight_walk_shape.*
     "src/core/weight_walk.cu", "src/core/weight_walk.h",
-    "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
+    # the FP8 tiles' kernels; admission: generic_fp8_block.cpp
+    "src/ops/generic/generic_fp8_block.cu", "src/ops/generic/generic_fp8_row.cu",
+    "src/ops/generic/generic_tile_finish.cuh",  # the epilogue the TMA tiles share
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
     "src/ops/generic/generic_ring_codecs.cuh", "src/ops/generic/generic_ring_launch.cuh",
@@ -245,6 +248,7 @@ NOT_DECIDING = {
     "src/ops/linear/linear.cpp", "src/ops/linear/linear_registry.h",
     # consumers of a route or a board fact (found by the reverse check): they ask the selector,
     # route_pins or machine_facts and act on the answer; the golden is made in the listed files
+    "src/ops/pruned_head/pruned_head.cpp",  # asks for the head's route, to sum in its order
     "src/models/gemma4/load_target.cpp", "src/models/qwen3_5/execution/parameters.cpp",  # model load
     "src/ops/attn_input_proj/fp8/fp8_attn_input_plan.cpp",  # per-op plans
     "src/ops/attn_input_proj/nvfp4/nvfp4_attn_input_plan.cpp",
@@ -252,14 +256,25 @@ NOT_DECIDING = {
     "src/ops/gdn_input_proj/nvfp4/nvfp4_gdn_input_plan.cpp",
     "src/ops/linear_add/nvfp4/nvfp4_linear_add_plan.cpp",
     "src/ops/linear_swiglu/nvfp4/nvfp4_linear_swiglu_plan.cpp",
+    "src/ops/linear_swiglu/fp8/fp8_linear_swiglu_plan.cpp",
     "src/ops/linear/fp8/fp8_dispatch.cpp", "src/ops/linear/nvfp4/nvfp4_dispatch.cpp",  # dispatch
     "src/ops/moe/moe.cpp", "src/ops/wrapper/attn_input_proj.cpp",  # op wrappers
     "src/ops/wrapper/candidate_selector.cpp", "src/ops/wrapper/embedding.cpp",
     "src/ops/wrapper/gdn_input_proj.cpp", "src/ops/wrapper/linear_add.cpp",
     "src/ops/wrapper/linear_swiglu.cpp",
+    # The PLE return projection consumes the chosen BF16 Store schedule. It does not feed
+    # a new schedule or cost to the selector.
+    "src/ops/gemma4_fused/ple_projection.cu",
     # Inkling 2 asks for each original projection's route and combines launches only when both
     # answers use the same RegisterMma schedule. The selector never calls this consumer.
     "src/ops/inkling2/control_pair.cpp",
+    # The GDN emitter also consumes both selected Store routes. No selector calls it.
+    "src/ops/gdn_gating_proj/gdn_control_pair.cu",
+    # Gemma 4 PLE only consumes the gate projection's existing launch_answer. It fuses the
+    # epilogue for the returned RegisterMma schedule and cannot change the selector's answer.
+    # Gemma 4 emits a prepared q8_1 only for a GGML Vec answer. The ordinary GeGLU run
+    # still resolves its route. No selector calls this producer or reads its launch decision.
+    "src/ops/gemma4_fused/gemma4_fused.cu",
     # plan_facts also restates the MoE W4A8 bank refusal (ExpertRoutes); no selector golden reads it.
     "src/product/plan/plan_facts.cpp", "src/spec/round_cost.cpp",  # plan, spec costs
     # the round's price: it asks the dispatch's rules which route a call takes, it gives none

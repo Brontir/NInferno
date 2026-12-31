@@ -2,6 +2,7 @@
 #include "ops/launcher/rmsnorm.h"
 #include "ninferno/ops/rmsnorm.h"
 
+#include "core/device_class.h"
 #include "core/pdl.cuh"
 #include "ops/common/arch_limits.h"
 #include "ops/kernel/rmsnorm.cuh"
@@ -47,6 +48,19 @@ void launch_rmsnorm(const Tensor& x, const Tensor& weight, const Tensor* z, Tens
 
     if constexpr (!rms_gated(Epilogue)) {
         if (aligned2 && d == 5120) {
+            if constexpr (Epilogue == RmsEpilogue::Offset) {
+                // With at most one CTA per SM, extra registers for the FP32 pairs do
+                // not displace another row. Keep the compact BF16 loop on longer grids.
+                if (rows <= device_class().wave()) {
+                    CUDA_CHECK(pdl::launch_dependent(
+                        {dim3(static_cast<unsigned>(rows)), dim3(256), 0, stream},
+                        rmsnorm_offset_short_kernel<5120>,
+                        reinterpret_cast<const __nv_bfloat162*>(x_bf16),
+                        reinterpret_cast<const __nv_bfloat162*>(w_bf16),
+                        reinterpret_cast<__nv_bfloat162*>(out_bf16), eps));
+                    return;
+                }
+            }
             // Fixed width removes the dynamic pair-count predicates. Ten pairs per thread
             // with hoisted gains wins the hidden-row sweep through prefill.
             CUDA_CHECK(pdl::launch_dependent(

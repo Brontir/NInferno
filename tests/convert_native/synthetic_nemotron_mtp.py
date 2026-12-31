@@ -36,7 +36,8 @@ try:
     import numpy as np
     import gguf
     from gguf import GGMLQuantizationType as Q
-except ImportError:
+except ImportError as missing:
+    print(f"NOT PREPARED: {missing} (tests/convert_native/requirements.txt)")
     sys.exit(77)
 
 # A small but faithful geometry: the 30B-A3B shape divided down (2688 -> 192, 128 experts -> 4).

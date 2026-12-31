@@ -731,6 +731,40 @@ double weighed_seconds(const ModelFacts& model, const CardFacts& card, const Qua
     return plain / std::exp(saved / static_cast<double>(loads.size()));
 }
 
+// Whether a start takes what of Auto's steps its choice holds: the context a drafter leaves is then
+// weighed against the time it saves (context_wait). An asked context is held or not, a pinned pool
+// is the same beside every candidate, and the quantization rule compares its rows by their steps.
+bool weighs_context(const Task& task) noexcept {
+    return task.contexts.size() > 1 && !task.first_step && !task.pool_pinned;
+}
+
+// What the request mix waits for context beside `c`, in ln of its time (DECISIONS 295). Its long
+// requests fill Auto's first step (DECISIONS 73). Where every stream cannot have that much at once
+// they take turns in the pool, and a stream alone works them through in parts: each takes the step
+// over what a stream has as many times as long. Where the pool has less for each stream than the
+// mix's requests hold on average, fewer requests run than there are streams, and every one waits,
+// the short ones too.
+double context_wait(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+                    const Candidate& c, const Task& task, const OwnContext& held,
+                    PrefillRates& rates) {
+    const std::uint32_t streams = std::max<std::uint32_t>(task.concurrency, 1);
+    const std::uint32_t pool    = held.longest != 0 ? held.longest : held.survival;
+    const double each           = std::max(held.tokens, pool / streams);
+    const std::uint32_t lp      = task.long_prompt();
+    if (!weighs_context(task) || lp == 0 || each == 0) { return 0; }
+    const double turns = kMixLongRequests / (kMixShortRequests + kMixLongRequests) *
+                         std::log(std::max(1.0, task.asked_context() / each));
+    if (streams == 1) { return turns; }
+    // The time each kind holds its tokens.
+    const double brief = kMixShortRequests * single_request_seconds(model, card, quant, c, task,
+                                                                    task.prompt, nullptr, &rates);
+    const double full =
+        kMixLongRequests * single_request_seconds(model, card, quant, c, task, lp, nullptr, &rates);
+    const double mean =
+        (brief * (task.prompt + task.answer) + full * (lp + task.answer)) / (brief + full);
+    return std::max(turns, std::log(mean / each));
+}
+
 // `rates`: of the model on its card; `reference_rates`: of the reference model on its own.
 Scored score(const ModelFacts& model, const ModelFacts& reference_model, const CardFacts& card,
              const std::optional<Reference>& ref, const QuantOption& quant, const Candidate& c,
@@ -1698,36 +1732,105 @@ double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts&
 }
 
 namespace {
+const AttentionPromptCost* attention_prompt_cost(std::string_view generation,
+                                                 KvCacheStorage kv) noexcept {
+    for (const AttentionPromptCost& row : kAttentionPromptCost) {
+        if (row.generation == generation && row.kv == kv) { return &row; }
+    }
+    return nullptr;
+}
+
+// The SM-clocks of a row of a call of Qwen4's sparse attention, `width` rows that end at `keys`, on
+// a generation whose prompt kernel is priced (kQwen4PromptCost), or on Turing.
+double qwen4_prompt_row_clocks(std::string_view generation, KvCacheStorage kv, int width,
+                               double keys) noexcept {
+    namespace ops     = ::ninferno::ops;
+    const bool turing = generation == "turing";
+    // A query row's clocks a key in the prompt kernel over a format.
+    const auto key_clocks = [&](KvCacheStorage of) {
+        if (turing) { return kQwen4TuringKeyClocks; }
+        const AttentionPromptCost* cost = attention_prompt_cost(generation, of);
+        return cost == nullptr ? 0.0 : cost->cta / ops::causal_prompt_ctas(of).rows / 2048;
+    };
+    // The keys that `rows` neighbours choose between them.
+    const auto chosen_by = [&](int rows) {
+        return std::min(keys, ops::kQwen4QsaRowKeys * std::pow(rows, kQwen4UnionGrowth));
+    };
+    const Qwen4PromptCost* cost = nullptr;
+    for (const Qwen4PromptCost& row : kQwen4PromptCost) {
+        if (row.kv == kv) { cost = &row; }
+    }
+    if (cost == nullptr) { return 0; }
+    double row = 0;
+    if (keys <=
+        ops::kQwen4QsaDenseKeys) { // Turing's: elsewhere the prompt kernel's schedule has them
+        row = ops::qwen4_qsa_seen_keys(width, keys) * key_clocks(kv);
+    } else if (kv == KvCacheStorage::Int8Group64 && !turing) {
+        row = cost->own * chosen_by(1) * key_clocks(kv);
+    } else if (kv == KvCacheStorage::BFloat16 && !turing &&
+               ops::qwen4_qsa_bf16_pairs_take(width, keys)) {
+        row = cost->own * chosen_by(2) * key_clocks(kv);
+    } else if (kv != KvCacheStorage::BFloat16 &&
+               (turing || !ops::qwen4_qsa_fp8_masked_takes(width, keys))) {
+        row = kQwen4UnionKey * chosen_by(ops::kQwen4QsaUnionRows) *
+              key_clocks(KvCacheStorage::BFloat16);
+    } else {
+        row = (cost->seen * ops::qwen4_qsa_seen_keys(width, keys) + cost->chosen * chosen_by(1)) *
+              key_clocks(kv);
+    }
+    return kQwen4PromptHeads * row;
+}
+
 double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFacts& card,
                                            KvCacheStorage kv, double prompt, std::uint32_t chunk,
                                            bool* transferred) {
+    const bool qwen4 = model.family == "qwen4_moe_text";
     if (prompt <= 0 || chunk == 0 || model.full_layers == 0 ||
         model.full_head_dim != kAttentionPromptHeadDim || model.sliding_attention_width > 0 ||
-        model.family.rfind("qwen3_5", 0) != 0 || card.sms <= 0 || card.clock_hz <= 0) {
+        (model.family.rfind("qwen3_5", 0) != 0 && !qwen4) || card.sms <= 0 || card.clock_hz <= 0) {
         return 0;
     }
-    const AttentionPromptCost* cost = nullptr;
-    for (const AttentionPromptCost& row : kAttentionPromptCost) {
-        if (row.generation == generation_of(card) && row.kv == kv) { cost = &row; }
-    }
-    const int heads = static_cast<int>(
+    const AttentionPromptCost* cost = attention_prompt_cost(generation_of(card), kv);
+    const int heads                 = static_cast<int>(
         std::round(model.full_attention_width / (model.full_layers * 2 * model.full_head_dim)));
-    if (cost == nullptr || heads < 1) { return 0; }
+    if (heads < 1 || (qwen4 && heads != kQwen4PromptHeads)) { return 0; }
+    if (qwen4 && generation_of(card) == "turing") {
+        if (transferred != nullptr) { *transferred = true; } // one board's
+        double clocks = 0;
+        for (double prefix = 0; prefix < prompt; prefix += chunk) {
+            const int width = static_cast<int>(std::min<double>(chunk, prompt - prefix));
+            clocks += width * qwen4_prompt_row_clocks("turing", kv, width, prefix + width);
+        }
+        return model.full_layers * clocks / card.sms / card.clock_hz;
+    }
+    if (cost == nullptr) { return 0; }
     if (transferred != nullptr && cost->cards < 2) { *transferred = true; }
     const int kv_heads = model.full_kv_heads > 0 ? static_cast<int>(std::round(model.full_kv_heads))
                                                  : std::min(heads, kAttentionPromptKvHeads);
     double sweeps      = 0; // in percent of a sweep's CTA over 2048 keys
+    double sparse      = 0; // SM-clocks of Qwen4's rows past the keys they select whole
     for (double prefix = 0; prefix < prompt; prefix += chunk) {
         const int width = static_cast<int>(std::min<double>(chunk, prompt - prefix));
         const int keys  = static_cast<int>(prefix) + width;
+        // The rows that the prompt kernel takes (TextContext::qwen4_dense_rows).
+        const int past  = qwen4 ? std::max(keys - ::ninferno::ops::kQwen4QsaDenseKeys, 0) : 0;
+        const int dense = past == 0                           ? width
+                          : kv == KvCacheStorage::Int8Group64 ? std::max(width - past, 0)
+                                                              : 0;
+        if (dense < width) {
+            sparse +=
+                (width - dense) * qwen4_prompt_row_clocks(generation_of(card), kv, width, keys);
+        }
+        if (dense == 0) { continue; }
+        const int seen = static_cast<int>(prefix) + dense;
         sweeps +=
             ::ninferno::ops::causal_prompt_schedule(::ninferno::ops::causal_prompt_ctas(kv), heads,
-                                                    kv_heads, width, keys, card.sms,
+                                                    kv_heads, dense, seen, card.sms,
                                                     ::ninferno::ops::causal_prompt_workspace_bytes(
-                                                        heads, kv_heads, width, keys, card.sms))
+                                                        heads, kv_heads, dense, seen, card.sms))
                 .cost;
     }
-    return model.full_layers * sweeps / 100 * cost->cta / card.clock_hz;
+    return model.full_layers * (sweeps / 100 * cost->cta + sparse / card.sms) / card.clock_hz;
 }
 } // namespace
 
@@ -2666,22 +2769,31 @@ Allowed allowed_axes(const ModelFacts& model, KvCacheStorage automatic_kv) {
     return out;
 }
 
-Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
-              const Allowed& allowed, const Pins& pins, const Task& task,
-              const OwnContextFn& own_context, const Gates& gates) {
+namespace {
+
+// The generation reference is a declared mean, not a board with a PCI identity or a route table.
+// It is priced with the generation's tile laws and measured MoE pair: the callbacks capture the
+// planned board and inform only that board's displayed estimates, never B1 (#930).
+ModelFacts reference_view(const ModelFacts& model) {
+    ModelFacts out          = model;
+    out.prefill_routes      = {};
+    out.moe_routes          = {};
+    out.moe_route_unqueried = false;
+    return out;
+}
+
+// `only`: the one drafter weighed beside plain decode (choose() below); nullopt: every one.
+Choice choose_beside(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+                     const Allowed& allowed, const Pins& pins, const Task& task,
+                     const OwnContextFn& own_context, const Gates& gates,
+                     std::optional<std::size_t> only) {
     Choice out;
     // What a caller shows beside the choice (#618 step 11): the gates, the reference card, the
     // bands the board's estimates carry. None of it decides anything.
     const std::optional<Reference> ref = reference_of(card, gates);
     out.reference                      = ref;
-    // The generation reference is a declared mean, not a board with a PCI identity or a route
-    // table. Price it with the generation's tile laws and measured MoE pair. The callbacks capture
-    // the planned board: they inform only that board's displayed estimates, never B1 (#930).
-    // Build this view once, including when candidates are repriced at a smaller context.
-    ModelFacts reference_model          = model;
-    reference_model.prefill_routes      = {};
-    reference_model.moe_routes          = {};
-    reference_model.moe_route_unqueried = false;
+    // Built once, including when candidates are repriced at a smaller context.
+    const ModelFacts reference_model = reference_view(model);
     PrefillRates rates, reference_rates;
     out.gates_closed                   = closed_gates(model, card, gates);
     out.board_resolutions              = {resolution_of(card, SpeedBasis::Own),
@@ -2835,6 +2947,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
         return runs(s) && (kv_by_worth(s.candidate.kv) || s.candidate.kv == default_kv);
     };
     const auto weighed = [&](const Scored& s) { // its drafter
+        if (only) { return s.candidate.drafter == 0 || s.candidate.drafter == *only; }
         const bool wide = s.candidate.drafter != 0 &&
                           (widened >= 2 || (widened == 1 && weighable(s.candidate.drafter)));
         return wide || s.candidate.drafter == default_drafter ||
@@ -2856,6 +2969,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     bool resolved         = false;
     std::size_t anchor    = 0;
     Task priced           = task;
+    std::optional<OwnContext> alone; // what plain decode holds on a longer step than any drafter
     // One step: the best of the eligible candidates that hold it, in `chosen` (nullopt: none does);
     // a drafter whose start takes no request of `request` tokens is left out (0: none is). Returns
     // whether a drafter is among them.
@@ -2892,12 +3006,25 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                 if (!best || better(out.scored[i], i, out.scored[*best], *best)) { best = i; }
             }
             const bool priced_loads = model.drafter_load_price.size() == model.drafters.size();
+            const auto wait         = [&](const Scored& s, const OwnContext& held) {
+                return context_wait(reference_model, ref->card, quant, s.candidate, task, held,
+                                            reference_rates);
+            };
+            // Plain decode's on the longest step it holds, the drafter's here.
+            double plain_wait = 0;
+            if (best_of[0]) {
+                const Scored& bare = out.scored[*best_of[0]];
+                plain_wait         = wait(bare, alone.value_or(held_of(bare)));
+            }
             std::size_t pick        = 0;
             for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
                 const auto& own = best_of[d];
                 const bool sooner =
-                    own && (!best_of[0] || std::log(out.scored[*best_of[0]].decision_seconds /
-                                                    out.scored[*own].decision_seconds) > kWorthTie);
+                    own && (!best_of[0] ||
+                            std::log(out.scored[*best_of[0]].decision_seconds /
+                                     out.scored[*own].decision_seconds) +
+                                    plain_wait - wait(out.scored[*own], held_of(out.scored[*own])) >
+                                kWorthTie);
                 if (!sooner) { continue; }
                 const bool first =
                     pick == 0 ||
@@ -2995,6 +3122,7 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
                 if (plain_alone == 0) {
                     plain_alone = context;
                     plain_reach = out.scored[*chosen].longest;
+                    alone       = held_of(out.scored[*chosen]);
                     request     = runtime::drafter_keeps(plain_reach);
                 }
             }
@@ -3125,10 +3253,19 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
             settled                = own != 0 ? own : served_of(out.scored[last]);
             return last;
         };
-        if (const auto bare = best_of(plain)) { plain_reach = reach(out.scored[*bare]); }
+        std::uint32_t row_step = 0;
+        if (const auto bare = best_of(plain)) {
+            plain_reach = reach(out.scored[*bare]);
+            // The quantization rule reads a file at the first step that holds it, whatever holds it
+            // there (Task::first_step): a drafter on a shorter one would let a smaller file win as
+            // the largest that fits. The start of the file it picks takes the drafter, or one
+            // within a step stands in (runtime::drafting_stand_in, #2326).
+            if (task.first_step) { row_step = own_step(out.scored[*bare]); }
+        }
         // An explicit --spec has no plain decode beside it: it stays with what it holds.
         const auto drafting = [&](const Scored& s) {
-            return !plain(s) && reach(s) >= runtime::drafter_keeps(plain_reach);
+            return !plain(s) && (!only || weighed(s)) && own_step(s) >= row_step &&
+                   reach(s) >= runtime::drafter_keeps(plain_reach);
         };
         std::optional<std::size_t> room;
         if (!pins.chunk) { add_narrow(runs); }
@@ -3324,6 +3461,75 @@ Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption&
     return out;
 }
 
+} // namespace
+
+Choice choose(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+              const Allowed& allowed, const Pins& pins, const Task& task,
+              const OwnContextFn& own_context, const Gates& gates) {
+    Choice out = choose_beside(model, card, quant, allowed, pins, task, own_context, gates, {});
+    if (!weighs_context(task) || !out.drafter_by_worth || !out.chosen ||
+        model.drafters.size() < 2) {
+        return out;
+    }
+    // Weighed all at once, the drafters that hold the first step leave the others out, however
+    // little these miss it by. So each has its own start beside plain decode, with the codec and
+    // the chunk of that start's order (DECISIONS 216), and the starts are weighed: what each
+    // drafter gains over the loads (DECISIONS 117), less the wait for context and the codec's
+    // error.
+    const auto ref                   = reference_of(card, gates);
+    const ModelFacts reference_model = reference_view(model);
+    const bool priced_loads          = model.drafter_load_price.size() == model.drafters.size();
+    PrefillRates rates, reference_rates;
+
+    struct Start {
+        std::size_t drafter;
+        double gain, worth; // in ln of the request mix's time
+        std::string text;
+    };
+
+    std::vector<Start> starts;
+    std::optional<Choice> best;
+    std::size_t taken = 0; // of `starts`
+    for (std::size_t d = 1; d <= model.drafters.size(); ++d) {
+        if (std::ranges::find(out.drafter_not_measured, d) != out.drafter_not_measured.end()) {
+            continue;
+        }
+        Choice own = choose_beside(model, card, quant, allowed, pins, task, own_context, gates, d);
+        if (!own.chosen || own.scored[*own.chosen].candidate.drafter != d) { continue; }
+        const Scored s =
+            score(model, reference_model, card, ref, quant, own.scored[*own.chosen].candidate, task,
+                  own_context, rates, reference_rates);
+        const double gain  = priced_loads ? std::log(model.drafter_load_price[d - 1])
+                                          : -std::log(s.decision_seconds);
+        const double worth = gain -
+                             context_wait(reference_model, ref->card, quant, s.candidate, task,
+                                          held_of(s), reference_rates) -
+                             task.accuracy_weight * s.accuracy.kld;
+        starts.push_back({d, gain, worth,
+                          s.drafter + " over KV " +
+                              std::string(kv_cache_storage_name(s.candidate.kv)) + ", " +
+                              std::to_string(s.longest != 0 ? s.longest : s.survival_context) +
+                              " tokens in all"});
+        if (!best || worth > starts[taken].worth + kWorthTie) {
+            best  = std::move(own);
+            taken = starts.size() - 1;
+        }
+    }
+    if (!best) { return out; }
+    best->drafter_by_load_out.clear();
+    for (const Start& s : starts) {
+        if (s.drafter == starts[taken].drafter) { continue; }
+        const double more = s.gain - starts[taken].gain;
+        if (more > kWorthTie) {
+            best->drafter_by_context_out.push_back(s.drafter);
+        } else if (priced_loads) {
+            best->drafter_by_load_out.push_back(s.drafter);
+        }
+        best->why += "; weighed against " + s.text + ", x" + fixed(std::exp(more), 2) + " as fast";
+    }
+    return std::move(*best);
+}
+
 std::size_t resolve_within_resolution(const std::vector<Scored>& scored,
                                       const std::vector<std::size_t>& eligible, std::size_t anchor,
                                       double resolution) noexcept {
@@ -3477,6 +3683,12 @@ std::vector<Alternative> explain(const Choice& choice) {
             alt.value  = value_of(s, axis);
             if (&s == &chosen) {
                 // the chosen value
+            } else if (axis == Axis::Drafter &&
+                       std::ranges::find(choice.drafter_by_context_out, s.candidate.drafter) !=
+                           choice.drafter_by_context_out.end()) {
+                alt.why_code = "less_context";
+                alt.why_not  = "it gains more, and not enough for the context it leaves the "
+                               "requests or the rougher KV codec it needs";
             } else if (!s.fits) {
                 alt.why_code = "no_fit";
                 alt.why_not  = "does not hold the asked context (" + std::to_string(s.own_context) + " each)";

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <limits>
 #include <set>
 #include <span>
@@ -23,6 +24,7 @@ namespace {
 
 constexpr std::int32_t kCandidates   = 16;
 int kSteps                           = 7;
+float g_softcap                      = 0.0F; // the Op's soft cap of every edge; 0: none
 constexpr std::int32_t kRank         = 256;
 constexpr std::int32_t kCodebookRows = 248320;
 constexpr std::int32_t kTokenDomain  = 248077;
@@ -264,6 +266,7 @@ std::vector<double> build_lattice(const std::vector<std::int32_t>& candidate_ids
                             static_cast<double>(bf16_to_f32(projected_hidden[hidden_base + rank])) *
                             static_cast<double>(successor_value(successor, rank));
                     }
+                    if (g_softcap > 0.0F) { edge = g_softcap * std::tanh(edge / g_softcap); }
                     lattice[lattice_offset(batch, step, predecessor_rank, candidate)] = edge;
                 }
             }
@@ -288,6 +291,18 @@ float oracle_uniform(std::uint64_t seed, std::int32_t position) {
     return static_cast<float>(bits) * (1.0F / 16777216.0F);
 }
 
+// The noise the target draws with for `token` at a place (sampling.h).
+double noise_of(std::uint64_t seed, std::int32_t place, std::int32_t token) {
+    std::uint64_t key =
+        splitmix64(seed ^ (static_cast<std::uint32_t>(place) * 0xD1B54A32D192ED03ULL));
+    key = splitmix64(key ^ (static_cast<std::uint64_t>(ops::kSamplePurposeDecode) << 21) ^
+                     (static_cast<std::uint32_t>(token) * 0x2545F4914F6CDD1DULL));
+    return -std::log1p(-(static_cast<double>(key >> 32) + 0.5) / 4294967296.0);
+}
+
+// The Op's noise in the runs that have one.
+std::optional<ops::SelectorNoise> g_noise;
+
 struct WalkResult {
     std::vector<std::int32_t> drafts;
     std::vector<double> probabilities;
@@ -307,16 +322,23 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
         for (std::int32_t step = 0; step < kSteps; ++step) {
             const std::size_t edge_base = lattice_offset(batch, step, predecessor_rank, 0);
             std::int32_t selected       = 0;
-            // The softmax of the edges at the row's temperature, a greedy row's at 1.
-            const bool draws         = configs[batch].temperature > 0.0F;
+            std::array<double, kCandidates> edges{};
+            for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
+                edges[candidate] = lattice[edge_base + candidate];
+                if (g_noise.has_value() && configs[batch].temperature > 0.0F) {
+                    edges[candidate] -=
+                        double(g_noise->weight) * configs[batch].temperature *
+                        std::log(noise_of(configs[batch].seed, base_positions[batch] + step,
+                                          candidate_ids[candidate_offset(batch, step, candidate)]));
+                }
+            }
+            // The softmax of the edges at the temperature of a row that draws, any other's at 1.
+            const bool draws         = configs[batch].temperature > 0.0F && !g_noise.has_value();
             const double temperature = draws ? double(configs[batch].temperature) : 1.0;
-            const double maximum     = *std::max_element(
-                lattice.begin() + static_cast<std::ptrdiff_t>(edge_base),
-                lattice.begin() + static_cast<std::ptrdiff_t>(edge_base + kCandidates));
+            const double maximum     = *std::max_element(edges.begin(), edges.end());
             double sum = 0.0;
             for (std::int32_t candidate = 0; candidate < kCandidates; ++candidate) {
-                const double probability =
-                    std::exp((lattice[edge_base + candidate] - maximum) / temperature);
+                const double probability = std::exp((edges[candidate] - maximum) / temperature);
                 result.probabilities[candidate_offset(batch, step, candidate)] = probability;
                 sum += probability;
             }
@@ -341,10 +363,10 @@ WalkResult walk_oracle(const std::vector<std::int32_t>& candidate_ids,
                     lower = cumulative;
                 }
             } else {
-                double best   = lattice[edge_base];
+                double best   = edges[0];
                 double second = -std::numeric_limits<double>::infinity();
                 for (std::int32_t candidate = 1; candidate < kCandidates; ++candidate) {
-                    const double edge = lattice[edge_base + candidate];
+                    const double edge = edges[candidate];
                     if (edge > best) {
                         second   = best;
                         best     = edge;
@@ -413,7 +435,7 @@ int verify_draws(const std::string& label, int batch, const std::vector<int>& id
                 mass += value;
             }
             if (std::abs(mass - 1.0) > 2.0e-6) ++failures;
-            if (configs[b].temperature <= 0) { // the likeliest, not a draw
+            if (configs[b].temperature <= 0 || g_noise.has_value()) { // the likeliest, not a draw
                 const auto first = q.begin() + static_cast<std::ptrdiff_t>(base);
                 const int at     = static_cast<int>(
                     std::find(ids.begin() + static_cast<std::ptrdiff_t>(base),
@@ -556,10 +578,11 @@ int run(bool ties = false, bool dependent = false) {
                                    const Tensor& pos, const ops::SamplingConfig* c, Tensor& d,
                                    Tensor& q, WorkspaceArena& w, cudaStream_t stream) {
         if (g_form == CodebookForm::Bf16Tensor) {
-            ops::candidate_selector_path(i, u, h, a, pred, succ, pos, c, d, q, w, stream);
+            ops::candidate_selector_path(i, u, h, a, pred, succ, pos, c, d, q, w, stream, g_softcap,
+                                         g_noise);
         } else {
             ops::candidate_selector_path(i, u, h, a, predecessor_weight, successor_weight, pos, c,
-                                         d, q, w, stream);
+                                         d, q, w, stream, g_softcap, g_noise);
         }
     };
 
@@ -809,6 +832,28 @@ int main() {
             failures += run(false, true);
             kSteps = 15;
             failures += run(false, true);
+        }
+        // A soft cap over the corrected scores, in every kernel: the prepared walks, the direct
+        // one, both lattices, and a generic codebook's.
+        g_softcap = 4.0F;
+        for (const auto form : {CodebookForm::Bf16Tensor, CodebookForm::Q4_0Weight}) {
+            g_form = form;
+            for (int steps : {1, 3, 4, 7, 15}) {
+                kSteps = steps;
+                failures += run();
+            }
+        }
+        // And weighed with the noise of the target's draw.
+        g_noise = ops::SelectorNoise{0.5F};
+        for (const float cap : {4.0F, 0.0F}) {
+            g_softcap = cap;
+            for (const auto form : {CodebookForm::Q4_0Weight, CodebookForm::Bf16Tensor}) {
+                g_form = form;
+                for (const int steps : {1, 2, 3, 4, 5, 7, 15}) {
+                    kSteps = steps;
+                    failures += run();
+                }
+            }
         }
         std::cout << (failures == 0 ? "OK" : "FAIL") << " candidate_selector_path\n";
         return failures == 0 ? 0 : 1;

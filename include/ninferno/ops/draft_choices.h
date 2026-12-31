@@ -2,6 +2,7 @@
 
 #include "core/arena.h"
 #include "core/tensor.h"
+#include "ninferno/ops/sampling.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,12 +14,22 @@ namespace ninferno::ops {
 // The tokens a draft step reports for each row: its draft and the seven next best.
 inline constexpr std::int32_t kDraftChoices = 8;
 
+// The noise the target draws with where a step's drafts will stand (sampling.h): column b's draft
+// follows the token at place positions[b] + offset.
+struct DraftNoise {
+    const SamplingConfig* configs = nullptr; // [B], as sample()'s; null: none
+    Tensor positions;                        // I32 [B]
+    std::int32_t offset = 0;
+    float weight        = 0.0F; // of the noise against the drafter's own probabilities
+};
+
 // What a draft step reports besides its draft: I32 and FP32 [kDraftChoices, B], and the Op's I32
 // [>= B] counters, zero between calls.
 struct DraftChoices {
     Tensor tokens;
     Tensor probabilities;
     Tensor arrived;
+    DraftNoise noise;
 };
 
 // Transient capacity of draft_choices for `rows` logits a column and up to `batch` columns.
@@ -33,6 +44,16 @@ struct DraftChoices {
  *   tokens[r,b]        = id_map[v_r], or v_r where id_map is null;
  *   probabilities[r,b] = exp(logits[v_r,b]) / sum_{v < rows} exp(logits[v,b]);
  *   next[b]            = tokens[0,b], what argmax() and proposal_remap_token_ids() give.
+ *
+ * With choices.noise, a column whose configs[b].temperature T is positive reports the same eight
+ * tokens weighed by what the target will draw: with E_r the noise of token v_r at that place
+ * (sampling.h) and p_r its probability above,
+ *
+ *   w_r = p_r * E_r^(-noise.weight * T),
+ *
+ * the tokens go by descending w, equal ones by the rank above, their probabilities are the w scaled
+ * to the sum of the eight p, and next[b] is the first. A column whose best logit is infinite has no
+ * noise.
  *
  * logits is contiguous BF16 [R,B] with 8 <= rows <= R and rows <= 2^20, tokens past `rows` being
  * none a draft may have; id_map is null or a device I32 [rows] array; next is contiguous I32 [B],
@@ -50,5 +71,24 @@ struct DraftChoices {
 void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
                    Tensor& next, DraftChoices& choices, WorkspaceArena& workspace,
                    cudaStream_t stream);
+
+/**
+ * Whether chains that have `done` drafts each draft one more.
+ *
+ * A row's chance to hold so far is the product of its drafts' probabilities, kept in held[b] from
+ * step to step (written whole at done == 1). A row below `row_floor` ends its chain here, and all
+ * end where the chances of the rows that go on come to less than `floor` a row: extents[b] becomes
+ * `done`. So it does for a row with caps[b] <= done, which wants no more drafts than that and adds
+ * nothing to the others' chances. Otherwise sets `next` (DecodeGraphDefinition::part). A row whose
+ * extents[b] <= done has ended before.
+ *
+ * Where run_all[0] is not 0, `next` is set in any case and the chains end as they would.
+ *
+ * probabilities is draft_choices' FP32 [kDraftChoices,B] of the last step; held FP32 and extents
+ * I32 are contiguous [B], caps I32 [B], run_all I32 [1]. Deterministic.
+ */
+void draft_chain_continue(const Tensor& probabilities, std::int32_t done, float floor,
+                          float row_floor, const Tensor& caps, const Tensor& run_all, Tensor& held,
+                          Tensor& extents, cudaGraphConditionalHandle next, cudaStream_t stream);
 
 } // namespace ninferno::ops

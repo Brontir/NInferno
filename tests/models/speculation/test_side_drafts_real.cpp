@@ -6,8 +6,8 @@
 // then take the chain's place, and a chain may be verified in part. Whatever
 // it computes, a greedy request's output is the one of chains alone at the same depth, up to
 // near-ties: another width of a call takes other kernels, and int8 activations are not
-// width-invariant. Every divergence is scored on the shared prefix by a CausalScoring engine; a
-// gap above kBugGap fails.
+// width-invariant. Every divergence is scored on the shared prefix by a CausalScoring engine under
+// exact activations; a gap above kBugGap fails.
 //
 //   - Alone, with no more columns than the chain's length, with two more (behind MTP the 8 one tile
 //     of the verify kernels holds) and with all a row may have (16): the text, the counters, rounds
@@ -29,7 +29,9 @@
 // NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT names a Gemma 4, NINFERNO_TEST_GEMMA4_SIDE_DRAFTER its MTP
 // assistant; NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT a Qwen 3.5, 3.6 or 3.8 with its MTP layer;
 // NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT one of them with a DFlash2 drafter in it, or beside
-// it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER. A model without its variables is left out, and
+// it in NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER; NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT a
+// Muse Glimmer 1.5, NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER its DFlash2 drafter (one row's copy
+// alone without side drafts too). A model without its variables is left out, and
 // with none the test skips.
 
 #include "ninferno/engine.h"
@@ -69,6 +71,7 @@ struct Subject {
     const char* turn;    // between an answer and the next user's text
     ninferno::SpeculativeBackend backend = ninferno::SpeculativeBackend::Mtp;
     std::uint32_t depth                  = 5; // the drafts of its chain
+    bool copies_alone                    = false; // its rounds verify one without side drafts too
 
     // The side drafts that fill a verify of sixteen columns.
     [[nodiscard]] std::uint32_t most() const { return 15 - depth; }
@@ -290,8 +293,9 @@ void alone(const Subject& subject, std::uint32_t sides, const std::vector<Refere
 
 // A context that ends inside a round: the chain and its side drafts, or a copy alone, keep within
 // it. The text goes on from every place of a stretch, so the rounds meet the end in every way.
-void context_end(const Subject& subject, const Reference& reference, std::uint32_t copies) {
-    ninferno::EngineOptions options        = options_for(subject, subject.most());
+void context_end(const Subject& subject, const Reference& reference, std::uint32_t copies,
+                 std::uint32_t sides) {
+    ninferno::EngineOptions options        = options_for(subject, sides);
     options.speculative.ngram_draft_tokens = copies;
     options.max_context   = static_cast<std::uint32_t>(reference.prompt.size()) + 64;
     options.kv_capacity   = ninferno::KvCapacityPolicy::explicit_capacity(options.max_context);
@@ -306,7 +310,7 @@ void context_end(const Subject& subject, const Reference& reference, std::uint32
             engine.generate(engine.prepare_tokens(prompt), greedy(room));
         const std::string label = std::string(copies != 0 ? "a copy at " : "") +
                                   "the context's end " + std::to_string(room) + " tokens on";
-        check_counters(result, subject.most(), label);
+        check_counters(result, sides, label);
         check(result.generated_token_ids.size() == room, label + ": another length");
         compare_near(prompt, {begin, begin + std::ptrdiff_t(room)}, tokens_of(result), label);
     }
@@ -314,8 +318,9 @@ void context_end(const Subject& subject, const Reference& reference, std::uint32
 
 // One request at a time with copies on, up to 63 drafts of a copy alone: `passage` is a text to
 // write again, `other` one that is not.
-void copying(const Subject& subject, const Reference& passage, const Reference& other) {
-    ninferno::EngineOptions options        = options_for(subject, subject.most());
+void copying(const Subject& subject, const Reference& passage, const Reference& other,
+             std::uint32_t sides) {
+    ninferno::EngineOptions options        = options_for(subject, sides);
     options.speculative.ngram_draft_tokens = 63;
     ninferno::Engine engine(options);
     const auto answer = [&](const Reference& reference, std::uint32_t outputs) {
@@ -323,7 +328,7 @@ void copying(const Subject& subject, const Reference& passage, const Reference& 
     };
     const ninferno::GenerationResult fresh = answer(other, kOutputs);
     const ninferno::GenerationResult wide  = answer(passage, kOutputs);
-    check_counters(wide, subject.most(), "a text again");
+    check_counters(wide, sides, "a text again");
     compare_near(passage.prompt, passage.tokens, tokens_of(wide), "a text again");
     std::cout << "a text again: " << wide.speculative.rounds << " rounds against " << passage.rounds
               << ", " << wide.speculative.copy_rounds << " with a copy\n";
@@ -344,10 +349,19 @@ void copying(const Subject& subject, const Reference& passage, const Reference& 
          {1U, 2U, 31U, 32U, 33U, 62U, 63U, 64U, 65U, 66U, 127U, 128U, 129U, 191U}) {
         const ninferno::GenerationResult result = answer(passage, budget);
         const std::string label                 = "a text again, budget " + std::to_string(budget);
-        check_counters(result, subject.most(), label);
+        check_counters(result, sides, label);
         compare_near(passage.prompt, {own.begin(), own.begin() + std::ptrdiff_t(budget)},
                      tokens_of(result), label);
     }
+    // The penalty counts a copied token once too.
+    const ninferno::GenerationResult counted =
+        engine.generate(engine.prepare_tokens(passage.prompt),
+                        penalized(static_cast<std::uint32_t>(passage.penalized.size())));
+    check_counters(counted, sides, "a text again, penalized");
+    compare_near(passage.prompt, passage.penalized, tokens_of(counted), "a text again, penalized",
+                 kPenalty);
+    std::cout << "a text again, penalized: " << counted.speculative.copy_rounds
+              << " rounds with a copy\n";
 }
 
 // Four requests at once with copies on (two of them repeat a text, enough for the copy window at
@@ -419,6 +433,9 @@ void score_divergences(const Subject& subject) {
     ninferno::EngineOptions options        = ninferno::test::engine_options();
     options.artifact_path                  = subject.artifact;
     options.purpose                        = ninferno::EnginePurpose::CausalScoring;
+    // What the model holds of the two tokens, not what one more width of int8 kernels makes of it:
+    // at a place Gemma 4 26B leaves open by 0.13 nats the widths of one text said 0.53 to 1.47.
+    options.activations                    = ninferno::ActivationMode::Exact;
     options.max_context                    = 1024;
     options.kv_capacity                    = ninferno::KvCapacityPolicy::explicit_capacity(1024);
     options.prefill_chunk                  = 512;
@@ -536,12 +553,16 @@ void run(const Subject& subject) {
     }
     const Reference passage = std::move(references.back());
     references.pop_back();
+    if (subject.copies_alone) {
+        context_end(subject, passage, 63, 0);
+        copying(subject, passage, references.front(), 0);
+    }
     for (const std::uint32_t sides : {kNoMore, 2U, subject.most()}) {
         alone(subject, sides, references);
     }
-    context_end(subject, references.front(), 0);
-    context_end(subject, passage, 63);
-    copying(subject, passage, references.front());
+    context_end(subject, references.front(), 0, subject.most());
+    context_end(subject, passage, 63, subject.most());
+    copying(subject, passage, references.front(), subject.most());
     together(subject, std::span<const Reference>(references).last(4));
     joined(subject, references.front(), std::span<const Reference>(references).last(3));
     references.push_back(passage);
@@ -554,27 +575,37 @@ void run(const Subject& subject) {
 int main() {
     std::cout.setf(std::ios::unitbuf); // progress survives an abort
     const char* assistant    = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_DRAFTER");
-    const Subject subjects[] = {
+    const char* dense_drafter = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER");
+    const Subject subjects[]  = {
         {.name     = "Gemma 4",
-         .artifact = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT"),
-         .drafter  = assistant != nullptr ? assistant : "",
-         .user     = "<|turn>user\n",
-         .answer   = "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
-         .turn     = "<turn|>\n<|turn>user\n"},
+          .artifact = std::getenv("NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT"),
+          .drafter  = assistant != nullptr ? assistant : "",
+          .user     = "<|turn>user\n",
+          .answer   = "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+          .turn     = "<turn|>\n<|turn>user\n"},
         {.name     = "Qwen 3.5",
-         .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT"),
-         .drafter  = nullptr,
-         .user     = "<|im_start|>user\n",
-         .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
-         .turn     = "<|im_end|>\n<|im_start|>user\n"},
+          .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT"),
+          .drafter  = nullptr,
+          .user     = "<|im_start|>user\n",
+          .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          .turn     = "<|im_end|>\n<|im_start|>user\n"},
         {.name     = "Qwen 3.5 with DFlash2",
-         .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT"),
-         .drafter  = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER"),
-         .user     = "<|im_start|>user\n",
-         .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
-         .turn     = "<|im_end|>\n<|im_start|>user\n",
-         .backend  = ninferno::SpeculativeBackend::DFlash2,
-         .depth    = 7},
+          .artifact = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT"),
+          .drafter  = std::getenv("NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_DRAFTER"),
+          .user     = "<|im_start|>user\n",
+          .answer   = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+          .turn     = "<|im_end|>\n<|im_start|>user\n",
+          .backend  = ninferno::SpeculativeBackend::DFlash2,
+          .depth    = 7},
+        {.name         = "Muse Glimmer with DFlash2",
+          .artifact     = std::getenv("NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT"),
+          .drafter      = dense_drafter != nullptr ? dense_drafter : "",
+          .user         = "<|start|>user<|message|>",
+          .answer       = "<|eot|><|start|>assistant to=user<|message|>",
+          .turn         = "<|eot|><|start|>user<|message|>",
+          .backend      = ninferno::SpeculativeBackend::DFlash2,
+          .depth        = 7,
+          .copies_alone = true},
     };
     bool ran = false;
     try {
@@ -589,8 +620,10 @@ int main() {
     }
     if (!ran) {
         std::cout << "SKIP: set NINFERNO_TEST_GEMMA4_SIDE_ARTIFACT and "
-                     "NINFERNO_TEST_GEMMA4_SIDE_DRAFTER, NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT, or "
-                     "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT\n";
+                     "NINFERNO_TEST_GEMMA4_SIDE_DRAFTER, NINFERNO_TEST_QWEN3_5_SIDE_ARTIFACT, "
+                     "NINFERNO_TEST_QWEN3_5_DFLASH2_SIDE_ARTIFACT, or "
+                     "NINFERNO_TEST_DENSE_DFLASH2_SIDE_ARTIFACT and "
+                     "NINFERNO_TEST_DENSE_DFLASH2_SIDE_DRAFTER\n";
         return 77;
     }
     if (failures == 0) { std::cout << "side drafts real: all checks passed\n"; }

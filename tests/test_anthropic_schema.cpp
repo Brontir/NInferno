@@ -534,6 +534,97 @@ int test_system_messages_anywhere() {
     return failures;
 }
 
+// Tools offered, defined and withdrawn inside the conversation (Claude Code sends some tools only
+// as tool_addition blocks of a system message, and others deferred behind its own tool search).
+int test_tool_changes() {
+    const auto tool = [](const std::string& name, bool deferred = false) {
+        Json value{{"name", name},
+                   {"description", "about " + name},
+                   {"input_schema", Json{{"type", "object"}, {"properties", Json::object()}}}};
+        if (deferred) { value["defer_loading"] = true; }
+        return value;
+    };
+    const auto change = [](const char* type, Json value) {
+        return Json{{"type", type}, {"tool", std::move(value)}};
+    };
+    const auto by_name = [](const std::string& name) {
+        return Json{{"type", "tool_reference"}, {"name", name}};
+    };
+    const auto by_value = [](Json definition) {
+        return Json{{"type", "tool_definition"}, {"definition", std::move(definition)}};
+    };
+    const auto system = [](Json blocks) {
+        return Json{{"role", "system"}, {"content", std::move(blocks)}};
+    };
+    const auto offered = [](const GenerationRequest& request) {
+        std::string names;
+        for (const ToolDefinition& known : request.tools) { names += known.name + " "; }
+        return names;
+    };
+
+    Json body       = base_request();
+    body["tools"]   = Json::array({tool("read"), tool("late", true), tool("never", true)});
+    Json with_cache = change("tool_addition", by_value(tool("docs")));
+    with_cache["cache_control"] = Json{{"type", "ephemeral"}, {"ttl", "1h"}};
+    body["messages"] =
+        Json::array({Json{{"role", "user"}, {"content", "hi"}},
+                     system(Json::array({change("tool_addition", by_name("late")), with_cache})),
+                     Json{{"role", "assistant"}, {"content", "ok"}},
+                     Json{{"role", "user"}, {"content", "go"}}});
+    GenerationRequest request = parse(body).generation;
+    int failures              = check(offered(request) == "read late docs ",
+                                      "tool additions were not offered: " + offered(request));
+    failures += check(request.messages.size() == 3 &&
+                          request.messages[0].role == ninferno::ChatRole::User &&
+                          request.messages[0].content.back().cache_boundary_after &&
+                          request.messages[0].content.back().cache_boundary_after->ttl ==
+                              CacheBoundary::Ttl::OneHour,
+                      "a system message of tool changes left a message or lost its breakpoint");
+
+    // Withdrawn, defined again with another schema, and beside text of its own.
+    Json newer           = tool("docs");
+    newer["description"] = "newer";
+    body["messages"].push_back(system(Json::array({Json{{"type", "text"}, {"text", "note"}},
+                                                   change("tool_removal", by_name("read")),
+                                                   change("tool_addition", by_value(newer))})));
+    request = parse(body).generation;
+    failures +=
+        check(offered(request) == "late docs " && request.tools.back().description == "newer" &&
+                  request.messages.back().role == ninferno::ChatRole::System &&
+                  request.messages.back().content.size() == 1,
+              "a tool removal or a new definition was not applied: " + offered(request));
+    body["tool_choice"] = Json{{"type", "tool"}, {"name", "read"}};
+    failures += check(api_param([&] { (void)parse(body); }) == "tool_choice",
+                      "a withdrawn tool could be forced");
+
+    // The result of the client's tool search loads what it names.
+    body          = base_request();
+    body["tools"] = Json::array({tool("search"), tool("late", true)});
+    failures += check(offered(parse(body).generation) == "search ", "a deferred tool was offered");
+    Json found       = tool_result("toolu_a", "");
+    found["content"] = Json::array({Json{{"type", "tool_reference"}, {"tool_name", "late"}},
+                                    Json{{"type", "tool_reference"}, {"tool_name", "gone"}}});
+    body["messages"] =
+        Json::array({Json{{"role", "user"}, {"content", "find it"}},
+                     Json{{"role", "assistant"}, {"content", Json::array({tool_use("toolu_a")})}},
+                     Json{{"role", "user"}, {"content", Json::array({found})}}});
+    request = parse(body).generation;
+    failures += check(offered(request) == "search late " &&
+                          request.messages.back().content.front().text == "Tool available: late\n",
+                      "a tool_reference did not load its tool");
+
+    body["messages"] =
+        Json::array({Json{{"role", "user"}, {"content", "hi"}},
+                     system(Json::array({change("tool_addition", by_name("gone"))}))});
+    failures += check(api_code([&] { (void)parse(body); }) == "tool_reference_unresolved",
+                      "an addition of an undeclared tool was accepted");
+    body           = base_request();
+    body["system"] = Json::array({change("tool_addition", by_value(tool("docs")))});
+    failures += check(api_code([&] { (void)parse(body); }) == "content_block_not_supported",
+                      "the top-level system took a tool change");
+    return failures;
+}
+
 int test_tools() {
     Json body                       = base_request();
     body["tools"]                   = Json::array({ordinary_tool()});
@@ -762,6 +853,39 @@ int test_thinking_history_transport_metadata() {
     return failures;
 }
 
+// The check of an action that Claude Code's auto mode sends: the cache mark that the next check
+// goes on from stands before the line that closes the transcript, beside the client's own.
+int test_transcript_cache_mark() {
+    const Json mark = Json{{"type", "ephemeral"}};
+    const auto text = [](const char* value) { return Json{{"type", "text"}, {"text", value}}; };
+    const auto marked_part = [&](Json content) {
+        Json body        = base_request();
+        body["messages"] = Json::array({Json{{"role", "user"}, {"content", std::move(content)}}});
+        const auto generation = parse(body).generation;
+        std::vector<std::size_t> marks;
+        for (std::size_t i = 0; i < generation.messages[0].content.size(); ++i) {
+            if (generation.messages[0].content[i].cache_boundary_after) { marks.push_back(i); }
+        }
+        return marks;
+    };
+    using Marks  = std::vector<std::size_t>;
+    Json content = Json::array({text("notes"), text("<transcript>\n"), text("User: go\n"),
+                                text("Bash: ls\n"), text("</transcript>\n"), text("Judge it.")});
+    int failures =
+        check(marked_part(content) == Marks{3}, "the growing transcript has no cache mark");
+    content[0]["cache_control"] = mark;
+    failures += check(marked_part(content) == Marks{0, 3}, "a client's mark hid the transcript's");
+    content[3]["cache_control"] = mark;
+    failures += check(marked_part(content) == Marks{0, 3}, "the client's own mark was not kept");
+    content[3].erase("cache_control");
+    for (const std::size_t part : {1U, 2U, 5U}) { content[part]["cache_control"] = mark; }
+    failures += check(marked_part(content) == Marks{0, 1, 2, 5}, "a fifth cache mark was added");
+    failures +=
+        check(marked_part(Json::array({text("a"), text("</transcript>\n"), text("b")})).empty(),
+              "a closing line without a transcript got a cache mark");
+    return failures;
+}
+
 int test_content_and_cache_hints() {
     Json body                       = base_request();
     body["cache_control"]           = Json{{"type", "ephemeral"}, {"ttl", "5m"}};
@@ -963,7 +1087,8 @@ int test_tool_call_presentation() {
     const std::pair<ninferno::FinishReason, const char*> cuts[] = {
         {ninferno::FinishReason::OutputLimit, "max_tokens"},
         {ninferno::FinishReason::Repetition, "max_tokens"},
-        {ninferno::FinishReason::ContextCapacity, "model_context_window_exceeded"}};
+        {ninferno::FinishReason::ContextCapacity, "model_context_window_exceeded"},
+        {ninferno::FinishReason::DeviceMemory, "model_context_window_exceeded"}};
     for (const auto& [reason, expected] : cuts) {
         outcome.finish_reason = reason;
         const Json cut        = Json::parse(make_anthropic_messages_response(identity, outcome));
@@ -1136,6 +1261,47 @@ int test_stream() {
                           cold_delta["usage"]["cache_read_input_tokens"] == 0 &&
                           cold_delta["usage"]["output_tokens"] == 3,
                       "cold terminal stream usage was not cumulative and exact");
+
+    // A call sent in parts while the model wrote it is one block, with the rest at the end; one
+    // that did not become a call is closed as it is, and what the turn ended with follows it.
+    for (const bool call : {true, false}) {
+        AnthropicMessagesStream written(identity, 25);
+        std::string all = written.start(ninferno::GenerationStart{
+            .prompt = ninferno::PromptSummary{.prompt_tokens = 25}, .reused_prompt_tokens = 0});
+        GenerationOutcome end;
+        end.finish_reason = ninferno::FinishReason::StopToken;
+        end.text          = call ? "Now." : "Now.<tool_call>";
+        if (call) { end.tool_calls = {{"read", R"({"path":"/a/b"})"}, {"list", "{}"}}; }
+        std::vector<std::vector<std::string>> steps;
+        steps.push_back(written.content_delta("Now."));
+        steps.push_back(written.tool_call_delta({"read", R"({"path":"/a)"}));
+        steps.push_back(written.tool_call_delta({"", "/"}));
+        steps.push_back(written.finish(end));
+        std::vector<std::string> blocks; // as type, input or text, "." where it stopped
+        for (const std::vector<std::string>& step : steps) {
+            for (const std::string& event : step) {
+                const Json value = parse_event(event);
+                if (value.at("type") == "content_block_start") {
+                    failures += check(value.at("index") == blocks.size(), "a block's index");
+                    blocks.push_back(value.at("content_block").at("type").get<std::string>() + " ");
+                } else if (value.at("type") == "content_block_delta") {
+                    const Json& delta = value.at("delta");
+                    blocks.at(value.at("index").get<std::size_t>()) +=
+                        delta.at(delta.contains("text") ? "text" : "partial_json")
+                            .get<std::string>();
+                } else if (value.at("type") == "content_block_stop") {
+                    blocks.at(value.at("index").get<std::size_t>()) += ".";
+                }
+            }
+        }
+        const std::vector<std::string> expected =
+            call ? std::vector<std::string>{"text Now..", R"(tool_use {"path":"/a/b"}.)",
+                                            "tool_use {}."}
+                 : std::vector<std::string>{"text Now..", R"(tool_use {"path":"/a/.)",
+                                            "text <tool_call>."};
+        failures +=
+            check(blocks == expected, "the blocks of a call sent in parts: " + Json(blocks).dump());
+    }
 
     AnthropicMessagesStream pre_admission_error(identity, 25);
     const Json provisional = parse_event(pre_admission_error.start());
@@ -1355,12 +1521,14 @@ int main() {
     failures += test_attribution_system_block();
     failures += test_tool_history();
     failures += test_system_messages_anywhere();
+    failures += test_tool_changes();
     failures += test_tools();
     failures += test_unknown_fields_note();
     failures += test_prompt_object_order();
     failures += test_thinking_and_count_tokens();
     failures += test_thinking_history_transport_metadata();
     failures += test_content_and_cache_hints();
+    failures += test_transcript_cache_mark();
     failures += test_aggregate_and_errors();
     failures += test_tool_call_presentation();
     failures += test_stream();

@@ -6,6 +6,8 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "models/common/expert_offload.h"
+#include "models/common/prompt_activations.h"
 #include "models/dense/config.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
@@ -55,6 +57,10 @@ struct Layer {
     Tensor sinks;
 };
 
+// A layer's attention projections as they are stored: the packed plane, what stands apart from it,
+// and the output.
+[[nodiscard]] std::vector<const Projection*> attention_projections(const Layer& layer);
+
 struct Weights {
     Weight token_embedding; // the embedding multiplier is folded in at conversion
     Projection output_head; // the logit divisor is folded in at conversion
@@ -74,7 +80,8 @@ enum class ActivationProfile : std::uint8_t { Artifact, A16 };
 class Model {
 public:
     static std::unique_ptr<Model> load(const std::filesystem::path& path, DeviceContext& device,
-                                       ActivationProfile profile);
+                                       ActivationProfile profile,
+                                       const ExpertOffloadLoad& offload = {});
     // The model an artifact's directory describes, without its payload or a device (the plan
     // without the weights, #615): the parameters load binds and prepares, each a view of its
     // object at an address that is never read (loading::Demands::describe), so what the start's
@@ -87,18 +94,43 @@ public:
 
     [[nodiscard]] const Config& config() const noexcept { return config_; }
     [[nodiscard]] const Weights& weights() const noexcept { return weights_; }
+
+    // The expert offload's cache; null without it.
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept { return expert_cache_.get(); }
+
+    [[nodiscard]] const ExpertOffloadLoad& expert_offload() const noexcept { return offload_; }
+
+    // What a prompt's calls do with the attention matrices the publisher marked for 16-bit
+    // activations (models/common/prompt_activations.h); nullopt: the model has none, or runs
+    // ActivationProfile::A16.
+    [[nodiscard]] std::optional<PromptInt8> prompt_int8() const noexcept { return prompt_int8_; }
+
+    // The policy a prompt's call gives an attention projection.
+    [[nodiscard]] ops::LinearPolicy prompt_policy(const Projection& p) const noexcept {
+        return prompt_int8_ == PromptInt8::Taken && marked_16(p) ? ops::LinearPolicy::AllowA8
+                                                                 : p.policy;
+    }
     [[nodiscard]] std::uint64_t device_bytes() const noexcept;
     [[nodiscard]] double upload_seconds() const noexcept;
     [[nodiscard]] std::uint64_t host_to_device_bytes() const noexcept;
 
 private:
     Model() = default;
+
+    // An NVFP4 matrix whose publisher marked it for 16-bit activations.
+    [[nodiscard]] static bool marked_16(const Projection& p) noexcept {
+        return p.weight.qtype == QType::NVFP4 && p.policy == ops::LinearPolicy::A16Only;
+    }
     // load and describe: `device` null binds without the payload.
     static std::unique_ptr<Model> build(const artifact::Reader& reader, DeviceContext* device,
-                                        ActivationProfile profile);
+                                        ActivationProfile profile,
+                                        const ExpertOffloadLoad& offload);
     std::unique_ptr<ArtifactBacking> backing_;
     Config config_;
     Weights weights_;
+    std::optional<PromptInt8> prompt_int8_;
+    ExpertOffloadLoad offload_;
+    std::unique_ptr<ExpertCache> expert_cache_; // reads the backing: freed before it
 };
 
 } // namespace ninferno::models::dense

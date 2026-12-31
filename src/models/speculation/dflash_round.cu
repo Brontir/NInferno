@@ -56,7 +56,7 @@ DFlashRound::DFlashRound(const DFlashDrafter& drafter, DraftTarget& target, Devi
     }
     // This round prepares q/k with a plain rope of rope_theta over D128 heads without biases; a
     // drafter with biases, a resolved (scaled) rope or 64-wide heads (gpt-oss's) runs in the
-    // serving Engine's round (models/dense/dflash.cpp).
+    // serving Engine's round (models/speculation/block_rounds.cpp).
     if (dc.attention_bias || dc.rope_scaled || dc.head_dim != 128) {
         throw std::invalid_argument(
             "dflash: this drafter (attention biases, a scaled rope or D64 heads) runs through the "
@@ -245,7 +245,7 @@ void DFlashRound::block_pass() {
     Tensor pos(block_positions_.p, DType::I32, {b});
     Tensor x  = work_.alloc(DType::BF16, {hidden, b});
     Tensor hn = work_.alloc(DType::BF16, {hidden, b});
-    // The target's table as the drafter reads it (Gemma 4's is stored pre-scaled by sqrt(H);
+    // The target's table as the drafter reads it (Gemma 4's rows scaled by sqrt(H);
     // an embedding norm the target applies after the table is not part of it).
     target_.draft_embedding(ids, x);
     const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context_), b};

@@ -4,6 +4,7 @@
 #include "models/common/weight_use.h"
 
 #include <cmath>
+#include <vector>
 
 namespace ninferno::models::qwen3_5::loading {
 
@@ -19,11 +20,24 @@ WeightUseId Bindings::use(WeightId id, std::string_view input) const {
 WeightId Bindings::parameter(std::string name, artifact::Shape shape,
                              std::vector<std::string> inputs, std::optional<QType> exact_format,
                              artifact::Residency residency) {
+    auto reference = binder.parameter(name, std::move(shape), residency, exact_format);
+    return add(std::move(name), std::move(reference), inputs);
+}
+
+WeightId Bindings::leading_rows(std::string name, artifact::Shape shape, std::uint64_t rows,
+                                std::vector<std::string> inputs,
+                                std::optional<QType> exact_format) {
+    auto reference = binder.leading_rows(name, std::move(shape), rows, exact_format);
+    return add(std::move(name), std::move(reference), inputs);
+}
+
+WeightId Bindings::add(std::string name, artifact::ParameterReference reference,
+                       const std::vector<std::string>& inputs) {
     if (parameters_.contains(name)) {
         throw artifact::ArtifactError(name + ": duplicate model parameter declaration");
     }
     PendingWeight pending;
-    pending.reference = binder.parameter(name, std::move(shape), residency, exact_format);
+    pending.reference = std::move(reference);
     for (const auto& input : inputs) {
         const auto use = read_weight_use(binder, name, input);
         WeightUse result;
@@ -76,6 +90,12 @@ WeightId Bindings::file(std::string name, artifact::Shape shape) {
 
 WeightId Bindings::direct(std::string name, artifact::Shape shape, QType format) {
     return parameter(std::move(name), std::move(shape), {}, format);
+}
+
+void Bindings::join_rows(std::initializer_list<WeightId> rows) {
+    std::vector<const artifact::ParameterReference*> references;
+    for (const auto id : rows) { references.push_back(&at(id).reference); }
+    binder.join_rows(references);
 }
 
 std::vector<BoundWeight> resolve_weights(std::vector<PendingWeight>&& pending,

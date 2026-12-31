@@ -1189,6 +1189,72 @@ void chooses(const json& fixture) {
               "of the codecs that give them: " +
                   bare.why);
     }
+    {
+        // A file's row is read at the first step that holds it, whatever holds it there; its start
+        // takes the drafter on a shorter one (#2326). RTX 3060, Qwen3.8 27B UD-IQ3_XXS, one
+        // request: plain decode has the 32K step, MTP half of the longest request in NVFP4 alone.
+        Bench b                    = nine_b(fixture, "RTX 3060");
+        b.model.drafters           = {ch::DrafterOption{"mtp:3", "mtp", 2.1, 1, "measured"}};
+        b.model.default_drafter    = 1;
+        ch::Task one               = task;
+        one.contexts               = {32768, 16384, 8192};
+        one.concurrency            = 1;
+        const ch::OwnContextFn own = [&](const ch::Candidate& c) -> ch::OwnContext {
+            if (c.activations != ActivationMode::Fast) { return 0; }
+            if (c.kv == KvCacheStorage::Int8Group64) {
+                return c.drafter != 0 ? 0 : c.chunk >= 1024 ? 28736 : 34176;
+            }
+            if (c.kv != KvCacheStorage::Nvfp4Group16) { return 0; }
+            return c.drafter == 0 ? 40640 : c.chunk == 256 ? 20352 : 0;
+        };
+        for (const bool row : {true, false}) {
+            one.first_step = row;
+            const ch::Choice c =
+                ch::choose(b.model, b.card, b.quants[0],
+                           ch::allowed_axes(b.model, KvCacheStorage::Int8Group64), {}, one, own);
+            check(c.chosen && (chosen(c).candidate.drafter == 0) == row &&
+                      c.context == (row ? 32768U : 16384U),
+                  std::string(row ? "the row: plain decode's step: " : "the start: the drafter: ") +
+                      c.why);
+        }
+    }
+    {
+        // Half of plain decode's request is the ladder's rung for it, not the token count (#2324):
+        // an Ampere board at four requests, a drafter with room at a chunk of 256 alone. INT8
+        // leaves 62,720 tokens of 125,504, FP8 a rung more: INT8 is the sooner and the more exact.
+        Bench b                 = nine_b(fixture, "RTX 3060");
+        b.model.drafters        = {ch::DrafterOption{"dflash2:5", "dflash2", 1.68, 2, "measured"}};
+        b.model.default_drafter = 1;
+        ch::Task four           = task;
+        four.contexts           = {32768, 16384, 8192};
+        four.concurrency        = 4;
+        const auto serves       = [&](std::uint32_t int8_longest) {
+            const ch::OwnContextFn own = [&](const ch::Candidate& c) {
+                ch::OwnContext out(0);
+                if (c.kv == KvCacheStorage::BFloat16) { return out; }
+                const bool int8 = c.kv == KvCacheStorage::Int8Group64;
+                if (c.drafter == 0) {
+                    out         = ch::OwnContext(int8 ? 32768 : 24576);
+                    out.longest = int8 ? 125504 : 115072;
+                } else if (c.chunk == 256) {
+                    out         = ch::OwnContext(16384);
+                    out.longest = int8 ? int8_longest : 65536;
+                }
+                return out;
+            };
+            return ch::choose(b.model, b.card, b.quants[0],
+                                    ch::allowed_axes(b.model, KvCacheStorage::Int8Group64), {}, four,
+                                    own);
+        };
+        const ch::Choice half = serves(62720), less = serves(60096);
+        check(half.chosen && chosen(half).candidate.drafter == 1 &&
+                  chosen(half).candidate.chunk == 256 &&
+                  chosen(half).candidate.kv == KvCacheStorage::Int8Group64,
+              "the half rung keeps the drafter in the default codec: " + half.why);
+        check(less.chosen && chosen(less).candidate.drafter == 1 &&
+                  chosen(less).candidate.kv != KvCacheStorage::Int8Group64,
+              "a rung below half does not: " + less.why);
+    }
 }
 
 // What a decision may read: every board of a generation prices on its reference card, so the
@@ -2563,6 +2629,91 @@ void prices_prompt_attention() {
     check(e > 0 && e == s && f != g, "exact activations: attention off the prompt kernel's law");
 }
 
+// Qwen4's sparse attention by the keys that a row of each kernel goes through (DECISIONS 348):
+// the calls that its figures were fitted on (tools/fits/prefill/fit_qwen4_prompt.py), each against
+// the estimate of a prompt that ends with it. The kernels that read the union of neighbours' keys
+// were timed with rows that choose far apart and are priced for a text's, which share most of
+// theirs.
+void prices_qwen4_prompt_attention() {
+    ch::ModelFacts m;
+    m.family               = "qwen4_moe_text";
+    m.full_layers          = 1;
+    m.full_head_dim        = 256;
+    m.full_attention_width = 16 * 2 * 256;
+    m.full_kv_heads        = 2;
+    const auto read        = [](const char* path) {
+        std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + path);
+        return json::parse(in);
+    };
+    std::map<std::string, std::uint32_t> pci;
+    const json facts = read("/src/core/data/gpu_facts.json");
+    for (const json& g : facts.at("gpus")) {
+        pci[g.at("name")] =
+            static_cast<std::uint32_t>(std::stoul(g.at("id").get<std::string>(), nullptr, 16));
+    }
+    const std::map<std::string, KvCacheStorage> codecs{{"bf16", KvCacheStorage::BFloat16},
+                                                       {"fp8", KvCacheStorage::Fp8E4M3Row256},
+                                                       {"int8", KvCacheStorage::Int8Group64}};
+    std::map<std::string, double> worst;
+    std::set<std::string> boards;
+    const json calls = read("/tools/fits/data/prefill/qwen4_prompt_attention.json");
+    for (const json& r : calls.at("rows")) {
+        const std::string name = r.at(0), kv = r.at(1);
+        const int width = r.at(2), keys = r.at(3);
+        const ch::CardFacts card = board_card(pci.at(name));
+        const auto through       = [&](double prompt) {
+            return ch::prefill_attention_tiled_seconds(m, card, codecs.at(kv), prompt, width) * 1e6;
+        };
+        const double ratio = (through(keys) - through(keys - width)) / r.at(4).get<double>();
+        boards.insert(name);
+        const bool shared =
+            (kv == "fp8" && !ninferno::ops::qwen4_qsa_fp8_masked_takes(width, keys)) ||
+            (kv == "bf16" && ninferno::ops::qwen4_qsa_bf16_pairs_take(width, keys));
+        if (shared) {
+            check(ratio > 0.3 && ratio < 1.1, name + ' ' + kv + ": a text's rows share their keys");
+        } else {
+            worst[kv] = std::max(worst[kv], std::abs(ratio - 1));
+        }
+    }
+    check(boards.size() >= 6, "the boards of Qwen4's prompt attention");
+    for (const auto& [kv, most] : worst) {
+        std::cout << "Qwen4's prompt attention, " << kv << ": at most " << most * 100 << " %\n";
+        check(most < 0.3, kv + " keys: Qwen4's prompt attention by the keys a row goes through");
+    }
+    // INT8's row costs the same at any depth, FP8's grows with it. On Ampere, whose prompt kernel
+    // widens FP8 in software, the two are furthest apart (#2333).
+    const auto call = [&](std::uint32_t board, KvCacheStorage kv, double keys) {
+        const ch::CardFacts card = board_card(board);
+        return ch::prefill_attention_tiled_seconds(m, card, kv, keys, 1024) -
+               ch::prefill_attention_tiled_seconds(m, card, kv, keys - 1024, 1024);
+    };
+    constexpr std::uint32_t kR3090 = 0x2204, kR5090 = 0x2B85;
+    constexpr KvCacheStorage kInt8 = KvCacheStorage::Int8Group64,
+                             kFp8  = KvCacheStorage::Fp8E4M3Row256;
+    check(std::abs(call(kR3090, kInt8, 61440) / call(kR3090, kInt8, 4096) - 1) < 1e-6,
+          "an INT8 row costs the same at any depth");
+    check(call(kR3090, kFp8, 14336) > 3 * call(kR3090, kInt8, 14336) &&
+              call(kR3090, kFp8, 14336) > 2 * call(kR3090, kFp8, 4096),
+          "RTX 3090: an FP8 row goes through every key behind it");
+    check(call(kR5090, kFp8, 14336) > call(kR5090, kInt8, 14336) &&
+              call(kR5090, kFp8, 4096) < call(kR5090, kInt8, 4096),
+          "RTX 5090: FP8 is the faster one over few keys");
+    // Below sm_80 the two run one kernel, over the keys of eight rows; BF16 goes through every key.
+    constexpr std::uint32_t kR2080 = 0x1E07;
+    constexpr KvCacheStorage kBf16 = KvCacheStorage::BFloat16;
+    check(call(kR2080, kInt8, 14336) == call(kR2080, kFp8, 14336) &&
+              std::abs(call(kR2080, kInt8, 28672) / call(kR2080, kInt8, 14336) - 1) < 1e-6 &&
+              call(kR2080, kBf16, 28672) > call(kR2080, kInt8, 28672) &&
+              call(kR2080, kBf16, 4096) < call(kR2080, kInt8, 4096),
+          "RTX 2080 Ti: INT8 as FP8, BF16 the faster one over few keys alone");
+    check(ch::prefill_attention_tiled_seconds(m, board_card(0x1DB5), kInt8, 14336, 1024) == 0,
+          "Volta: the share");
+    // Another geometry's kernels were not read.
+    m.full_attention_width = 24 * 2 * 256;
+    check(ch::prefill_attention_tiled_seconds(m, board_card(kR3090), kInt8, 14336, 1024) == 0,
+          "24 heads: the share");
+}
+
 // Gemma 4 12B's attention by its CTAs (DECISIONS 68): its 40 sliding layers (16 heads of 256 over
 // 8 KV heads, a 1024 window) and 8 full ones (16 heads of 512 over 1), a 7K prompt's 1024-token
 // chunks, the census's per-layer medians summed over the layers, on the RTX 4060 Ti, 5090 and 2080 Ti.
@@ -2974,6 +3125,78 @@ void automatic_steps_keep_the_drafter(const json& fixture) {
     const ch::Choice again = ch::replay_choice(nlohmann::ordered_json::parse(record.inputs.dump()));
     check(again.chosen == record.choice.chosen && again.context == 32768,
           "the record keeps the row's rule");
+}
+
+// The context a drafter leaves is weighed against what it gains (DECISIONS 295), so a drafter that
+// misses a step by little is not out for it, and one that leaves little is not in for its speed.
+void a_drafters_context_has_a_price(const json& fixture) {
+    Bench b                    = nine_b(fixture, "RTX 4090");
+    b.model.drafters           = {{"mtp:4", "mtp", 1.9, 0, "measured"},
+                                  {"dflash2:7", "dflash2", 2.1, 0, "measured"}};
+    b.model.default_drafter    = 1;
+    b.model.drafter_load_price = {1.8, 2.0};
+    const auto allowed         = ch::allowed_axes(b.model, KvCacheStorage::Int8Group64);
+    ch::Task four;
+    four.contexts    = {32768, 16384, 8192};
+    four.concurrency = 4;
+    // Plain decode and MTP hold the first step; DFlash2 `each` of its own.
+    const auto beside = [&](const ch::Task& task, std::uint32_t each) {
+        return ch::choose(b.model, b.card, b.quants[0], allowed, {}, task,
+                          [=](const ch::Candidate& c) {
+                              ch::OwnContext holds(c.drafter == 2 ? each : 40000);
+                              holds.longest = 4 * holds.tokens;
+                              return holds;
+                          });
+    };
+    const ch::Choice near = beside(four, 32000);
+    check(near.chosen && chosen(near).candidate.drafter == 2 && near.context == 16384,
+          "32,000 tokens for 32,768: the drafter that gains 11 % more: " + near.why);
+    check(near.why.find("weighed against mtp:4 over KV ") != std::string::npos &&
+              near.why.find("x0.90 as fast") != std::string::npos,
+          "the reason names the other start: " + near.why);
+    // 68,000 tokens in the pool: enough for a long request (DECISIONS 188), half of what MTP has.
+    const ch::Choice far = beside(four, 17000);
+    check(far.chosen && chosen(far).candidate.drafter == 1 && far.context == 32768 &&
+              far.drafter_by_context_out == std::vector<std::size_t>{2} &&
+              far.drafter_by_load_out.empty(),
+          "half of the context: the slower drafter: " + far.why);
+    bool said = false;
+    for (const ch::Alternative& a : ch::explain(far)) {
+        if (a.axis == ch::Axis::Drafter && a.scored->candidate.drafter == 2) {
+            said = said || a.why_code == "less_context";
+        }
+    }
+    check(said, "DFlash2 explained: less context");
+    // More context never loses a drafter its start.
+    int turns = 0;
+    bool last = false;
+    for (std::uint32_t each = 8192; each <= 40960; each += 1024) {
+        const ch::Choice c = beside(four, each);
+        const bool drafts  = c.chosen && chosen(c).candidate.drafter == 2;
+        turns += drafts != last;
+        last = drafts;
+    }
+    check(turns == 1 && last, "one turn from 8K to 40K: " + std::to_string(turns));
+    // An asked context is held, whatever a drafter gains without it.
+    ch::Task asked             = four;
+    asked.contexts             = {32768};
+    const ch::Choice explicit_ = beside(asked, 32000);
+    check(explicit_.chosen && chosen(explicit_).candidate.drafter == 1 &&
+              explicit_.context == 32768,
+          "an asked context: the drafter that holds it");
+    // Two requests: plain decode has 16K for each, a drafter only a pool they would share, short of
+    // 8K for each.
+    ch::Task two    = four;
+    two.concurrency = 2;
+    const auto pool =
+        ch::choose(b.model, b.card, b.quants[0], allowed, {}, two, [](const ch::Candidate& c) {
+            ch::OwnContext holds(c.drafter == 0 ? 16384 : 0);
+            holds.longest  = c.drafter == 0 ? 32768 : 0;
+            holds.survival = c.drafter == 0 ? 0 : 14000;
+            return holds;
+        });
+    check(pool.chosen && chosen(pool).candidate.drafter == 0 && pool.context == 16384,
+          "no start under 8K a request for a drafter's sake: " + pool.why);
 }
 
 // A request's context before the means (DECISIONS 216): a step the rule's own candidates do not
@@ -5677,9 +5900,11 @@ int main() {
     prices_dense_prefill_tiles();
     prices_prefill_small_kernels();
     prices_prompt_attention();
+    prices_qwen4_prompt_attention();
     prices_r8_issue();
     weighs_the_drafters(fixture);
     automatic_steps_keep_the_drafter(fixture);
+    a_drafters_context_has_a_price(fixture);
     a_request_comes_before_the_means(fixture);
     an_moe_keeps_its_prompts(fixture);
     drafter_order_does_not_decide(fixture);

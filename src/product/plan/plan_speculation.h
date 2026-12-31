@@ -206,8 +206,14 @@ struct SpeculationReport {
     std::int32_t depth_at_concurrency = 0;
     // The side drafts its launches give a row, by depth and rows (DryRunPlan::side_drafts).
     std::vector<SideDrafts> side_drafts;
+    // Its launches whose chains stop themselves (DryRunPlan::sure_chains).
+    std::vector<SureChains> sure_chains;
     std::vector<SpeculationFallbackStep> fallbacks;
     std::vector<std::string> notes;
+    // SpeculationSubject::ranking_found, and why the drafters read the target's full output head
+    // ("": they do not, or their family has no short one). A start says the same in its log.
+    std::optional<bool> ranking_found;
+    std::string full_head;
     // The profile's choice for requests with thinking and for those without (its configuration
     // and gain, 0 when not measured), and whether each request runs its own (per_request_of): what
     // a thinking default changes, shown beside the served speculation. Empty with no profile.

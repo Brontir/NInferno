@@ -158,6 +158,26 @@ tool_calls_of(const std::vector<ninferno::GeneratedToolCall>& generated, IdOf&& 
     return calls;
 }
 
+// What a stream has sent of the turn's first call before the turn ended.
+struct StreamedCall {
+    std::string id;
+    std::string name;
+    std::string arguments;
+
+    [[nodiscard]] bool sent() const noexcept { return !id.empty(); }
+
+    // The rest of its arguments, or nothing when the turn did not end with this call. The client's
+    // copy is then left as it is, no JSON object: closed, it would run with a part of its text.
+    [[nodiscard]] std::optional<std::string>
+    rest(const std::vector<ninferno::GeneratedToolCall>& calls) const {
+        if (calls.empty() || calls.front().name != name ||
+            !calls.front().arguments_json.starts_with(arguments)) {
+            return std::nullopt;
+        }
+        return calls.front().arguments_json.substr(arguments.size());
+    }
+};
+
 enum class ToolChoiceMode {
     Auto,
     None,

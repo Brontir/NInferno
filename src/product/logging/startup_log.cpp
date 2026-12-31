@@ -332,6 +332,11 @@ void StartupLogRenderer::engine_ready(const LoadSummary& load) {
         impl_->logger->warn("device | {}", format_pretty_text(line));
     }
     if (!load.drafter.empty()) { impl_->logger->info("drafter | {}", load.drafter); }
+    if (load.head_bound_bytes != 0) {
+        impl_->logger->info("output head | a round leaves out the rows that cannot win | {} for "
+                            "their bound",
+                            format_pretty_bytes(load.head_bound_bytes));
+    }
     // The decision fingerprint (docs/maintainer/deterministic-decisions.md): two runs that print
     // the same one were asked the same thing on the same kind of machine.
     if (!load.decision_fingerprint.empty()) {

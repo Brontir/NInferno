@@ -266,13 +266,13 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
     // A server of several streams runs every load up to them: the drafter it gains most with over
     // those loads is its default (#1412, DECISIONS 117). RTX 3090, Qwen3.5-9B-MTP Q4_K_M, 32K x 8:
     // the profile's dflash:7+head is best at one stream (330 tok/s against mtp:4's 312) and 8-13 %
-    // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. At
-    // one stream the profile's one-request choice stands (its measurement decides there).
+    // behind mtp:3 at 2-8 streams; priced over the loads 1, 2, 4, 8 the MTP option gains more. One
+    // stream is judged the same way, over the whole mix (DECISIONS 334): the profile's choice for a
+    // server that thinks rests on the corpus's thinking section alone, and runs for every request.
     const bool every_priced =
         std::all_of(out.load_price.begin(), out.load_price.end(),
                     [](const std::optional<double>& price) { return price.has_value(); });
-    if (concurrency >= 2 && out.default_drafter != 0 && out.load_price.size() >= 2 &&
-        every_priced) {
+    if (out.default_drafter != 0 && out.load_price.size() >= 2 && every_priced) {
         out.by_load = true;
         double best = *out.load_price[out.default_drafter - 1];
         for (std::size_t i = 0; i < out.load_price.size(); ++i) {
@@ -529,16 +529,19 @@ std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& o
 
 } // namespace
 
-std::function<std::optional<double>(std::uint32_t chunk)>
-prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
-                       const spec::GpuKey& gpu, const choice::Candidate& storages) {
+namespace {
+
+// One request's plain decode at the short prompt of DECISIONS 73, by its chunk.
+std::function<std::optional<choice::Speed>(std::uint32_t chunk)>
+one_stream_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+              const spec::GpuKey& gpu, const choice::Candidate& storages) {
     choice::ModelFacts model = choice_model_of(facts);
     with_moe_routes(model, facts, device);
     with_prefill_routes(model, device);
     choice::Candidate base = storages;
     base.drafter           = 0;
     return [model = std::move(model), card = choice_card_of(gpu), quant = quant_option_of(facts),
-            base](std::uint32_t chunk) -> std::optional<double> {
+            base](std::uint32_t chunk) -> std::optional<choice::Speed> {
         if (chunk == 0) { return std::nullopt; }
         choice::Candidate plain    = base;
         plain.chunk                = chunk;
@@ -546,8 +549,29 @@ prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFa
         const choice::Speed speed  = choice::speed_of(model, card, quant, plain, 1,
                                                       prompt + choice::kRequestAnswer / 2.0, prompt);
         if (!(speed.prefill > 0) || !(speed.decode_per_stream > 0)) { return std::nullopt; }
-        return speed.decode_per_stream / speed.prefill;
+        return speed;
     };
+}
+
+} // namespace
+
+std::function<std::optional<double>(std::uint32_t chunk)>
+prefill_token_price_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                       const spec::GpuKey& gpu, const choice::Candidate& storages) {
+    return [speed_at = one_stream_of(facts, device, gpu, storages)](
+               std::uint32_t chunk) -> std::optional<double> {
+        const auto speed = speed_at(chunk);
+        if (!speed) { return std::nullopt; }
+        return speed->decode_per_stream / speed->prefill;
+    };
+}
+
+double prompt_rate_of(const PlanSourceFacts& facts, const runtime::PlanDeviceFacts& device,
+                      const spec::GpuKey& gpu, const EngineOptions& options) {
+    const auto speed = one_stream_of(facts, device, gpu,
+                                     candidate_storages_of(facts, options, gpu.compute_capability))(
+        options.prefill_chunk);
+    return speed ? speed->prefill : 0;
 }
 
 choice::Candidate candidate_storages_of(const PlanSourceFacts& facts,
@@ -736,6 +760,7 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         held.pool_contexts = contexts;
         held.pool_context  = contexts == 0 ? 0 : context;
         held.chunk         = rung->rung.prefill_chunk;
+        held.ring_pages    = rung->rung.ring_pages;
         return held;
     };
     const auto own = [&](const choice::Candidate& c) -> choice::OwnContext {
@@ -768,7 +793,10 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         if (tokens != 0) {
             choice::OwnContext held(tokens);
             // The start's own plan, under its automatic context: what one request may take.
-            if (rung != nullptr) { held.longest = rung->rung.max_context; }
+            if (rung != nullptr) {
+                held.longest    = rung->rung.max_context;
+                held.ring_pages = rung->rung.ring_pages;
+            }
             return held;
         }
         choice::OwnContext kept = pool_kept(c);
@@ -777,7 +805,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         if (kept.pool_contexts == 0 && kept.tokens == 0 && planned.plan.fits && rung != nullptr) {
             kept.survival = rung->rung.max_context;
             // Its narrower chunk prices its prefill, as pool_kept's does (Codex on #1603).
-            kept.chunk = rung->rung.prefill_chunk;
+            kept.chunk      = rung->rung.prefill_chunk;
+            kept.ring_pages = rung->rung.ring_pages;
         }
         return kept;
     };
@@ -834,6 +863,34 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         return out;
     }
     out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
+    // Shorter sliding rings buy context and a drafter (DECISIONS 294), not a wider KV codec or
+    // prompt chunk: with the drafter it has, the choice is made again among the candidates that
+    // keep whole rings, then kPlanRingPages, then a page less at a time while that is more than
+    // the first choice kept, and the first that reaches as far stands. Below kPlanRingPages at the
+    // chunk it has: a narrower one costs prompts more there than a page or two is worth.
+    const auto pages = [](const choice::OwnContext& held) {
+        return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
+    };
+    for (std::uint32_t floor = std::numeric_limits<std::uint32_t>::max(); out.choice.chosen;
+         floor               = std::min(floor - 1U, runtime::kPlanRingPages)) {
+        const choice::Candidate first = out.choice.scored[*out.choice.chosen].candidate;
+        const choice::OwnContext held = cached(first);
+        if (pages(held) >= floor) { break; }
+        choice::Pins same = p;
+        if (!model.drafters.empty()) { same.drafter = first.drafter; }
+        if (floor < runtime::kPlanRingPages) { same.chunk = first.chunk; }
+        choice::Choice again = choice::choose(
+            model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
+                const choice::OwnContext v = cached(c);
+                return pages(v) >= floor ? v : choice::OwnContext{};
+            });
+        if (!again.chosen) { continue; }
+        const choice::OwnContext v = cached(again.scored[*again.chosen].candidate);
+        if (pages(v) >= floor && v.reach() >= held.reach()) {
+            out.choice = std::move(again);
+            break;
+        }
+    }
     out.drafters       = std::move(axis.served);
     out.drafter_options = axis.options;
     out.drafter_load_price    = axis.load_price;

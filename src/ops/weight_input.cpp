@@ -1,6 +1,7 @@
 #include "ninferno/ops/weight_input.h"
 
 #include "ops/common/native_nvfp4.h"
+#include "ops/linear/fp8/fp8_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -169,10 +170,10 @@ ProjectionWeights input_projection(std::span<const WeightInput, 4> inputs, bool 
     const auto joined = concatenate_rows(inputs);
     if (contiguous(joined)) {
         const auto format = contiguous_weight_region(joined).parent->geometry.format;
-        const bool supported = (moe && format == QType::Q8_G32_FP16) ||
-                               (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
-                                          format == QType::FP8_E4M3FN_ROW_BF16 ||
-                                          (attention && format == QType::BF16)));
+        const bool supported =
+            (moe && format == QType::Q8_G32_FP16) ||
+            (dense && ((format == QType::NVFP4 && detail::kNativeNvfp4) ||
+                       detail::fp8_shape_kernels(format) || (attention && format == QType::BF16)));
         if (!supported) return prepare_segmented_projection_weights(inputs);
         return single(inputs);
     }
@@ -311,14 +312,29 @@ MoeWeights prepare_moe_weights(const WeightInput& router, const WeightInput& sha
     MoeWeights out;
     out.router         = prepare_linear_weight(router).weight;
     out.shared_gate    = prepare_linear_weight(shared_score).weight;
-    const auto gate_up = single(expert_gate_up);
     const auto down    = single(expert_down);
-    out.gate_up        = gate_up.weight;
     out.down           = down.weight;
+    LinearPolicy gate_up_policy;
+    if (contiguous(concatenate_rows(expert_gate_up))) {
+        const auto gate_up = single(expert_gate_up);
+        out.gate_up        = gate_up.weight;
+        gate_up_policy     = gate_up.policy;
+    } else {
+        // The gates in one format and the ups in another: a bank each (MoeWeights::up).
+        std::vector<WeightInput> gates, ups;
+        for (std::size_t i = 0; i < expert_gate_up.size(); i += 2) {
+            gates.push_back(expert_gate_up[i]);
+            ups.push_back(expert_gate_up[i + 1]);
+        }
+        const auto gate = single(gates), up = single(ups);
+        out.gate_up    = gate.weight;
+        out.up         = up.weight;
+        gate_up_policy = common_policy(expert_gate_up);
+    }
     // The routed experts take A8 only where every expert projection allows it, and keep A4 where
     // one allows that (moe_policy: the grouped W4A8 leaves A4 NVFP4 banks on A16 where W4A4
     // kernels exist, moe.cpp w4a8_bank_refusal).
-    out.expert_policy         = moe_policy(gate_up.policy, down.policy);
+    out.expert_policy = moe_policy(gate_up_policy, down.policy);
     // The shared gate and up rows: one parent, or a weight each where the file stores them in two
     // formats (a GGUF mixed tensor by tensor, ISTA-DASLab's Qwen3.8-Flash-Next).
     const std::array shared_rows{shared_gate, shared_up};
@@ -352,6 +368,10 @@ bool sparse_moe_admits(const MoeWeights& w) noexcept {
     const bool nvfp4 = detail::kNativeNvfp4 && gate == QType::NVFP4 && down == QType::NVFP4 &&
                        shared == QType::NVFP4 && shared_down == QType::NVFP4;
     return geometry && routers && (groupwise || nvfp4);
+}
+
+bool sparse_moe_wide_only(const MoeWeights& w) noexcept {
+    return w.gate_up.qtype == QType::NVFP4 && sparse_moe_admits(w);
 }
 
 SparseMoeWeights

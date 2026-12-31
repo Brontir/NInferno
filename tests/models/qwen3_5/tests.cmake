@@ -17,6 +17,11 @@ ninferno_add_test(ninferno_qwen3_5_frontend_test LABELS host
   NEEDS_SOURCE_DIR
   LIBRARIES ninferno_engine ninferno_core ninferno::json)
 
+# The copies of a request's own context, and the listings of its prompt without their numbers.
+ninferno_add_test(ninferno_qwen3_5_copy_finder_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_copy_finder.cpp"
+  LIBRARIES ninferno_engine)
+
 # Output presentation is invariant to how generated tokens are cut into rounds.
 ninferno_add_test(ninferno_qwen3_5_output_slicing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_output_slicing.cpp"
@@ -90,6 +95,14 @@ ninferno_add_test(ninferno_qwen3_5_mtp_projection_plan_test LABELS gpu
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_mtp_projection_plan.cpp"
   LIBRARIES ninferno_engine ninferno_core ninferno::json)
 
+# A MoE layer both paths read, by the width of the call: a prompt and the wide rounds give
+# SparseMoe's bytes, the narrow rounds the generic Op's, on one set of random NVFP4 banks. GPU,
+# sm_120a build (skipped elsewhere).
+ninferno_add_test(ninferno_qwen3_5_moe_by_width_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe_by_width.cpp"
+  LIBRARIES ninferno_engine ninferno_ops ninferno_core)
+set_tests_properties(ninferno_qwen3_5_moe_by_width_test PROPERTIES SKIP_RETURN_CODE 77)
+
 # Decode round pacing (host only): steps and waits on quiet, lagging and fixed hosts.
 ninferno_add_test(ninferno_qwen3_5_round_pacing_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_round_pacing.cpp")
@@ -157,6 +170,16 @@ ninferno_add_test(ninferno_qwen3_5_engine_drops_test LABELS gpu
 
 set_tests_properties(
   ninferno_qwen3_5_engine_drops_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
+# Random bytes through every tool-call syntax, and a decoder that throws on them: that request ends
+# with an error, those beside it do not notice. The same engine, no artifact.
+ninferno_add_test(ninferno_qwen3_5_engine_tool_output_test LABELS gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_engine_tool_output.cpp"
+  LIBRARIES ninferno_engine ninferno_core)
+
+set_tests_properties(
+  ninferno_qwen3_5_engine_tool_output_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
 ninferno_add_test(ninferno_qwen3_5_prefix_real_test LABELS real gpu
@@ -288,6 +311,16 @@ ninferno_add_test(ninferno_engine_warm_up_real_test LABELS real gpu
 
 set_tests_properties(
   ninferno_engine_warm_up_real_test
+  PROPERTIES SKIP_RETURN_CODE 77)
+
+# A long prompt in the memory of the experts' cache, on NINFERNO_TEST_ARTIFACT of any family with
+# routed experts.
+ninferno_add_test(ninferno_lent_prompt_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_lent_prompt_real.cpp"
+  LIBRARIES ninferno_engine)
+
+set_tests_properties(
+  ninferno_lent_prompt_real_test
   PROPERTIES SKIP_RETURN_CODE 77)
 
 # EngineOptions::plan_gate on NINFERNO_TEST_ARTIFACT (#1480): the gate sees the dry run's plan before

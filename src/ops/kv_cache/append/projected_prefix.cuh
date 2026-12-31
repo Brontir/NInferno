@@ -40,6 +40,63 @@ struct ProjectedPrefix {
     float rotary_scale;
 };
 
+// Two warps read all 64 distinct frequencies. Keep the table in read-only global memory
+// so each warp can issue a coalesced load instead of serializing on constant addresses.
+static __device__
+    __align__(128) const DflashRopeFrequencies kDraftRingFrequencies = kDflashRopeTable;
+
+// One CTA per live column, one warp per D128 head. Preserve both the post-norm and
+// post-rotation BF16 rounding points of the three separate operators.
+static __global__ __launch_bounds__(256) void append_draft_ring_kernel(ProjectedPrefix p) {
+    constexpr int d  = 128;
+    const int column = blockIdx.x;
+    const int batch  = blockIdx.y;
+    const int count  = p.counts[batch];
+    if (count < p.min_count || count > p.max_count || column >= count) return;
+    const int tid  = threadIdx.x;
+    const int lane = tid % 32;
+    const int head = tid / 32;
+    const auto t   = std::int64_t(batch) * p.width + column;
+    const int pos  = p.positions[t];
+    const auto row =
+        (std::int64_t(p.selectors[batch]) * 8 + head) * p.pitch + (pos & (p.capacity - 1));
+    const auto* key   = p.key + t * p.k_stride + head * d + lane * 2;
+    const auto* value = p.value + t * p.v_stride + head * d + lane * 4;
+
+    const auto pair = [](const __nv_bfloat16* x) {
+        return __bfloat1622float2(load_vec<__nv_bfloat162>(x));
+    };
+    const auto a  = pair(key);
+    const auto b  = pair(key + 64);
+    const auto wa = pair(p.k_norm + 2 * lane);
+    const auto wb = pair(p.k_norm + 2 * lane + 64);
+    const auto v  = load_vec<uint2>(value);
+    __shared__ float c[64], s[64];
+    if (tid < 64) {
+        const auto freq = __ldg(kDraftRingFrequencies.values + tid);
+        rope_angle_sincos(static_cast<double>(pos) * freq, s + tid, c + tid);
+    }
+
+    // V is independent of the key normalization and angle exchange.
+    const auto halfs = make_uint2(bf16x2_bits_to_f16x2_bits(v.x), bf16x2_bits_to_f16x2_bits(v.y));
+    store_vec(p.cache_v + row * d + 4 * lane, halfs);
+    const float z   = a.x * a.x + a.y * a.y + b.x * b.x + b.y * b.y;
+    const float inv = rsqrtf(warp_sum(z) * (1.f / 128.f) + p.eps);
+    const auto lo   = __bfloat1622float2(__floats2bfloat162_rn(a.x * inv * wa.x, a.y * inv * wa.y));
+    const auto hi   = __bfloat1622float2(__floats2bfloat162_rn(b.x * inv * wb.x, b.y * inv * wb.y));
+    __syncthreads();
+
+    // Match the standalone rotation's contractions. Both high-half products round before
+    // the FMA. Contracting hi*cos instead can move a BF16 result by one unit.
+    const int i      = lane * 2;
+    const auto first = __floats2bfloat162_rn(fmaf(lo.x, c[i], -(hi.x * s[i])),
+                                             fmaf(lo.y, c[i + 1], -(hi.y * s[i + 1])));
+    const auto second =
+        __floats2bfloat162_rn(fmaf(lo.x, s[i], hi.x * c[i]), fmaf(lo.y, s[i + 1], hi.y * c[i + 1]));
+    store_vec(p.cache_k + row * d + i, first);
+    store_vec(p.cache_k + row * d + i + 64, second);
+}
+
 struct QuantizedPrefix : ProjectedPrefix {
     __half* key_scales;
     __half* value_scales;

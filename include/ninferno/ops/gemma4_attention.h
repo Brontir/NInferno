@@ -35,6 +35,11 @@ namespace ninferno::ops {
  *           block_tables[p / 64, rows[b]] * 64 + p % 64 of the pool viewed as
  *           [head_dim, 64 * pages, kv_heads]; a row can hold pages_per_row * 64 positions.
  *
+ * A paged sliding layer may be a ring too: ring_rows > 0 says that a table row names the same pages
+ * again and again, so that only the last ring_rows positions written keep their rows. The caller's
+ * promise is then ring_rows >= window + (tokens of the largest call) - 1, or that no position has
+ * reached ring_rows yet.
+ *
  * rows is contiguous device I32 [B]; empty means one batch row bound to image 0. Every binding
  * of one call is distinct, so no two batch rows write the same bytes.
  *
@@ -66,7 +71,8 @@ struct Gemma4KvLayer {
     Tensor k_scale;
     Tensor v_scale;
     Tensor stored;
-    bool turned = false;
+    bool turned            = false;
+    std::int32_t ring_rows = 0;
 };
 
 /**
@@ -164,11 +170,12 @@ void gemma4_kv_move(std::span<const Gemma4KvLayer> layers, const Tensor& from, c
  *
  *   For the last min(T, to's capacity) positions p of positions[0..T-1], every d < D and h < Hkv:
  *     to.k[d, p % to's capacity, h] = from.k[d, p % from's capacity, h], v alike, and the two rows'
- *     scales.
+ *     scales. A paged `to` takes the last min(T, ring_rows) of them, each through its table.
  *
  * So a call too wide for a layer's ring, attended with its own rows apart (gemma4_attention's
- * call_rows), leaves the ring as calls of any width do. from, to: one batch row each, slot storage
- * or an image of it, of one window > 0, geometry and dtype, on distinct planes. positions:
+ * call_rows), leaves the ring as calls of any width do. from: one batch row's slot storage or an
+ * image of it; to: the same, or a paged ring; of one window > 0, geometry and dtype, on distinct
+ * planes. positions:
  * contiguous device I32 [T], consecutive, read on the device only. A bit-exact copy; every other
  * byte is unchanged. No workspace. Stream-ordered and capture-safe.
  */
@@ -222,11 +229,12 @@ void gemma4_kv_copy(const Gemma4KvLayer& from, const Gemma4KvLayer& to, const Te
  *
  *   Such columns follow all of the chain's, so no other column sees their keys. A padding column
  *   is the last real column again, in its place too. Causal decode calls (T <= 16, neither
- *   invariant nor prefill routes) of heads with D >= 256 only.
+ *   invariant nor prefill routes) of heads with D >= 128 only.
  *
  *   call_rows (optional) holds the keys and values of the call's own positions, slot storage of T
  *   rows or more of the cache's geometry, window and dtype: the cache is read only at the positions
- *   before the call, so window - 1 rows of a ring are enough. One batch row, more than 16 tokens.
+ *   before the call, so window - 1 rows of a ring are enough, of slots or of pages. One batch row,
+ *   more than 16 tokens.
  *
  * Supported domain:
  *   [D, Hq, Hkv, window] with D in {64, 128, 256, 512} (128-column warp slices; a 64-wide head is

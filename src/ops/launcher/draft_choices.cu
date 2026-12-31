@@ -8,6 +8,7 @@
 
 #include "ninferno/ops/draft_choices.h"
 #include "ops/common/math.h"
+#include "ops/kernel/sampling_device.cuh"
 #include "core/device.h" // CUDA_CHECK
 
 #include <cuda_bf16.h>
@@ -117,10 +118,33 @@ __device__ __forceinline__ float sum_block(float value, float* warp_sums) {
     return sum;
 }
 
+// The choices of a sampled column, weighed with the noise of the target's draw. Warp 0 calls, lane
+// r < 8 with the choice of rank r, its probability and the logarithm of its noise's factor.
+__device__ __forceinline__ void write_noised(int token, float probability, float factor,
+                                             std::int32_t* next, std::int32_t* tokens,
+                                             float* probabilities) {
+    const int lane    = threadIdx.x;
+    const float score = lane < kBest ? logf(probability) + factor : -CUDART_INF_F;
+    const float best  = warp_max<kBest>(score);
+    const float share = lane < kBest ? expf(score - best) : 0.0F;
+    const float scale = warp_sum<kBest>(probability) / warp_sum<kBest>(share);
+    int rank          = 0;
+#pragma unroll
+    for (int i = 0; i < kBest; ++i) {
+        const float other = __shfl_sync(kFullWarpMask, score, i);
+        rank += other > score || (other == score && i < lane) ? 1 : 0;
+    }
+    if (lane >= kBest) { return; }
+    tokens[rank]        = token;
+    probabilities[rank] = share * scale;
+    if (rank == 0) { *next = token; }
+}
+
 __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     const __nv_bfloat16* logits, std::int32_t stride, std::int32_t rows, std::int32_t tiles,
     const std::int32_t* id_map, std::int32_t* next, std::int32_t* tokens, float* probabilities,
-    std::int32_t* arrived, TileRecord* records) {
+    std::int32_t* arrived, TileRecord* records, const SamplingConfig* configs,
+    const std::int32_t* positions, std::int32_t offset, float weight) {
     __shared__ Keys lists[kWarps];
     __shared__ float sums[kWarps];
     __shared__ Keys winners;
@@ -201,19 +225,77 @@ __global__ __launch_bounds__(kBlock) void draft_choices_kernel(
     sum = sum_block(tid < tiles ? tile_sum * expf(value_of(tile_keys[0]) - peak) : 0.0F, sums);
     if (tid == 0) { shared_value = sum; }
     __syncthreads();
+    const float temperature = configs != nullptr ? configs[column].temperature : 0.0F;
+    const bool noised       = temperature > 0.0F && fabsf(peak) < CUDART_INF_F;
 #pragma unroll
     for (int rank = 0; rank < kBest; ++rank) {
         const int place = place_of(winners[rank]);
         if (place / kBest != tid) { continue; }
         const int row                 = tid * kDraftChoiceTile + place_of(tile_keys[place % kBest]);
         const int token               = id_map != nullptr ? id_map[row] : row;
+        if (noised) {
+            lists[0][rank] = static_cast<std::uint32_t>(token);
+            continue;
+        }
         tokens[column * kBest + rank] = token;
         probabilities[column * kBest + rank] = expf(value_of(winners[rank]) - peak) / shared_value;
         if (rank == 0) { next[column] = token; }
     }
+    if (!noised) { return; }
+    __syncthreads();
+    if (tid >= kWarpSize) { return; }
+    int token         = 0;
+    float probability = 0.0F, factor = 0.0F;
+    if (tid < kBest) {
+        token       = static_cast<int>(lists[0][tid]);
+        probability = expf(value_of(winners[tid]) - peak) / shared_value;
+        factor      = -weight * temperature *
+                 logf(sampling_noise(configs[column].seed, positions[column] + offset,
+                                     kSamplePurposeDecode, token));
+    }
+    write_noised(token, probability, factor, next + column, tokens + column * kBest,
+                 probabilities + column * kBest);
+}
+
+// One thread for the few rows of a round.
+__global__ void draft_chain_continue_kernel(const float* probabilities, std::int32_t rows,
+                                            std::int32_t done, float floor, float row_floor,
+                                            const std::int32_t* caps, const std::int32_t* run_all,
+                                            float* held, std::int32_t* extents,
+                                            cudaGraphConditionalHandle next) {
+    float sum = 0.0F;
+    for (std::int32_t row = 0; row < rows; ++row) {
+        if (extents[row] <= done) { continue; }
+        const float product = probabilities[row * kBest] * (done == 1 ? 1.0F : held[row]);
+        held[row]           = product;
+        if (product >= row_floor && caps[row] > done) {
+            sum += product;
+        } else {
+            extents[row] = done;
+        }
+    }
+    if (sum > 0.0F && sum >= floor * static_cast<float>(rows)) {
+        cudaGraphSetConditional(next, 1);
+        return;
+    }
+    for (std::int32_t row = 0; row < rows; ++row) {
+        if (extents[row] > done) { extents[row] = done; }
+    }
+    if (run_all[0] != 0) { cudaGraphSetConditional(next, 1); }
 }
 
 } // namespace
+
+void draft_chain_continue_launch(const Tensor& probabilities, std::int32_t done, float floor,
+                                 float row_floor, const Tensor& caps, const Tensor& run_all,
+                                 Tensor& held, Tensor& extents, cudaGraphConditionalHandle next,
+                                 cudaStream_t stream) {
+    draft_chain_continue_kernel<<<1, 1, 0, stream>>>(
+        static_cast<const float*>(probabilities.data), probabilities.ne[1], done, floor, row_floor,
+        static_cast<const std::int32_t*>(caps.data), static_cast<const std::int32_t*>(run_all.data),
+        static_cast<float*>(held.data), static_cast<std::int32_t*>(extents.data), next);
+    CUDA_CHECK(cudaGetLastError());
+}
 
 void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::int32_t* id_map,
                           Tensor& next, DraftChoices& choices, void* records, cudaStream_t stream) {
@@ -223,7 +305,9 @@ void draft_choices_launch(const Tensor& logits, std::int32_t rows, const std::in
         static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], rows, tiles, id_map,
         static_cast<std::int32_t*>(next.data), static_cast<std::int32_t*>(choices.tokens.data),
         static_cast<float*>(choices.probabilities.data),
-        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records));
+        static_cast<std::int32_t*>(choices.arrived.data), static_cast<TileRecord*>(records),
+        choices.noise.configs, static_cast<const std::int32_t*>(choices.noise.positions.data),
+        choices.noise.offset, choices.noise.weight);
     CUDA_CHECK(cudaGetLastError());
 }
 

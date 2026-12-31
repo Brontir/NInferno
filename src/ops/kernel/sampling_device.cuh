@@ -10,6 +10,7 @@
 #include "ops/kernel/sampling_merge.cuh"
 #include "ops/common/sampling_workspace.h"
 #include "ops/common/score_id_order.cuh"
+#include "ops/common/warp.cuh"
 #include "ninferno/ops/sampling.h"
 
 #include <cub/warp/warp_merge_sort.cuh>
@@ -123,19 +124,58 @@ __device__ __forceinline__ unsigned long long sampling_splitmix64(unsigned long 
     return x ^ (x >> 31);
 }
 
-// Uniform float in [0,1) from (seed, position, purpose, sub). Pure function of
+// Sixty-four random bits of (seed, position, purpose, sub). Pure function of
 // its inputs so it is safe under CUDA-graph replay (no mutable RNG state).
-__device__ __forceinline__ float sampling_uniform(unsigned long long seed, int position,
-                                                  int purpose, unsigned int sub) {
+__device__ __forceinline__ unsigned long long
+sampling_random_bits(unsigned long long seed, int position, int purpose, unsigned int sub) {
     unsigned long long key = seed;
     key                    = sampling_splitmix64(
         key ^ (static_cast<unsigned long long>(static_cast<unsigned int>(position)) *
                0xD1B54A32D192ED03ull));
-    key = sampling_splitmix64(
+    return sampling_splitmix64(
         key ^ (static_cast<unsigned long long>(static_cast<unsigned int>(purpose)) << 21) ^
         (static_cast<unsigned long long>(sub) * 0x2545F4914F6CDD1Dull));
-    const unsigned int bits = static_cast<unsigned int>(key >> 40); // 24 bits
+}
+
+// Uniform float in [0,1) of the same key.
+__device__ __forceinline__ float sampling_uniform(unsigned long long seed, int position,
+                                                  int purpose, unsigned int sub) {
+    const unsigned int bits =
+        static_cast<unsigned int>(sampling_random_bits(seed, position, purpose, sub) >> 40);
     return static_cast<float>(bits) * (1.0f / 16777216.0f);
+}
+
+// A token's noise at a position: a draw of the unit exponential distribution, > 0. The token of
+// the least noise over probability is a draw from the probabilities (sampling.h), the same as the
+// largest log probability plus a Gumbel draw, -log(noise).
+__device__ __forceinline__ float sampling_noise(unsigned long long seed, int position, int purpose,
+                                                int token) {
+    const auto bits = static_cast<unsigned int>(
+        sampling_random_bits(seed, position, purpose, static_cast<unsigned int>(token)) >> 32);
+    return -log1pf(-(static_cast<float>(bits) + 0.5f) * (1.0f / 4294967296.0f));
+}
+
+// The rank a support draws: the least noise over probability, equal ones the lower lane's. One
+// warp calls, its lanes 0..31; every lane returns the rank.
+__device__ __forceinline__ int sampling_draw_rank(const int* cand_idx, const float* prob, int n,
+                                                  const SamplingConfig& cfg, int position,
+                                                  int purpose) {
+    static_assert(kSamplerCandidateCap == 64);
+    const int lane = threadIdx.x & 31;
+    float best     = CUDART_INF_F;
+    int rank       = 0;
+#pragma unroll
+    for (int j = lane; j < kSamplerCandidateCap; j += 32) {
+        if (j >= n) { break; }
+        const float score = sampling_noise(cfg.seed, position, purpose, cand_idx[j]) / prob[j];
+        if (score < best) {
+            best = score;
+            rank = j;
+        }
+    }
+    const float least      = -warp_max(-best);
+    const unsigned winners = __ballot_sync(0xffffffffu, best == least);
+    return __shfl_sync(0xffffffffu, rank, __ffs(winners) - 1);
 }
 
 // Candidate ordering: higher value wins (NaN as -inf, rank_score), ties broken by lower vocab
@@ -250,8 +290,17 @@ __device__ __forceinline__ void sampling_store_tile(Key (&keys)[kSamplerItemsPer
             b                 = low ? max(b, other_b) : min(b, other_b);
         }
     }
-    sampling_order_run(a, b);
-    sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+    // At most a warp of survivors per tile. The two halves are
+    // oppositely sorted, so each pair's loser has at least 32
+    // keys ahead of it. Discard it before sorting the winning run.
+    if (cap <= 32) {
+        a = max(a, b);
+        sampling_order_run<32>(a, b);
+        sampling_merge_lists<kSamplingTileWarps, 32>(scratch, a, b);
+    } else {
+        sampling_order_run(a, b);
+        sampling_merge_lists<kSamplingTileWarps>(scratch, a, b);
+    }
     if (threadIdx.x >= 32) return;
 #pragma unroll
     for (int i = 0; i < 2; ++i) {
@@ -768,33 +817,6 @@ __device__ inline void sampling_build_truncated_block_fast(
     }
     __syncthreads();
     sampling_normalize_support(cfg, cand_val, cand_idx, prob, n_support, fast_cap);
-}
-
-// thread-0 helper: inverse-CDF pick over a normalized `prob[0..n-1]` support,
-// optionally excluding `exclude` (a rejected draft token) and renormalizing over
-// the remainder. `u` is a uniform in [0,1). Returns the chosen vocab id.
-__device__ __forceinline__ int sampling_pick_from_support(const int* cand_idx, const float* prob,
-                                                          int n, int exclude, float u) {
-    float mass = 0.0f;
-    for (int j = 0; j < n; ++j) {
-        if (cand_idx[j] == exclude) { continue; }
-        mass += prob[j];
-    }
-    if (mass <= 0.0f) {
-        // Degenerate: support is only the excluded token. Return it (caller only
-        // reaches this when accept probability was ~1, i.e. it will not happen).
-        return cand_idx[0];
-    }
-    const float goal = u * mass;
-    float acc        = 0.0f;
-    int picked       = -1;
-    for (int j = 0; j < n; ++j) {
-        if (cand_idx[j] == exclude) { continue; }
-        acc += prob[j];
-        picked = cand_idx[j];
-        if (goal < acc) { return picked; }
-    }
-    return picked;
 }
 
 } // namespace ninferno::ops

@@ -170,10 +170,10 @@ double moe_read_fraction(const PassFacts& pass, std::int32_t rows) noexcept {
     return moe_read_fraction(pass, rows, 1);
 }
 
-double moe_read_fraction(const PassFacts& pass, std::int32_t rows, std::int32_t streams) noexcept {
+double moe_read_fraction(const PassFacts& pass, double rows, std::int32_t streams) noexcept {
     if (pass.experts <= 0) { return 1.0; }
     const double pick = double(pass.experts_used) / double(pass.experts);
-    return pick * moe_call_spread(pick, double(rows), streams);
+    return pick * moe_call_spread(pick, rows, streams);
 }
 
 CardRates card_rates(int compute_capability, int sms, int sm_clock_khz, double dram_gbps,
@@ -326,11 +326,12 @@ struct StepPrices::Impl {
 
     // Adds `times` passes over `rows` rows, `rows / streams` of each request; false where its
     // matrices have no price.
+    // `sides` of each stream's rows are side drafts.
     bool add(StepTerms& step, const PassFacts& pass, const std::shared_ptr<Matrices>& matrices,
-             std::int32_t rows, std::int32_t streams, double times) const {
+             std::int32_t rows, std::int32_t streams, double times, std::int32_t sides = 0) const {
         const auto dense = matrices ? matrices->over(rows) : std::nullopt;
         if (!dense) { return false; }
-        const double routed = pass.experts > 0 ? experts(pass, rows, streams) : 0.0;
+        const double routed = pass.experts > 0 ? experts(pass, rows, streams, sides) : 0.0;
         step.matrices += times * (*dense + routed);
         step.experts += times * routed;
         step.launches += times * launches(pass) * node;
@@ -348,9 +349,10 @@ struct StepPrices::Impl {
     // the tiles they run; at the DRAM rate of their bytes where that has no price. The matrix is
     // asked at the powers of two beside their number: a price is a launch and a rate past it, and
     // every width of a round reads another number of them.
-    [[nodiscard]] double experts(const PassFacts& pass, std::int32_t rows,
-                                 std::int32_t streams) const {
-        const double share = moe_read_fraction(pass, rows / streams, streams);
+    [[nodiscard]] double experts(const PassFacts& pass, std::int32_t rows, std::int32_t streams,
+                                 std::int32_t sides) const {
+        const double share =
+            moe_read_fraction(pass, moe_chain_rows(rows / streams, sides), streams);
         const double read  = std::max(1.0, share * pass.experts);
         const auto tiles   = moe_expert_tiles(double(rows) * pass.experts_used / read);
         const auto seconds = [&](std::int64_t size) {
@@ -412,15 +414,14 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
                                            std::int32_t streams, std::int32_t sides) const {
     const PassFacts& target = impl_->facts.target;
     const bool drafts       = config.enabled();
-    if (streams < 1 || sides < 0 || (drafts && config.k < 1) ||
-        (sides > 0 && (!drafts || target.experts > 0))) {
+    if (streams < 1 || sides < 0 || (drafts && config.k < 1) || (sides > 0 && !drafts)) {
         return std::nullopt;
     }
     const std::int64_t rows =
         std::int64_t(streams) * (drafts ? std::int64_t(config.k) + 1 + sides : 1);
     if (rows > kMostPricedRows) { return std::nullopt; }
     StepTerms step;
-    if (!impl_->add(step, target, impl_->target, std::int32_t(rows), streams, 1)) {
+    if (!impl_->add(step, target, impl_->target, std::int32_t(rows), streams, 1, sides)) {
         return std::nullopt;
     }
     if (!drafts) { return step; }

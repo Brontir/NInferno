@@ -5,6 +5,7 @@
 #include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/sampling.h"
+#include "ninferno/ops/suppress_tokens.h"
 #include "spec/engine_support.h"
 
 #include <algorithm>
@@ -48,6 +49,7 @@ void ModelExecution::sample_from_hidden(execution::PrefillContext& state, const 
     core.work.reset();
     Tensor logits = core.io.logits.slice(1, 0, 1);
     output_logits(hidden, logits, core.work, core.device.stream);
+    ops::suppress_tokens(logits, traits().suppressed_tokens, core.device.stream);
     CUDA_CHECK(cudaMemcpyAsync(core.io.pos.data, &absolute_position, sizeof(absolute_position),
                                cudaMemcpyHostToDevice, core.device.stream));
     ops::sample(logits, core.io.token, traits().public_tokens, state.sampling, core.io.pos, purpose,
@@ -127,7 +129,8 @@ Qwen35Execution::Qwen35Execution(const execution::Parameters& parameters)
                                        : parameters.model.config().text.hidden_size),
           .output_rows   = execution::dimension(parameters.model.config().text.vocab_size),
           .public_tokens = execution::dimension(parameters.model.resources().public_token_count),
-          .weight_bytes  = parameters.model.storage_stats().device_capacity_bytes,
+          .suppressed_tokens = parameters.model.resources().suppressed_tokens,
+          .weight_bytes      = parameters.model.storage_stats().device_capacity_bytes,
           .draft_feature_rows =
               parameters.draft ? parameters.draft->feature_projection.weight.k : 0,
           .max_positions =
@@ -314,6 +317,22 @@ void Qwen35Execution::append_prefill_context(execution::PrefillContext& state,
                                              const Tensor& positions) const {
     const ops::ScopedInvariantRoutes routes(invariant_);
     execution::append_prefill_context(state, features, positions);
+}
+
+void Qwen35Execution::recommit_round(execution::ExecutionCore& core, const PagedKVCache& text_cache,
+                                     const PagedKVCache* mtp_cache,
+                                     const execution::VerifiedRows& rows,
+                                     const Tensor& last) const {
+    if (!parameters_.qwen4) { return; }
+    execution::TextContext card(core.device, parameters_, core.work, {}, core.state_images.linear(),
+                                core.io, core.prefill_hidden, core.prefill_chunk, 0, {},
+                                &text_cache, mtp_cache);
+    card.bind_qwen4_state(core.qwen4_state);
+    card.qwen4_recommit_round(rows.ids, rows.cache_positions, rows.rope_positions,
+                              rows.valid_columns, rows.text_kv_table_rows,
+                              rows.mtp_kv_table_rows.data != nullptr ? &rows.mtp_kv_table_rows
+                                                                     : nullptr,
+                              rows.state_destination_slots, last);
 }
 
 void Qwen35Execution::dflash_append_context(

@@ -144,6 +144,28 @@ if(TARGET ninferno-perplexity AND TARGET ninferno-serve)
     SKIP_RETURN_CODE 77 TIMEOUT 7200 RUN_SERIAL TRUE)
 endif()
 
+# The tokens a checkpoint holds back (suppress_tokens), set to those the model likes best, on the
+# artifact NINFERNO_TEST_SUPPRESS_ARTIFACT names: none comes back, with and without drafts.
+ninferno_add_test(ninferno_suppress_tokens_real_test LABELS real gpu
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_suppress_tokens_real.cpp"
+  LIBRARIES ninferno_engine)
+set_tests_properties(ninferno_suppress_tokens_real_test PROPERTIES SKIP_RETURN_CODE 77)
+# The same conversations cold, from the card's cache, back from the host and after a preemption, on
+# the artifacts NINFERNO_TEST_CACHE_PATHS_ARTIFACTS names: one answer. GPU + artifacts.
+ninferno_add_test(ninferno_cache_paths_real_test LABELS real gpu slow
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_cache_paths_real.cpp"
+  LIBRARIES ninferno_engine)
+set_tests_properties(ninferno_cache_paths_real_test PROPERTIES
+  SKIP_RETURN_CODE 77 TIMEOUT 7200 RUN_SERIAL TRUE)
+
+# Fast activations with every KV format, as a start pairs them: each token of the answers scored under
+# exact, the worst one judged, on the artifacts NINFERNO_TEST_FAST_PAIRS_ARTIFACTS names.
+ninferno_add_test(ninferno_fast_against_exact_real_test LABELS real gpu slow
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_fast_against_exact_real.cpp"
+  LIBRARIES ninferno_engine)
+set_tests_properties(ninferno_fast_against_exact_real_test PROPERTIES
+  SKIP_RETURN_CODE 77 TIMEOUT 7200 RUN_SERIAL TRUE)
+
 # The validation protocol of user measurements (docs/maintainer/validation-protocol.md): the size
 # cap, JSON only, known schema versions and keys, the build held to the release manifest, the
 # switch-factor and KLD runs, and every file under docs/performance/user-runs/, no GPU.
@@ -259,6 +281,12 @@ set_tests_properties(ninferno_sweep_manifest_test PROPERTIES LABELS host)
 add_test(NAME ninferno_diff_lint_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_diff_lint.py)
 set_tests_properties(ninferno_diff_lint_test PROPERTIES LABELS host)
+
+# tools/dev/kernel_code_diff.py: kernels matched across builds and compared by their code, on
+# planted listings, no GPU.
+add_test(NAME ninferno_kernel_code_diff_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_kernel_code_diff.py)
+set_tests_properties(ninferno_kernel_code_diff_test PROPERTIES LABELS host)
 
 # The release dispatcher's engine choice (apps/dispatch/engine_choice.h): the KV row codec keeps an
 # 86 engine off an sm_89 card (#991). No GPU.

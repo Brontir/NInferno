@@ -175,6 +175,41 @@ ninferno::RequestOptions greedy_options(std::uint32_t outputs) {
     return options;
 }
 
+// Sampled requests of every kind of option that shapes the draw.
+std::vector<ninferno::RequestOptions> sampled_options() {
+    std::vector<ninferno::RequestOptions> out;
+    for (const std::uint64_t seed : {7ULL, 8ULL}) {
+        ninferno::RequestOptions options       = greedy_options(96);
+        options.execution.sampling.seed        = seed;
+        options.execution.sampling.temperature = 1.0F;
+        options.execution.sampling.top_p       = 0.95F;
+        out.push_back(options);
+        options.execution.sampling.temperature       = 0.7F;
+        options.execution.sampling.top_p             = 0.8F;
+        options.execution.sampling.presence_penalty  = 0.5F;
+        options.execution.sampling.frequency_penalty = 0.3F;
+        out.push_back(options);
+    }
+    return out;
+}
+
+std::vector<std::vector<ninferno::TokenId>> g_plain_sampled; // plain decoding's, by sampled_options
+
+// A sampled request's tokens are plain decoding's for its seed, token for token in exact
+// activations, whose columns do not depend on the width of the call. The other modes promise that
+// only up to near ties, which the scorer cannot judge for a draw.
+int exercise_sampled(ninferno::Engine& engine, const std::string& label) {
+    if (test_activations() != ninferno::ActivationMode::Exact) { return 0; }
+    const auto options = sampled_options();
+    int failures       = 0;
+    for (std::size_t i = 0; i < options.size(); ++i) {
+        const auto tokens = engine.generate(engine.prepare_tokens(kPrompt), options[i]);
+        failures += require_identical(g_plain_sampled[i], tokens.generated_token_ids,
+                                      label + " sampled " + std::to_string(i));
+    }
+    return failures;
+}
+
 // `widest`: the widest launch the request may have shared (a row drafts at its launch's width).
 int check_counters(const ninferno::GenerationResult& result, const std::string& label,
                    ninferno::SpeculativeBackend backend, std::uint32_t draft_tokens,
@@ -223,6 +258,7 @@ int exercise_backend(const char* artifact, ninferno::SpeculativeBackend backend,
         return 1;
     }
     g_single_depth.push_back({{backend, draft_tokens}, reference.generated_token_ids});
+    if (exercise_sampled(engine, label) != 0) { return 1; }
 
     // Budgets on both sides of the round width: the licensed extent must shrink with the budget.
     for (std::uint32_t budget = 1; budget <= 2 * draft_tokens + 3; ++budget) {
@@ -731,10 +767,10 @@ int exercise_load_bounds(const char* artifact, ninferno::SpeculativeBackend back
     return 0;
 }
 
-// The shared trip floor (SpeculativeOptions::shared_trip_floor, default 1.4): a request whose floor
-// no round reaches keeps drafting beside a request that keeps drafting, as long as it emits at
-// least 1.4 tokens per round (the watchdog's verdicts are held: shared_trip_deferrals), and stops
-// at its floor when it runs alone. Its output stays the target's greedy decode either way.
+// The shared trip floor (SpeculativeOptions::shared_trip_floor, by default one token a round): a
+// request whose floor no round reaches keeps drafting beside a request that keeps drafting (the
+// watchdog's verdicts are held: shared_trip_deferrals), and stops at its floor when it runs alone.
+// Two such requests stop together. Its output stays the target's greedy decode either way.
 int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend backend,
                           std::uint32_t draft_tokens, const char* name,
                           const std::vector<ninferno::TokenId>& plain_reference) {
@@ -766,9 +802,8 @@ int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend bac
         held.speculative.rounds == 0
             ? 0.0
             : 1.0 + double(held.speculative.accepted_tokens) / double(held.speculative.rounds);
-    // Held while it emitted at least 1.4 tokens per round: some verdicts held, and it stopped
-    // only if its rolling tokens per round fell below 1.4 (or the steady request finished first).
-    if (held.speculative.shared_trip_deferrals == 0 && tokens_per_round >= 1.6) {
+    // Its first verdict falls after sixteen rounds, and the steady request drafts beside it then.
+    if (held.speculative.shared_trip_deferrals == 0 && held.speculative.rounds > 16) {
         std::cerr << label << ": no verdict was held beside a drafting request ("
                   << tokens_per_round << " tokens per round)\n";
         return 1;
@@ -776,6 +811,18 @@ int exercise_shared_trips(const char* artifact, ninferno::SpeculativeBackend bac
     if (kept.speculative.watchdog_tripped || kept.speculative.shared_trip_deferrals != 0) {
         std::cerr << label << ": the steady request's watchdog acted\n";
         return 1;
+    }
+    ninferno::GenerationHandle first =
+        engine.submit(engine.prepare_tokens(kPrompt), tripping_options);
+    ninferno::GenerationHandle second =
+        engine.submit(engine.prepare_tokens(kPrompt), tripping_options);
+    for (const ninferno::GenerationResult& both : {first.wait(), second.wait()}) {
+        compare_near(near_reference(backend, draft_tokens, plain_reference),
+                     both.generated_token_ids, label + " together");
+        if (!both.speculative.watchdog_tripped) {
+            std::cerr << label << ": two requests below their floors kept each other drafting\n";
+            return 1;
+        }
     }
     std::cout << "ok " << label << " (held " << held.speculative.shared_trip_deferrals
               << " verdicts at " << tokens_per_round << " tokens per round)\n";
@@ -888,6 +935,10 @@ int main() {
             plain.generate(plain.prepare_tokens(kPrompt), greedy_options(160)).generated_token_ids;
         plain_96 =
             plain.generate(plain.prepare_tokens(kPrompt), greedy_options(96)).generated_token_ids;
+        for (const ninferno::RequestOptions& sampled : sampled_options()) {
+            g_plain_sampled.push_back(
+                plain.generate(plain.prepare_tokens(kPrompt), sampled).generated_token_ids);
+        }
     }
     if (const char* ids = std::getenv("NINFERNO_TEST_PROBE_TOKENS");
         ids != nullptr && *ids != '\0') {

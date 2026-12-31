@@ -1,4 +1,5 @@
 #pragma once
+#include "models/common/verify_head.h"
 #include "models/qwen3_5/program/internal.h"
 
 #include "models/qwen3_5/program/context.h"
@@ -19,6 +20,10 @@
 #include <optional>
 #include <span>
 
+namespace ninferno::models {
+class ExpertCache;
+}
+
 namespace ninferno::models::qwen3_5::detail {
 
 // The facts of a loaded model the Program's orchestration reads: widths of the buffers it owns,
@@ -27,6 +32,9 @@ struct ModelTraits {
     std::int32_t hidden        = 0; // the target's residual width (prefill and carry hidden)
     std::int32_t output_rows   = 0; // rows of the output head's logits
     std::int32_t public_tokens = 0; // ids a request may carry or sample
+    // Of these the ones the checkpoint says are never generated (generation_config.json's
+    // suppress_tokens): every round takes them out of its logits (ops/suppress_tokens.h).
+    std::vector<TokenId> suppressed_tokens;
     std::size_t weight_bytes   = 0; // device bytes the loaded weights occupy
     // Rows of one DFlash context feature column (target taps x hidden); 0 without a drafter.
     std::int32_t draft_feature_rows = 0;
@@ -39,7 +47,7 @@ struct ModelTraits {
     // Its rounds verify copies (SpeculativeOptions::ngram_draft_tokens, detail::copies_run): in the
     // copy window an MTP drafter proposes a depth below the window's
     // (MtpBatchContext::draft_depth).
-    bool copy_rounds = false;
+    models::CopyRounds copy_rounds = models::CopyRounds::None;
     // Its MTP round runs side drafts (SpeculativeOptions::side_draft_tokens): its verify attends
     // columns beside a chain and moves an accepted one's keys and values to their place.
     bool side_drafts = false;
@@ -49,6 +57,8 @@ struct ModelTraits {
     // and hidden are the same bytes in every call that carries it; under the others as far as any
     // cut of the prompt leaves them (ops/prefill_routes.h).
     bool joined_prefill = false;
+    // The pages of a sliding ring of its StateImages (detail::shared_ring_pages; 0: none to share).
+    std::uint32_t ring_pages = 0;
     // Its MTP heads keep state in the StateImage beside their keys and values (Qwen4's indexer
     // tail). A resume makes the heads' last row again (MtpBridgeMode) and writes that state, so the
     // sequence goes on from an image of its own by then.
@@ -89,13 +99,11 @@ public:
         return {};
     }
 
-    // Between two decode rounds, on the stream the rounds run on (the expert offload's cache lands
-    // and chooses its swaps there). Never waits for the device. The default has nothing to do.
-    virtual void between_rounds(cudaStream_t stream) const { (void)stream; }
+    // The output head of the rounds' verify, for the bound it may be given; null: always whole.
+    [[nodiscard]] virtual models::VerifyHead* verify_head() const { return nullptr; }
 
-    // The expert offload cache's counters into `out` (RuntimeStats::expert_cache_*); the default
-    // has none.
-    virtual void report_expert_cache(RuntimeStats& out) const noexcept { (void)out; }
+    // The expert offload's cache (models/common/expert_cache.h); null without one.
+    [[nodiscard]] virtual ExpertCache* expert_cache() const noexcept { return nullptr; }
 
     [[nodiscard]] virtual const ModelTraits& traits() const noexcept = 0;
     // The components the model was loaded with (MTP, drafter, Vision); a plan must match them.
@@ -173,6 +181,20 @@ public:
         (void)records;
         (void)linear;
         return {};
+    }
+
+    // The host kept fewer tokens of a row than the device had accepted: its request ended inside
+    // them. What the family advances by the accepted count inside the round then stands behind row
+    // b's column last[b] (device I32 [B]), its last kept one. In the round's tail, before anything
+    // reads the state. The default advances nothing there: folds run with the host's counts.
+    virtual void recommit_round(execution::ExecutionCore& core, const PagedKVCache& text_cache,
+                                const PagedKVCache* mtp_cache, const execution::VerifiedRows& rows,
+                                const Tensor& last) const {
+        (void)core;
+        (void)text_cache;
+        (void)mtp_cache;
+        (void)rows;
+        (void)last;
     }
 
     // How many rows a sequence may execute past the frontier its request commits and leave no

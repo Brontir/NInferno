@@ -1,5 +1,6 @@
 #include "product/plan/plan_speculation.h"
 
+#include "convert/cache.h"
 #include "convert/checks.h"
 #include "convert/drafters.h"
 #include "core/hub_revision.h"
@@ -15,6 +16,7 @@
 #include "spec/registry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <set>
@@ -135,6 +137,11 @@ convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     t.engine       = engine_of(facts.model.model_type);
     t.architecture = facts.model.architecture;
     t.geometry     = geometry_of(facts);
+    if (facts.shape.revisit_share > 0) {
+        t.layer_visits = static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(facts.shape.num_hidden_layers) *
+                         (1.0 + facts.shape.revisit_share)));
+    }
     t.builtin_mtp  = facts.shape.builtin_mtp;
     const auto components = own_components(facts);
     t.components.assign(components.begin(), components.end());
@@ -250,9 +257,6 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
     SpeculationSubject out;
     out.components = own_components(facts);
     out.support    = spec::engine_support(facts.model.model_type);
-    // A GGUF conversion carries no proposal head; a checkpoint's recipe may (Qwen's +head): the
-    // conservative side, the full head.
-    out.proposal_drafters.clear();
 
     const std::string engine = engine_of(facts.model.model_type);
     std::optional<spec::SpeculationManifest> manifest;
@@ -291,9 +295,24 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
             planned_rows(facts, out), facts.round_facts);
+        // The drafters the conversion will give the short head, as proposal_head_drafters reads
+        // them from an artifact; none without the ranking, which leaves no rows planned.
+        if (out.resolved->planned_rows) {
+            for (const auto& [drafter, rows] : out.resolved->planned_rows->rows) {
+                if (rows > 0) { out.proposal_drafters.insert(drafter); }
+            }
+        }
     } catch (const std::exception& error) {
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
+    }
+    if (out.support.proposal_head &&
+        std::any_of(out.components.begin(), out.components.end(), [](const std::string& name) {
+            return name == "mtp" || name == "dflash" || name == "dflash2";
+        })) {
+        out.ranking_found = convert::resolve_ranking(convert::kDefaultProposalRanking,
+                                                     std::filesystem::current_path())
+                                .has_value();
     }
     apply_builtin_default(out, gpu);
     out.at_activations = [target = std::make_shared<const PlannedTarget>(target),
@@ -494,6 +513,17 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
     SpeculationReport& r            = out.speculation;
     const std::uint32_t concurrency = std::max(1U, options.max_concurrency);
     const bool per_request          = per_request_of(ask, subject);
+    if (subject != nullptr) {
+        r.ranking_found = subject->ranking_found;
+        if (!subject->artifact.empty()) {
+            r.full_head = convert::full_head_warning(subject->artifact);
+        } else if (!subject->ranking_found.value_or(true)) {
+            r.full_head = "warning: the drafters will read the model's full output head, which "
+                          "lengthens every round, and are priced so: " +
+                          convert::ranking_not_found(convert::kDefaultProposalRanking,
+                                                     std::filesystem::current_path());
+        }
+    }
     const auto plan_of              = [&](const SpeculativeOptions& speculative) {
         EngineOptions planned     = options;
         planned.speculative       = speculative;
@@ -545,9 +575,11 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
             const auto depth   = subject != nullptr ? profile_depth(*subject, given.backend, ask.thinking)
                                                     : std::nullopt;
             given.draft_tokens = depth.value_or(default_draft_tokens(given.backend));
+            if (subject != nullptr) { given.sure_chains = priced_sure_chains(given, *subject); }
         }
         if (subject != nullptr && drafts_beside_chains(given.backend)) {
             given.side_drafts = priced_side_drafts(given, *subject);
+            given.copy_costs  = priced_copy_costs(given, *subject);
         }
         const bool drafts        = given.backend != SpeculativeBackend::None;
         r.ask                    = drafts ? label_of(given) : "none";
@@ -802,6 +834,7 @@ PlannedSpeculation plan_with_speculation(const PlanSourceFacts& facts,
         }
         r.depth_at_concurrency = depth_at(r.engine, concurrency);
         r.side_drafts          = out.plan.side_drafts;
+        r.sure_chains          = out.plan.sure_chains;
     }
     return out;
 }
@@ -856,8 +889,11 @@ Json to_json(const SpeculationReport& r) {
             {"depth_at_concurrency", r.depth_at_concurrency},
             {"side_drafts", side_drafts_label(r.side_drafts)},
             {"side_price", by_label(r.side_price)},
+            {"sure_chains", sure_chains_label(r.sure_chains)},
             {"fallbacks", std::move(fallbacks)},
             {"notes", r.notes},
+            {"ranking_found", r.ranking_found ? Json(*r.ranking_found) : Json(nullptr)},
+            {"full_head", r.full_head.empty() ? Json(nullptr) : Json(r.full_head)},
             {"round_cost", r.round_cost},
             // Only where the bounds come from this price (load_basis "facts"); else a scale priced
             // on the lab board's rates would sit beside a table it did not produce.

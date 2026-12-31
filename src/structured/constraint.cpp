@@ -1,6 +1,7 @@
 #include "structured/constraint.h"
 
 #include "structured/schema_support.h"
+#include "text/ordered_json.h"
 
 #include <compile_cancel.h>
 #include <log_hook.h>
@@ -236,7 +237,7 @@ std::optional<std::string> argument_style_grammar(const nlohmann::ordered_json& 
 // arguments until max_tokens. A json_schema node in an argument style (argument_style_grammar)
 // becomes the grammar of that style. A definition that is not JSON is left for xgrammar to reject.
 std::string bound_structural_tag_whitespace(const std::string& definition, int run) {
-    nlohmann::ordered_json tag = nlohmann::ordered_json::parse(definition, nullptr, false);
+    nlohmann::ordered_json tag = text::parse_ordered_json(definition);
     if (tag.is_discarded()) { return definition; }
     const auto bound = [run](const auto& self, nlohmann::ordered_json& node) -> void {
         if (node.is_array()) {
@@ -269,7 +270,7 @@ std::string bound_structural_tag_whitespace(const std::string& definition, int r
 // format, the "schema" of a legacy structure) are not format nodes. A definition that is not JSON
 // holds none; xgrammar rejects it.
 bool structural_tag_holds_grammar(const std::string& definition) {
-    const nlohmann::ordered_json tag = nlohmann::ordered_json::parse(definition, nullptr, false);
+    const nlohmann::ordered_json tag = text::parse_ordered_json(definition);
     if (tag.is_discarded()) { return false; }
     const auto holds = [](const auto& self, const nlohmann::ordered_json& node) -> bool {
         if (node.is_array()) {
@@ -506,8 +507,7 @@ struct ConstraintCompiler::Impl : std::enable_shared_from_this<ConstraintCompile
                                                         whitespace_run);
             break;
         case OutputConstraintKind::JsonSchema: {
-            const nlohmann::ordered_json parsed =
-                nlohmann::ordered_json::parse(spec.definition, nullptr, false);
+            const nlohmann::ordered_json parsed = text::parse_ordered_json(spec.definition);
             if (parsed.is_discarded()) {
                 throw OutputConstraintError("invalid_schema", "JSON Schema is not valid JSON");
             }
@@ -544,8 +544,7 @@ struct ConstraintCompiler::Impl : std::enable_shared_from_this<ConstraintCompile
             grammar = std::get<xgrammar::Grammar>(std::move(result));
             if (!spec.answer_schema.empty()) {
                 // response_format beside tools: the calls, or an answer in the format.
-                const nlohmann::ordered_json answer =
-                    nlohmann::ordered_json::parse(spec.answer_schema, nullptr, false);
+                const nlohmann::ordered_json answer = text::parse_ordered_json(spec.answer_schema);
                 if (answer.is_discarded()) {
                     throw OutputConstraintError("invalid_schema", "JSON Schema is not valid JSON");
                 }
@@ -626,7 +625,8 @@ const GrammarVocabulary& ConstraintCompiler::vocabulary() const noexcept {
 }
 
 std::shared_ptr<const CompiledConstraint>
-ConstraintCompiler::compile(const OutputConstraintSpec& spec) const {
+ConstraintCompiler::compile(const OutputConstraintSpec& spec,
+                            const std::function<bool()>& given_up) const {
     const CompilerOptions& options = impl_->options;
     std::size_t bytes              = spec.definition.size();
     for (const std::string& choice : spec.choices) { bytes += choice.size(); }
@@ -671,10 +671,23 @@ ConstraintCompiler::compile(const OutputConstraintSpec& spec) const {
                                      "grammar compilation did not finish within " +
                                          std::to_string(options.compile_timeout.count()) + " ms");
     };
+    const auto cancelled = [] {
+        return RequestError(RequestErrorKind::Cancelled,
+                            "inference request was cancelled during grammar compilation");
+    };
+    // The end of the next wait: every kCancellationPoll the caller is asked whether it still waits.
+    const auto next_look = [&] {
+        return std::min(deadline, std::chrono::steady_clock::now() + kCancellationPoll);
+    };
     const auto wait_for = [&](const std::string& key, const std::shared_ptr<Impl::Inflight>& job) {
-        if (job->result.wait_until(deadline) != std::future_status::ready &&
-            job->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        while (job->result.wait_until(next_look()) != std::future_status::ready) {
+            const bool gone = (given_up && given_up());
+            if (!gone && std::chrono::steady_clock::now() < deadline) { continue; }
+            if (job->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                break;
+            }
             impl_->leave_inflight(key, job);
+            if (gone) { throw cancelled(); }
             throw timed_out();
         }
         return job->result.get();
@@ -721,9 +734,19 @@ ConstraintCompiler::compile(const OutputConstraintSpec& spec) const {
                 impl_->cancel_oldest_orphan();
                 lock.lock();
             }
-            const bool got = impl_->slot_cv.wait_until(
-                lock, deadline, [&] { return impl_->active < options.max_concurrent; });
+            const auto free = [&] { return impl_->active < options.max_concurrent; };
+            bool got        = false;
+            bool gone       = false;
+            while (!(got = impl_->slot_cv.wait_until(lock, next_look(), free)) &&
+                   !(gone = (given_up && given_up())) &&
+                   std::chrono::steady_clock::now() < deadline) {}
             if (full) { impl_->slot_waiters.fetch_sub(1, std::memory_order_relaxed); }
+            if (gone) {
+                lock.unlock();
+                // A request that joined this one starts the compile itself.
+                abandon(std::make_exception_ptr(ninferno_xgrammar::CompileCancelled()));
+                throw cancelled();
+            }
             if (!got) {
                 const OutputConstraintError busy("constraint_compiler_busy",
                                                  "no grammar compiler slot became free in time");

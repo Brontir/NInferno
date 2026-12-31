@@ -50,12 +50,16 @@ struct Nvfp4A4GridRaster {
     __device__ __forceinline__ bool live() const { return true; }
 };
 
+// The eight rows of an ldmatrix fragment lie on the eight 16-byte columns of the shared-memory
+// banks: rows that begin at one bank take different segments.
 template <class Schedule>
 __device__ __forceinline__ int nvfp4_a4_swizzled_byte(int row, int logical_byte) {
     static_assert((Schedule::kSegmentsPerRow & (Schedule::kSegmentsPerRow - 1)) == 0);
-    const int logical_segment  = logical_byte >> 4;
-    const int byte_in_segment  = logical_byte & 15;
-    const int physical_segment = logical_segment ^ (row & (Schedule::kSegmentsPerRow - 1));
+    constexpr int kRowsInLine = Schedule::kCodeRowBytes < 128 ? 128 / Schedule::kCodeRowBytes : 1;
+    const int logical_segment = logical_byte >> 4;
+    const int byte_in_segment = logical_byte & 15;
+    const int physical_segment =
+        logical_segment ^ ((row / kRowsInLine) & (Schedule::kSegmentsPerRow - 1));
     return physical_segment * 16 + byte_in_segment;
 }
 
@@ -194,7 +198,14 @@ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void nvfp4_a4_m
     const int k             = Schedule::kStaticK ? Schedule::kStaticK : input_rows;
     auto* shared_raw        = nvfp4_shared_storage<nvfp4_mma_shared_bytes<Schedule, Epilogue>>();
     auto& shared            = *reinterpret_cast<Nvfp4A4SharedStorage<Schedule>*>(shared_raw);
+    // A compact work list can populate all policies from the same descriptor.
+    if constexpr (requires {
+                      raster.jobs.template bind<Schedule>(token_policy, output, row_policy);
+                  }) {
+        raster.jobs.template bind<Schedule>(token_policy, output, row_policy);
+    }
     if (!raster.live()) { return; }
+    if constexpr (requires { epilogue.bind(raster.jobs); }) { epilogue.bind(raster.jobs); }
     // After the check: a tile past the end of a work list has no job, and its words are whatever
     // the workspace held.
     const int tokens = token_policy.active_tokens(token_offset + count);

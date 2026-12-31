@@ -710,8 +710,8 @@ Model build_qwen4_model(const Checkpoint& base, const std::vector<std::string>& 
         mixer(b, "mtp/hc_head/", names.hf ? "mtp.hyper_connection_mixer." : "mtp.hc_head.", c);
         block(b, model, "mtp/layers/0/", "mtp.layers.0.", c, true, false);
     }
-    // A DFlash2 drafter (RadixArk/Qwen4-35B-A3B-Dflash2): Qwen 3.5's drafter component; its target
-    // features are the mean of the hyper-connection streams at each tapped layer's input.
+    // A DFlash2 drafter (nxtlvltech/DBlaze-FT-Qwen4-35B-A3B, RadixArk/Qwen4-35B-A3B-Dflash2):
+    // Qwen 3.5's drafter component; its feature of a target layer is the row the next layer reads.
     if (selected.contains("dflash2")) {
         add_qwen_drafter(model, *companions.at("dflash2"), "dflash2");
     }
@@ -855,6 +855,19 @@ void apply_qwen4_recipe(std::string_view name, Model& model, Recipe& recipe,
                        model.parameters[i].name.find("/moe/") != std::string::npos;
             })) {
             recipe.explicit_groups.push_back(names);
+        }
+    }
+    // The MTP block a quantized checkpoint left in BF16 (kenwaylabs/Qwen4-35B-A3B-NVFP4) drafts in
+    // Q8, half the bytes a draft step reads (DECISIONS 275); the target decides every token. Its
+    // mixers, router and shared score stay as published, and so does all of a GGUF's.
+    const bool left_wide = !encoded.empty() && names_of(base.config()).hf;
+    for (std::size_t i = 0; i < model.parameters.size(); ++i) {
+        const auto& parameter = model.parameters[i];
+        const auto& n         = parameter.name;
+        if (left_wide && n.starts_with("mtp/") && parameter.projection() && !encoded.contains(i) &&
+            n.find("/hc_") == std::string::npos && !n.ends_with("/moe/router") &&
+            !n.ends_with("/moe/shared_score")) {
+            recipe.assign(i, QType::Q8_G32_FP16, Method::GroupedAbsmax);
         }
     }
     qwen_drafter_recipe(model, recipe);

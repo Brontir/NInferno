@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -30,6 +31,8 @@ struct OpenAIResponsesFunctionIdentity {
     // custom_tool_call Items carrying that string, not function_call Items. Not part of the
     // identity: a history Item or tool_choice that names the tool either way is the same tool.
     bool custom = false;
+    // The client's own tool search: its calls are tool_search_call Items. Not part of the identity.
+    bool tool_search = false;
 
     bool operator==(const OpenAIResponsesFunctionIdentity& other) const {
         return name == other.name && wire_namespace == other.wire_namespace;
@@ -44,6 +47,9 @@ struct OpenAIResponsesPromptRequest {
     std::optional<std::string> instructions;
     std::optional<std::string> previous_response_id;
     std::optional<std::string> reasoning_summary;
+    // The input ends in a compaction_trigger: the answer is a summary, returned as a compaction
+    // Item too, which replaces the conversation in the client's next requests.
+    bool compaction = false;
     // The request's prompt-cache policy, applied when the conversation is resolved: the
     // instructions, a parent's turns and the input join it only then, and the automatic boundary
     // (the end of the last input) and the system-head candidate are theirs (#313). None for a
@@ -110,6 +116,11 @@ BuiltOpenAIResponse make_openai_response_object(const std::string& id, std::int6
                                                 const GenerationOutcome& outcome);
 
 std::string make_openai_response_input_tokens_body(int input_tokens);
+
+// A compaction Item's encrypted_content. Clients pass it back unread; it is this server's text, not
+// encrypted, behind a mark that tells it from another server's.
+std::string openai_compaction_content(std::string_view summary);
+std::optional<std::string> openai_compaction_summary(std::string_view encrypted_content);
 
 struct OpenAIResponsesStreamFinish {
     BuiltOpenAIResponse response;

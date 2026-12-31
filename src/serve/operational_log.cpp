@@ -6,6 +6,7 @@
 #include "product/activation_options.h"
 #include "product/speculative_options.h"
 #include "runtime/engine/plan_ladder.h"
+#include "runtime/engine/kv_capacity.h"
 #include "runtime/engine/quant_rule.h"
 
 #include <spdlog/fmt/fmt.h>
@@ -226,8 +227,9 @@ OperationalRecord render_request_done(const RequestLogContext& context,
     const GenerationMetrics& metrics     = outcome.metrics;
     const double computed_prefill_tokens = static_cast<double>(
         std::max(0, outcome.prompt_tokens - static_cast<int>(metrics.prefix_cache_hit_tokens)));
-    const double decode_tokens =
-        outcome.completion_tokens > 0 ? static_cast<double>(outcome.completion_tokens - 1) : 0.0;
+    // The tokens that close the thinking at its budget are committed without a decode.
+    const double decode_tokens = std::max(0.0, static_cast<double>(outcome.completion_tokens) -
+                                                   outcome.thinking.injected_tokens - 1);
     std::ostringstream out;
     out << "req#" << context.id << " done | " << protocol_name(context.protocol) << " | ";
     if (outcome.tool_calls.empty()) {
@@ -566,6 +568,14 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                               memory.kv_capacity, engine.max_concurrency,
                               std::min(memory.max_context, runtime::kPlanUsefulContext)));
         }
+        if (const ninferno::PlanRungSummary& rung = memory.plan.chosen;
+            rung.ring_tokens != 0 && rung.whole_ring_tokens != 0) {
+            logger_->info("context | the sliding layers' rings: one pool of {}",
+                          runtime::describe_ring_share(
+                              rung.ring_tokens / runtime::kAutomaticContextGrain,
+                              rung.whole_ring_tokens / runtime::kAutomaticContextGrain,
+                              std::max(1U, engine.max_concurrency), rung.cached_device_states));
+        }
         for (OperationalRecord& record :
              render_plan(memory, !memory.max_context_automatic, engine.max_concurrency)) {
             write(std::move(record));
@@ -624,6 +634,11 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
                   product::format_pretty_count(memory.kv_capacity_max_page_groups),
                   product::format_pretty_bytes(memory.runtime_reservation_bytes),
                   product::format_pretty_bytes(memory.available_after_startup_bytes));
+    if (memory.lent_prompt_tokens != 0) {
+        logger_->info("capacity | a long prompt is read up to {} tokens a call while no answer is "
+                      "being written, in memory the experts' cache lends it",
+                      product::format_pretty_count(memory.lent_prompt_tokens));
+    }
     // What the checkpoint's publisher validated its kept matrices with, against the mode in use.
     if (const auto& model = service.load_summary().metadata; !model.published_activations.empty()) {
         std::string widths;
@@ -646,6 +661,9 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
         } else {
             logger_->info("activations | the publisher validated {} matrices", widths);
         }
+    }
+    if (const auto& note = service.load_summary().prompt_activations; !note.empty()) {
+        logger_->info("activations | {}", note);
     }
     // An explicit context with an automatic KV capacity (several slots, no --kv-capacity): every
     // slot's full context when it fits, else the most that does.
@@ -754,6 +772,13 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     if (!memory.side_drafts.empty()) {
         logger_->info("speculation | side drafts {}",
                       product::side_drafts_label(memory.side_drafts));
+    }
+    // The launches whose chains stop themselves.
+    for (const auto& chains : memory.sure_chains) {
+        logger_->info(
+            "speculation | a chain of {} request{} drafts on, to {} drafts, while its chance "
+            "is {:.2f} or more",
+            chains.rows, chains.rows == 1 ? "" : "s", chains.most, chains.floor);
     }
     // One line with what runs since startup, whatever chose it (/v1/models meta.speculation).
     {

@@ -41,16 +41,12 @@ FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
     {
         StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
         // --activations exact: BF16 activations on every quantized linear, MoE experts included.
-        loaded->model =
-            models::gemma4::Model::load(options.artifact_path, device,
-                                        options.activations == ActivationMode::Exact
-                                            ? models::gemma4::ActivationProfile::A16Full
-                                            : models::gemma4::ActivationProfile::Artifact,
-                                        options.enable_vision,
-                                        {.mapped    = options.expert_offload != ExpertOffload::Off,
-                                         .cache_mib = options.expert_cache_mib,
-                                         .cpu       = options.expert_cpu,
-                                         .file_layers = options.expert_file_layers});
+        loaded->model = models::gemma4::Model::load(
+            options.artifact_path, device,
+            options.activations == ActivationMode::Exact
+                ? models::gemma4::ActivationProfile::A16Full
+                : models::gemma4::ActivationProfile::Artifact,
+            options.enable_vision, models::expert_offload_load(options));
         if (options.speculative.backend == SpeculativeBackend::Mtp) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(
@@ -74,9 +70,10 @@ FamilyLoad load_gemma4(const EngineOptions& options, DeviceContext& device) {
     const ExpertFacts experts = expert_facts(model.config()); // family_experts.h
     out.routed_experts        = experts.routed;
     out.experts_per_token     = experts.per_token;
-    out.execution = models::gemma4::make_program_execution(model, loaded->drafter.get(), device,
-                                                           vocabulary, options.activations,
-                                                           options.purpose);
+    out.execution             = models::gemma4::make_program_execution(
+        model, loaded->drafter.get(), device, vocabulary,
+        models::qwen3_5::suppressed_tokens(loaded->text.generation_config_json, vocabulary),
+        options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;

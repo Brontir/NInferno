@@ -298,6 +298,10 @@ public:
         }
     }
 
+    void tool_call(ninferno::ToolCallDelta delta) override {
+        if (sink_->on_tool_call) { sink_->on_tool_call(delta); }
+    }
+
     void logprobs(std::vector<ninferno::GeneratedLogprob> entries) override {
         if (sink_->on_logprobs && !entries.empty()) {
             sink_->on_logprobs(served_logprobs(*engine_, entries));
@@ -456,6 +460,7 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.max_pending_requests    = options.max_pending_requests;
     engine_options.pending_timeout_ms      = options.pending_timeout_ms;
     engine_options.concurrent_prefill      = options.concurrent_prefill;
+    engine_options.answer_share            = options.answer_share;
     // Under expert offload a prefill call copies its layer's missed experts once, so the copies
     // scale with the number of calls: an automatic chunk starts at 4096 (RTX 3060, Qwen4 UD-Q4_K_M,
     // 21K prompt: 1024-token calls spent 14.4 s of 25.8 s copying).
@@ -467,6 +472,7 @@ ninferno::EngineOptions engine_options_of(const ServeOptions& options) {
     engine_options.prefill_chunk_widens    = !options.prefill_chunk_by_choice;
     engine_options.prefill_chunk_narrowed_from = options.prefill_chunk_narrowed_from;
     engine_options.kv_lease_window         = options.kv_lease_window;
+    engine_options.ring_pages                  = options.ring_pages;
     engine_options.kv_cache                = options.kv_cache.value_or(KvCacheStorage::BFloat16);
     engine_options.kv_cache_automatic      = !options.kv_cache.has_value();
     engine_options.sliding_kv_cache        = options.sliding_kv_cache;
@@ -503,7 +509,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     double routed = facts.target.expert_bytes;
     for (const auto& [mode, drafter] : facts.drafters) { routed += drafter.pass.expert_bytes; }
     if (routed <= 0) { return; }
-    std::uint32_t mib = options_.expert_cache_mib;
+    std::uint32_t mib = options_.expert_cache_mib, plain_mib = mib;
     if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
         try {
             ninferno::EngineOptions sized = engine_options_of(options_);
@@ -520,6 +526,12 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
             }
             sized.host_table = product::plan_host_table(sized);
             mib              = product::plan_expert_cache(sized);
+            plain_mib        = mib;
+            if (options_.speculation_from_profile) { // what a start without the drafter gives it
+                sized.speculative = {};
+                sized.host_table  = product::plan_host_table(sized);
+                plain_mib         = product::plan_expert_cache(sized);
+            }
         } catch (const std::exception&) {
             return; // the start sizes it and says why; the profile stays unpriced
         }
@@ -527,6 +539,13 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     const int device = ninferno::resolve_device(options_.device);
     spec::OffloadPrice price;
     price.cache_fraction = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
+    if (options_.speculation_from_profile) {
+        price.plain_fraction =
+            std::min(1.0, double(std::uint64_t{plain_mib} << 20) / facts.target.expert_bytes);
+    }
+    price.streams = static_cast<std::int32_t>(options_.max_concurrency);
+    price.misses  = spec::offload_misses(
+        product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
     // The link's rate from its facts (generation and width), never a timing on this machine: the
     // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
     // 12.3-13.1 against 11.8 (DECISIONS 121).
@@ -576,11 +595,9 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
         "%.0f %% of a plain call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
         price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
-        100 * spec::offload_miss_share(price.cache_fraction,
-                                       double(facts.target.experts_used) /
-                                           std::max(1.0, double(facts.target.experts))),
-        before.c_str(), choices().c_str(), bounds.empty() ? "none" : bounds.c_str(),
-        gains_before.c_str(), gains().c_str());
+        100 * spec::offload_miss_share(price.cache_fraction, price.misses), before.c_str(),
+        choices().c_str(), bounds.empty() ? "none" : bounds.c_str(), gains_before.c_str(),
+        gains().c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
     // The joint verify's priced gains a step (one-request gain times R_1 / R_C) at each stream
@@ -597,6 +614,12 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
     if (!joint.empty()) {
         std::fprintf(stderr, "speculation | expert offload: joint gains %s\n", joint.c_str());
+    }
+    if (profile.drafter_start > 0) {
+        std::fprintf(stderr,
+                     "speculation | expert offload: a start with the drafter serves %.2f of one "
+                     "without it, whose cache holds %.0f %% of the experts\n",
+                     profile.drafter_start, 100 * price.plain_fraction);
     }
 }
 
@@ -617,6 +640,18 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
     }
     return *speculation_subject_;
 }
+
+namespace {
+
+double expected_prompt_rate(const ninferno::EngineOptions& options) {
+    try {
+        return product::prompt_rate_of(product::plan_facts_of_artifact(options.artifact_path),
+                                       product::plan_device_of_cuda(options.device, false),
+                                       spec::gpu_identity(options.device).key, options);
+    } catch (const std::exception&) { return 0; }
+}
+
+} // namespace
 
 GenerationService::GenerationService(ServeOptions options, StartupObserver startup_observer)
     : options_(std::move(options)) {
@@ -650,6 +685,14 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                                       : "the default (the model has no profile for this GPU)";
         }
         options_.speculative.draft_tokens = engine_options.speculative.draft_tokens;
+        engine_options.speculative.sure_chains =
+            product::priced_sure_chains(engine_options.speculative, speculation_subject());
+        options_.speculative.sure_chains = engine_options.speculative.sure_chains;
+    }
+    if (engine_options.speculative.backend != SpeculativeBackend::None) {
+        engine_options.speculative.copy_costs =
+            product::priced_copy_costs(engine_options.speculative, speculation_subject());
+        options_.speculative.copy_costs = engine_options.speculative.copy_costs;
     }
     // An explicit --spec mtp or dflash2 takes its side drafts by the price of the model's own
     // rounds, as the served choice does (product::served_speculation).
@@ -711,14 +754,26 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
     // The expert cache (--expert-offload auto) is sized the same way, after the table is placed.
     const HostTablePlacement asked_table        = engine_options.host_table;
     const ninferno::ExpertOffload asked_offload = engine_options.expert_offload;
+    const std::uint32_t asked_chunk             = engine_options.prefill_chunk;
     const auto placed                           = [&](ninferno::EngineOptions& options) {
         options.host_table     = asked_table;
         options.host_table     = product::plan_host_table(options);
         options.expert_offload = asked_offload;
+        options.prefill_chunk  = asked_chunk;
         if (asked_offload == ninferno::ExpertOffload::Auto) {
             options.expert_cache_mib = product::plan_expert_cache(options);
             options.expert_offload   = ninferno::ExpertOffload::Fixed;
             std::fprintf(stderr, "expert cache | auto: %u MiB\n", options.expert_cache_mib);
+        }
+        if (asked_offload != ninferno::ExpertOffload::Off) {
+            options.prompt_rate = expected_prompt_rate(options);
+        }
+        options.prefill_chunk = product::plan_expert_chunk(options);
+        if (options.prefill_chunk != asked_chunk) {
+            std::fprintf(stderr,
+                         "expert cache | prompts are read %u tokens a call, for one copy of the "
+                         "experts it lacks\n",
+                         options.prefill_chunk);
         }
         options.expert_file_layers = product::plan_expert_file_layers(options);
         if (options.expert_file_layers != 0) {
@@ -1297,7 +1352,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
         if (request.output_constraint) {
             request_options.constraint.compiled = compile_output_constraint(
                 *request.output_constraint, prompt.summary().starts_in_reasoning,
-                request_options.output.raw || request_options.output.preserve_special_tokens);
+                request_options.output.raw || request_options.output.preserve_special_tokens,
+                control.cancellation);
             check_preparation_control(prepared.lifetime->deadline, is_cancelled);
         }
         prepared.enable_thinking = prompt.summary().thinking();
@@ -1328,7 +1384,8 @@ PreparedRequest GenerationService::prepare_impl(const GenerationRequest& request
             try {
                 request_options.constraint.compiled = compile_output_constraint(
                     steer, prompt.summary().starts_in_reasoning,
-                    request_options.output.raw || request_options.output.preserve_special_tokens);
+                    request_options.output.raw || request_options.output.preserve_special_tokens,
+                    control.cancellation);
                 prepared.steer_constraint = request_options.constraint.compiled != nullptr;
             } catch (const ApiException& exception) {
                 // A plain none request never fails for its steer: the cut alone answers.
@@ -1456,8 +1513,8 @@ void GenerationService::choose_speculation(bool thinking, std::optional<std::uin
 
 std::shared_ptr<const ninferno::OutputConstraint>
 GenerationService::compile_output_constraint(const OutputConstraintRequest& constraint,
-                                             bool follows_reasoning,
-                                             bool special_tokens_visible) const {
+                                             bool follows_reasoning, bool special_tokens_visible,
+                                             const CancellationView& cancellation) const {
     ninferno::OutputConstraintSpec spec;
     spec.kind                   = constraint.kind;
     spec.definition             = constraint.definition;
@@ -1472,7 +1529,7 @@ GenerationService::compile_output_constraint(const OutputConstraintRequest& cons
     spec.special_tokens_visible = special_tokens_visible;
     spec.reads_answer_header    = constraint.reads_answer_header;
     try {
-        return engine_->compile_output_constraint(spec);
+        return engine_->compile_output_constraint(spec, cancellation);
     } catch (const ninferno::OutputConstraintError& exception) {
         ApiError error;
         error.param   = constraint.param;

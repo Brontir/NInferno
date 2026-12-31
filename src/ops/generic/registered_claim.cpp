@@ -3,6 +3,7 @@
 #include "core/device_class.h"
 #include "core/weight_walk.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/generic/generic_fp8_block.h"
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_internal.h"
@@ -40,7 +41,8 @@ RegisteredClaim verify_claim(const Problem& problem, const Weight& weight, std::
     }
     if (owned_bf16_emulated(weight.qtype)) return RegisteredClaim::Bf16Emulated;
     const Ask ask = resolve_ask(tokens, false);
-    if (ring_verify_answer(ask, problem, weight)) return RegisteredClaim::RingVerify;
+    // The generic path has the calls of the tile's rule, whichever of its routes it gives them.
+    if (ring_verify_ruled(ask, problem, weight)) return RegisteredClaim::RingVerify;
     if (dueled_over_own(ask, problem, weight)) return RegisteredClaim::Duel;
     return ranked_over_own(ask, problem, weight) ? RegisteredClaim::RingBand
                                                  : RegisteredClaim::Owned;
@@ -132,8 +134,12 @@ void run_registered(const Call& call, LinearPolicy policy, WorkspaceArena* works
     }
 }
 
-std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_tokens,
+std::size_t registered_workspace_bytes(const Problem& asked, std::int32_t min_tokens,
                                        std::int32_t max_tokens) {
+    Problem problem = asked;
+    // The generic path has no A8 route of FP8 with a multiplier a row but the prompts' tile
+    // (generic_fp8_row.cu), and a registered shape's prompts run on its own kernels.
+    if (fp8_row_scaled(problem.qtype)) problem.policy = LinearPolicy::A16Only;
     const bool every = invariant_routes_active();
     const bool ring  = ring_verify_min_tokens(device_class(), problem.qtype).has_value();
     // The formats the rule leaves to the shape's own kernels: a duel holds the ring against them.
@@ -145,7 +151,10 @@ std::size_t registered_workspace_bytes(const Problem& problem, std::int32_t min_
     if (ring) widest = std::max(widest, kRingMaxColumns);
     if (duel) widest = std::max(widest, kRingContestedTokens);
     if (route_policy() == RoutePolicy::Relative) {
-        widest = std::max<std::int32_t>(widest, relative_fit_tokens(problem.qtype));
+        // Where the ranking holds no race of the format, a start times the shape's kernel against
+        // the evidence walk's route at every width of a round (duel_menu).
+        const std::int32_t ranked = relative_fit_tokens(problem.qtype);
+        widest                    = std::max(widest, ranked != 0 ? ranked : kRingMaxColumns);
     }
     return min_tokens > widest ? 0
                                : workspace_capacity_bytes(problem, nullptr, min_tokens,

@@ -14,8 +14,10 @@
 #include "spec/watchdog.h"
 
 #include "models/qwen3_5/program/model_family.h"
+#include "models/qwen3_5/program/lent_prompt.h"
 #include "models/qwen3_5/program/numeric_status.h"
 #include "models/qwen3_5/program/round_pacing.h"
+#include "models/qwen3_5/program/planning/copy_finder.h"
 #include "models/qwen3_5/program/planning/startup.h"
 #include "models/qwen3_5/program/storage/draft_context.h"
 #include "models/qwen3_5/program/storage/host_kv_store.h"
@@ -214,7 +216,8 @@ struct CaptureReplacements {
 // The checkpoints that move to Host for an admission or a capture (ProgramImpl::
 // plan_checkpoint_moves).
 struct CheckpointMovePlan {
-    std::uint32_t movable = 0;     // how many can: ProgramImpl::movable_checkpoints
+    // The ring pages of each that can, in the order they go: ProgramImpl::movable_checkpoints.
+    std::vector<std::uint32_t> movable;
     PhysicalResources peak_before; // PhysicalDemand::physical_peak_additional without the moves
     // The copies of those that do: one requirement, or none.
     std::vector<runtime::ContextTransferRequirement> transfers;
@@ -250,9 +253,13 @@ struct RequestBasePlanImpl {
     qwen3_5::PreparedContextCache context_cache;
     ops::SamplingConfig sampling;
     std::vector<LogitBias> logit_bias;
+    std::uint32_t answered_tokens = 0; // ResolvedExecutionOptions::answered_tokens
     RequestSpeculationPlan speculation;
     std::uint32_t text_kv_page_entitlement    = 0;
     std::uint32_t backend_kv_page_entitlement = 0;
+    // The pages of positions the image's rings are for: what the request reserves, or the prompt's
+    // and a first page where the images share their ring pages (StateImageStore::shares_rings).
+    std::uint32_t ring_page_entitlement = 0;
     std::shared_ptr<const qwen3_5::VisionControlPlan> vision_control_plan;
     std::optional<qwen3_5::RewriteCheckpointSpec> rewrite_checkpoint;
     std::vector<CaptureGroup> capture_groups;
@@ -318,9 +325,13 @@ struct AdmissionCandidateImpl : ResourceCandidateState {
     std::vector<CaptureGroup> shared_candidates;
     ops::SamplingConfig sampling;
     std::vector<LogitBias> logit_bias;
+    std::uint32_t answered_tokens = 0;
     RequestSpeculationPlan speculation;
     std::uint32_t text_kv_page_entitlement    = 0;
     std::uint32_t backend_kv_page_entitlement = 0;
+    // The pages of positions the image's rings are for: what the request reserves, or the prompt's
+    // and a first page where the images share their ring pages (StateImageStore::shares_rings).
+    std::uint32_t ring_page_entitlement = 0;
     runtime::LaneId destination{};
     std::uint64_t destination_epoch = 0;
     runtime::PrefillWork root_rebuild_work;
@@ -445,7 +456,7 @@ struct LaunchWindow {
     std::uint32_t sides  = 0; // of them side drafts (LaunchWindowShape)
     // MTP: the depth its drafter proposes for the next round. The window's chain, except in the
     // copy window (copy = true), whose rounds verify copies deeper than it and draft the deepest
-    // other window's depth.
+    // other window's depth, and for rows whose chains stop themselves (ProgramImpl::sure_chains).
     std::uint32_t depth     = 0;
     bool copy               = false;
     // One row's copy alone (LaunchWindowShape::alone): no drafter runs before its verify, and an
@@ -579,6 +590,9 @@ struct RequestControl {
     std::uint32_t copy_match    = 0;
     std::uint32_t copied_drafts = 0;
     CopyRecord copies;
+    // Where its text copies from, and what its prompt says of that.
+    CopyFinder copy_finder;
+    CopyHints copy_hints;
 
     [[nodiscard]] CopyDrafts copy_drafts() const noexcept {
         return {.tokens = {copy.data(), copy_count}, .match = copy_match, .miss = copies.miss()};
@@ -608,6 +622,9 @@ struct RequestControl {
         std::uint32_t initial_mtp_extent    = 0;
         double elapsed_seconds              = 0.0;
         bool prepare_mtp                    = false;
+        // The prompt was at every capture so far. One that was not is read to its end and fails
+        // there, and nothing more of it is kept.
+        bool finite                         = true;
         ReusePath reuse                     = ReusePath::Root;
         MtpBridgeMode mtp_bridge            = MtpBridgeMode::None;
 
@@ -728,7 +745,11 @@ public:
     [[nodiscard]] bool has_unsettled_state_fork() const noexcept;
     [[nodiscard]] PrefillProgress advance_prefill(SequenceHandle sequence,
                                                   runtime::ExecutionTiming* failed_timing,
-                                                  runtime::TokenMaskSource* masks = nullptr);
+                                                  runtime::TokenMaskSource* masks = nullptr,
+                                                  std::uint32_t widest            = 0);
+    // The scheduler units a prompt takes at most from `begin` on (projected_service_work).
+    [[nodiscard]] std::uint64_t prefill_units_left(const RequestControl::Prefill& staged,
+                                                   std::uint32_t begin) const;
     [[nodiscard]] CaptureAssessment
     inspect_capture(const CaptureOffer& offer, const SharedPrefixHandle* exact_shared,
                     const SharedPrefixHandle* replacement,
@@ -780,10 +801,19 @@ public:
     [[nodiscard]] std::optional<qwen3_5::DeviceKVLeaseShortfall>
     device_kv_lease_shortfall(SequenceHandle sequence) const noexcept;
     [[nodiscard]] bool resume_device_kv_lease(SequenceHandle sequence) noexcept;
+    [[nodiscard]] bool move_checkpoints_for_rings(std::uint32_t pages);
     [[nodiscard]] qwen3_5::DeviceKVPages
     retained_device_kv_pages(const ContinuationHandle& continuation) const noexcept;
     [[nodiscard]] qwen3_5::DeviceKVPages
     retained_device_kv_pages(const SharedPrefixHandle& shared) const noexcept;
+    [[nodiscard]] bool gives_way(const ContinuationHandle& continuation,
+                                 const qwen3_5::DeviceKVPages& lacking) const noexcept;
+    [[nodiscard]] bool gives_way(const SharedPrefixHandle& shared,
+                                 const qwen3_5::DeviceKVPages& lacking) const noexcept;
+    void forget_source(const ContinuationHandle& continuation) noexcept;
+    void forget_source(const SharedPrefixHandle& shared) noexcept;
+    [[nodiscard]] bool drop_running_checkpoint(SequenceHandle needing);
+    [[nodiscard]] qwen3_5::DeviceKVPages idle_device_kv_pages() const noexcept;
     [[nodiscard]] ReleaseResult release_continuation(ContinuationHandle&& continuation) noexcept;
     [[nodiscard]] ReleaseResult release_shared_prefix(SharedPrefixHandle&& shared) noexcept;
     void fail_all_cleanup() noexcept;
@@ -797,6 +827,7 @@ public:
     }
 
     [[nodiscard]] qwen3_5::PhysicalUsageSnapshot physical_usage() const noexcept;
+    [[nodiscard]] TransferWork state_copy_work() const noexcept;
 
     [[nodiscard]] MemorySummary memory_summary() const noexcept;
 
@@ -830,7 +861,9 @@ public:
     // suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
+    const std::vector<CopyCosts> copy_costs; // SpeculativeOptions::copy_costs
     const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
+    const std::vector<SureChains> sure_chains;            // SpeculativeOptions::sure_chains
     const std::vector<SpeculationStep> default_step_down; // SpeculativeOptions::step_down
     const std::vector<SpeculationLoad> speculation_load;  // SpeculativeOptions::load
     const std::uint32_t speculation_context_limit;        // SpeculativeOptions::context_limit
@@ -881,6 +914,9 @@ public:
     std::optional<GdnReplayRecords> replay_records;
     qwen3_5::RoundState io;
     Tensor prefill_hidden;
+    // The wider prompt calls that an expert cache's memory can hold (lent_prompt.h).
+    std::vector<LentWidth> lent_prompt_widths;
+    LentPrices lent_prompt_prices;
 
     // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
     // it.
@@ -894,8 +930,8 @@ public:
     std::optional<Tensor> score_hidden;
     Tensor sampling_config;
     Tensor token_counts;
-    // Host words of a request's prompt marks for repetition_penalty (install_sampling).
-    std::vector<std::int32_t> repetition_seed_;
+    // Host words of what a request's token counts begin with (install_sampling).
+    std::vector<std::int32_t> token_counts_host_;
     // Per-lane logit_bias tables [public_tokens, lanes] f32, and their host staging.
     Tensor logit_bias_table;
     std::vector<float> logit_bias_host_;
@@ -1226,6 +1262,7 @@ private:
         bool replacement_removed           = false;
         bool prepared                      = false;
         std::uint64_t recycled_state_epoch = 0;
+        DeviceImages recycled_images; // what the recycled checkpoint held
         bool transfer_enqueue_pending      = false;
         bool transfer_submitted            = false;
         std::uint8_t transfer_timer_mask   = 0;
@@ -1271,6 +1308,11 @@ private:
     void publish_pressure_host_releases(MaterializationTransaction::PressureWork& work);
     void publish_pressure_work(MaterializationTransaction::PressureWork& work) noexcept;
     void abort_pressure_work(MaterializationTransaction::PressureWork& work) noexcept;
+    // What is enqueued on device.transfer_stream from now on comes after all the compute stream was
+    // given. Every batch of copies there begins with it, with its timer or alone: what they read or
+    // write over may have work left, a capture, or the zeroed image of a prompt closed as it began,
+    // whose slot is free since and somebody else's (#2256).
+    void order_transfers();
     void start_context_transfer_timer(runtime::ContextResourceClass resource);
     void stop_context_transfer_timer(runtime::ContextResourceClass resource);
     [[nodiscard]] runtime::ContextTransferObservation context_transfer_observation(
@@ -1288,7 +1330,8 @@ private:
                         MaterializationTransaction& transaction);
     void release_materialization_staging(MaterializationTransaction& transaction) noexcept;
     [[nodiscard]] runtime::PrefillStepResult
-    advance_prefill_raw(std::uint32_t lane, runtime::ExecutionTiming* failed_timing);
+    advance_prefill_raw(std::uint32_t lane, std::uint32_t chunk,
+                        runtime::ExecutionTiming* failed_timing);
     [[nodiscard]] runtime::BatchedGeneratedRound
     decode_raw(std::span<const std::uint32_t> lanes, std::span<const runtime::RoundBudget> budgets,
                runtime::ExecutionTiming* failed_timing);
@@ -1347,7 +1390,12 @@ private:
     // for the Device StateImages it still lacks, `movable` at most; their number.
     [[nodiscard]] std::pair<detail::PhysicalResources, std::uint32_t>
     peak_with_moves(const detail::CheckpointMovePlan& plan, const detail::PhysicalDelta& pressure,
-                    std::uint32_t movable) const;
+                    std::span<const std::uint32_t> movable) const;
+    // What an image holds, on Device and on Host.
+    [[nodiscard]] detail::PhysicalResources state_resources(StateImageHandle state) const;
+    // The ring pages of images on Device, in their order.
+    [[nodiscard]] std::vector<std::uint32_t>
+    ring_pages_of(std::span<const StateImageHandle> states) const;
     void plan_checkpoint_moves(detail::PhysicalDemand& demand, detail::CheckpointMovePlan& plan,
                                const detail::PhysicalDelta& pressure = {}) const;
     void end_copy_ahead(); // copy_checkpoint_ahead's last copy has completed
@@ -1541,10 +1589,19 @@ private:
         std::span<const qwen3_5::detail::PressureDecision> shared_pressure_options,
         std::vector<HostKVPageReplicaRelease>* released_host_pages) const;
     void refresh_state_views(SequenceState& sequence);
-    void reserve_state_entitlement(SequenceState& sequence, std::uint32_t slots);
+    // `kv_pages`: what the images' rings are for (RequestBasePlanImpl::ring_page_entitlement).
+    void reserve_state_entitlement(SequenceState& sequence, std::uint32_t slots,
+                                   std::uint32_t kv_pages);
     void settle_state_fork(SequenceState& sequence);
     [[nodiscard]] detail::PhysicalResources
     release_checkpoint_reference(StateImageHandle checkpoint) noexcept;
+    // Whether the prefix could be released if no running sequence held it in use.
+    [[nodiscard]] bool can_release_unused_prefix(std::uint32_t index,
+                                                 SharedPrefixSlotRole expected_role) const;
+    // Whether an owner of these states and pages gives way for `lacking` (gives_way).
+    [[nodiscard]] bool owner_gives_way(const SequenceKVBundle& kv,
+                                       std::span<const StateImageHandle> states,
+                                       const qwen3_5::DeviceKVPages& lacking) const;
     [[nodiscard]] bool can_release_shared_prefix_state(std::uint32_t index,
                                                        SharedPrefixSlotRole expected_role) const;
     [[nodiscard]] detail::PhysicalResources
@@ -1565,11 +1622,11 @@ private:
     void release_sequence_state(SequenceState& sequence) noexcept;
     void prepare_graphs(const RoundTrial& trial);
     void install_sampling(SequenceState& sequence, RequestControl& request,
-                          const ops::SamplingConfig& config,
-                          std::span<const LogitBias> logit_bias,
-                          const RequestSpeculationPlan& speculation);
+                          const ops::SamplingConfig& config, std::span<const LogitBias> logit_bias,
+                          std::uint32_t answered_tokens, const RequestSpeculationPlan& speculation);
     void set_device_i32(Tensor& tensor, std::int32_t value);
     void copy_tail(SequenceState& sequence, const Tensor& source);
+    [[nodiscard]] bool stands_finite(const SequenceState& sequence);
     void copy_round_token();
     void
     commit_generated_prefix_identity(SequenceState& sequence, std::uint32_t base_ledger_frontier,
@@ -1581,7 +1638,7 @@ private:
                                     std::optional<std::uint32_t> prefix_execution_split_after,
                                     runtime::ExecutionTiming* failed_timing);
     [[nodiscard]] runtime::PrefillStepResult
-    advance_prefill(SequenceState& sequence, RequestControl& request,
+    advance_prefill(SequenceState& sequence, RequestControl& request, std::uint32_t chunk,
                     runtime::ExecutionTiming* failed_timing);
     void append_ahead_context(const SequenceState& sequence, std::uint32_t first,
                               std::uint32_t begin, std::uint32_t end);
@@ -1648,6 +1705,18 @@ private:
     // The depth a row asks of its speculative launch: its own under the step's load bound, 0 once
     // its drafting stopped.
     [[nodiscard]] std::uint32_t launch_depth(std::uint32_t lane, std::uint32_t bound) const;
+
+    // How an MTP launch of `rows` rows in `window` drafts: the most drafts, the least chance a
+    // chain goes on at (0: every chain is as deep as that), and whether its steps report their best
+    // tokens (for side drafts and such a floor; on an RTX 3090 four rows' rounds take 2 % longer
+    // with it).
+    struct Drafting {
+        std::uint32_t depth = 0;
+        float floor         = 0.0F;
+        bool choices        = false;
+    };
+
+    [[nodiscard]] Drafting drafting_of(const LaunchWindow& window, std::size_t rows) const;
     void collect_ordinary(const LaunchRows& part, double seconds, std::uint32_t steps);
     void collect_speculative(const LaunchRows& part, double seconds);
     [[nodiscard]] runtime::BatchedGeneratedRound
@@ -1678,6 +1747,13 @@ private:
     [[nodiscard]] std::uint32_t kv_lease_cushion_pages() const noexcept {
         const auto page = static_cast<std::uint32_t>(kPagedKVPageSize);
         return (2U * draft_window + 2U + page - 1U) / page + 1U;
+    }
+
+    // The same of the sliding rings where the images share a pool of their pages: no backend runs
+    // ahead there, so what two rounds may write past a frontier.
+    [[nodiscard]] std::uint32_t ring_lease_pages(std::uint32_t tokens) const noexcept {
+        return paged_kv_pages(tokens) +
+               paged_kv_pages(static_cast<std::uint32_t>(2U * draft_window + 2U));
     }
     void trim_sequence_kv(SequenceState& sequence, std::uint32_t main_tokens,
                           std::uint32_t backend_tokens = 0);

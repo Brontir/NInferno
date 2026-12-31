@@ -18,12 +18,8 @@ public:
 
     [[nodiscard]] const ModelTraits& traits() const noexcept override { return traits_; }
 
-    void between_rounds(cudaStream_t stream) const override {
-        if (parameters_.expert_cache) { parameters_.expert_cache->between_rounds(stream); }
-    }
-
-    void report_expert_cache(RuntimeStats& out) const noexcept override {
-        if (parameters_.expert_cache) { parameters_.expert_cache->report(out); }
+    [[nodiscard]] ExpertCache* expert_cache() const noexcept override {
+        return parameters_.expert_cache.get();
     }
     [[nodiscard]] std::vector<std::string> tune_routes(cudaStream_t stream) const override {
         return tune_moe_layers(stream, [&](const auto& tune) {
@@ -35,6 +31,10 @@ public:
             for (const auto& layer : parameters_.text.layers) { ffn(layer.ffn); }
             if (parameters_.mtp) { ffn(parameters_.mtp->ffn); }
         });
+    }
+
+    [[nodiscard]] models::VerifyHead* verify_head() const override {
+        return parameters_.verify_head.get();
     }
 
     [[nodiscard]] models::LoadOptions load_options() const override;
@@ -89,6 +89,9 @@ public:
     void mtp_decode_batch(execution::MtpBatchContext& state, std::int32_t batch_size,
                           std::uint32_t k, execution::MtpCausalAttentionEnvelopes envelopes,
                           DecodeGraphExecutable* executable) const override;
+    void recommit_round(execution::ExecutionCore& core, const PagedKVCache& text_cache,
+                        const PagedKVCache* mtp_cache, const execution::VerifiedRows& rows,
+                        const Tensor& last) const override;
     void append_prefill_context(execution::PrefillContext& state, const Tensor& features,
                                 const Tensor& positions) const override;
     void dflash_append_context(execution::DFlashAppendContext& state, const Tensor& features,

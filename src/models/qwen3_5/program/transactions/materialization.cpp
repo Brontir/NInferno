@@ -659,7 +659,8 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
     SharedPrefixState* shared_state = transaction.has_shared_source
                                           ? &shared_prefix_states[transaction.shared_source_index]
                                           : nullptr;
-    std::uint32_t state_count       = demand.reservation_added.device.state_slots;
+    std::uint32_t state_count       = demand.reservation_added.device.images.count;
+    const std::uint32_t ring_pages  = details.ring_page_entitlement;
     std::optional<StateImageHandle> host_state_restore;
     std::optional<StateImageHandle> host_state_fork_destination;
     if (source_state != nullptr || shared_state != nullptr) {
@@ -717,7 +718,7 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
                 throw std::logic_error("StateImage Fork has no Device reservation");
             }
             --state_count;
-            transaction.state_fork_destination = state_store->reserve_destination();
+            transaction.state_fork_destination = state_store->reserve_destination(ring_pages);
             if (!transaction.state_fork_destination) { throw std::bad_alloc(); }
         }
     }
@@ -725,7 +726,7 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
         throw std::logic_error("materialization state reservation exceeds the active contract");
     }
     for (std::uint32_t index = 0; index < state_count; ++index) {
-        std::optional<StateImageHandle> state = state_store->reserve_destination();
+        std::optional<StateImageHandle> state = state_store->reserve_destination(ring_pages);
         if (!state) { throw std::bad_alloc(); }
         transaction.reserved_states[transaction.reserved_state_count++] = *state;
     }
@@ -878,8 +879,9 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
         std::optional<StateImageTransfer> restore =
             host_state_fork_destination
                 ? state_store->begin_host_fork(*host_state_restore, *host_state_fork_destination,
-                                               device.transfer_stream)
-                : state_store->begin_host_to_device(*host_state_restore, device.transfer_stream);
+                                               ring_pages, device.transfer_stream)
+                : state_store->begin_host_to_device(*host_state_restore, ring_pages,
+                                                    device.transfer_stream);
         if (!restore) { throw std::bad_alloc(); }
         transaction.state_restore.emplace(std::move(*restore));
         stop_context_transfer_timer(runtime::ContextResourceClass::State);
@@ -1280,6 +1282,10 @@ void ProgramImpl::abort_materialization_transfers(
         if (transaction.transfer_submitted) {
             context_completion_.synchronize();
             record_materialization_transfer_observations(transaction);
+        } else if (transaction.state_restore || !transaction.text_restores.empty() ||
+                   !transaction.backend_restores.empty()) {
+            // A call failed between the first copy and the batch's event.
+            (void)cudaStreamSynchronize(device.transfer_stream);
         }
         if (transaction.state_restore) {
             state_store->abort_transfer(std::move(*transaction.state_restore));
@@ -1680,10 +1686,7 @@ void ProgramImpl::copy_checkpoint_ahead() {
     if (has_context_transaction()) { return; }
     const std::optional<StateImageHandle> next = state_store->next_copy_ahead();
     if (!next) { return; }
-    // What wrote the image may still be on the compute stream: a capture, or the last row that a
-    // request closed between two calls of its prompt has read (copy_tail).
-    context_source_ready_.record(device.stream);
-    context_source_ready_.wait(device.transfer_stream);
+    order_transfers();
     copy_ahead_timer_.start();
     state_store->begin_copy_ahead(*next, device.transfer_stream);
     copy_ahead_timer_.record_stop();
@@ -1711,12 +1714,7 @@ bool ProgramImpl::begin_checkpoint_moves(std::vector<StateImageHandle> states,
     const bool ahead      = std::any_of(states.begin(), states.end(), copied_ahead);
     const bool ahead_runs = ahead && state_store->copying_ahead();
     constexpr runtime::ContextResourceClass kState = runtime::ContextResourceClass::State;
-    if (copies != 0) {
-        // The capture of a running sequence may still be on the compute stream.
-        context_source_ready_.record(device.stream);
-        context_source_ready_.wait(device.transfer_stream);
-        start_context_transfer_timer(kState);
-    }
+    if (copies != 0) { start_context_transfer_timer(kState); }
     for (const StateImageHandle state : states) {
         moves.push_back({.state = state, .transfer = std::nullopt});
         if (!on_device_alone(state)) { continue; }
@@ -1745,7 +1743,8 @@ void ProgramImpl::recount_moved_checkpoint(const SequenceState& sequence,
         !state_exclusive_to_sequence(sequence, move.state)) {
         return;
     }
-    const detail::PhysicalResources left{.device = {.state_slots = 1}};
+    const detail::PhysicalResources left{
+        .device = {.images = state_store->device_images(move.state)}};
     const detail::PhysicalResources stored{.host = {.state_slots = move.transfer ? 1U : 0U}};
     for (detail::PhysicalResources* held : {&optional, &active}) {
         *held = checked_resource_sum(checked_resource_difference(*held, left), stored);

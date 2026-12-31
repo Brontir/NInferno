@@ -1085,7 +1085,7 @@ ConsumptionLedger consumption_ledger(const Checkpoint& base, const Plan& plan) {
 
 // What of the base checkpoint the plan leaves unread. A tensor counts as read when a source of
 // the plan names it, and a quantization companion (divisors, activation scales, zero points,
-// group indices) when the matrix it belongs to is read.
+// group indices, a GGUF's <name>.scale) when the matrix it belongs to is read.
 struct Unconverted {
     std::vector<std::string> kv_scales;             // static KV-cache scales
     std::map<std::string, std::uint64_t> by_prefix; // everything else, by name prefix
@@ -1101,7 +1101,7 @@ Unconverted unconverted_tensors(const Checkpoint& base, const Plan& plan) {
         }
     }
     static const std::regex companion(
-        R"((.*?)(\.weight_scale_2|\.weight_global_scale|\.input_scale|\.input_global_scale|)"
+        R"((.*?)(\.scale|\.weight_scale_2|\.weight_global_scale|\.input_scale|\.input_global_scale|)"
         R"(\.weight_scale_inv|\.weight_scale|\.weight_zero_point|\.weight_g_idx|\.weight_shape|)"
         R"(\.qzeros|\.scales|\.g_idx|_scales)$)");
     static const std::regex kv_scale(

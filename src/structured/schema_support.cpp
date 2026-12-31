@@ -1,6 +1,7 @@
 #include "structured/schema_support.h"
 
 #include "ninferno/types.h"
+#include "text/uri_fragment.h"
 
 #include <algorithm>
 #include <array>
@@ -315,7 +316,7 @@ private:
         if (composite == "$ref") {
             const Json& ref = node.at("$ref");
             if (!ref.is_string()) { fail("invalid_schema", base, "$ref must be a string"); }
-            const std::string& uri = ref.get_ref<const std::string&>();
+            const std::string uri = plain_reference(ref.get_ref<const std::string&>());
             if (uri != "#" && !uri.starts_with("#/")) {
                 fail("unsupported_schema", base,
                      "only JSON-pointer references into this document ('#' or '#/...') are "
@@ -330,6 +331,7 @@ private:
                 }
                 out.erase("type");
             }
+            out["$ref"] = uri;
             refs_.emplace_back(base, uri);
             return;
         }
@@ -440,6 +442,19 @@ private:
         if (both.empty()) { return std::nullopt; }
         typed["type"] = type_json(both);
         return typed;
+    }
+
+    // The reference with its percent-encoding undone: the grammar compiler looks its steps up as
+    // written. One that names something as it stands (a client that encodes nothing, a schema
+    // normalized before) is left alone.
+    std::string plain_reference(const std::string& uri) const {
+        if (uri.find('%') == std::string::npos || !uri.starts_with("#/")) { return uri; }
+        try {
+            if (root_ != nullptr && root_->contains(Json::json_pointer(uri.substr(1)))) {
+                return uri;
+            }
+        } catch (const nlohmann::json::exception&) {}
+        return text::decode_uri_fragment(uri).value_or(uri);
     }
 
     bool reference_implies_type(const std::string& uri, const TypeSet& types) const {

@@ -112,20 +112,23 @@ public:
 
     explicit DirectoryOf(art::Json config) { d_.components["text"].config = std::move(config); }
 
-    // One object of the members' rows stacked, `k` wide, in `qtype`.
-    void object(QType qtype, std::uint64_t k, const std::vector<Member>& members) {
+    // One object of the members' rows stacked, `k` wide, in `qtype`; its Uses record `policy`, the
+    // converter's for the format unless given.
+    void object(QType qtype, std::uint64_t k, const std::vector<Member>& members,
+                std::optional<art::ActivationPolicy> policy = {}) {
         std::uint64_t total = 0;
         for (const Member& m : members) { total += m.rows; }
-        add(qtype, {total, k}, members, k);
+        add(qtype, {total, k}, members, k, policy);
     }
 
     // The members as one object (`packed`, the converter's) or one object each (a GGUF's).
-    void objects(bool packed, QType qtype, std::uint64_t k, const std::vector<Member>& members) {
+    void objects(bool packed, QType qtype, std::uint64_t k, const std::vector<Member>& members,
+                 std::optional<art::ActivationPolicy> policy = {}) {
         if (packed) {
-            object(qtype, k, members);
+            object(qtype, k, members, policy);
             return;
         }
-        for (const Member& m : members) { object(qtype, k, {m}); }
+        for (const Member& m : members) { object(qtype, k, {m}, policy); }
     }
 
     // A parameter a load reads as a Tensor (a norm, a bias, a convolution): its own object.
@@ -140,7 +143,8 @@ public:
 
 private:
     void add(QType qtype, const std::vector<std::uint64_t>& shape,
-             const std::vector<Member>& members, std::uint64_t row_elements) {
+             const std::vector<Member>& members, std::uint64_t row_elements,
+             std::optional<art::ActivationPolicy> policy = {}) {
         const QuantLayout layout = default_weight_layout(qtype);
         const WeightGeometry g   = weight_geometry(qtype, layout, shape);
         offset_                  = (offset_ + g.alignment - 1) / g.alignment * g.alignment;
@@ -167,7 +171,7 @@ private:
                 art::Use use;
                 use.parameter            = m.name;
                 use.input                = input;
-                use.activation_policy    = policy_of(qtype);
+                use.activation_policy    = policy.value_or(policy_of(qtype));
                 d_.uses[{m.name, input}] = use;
             }
         }
@@ -186,6 +190,8 @@ struct DenseLayout {
     QType head        = QType::Q8_G32_FP16;
     QType expert_up   = QType::MXFP4;
     QType expert_down = QType::MXFP4;
+    // Recorded instead of the format's own.
+    std::optional<art::ActivationPolicy> attention = {}, mlp = {};
 };
 
 // A dense decoder's (or a moe_decoder's) directory, as models/dense/load.cpp binds it.
@@ -209,13 +215,15 @@ art::Directory dense_directory(const art::Json& c, const DenseLayout& f) {
             d.object(f.query_key, h,
                      {{p + "attention/query", q, in},
                       {p + "attention/key", kv, in},
-                      {p + "attention/value", kv, in}});
+                      {p + "attention/value", kv, in}},
+                     f.attention);
         } else {
-            d.object(f.query_key, h, {{p + "attention/query", q, in}});
-            d.object(f.query_key, h, {{p + "attention/key", kv, in}});
-            d.object(f.value_down, h, {{p + "attention/value", kv, in}});
+            d.object(f.query_key, h, {{p + "attention/query", q, in}}, f.attention);
+            d.object(f.query_key, h, {{p + "attention/key", kv, in}}, f.attention);
+            d.object(f.value_down, h, {{p + "attention/value", kv, in}}, f.attention);
         }
-        d.object(f.query_key, q, {{p + "attention/output", h, {p + "attention/context"}}});
+        d.object(f.query_key, q, {{p + "attention/output", h, {p + "attention/context"}}},
+                 f.attention);
         if (c.value("qk_norm", std::string("none")) == "head") {
             d.direct(p + "attention/query_norm", {hd});
             d.direct(p + "attention/key_norm", {hd});
@@ -251,8 +259,9 @@ art::Directory dense_directory(const art::Json& c, const DenseLayout& f) {
             continue;
         }
         const std::uint64_t ir = c.at("intermediate_size");
-        d.objects(f.packed, f.query_key, h, {{p + "mlp/gate", ir, ffn}, {p + "mlp/up", ir, ffn}});
-        d.object(f.value_down, ir, {{p + "mlp/down", h, {p + "mlp/product"}}});
+        d.objects(f.packed, f.query_key, h, {{p + "mlp/gate", ir, ffn}, {p + "mlp/up", ir, ffn}},
+                  f.mlp);
+        d.object(f.value_down, ir, {{p + "mlp/down", h, {p + "mlp/product"}}}, f.mlp);
     }
     return d.build();
 }
@@ -808,6 +817,36 @@ void declines(const std::string& name, const rt::PlanModelFacts& facts,
 
 // Inkling 2's declines: the options its start refuses (int8 activations, a narrow state, Vision,
 // speculation), a pin, the tokenizer, the directory.
+// What a prompt's calls do with NVFP4 matrices marked for 16-bit activations
+// (models/common/prompt_activations.h): `measured` a directory of a family whose int8 was measured
+// to pay, `unmeasured` the same matrices under another family's name, `other` one without a mark.
+void prompt_activations(const art::Directory& measured, const art::Directory& unmeasured,
+                        const art::Directory& other) {
+    using ninferno::models::PromptInt8;
+    using ninferno::ops::LinearPolicy;
+    static_assert(ninferno::models::kPromptKldWeight == product::choice::kAccuracyWeight);
+    const auto fast  = dense::ActivationProfile::Artifact;
+    const auto model = dense::Model::describe(measured, fast);
+    const auto& w    = model->weights();
+    check(model->prompt_int8() == PromptInt8::Taken, "a measured family's prompts take int8");
+    for (const auto* p : dense::attention_projections(w.layers.front())) {
+        check(p->policy == LinearPolicy::A16Only &&
+                  model->prompt_policy(*p) == LinearPolicy::AllowA8,
+              "its attention: 16 bits in a round, int8 in a prompt");
+    }
+
+    const auto same = dense::Model::describe(unmeasured, fast);
+    check(same->prompt_int8() == PromptInt8::Unmeasured &&
+              same->prompt_policy(same->weights().layers.front().output) == LinearPolicy::A16Only,
+          "without a measurement the publisher's mark stands");
+    const auto exact = dense::Model::describe(measured, dense::ActivationProfile::A16);
+    check(!exact->prompt_int8() &&
+              exact->prompt_policy(exact->weights().layers.front().output) == LinearPolicy::A16Only,
+          "--activations exact keeps 16 bits in a prompt");
+    check(!dense::Model::describe(other, fast)->prompt_int8(),
+          "a model without the mark has no rule");
+}
+
 void inkling2_declines(const rt::PlanModelFacts& facts, const DeviceClass& device) {
     const std::string name      = "Inkling-2-Mini";
     const EngineOptions options = options_of(32768, 2048, 1);
@@ -990,7 +1029,8 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
             auto& slot      = kv[static_cast<std::size_t>(v.slot)];
             slot.k = slot.v = Tensor(buffer, DType::BF16, {c.head_dim, 4096, c.kv_heads});
             slot.window     = full ? 0 : c.sliding_window;
-            conv[static_cast<std::size_t>(v.slot)] = {static_cast<float*>(buffer), 0, nullptr};
+            conv[static_cast<std::size_t>(v.slot)] = {
+                .data = buffer, .stride = c.conv_channels(), .rows = ops::inkling2_conv_rows(1)};
         }
         const Tensor tokens(buffer, DType::I32, {1}), positions(buffer, DType::I32, {1});
         const ink::Bindings bound{.kv = kv, .conv = conv, .batch = 1};
@@ -1020,6 +1060,20 @@ void inkling2_step_is_the_census(const art::Directory& directory) {
     }
     cuda_check(cudaStreamDestroy(stream), "the stream");
     cuda_check(cudaFree(buffer), "the buffer");
+}
+
+// Which of a prompt's calls run the last layer past its keys for one token (dense/target.h): the
+// ones inside it that nobody reads.
+void last_output_alone() {
+    check(dense::reads_last_output_alone({}), "a call inside a prompt is read at its end alone");
+    check(!dense::reads_last_output_alone({.scores = true}), "a scored call is read whole");
+    check(!dense::reads_last_output_alone({.ends_prompt = true}),
+          "the prompt's last call is whole");
+    check(!dense::reads_last_output_alone({.ends_capture = true}), "a capture's call is whole");
+    check(!dense::reads_last_output_alone({.passes_captures = true}),
+          "a call that passes captures is whole");
+    check(!dense::reads_last_output_alone({.taps_last_layer = true}),
+          "a drafter that taps the last layer reads every token");
 }
 
 int main() {
@@ -1052,6 +1106,20 @@ int main() {
         const auto inkling = [] {
             return inkling2_directory(inkling2_mini(), QType::Q8_G32_FP16, QType::Q8_G32_FP16);
         };
+        // An NVFP4 checkpoint that marks its attention for 16-bit activations, as Muse
+        // Glimmer 1.5's does. (Its MLP is marked for four, whose divisors lie in the payload; here
+        // for eight.)
+        const auto nvfp4 = [](const std::string& source_model_type) {
+            art::Json config            = llama31_8b();
+            config["source_model_type"] = source_model_type;
+            return dense_directory(config, {.query_key  = QType::NVFP4,
+                                            .value_down = QType::NVFP4,
+                                            .attention  = art::ActivationPolicy::A16Only,
+                                            .mlp        = art::ActivationPolicy::AllowA8});
+        };
+        const auto muse = [&] { return nvfp4("muse_glimmer_text"); };
+        last_output_alone();
+        prompt_activations(muse(), nvfp4("llama"), llama());
         const std::vector<Case> cases = {
             {"Inkling-2-Mini Q8_0, RTX 4070 Ti, ctx 32k, chunk 1024, 1 stream", inkling, 200058,
              rtx4070ti, options_of(32768, 1024, 1)},
@@ -1067,6 +1135,10 @@ int main() {
              rtx4070ti, options_of(32768, 2048, 2)},
             {"Llama-3.1-8B Q8_0, RTX 4070 Ti, exact, ctx 32k, chunk 2048, 1 stream", llama, 128256,
              rtx4070ti, options_of(32768, 2048, 1, ActivationMode::Exact)},
+            {"an NVFP4 decoder with int8 prompts, RTX 5090, ctx 64k, chunk 4096, 4 streams", muse,
+             128256, rtx5090, options_of(65536, 4096, 4)},
+            {"an NVFP4 decoder with int8 prompts, RTX 4070 Ti, ctx 32k, chunk 1024, 1 stream", muse,
+             128256, rtx4070ti, options_of(32768, 1024, 1)},
             {"gpt-oss-20b MXFP4, RTX 5090, ctx 64k, chunk 4096, 4 streams", oss, 200019, rtx5090,
              options_of(65536, 4096, 4)},
             {"gpt-oss-20b MXFP4, RTX 4070 Ti, ctx 32k, chunk 2048, 1 stream", oss, 200019,

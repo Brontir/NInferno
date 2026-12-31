@@ -5,8 +5,8 @@
 // are those of causal_conv1d_silu, gated_delta_net (a transition a token) and gated_rmsnorm over
 // its text.
 //
-// The grid's first CTAs convolve the queries and keys, a vector a warp, and count themselves in a
-// ticket or their own head counters. The others each hold some rows of a value head's state: they
+// The grid's first CTAs convolve the queries and keys a vector a warp. They increment a
+// ticket or one of the head counters. The others each hold some rows of a value head's state: they
 // load them, convolve their own value rows, wait for the queries and keys and run the tokens. The
 // last of a head's to end norms the head's output. So the state's read, the longest part of the
 // call, hides the convolution, and nothing is launched between the parts.
@@ -113,7 +113,7 @@ __device__ __forceinline__ unsigned bf16x2_bits(float a, float b) {
 
 // The causal convolution of four neighbouring channels at one token, oldest tap first. The call's
 // own rows leave before the sequence's slot is known, its history after.
-template <bool Sides, class StateT>
+template <bool Sides, bool Select, class StateT>
 __device__ __forceinline__ uint2 mix_convolve(const MixCall<StateT>& c, int batch, int channel,
                                               int token, const std::int32_t& slot) {
     const std::int64_t channels = c.channels();
@@ -121,19 +121,32 @@ __device__ __forceinline__ uint2 mix_convolve(const MixCall<StateT>& c, int batc
         c.projected + static_cast<std::int64_t>(batch) * c.width * channels + channel;
     const int parent = c.template parent<Sides>(batch, token);
     uint2 row[4], weight[4];
+    if constexpr (Select) {
+        // Each tap is in exactly one of two allocations. Select the sequence and the
+        // physical row before loading, even when lanes straddle the history boundary.
 #pragma unroll
-    for (int i = 3; i >= 0; --i) {
-        const int at = i == 3 ? token : parent + i - 2;
-        weight[i]    = load_vec<uint2>(c.conv_weight + i * channels + channel);
-        row[i]       = make_uint2(0, 0);
-        if (at >= 0) { row[i] = load_vec<uint2>(tokens + at * channels); }
-    }
-    if (parent < 2) {
-        const __nv_bfloat16* history = c.conv_states + (3LL * slot + 3) * channels + channel;
+        for (int i = 0; i < 4; ++i) {
+            const int at     = i == 3 ? token : parent + i - 2;
+            weight[i]        = load_vec<uint2>(c.conv_weight + i * channels + channel);
+            const auto* base = at < 0 ? c.conv_states : c.projected;
+            const auto first = at < 0 ? 3LL * slot + 3 : static_cast<std::int64_t>(batch) * c.width;
+            row[i]           = load_vec<uint2>(base + (first + at) * channels + channel);
+        }
+    } else {
 #pragma unroll
-        for (int i = 0; i < 3; ++i) {
-            const int at = parent + i - 2;
-            if (at < 0) { row[i] = load_vec<uint2>(history + at * channels); }
+        for (int i = 3; i >= 0; --i) {
+            const int at = i == 3 ? token : parent + i - 2;
+            weight[i]    = load_vec<uint2>(c.conv_weight + i * channels + channel);
+            row[i]       = make_uint2(0, 0);
+            if (at >= 0) { row[i] = load_vec<uint2>(tokens + at * channels); }
+        }
+        if (parent < 2) {
+            const __nv_bfloat16* history = c.conv_states + (3LL * slot + 3) * channels + channel;
+#pragma unroll
+            for (int i = 0; i < 3; ++i) {
+                const int at = parent + i - 2;
+                if (at < 0) { row[i] = load_vec<uint2>(history + at * channels); }
+            }
         }
     }
     float conv[4] = {0.0F, 0.0F, 0.0F, 0.0F};
@@ -160,27 +173,28 @@ __device__ __forceinline__ unsigned mix_arrive(unsigned* word, unsigned limit) {
 
 // A convolving CTA: a warp makes the query or the key of a head at a token, in the lanes' order,
 // and its inverse norm. With per-head publication no CTA straddles two Q/K heads.
-template <bool Sides, bool PerHead, class StateT>
+template <bool Sides, bool Select, bool PerHead, class StateT>
 __device__ __forceinline__ void mix_vectors(const MixCall<StateT>& c, int index) {
-    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
     int row, token, vector;
     if constexpr (PerHead) {
         // One or two CTAs per head for the short window.
+        const int warp    = threadIdx.x >> 5;
         const bool second = c.width > 2;
         row               = second ? index / 2 : index;
         token             = (second ? 2 * (index & 1) : 0) + (warp >> 1);
         vector            = (row * c.width + token) * 2 + (warp & 1);
     } else {
-        vector = index * mixer::kWarps + warp;
+        vector = index * mixer::kWarps + (threadIdx.x >> 5);
         token  = (vector >> 1) % c.width;
         row    = (vector >> 1) / c.width;
     }
-    const int kind  = PerHead ? (warp & 1) : (vector & 1);
-    const int batch = row / c.heads.H_qk, head = row - batch * c.heads.H_qk;
+    const int kind = vector & 1;
     if (PerHead ? token < c.width : row < c.heads.H_qk * c.batches) {
+        const int batch = row / c.heads.H_qk, head = row - batch * c.heads.H_qk;
         const std::int32_t slot = c.initial_slots[batch], valid = c.valid(batch);
         const int channel = (kind * c.heads.H_qk + head) * kStateDim + 4 * lane;
-        const uint2 bits  = mix_convolve<Sides>(c, batch, channel, token, slot);
+        const uint2 bits  = mix_convolve<Sides, Select>(c, batch, channel, token, slot);
         if (token < valid) {
             const Float4 v = floats_of(bits);
             float squares  = 0.0f;
@@ -206,7 +220,7 @@ __device__ __forceinline__ void mix_vectors(const MixCall<StateT>& c, int index)
         const unsigned limit = mixer::producers_per_head(c.width) + mixer::kTiles - 1;
         static_assert(mixer::kMostHeads < mixer::kThreads);
         const int i = threadIdx.x;
-        if (i < group) { mix_arrive(c.arrivals + batch * c.heads.H_v + head * group + i, limit); }
+        if (i < group) { mix_arrive(c.arrivals + row * group + i, limit); }
     } else {
         c.count();
     }
@@ -237,7 +251,7 @@ struct MixTile {
 
 // A masked call stages the four adjacent value packets of a token
 // together. Short calls keep a full warp along the time axis.
-template <bool Sides, bool Together, class StateT>
+template <bool Sides, bool Together, bool Select, class StateT>
 __device__ __forceinline__ void mix_values(const MixStage& stage, const MixCall<StateT>& c,
                                            const MixTile& t) {
     static_assert(mixer::kWarps == 4);
@@ -252,7 +266,7 @@ __device__ __forceinline__ void mix_values(const MixStage& stage, const MixCall<
             stage.scalars(token)[1] = gate.beta;
             if (t.rows == 0) { c.gate_record[head] = gate.bits; }
         }
-        const uint2 bits = mix_convolve<Sides>(
+        const uint2 bits = mix_convolve<Sides, Select>(
             c, t.batch, 2 * c.qk_rows() + t.head * kStateDim + row, token, t.slot);
         store_vec(stage.values(token) + warp * kDvPerWarp, bits);
         store_vec(c.value_record + head * kStateDim + row, bits);
@@ -459,15 +473,15 @@ __device__ __forceinline__ void mix_norm(const MixCall<StateT>& c, const MixTile
 
 // Grid: producer CTAs, then mixer::kTiles a value head and sequence; shared memory
 // width * mixer::kStageBytes. Sides: a call with side columns, which cost the others registers.
-template <RmsEpilogue Gate, bool Sides, int Masks, bool PerHead, class StateT>
-__device__ __forceinline__ void mix_record_grid(const MixCall<StateT>& c) {
+template <RmsEpilogue Gate, bool Sides, class StateT, int Masks, bool Select, bool PerHead = false>
+__device__ __forceinline__ void mix_record(const MixCall<StateT>& c) {
     static_assert(!PerHead || !Sides);
     const int convolvers = PerHead ? mixer::head_convolvers(c.heads.H_qk, c.width, c.batches)
                                    : mixer::convolvers(c.heads.H_qk, c.width, c.batches);
     const int index      = static_cast<int>(blockIdx.x) - convolvers;
     if (index < 0) {
         pdl::wait_for_dependencies();
-        mix_vectors<Sides, PerHead>(c, blockIdx.x);
+        mix_vectors<Sides, Select, PerHead>(c, blockIdx.x);
         return;
     }
     extern __shared__ char smem[];
@@ -484,16 +498,22 @@ __device__ __forceinline__ void mix_record_grid(const MixCall<StateT>& c) {
     // The state is the last fold's: its loads go out before the wait.
     LaneState state;
     const int row0 = t.rows + warp * kDvPerWarp; // the warp's four
-    load_lanes(state,
-               c.states + (static_cast<std::int64_t>(t.slot) * c.heads.H_v + t.head) * kStateDim *
-                              kStateDim,
-               row0, lane);
+    // A padded sequence still participates in ticket and head completion. None
+    // of its recurrent values are consumed by the gated norm.
+    if (!Select || t.valid > 0) {
+        load_lanes(state,
+                   c.states + (static_cast<std::int64_t>(t.slot) * c.heads.H_v + t.head) *
+                                  kStateDim * kStateDim,
+                   row0, lane);
+    }
     pdl::wait_for_dependencies();
-    mix_values<Sides, (Masks != 0)>(stage, c, t);
+    mix_values<Sides, (Masks != 0 || Select), Select>(stage, c, t);
     mix_fetch<PerHead>(stage, c, t, convolvers);
-    MixRecurrence<Sides, StateT, Masks>{c, stage, t, lane,
-                                        row0 + (lane >> 4) * 2 + ((lane >> 2) & 1)}
-        .run(state);
+    if (!Select || t.valid > 0) {
+        MixRecurrence<Sides, StateT, Masks>{c, stage, t, lane,
+                                            row0 + (lane >> 4) * 2 + ((lane >> 2) & 1)}
+            .run(state);
+    }
     if constexpr (!PerHead) { __threadfence(); }
     __syncthreads();
     auto* last = reinterpret_cast<int*>(smem);
@@ -517,23 +537,25 @@ __device__ __forceinline__ void mix_record_grid(const MixCall<StateT>& c) {
     }
 }
 
+// Keep the original launch bound on small grids. Even setting a minimum of
+// one resident CTA can increase register allocation on a short verify call.
 template <RmsEpilogue Gate, bool Sides, class StateT, int Masks = 0>
 __global__ void __launch_bounds__(mixer::kThreads)
     gdn_mix_record_kernel(const __grid_constant__ MixCall<StateT> c) {
-    mix_record_grid<Gate, Sides, Masks, false>(c);
+    mix_record<Gate, Sides, StateT, Masks, false>(c);
 }
 
-// A fifth four-warp CTA fits at 96 registers per thread. The short grid otherwise
-// used 97 on Ampere and Ada. On Blackwell the natural allocation was already
-// smaller, and asking for five blocks raised the register count to 96.
+template <RmsEpilogue Gate, bool Sides>
+__global__ void __launch_bounds__(mixer::kThreads, 8)
+    gdn_mix_packed_kernel(const __grid_constant__ MixCall<__half> c) {
+    mix_record<Gate, Sides, __half, 0, true>(c);
+}
+
+// Through four columns each warp normalizes at most one token.
 template <RmsEpilogue Gate>
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200
-__global__ void __launch_bounds__(mixer::kThreads)
-#else
-__global__ void __launch_bounds__(mixer::kThreads, 5)
-#endif
+__global__ void __launch_bounds__(mixer::kThreads, 8)
     gdn_mix_record_short_kernel(const __grid_constant__ MixCall<__half> c) {
-    mix_record_grid<Gate, false, 0, true>(c);
+    mix_record<Gate, false, __half, 0, true, true>(c);
 }
 
 } // namespace ninferno::ops::detail::gated_delta_net

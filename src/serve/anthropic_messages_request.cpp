@@ -297,6 +297,17 @@ struct ParsedToolResult {
     std::optional<CacheBoundary::Ttl> cache_boundary_after;
 };
 
+// A change of the offered tools at a point of the conversation: a system message's tool_addition or
+// tool_removal, or a tool_reference in the result of a client's own tool search. The template
+// renders one tool list ahead of the messages, so the changes are applied to it in order
+// (apply_tool_changes) and the prompt offers what the end of the conversation does.
+struct ToolChange {
+    bool offer = true;
+    std::string name;                 // the declared tool a reference names
+    const Json* definition = nullptr; // or the definition the block carries
+    bool search_result     = false;
+};
+
 using ParsedUserBlock = std::variant<ContentPart, ParsedToolResult>;
 
 struct ParsedMessage {
@@ -314,7 +325,8 @@ std::string require_tool_history_id(const Json& object, const char* key,
     return object.at(key).get<std::string>();
 }
 
-std::vector<ContentPart> parse_tool_result_content(const Json& block) {
+std::vector<ContentPart> parse_tool_result_content(const Json& block,
+                                                   std::vector<ToolChange>& changes) {
     if (!block.contains("content") || block.at("content").is_null()) { return {text_part({})}; }
     const Json& content = block.at("content");
     if (content.is_string()) { return {text_part(content.get<std::string>())}; }
@@ -331,6 +343,10 @@ std::vector<ContentPart> parse_tool_result_content(const Json& block) {
             result.push_back(parse_image(part));
         } else if (type == "document") {
             result.push_back(document_part(part));
+        } else if (type == "tool_reference") {
+            std::string name = require_string(part, "tool_name", "messages", "tool_reference");
+            result.push_back(text_part("Tool available: " + name + "\n"));
+            changes.push_back({.name = std::move(name), .search_result = true});
         } else {
             bad_request("unsupported tool_result content block: " + type, "messages",
                         "content_block_not_supported");
@@ -351,10 +367,10 @@ ToolCall parse_tool_use(const Json& block) {
     return call;
 }
 
-ParsedToolResult parse_tool_result(const Json& block) {
+ParsedToolResult parse_tool_result(const Json& block, std::vector<ToolChange>& changes) {
     ParsedToolResult result;
     result.tool_use_id = require_tool_history_id(block, "tool_use_id", "tool_result block");
-    result.content     = parse_tool_result_content(block);
+    result.content     = parse_tool_result_content(block, changes);
     if (block.contains("is_error") && !block.at("is_error").is_null()) {
         if (!block.at("is_error").is_boolean()) {
             bad_request("tool_result.is_error must be a boolean", "messages");
@@ -365,7 +381,8 @@ ParsedToolResult parse_tool_result(const Json& block) {
     return result;
 }
 
-std::vector<ParsedUserBlock> parse_user_blocks(const Json& content) {
+std::vector<ParsedUserBlock> parse_user_blocks(const Json& content,
+                                               std::vector<ToolChange>& changes) {
     std::vector<ParsedUserBlock> result;
     result.reserve(content.size());
     for (const Json& block : content) {
@@ -376,7 +393,7 @@ std::vector<ParsedUserBlock> parse_user_blocks(const Json& content) {
         } else if (type == "image") {
             result.emplace_back(parse_image(block));
         } else if (type == "tool_result") {
-            result.emplace_back(parse_tool_result(block));
+            result.emplace_back(parse_tool_result(block, changes));
         } else if (type == "document") {
             result.emplace_back(document_part(block));
         } else if (type == "search_result") {
@@ -451,7 +468,28 @@ ChatTurn parse_assistant_blocks(const Json& content) {
     return assistant;
 }
 
-ChatTurn parse_system_value(const Json& value, const char* param, std::size_t first_block = 0) {
+ToolChange parse_tool_change(const Json& block, bool offer) {
+    if (!block.contains("tool") || !block.at("tool").is_object()) {
+        bad_request("tool_addition and tool_removal blocks must contain a tool object", "messages");
+    }
+    const Json& tool       = block.at("tool");
+    const std::string type = require_string(tool, "type", "messages", "tool change");
+    if (type == "tool_reference") {
+        return {.offer = offer, .name = require_string(tool, "name", "messages", "tool_reference")};
+    }
+    if (type == "tool_definition" && offer) {
+        if (!tool.contains("definition") || !tool.at("definition").is_object()) {
+            bad_request("tool_definition must contain a definition object", "messages");
+        }
+        return {.definition = &tool.at("definition")};
+    }
+    bad_request("unsupported tool change: " + ascii_preview(type), "messages",
+                "content_block_not_supported");
+}
+
+// `changes` collects the tool changes a system message may hold; the top-level system holds none.
+ChatTurn parse_system_value(const Json& value, const char* param, std::size_t first_block = 0,
+                            std::vector<ToolChange>* changes = nullptr) {
     ChatTurn system;
     system.role = ChatRole::System;
     if (value.is_string()) {
@@ -464,8 +502,17 @@ ChatTurn parse_system_value(const Json& value, const char* param, std::size_t fi
     }
     if (first_block > value.size()) { throw std::logic_error("system block offset is invalid"); }
     for (std::size_t index = first_block; index < value.size(); ++index) {
-        const Json& block = value[index];
-        if (require_block_type(block, param) != "text") {
+        const Json& block      = value[index];
+        const std::string type = require_block_type(block, param);
+        if (changes != nullptr && (type == "tool_addition" || type == "tool_removal")) {
+            changes->push_back(parse_tool_change(block, type == "tool_addition"));
+            // The block renders nothing here: its breakpoint is the text's before it.
+            if (const auto ttl = cache_boundary(block, param)) {
+                system.cache_boundary_after = explicit_cache_boundary(*ttl);
+            }
+            continue;
+        }
+        if (type != "text") {
             bad_request("only text system blocks are supported", param,
                         "content_block_not_supported");
         }
@@ -674,7 +721,26 @@ void place_system_messages(std::vector<ParsedMessage>& messages) {
     }
 }
 
-void parse_messages(const Json& body, const RequestLimits& limits, GenerationRequest& request) {
+// The breakpoint of a system message that holds nothing but tool changes, on the end of the message
+// before it, which is the same place in the prompt.
+void carry_cache_boundary(const CacheBoundary& boundary, ParsedMessage& previous) {
+    const auto keep = [](auto& target, const auto& value) {
+        if (!target) { target = value; }
+    };
+    if (previous.role != ChatRole::User) {
+        keep(previous.turn.cache_boundary_after, boundary);
+    } else if (!previous.user_blocks.empty()) {
+        ParsedUserBlock& last = previous.user_blocks.back();
+        if (auto* part = std::get_if<ContentPart>(&last)) {
+            keep(part->cache_boundary_after, boundary);
+        } else {
+            keep(std::get<ParsedToolResult>(last).cache_boundary_after, boundary.ttl);
+        }
+    }
+}
+
+void parse_messages(const Json& body, const RequestLimits& limits, GenerationRequest& request,
+                    std::vector<ToolChange>& changes) {
     if (!body.contains("messages")) { bad_request("missing required field: messages", "messages"); }
     const Json& messages = body.at("messages");
     if (!messages.is_array() || messages.empty()) {
@@ -714,7 +780,14 @@ void parse_messages(const Json& body, const RequestLimits& limits, GenerationReq
         message.role      = role;
         message.turn.role = role;
         if (role == ChatRole::System) {
-            message.turn = parse_system_value(content, "messages");
+            const std::size_t earlier = changes.size();
+            message.turn              = parse_system_value(content, "messages", 0, &changes);
+            if (changes.size() != earlier && message.turn.content.empty()) {
+                if (message.turn.cache_boundary_after && !parsed.empty()) {
+                    carry_cache_boundary(*message.turn.cache_boundary_after, parsed.back());
+                }
+                continue;
+            }
             parsed.push_back(std::move(message));
             continue;
         }
@@ -733,7 +806,7 @@ void parse_messages(const Json& body, const RequestLimits& limits, GenerationReq
         if (role == ChatRole::Assistant) {
             message.turn = parse_assistant_blocks(content);
         } else {
-            message.user_blocks = parse_user_blocks(content);
+            message.user_blocks = parse_user_blocks(content, changes);
         }
         parsed.push_back(std::move(message));
     }
@@ -803,10 +876,94 @@ struct ParsedTool {
     ToolDefinition definition;
     ToolSource source = ToolSource::UserDefined;
     std::string source_type;
-    bool strict        = false;
-    bool defer_loading = false;
+    bool strict  = false;
+    bool offered = true; // not deferred, or loaded by the conversation
     std::optional<std::vector<std::string>> allowed_callers;
 };
+
+// One entry of `tools`, or the definition a tool_addition carries (`param` "messages").
+ParsedTool parse_tool_definition(const Json& item, const char* param) {
+    if (!item.is_object()) { bad_request("tools entries must be objects", param); }
+    ParsedTool parsed;
+    if (item.contains("type") && !item.at("type").is_null()) {
+        if (!item.at("type").is_string()) {
+            bad_request("tool type must be a string or null", param);
+        }
+        parsed.source_type = item.at("type").get<std::string>();
+        if (parsed.source_type == "custom") {
+            parsed.source = ToolSource::UserDefined;
+        } else if (parsed.source_type == "toolset") {
+            parsed.source = ToolSource::Toolset;
+        } else {
+            parsed.source = ToolSource::AnthropicProvided;
+        }
+    }
+
+    if (parsed.source == ToolSource::UserDefined) {
+        parsed.definition.name = require_tool_name(item, param, "tool name");
+        if (item.contains("description") && !item.at("description").is_null()) {
+            if (!item.at("description").is_string()) {
+                bad_request("tool description must be a string", param);
+            }
+            parsed.definition.description = item.at("description").get<std::string>();
+        }
+        if (!item.contains("input_schema") || !item.at("input_schema").is_object()) {
+            bad_request("tool input_schema must be a JSON object", param);
+        }
+        parsed.definition.input_schema_json = item.at("input_schema").dump();
+        if (item.contains("input_examples") && !item.at("input_examples").is_null()) {
+            if (!item.at("input_examples").is_array()) {
+                bad_request("tool input_examples must be an array", param);
+            }
+            parsed.definition.input_examples_json = item.at("input_examples").dump();
+        }
+        if (const auto ttl = cache_boundary(item, param)) {
+            parsed.definition.cache_boundary_after = explicit_cache_boundary(*ttl);
+        }
+        for (auto field = item.begin(); field != item.end(); ++field) {
+            const std::string& key = field.key();
+            if (field.value().is_null()) { continue; }
+            if (key == "input_schema") {
+                parsed.definition.declared_fields.emplace_back("parameters");
+            } else if (key == "name" || key == "description" || key == "strict" ||
+                       key == "input_examples") {
+                parsed.definition.declared_fields.push_back(key);
+            }
+        }
+    } else if (item.contains("name") && item.at("name").is_string()) {
+        parsed.definition.name = item.at("name").get<std::string>();
+    }
+
+    if (item.contains("strict") && !item.at("strict").is_null()) {
+        if (!item.at("strict").is_boolean()) {
+            bad_request("tool strict must be a boolean", param);
+        }
+        parsed.strict = item.at("strict").get<bool>();
+    }
+    if (item.contains("defer_loading") && !item.at("defer_loading").is_null()) {
+        if (!item.at("defer_loading").is_boolean()) {
+            bad_request("tool defer_loading must be a boolean", param);
+        }
+        parsed.offered = !item.at("defer_loading").get<bool>();
+    }
+    if (item.contains("eager_input_streaming") && !item.at("eager_input_streaming").is_null() &&
+        !item.at("eager_input_streaming").is_boolean()) {
+        bad_request("tool eager_input_streaming must be a boolean", param);
+    }
+    if (item.contains("allowed_callers") && !item.at("allowed_callers").is_null()) {
+        if (!item.at("allowed_callers").is_array()) {
+            bad_request("tool allowed_callers must be an array", param);
+        }
+        parsed.allowed_callers.emplace();
+        for (const Json& caller : item.at("allowed_callers")) {
+            if (!caller.is_string()) {
+                bad_request("tool allowed_callers entries must be strings", param);
+            }
+            parsed.allowed_callers->push_back(caller.get<std::string>());
+        }
+    }
+    return parsed;
+}
 
 std::vector<ParsedTool> parse_tool_definitions(const Json& body) {
     std::vector<ParsedTool> result;
@@ -814,96 +971,60 @@ std::vector<ParsedTool> parse_tool_definitions(const Json& body) {
     if (!body.at("tools").is_array()) { bad_request("tools must be an array", "tools"); }
     std::unordered_set<std::string> names;
     for (const Json& item : body.at("tools")) {
-        if (!item.is_object()) { bad_request("tools entries must be objects", "tools"); }
-        ParsedTool parsed;
-        if (item.contains("type") && !item.at("type").is_null()) {
-            if (!item.at("type").is_string()) {
-                bad_request("tool type must be a string or null", "tools");
-            }
-            parsed.source_type = item.at("type").get<std::string>();
-            if (parsed.source_type == "custom") {
-                parsed.source = ToolSource::UserDefined;
-            } else if (parsed.source_type == "toolset") {
-                parsed.source = ToolSource::Toolset;
-            } else {
-                parsed.source = ToolSource::AnthropicProvided;
-            }
-        }
-
-        if (parsed.source == ToolSource::UserDefined) {
-            parsed.definition.name = require_tool_name(item, "tools", "tool name");
-            if (!names.insert(parsed.definition.name).second) {
-                bad_request("duplicate tool name: " + parsed.definition.name, "tools");
-            }
-            if (item.contains("description") && !item.at("description").is_null()) {
-                if (!item.at("description").is_string()) {
-                    bad_request("tool description must be a string", "tools");
-                }
-                parsed.definition.description = item.at("description").get<std::string>();
-            }
-            if (!item.contains("input_schema") || !item.at("input_schema").is_object()) {
-                bad_request("tool input_schema must be a JSON object", "tools");
-            }
-            parsed.definition.input_schema_json = item.at("input_schema").dump();
-            if (item.contains("input_examples") && !item.at("input_examples").is_null()) {
-                if (!item.at("input_examples").is_array()) {
-                    bad_request("tool input_examples must be an array", "tools");
-                }
-                parsed.definition.input_examples_json = item.at("input_examples").dump();
-            }
-            if (const auto ttl = cache_boundary(item, "tools")) {
-                parsed.definition.cache_boundary_after = explicit_cache_boundary(*ttl);
-            }
-            for (auto field = item.begin(); field != item.end(); ++field) {
-                const std::string& key = field.key();
-                if (field.value().is_null()) { continue; }
-                if (key == "input_schema") {
-                    parsed.definition.declared_fields.emplace_back("parameters");
-                } else if (key == "name" || key == "description" || key == "strict" ||
-                           key == "input_examples") {
-                    parsed.definition.declared_fields.push_back(key);
-                }
-            }
-        } else if (item.contains("name") && item.at("name").is_string()) {
-            parsed.definition.name = item.at("name").get<std::string>();
-        }
-
-        if (item.contains("strict") && !item.at("strict").is_null()) {
-            if (!item.at("strict").is_boolean()) {
-                bad_request("tool strict must be a boolean", "tools");
-            }
-            parsed.strict = item.at("strict").get<bool>();
-        }
-        if (item.contains("defer_loading") && !item.at("defer_loading").is_null()) {
-            if (!item.at("defer_loading").is_boolean()) {
-                bad_request("tool defer_loading must be a boolean", "tools");
-            }
-            parsed.defer_loading = item.at("defer_loading").get<bool>();
-        }
-        if (item.contains("eager_input_streaming") && !item.at("eager_input_streaming").is_null() &&
-            !item.at("eager_input_streaming").is_boolean()) {
-            bad_request("tool eager_input_streaming must be a boolean", "tools");
-        }
-        if (item.contains("allowed_callers") && !item.at("allowed_callers").is_null()) {
-            if (!item.at("allowed_callers").is_array()) {
-                bad_request("tool allowed_callers must be an array", "tools");
-            }
-            parsed.allowed_callers.emplace();
-            for (const Json& caller : item.at("allowed_callers")) {
-                if (!caller.is_string()) {
-                    bad_request("tool allowed_callers entries must be strings", "tools");
-                }
-                parsed.allowed_callers->push_back(caller.get<std::string>());
-            }
+        ParsedTool parsed = parse_tool_definition(item, "tools");
+        if (parsed.source == ToolSource::UserDefined &&
+            !names.insert(parsed.definition.name).second) {
+            bad_request("duplicate tool name: " + parsed.definition.name, "tools");
         }
         result.push_back(std::move(parsed));
     }
     return result;
 }
 
-void lower_tools(const Json& body, GenerationRequest& request) {
+// The tools offered at the end of the conversation, in the order they were first declared.
+void apply_tool_changes(const std::vector<ToolChange>& changes, std::vector<ParsedTool>& tools,
+                        GenerationRequest& request) {
+    for (const ToolChange& change : changes) {
+        std::optional<ParsedTool> defined;
+        if (change.definition != nullptr) {
+            defined = parse_tool_definition(*change.definition, "messages");
+        }
+        const std::string& name = defined ? defined->definition.name : change.name;
+        const auto tool         = std::find_if(tools.begin(), tools.end(), [&](const auto& known) {
+            return !name.empty() && known.definition.name == name;
+        });
+        if (defined) {
+            // A tool defined again has its newest definition.
+            if (tool == tools.end()) {
+                tools.push_back(std::move(*defined));
+            } else {
+                *tool = std::move(*defined);
+            }
+        } else if (tool != tools.end()) {
+            tool->offered = change.offer;
+        } else if (change.search_result) {
+            // An old search may name a tool whose server has gone since.
+            request.notes.push_back("tool_reference to undeclared tool " + ascii_preview(name) +
+                                    " not used");
+        } else {
+            bad_request("tool_reference names a tool that is not declared in tools: " +
+                            ascii_preview(name),
+                        "messages", "tool_reference_unresolved");
+        }
+    }
+    const auto withheld =
+        std::erase_if(tools, [](const ParsedTool& tool) { return !tool.offered; });
+    if (withheld != 0) {
+        request.notes.push_back(std::to_string(withheld) +
+                                " deferred or removed tools not offered to the model");
+    }
+}
+
+void lower_tools(const Json& body, const std::vector<ToolChange>& changes,
+                 GenerationRequest& request) {
     const ToolSelection selection       = parse_tool_choice(body);
     std::vector<ParsedTool> definitions = parse_tool_definitions(body);
+    apply_tool_changes(changes, definitions, request);
     const auto named                    = [&](const ParsedTool& tool) {
         return tool.definition.name == selection.name;
     };
@@ -925,14 +1046,14 @@ void lower_tools(const Json& body, GenerationRequest& request) {
         selection.kind == ToolSelectionKind::None ? ToolChoiceMode::None : ToolChoiceMode::Auto;
     if (selection.kind == ToolSelectionKind::None) {
         // The declarations stay in the prompt (tool_choice none renders them without reading
-        // calls back): exactly the tools an auto turn renders, so the prompts agree. Deferred
-        // tools and tools the model may not call directly are not among them.
+        // calls back): exactly the tools an auto turn renders, so the prompts agree. Tools the
+        // model may not call directly are not among them.
         for (ParsedTool& tool : definitions) {
             const bool direct =
                 !tool.allowed_callers ||
                 std::find(tool.allowed_callers->begin(), tool.allowed_callers->end(), "direct") !=
                     tool.allowed_callers->end();
-            if (tool.source == ToolSource::UserDefined && !tool.defer_loading && direct) {
+            if (tool.source == ToolSource::UserDefined && direct) {
                 tool.definition.strict = tool.strict;
                 request.tools.push_back(std::move(tool.definition));
             }
@@ -952,11 +1073,6 @@ void lower_tools(const Json& body, GenerationRequest& request) {
                         "tools", "anthropic_tools_not_supported");
         }
         tool.definition.strict = tool.strict;
-        if (tool.defer_loading) {
-            bad_request("defer_loading=true requires a deferred tool loader that NInferno does not "
-                        "provide",
-                        "tools", "deferred_tools_not_supported");
-        }
         if (tool.allowed_callers &&
             std::find(tool.allowed_callers->begin(), tool.allowed_callers->end(), "direct") ==
                 tool.allowed_callers->end()) {
@@ -1078,6 +1194,30 @@ std::string parse_model(const Json& body) {
     return body.at("model").get<std::string>();
 }
 
+// Claude Code's auto mode has each action checked by a request of its own: a transcript that grows
+// by the action, the line that closes it, and instructions. What the next check shares ends before
+// that line, where no client mark stands; without one there, each check reads the transcript again.
+void mark_growing_transcript(GenerationRequest& request) {
+    constexpr std::string_view kOpen = "<transcript>\n", kClose = "</transcript>\n";
+    if (request.messages.empty() || request.messages.back().role != ChatRole::User) { return; }
+    std::vector<ContentPart>& parts = request.messages.back().content;
+    const auto begins               = [](std::string_view line) {
+        return [line](const ContentPart& part) {
+            return part.kind == ContentKind::Text && part.text.starts_with(line);
+        };
+    };
+    const auto close = std::find_if(parts.rbegin(), parts.rend(), begins(kClose));
+    if (close == parts.rend() ||
+        std::find_if(close + 1, parts.rend(), begins(kOpen)) == parts.rend()) {
+        return;
+    }
+    ContentPart& last = *(close + 1);
+    // As good as the client's own: a weaker one gets no place once earlier checks filled them.
+    if (!last.cache_boundary_after) {
+        last.cache_boundary_after = explicit_cache_boundary(CacheBoundary::Ttl::Default);
+    }
+}
+
 void apply_anthropic_prompt_cache_policy(const Json& body, GenerationRequest& request) {
     std::vector<std::optional<CacheBoundary>*> explicit_boundaries;
     for (ToolDefinition& tool : request.tools) {
@@ -1101,6 +1241,10 @@ void apply_anthropic_prompt_cache_policy(const Json& body, GenerationRequest& re
     }
 
     const std::optional<CacheBoundary::Ttl> automatic_ttl = cache_boundary(body, "cache_control");
+    if (explicit_boundaries.size() + (automatic_ttl ? 1U : 0U) <
+        kMaximumExplicitPromptCacheMarkers) {
+        mark_growing_transcript(request);
+    }
     if (!automatic_ttl) { return; }
     request.allow_engine_automatic_shared_prefixes = false;
 
@@ -1142,9 +1286,10 @@ void apply_anthropic_prompt_cache_policy(const Json& body, GenerationRequest& re
 
 AnthropicThinkingDisplay parse_common_prompt(const Json& body, const RequestLimits& limits,
                                              GenerationRequest& request, ParsePurpose purpose) {
-    lower_tools(body, request);
     parse_system(body, request);
-    parse_messages(body, limits, request);
+    std::vector<ToolChange> tool_changes;
+    parse_messages(body, limits, request, tool_changes);
+    lower_tools(body, tool_changes, request);
     const AnthropicThinkingDisplay display = parse_thinking(body, request);
     parse_effort(body, request, purpose);
     attach_tool_call_constraint(request);

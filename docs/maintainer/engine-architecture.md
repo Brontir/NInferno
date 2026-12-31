@@ -25,7 +25,8 @@ The Generation-purpose NInferno Engine runs with a fixed configuration of:
 - `max_concurrency=1..8`, fixed at startup;
 - one bounded FIFO waiting queue;
 - an activated request is preempted only by the KV lease (`kv_lease_window`): when a lease
-  cannot grow, the request admitted last leaves its lane and resumes from its text;
+  cannot grow, of KV pages or of pages of the sliding rings, the request admitted last leaves its
+  lane and resumes from its text;
 - each decode round forms one compact batch of all decode-ready requests.
 
 Text, Vision, prefix reuse, MTP, DFlash/DFlash2, CLI, and HTTP serving all go through the public `ninferno::Engine` path.
@@ -382,6 +383,11 @@ The Scheduler guarantees:
   16 prefill attention pairs per context token of every token; times the round's steps (16 under a CPU quota, or
   `--decode-steps`). A speculative round is one step of depth + 1 tokens per lane. The interleaving, and so each round's batch, is priced, never timed. At concurrency 8 a
   long prompt's predicted time to first token is about eight times its prefill time, as under the former timed share;
+- without it, a prompt that has taken half a second beside decoding requests, one round a chunk, leaves them
+  `--answer-share` percent of the time from there on (20 by default; `answer_share_credit`), and its chunk is halved until
+  it takes 150 ms at most (`beside_chunk_tokens`, not below 1024 tokens). This split is timed: no request joins the decoding ones until the prompt
+  ends, so the number of rounds between two chunks puts none together that were apart. A shorter chunk takes a service unit of the admission plan only where it
+  leaves one full chunk fewer to go. Nothing is owed after a prompt's last chunk;
 - a decode round contains all and only the currently decode-ready requests;
 - the batch uses the exact `B` and is not padded with inactive lanes up to `max_concurrency`.
 

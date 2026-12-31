@@ -36,7 +36,8 @@ const int lane   = tid & 31;
 const int warp   = tid >> 5;
 const int blocks = a.w.k / 32;
 const int groups = blocks / kGroup;
-const int lanes  = a.r8_lanes;
+constexpr bool kR8Pair = requires { C::kR8GatePair; };
+const int lanes        = kR8Pair ? 32 : a.r8_lanes;
 const int sl     = lane & (lanes - 1); // lane within its row group
 const int local0 = static_cast<int>(blockIdx.x) * S::kRowsPerCta * (32 / lanes) +
                    (warp * (32 / lanes) + lane / lanes) * kRows;
@@ -45,13 +46,27 @@ constexpr bool relocated      = kRelocated;
 [[maybe_unused]] const auto w = moe_expert_planes<relocated>(a, expert);
 const std::int64_t row_base =
     relocated ? std::int64_t{0} : static_cast<std::int64_t>(expert) * a.expert_rows;
-// The job's activation, x_blocks blocks a slot (kPre: the router's rows, K padded to x_ld), its
-// first kNear slots in shared memory and their sums in registers. A gate/up job's slots past them,
-// which few jobs have, are read from the router's rows where they are summed, their sums in local
-// memory: held as the first four are they cost every CTA of the grid registers and shared memory
-// (moe_r8_near_slots).
-constexpr int kNear = moe_r8_near_slots(NT, St);
-constexpr int kFar  = NT - kNear;
+// The fragment path unrolls all sums into registers. The XS path
+// unrolls only its two near rows and puts the other sums in shared
+// memory. Both own full row tiles and a full warp per row.
+constexpr bool kRegisterGate = requires { S::kIq2GateNear; };
+constexpr bool kSharedGate   = requires { S::kIq2XsSharedNear; };
+constexpr bool kFullGate     = kRegisterGate || kSharedGate;
+static_assert(!(kRegisterGate && kSharedGate));
+static_assert(!kFullGate || St == Stage::GateUp);
+constexpr int kNear = [] {
+    if constexpr (requires { S::kIq2GateNear; }) {
+        return S::kIq2GateNear;
+    } else if constexpr (requires { S::kIq2XsSharedNear; }) {
+        return S::kIq2XsSharedNear;
+    } else {
+        return moe_r8_near_slots(NT, St);
+    }
+}();
+constexpr int kAccSlots = kRegisterGate ? NT : kNear;
+constexpr int kFar      = NT - kAccSlots;
+static_assert(!kSharedGate || (kFar == 6 && !kRelocated && std::is_same_v<C, W4a8Iq2XsLevels>));
+static_assert(!kRegisterGate || (kFar == 0 && std::is_same_v<C, W4a8Iq2SFrag>));
 const int x_blocks  = (kPre ? a.x_ld : a.w.k) / 32;
 auto* x_lo          = reinterpret_cast<uint4*>(moe_r8_shared);
 auto* x_hi          = x_lo + kNear * x_blocks;
@@ -60,7 +75,8 @@ auto* x_sum = x_scale + kNear * x_blocks; // codecs with a min: scale times the 
 // Below sm_80 a codebook codec's grid is staged in shared memory once per CTA, after the
 // activation, as generic R8 stages it (NINFERNO_R8_STAGED_GRID): from the global table a warp's
 // look-ups took a line each of an L1 that answers one line a clock.
-constexpr int kGridWords = NINFERNO_R8_STAGED_GRID ? generic::r8_grid_words<C>() : 0;
+// The paired row warps also reuse their small grid across both sets.
+constexpr int kGridWords = (kR8Pair || NINFERNO_R8_STAGED_GRID) ? generic::r8_grid_words<C>() : 0;
 [[maybe_unused]] auto* grid_words =
     reinterpret_cast<std::uint32_t*>(moe_r8_shared + moe_r8_grid_offset<C>(kNear, x_blocks * 32));
 if constexpr (kGridWords > 0) stage_grid<kGridWords, S::kThreads>(grid_words, C::grid(), tid);
@@ -94,7 +110,7 @@ const auto fetch = [&](int group) {
 #pragma unroll
         for (int r = 0; r < kRows; ++r) {
             const int l = local0 + r;
-            if (l < a.rows) {
+            if (kFullGate || l < a.rows) {
 #pragma unroll
                 for (int q = 0; q < kStride; ++q) {
                     if constexpr (relocated) {
@@ -138,22 +154,32 @@ if constexpr (kPre) {
 }
 __syncthreads();
 
-float acc[kSets][kRows][kNear];
+float acc[kSets][kRows][kAccSlots];
 #pragma unroll
 for (int s = 0; s < kSets; ++s)
 #pragma unroll
     for (int r = 0; r < kRows; ++r)
 #pragma unroll
-        for (int n = 0; n < kNear; ++n) acc[s][r][n] = 0.0F;
-// Indexed by the slot, so ptxas keeps them in local memory.
+        for (int n = 0; n < kAccSlots; ++n) acc[s][r][n] = 0.0F;
+// An ordinary launch indexes the tail in local memory. The shared variant
+// lays it out [slot][set][row][tid] after the last staged grid word.
+// Adjacent threads access adjacent words and never share a sum.
 [[maybe_unused]] float far_acc[kFar > 0 ? kFar : 1][kSets][kRows];
+const auto tail_sum = [&](int n, int s, int r) -> float& {
+    if constexpr (kSharedGate) {
+        auto* slots = reinterpret_cast<float*>(grid_words + kGridWords);
+        return slots[(((n - kNear) * kSets + s) * kRows + r) * S::kThreads + tid];
+    } else {
+        return far_acc[n - kNear][s][r];
+    }
+};
 if constexpr (kFar > 0) {
 #pragma unroll 1
     for (int n = kNear; n < count; ++n)
 #pragma unroll
         for (int s = 0; s < kSets; ++s)
 #pragma unroll
-            for (int r = 0; r < kRows; ++r) far_acc[n - kNear][s][r] = 0.0F;
+            for (int r = 0; r < kRows; ++r) tail_sum(n, s, r) = 0.0F;
 }
 
 using Ready = decltype(moe_r8_ready<C>(a.w, ring[0][0][0]));
@@ -224,7 +250,9 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
         for (int s = 0; s < kSets; ++s)
 #pragma unroll
             for (int r = 0; r < kRows; ++r) {
-                if (local0 + r < a.rows) add(acc[s][r][0], decode_block(raws[s][r][q], sp), x);
+                if (kFullGate || local0 + r < a.rows) {
+                    add(acc[s][r][0], decode_block(raws[s][r][q], sp), x);
+                }
             }
     } else {
         // The first slot's codes are read beside the rows' decode, not after it: a codebook's grid
@@ -236,16 +264,22 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
 #pragma unroll
             for (int r = 0; r < kRows; ++r) rows[s][r] = decode_block(raws[s][r][q], sp);
 #pragma unroll
-        for (int n = 0; n < kNear; ++n) {
+        for (int n = 0; n < kAccSlots; ++n) {
             // CTA-uniform: a slot past the job's count adds nothing, and its activation is not
             // read (most jobs hold one token at decode widths).
             if (n >= count) break;
-            if (n > 0) x = near_column(n * x_blocks + slot);
+            if (n > 0) {
+                if constexpr (kRegisterGate) {
+                    x = n < kNear ? near_column(n * x_blocks + slot) : far_column(n, slot);
+                } else {
+                    x = near_column(n * x_blocks + slot);
+                }
+            }
 #pragma unroll
             for (int s = 0; s < kSets; ++s)
 #pragma unroll
                 for (int r = 0; r < kRows; ++r) {
-                    if (local0 + r < a.rows) add(acc[s][r][n], rows[s][r], x);
+                    if (kFullGate || local0 + r < a.rows) add(acc[s][r][n], rows[s][r], x);
                 }
         }
         if constexpr (kFar > 0) {
@@ -256,7 +290,9 @@ const auto compute_block = [&](const Ready (&raws)[kSets][kRows][kStride], int q
                 for (int s = 0; s < kSets; ++s)
 #pragma unroll
                     for (int r = 0; r < kRows; ++r) {
-                        if (local0 + r < a.rows) add(far_acc[n - kNear][s][r], rows[s][r], x);
+                        if (kFullGate || local0 + r < a.rows) {
+                            add(tail_sum(n, s, r), rows[s][r], x);
+                        }
                     }
             }
         }
@@ -300,6 +336,27 @@ for (int g = sl; g < groups;) {
 // resident, waiting, where this grid's later ones could have run.
 if (threadIdx.x == 0) pdl::trigger_dependents();
 
+if constexpr (kR8Pair) {
+    static_assert(St == Stage::GateUp && kSets == 2 && kRows == 1);
+    // All lanes own the same row. The count is uniform across the CTA.
+    if (local0 >= a.rows) return;
+    // The rows of its two biases.
+    const int gate = static_cast<int>(moe_bias_row<relocated>(a, expert, weight_row(local0, 0)));
+    const int up   = static_cast<int>(moe_bias_row<relocated>(a, expert, weight_row(local0, 1)));
+    if constexpr (NT > 1) {
+        if (count == 1) {
+            C::template fold<0, 1>(a, lane, local0, gate, up, col0, count, acc, far_acc);
+            return;
+        }
+    }
+    C::template fold<0, kNear>(a, lane, local0, gate, up, col0, count, acc, far_acc);
+    if constexpr (kFar > 0) {
+        if (count > kNear)
+            C::template fold<kNear, kFar>(a, lane, local0, gate, up, col0, count, acc, far_acc);
+    }
+    return;
+}
+
 // Slot n's outputs from its lanes' sums: a butterfly within each row group, which leaves every lane
 // its group's sum (each step adds a pair in either order), then the epilogue of moe_gemm_kernel (the
 // R8 codecs carry every scale: no row scale).
@@ -308,26 +365,33 @@ const auto finish = [&](int n, float (&sum)[kSets][kRows]) {
     for (int s = 0; s < kSets; ++s)
 #pragma unroll
         for (int r = 0; r < kRows; ++r)
-            for (int m = lanes >> 1; m > 0; m >>= 1)
+            for (int m = (kFullGate ? 32 : lanes) >> 1; m > 0; m >>= 1)
                 sum[s][r] += __shfl_xor_sync(0xffffffffU, sum[s][r], m);
 #pragma unroll
     for (int r = 0; r < kRows; ++r) {
         const int l = local0 + r;
-        if (l >= a.rows || sl != ((r * NT + n) & (lanes - 1))) continue;
+        if ((!kFullGate && l >= a.rows) || sl != ((r * NT + n) & (lanes - 1))) continue;
         const int row0 = weight_row(l, 0);
-        float value    = sum[0][r] + moe_bias(a, row0);
+        float value    = sum[0][r] + moe_bias(a, moe_bias_row<relocated>(a, expert, row0));
         if constexpr (St == Stage::GateUp) {
             const int row1 = weight_row(l, 1);
-            value          = moe_activation(a, value, sum[kSets - 1][r] + moe_bias(a, row1));
+            value          = moe_activation(a, value,
+                                            sum[kSets - 1][r] +
+                                                moe_bias(a, moe_bias_row<relocated>(a, expert, row1)));
         } else if constexpr (St == Stage::Up) {
             value = moe_up_activation(a, value);
+        } else if constexpr (St == Stage::Half) {
+            __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                                        static_cast<std::int64_t>(col0 + n) * a.ldo + l;
+            *cell = moe_half(a, value, cell);
+            continue;
         }
         static_cast<__nv_bfloat16*>(a.out_bf16)[static_cast<std::int64_t>(col0 + n) * a.ldo + l] =
             __float2bfloat16_rn(value);
     }
 };
 #pragma unroll
-for (int n = 0; n < kNear; ++n) {
+for (int n = 0; n < kAccSlots; ++n) {
     if (NT > 1 && n >= count) break; // CTA-uniform
     float sum[kSets][kRows];
 #pragma unroll
@@ -338,7 +402,18 @@ for (int n = 0; n < kNear; ++n) {
 }
 if constexpr (kFar > 0) {
 #pragma unroll 1
-    for (int n = kNear; n < count; ++n) finish(n, far_acc[n - kNear]);
+    for (int n = kNear; n < count; ++n) {
+        if constexpr (kSharedGate) {
+            float sum[kSets][kRows];
+#pragma unroll
+            for (int s = 0; s < kSets; ++s)
+#pragma unroll
+                for (int r = 0; r < kRows; ++r) sum[s][r] = tail_sum(n, s, r);
+            finish(n, sum);
+        } else {
+            finish(n, far_acc[n - kNear]);
+        }
+    }
 }
 if constexpr (St == Stage::Down) {
     if (a.combine_tickets != nullptr) {

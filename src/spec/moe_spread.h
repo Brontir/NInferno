@@ -19,15 +19,15 @@ namespace ninferno::spec {
 //     1 - E[(1 - q)^n] = 1 - B(a, b + n) / B(a, b),    n = streams x rows^p,  b = a (1 / pick - 1)
 //
 // Fitted on the experts that calls of one to eight requests and one to eight rows each route to in
-// six models (tests/fixtures/round_cost/expert_spread.json, tests/test_spec_step_exam.cpp). How
+// five models (tests/fixtures/round_cost/expert_spread.json, tests/test_spec_step_exam.cpp). How
 // even the favourites are is the model's own: Nemotron 3.5 Lightning's calls read a tenth to a
-// fifth more experts than the law says, the others' come within a tenth. No fact of a file tells it
-// (a router's load-balancing bias does not: Inkling 2 Mini has one and spreads the least), and a
-// constant for each model picked the same drafts on every board measured, so the law keeps one.
+// fifth more experts than the law says, the others' come within a tenth. No fact of a file told
+// it, and a constant for each model picked the same drafts on every board measured, so the law
+// keeps one.
 //
 // The law before it drew them from a pool of equals smaller than the layer, fitted on what a server
-// reads as its requests come and go (offload_call_spread, spec/offload_price.h): with eight
-// requests answering at once it read 24 to 36 % too few of them (DECISIONS 193).
+// reads as its requests come and go: with eight requests answering at once it read 24 to 36 % too
+// few of them (DECISIONS 193; the expert offload's price took it until 326).
 inline constexpr double kMoePopularity = 0.82;
 inline constexpr double kMoeRowPower   = 0.77;
 
@@ -43,6 +43,18 @@ inline constexpr double kMoeRowPower   = 0.77;
     const double unread =
         std::exp(std::lgamma(b + n) - std::lgamma(b) + std::lgamma(a + b) - std::lgamma(a + b + n));
     return (1 - unread) / pick;
+}
+
+// A side draft stands at the place of a draft of its chain, and routes much as that one does: it
+// reads as many new experts as this share of a row of the chain. Fitted on the experts that verify
+// calls selected beside chains of one and three drafts in Gemma 4 26B and Qwen3.6 35B
+// (tests/fixtures/round_cost/expert_sides.json, tests/test_spec_step_exam.cpp).
+inline constexpr double kMoeSideRow = 0.53;
+
+// The rows of the chain that read as many experts as `rows` of a request, `sides` of them side
+// drafts.
+[[nodiscard]] inline double moe_chain_rows(double rows, double sides) noexcept {
+    return rows - (1 - kMoeSideRow) * sides;
 }
 
 // The rows a tile of an expert's grouped kernel takes at most.

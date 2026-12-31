@@ -72,22 +72,10 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         r.scale,
         r.eps,
     };
-    auto kernel   = gdn_mix_record_kernel<Gate, false, StateT>;
     int producers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
-    if constexpr (std::is_same_v<StateT, __half>) {
-        // One norm token per warp. A large grid of readers can overlap
-        // independent Q/K heads instead of waiting on a single counter.
-        if (r.sides == nullptr && c.width >= 2 && c.width <= mixer::kWarps &&
-            c.heads.H_v * c.batches >= 128) {
-            producers = mixer::head_convolvers(c.heads.H_qk, c.width, c.batches);
-            kernel    = gdn_mix_record_short_kernel<Gate>;
-        }
-    }
-    const int ctas = producers + mixer::kTiles * c.heads.H_v * c.batches;
-    const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
-                                   static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
     // Where the device has PDL the state loads go out under the projection's tail.
     const bool early = device_class().features.pdl;
+    auto kernel      = gdn_mix_record_kernel<Gate, false, StateT>;
     if (r.sides != nullptr) {
         // One parent word per lane suffices through 32 columns. Smaller
         // trees do not consistently amortize constructing even one mask.
@@ -98,6 +86,27 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         else
             kernel = gdn_mix_record_kernel<Gate, true, StateT, 2>;
     }
+    // A packed CTA trades registers for more independent loads. A warp can
+    // stage one token in this layout. Above four tokens the second trip
+    // needs enough work to keep two waves of eight packed blocks busy.
+    if constexpr (std::is_same_v<StateT, __half>) {
+        const int blocks_per_sm = c.width <= mixer::kWarps ? 12 : 16;
+        const auto tiles        = std::int64_t{mixer::kTiles} * c.heads.H_v * c.batches;
+        const bool packed       = c.width < 12 && tiles > blocks_per_sm * device_class().sms;
+        // A short sigmoid norm can pay for packed loads even on the first wave.
+        // SiLU only takes the short form where the packed grid already won.
+        if (r.sides == nullptr && c.width >= 2 && c.width <= mixer::kWarps &&
+            c.heads.H_v * c.batches >= 128 && (packed || Gate == RmsEpilogue::GatedSigmoid)) {
+            kernel    = gdn_mix_record_short_kernel<Gate>;
+            producers = mixer::head_convolvers(c.heads.H_qk, c.width, c.batches);
+        } else if (packed) {
+            kernel = r.sides != nullptr ? gdn_mix_packed_kernel<Gate, true>
+                                        : gdn_mix_packed_kernel<Gate, false>;
+        }
+    }
+    const int ctas = producers + mixer::kTiles * c.heads.H_v * c.batches;
+    const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
+                                   static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
     CUDA_CHECK(pdl::launch(config, early, false, kernel, c));
 }
 

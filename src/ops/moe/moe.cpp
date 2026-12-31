@@ -19,20 +19,24 @@
 #include "ops/generic/generic_gemm_internal.h"
 #include "ops/generic/generic_ring.h"
 #include "ops/generic/generic_select_detail.h"
+#include "ops/generic/generic_select_internal.h"
 #include "ops/generic/route_table.h"
 #include "ops/host_moe/host_moe.h"
 #include "ops/moe/moe_cost.h"
 #include "ops/moe/moe_internal.h"
+#include "ops/moe/moe_shared_gate.h"
 #include "ops/common/arch_limits.h"
 
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -241,6 +245,12 @@ namespace {
 
 bool present(const Weight& w) { return w.qdata != nullptr; }
 
+// Whether the gate and up rows are banks of their own (MoeWeights::up).
+bool halves(const MoeWeights& w) { return present(w.up); }
+
+// The formats with a half stage (Stage::Half): those a GGUF's tensors come in.
+bool half_format(QType q) { return ggml_block_values(q) != 0 || q == QType::Q8_G32_FP16; }
+
 // The layer's geometry, read off (and checked against) its weights.
 struct Geometry {
     // input: the gate/up bank's K, hidden or a zero-padded width above it (moe.h).
@@ -299,7 +309,17 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
         fail("top_k " + std::to_string(c.top_k) + " outside [1, min(E, 32)]");
     }
     const bool gated = c.activation != MoeActivation::Relu2;
-    const int sets   = gated ? 2 : 1;
+    const int sets   = gated && !halves(w) ? 2 : 1;
+    if (halves(w) &&
+        (!gated || w.up.n != w.gate_up.n || w.up.k != w.gate_up.k || !half_format(w.up.qtype) ||
+         !half_format(w.gate_up.qtype) || w.gate_up_bias.data != nullptr ||
+         c.gate_up_layout != MoeGateUpLayout::Concatenated)) {
+        fail("up is the second half of a gated bank: [E * F, K] as the gate rows in gate_up, both "
+             "in formats of GGUF tensors, without expert biases");
+    }
+    if ((w.gate_up_experts != nullptr && halves(w)) != (w.up_experts != nullptr)) {
+        fail("up_experts goes with up and the other relocation tables");
+    }
     if (w.gate_up.n % (sets * g.experts) != 0 || w.gate_up.k < g.hidden) {
         fail(gated ? "gate_up must be [E * 2F, K >= H]"
                    : "a non-gated gate_up must be [E * F, K >= H]");
@@ -312,24 +332,19 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
     }
     require_weight(w.router, "router", false);
     require_weight(w.gate_up, "gate_up", true);
+    if (halves(w)) { require_weight(w.up, "up", true); }
     require_weight(w.down, "down", true);
     require_vector(w.router_bias, g.experts, "router_bias", false);
     require_vector(w.selection_bias, g.experts, "selection_bias", true);
     require_vector(w.expert_scale, g.experts, "expert_scale", true);
     require_vector(w.gate_up_bias, static_cast<std::int64_t>(w.gate_up.n), "gate_up_bias", false);
     require_vector(w.down_bias, static_cast<std::int64_t>(w.down.n), "down_bias", false);
-    // Relocated experts are read at row 0 of their own planes; the expert biases are indexed by
-    // that row, so a bank with biases cannot be relocated (yet).
-    if (w.gate_up_experts != nullptr &&
-        (w.gate_up_bias.data != nullptr || w.down_bias.data != nullptr)) {
-        fail("relocated experts (gate_up_experts) take no expert biases");
-    }
     g.shared = present(w.shared_gate_up);
     if (g.shared != present(w.shared_down)) { fail("shared_gate_up and shared_down go together"); }
     const bool apart = present(w.shared_up); // gate and up in two formats
     if (apart && !(g.shared && gated)) { fail("shared_up goes with a gated shared expert"); }
     if (g.shared) {
-        const int stacked = apart ? 1 : sets;
+        const int stacked = apart || !gated ? 1 : 2;
         if (w.shared_gate_up.k != g.hidden || w.shared_gate_up.n % stacked != 0 ||
             w.shared_down.n != g.hidden || w.shared_down.k != w.shared_gate_up.n / stacked) {
             fail(gated ? "shared expert must be gate_up [2Fs, H] and down [H, Fs]"
@@ -376,17 +391,22 @@ Geometry validate(const MoeWeights& w, const MoeConfig& c) {
 constexpr int kWideSplit8      = 7; // 1 x 8 warps, 16 rows x 32 columns
 constexpr int kWideSplit4      = 8; // 1 x 4 warps, 16 rows x 32 columns
 
-// The invariant route profile (prefill_routes.h): the streaming K split of every stage at every
-// T, eight columns per CTA through T = 8 and 32 above (the order depends on WarpsK alone).
-MoePlan invariant_plan(const Geometry& g, std::int32_t tokens) {
-    const auto wide = [&](int schedule) {
-        if (tokens <= 8) { return schedule; }
+// The invariant route profile (prefill_routes.h): the streaming K split of every stage at every T,
+// on tiles of 32 columns where the experts of a call have the rows for them (`wide`: wide_call) and
+// of eight elsewhere; the router, which every token reads, on those of 32 from nine tokens on. The
+// order of the additions depends on WarpsK alone, so both give a token the same bytes. A tile
+// multiplies all its columns: of 32, with the two or three rows an expert has in a round of eight
+// requests with three drafts, the experts of Qwen3.6 35B UD-IQ3_XXS took 39 of a round's 47 ms on
+// an RTX 5070 Ti (DECISIONS 311).
+MoePlan invariant_plan(const Geometry& g, std::int32_t tokens, bool wide) {
+    const auto tile = [&](int schedule, bool columns) {
+        if (!columns) { return schedule; }
         return schedule == 0 ? kWideSplit8 : schedule == 1 ? kWideSplit4 : kPrefillSchedule;
     };
     MoePlan p;
-    p.router_schedule  = wide(streaming_schedule(g.hidden));
-    p.gate_up_schedule = wide(streaming_schedule(g.input));
-    p.down_schedule    = wide(streaming_schedule(g.inter));
+    p.router_schedule  = tile(streaming_schedule(g.hidden), tokens > 8);
+    p.gate_up_schedule = tile(streaming_schedule(g.input), wide);
+    p.down_schedule    = tile(streaming_schedule(g.inter), wide);
     p.job_columns      = 8;
     for (const int s : {p.gate_up_schedule, p.down_schedule}) {
         p.job_columns = std::max(p.job_columns, schedule_info(s).tokens_per_cta());
@@ -509,6 +529,23 @@ MoeRouterKernel router_kernel(const MoeWeights& w, const Geometry& g, const MoeP
     return MoeRouterKernel::RegisterMma;
 }
 
+// The tile of a wide plan's router: the fewest columns (8, 32 or 64) whose grid takes at most half
+// the SMs (decision 342). A CTA multiplies every column of its tile, and a router has few rows: at
+// 44 tokens and 256 experts the 64 columns made four CTAs on the 128 SMs of an RTX 4090, 20 columns
+// of each empty. The three tiles sum in one order (WarpsK 1), so a token's logits do not depend on
+// the choice.
+int router_tile(const Geometry& g, int schedule, std::int32_t tokens) {
+    if (schedule != kPrefillSchedule) { return schedule; }
+    for (const int narrow : {3, 4}) {
+        const auto s = schedule_info(narrow);
+        if (2 * div_up(g.experts, s.rows_per_cta()) * div_up(tokens, s.tokens_per_cta()) <=
+            device_class().sms) {
+            return narrow;
+        }
+    }
+    return schedule;
+}
+
 template <class Arena>
 Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int32_t tokens,
                    const MoePlan& p) {
@@ -558,9 +595,28 @@ Workspace allocate(Arena& arena, const Geometry& g, const MoeConfig& c, std::int
     return w;
 }
 
-// A bank whose experts can be relocated (MoeWeights::gate_up_experts / down_experts): row-major
-// planes whose rows are intrinsic, without per-source divisors (not NVFP4).
-bool relocatable_bank(const Weight& w) { return w.weight_divisors == nullptr; }
+// What a staged copy of `w`'s experts reads of the layer: its tables, its cache and an expert's
+// planes. Whether each plane is whole 16-byte chunks, which the copies move.
+bool stage_layer(StageArgs& s, const MoeWeights& w, int experts) {
+    const MoeExpertSlot slot = moe_expert_slot(w, experts);
+    bool whole               = true;
+    s.slot_bytes             = slot.bytes;
+    s.planes                 = halves(w) ? kExpertPlanes : 6;
+    for (std::size_t q = 0; q < slot.plane.size(); ++q) {
+        whole       = whole && slot.plane[q] % 16 == 0;
+        s.at[q]     = slot.at[q];
+        s.chunks[q] = static_cast<std::int64_t>(slot.plane[q] / 16);
+        s.chunks_per_expert += s.chunks[q];
+    }
+    s.experts     = experts;
+    s.tables[0]   = w.gate_up_experts;
+    s.tables[1]   = w.down_experts;
+    s.tables[2]   = w.up_experts;
+    s.arena_begin = w.held_begin;
+    s.arena_end   = w.held_end;
+    if (w.device_cache != nullptr) { s.cache = *w.device_cache; }
+    return whole;
+}
 
 generic::GemmArgs weight_args(const Weight& w) {
     // The generic path's own argument builder, over a one-token dummy call: only the weight
@@ -655,7 +711,9 @@ bool w4a8_frag_admits(QType qtype) { return ggml_frag_w4a8(qtype); }
 // the A16 register MMA too.
 } // namespace
 MoePlan with_w4a8(MoePlan p, const MoeWeights& w, bool on) {
-    const BankRefusal gate_up = w4a8_bank_refusal(w, w.gate_up);
+    const BankRefusal gate = w4a8_bank_refusal(w, w.gate_up);
+    const BankRefusal gate_up =
+        halves(w) && gate == BankRefusal::None ? w4a8_bank_refusal(w, w.up) : gate;
     const BankRefusal down    = w4a8_bank_refusal(w, w.down);
     const bool a4             = gate_up == BankRefusal::Nvfp4A4 || down == BankRefusal::Nvfp4A4;
     p.w4a8_gate_up            = on && !a4 && gate_up == BankRefusal::None;
@@ -686,8 +744,8 @@ bool volta_hmma_admitted(const MoeWeights& w, const Geometry& g) {
         return layout && moe_volta_hmma_codec(codec) &&
                bank.k % moe_volta_hmma_k_multiple(codec) == 0;
     };
-    return admits(w.gate_up) && admits(w.down) && g.input % 4 == 0 && g.hidden % 4 == 0 &&
-           g.inter % 4 == 0;
+    return admits(w.gate_up) && (!halves(w) || admits(w.up)) && admits(w.down) &&
+           g.input % 4 == 0 && g.hidden % 4 == 0 && g.inter % 4 == 0;
 }
 
 // The call-level predicate: the band edge on top of the layer's admission. The workspace bound and
@@ -734,13 +792,23 @@ double bank_bytes(const Weight& bank) {
     return static_cast<double>(bank.priced_bytes ? bank.priced_bytes : bank.payload_bytes);
 }
 
-// The W4A8 tile of a wide call by the slots an expert has on average.
+// The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
+// average.
+int wide_columns(double slots) {
+    return slots <= kMoeNarrowTileSlots ? 16 : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
+}
+
 int w4a8_columns(const MoeWeights& w, double slots) {
     constexpr bool kWidePays = moe_w4a8_wide_pays(kSharedBytesPerSm, kSharedBytesReservedPerBlock);
-    const int columns        = slots <= kMoeNarrowTileSlots                 ? 16
-                               : slots <= kMoeMiddleTileSlots || !kWidePays ? 32
-                                                                            : kJobColumns;
+    const int columns        = std::min(wide_columns(slots), kWidePays ? kJobColumns : 32);
     return w4a8_tile_admitted(w, columns) ? columns : kJobColumns;
+}
+
+// The same of the register MMA. Its tile of 16 slots is two of eight columns, which read the
+// weights of an expert of more slots twice: only weights that come faster than such a tile works
+// them off are worth it (kMoeStreamReadBytes: not FP8's, not BF16's).
+int rmma_columns(const MoeWeights& w, double slots) {
+    return expert_bytes_per_weight(w) <= kMoeStreamReadBytes ? wide_columns(slots) : kJobColumns;
 }
 
 // What moe_w4a8_ctas asks of the board for a stage of `bank`.
@@ -753,10 +821,9 @@ void set_sm_memory(GemmArgs& args, const Weight& bank) {
 }
 
 // `plan`, a wide one, with its tiles by the slots an expert has on average. A stage of it on the
-// register MMA takes as many columns as the other stage's jobs have slots, or eight.
+// register MMA takes as many columns as the jobs have slots, or eight.
 MoePlan with_wide_tiles(MoePlan plan, const MoeWeights& w, double slots) {
-    if (!plan.w4a8()) { return plan; }
-    plan.job_columns   = w4a8_columns(w, slots);
+    plan.job_columns   = plan.w4a8() ? w4a8_columns(w, slots) : rmma_columns(w, slots);
     const int schedule = plan.job_columns == 16 ? 3 : plan.job_columns == 32 ? 4 : kPrefillSchedule;
     if (!plan.w4a8_gate_up) { plan.gate_up_schedule = schedule; }
     if (!plan.w4a8_down) { plan.down_schedule = schedule; }
@@ -837,6 +904,22 @@ bool moe_volta_hmma_admitted(const MoeWeights& weights, const MoeConfig& config,
 
 bool moe_mx8_banks(const MoeWeights& weights) { return mx8_banks(weights); }
 
+bool shared_in_ring_passes(const MoeWeights& w, std::int32_t tokens) {
+    if (!invariant_routes_active() || tokens <= generic::ring_pass_tokens(generic::kRingExact)) {
+        return false;
+    }
+    const auto in_passes = [&](const Weight& m, generic::Epilogue epilogue) {
+        const LinearPolicy policy = shared_projection_policy(w, m);
+        return generic::ring_dispatched(generic::kRingExact, {m.qtype, policy, m.n, m.k, epilogue},
+                                        tokens) &&
+               generic::ring_refusal(generic::kRingExact, m, policy) ==
+                   generic::ScheduleRefusal::None;
+    };
+    return present(w.shared_up) ? in_passes(w.shared_gate_up, generic::Epilogue::Store) ||
+                                      in_passes(w.shared_up, generic::Epilogue::Store)
+                                : in_passes(w.shared_gate_up, generic::Epilogue::SwiGlu);
+}
+
 } // namespace detail::moe
 
 std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& config,
@@ -845,6 +928,17 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
     const Geometry g = validate(weights, config);
     if (min_tokens < 1 || max_tokens < min_tokens) {
         throw std::invalid_argument("moe workspace: invalid token interval");
+    }
+    if (weights.offloaded && max_tokens > kMoeOffloadTile) {
+        // run_tiles: the routing of every token beside the logits, then the buffers, of a tile.
+        WorkspaceLayoutBuilder layout;
+        (void)layout.alloc(DType::I32, {config.top_k, max_tokens});
+        (void)layout.alloc(DType::FP32, {config.top_k, max_tokens});
+        const std::size_t tile = moe_workspace_bytes(weights, config, 1, kMoeOffloadTile);
+        (void)layout.alloc_bytes(
+            std::max(tile, sizeof(float) * static_cast<std::size_t>(g.experts) * kMoeOffloadTile),
+            256);
+        return layout.peak_bytes(256);
     }
     // Every buffer grows with T; the job list also grows as the job width narrows, and the route
     // table may give any band or the prefill plan any width. The largest T at the narrowest width
@@ -896,7 +990,7 @@ BankRefusal w4a8_bank_refusal(const MoeWeights& w, const Weight& b) {
     // (core/moe_w4a8_blocks.h, the rule product/plan reads too): the gate/up stage quantizes x at
     // the router's width (run: launch_moe_w4a8_quantize / launch_moe_mx8_quantize with k =
     // g.hidden), the down stage the intermediate at its own K. Callers pass a bank of `w`.
-    if (!moe_w4a8_whole_blocks(b.k, &b == &w.gate_up ? w.router.k : b.k)) {
+    if (!moe_w4a8_whole_blocks(b.k, &b == &w.gate_up || &b == &w.up ? w.router.k : b.k)) {
         return BankRefusal::KGroup;
     }
     if (b.qtype == QType::NVFP4 && !generic::nvfp4_prefill_a8_policy(b.qtype, w.expert_policy)) {
@@ -920,6 +1014,7 @@ bool plan_compiled(const MoeWeights& w, const MoePlan& plan) {
     };
     return compiled(w.router, plan.router_schedule) &&
            stage(w.gate_up, plan.gate_up_schedule, plan.gate_up_r8) &&
+           (!halves(w) || stage(w.up, plan.gate_up_schedule, plan.gate_up_r8)) &&
            stage(w.down, plan.down_schedule, plan.down_r8);
 }
 
@@ -938,7 +1033,13 @@ bool r8_admits(const MoeWeights& w, const Weight& bank, std::int32_t tokens) {
     // within its default 48 KiB of shared memory, at every T: a token's route does not depend on T.
     // A gate/up CTA holds kR8NearSlots of the router's rows, K padded to moe_w4a8_ld, whose blocks
     // the router quantizes whole; a down CTA its whole job.
-    if (&bank == &w.gate_up) {
+    if (&bank == &w.gate_up || &bank == &w.up) {
+        // Two halves read the one x the router quantized: in one order of blocks.
+        if (&bank == &w.gate_up && halves(w) &&
+            (r8_lanes(w.up) != r8_lanes(bank) || r8_x_group(w.up) != r8_x_group(bank) ||
+             !r8_admits(w, w.up, tokens))) {
+            return false;
+        }
         return moe_w4a8_whole_blocks(bank.k, w.router.k) &&
                generic::r8_activation_fits(bank.qtype, moe_w4a8_ld(bank.k), kR8NearSlots);
     }
@@ -979,8 +1080,10 @@ bool gate_up_r8_rule(const MoeWeights& w, const MoeConfig& c, std::int32_t token
 }
 
 double expert_bytes_per_weight(const MoeWeights& w) {
-    return (bank_bytes(w.gate_up) + bank_bytes(w.down)) /
-           (bank_values(w.gate_up) + bank_values(w.down));
+    const double up_bytes = halves(w) ? bank_bytes(w.up) : 0,
+                 up       = halves(w) ? bank_values(w.up) : 0;
+    return (bank_bytes(w.gate_up) + up_bytes + bank_bytes(w.down)) /
+           (bank_values(w.gate_up) + up + bank_values(w.down));
 }
 
 bool down_r8_rule(const MoeWeights& w, std::int32_t tokens) {
@@ -1215,7 +1318,9 @@ std::optional<MoeAnswer> tuner_authority(const MoeCall& c) {
 // The invariant profile: the streaming K split of every stage at every T.
 std::optional<MoeAnswer> invariant_authority(const MoeCall& c) {
     if (!invariant_routes_active()) { return std::nullopt; }
-    return MoeAnswer{invariant_plan(c.g, c.tokens), MoeAuthority::Invariant,
+    // By the rows an expert has, in a prompt's calls as in a round's: no token's bytes ride on it.
+    const bool wide = wide_call(c.weights, c.g, c.config.top_k, c.tokens, /*prefill=*/false);
+    return MoeAnswer{invariant_plan(c.g, c.tokens, wide), MoeAuthority::Invariant,
                      by_rule("invariant-profile")};
 }
 
@@ -1261,11 +1366,11 @@ std::optional<MoeAnswer> prefill_w4a8_authority(const MoeCall& c) {
                      MoeAuthority::PrefillW4a8, by_rule("prefill-w4a8")};
 }
 
-// One register-MMA schedule for every board (kPrefillSchedule): a literal, no board in it.
+// The register MMA's prefill tiles: the columns by the slots an expert has, no board in it.
 std::optional<MoeAnswer> prefill_schedule_authority(const MoeCall& c) {
     if (!c.prefill_band()) { return std::nullopt; }
-    return MoeAnswer{with_w4a8(c.p, c.weights, false), MoeAuthority::PrefillSchedule,
-                     by_rule("prefill-schedule")};
+    return MoeAnswer{with_wide_tiles(with_w4a8(c.p, c.weights, false), c.weights, c.slots()),
+                     MoeAuthority::PrefillSchedule, by_rule("prefill-schedule")};
 }
 
 std::optional<MoeAnswer> speed_w4a8_authority(const MoeCall& c) {
@@ -1427,12 +1532,194 @@ CombineArgs combine_args(const Workspace& ws, const Geometry& g, const MoeConfig
 }
 
 // The launch sequence.
+// The router of a call too wide for the SIMT one.
+void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geometry& g,
+                        const MoePlan& p, std::int32_t t, const GemmArgs& args,
+                        cudaStream_t stream) {
+    if (router == MoeRouterKernel::VoltaHmma) {
+        launch_moe_volta_hmma(generic::WeightCodec::Bf16, false, Stage::Router, args,
+                              dim3(blocks(g.experts, kVoltaHmmaRows), blocks(t, kVoltaHmmaSlots)),
+                              stream);
+        return;
+    }
+    const int tile      = router_tile(g, p.router_schedule, t);
+    const auto schedule = schedule_info(tile);
+    launch_gemm(
+        generic::codec_of(w.router), false, Stage::Router, tile, args,
+        dim3(blocks(g.experts, schedule.rows_per_cta()), blocks(t, schedule.tokens_per_cta())),
+        stream);
+}
+
+GemmArgs router_args(const MoeWeights& w, const Geometry& g, const void* x, std::int32_t t,
+                     float* logits, bool pdl) {
+    GemmArgs args;
+    args.pdl         = pdl;
+    args.w           = weight_args(w.router);
+    args.x           = x;
+    args.ldx         = g.hidden;
+    args.tokens      = t;
+    args.rows        = g.experts;
+    args.expert_rows = 0;
+    args.bias        = w.router_bias.data;
+    args.bias_bf16   = w.router_bias.dtype == DType::BF16;
+    args.out_f32     = logits;
+    return args;
+}
+
+SelectArgs select_args(const MoeWeights& w, const MoeConfig& c, const Geometry& g, std::int32_t t,
+                       const float* logits, int* ids, float* weights) {
+    SelectArgs args;
+    args.logits         = logits;
+    args.selection_bias = static_cast<const float*>(w.selection_bias.data);
+    args.expert_scale   = static_cast<const float*>(w.expert_scale.data);
+    args.experts        = g.experts;
+    args.top_k          = c.top_k;
+    args.tokens         = t;
+    args.sigmoid        = c.scoring == MoeScoring::Sigmoid;
+    args.renormalize    = c.renormalize;
+    args.routed_scale   = c.routed_scale;
+    args.ids            = ids;
+    args.weights        = weights;
+    return args;
+}
+
+// Where a call reads its experts, and what is left to do for them at its end.
+struct StagedCall {
+    const std::uint8_t* const* gate_up = nullptr;
+    const std::uint8_t* const* down    = nullptr;
+    const std::uint8_t* const* up      = nullptr;
+    bool cpu_merge                     = false;
+    const MoeWeights* prestage_next    = nullptr; // #1578: started at the call's end
+};
+
+// The expert offload's miss staging (moe_stage.cu) for the `t` tokens routed to `ids`: their missed
+// experts into VRAM, and the call's own tables of them.
+StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g, const Tensor& x,
+                      const Tensor& ids, const Tensor& weights, std::int32_t t, bool pdl,
+                      cudaStream_t stream) {
+    StagedCall call{w.gate_up_experts, w.down_experts, w.up_experts};
+    if (w.gate_up_experts == nullptr || w.staging == nullptr || w.call_tables == nullptr ||
+        w.stage_plan == nullptr) {
+        return call;
+    }
+    const std::int32_t a = t * c.top_k;
+    StageArgs s;
+    const bool whole = stage_layer(s, w, g.experts);
+    if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
+        // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
+        // previous layer started for it (and starts the next layer's at its end).
+        if (MoePrestage* pre = w.prestage; pre != nullptr) {
+            cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+            CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+            // The kernel warm-up records an eager call: its kernels are that call's.
+            const bool recording = KernelRecording::on(stream);
+            const bool wide      = (capture == cudaStreamCaptureStatusNone || recording) &&
+                              a >= pre->min_assignments_per_expert * g.experts;
+            if (pre->pending != nullptr) {
+                // Copies into the bank (this call's or, never taken, another layer's): no
+                // staging writes it before they have landed.
+                if (!pre->recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0)); }
+                if (wide && pre->pending == &w && pre->recorded == recording) {
+                    s.prestage         = pre->bank;
+                    s.prestage_slot_of = pre->slot_of;
+                }
+                pre->pending = nullptr;
+            }
+            if (wide && w.prestage_next != nullptr && w.prestage_next->fetch_box == nullptr) {
+                call.prestage_next = w.prestage_next;
+            }
+        }
+        s.ids         = static_cast<const int*>(ids.data);
+        s.assignments = a;
+        for (int bank = 0; bank < s.planes / 3; ++bank) {
+            s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
+        }
+        s.staging = w.staging;
+        s.stats   = w.stage_stats;
+        s.plan    = w.stage_plan;
+        // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
+        // filling for the next layer).
+        s.staging_slots =
+            s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
+        if (w.fetch_box != nullptr) {
+            s.fetch        = w.fetch_box;
+            s.fetch_bounce = w.fetch_bounce;
+            s.fetch_state  = w.fetch_state;
+            s.layer        = w.cpu_layer; // the readers' layer id, as the CPU pool's
+        } else if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
+            s.mailbox        = w.cpu_mailbox;
+            s.x_offset       = w.cpu_x_offset;
+            s.state          = w.cpu_state;
+            s.zero           = w.zero_expert;
+            s.pcie_share256  = w.pcie_share256;
+            s.cpu_min_misses = w.cpu_min_misses;
+            s.layer          = w.cpu_layer;
+            s.top_k          = c.top_k;
+            s.tokens         = t;
+            s.hidden         = g.hidden;
+            s.weights        = static_cast<const float*>(weights.data);
+            s.x              = static_cast<const std::uint16_t*>(x.data);
+            call.cpu_merge   = true;
+        }
+        launch_stage(s, device_class().sms, pdl, stream);
+        call.gate_up = s.out[0];
+        call.down    = s.out[1];
+        call.up      = s.out[2];
+    }
+    return call;
+}
+
+// Prestaging (#1578): `next`'s misses into the bank, now free (the call's expert stages are done or
+// before the fork on the stream), on the copy stream beside its attention.
+void start_prestage(const MoeWeights& w, const MoeWeights& next, const Geometry& g,
+                    cudaStream_t stream) {
+    MoePrestage& pre = *w.prestage;
+    StageArgs p;
+    (void)stage_layer(p, next, g.experts);
+    p.staging       = pre.bank;
+    p.plan          = pre.plan;
+    p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
+    CUDA_CHECK(cudaEventRecord(pre.fork, stream));
+    CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
+    launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
+    CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
+    pre.pending  = &next;
+    pre.recorded = KernelRecording::on(stream);
+    // A recording ends only with the copy stream joined, and a prompt's chunk may end before
+    // the next layer's call.
+    if (pre.recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre.join, 0)); }
+}
+
+// A call's routing done before it, for the tokens it computes (run_tiles).
+struct RoutedTokens {
+    Tensor ids, weights;
+    const StagedCall* staged = nullptr;
+};
+
+// What a call's router reads: x's shape beside it, or with router_input_logits the scores.
+void check_router_input(const MoeWeights& w, const MoeConfig& c, const Geometry& g, std::int32_t t,
+                        const Tensor* in) {
+    const auto fail = [](const char* what) {
+        throw std::invalid_argument(std::string("moe: ") + what);
+    };
+    const bool scores = c.router_input_logits;
+    if (scores && (in == nullptr || w.router_bias.data != nullptr)) {
+        fail("precomputed logits require router_input and no router bias");
+    }
+    if (in != nullptr && (in->data == nullptr || in->dtype != DType::BF16 || !in->is_contiguous() ||
+                          in->ne[0] != (scores ? g.experts : g.hidden) || in->ne[1] != t ||
+                          in->ne[2] != 1 || in->ne[3] != 1)) {
+        fail(scores ? "precomputed logits must be contiguous BF16 [E, T]"
+                    : "router_input must be contiguous BF16 [H, T] like x");
+    }
+}
+
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
-         const Tensor* router_input = nullptr) {
+         const Tensor* router_input = nullptr, const RoutedTokens* routed = nullptr) {
     namespace generic = detail::generic;
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
@@ -1487,14 +1774,14 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         out.ne[1] != t || out.ne[2] != 1 || out.ne[3] != 1) {
         fail("out must be contiguous BF16 [H, T]");
     }
-    if (router_input != nullptr &&
-        (router_input->dtype != DType::BF16 || !router_input->is_contiguous() ||
-         router_input->ne[0] != g.hidden || router_input->ne[1] != t || router_input->ne[2] != 1 ||
-         router_input->ne[3] != 1)) {
-        fail("router_input must be contiguous BF16 [H, T] like x");
-    }
+    if (routed == nullptr) { check_router_input(w, c, g, t, router_input); }
     auto scope       = workspace.scope();
-    const Workspace ws = allocate(workspace, g, c, t, p);
+    Workspace ws     = allocate(workspace, g, c, t, p);
+    if (routed != nullptr) {
+        if (router_quantizes_x(p)) { fail("a routed tile reads no rows of the router's"); }
+        ws.ids     = routed->ids;
+        ws.weights = routed->weights;
+    }
     const std::int32_t a = t * c.top_k;
     const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
 
@@ -1518,17 +1805,20 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                         s);
         if (g.shared_gate) {
             Tensor gate = ws.shared_gate;
-            generic::linear(x, w.shared_gate, gate, LinearPolicy::A16Only, arena, s);
+            shared_gate(x, w.shared_gate, gate, arena, s);
         }
     };
     // The shared expert runs on the branch (on the stream: RTX 4090, Qwen3.6-35B-A3B -6..-10 %,
     // Nemotron -3 %), with its routes' workspace in a region of its own. One of a weight stored
     // in another column order stays on the stream: its gathered activation takes workspace no
-    // capacity bound covers here.
+    // capacity bound covers here. So does one in passes of the exact ring. A tile of that takes
+    // 100 KiB of an SM's memory from its L1, and an SM keeps the split until it is empty: a down
+    // stage that starts beside such a tile runs to its end with the smaller L1 (RTX 4090,
+    // Qwen3.6-35B-A3B Q4_K_M, a chunk's Q5_K down stage: 2.38 ms, 2.06 behind another kernel).
     SharedBranch* branch = nullptr;
     std::optional<WorkspaceArena> branch_arena;
-    if (g.shared && w.shared_gate_up.k_order == nullptr && w.shared_down.k_order == nullptr &&
-        (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
+    if (g.shared && !shared_in_ring_passes(w, t) && w.shared_gate_up.k_order == nullptr &&
+        w.shared_down.k_order == nullptr && (!g.shared_gate || w.shared_gate.k_order == nullptr)) {
         // Under any policy (an A16 expert's Volta copy as an A8 one's planes); a route that takes
         // no workspace at this T reads none.
         if (const std::size_t bytes = shared_planes_bytes(w, t, t); bytes > 0) {
@@ -1580,27 +1870,16 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // router and the shared expert's branch stream waited behind them (RTX 5090, Qwen3.6-35B C=4
     // -6.1 %); triggering at exit it is +1.1 % (#617 K). Its CTAs leave the logits for the one that
     // routes on the ticket page, and in the call's workspace, cleared first, where there is none.
-    const bool route_in_router = router_simt && short_route(g.experts, c.top_k);
+    // Scores that come ready (router_input_logits) are only widened: no router to route in.
+    const bool route_in_router =
+        router_simt && !c.router_input_logits && short_route(g.experts, c.top_k);
     float* const logits        = route_in_router && page != nullptr
                                      ? reinterpret_cast<float*>(page + arena_tickets::kMoeLogits)
                                      : static_cast<float*>(ws.logits.data);
 
     // 2. Selection and 3. plan: one launch for a call of at most kPlanWarps tokens.
-    SelectArgs select;
-    {
-        SelectArgs& args    = select;
-        args.logits         = logits;
-        args.selection_bias = static_cast<const float*>(w.selection_bias.data);
-        args.expert_scale   = static_cast<const float*>(w.expert_scale.data);
-        args.experts        = g.experts;
-        args.top_k          = c.top_k;
-        args.tokens         = t;
-        args.sigmoid        = c.scoring == MoeScoring::Sigmoid;
-        args.renormalize    = c.renormalize;
-        args.routed_scale   = c.routed_scale;
-        args.ids            = static_cast<int*>(ws.ids.data);
-        args.weights        = static_cast<float*>(ws.weights.data);
-    }
+    const SelectArgs select = select_args(w, c, g, t, logits, static_cast<int*>(ws.ids.data),
+                                          static_cast<float*>(ws.weights.data));
     PlanArgs plan;
     {
         plan.ids          = static_cast<const int*>(ws.ids.data);
@@ -1621,18 +1900,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // before its first load; a copy or a quantizer between two stages keeps the plain launch.
     const bool pdl = device_class().features.pdl && c.pdl;
     // 1. Router logits.
-    {
-        GemmArgs args;
-        args.pdl         = pdl;
-        args.w           = weight_args(w.router);
-        args.x           = router_input != nullptr ? router_input->data : x.data;
-        args.ldx         = g.hidden;
-        args.tokens      = t;
-        args.rows        = g.experts;
-        args.expert_rows = 0;
-        args.bias        = w.router_bias.data;
-        args.bias_bf16   = w.router_bias.dtype == DType::BF16;
-        args.out_f32     = logits;
+    if (routed == nullptr) {
+        GemmArgs args = router_args(w, g, router_input != nullptr ? router_input->data : x.data, t,
+                                    logits, pdl);
         if (router_quantizes_x(p)) {
             args.xq        = x.data;
             args.xq_ldx    = g.hidden;
@@ -1644,119 +1914,33 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_lanes  = r8_lanes(w.gate_up);
             args.xq_group  = r8_x_group(w.gate_up);
         }
-        const bool router_hmma = router == MoeRouterKernel::VoltaHmma;
-        if (router_simt) {
+        if (c.router_input_logits) {
+            launch_projected_router(args, stream);
+        } else if (router_simt) {
             if (route_in_router && page == nullptr) {
                 CUDA_CHECK(cudaMemsetAsync(
                     logits, 0, sizeof(float) * static_cast<std::size_t>(t) * g.experts, stream));
             }
             launch_router_simt(args, stream, route_in_router ? &select : nullptr, &plan);
-        } else if (router_hmma) {
-            launch_moe_volta_hmma(generic::WeightCodec::Bf16, false, Stage::Router, args,
-                                  dim3(blocks(g.experts, kVoltaHmmaRows), blocks(t, kVoltaHmmaSlots)),
-                                  stream);
         } else {
-            const auto s = schedule_info(p.router_schedule);
-            launch_gemm(generic::codec_of(w.router), false, Stage::Router, p.router_schedule, args,
-                        dim3(blocks(g.experts, s.rows_per_cta()), blocks(t, s.tokens_per_cta())),
-                        stream);
+            launch_wide_router(router, w, g, p, t, args, stream);
         }
     }
     // 3. Plan (with 2. selection in the same launch when it is short enough).
-    if (route_in_router) {
+    if (routed != nullptr) {
+        launch_plan(plan, stream);
+    } else if (route_in_router) {
         // Done by a CTA of the router's.
     } else if (t <= kPlanWarps) {
-        launch_select_plan(select, plan, stream, pdl && router_simt);
+        launch_select_plan(select, plan, stream, pdl && (router_simt || c.router_input_logits));
     } else {
         launch_select(select, stream);
         launch_plan(plan, stream);
     }
-    // The expert offload's miss staging (moe_stage.cu): a short call's missed experts into VRAM.
-    bool cpu_merge                           = false;
-    const MoeWeights* prestage_next          = nullptr; // #1578: started at the call's end
-    const std::uint8_t* const* gate_up_table = w.gate_up_experts;
-    const std::uint8_t* const* down_table    = w.down_experts;
-    if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
-        w.stage_plan != nullptr) {
-        StageArgs s;
-        std::array<std::size_t, 6> at{};
-        s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
-        const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
-        const auto dp = moe_expert_plane_bytes(w.down, g.experts);
-        bool whole    = true;
-        for (std::size_t q = 0; q < 6; ++q) {
-            const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
-            whole               = whole && b % 16 == 0;
-            s.at[q]             = at[q];
-            s.chunks[q]         = static_cast<std::int64_t>(b / 16);
-            s.chunks_per_expert += s.chunks[q];
-        }
-        if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
-            // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
-            // previous layer started for it (and starts the next layer's at its end).
-            if (MoePrestage* pre = w.prestage; pre != nullptr) {
-                cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-                CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-                // The kernel warm-up records an eager call: its kernels are that call's.
-                const bool recording = KernelRecording::on(stream);
-                const bool wide      = (capture == cudaStreamCaptureStatusNone || recording) &&
-                                  a >= pre->min_assignments_per_expert * g.experts;
-                if (pre->pending != nullptr) {
-                    // Copies into the bank (this call's or, never taken, another layer's): no
-                    // staging writes it before they have landed.
-                    if (!pre->recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0)); }
-                    if (wide && pre->pending == &w && pre->recorded == recording) {
-                        s.prestage         = pre->bank;
-                        s.prestage_slot_of = pre->slot_of;
-                    }
-                    pre->pending = nullptr;
-                }
-                if (wide && w.prestage_next != nullptr && w.prestage_next->fetch_box == nullptr) {
-                    prestage_next = w.prestage_next;
-                }
-            }
-            s.ids           = static_cast<const int*>(ws.ids.data);
-            s.assignments   = a;
-            s.experts       = g.experts;
-            s.tables[0]     = w.gate_up_experts;
-            s.tables[1]     = w.down_experts;
-            s.out[0]        = w.call_tables;
-            s.out[1]        = w.call_tables + 3 * static_cast<std::size_t>(g.experts);
-            s.arena_begin   = w.held_begin;
-            s.arena_end     = w.held_end;
-            s.staging       = w.staging;
-            s.stats         = w.stage_stats;
-            s.plan          = w.stage_plan;
-            // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
-            // filling for the next layer).
-            s.staging_slots =
-                s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
-            if (w.device_cache != nullptr) s.cache = *w.device_cache;
-            if (w.fetch_box != nullptr) {
-                s.fetch        = w.fetch_box;
-                s.fetch_bounce = w.fetch_bounce;
-                s.fetch_state  = w.fetch_state;
-                s.layer        = w.cpu_layer; // the readers' layer id, as the CPU pool's
-            } else if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
-                s.mailbox        = w.cpu_mailbox;
-                s.x_offset       = w.cpu_x_offset;
-                s.state          = w.cpu_state;
-                s.zero           = w.zero_expert;
-                s.pcie_share256  = w.pcie_share256;
-                s.cpu_min_misses = w.cpu_min_misses;
-                s.layer          = w.cpu_layer;
-                s.top_k          = c.top_k;
-                s.tokens         = t;
-                s.hidden         = g.hidden;
-                s.weights        = static_cast<const float*>(ws.weights.data);
-                s.x              = static_cast<const std::uint16_t*>(x.data);
-                cpu_merge        = true;
-            }
-            launch_stage(s, device_class().sms, pdl, stream);
-            gate_up_table = s.out[0];
-            down_table    = s.out[1];
-        }
-    }
+    // The experts of the call: staged with all of a tiled call's, or now.
+    const StagedCall staged = routed != nullptr
+                                  ? *routed->staged
+                                  : stage_call(w, c, g, x, ws.ids, ws.weights, t, pdl, stream);
     run_shared_late();
     // Reserve NT=1 for a one-token call. Its gate/up uses token zero
     // and its down projection has one slot per selected expert. Even a
@@ -1781,75 +1965,82 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                                      stream));
         gate_up_x = padded;
     }
-    {
+    // Two banks of two formats (MoeWeights::up): the gate's half, then the up's into its output.
+    for (const Weight* half : {&w.gate_up, halves(w) ? &w.up : nullptr}) {
+        if (half == nullptr) { break; }
+        const Weight& bank     = *half;
+        const bool second      = half == &w.up;
         GemmArgs args     = grouped;
-        args.w            = weight_args(w.gate_up);
-        args.expert_codes      = gate_up_table;
+        args.w                 = weight_args(bank);
+        args.expert_codes      = second ? staged.up : staged.gate_up;
         args.table_experts     = g.experts;
         args.x                 = gate_up_x;
         args.ldx               = g.input;
         args.packed_token = static_cast<const int*>(ws.packed_token.data);
         args.rows         = g.inter;
         const bool gated  = c.activation != MoeActivation::Relu2;
-        args.expert_rows  = gated ? 2 * g.inter : g.inter;
+        args.expert_rows       = gated && !halves(w) ? 2 * g.inter : g.inter;
         const bool interleaved = gated && c.gate_up_layout == MoeGateUpLayout::Interleaved;
         args.row_step     = interleaved ? 2 : 1;
         args.up_offset    = interleaved ? 1 : g.inter; // GateUp's second set (Up has one)
         args.bias         = w.gate_up_bias.data;
         args.bias_bf16    = w.gate_up_bias.dtype == DType::BF16;
-        args.activation   = static_cast<int>(c.activation);
+        args.activation        = static_cast<int>(c.activation) + (second ? kUpHalf : 0);
         args.relu2_clamp       = c.activation == MoeActivation::Relu2 ? c.relu2_clamp : 0.0F;
         args.alpha        = c.alpha;
         args.limit        = c.limit;
         args.out_bf16     = ws.mid.data;
         args.pdl               = pdl && gate_up_x == x.data && !p.w4a8_gate_up;
         // A non-gated expert reads its one up row once, not as both sets of a gated one.
-        const Stage first = gated ? Stage::GateUp : Stage::Up;
+        const Stage first = halves(w) ? Stage::Half : gated ? Stage::GateUp : Stage::Up;
         args.ldo          = g.inter;
         if (p.volta_hmma) {
-            launch_volta_x_f16(x.data, g.hidden, t, g.hidden, g.input, ws.x_h.data, stream);
+            if (!second) {
+                launch_volta_x_f16(x.data, g.hidden, t, g.hidden, g.input, ws.x_h.data, stream);
+            }
             args.xh        = ws.x_h.data;
             args.ldxh      = g.input;
             args.sub_tiles = p.job_columns / kVoltaHmmaSlots;
-            launch_moe_volta_hmma(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, args,
-                                  dim3(blocks(g.inter, kVoltaHmmaRows),
-                                       static_cast<unsigned>(jobs * args.sub_tiles)),
-                                  stream);
+            launch_moe_volta_hmma(
+                generic::codec_of(bank), is_frag(bank), first, args,
+                dim3(blocks(g.inter, kVoltaHmmaRows), static_cast<unsigned>(jobs * args.sub_tiles)),
+                stream);
         } else if (p.w4a8_gate_up) {
             const auto xq  = w4a8_buffers(ws.x_codes, ws.x_scales, ws.x_sums);
             const bool mx  = mx8_banks(w);
             const int rows = moe_w4a8_tile_rows(p.job_columns);
-            const dim3 grid(blocks(g.inter, gated ? rows / 2 : rows), static_cast<unsigned>(jobs));
+            const dim3 grid(blocks(g.inter, first == Stage::GateUp ? rows / 2 : rows),
+                            static_cast<unsigned>(jobs));
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
-            set_sm_memory(args, w.gate_up);
+            set_sm_memory(args, bank);
             if (mx) {
                 launch_moe_mx8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
-                if (!launch_moe_w4a8_mx(generic::codec_of(w.gate_up), first, args, xq.view(), grid,
+                if (!launch_moe_w4a8_mx(generic::codec_of(bank), first, args, xq.view(), grid,
                                         stream)) {
                     fail("no block-scaled MoE tile for this expert format");
                 }
             } else {
-                launch_moe_w4a8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
-                launch_w4a8(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, args,
-                            xq.view(), grid, stream);
+                if (!second) {
+                    launch_moe_w4a8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
+                }
+                launch_w4a8(generic::codec_of(bank), is_frag(bank), first, args, xq.view(), grid,
+                            stream);
             }
         } else if (p.gate_up_r8 >= 0) {
             args.x_codes   = static_cast<const std::int8_t*>(ws.x_codes.data);
             args.x_scales  = static_cast<const float*>(ws.x_scales.data);
             args.x_sums    = static_cast<const float*>(ws.x_sums.data);
             args.x_ld      = static_cast<int>(ws.x_codes.ne[0]);
-            args.x_group   = r8_x_group(w.gate_up);
-            args.r8_lanes  = r8_lanes(w.gate_up);
+            args.x_group   = r8_x_group(bank);
+            args.r8_lanes  = r8_lanes(bank);
             const int rows = r8_schedule_info(p.gate_up_r8).rows_per_cta() * (32 / args.r8_lanes);
-            launch_r8_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first, p.gate_up_r8,
-                           r8_slots, args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)),
-                           stream);
+            launch_r8_gemm(generic::codec_of(bank), is_frag(bank), first, p.gate_up_r8, r8_slots,
+                           args, dim3(blocks(g.inter, rows), static_cast<unsigned>(jobs)), stream);
         } else {
             const auto s   = schedule_info(p.gate_up_schedule);
             args.sub_tiles = sub_tiles(p.gate_up_schedule);
-            launch_gemm(generic::codec_of(w.gate_up), is_frag(w.gate_up), first,
-                        p.gate_up_schedule, args,
+            launch_gemm(generic::codec_of(bank), is_frag(bank), first, p.gate_up_schedule, args,
                         dim3(blocks(g.inter, s.rows_per_cta()),
                              static_cast<unsigned>(jobs * args.sub_tiles)),
                         stream);
@@ -1859,7 +2050,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     {
         GemmArgs args      = grouped;
         args.w             = weight_args(w.down);
-        args.expert_codes  = down_table;
+        args.expert_codes  = staged.down;
         args.table_experts = g.experts;
         args.x             = ws.mid.data;
         args.ldx         = g.inter;
@@ -1933,44 +2124,58 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_combine(combine_args(ws, g, c, epilogue, out, t, pdl && branch == nullptr), stream);
     }
     // 7. The CPU experts' sums (ops/host_moe), once the pool has answered.
-    if (cpu_merge) {
+    if (staged.cpu_merge) {
         launch_cpu_merge(w.cpu_mailbox, w.cpu_y_offset, w.cpu_state,
                          static_cast<std::uint16_t*>(out.data), t, g.hidden, stream);
     }
-    // 8. Prestaging (#1578): the next layer's misses into the bank, now free (this call's expert
-    // stages are before the fork on the stream), on the copy stream beside its attention.
-    if (prestage_next != nullptr) {
-        MoePrestage& pre    = *w.prestage;
-        const MoeWeights& n = *prestage_next;
-        StageArgs p;
-        std::array<std::size_t, 6> nat{};
-        p.slot_bytes   = moe_expert_slot_bytes(n.gate_up, n.down, g.experts, &nat);
-        const auto ngp = moe_expert_plane_bytes(n.gate_up, g.experts);
-        const auto ndp = moe_expert_plane_bytes(n.down, g.experts);
-        for (std::size_t q = 0; q < 6; ++q) {
-            p.at[q]     = nat[q];
-            p.chunks[q] = static_cast<std::int64_t>((q < 3 ? ngp[q] : ndp[q - 3]) / 16);
-            p.chunks_per_expert += p.chunks[q];
-        }
-        p.experts       = g.experts;
-        p.tables[0]     = n.gate_up_experts;
-        p.tables[1]     = n.down_experts;
-        p.arena_begin   = n.held_begin;
-        p.arena_end     = n.held_end;
-        p.staging       = pre.bank;
-        p.plan          = pre.plan;
-        p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
-        if (n.device_cache != nullptr) p.cache = *n.device_cache;
-        CUDA_CHECK(cudaEventRecord(pre.fork, stream));
-        CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
-        launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
-        CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
-        pre.pending  = &n;
-        pre.recorded = KernelRecording::on(stream);
-        // A recording ends only with the copy stream joined, and a prompt's chunk may end before
-        // the next layer's call.
-        if (pre.recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre.join, 0)); }
+    // 8. A tiled call's next layer waits for its last tile.
+    if (routed == nullptr && staged.prestage_next != nullptr) {
+        start_prestage(w, *staged.prestage_next, g, stream);
     }
+}
+
+// A wide call of offloaded experts (kMoeOffloadTile): every token routed, all their missed experts
+// copied once, and the experts computed over tiles of the tokens, whose workspace is a tile's.
+void run_tiles(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
+               Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
+               const Tensor* router_input, const std::function<MoePlan(std::int32_t)>& plan_of) {
+    const Geometry g        = validate(w, c);
+    const std::int32_t t    = x.ne[1];
+    check_router_input(w, c, g, t, router_input);
+    const bool pdl          = device_class().features.pdl && c.pdl;
+    auto scope              = workspace.scope();
+    Tensor ids              = workspace.alloc(DType::I32, {c.top_k, t});
+    Tensor weights          = workspace.alloc(DType::FP32, {c.top_k, t});
+    const std::int32_t tile = moe_offload_tile(t);
+    {
+        auto routing  = workspace.scope();
+        Tensor logits = workspace.alloc(DType::FP32, {g.experts, tile});
+        for (std::int32_t at = 0; at < t; at += tile) {
+            const std::int32_t n = std::min(tile, t - at);
+            const MoePlan p      = plan_of(n);
+            const Tensor seen    = (router_input != nullptr ? *router_input : x).slice(1, at, n);
+            auto* const values   = static_cast<float*>(logits.data);
+            const GemmArgs args  = router_args(w, g, seen.data, n, values, pdl);
+            if (c.router_input_logits) {
+                launch_projected_router(args, stream);
+            } else {
+                launch_wide_router(router_kernel(w, g, p, n), w, g, p, n, args, stream);
+            }
+            launch_select(select_args(w, c, g, n, values,
+                                      static_cast<int*>(ids.slice(1, at, n).data),
+                                      static_cast<float*>(weights.slice(1, at, n).data)),
+                          stream);
+        }
+    }
+    const StagedCall staged = stage_call(w, c, g, x, ids, weights, t, pdl, stream);
+    for (std::int32_t at = 0; at < t; at += tile) {
+        const std::int32_t n = std::min(tile, t - at);
+        const RoutedTokens routed{ids.slice(1, at, n), weights.slice(1, at, n), &staged};
+        Tensor part = out.slice(1, at, n);
+        run(x.slice(1, at, n), w, c, epilogue, part, workspace, stream, plan_of(n), nullptr,
+            &routed);
+    }
+    if (staged.prestage_next != nullptr) { start_prestage(w, *staged.prestage_next, g, stream); }
 }
 
 } // namespace
@@ -1997,11 +2202,6 @@ void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
         throw std::invalid_argument(
             "moe: expert relocation needs both the gate/up and down tables");
     }
-    if (w.gate_up_experts != nullptr &&
-        (!relocatable_bank(w.gate_up) || !relocatable_bank(w.down))) {
-        throw std::invalid_argument(
-            "moe: expert relocation needs banks without divisors (not NVFP4)");
-    }
     run(x, w, c, epilogue, out, workspace, stream, p, router_input);
 }
 
@@ -2027,13 +2227,14 @@ void record_plan(const MoeWeights& w, const MoeConfig& c, std::int32_t t, bool p
         sms           = d.sms;
     } catch (const std::exception&) {}
     using Key =
-        std::tuple<int, int, int, int, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+        std::tuple<int, int, int, int, int, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
                    std::int32_t, int, std::int32_t, bool, bool, std::uint32_t, int>;
     static std::mutex mutex;
     static std::set<Key> seen;
     static bool warned = false;
     const Key key{static_cast<int>(w.gate_up.qtype),
                   static_cast<int>(w.gate_up.layout),
+                  halves(w) ? static_cast<int>(w.up.qtype) : -1,
                   static_cast<int>(w.down.qtype),
                   static_cast<int>(w.down.layout),
                   w.router.n,
@@ -2066,9 +2267,10 @@ void record_plan(const MoeWeights& w, const MoeConfig& c, std::int32_t t, bool p
                (b.layout == QuantLayout::GgmlFrag ? ".frag" : "");
     };
     const std::int32_t pad = w.gate_up.k - w.router.k;
-    file << bank(w.gate_up) << ' ' << bank(w.down) << " E" << w.router.n << " k" << c.top_k << " H"
-         << w.router.k << (pad != 0 ? " pad" + std::to_string(pad) : std::string()) << " F"
-         << w.down.k << " p" << static_cast<int>(w.expert_policy) << " T=" << t
+    file << bank(w.gate_up) << (halves(w) ? "+" + bank(w.up) : std::string()) << ' ' << bank(w.down)
+         << " E" << w.router.n << " k" << c.top_k << " H" << w.router.k
+         << (pad != 0 ? " pad" + std::to_string(pad) : std::string()) << " F" << w.down.k << " p"
+         << static_cast<int>(w.expert_policy) << " T=" << t
          << (invariant ? " invariant "
              : prefill ? " prefill "
                        : " speed ")
@@ -2086,31 +2288,98 @@ std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::i
     if (experts <= 0) return 0;
     return static_cast<std::uint64_t>(
         detail::moe::expected_experts_touched(experts, c.top_k, tokens) / experts *
-        (detail::moe::bank_bytes(w.gate_up) + detail::moe::bank_bytes(w.down)));
+        (detail::moe::bank_bytes(w.gate_up) +
+         (w.up.qdata != nullptr ? detail::moe::bank_bytes(w.up) : 0.0) +
+         detail::moe::bank_bytes(w.down)));
 }
 
 void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
          const Tensor* router_input) {
     const std::int32_t t = x.ne[1];
+    if (w.offloaded && t > kMoeOffloadTile) {
+        detail::moe::run_tiles(
+            x, w, c, epilogue, out, workspace, stream, router_input, [&](std::int32_t n) {
+                detail::moe::record_plan(w, c, n, prefill_routes_active());
+                return detail::moe::select_plan(w, c, n, prefill_routes_active());
+            });
+        WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
+        return;
+    }
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
     detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);
     WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 
+namespace {
+
+// The rows of an NVFP4 scale tile, and of the blocks its words are interleaved by: the scales of
+// row r, of 64 values a word, are 16 bytes from those of row r + 1 within a block, and the four
+// blocks lie a word apart.
+constexpr std::size_t kScaleTileRows  = 128;
+constexpr std::size_t kScaleTileBlock = 32;
+constexpr std::size_t kScaleTileBytes = 512;
+
+constexpr std::size_t scale_tile_rows(std::size_t rows) {
+    return (rows + kScaleTileRows - 1) / kScaleTileRows * kScaleTileRows;
+}
+
+} // namespace
+
+bool moe_shares_scale_tiles(const Weight& bank, std::int32_t experts) noexcept {
+    return bank.qtype == QType::NVFP4 && bank.scales != nullptr && experts > 0 &&
+           static_cast<std::size_t>(bank.n / experts) % kScaleTileRows != 0;
+}
+
+void moe_own_scale_tiles(const Weight& bank, std::int32_t experts, const std::uint8_t* scales,
+                         std::uint8_t* out) {
+    const std::size_t bytes = moe_expert_plane_bytes(bank, experts)[2]; // refuses what cannot move
+    const auto rows         = static_cast<std::size_t>(bank.n / experts);
+    const auto k =
+        static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
+    const std::size_t across = k / 64; // tiles
+    // Where the words of a block of 32 rows start in the tile `t` of its 128.
+    const auto word = [&](std::size_t row, std::size_t t) {
+        return (row / kScaleTileRows * across + t) * kScaleTileBytes +
+               row % kScaleTileRows / kScaleTileBlock * 4;
+    };
+    for (std::size_t e = 0; e < static_cast<std::size_t>(experts); ++e, out += bytes) {
+        std::memset(out, 0, bytes); // the rows that fill the last tile up
+        for (std::size_t row = 0; row < rows; row += kScaleTileBlock) {
+            for (std::size_t t = 0; t < across; ++t) {
+                const std::uint8_t* from = scales + word(e * rows + row, t);
+                std::uint8_t* to         = out + word(row, t);
+                for (std::size_t r = 0; r < kScaleTileBlock; ++r) {
+                    std::memcpy(to + r * 16, from + r * 16, 4);
+                }
+            }
+        }
+    }
+}
+
 std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32_t experts) {
     if (experts <= 0 || bank.n % experts != 0) {
         throw std::invalid_argument("moe_expert_plane_bytes: the bank is not whole experts");
-    }
-    if (bank.weight_divisors != nullptr) {
-        throw std::invalid_argument("moe_expert_plane_bytes: a bank with divisors (NVFP4)");
     }
     const auto rows = static_cast<std::size_t>(bank.n / experts);
     const auto k =
         static_cast<std::size_t>(bank.padded_shape[1] > 0 ? bank.padded_shape[1] : bank.k);
     if (bank.qtype == QType::BF16 && bank.qhigh == nullptr && bank.scales == nullptr) {
         return {rows * k * 2, 0, 0};
+    }
+    // NVFP4: codes [N, K/2], then a byte of scale per 16 values in tiles of 128 rows and 64 values,
+    // the tiles of 128 rows one after another: an expert of whole tiles is a run of each plane,
+    // and another's scales take tiles of its own (moe_own_scale_tiles). The divisors are the bank's
+    // (moe_expert_planes finds the expert's).
+    if (bank.qtype == QType::NVFP4 && bank.scales != nullptr) {
+        if (rows % kScaleTileBlock != 0 || k % 64 != 0) {
+            throw std::invalid_argument("--expert-offload: the experts of this NVFP4 file have " +
+                                        std::to_string(rows) +
+                                        " rows, not whole blocks of 32, and cannot be moved one "
+                                        "by one: drop it, or use a GGUF");
+        }
+        return {rows * (k / 2), 0, scale_tile_rows(rows) * (k / 16)};
     }
     // MXFP4 (core/weight.h): codes [N, K/2] in one plane, the E8M0 exponents [N, K/32] in the
     // scale plane; an expert is its rows of each.
@@ -2120,13 +2389,14 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
     }
     if (is_ggml_block(bank.qtype)) {
         const auto blocks = k / ggml_block_values(bank.qtype);
+        // In fragment order too a format of whole blocks (Q4_K, Q5_K) is one plane.
+        const auto p = ggml_plane_bytes(bank.qtype);
         if (bank.layout == QuantLayout::GgmlBlocks ||
-            (bank.layout == QuantLayout::GgmlFrag && bank.qhigh == nullptr &&
-             bank.scales == nullptr)) {
+            (bank.layout == QuantLayout::GgmlFrag &&
+             (p.code == 0 || (bank.qhigh == nullptr && bank.scales == nullptr)))) {
             return {rows * blocks * ggml_block_bytes(bank.qtype), 0, 0};
         }
         if (bank.layout == QuantLayout::GgmlPlanes || bank.layout == QuantLayout::GgmlFrag) {
-            const auto p = ggml_plane_bytes(bank.qtype);
             return {rows * blocks * p.code, bank.qhigh != nullptr ? rows * blocks * p.high : 0,
                     bank.scales != nullptr ? rows * blocks * p.scale : 0};
         }
@@ -2149,19 +2419,23 @@ std::array<std::size_t, 3> moe_expert_plane_bytes(const Weight& bank, std::int32
                                                                       : 0;
         return {groups * 32, bank.qhigh != nullptr ? groups * high : 0, groups * 2};
     }
-    throw std::invalid_argument("moe_expert_plane_bytes: not a ggml, groupwise or BF16 bank");
+    throw std::invalid_argument(
+        "moe_expert_plane_bytes: not a ggml, groupwise, MXFP4, NVFP4 or BF16 bank");
 }
 
-std::size_t moe_expert_slot_bytes(const Weight& gate_up, const Weight& down, std::int32_t experts,
-                                  std::array<std::size_t, 6>* at) {
-    const auto g      = moe_expert_plane_bytes(gate_up, experts);
-    const auto d      = moe_expert_plane_bytes(down, experts);
-    std::size_t total = 0;
-    for (std::size_t q = 0; q < 6; ++q) {
-        if (at != nullptr) (*at)[q] = total;
-        total += ((q < 3 ? g[q] : d[q - 3]) + 255) & ~std::size_t(255);
+MoeExpertSlot moe_expert_slot(const MoeWeights& w, std::int32_t experts) {
+    MoeExpertSlot out;
+    const Weight* banks[kExpertPlanes / 3] = {&w.gate_up, &w.down,
+                                              w.up.qdata != nullptr ? &w.up : nullptr};
+    for (std::size_t q = 0; q < out.plane.size(); q += 3) {
+        if (banks[q / 3] == nullptr) { continue; }
+        std::ranges::copy(moe_expert_plane_bytes(*banks[q / 3], experts), &out.plane[q]);
     }
-    return total;
+    for (std::size_t q = 0; q < out.plane.size(); ++q) {
+        out.at[q] = out.bytes;
+        out.bytes += (out.plane[q] + 255) & ~std::size_t(255);
+    }
+    return out;
 }
 
 bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, int assignments,
@@ -2172,32 +2446,44 @@ bool moe_prefetch(const MoeWeights& w, const MoeConfig& config, const int* ids, 
     }
     const detail::moe::Geometry g = detail::moe::validate(w, config);
     detail::moe::StageArgs s;
-    std::array<std::size_t, 6> at{};
-    s.slot_bytes  = moe_expert_slot_bytes(w.gate_up, w.down, g.experts, &at);
-    const auto gp = moe_expert_plane_bytes(w.gate_up, g.experts);
-    const auto dp = moe_expert_plane_bytes(w.down, g.experts);
-    for (std::size_t q = 0; q < 6; ++q) {
-        const std::size_t b = q < 3 ? gp[q] : dp[q - 3];
-        if (b % 16 != 0) return false;
-        s.at[q]     = at[q];
-        s.chunks[q] = static_cast<std::int64_t>(b / 16);
-        s.chunks_per_expert += s.chunks[q];
-    }
+    if (!detail::moe::stage_layer(s, w, g.experts)) { return false; }
     if (g.experts > detail::moe::kStageMaxExperts ||
         assignments > w.device_cache->admit_assignments) {
         return false;
     }
     s.ids         = ids;
     s.assignments = assignments;
-    s.experts     = g.experts;
-    s.tables[0]   = w.gate_up_experts;
-    s.tables[1]   = w.down_experts;
-    s.arena_begin = w.held_begin;
-    s.arena_end   = w.held_end;
-    s.cache       = *w.device_cache;
     s.plan        = w.prefetch_plan;
     detail::moe::launch_prefetch(s, ctas > 0 ? ctas : std::max(16, device_class().sms / 4), stream);
     return true;
+}
+
+namespace {
+
+detail::moe::StageArgs lent_layer(const MoeWeights& w, int first, int count) {
+    if (w.device_cache == nullptr || w.gate_up_experts == nullptr || w.stage_plan == nullptr ||
+        w.fetch_box != nullptr || first < 0 || count < 1 || first + count > w.device_cache->slots ||
+        count > detail::moe::kStageMaxExperts) {
+        throw std::invalid_argument("moe: a layer lends slots of a device cache over banks in host "
+                                    "memory");
+    }
+    detail::moe::StageArgs s;
+    if (!detail::moe::stage_layer(s, w, w.router.n)) {
+        throw std::invalid_argument("moe: a layer lends slots of whole 16-byte planes");
+    }
+    s.plan = w.stage_plan;
+    return s;
+}
+
+} // namespace
+
+void moe_lend(const MoeWeights& w, int first, int count, cudaStream_t stream) {
+    detail::moe::launch_lend(lent_layer(w, first, count), first, count, stream);
+}
+
+void moe_take_back(const MoeWeights& w, int first, int count, cudaStream_t stream) {
+    detail::moe::launch_take_back(lent_layer(w, first, count), first, count,
+                                  std::min(device_class().sms, 32), stream);
 }
 
 LinearPolicy moe_policy(LinearPolicy gate_up, LinearPolicy down) {

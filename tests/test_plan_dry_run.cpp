@@ -18,6 +18,7 @@
 #include "product/plan/plan_speculation.h"
 #include "runtime/engine/family_registry.h"
 #include "runtime/engine/kv_capacity.h"
+#include "models/qwen3_5/program/planning/sequence_bytes.h"
 #include "runtime/engine/plan_dry_run.h"
 #include "runtime/engine/plan_moe_routes.h"
 #include "runtime/engine/quant_rule.h"
@@ -500,6 +501,37 @@ void test_seams() {
         o.max_context           = 32768;
         check(!own && rt::plan_axes(o, 262144, true, 0, 0).context_capped,
               "an automatic context's cap is one below the model's own");
+    }
+    // #2229: the sliding rings are an axis under a KV lease and where the family can share them;
+    // --ring-pages pins it there alone, and the rung's rings are the pool the layout makes.
+    {
+        rt::PlanModelFacts gemma = gemma31b(15 * kGiB);
+        gemma.state.ring_call    = ninferno::models::kGemma4RingCallTokens;
+        const std::uint32_t whole =
+            ninferno::models::qwen3_5::detail::shared_ring_pages(gemma.state);
+        EngineOptions o = serve_like(32768, 8);
+        const auto axes = [&](std::uint32_t lease, std::uint32_t pinned, std::uint32_t pages) {
+            o.kv_lease_window    = lease;
+            o.ring_pages         = pinned;
+            const rt::PlanAxes a = rt::plan_axes(o, 262144, true, 0, 0, 0, 0, {}, pages);
+            return std::pair(a.whole_ring_pages, a.ring_pages_pinned);
+        };
+        check(whole == 17 && axes(4096, 0, whole) == std::pair(17U, 0U) &&
+                  axes(0, 0, whole) == std::pair(0U, 0U) &&
+                  axes(0, 5, whole) == std::pair(0U, 5U) && axes(4096, 5, 0) == std::pair(0U, 0U),
+              "the rings are an axis under a lease, of a family that shares them");
+        const auto rings = [&](std::uint32_t pages, std::uint32_t lanes) {
+            const rt::PlanRung rung{.max_context   = 8192,
+                                    .kv_pages      = 128,
+                                    .cached_states = 0,
+                                    .prefill_chunk = 1024,
+                                    .ring_pages    = pages};
+            return rt::plan_rung_estimate(gemma, rung, o, lanes).rings;
+        };
+        const std::uint64_t page = rings(0, 2) - rings(16, 2); // of two lanes'
+        check(rings(0, 8) - rings(5, 8) == 48 * page && rings(1, 8) == rings(2, 8) &&
+                  rings(17, 8) == rings(0, 8),
+              "eight requests share a page count each, and one whole ring at least");
     }
     // #1483: an MoE at one stream starts at its widest automatic chunk (each of 256 experts takes
     // 128 tokens of 4096 at 8 a token) and serves it where the memory has room after the context;
@@ -1065,6 +1097,13 @@ void test_rule() {
           "one bit down by the label, however many a weight");
     check(stands_in(1, none, large, own(32768, QuantDrafter::Kept)) == "Q4_K_M",
           "a larger one that shares a shorter pool beside its drafter");
+    // Half in whole pages, as the ladder's rungs are: 62,720 tokens are the half of 125,504
+    // (#2324).
+    check(stands_in(2, none, own(62720, QuantDrafter::Kept), own(125504, QuantDrafter::NoRoom)) ==
+                  "Q3_K_M" &&
+              stands_in(2, none, own(60096, QuantDrafter::Kept),
+                        own(125504, QuantDrafter::NoRoom)) == "none",
+          "the rung that halves the longest request keeps half of it, the next shorter does not");
     near[0] = {.label = "Q2_K_L", .bytes = 12 * kGiB, .label_bits = 2, .bits_per_weight = 3.1};
     check(stands_in(2, kept, none, large) == "none" && stands_in(1, kept, large, none) == "Q2_K_L",
           "from Q3 to Q2, not from Q4");
@@ -3479,8 +3518,7 @@ void test_kv_options() {
 
 // An explicit --spec the model's Engine family does not run (spec::engine_support, which every
 // family's validate_options is held to): the plan refuses it as the start does (spec_not_run),
-// never shows it served. Inkling 2 runs none: the plan served dflash2:7 where the start refuses
-// "Inkling 2 runs no speculative backend".
+// never shows it served. Inkling 2 runs a DFlash2 drafter alone.
 void test_spec_not_run() {
     using ninferno::SpeculativeBackend;
     const auto ask = [](SpeculativeBackend backend, std::uint32_t k) {
@@ -3493,10 +3531,10 @@ void test_spec_not_run() {
     pr::PlanSourceFacts inkling;
     inkling.model            = moe35b(16 * kGiB);
     inkling.model.model_type = "inkling2_text";
-    for (const SpeculativeBackend b :
-         {SpeculativeBackend::Mtp, SpeculativeBackend::DFlash, SpeculativeBackend::DFlash2}) {
-        check(!pr::spec_refusal(inkling, ask(b, 3)).empty(), "Inkling 2 refuses every --spec");
-    }
+    check(!pr::spec_refusal(inkling, ask(SpeculativeBackend::Mtp, 3)).empty(),
+          "Inkling 2 refuses --spec mtp");
+    check(pr::spec_refusal(inkling, ask(SpeculativeBackend::DFlash2, 7)).empty(),
+          "Inkling 2 runs --spec dflash2");
     check(pr::spec_refusal(inkling, ask(SpeculativeBackend::None, 0)).empty() &&
               pr::spec_refusal(inkling, pr::SpeculationAsk{}).empty(),
           "--spec none and auto are not refused");
@@ -3625,6 +3663,15 @@ void test_expert_offload_not_run() {
     check(pr::pin_refusal(dense, inputs).why == rt::kNoRoutedExperts,
           "a Gemma 4 without experts is refused in the loader's words");
     check(pr::pin_refusal(dense, {}).code.empty(), "without --expert-offload nothing is refused");
+    pr::PlanSourceFacts halves;
+    halves.model.model_type = "qwen4_moe_text";
+    halves.model.experts    = 256;
+    rt::PlanExpertLayers two;
+    two.gate_up_format = two.down_format = "ggml_iq2_xxs";
+    two.up_format                        = "ggml_iq2_xs";
+    halves.model.expert_layers           = {two};
+    check(pr::pin_refusal(halves, inputs).code.empty(),
+          "experts whose gates and ups have two formats are offloaded as others are");
 }
 
 // A row's bytes are its own tensor table where its header was read (product::plan_quants_read):

@@ -131,7 +131,7 @@ Activation activation_of(Route r) {
 #ifdef NINFERNO_WITHOUT_NVFP4
 constexpr int kW4a4Schedules = 0;
 #else
-constexpr int kW4a4Schedules = 4;
+constexpr int kW4a4Schedules = 2;
 #endif
 
 struct FamilyCount {
@@ -156,7 +156,7 @@ const FamilyCount kCatalogue[] = {
     {Family::GgmlMmq, 1, one_schedule},
     {Family::GgmlVec, 2, generic::ggml_vec_schedule_count},
     {Family::I8Mma, 3, generic::i8_schedule_count},
-    {Family::Fp8BlockMma, 1, fp8_block_schedules},
+    {Family::Fp8BlockMma, 4, fp8_block_schedules},
     {Family::RingMma, 3, generic::ring_schedule_count},
     {Family::WideMma, 1, generic::wide_schedule_count},
 };

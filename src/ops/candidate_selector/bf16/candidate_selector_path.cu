@@ -27,7 +27,15 @@ struct DeviceArgs {
     std::int32_t* drafts;
     float* q;
     int steps;
+    bool noised; // sampled rows choose with the noise of the target's draw, weighed
+    float noise_weight;
+    float softcap; // 0: none
 };
+
+// A candidate's score behind the soft cap; the padding lanes' stays -infinity.
+__device__ __forceinline__ float capped(const DeviceArgs& a, float edge) {
+    return a.softcap > 0.0F && edge != -CUDART_INF_F ? a.softcap * tanhf(edge / a.softcap) : edge;
+}
 
 // BF16 codebooks stage successor rows as stored; generic ones as their FP32 values.
 template <bool Generic> struct alignas(16) SelectorShared {
@@ -42,6 +50,14 @@ template <bool Generic> struct alignas(16) SelectorShared {
 
 __device__ __forceinline__ SamplingConfig row_config(const DeviceArgs& a, int row) {
     return a.configs != nullptr ? a.configs[row] : SamplingConfig{};
+}
+
+// A sampled row's score of a candidate with the noise of the target's draw, as a row of temperature
+// 0 takes it: the largest is the draft and the softmax the shares.
+__device__ __forceinline__ float noised_score(const DeviceArgs& a, float edge, float temperature,
+                                              unsigned long long seed, int position, int token) {
+    return edge - a.noise_weight * temperature *
+                      logf(sampling_noise(seed, position, kSamplePurposeDecode, token));
 }
 
 // The probabilities written here are the same FP32 values consumed by the draw; a greedy row,
@@ -160,9 +176,15 @@ __global__ __launch_bounds__(512, 1) void selector_walk_kernel(DeviceArgs a) {
         const int column = batch * a.steps + step;
         score_row<Generic, Fixed>(a, column, shared);
         if (warp == 0) {
-            const float edge   = lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F;
-            const int selected = draw_rank(edge, shared.temperature, shared.seed,
-                                           shared.base_position + step, a.q + column * kCandidates);
+            float edge         = capped(a, lane < kCandidates ? shared.edge[lane] : -CUDART_INF_F);
+            const int position = shared.base_position + step;
+            const bool noised  = a.noised && shared.temperature > 0.0F;
+            if (noised && lane < kCandidates) {
+                edge = noised_score(a, edge, shared.temperature, shared.seed, position,
+                                    a.ids[column * kCandidates + lane]);
+            }
+            const int selected = draw_rank(edge, noised ? 0.0F : shared.temperature, shared.seed,
+                                           position, a.q + column * kCandidates);
             if (lane == 0) {
                 shared.predecessor = a.ids[column * kCandidates + selected];
                 a.drafts[column]   = shared.predecessor;
@@ -222,10 +244,15 @@ __global__ __launch_bounds__(512) void selector_prepared_walk_kernel(DeviceArgs 
         __syncthreads();
         if (warp == 0) {
             const int column = col0 + step;
-            const float edge = lane < kCandidates ? edges[lane] : -CUDART_INF_F;
-            int rank         = draw_rank<prepare>(edge, config.temperature, config.seed,
+            float edge        = capped(a, lane < kCandidates ? edges[lane] : -CUDART_INF_F);
+            const bool noised = a.noised && config.temperature > 0.0F;
+            if (noised && lane < kCandidates) {
+                edge = noised_score(a, edge, config.temperature, config.seed, position + step,
+                                    ids[step]);
+            }
+            int rank = draw_rank<prepare>(edge, noised ? 0.0F : config.temperature, config.seed,
                                           prepare ? step : position + step,
-                                                  a.q + column * kCandidates, draw);
+                                          a.q + column * kCandidates, draw);
             const int chosen = __shfl_sync(kFullWarpMask, ids[step], rank);
             if (lane == 0) {
                 predecessor      = chosen;
@@ -239,11 +266,17 @@ __device__ __forceinline__ void write_transition(const DeviceArgs& a, float* edg
                                                  const float* scores, int batch, int step, int p,
                                                  int column, int lane) {
     const auto config = row_config(a, batch);
-    const float edge  = lane < kCandidates ? scores[lane] : -CUDART_INF_F;
+    float edge        = capped(a, lane < kCandidates ? scores[lane] : -CUDART_INF_F);
+    const bool noised = a.noised && config.temperature > 0.0F;
+    if (noised && lane < kCandidates) {
+        edge = noised_score(a, edge, config.temperature, config.seed, a.positions[batch] + step,
+                            a.ids[column * kCandidates + lane]);
+    }
     // The counter depends on step, not on earlier decisions. Only
     // the realized path will expose this distribution and choice.
-    const int selected = draw_rank(edge, config.temperature, config.seed, a.positions[batch] + step,
-                                   edges + (column * kCandidates + p) * kCandidates);
+    const int selected =
+        draw_rank(edge, noised ? 0.0F : config.temperature, config.seed, a.positions[batch] + step,
+                  edges + (column * kCandidates + p) * kCandidates);
     // Position zero has one predecessor. Use its fifteen unused
     // probability rows for the at-most-fifteen rows of rank choices.
     if (lane == 0)
@@ -357,10 +390,10 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
                                     const Tensor& anchors,
                                     const SelectorCodebook& predecessor_codebook,
                                     const SelectorCodebook& successor_codebook,
-                                    const Tensor& base_positions,
-                                    const SamplingConfig* configs, Tensor& drafts,
-                                    Tensor& proposal_q, const SelectorWorkspace& workspace,
-                                    cudaStream_t stream) {
+                                    const Tensor& base_positions, const SamplingConfig* configs,
+                                    Tensor& drafts, Tensor& proposal_q,
+                                    const SelectorWorkspace& workspace, float softcap,
+                                    cudaStream_t stream, std::optional<SelectorNoise> noise) {
     if (predecessor_codebook.generic != successor_codebook.generic) {
         throw std::invalid_argument("candidate_selector_path: codebooks of one kind expected");
     }
@@ -380,6 +413,9 @@ void candidate_selector_path_launch(SelectorRoute route, const Tensor& candidate
     args.drafts            = static_cast<std::int32_t*>(drafts.data);
     args.q                 = static_cast<float*>(proposal_q.data);
     args.steps             = candidate_ids.ne[1];
+    args.noised            = noise.has_value();
+    args.noise_weight      = noise.value_or(SelectorNoise{}).weight;
+    args.softcap           = softcap;
     const int batch        = candidate_ids.ne[2];
     const auto launch      = [&]<bool Generic, Codec Fixed = Codec::Bf16>() {
         if (route == SelectorRoute::Direct) {

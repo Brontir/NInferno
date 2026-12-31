@@ -258,7 +258,8 @@ Shifted media placeholders use their corresponding composed Vision embedding col
 implementation own chunk-boundary and continuation alignment.
 
 An optional proposal head supplies an indexed vocabulary subset for draft prediction. Its row map
-converts proposal rows to actual token IDs. Full target verification continues to use the full
+converts proposal rows to actual token IDs. The device holds the rows the loaded drafter reads, MTP's
+the leading ones of the stored head (`proposal.drafter_rows`). Full target verification continues to use the full
 output head. Backend selection and proposal-head choice are fixed at startup; the draft depth is
 per request (`ExecutionOptions::speculation`), from 1 up to the engine's window, or 0 for plain
 decode. Every depth listed at start (`SpeculativeOptions::draft_tokens` and `request_draft_tokens`)
@@ -271,6 +272,28 @@ launch in the same step, whose graphs every generation engine captures; the two 
 synchronization, and the pending batch resolves the plain rows one by one and the speculative
 launch's rows in launch order. A plain row's drafter state stops at its switch: it never
 speculates again and its endpoint is not catalogued for reuse.
+
+### Chains that stop themselves
+
+Another draft takes a step of the drafter and a column of the next verify. It is worth them only
+where the chain before it holds, and how probable that is the drafter says itself: the product of the
+probabilities it gave its drafts (`ops::draft_choices`). In a launch of one row the round drafts on
+while that product is at least a floor (`SpeculativeOptions::sure_chains`, DECISIONS 274).
+
+- **On the device.** Every draft step past the first is a part of the graph inside the one before
+  (`DecodeGraphDefinition::part`, a conditional node). `ops::draft_chain_continue` multiplies the
+  chance, sets the next part's condition or ends the chain in `next_extents`
+  (`speculative/draft_chain.h`, one loop for this family and Gemma 4). A part costs about 9 us.
+  The first launch after a graph is instantiated or updated runs every part
+  (`MtpDecodeIngress::run_all_steps`): one the driver has never run keeps every kernel slower.
+- **The next verify** runs in the narrowest window that holds what was drafted: every depth to the
+  entry's most is captured for one row. A draft made is verified; a second floor for the verify gained
+  nothing.
+- **The floor** is `(c E / 0.7)^0.4`, `c` the price of one more draft over the round's and `E` the
+  tokens a round yields (`spec::priced_chain_floor`).
+- **Not** in launches of more rows, where the width is the longest chain's; nor in the first round
+  after a prefill, which drafts at the default depth, for a request that names its depth, or without
+  CUDA graphs. Rounds of such chains feed no watchdog, whose floor is a depth's.
 
 ### Side drafts
 
@@ -296,7 +319,8 @@ state is this family's:
   accepted side draft's id and hidden take the column of their place
   (`ops::speculative_place_side_drafts`), and the rest of the round is one without side drafts. Each
   of its steps returns its eight likeliest tokens with their probabilities (`ops::draft_choices`),
-  over the ranked proposal head or the full one.
+  over the ranked proposal head or the full one, a sampled row's weighed with the noise of the
+  target's draw (DECISIONS 288).
 - **The DFlash2 drafter's context** takes the features of the accepted tokens in the next round. A
   side draft's column takes the place it stands for in every tapped layer
   (`ops::speculative_place_side_columns`).

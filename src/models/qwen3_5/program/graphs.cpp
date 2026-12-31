@@ -164,9 +164,12 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
     }
     nvtx::ScopedRange prepare_range(nvtx::Name::CudaGraphPrepare, nvtx::Category::Graph);
 
+    // Every row runs, on no more ring pages than there are for each.
+    const std::uint32_t ring_share = state_store->device_capacity().ring_pages / max_concurrency;
     std::array<StateImageHandle, kMaximumConcurrency> capture_states{};
     for (std::uint32_t row = 0; row < max_concurrency; ++row) {
-        std::optional<StateImageHandle> state = state_store->reserve_reset(device.stream);
+        std::optional<StateImageHandle> state =
+            state_store->reserve_reset(ring_share, device.stream);
         if (!state) { throw std::bad_alloc(); }
         capture_states[row] = *state;
     }
@@ -309,6 +312,9 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         }
         if (io.mtp_decode) {
             *mtp_host_ingress          = {};
+            // A replay for its time runs a chain to its end: the inputs say nothing about where a
+            // served one stops.
+            mtp_host_ingress->run_all_steps = 1;
             *mtp_host_egress           = {};
             const std::uint32_t extent = std::min(drafts, capacity - frontier - 1U);
             const std::uint32_t width  = drafts + 1U;
@@ -318,6 +324,8 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
                     checked_i32(frontier, "graph representative MTP frontier");
                 mtp_host_ingress->remaining_budgets[row] =
                     checked_i32(capacity, "graph representative MTP budget");
+                mtp_host_ingress->draft_caps[row] =
+                    static_cast<std::int32_t>(kMtpDecodeMaximumDrafts);
                 mtp_host_ingress->current_extents[row] = static_cast<std::int32_t>(extent);
                 mtp_host_ingress->chain_columns[row]   = static_cast<std::int32_t>(extent + 1U);
                 mtp_host_ingress->verify_extents[row]  = static_cast<std::int32_t>(extent);
@@ -402,10 +410,11 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         return profiles_of({.batch  = batch_size,
                             .drafts = window.drafts,
                             .chain  = window_chain(window),
-                            .steps  = window.alone ? 0U : window.depth},
+                            .steps  = window.alone ? 0U : drafting_of(window, batch_size).depth},
                            speculative_label);
     };
-    const auto mtp_state = [&](LaunchWindow& window) {
+    const auto mtp_state = [&](LaunchWindow& window, std::uint32_t batch_size) {
+        const Drafting drafting = drafting_of(window, batch_size);
         return execution::MtpBatchContext{
             execution_core(window.records ? &*window.records : nullptr),
             decoder->text_kv,
@@ -414,9 +423,11 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             *mtp_host_ingress,
             *mtp_host_egress,
             state_images->continuation_hidden_store(),
-            window.depth,
+            drafting.depth,
             side_drafts,
-            window.alone};
+            window.alone,
+            drafting.choices,
+            drafting.floor};
     };
     const auto dflash_state = [&](LaunchWindow& window) {
         return execution::DFlashBatchContext{
@@ -447,10 +458,11 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
         const auto batch      = static_cast<std::int32_t>(batch_size);
         const ops::ScopedRoundLanes round(batch, static_cast<int>(k) + 1);
         if (speculative_backend == SpeculativeBackend::Mtp) {
-            auto state = mtp_state(window);
+            auto state = mtp_state(window, batch_size);
             model.capture_mtp_decode_batch(
                 state, batch, k,
-                mtp_causal_attention_envelopes(planned.max, k, window.depth, capacity), definition);
+                mtp_causal_attention_envelopes(planned.max, k, state.draft_depth, capacity),
+                definition);
         } else {
             const std::uint32_t chain = window_chain(window);
             auto state                = dflash_state(window);

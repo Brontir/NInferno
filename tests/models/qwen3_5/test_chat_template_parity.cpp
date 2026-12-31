@@ -86,7 +86,8 @@ std::string read_optional(const std::filesystem::path& path) {
 int main() {
     const char* dir_text = std::getenv("NINFERNO_CHAT_TEMPLATE_PARITY_DIR");
     if (dir_text == nullptr || *dir_text == '\0') {
-        std::cout << "chat template parity: NINFERNO_CHAT_TEMPLATE_PARITY_DIR not set, skipped\n";
+        std::cout << "NOT PREPARED: no NINFERNO_CHAT_TEMPLATE_PARITY_DIR "
+                     "(tests/prepare_references.py)\n";
         return 77;
     }
     try {

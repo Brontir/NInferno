@@ -266,7 +266,7 @@ void Session::prefill(std::span<const std::int32_t> tokens) {
         // With a DFlash drafter every prompt token is committed context: the forward captures the
         // tapped layers and the drafter appends the chunk's keys and values.
         Tensor x = m.dflash != nullptr ? m.dflash->prefill(ids, pos, envelope)
-                                       : m.target.forward(ids, pos, envelope);
+                                       : m.target.forward(ids, pos, envelope, Activations::Prompt);
         done += static_cast<std::size_t>(t);
         position_ += t;
         if (done == tokens.size()) {
@@ -310,7 +310,7 @@ std::vector<float> Session::score(std::span<const std::int32_t> tokens,
         const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(position_ + t), t};
         // The prefill route profile: a token's result does not depend on the chunk that carries it.
         const ops::ScopedPrefillRoutes route_profile(true);
-        Tensor x = m.target.forward(ids, pos, envelope);
+        Tensor x = m.target.forward(ids, pos, envelope, Activations::Prompt);
         // Column j predicts tokens[done + j + 1]; the final token of the sequence predicts nothing.
         const auto scored =
             static_cast<std::int32_t>(std::min<std::size_t>(t, tokens.size() - 1 - done));

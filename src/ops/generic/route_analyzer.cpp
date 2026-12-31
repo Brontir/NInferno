@@ -1580,15 +1580,66 @@ std::optional<std::pair<int, int>> parse_r8(std::string_view r) {
     return std::make_pair(w, rows);
 }
 
-// The kernel a register-MMA route launches for the call: its instance with the adds or the latency
-// one where the launch takes that.
+bool q3_full_launch(const Card& c, const Call& call, const RmmaName& m) {
+    return call.qtype == QType::GGML_Q3_K && call.epilogue == Epilogue::Store &&
+           call.kernels == KernelView::Execution &&
+           detail::generic::rmma_q3_store_full(c.cc, call.n, call.k, call.tokens, m.A, m.B, m.M,
+                                               m.N, m.C);
+}
+
+// Resolve the same instance for both price and residency. A packet variant is a
+// post-selection optimization. Its plain instance remains the relative fit's
+// schedule reference until that fit is trained with the new implementation, as the plain tile
+// does for the complete Q3_K one.
 std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, const RmmaName& m,
-                                             bool adds) {
+                                             bool adds, int* actual_tiles = nullptr) {
     const std::string dec = rmma_decoder(c, call.qtype, call.k);
     if (dec.empty()) return std::nullopt;
     const Epilogue ep = call.epilogue;
-    auto r            = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
-                                 adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
+    if (call.qtype == QType::GGML_IQ1_S && ep != Epilogue::AddResidual &&
+        detail::generic::rmma_iq1_half_arch(c.cc) &&
+        detail::generic::rmma_iq1_half_shape(m.A, m.B, m.M, m.N, m.C)) {
+        const bool packet = call.kernels == KernelView::Execution &&
+                            detail::generic::rmma_iq1_half_width(call.tokens);
+        return rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, packet);
+    }
+    if (q3_full_launch(c, call, m)) {
+        return rmma_row(c, detail::generic::kQ3StoreFullName, m.A, m.B, 2, m.N, m.C, ep, false);
+    }
+    if (call.kernels == KernelView::Execution && call.qtype == QType::FP8_E4M3FN_ROW_F32 &&
+        ep == Epilogue::Store && detail::generic::rmma_fp8_packet_arch(c.cc) &&
+        detail::generic::rmma_fp8_packet_shape(m.A, m.B, m.M, m.N, m.C) &&
+        detail::generic::rmma_fp8_three_width(call.tokens)) {
+        const auto plain    = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false);
+        const auto three    = rmma_row(c, dec, m.A, m.B, m.M, 3, m.C, ep, true);
+        const auto resident = [&](const std::optional<KernelFacts>& f) {
+            if (!f || f->spill_bytes() != 0) return 0;
+            return static_cast<int>(occupancy(c, m.A * m.B, f->registers, f->static_shared_bytes));
+        };
+        if (!detail::generic::rmma_fp8_three_grid(call.n, static_cast<int>(c.sms), resident(plain),
+                                                  resident(three)))
+            return plain;
+        if (actual_tiles) *actual_tiles = 3;
+        return three;
+    }
+    if (call.kernels == KernelView::Execution && call.qtype == QType::FP8_E4M3FN_ROW_F32 &&
+        ep == Epilogue::AddResidual && detail::generic::rmma_fp8_packet_arch(c.cc) &&
+        detail::generic::rmma_fp8_packet_shape(m.A, m.B, m.M, m.N, m.C) &&
+        detail::generic::rmma_fp8_packet_width(call.tokens)) {
+        return rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
+    }
+    // The fitted features retain the original decoder. Execution needs
+    // the compact kernel's own instruction and shared-memory costs.
+    if ((call.qtype == QType::GGML_Q4_K || call.qtype == QType::GGML_Q5_K) &&
+        ep == Epilogue::Store && call.kernels == KernelView::Execution &&
+        detail::generic::rmma_q45_store(c.cc, static_cast<int>(c.sms), call.n, call.k, call.tokens,
+                                        m.A, m.B, m.M, m.N, m.C)) {
+        const auto* name = call.qtype == QType::GGML_Q4_K ? detail::generic::kQ4StoreName
+                                                          : detail::generic::kQ5StoreName;
+        return rmma_row(c, name, m.A, m.B, m.M, m.N, m.C, ep, false);
+    }
+    auto r = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, false,
+                      adds && rmma_adds_launched(c, call.qtype, call.k, m.N));
     if (r && m.N == 1) {
         const auto lr = rmma_row(c, dec, m.A, m.B, m.M, m.N, m.C, ep, true);
         if (latency_launched(c, ep, m.A, m.B, m.M, call.n, *r, lr, m.C)) r = lr;
@@ -1597,7 +1648,37 @@ std::optional<KernelFacts> launched_rmma_row(const Card& c, const Call& call, co
 }
 
 std::optional<double> price(const Card& c, const Call& call, std::string_view route,
-                            const Settings& s, bool issue = false, bool finite_launch = false) {
+                            const Settings& s, bool issue = false, bool finite_launch = false);
+
+// ---- the staged tile of BF16 weights (generic_staged.cuh) ----
+
+// The tokens a staged route takes in a pass, 0 for another family's.
+int staged_tokens_of(std::string_view route) {
+    const auto r = detail::generic::parse_route(route);
+    return r && r->family == detail::generic::Family::StagedMma
+               ? detail::generic::staged_schedule_info(r->schedule).tokens
+               : 0;
+}
+
+// A pass reads the weight once for all its tokens, and at BF16's bytes that is its time: raced on
+// eight boards, matrices of 256 MB and more take 0 to 4 % longer over 64 tokens than over 32, at
+// 1.08 to 1.18 times the memory's time. So does the register MMA over the 32 tokens of its
+// four-tile strip, whose price a pass takes. Past them that strip reads the weight again, and the
+// staged tile does not: an output head of a round of 48 rows was priced at twice its time (#2254).
+std::optional<double> price_staged(const Card& c, const Call& call, int tokens, const Settings& s) {
+    constexpr int kStrip = 32;
+    std::optional<double> pass;
+    for (const std::string_view strip : {"rmma.m1.n4.w1x8", "rmma.m1.n4.w1x4"}) {
+        Call one   = call;
+        one.tokens = std::min(call.tokens, kStrip);
+        if (const auto t = price(c, one, strip, s); t && (!pass || *t < *pass)) { pass = t; }
+    }
+    if (!pass) return std::nullopt;
+    return *pass * ((std::max(call.tokens, 1) + tokens - 1) / tokens);
+}
+
+std::optional<double> price(const Card& c, const Call& call, std::string_view route,
+                            const Settings& s, bool issue, bool finite_launch) {
     const FormatRow* fr = format_row(call.qtype);
     if (fr == nullptr) return std::nullopt;
     const double n = call.n, k = call.k, T = std::max<double>(call.tokens, 1.0);
@@ -1605,6 +1686,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
     const Epilogue ep = call.epilogue;
     const double bits = fr->bits, sets = ep == Epilogue::SwiGlu ? 2.0 : 1.0;
     if (ik % format_k(call.qtype) != 0) return std::nullopt;
+    if (const int tokens = staged_tokens_of(route)) return price_staged(c, call, tokens, s);
     if (const auto m = parse_rmma(route)) {
         const auto codec = codec_of(call.qtype);
         if (!codec || ik % detail::generic::k_multiple(*codec) != 0) return std::nullopt;
@@ -1615,14 +1697,16 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         }
         // Clusters are sm_90+, and a cN schedule is priced from its cluster facts.
         if (m->C > 1 && (c.cc < 90 || c.cluster(m->C) == nullptr)) return std::nullopt;
-        const auto r = launched_rmma_row(c, call, *m, s.allow_rmma_adds);
+        int tiles           = m->N;
+        const int row_tiles = q3_full_launch(c, call, *m) ? 2 : m->M;
+        const auto r        = launched_rmma_row(c, call, *m, s.allow_rmma_adds, &tiles);
         if (!r) return std::nullopt;
         if (s.queue_law && queue_scored(c, call.qtype, *r)) {
-            return price_rmma_queue(c, s, *r, call.qtype, n, k, T, sets * k * bits / 8.0, m->M,
-                                    m->N, m->A, m->B, m->C, sets);
+            return price_rmma_queue(c, s, *r, call.qtype, n, k, T, sets * k * bits / 8.0, row_tiles,
+                                    tiles, m->A, m->B, m->C, sets);
         }
-        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, m->M, m->N, m->A, m->B, m->C,
-                          issue, sets, finite_launch);
+        return price_rmma(c, s, *r, n, k, T, sets * k * bits / 8.0, row_tiles, tiles, m->A, m->B,
+                          m->C, issue, sets, finite_launch);
     }
     if (const auto m = parse_r8(route)) {
         if (c.nr_bank == 0) return std::nullopt;
@@ -1896,9 +1980,12 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     const FormatRow* format = format_row(problem.qtype);
     if (format == nullptr || !format->ordered) return {};
     // The analyzer prices A16 calls (the exam grids'); an A4 call (NVFP4 under --activations a4)
-    // keeps its measured A4 bands and the rules.
-    if (detail::generic::compute_class(problem.qtype, problem.policy) !=
-        detail::generic::ComputeClass::A16)
+    // keeps its measured A4 bands and the rules. Those bands begin with a prefill's: below them no
+    // kernel of 4-bit activations takes a call (candidate_speed_width), and it is what AllowA8
+    // makes of it.
+    if (tokens >= detail::generic::kPrefillBandMinTokens &&
+        detail::generic::compute_class(problem.qtype, problem.policy) !=
+            detail::generic::ComputeClass::A16)
         return {};
     const DeviceClass* dp = nullptr;
     try {
@@ -1935,8 +2022,15 @@ std::vector<detail::generic::Route> device_routes(const detail::generic::Problem
     std::vector<detail::generic::Route> out;
     const auto card = card_of(d);
     if (card && kernels && *kernels == card->arch) {
-        for (const Priced& p :
-             rank(*card, Call{problem.qtype, problem.epilogue, problem.n, problem.k, tokens})) {
+        // The evidence walk consumes a schedule order, just as the relative
+        // trees consume schedule features. Keep its tested implementations
+        // until we can replace both together. Pricing the compact body in
+        // this walk also flips unrelated R8 calls to ggml_vec, including
+        // regressions on warm two-column calls. Standalone rank(), price_ns()
+        // and execution reports still use the launched kernel's actual facts.
+        const Call plan{problem.qtype, problem.epilogue, problem.n,
+                        problem.k,     tokens,           KernelView::ScheduleEvidence};
+        for (const Priced& p : rank(*card, plan)) {
             if (const auto r = detail::generic::parse_route(p.route)) out.push_back(*r);
             if (p.route.rfind("rmma.", 0) == 0) break;
         }

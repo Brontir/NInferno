@@ -4,7 +4,7 @@
 #if NINFERNO_HMMA884
 constexpr bool kGated  = St == Stage::GateUp;
 constexpr bool kRouter = St == Stage::Router;
-constexpr bool kFirst  = St == Stage::GateUp || St == Stage::Up;
+constexpr bool kFirst  = St == Stage::GateUp || St == Stage::Up || St == Stage::Half;
 constexpr int kSets    = kGated ? 2 : 1;
 constexpr int kGroups  = F::kGroups;
 constexpr int kSteps   = 16 / kGroups; // MMAs a scale group
@@ -14,6 +14,7 @@ __shared__ int rows_x[kNTok];
 
 // The router: one dense call, 32 tokens a CTA column; the stages: one job's 32 slots.
 int col0 = 0, count = 0, row_base = 0;
+[[maybe_unused]] int bias_expert = 0; // a relocated job's (moe_bias_row)
 // The relocated kernel's expert planes (moe_expert_planes); the plain one reads GemmArgs::w.
 [[maybe_unused]] decltype(moe_expert_planes<kRelocated>(a, 0)) planes{};
 if constexpr (kRouter) {
@@ -27,7 +28,8 @@ if constexpr (kRouter) {
     count    = min(kNTok, a.job_begin[job] + a.job_count[job] - col0);
     row_base = a.job_expert[job] * a.expert_rows;
     if constexpr (kRelocated) {
-        planes   = moe_expert_planes<true>(a, a.job_expert[job]);
+        bias_expert = a.job_expert[job];
+        planes      = moe_expert_planes<true>(a, bias_expert);
         row_base = 0;
     }
 }
@@ -197,8 +199,9 @@ for (int i = 0; i < 8; ++i) {
         }
         continue;
     }
-    const float bias0 = moe_bias(a, r0);
-    const float bias1 = kGated ? moe_bias(a, r0 + a.up_offset) : 0.0F;
+    const float bias0 = moe_bias(a, moe_bias_row<kRelocated>(a, bias_expert, r0));
+    const float bias1 =
+        kGated ? moe_bias(a, moe_bias_row<kRelocated>(a, bias_expert, r0 + a.up_offset)) : 0.0F;
 #    pragma unroll
     for (int g = 0; g < kNG; ++g) {
         const int slot = 8 * g + (i & 4) + (lane & 2) + (i & 1);
@@ -214,6 +217,11 @@ for (int i = 0; i < 8; ++i) {
             // The down stage's f16 activation in the staged order (bf16-rounded, then
             // clamped to the f16 range, as stage_store converted it).
             const int sw = ((lr >> 1) ^ lr) & 1;
+            if constexpr (St == Stage::Half) {
+                const __nv_bfloat16 stored = __float2bfloat16_rn(__half2float(
+                    out_h[static_cast<std::int64_t>(col0 + slot) * a.ldo + (lr ^ (sw * 3))]));
+                value                      = __bfloat162float(moe_half(a, v0, &stored));
+            }
             out_h[static_cast<std::int64_t>(col0 + slot) * a.ldo + (lr ^ (sw * 3))] =
                 __float2half_rn(
                     bf16_value_in_f16_range(__bfloat162float(__float2bfloat16_rn(value))));

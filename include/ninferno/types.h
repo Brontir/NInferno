@@ -2,6 +2,7 @@
 
 #include "ninferno/option_enums.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -94,7 +95,9 @@ parse_kv_cache_storage(std::string_view text) noexcept {
 //   to BF16 logit ties). A model whose kernels have no 16-bit route refuses to load under Exact
 //   rather than run another one.
 // - Fast: each weight's recorded policy with the width-dependent routes: wide calls may encode
-//   activations in four (NVFP4) or eight bits, so the answer can depend on the load.
+//   activations in four (NVFP4) or eight bits, so the answer can depend on the load. A dense
+//   model's prompts take eight bits on attention matrices recorded for sixteen where that was
+//   measured to pay (models/common/prompt_activations.h).
 enum class ActivationMode : std::uint8_t {
     Fast,
     Exact,
@@ -214,6 +217,30 @@ struct SideDrafts {
     friend bool operator==(const SideDrafts&, const SideDrafts&) = default;
 };
 
+// What a copy must promise (SpeculativeOptions::copy_costs): a launch of `rows` rows whose chains
+// are `draft_tokens` deep gives way to the copy window where the copies of its rows promise
+// `tokens` more than it can verify of them.
+struct CopyCosts {
+    std::uint32_t draft_tokens = 0;
+    std::uint32_t rows         = 0;
+    float tokens               = 0.0F;
+
+    friend bool operator==(const CopyCosts&, const CopyCosts&) = default;
+};
+
+// How far the chains of a launch go (SpeculativeOptions::sure_chains): in a launch of `rows` rows a
+// chain drafts on, to `most` drafts, while the chance that it holds so far is at least `floor`. One
+// that ended after k drafts verifies sides[k - 1] side drafts beside them where their number is
+// automatic (SpeculativeOptions::side_draft_tokens).
+struct SureChains {
+    std::uint32_t rows = 0;
+    std::uint32_t most = 0;
+    float floor        = 0.0F;
+    std::array<std::uint8_t, 15> sides{};
+
+    friend bool operator==(const SureChains&, const SureChains&) = default;
+};
+
 struct SpeculativeOptions {
     SpeculativeBackend backend = SpeculativeBackend::None;
     // The default K of a request: MTP 1..5; DFlash and DFlash2 1..15 (query width K+1).
@@ -236,24 +263,42 @@ struct SpeculativeOptions {
     // greedy output is unchanged under --activations exact, and in the default mode but where a
     // round of another width settles a near tie otherwise. A round whose chain holds copied drafts
     // feeds no watchdog. MTP rounds of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4 verify them, and DFlash2
-    // rounds of those with side drafts; an explicit nonzero value is refused elsewhere. They pay
-    // most where the output repeats its context (edits of a given text, summaries).
+    // rounds of those and the dense decoders with side drafts (the dense decoders' without them, a
+    // copy alone). An explicit nonzero value is refused elsewhere. They pay most where the output
+    // repeats its context (edits of a given text, summaries).
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match                  = 3;
-    // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8 and Gemma
-    // 4): columns of a verify past a row's chain that hold the drafter's next best tokens for
-    // places of that chain. Where the chain breaks at such a place and the target's token is the
-    // side draft, the round goes on from it and yields one more token. Verified as every draft is:
-    // greedy output is unchanged but for near ties. side_draft_tokens columns a row, as many of
-    // them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what `side_drafts` says
-    // of the launch's depth and rows (the products fill it from the round's price; nothing said:
-    // none), and none where the family runs none or under --activations exact. In an engine with
-    // side drafts any column a row's chain leaves free in a launch holds one. A row with a token
-    // mask or a depth of its own (ExecutionOptions::speculation) has none.
+    // The tokens that pay for the window of up to 15 drafts, by the launch it replaces (the
+    // products fill them from the round's price; nothing said of a launch: a fixed rule).
+    std::vector<CopyCosts> copy_costs;
+    // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8, Gemma 4
+    // and the dense decoders): columns of a verify past a row's chain that hold the drafter's next
+    // best tokens for places of that chain. Where the chain breaks at such a place and the target's
+    // token is the side draft, the round goes on from it and yields one more token. Verified as
+    // every draft is: greedy output is unchanged but for near ties. side_draft_tokens columns a
+    // row, as many of them as fit beside its chain in 15 drafts; 0: none. kSideDraftsAuto: what
+    // `side_drafts` says of the launch's depth and rows, or sure_chains of a chain that stopped
+    // itself (the products fill both from the round's price; nothing said: none), and none where
+    // the family runs none or under --activations exact. In an engine with side drafts any column a
+    // row's chain leaves free in a launch holds one. A row with a token mask or a depth of its own
+    // (ExecutionOptions::speculation) has none.
     static constexpr std::uint32_t kSideDraftsAuto = 0xffffffffU;
     std::uint32_t side_draft_tokens                = kSideDraftsAuto;
     std::vector<SideDrafts> side_drafts;
+    // Chains that stop themselves (MTP of Qwen 3.5/3.6/3.8, Qwen4 and Gemma 4). Another draft takes
+    // a step of the drafter and a column of the next verify, and is worth them only where the chain
+    // before it probably holds. How probably, the drafter says itself: the product of the
+    // probabilities it gave its drafts. In a launch of as many rows as an entry of sure_chains
+    // names, the device drafts on while that product, on the mean over the rows, is at least the
+    // entry's floor, and the next round verifies what was drafted in the narrowest window that
+    // holds it: plain text gets short chains and a repeated or formal one long ones, past
+    // draft_tokens to the entry's most. The window of every depth to there is captured. Answers
+    // do not depend on it but for near ties, as on any depth. Without an entry, or with stop_chains
+    // off, every chain is as deep as its launch. A row whose request names its depth
+    // (ExecutionOptions::speculation) keeps to it.
+    bool stop_chains = true;
+    std::vector<SureChains> sure_chains;
     ProposalHead proposal_head = ProposalHead::Full;
     // The DFlash drafter's width in every round (Block or Drafts), or Default: per round, the width
     // of the load bound that applies to its launch's rows (SpeculationLoad::draft_width), else the
@@ -301,10 +346,12 @@ struct SpeculativeOptions {
     std::uint32_t watchdog_min_rounds = 16;
     // The acceptance floor is a break-even against plain decode of one request. A request whose
     // watchdog trips while another row of its step keeps drafting (the step's speculative launch
-    // runs anyway; stopped, it would verify its columns there without drafts) keeps drafting as
-    // long as it emits at least this many tokens per round, judged again after each round
-    // (SpeculativeStats::shared_trip_deferrals). 1 or less: it stops at its floor.
-    double shared_trip_floor = 1.4;
+    // runs anyway; stopped, it would verify its columns there without drafts, for one token a round
+    // and no less time) keeps drafting as long as it emits at least this many tokens per round,
+    // judged again after each round (SpeculativeStats::shared_trip_deferrals). Every round emits
+    // one, so by default it drafts until each row of its steps would stop, and then all of them do.
+    // Below 1: it stops at its floor.
+    double shared_trip_floor = 1.0;
     // Where the product's speculation choices above came from, for the decision fingerprint
     // (runtime/engine/decision_fingerprint.h, section "sources"): "speculation.profile" and
     // "drafter_registry", each "<kind> sha256:<hex>", and "spec_fit_fallback" when a capacity
@@ -533,6 +580,9 @@ struct EngineOptions {
     std::uint32_t pending_timeout_ms   = 600000;
     // Admit waiting requests while others prefill; the prefilling requests take chunks in turn.
     bool concurrent_prefill = false;
+    // The share of the GPU, in percent (0 to 90), that decoding requests keep while a longer prompt
+    // is read. 0: one round a chunk, and the chunk at its full width.
+    std::uint32_t answer_share         = 20;
     std::uint32_t prefill_chunk        = 1024;
     // true: prefill_chunk is the widest chunk, and an automatic max_context that stays below its
     // floor (runtime/engine/kv_capacity.h: 8192 tokens, or the model's own when smaller) with it
@@ -543,6 +593,10 @@ struct EngineOptions {
     // tokens (runtime/engine/plan_ladder.h plan_widest_chunk), where the memory has room.
     // Engine::options() reports the chunk chosen.
     bool prefill_chunk_automatic       = false;
+    // What the plan expects a prompt to be read at with every weight in Device memory, tokens a
+    // second (0: not priced). Under expert_offload it says how long a call hides the copies of the
+    // experts it misses, and so whether a wider one is worth its memory (DECISIONS 340).
+    double prompt_rate = 0;
     // false: an automatic prefill_chunk is already the widest the plan may take (the configuration
     // choice's chunk, ninferno-serve), so the top rungs start at it and never at the MoE's wider
     // one; it may still narrow as above.
@@ -561,6 +615,13 @@ struct EngineOptions {
     // holds a whole context out of the pool while it answers in a few hundred tokens.
     // ninferno-serve passes 4096.
     std::uint32_t kv_lease_window      = 0;
+    // The rings of a model's sliding-window layers (Gemma 4 without shared keys), in pages of 64
+    // tokens for each request and each cached state (0: as many as the window takes, 17 for
+    // 1,024 tokens; an automatic plan gives fewer rather than a context below 32,768). One pool
+    // holds them: a request takes pages as its text grows, at most a whole ring, and the pool is
+    // never smaller than one. Where it is short, cached states go to the Host and the request
+    // admitted last leaves its lane, as with kv_lease_window. Engine::options() reports the plan's.
+    std::uint32_t ring_pages           = 0;
     KvCacheStorage kv_cache            = KvCacheStorage::BFloat16;
     // true: kv_cache is ignored and the family of the artifact chooses it (FamilyEntry::kv_cache):
     // Int8Group64 for Qwen 3.5, FP8 rows (Fp8E4M3Row256) for Gemma 4 and the dense and MoE
@@ -958,6 +1019,14 @@ struct GeneratedToolCall {
     std::string arguments_json;
 };
 
+// A part of the output's first tool call while the model still writes it: the next bytes of its
+// arguments_json, and its name with the first of them. GenerationResult::tool_calls alone says
+// whether it became a call: the output may be cut short, or turn out to be text.
+struct ToolCallDelta {
+    std::string name;
+    std::string arguments;
+};
+
 // Terminal interpretation of model-origin tool-call markup. Parameter schemas guide JSON
 // normalization but do not validate the call; only a structure/identity failure can return a
 // complete marker region to ordinary content.
@@ -1007,12 +1076,13 @@ struct ToolCallParseDiagnostics {
     std::uint32_t cut_calls_dropped = 0;
     // Calls published with a name the request did not declare; the client answers them.
     std::uint32_t undeclared_calls = 0;
-    // Bytes of text the model wrote after its complete calls, returned as content after them.
+    // Bytes of text the model wrote after or between its complete calls, returned as content.
     std::uint32_t trailing_content_bytes = 0;
     // Qwen XML calls written as bare <function=NAME> blocks without <tool_call>, taken because
     // every name is declared.
     std::uint32_t unwrapped_calls = 0;
-    // A last call whose </function> the stop token cut off after a closed parameter, closed.
+    // Calls that lacked closing tags where what follows (the next tag, the end of the turn) makes
+    // their place certain, closed there.
     std::uint32_t closed_calls = 0;
 
     [[nodiscard]] friend constexpr bool
@@ -1328,6 +1398,9 @@ enum class FinishReason : std::uint8_t {
     Cancelled,
     // The output repeated one short period (StopPolicy::repetition_window).
     Repetition,
+    // The device had no page of KV left for it, only running requests held them, and none of those
+    // could resume later (EngineOptions::kv_lease_window). Not a limit the request asked for.
+    DeviceMemory,
 };
 
 // The request log's spelling of each reason; the operational log and the CLI print it with spaces
@@ -1348,6 +1421,8 @@ enum class FinishReason : std::uint8_t {
         return "cancelled";
     case FinishReason::Repetition:
         return "repetition";
+    case FinishReason::DeviceMemory:
+        return "device_memory";
     }
     return "unknown";
 }
@@ -1392,9 +1467,11 @@ struct PromptProgress {
 
 // Cumulative timing snapshot at one stable output-commit boundary. Generated tokens count model
 // and Engine-injected tokens accepted into the sequence, independently of whether the Frontend has
-// enough visible bytes to publish an OutputDelta for that boundary.
+// enough visible bytes to publish an OutputDelta for that boundary. The injected ones
+// (ThinkingBudgetStats::injected_tokens) were not decoded: a rate leaves them out.
 struct GenerationTimingObservation {
     std::uint32_t generated_tokens      = 0;
+    std::uint32_t injected_tokens       = 0; // of generated_tokens
     std::uint64_t prompt_elapsed_ns     = 0;
     std::uint64_t generation_elapsed_ns = 0;
 };
@@ -1410,6 +1487,9 @@ public:
     // that asked for them (SamplingOverrides::logprobs). They come before the text those tokens
     // produce, which a stop string or a tool call may hold back or drop.
     virtual void logprobs(std::vector<GeneratedLogprob> /*entries*/) {}
+
+    // Sent for a call that is long in the writing, in a syntax that can tell (Qwen's).
+    virtual void tool_call(ToolCallDelta /*delta*/) {}
 };
 
 enum class OutputConsumerMode : std::uint8_t {
@@ -1681,6 +1761,9 @@ struct GenerationResult {
     std::optional<std::string> matched_stop_string;
     std::uint32_t reused_prompt_tokens = 0;
     PrefixReusePath prefix_reuse_path  = PrefixReusePath::Root;
+    // Times the request left its lane for want of KV pages and resumed from its text
+    // (EngineOptions::kv_lease_window).
+    std::uint32_t preemptions = 0;
     MaterializationDiagnostics materialization;
     GenerationTimings timings;
     GenerationEngineTiming engine_timing;
@@ -1732,6 +1815,10 @@ struct PlanRungSummary {
     std::uint32_t kv_tokens            = 0; // the pool, every lane's
     std::uint32_t cached_device_states = 0;
     std::uint32_t prefill_chunk        = 0;
+    // The sliding rings' tokens for each request (EngineOptions::ring_pages; 0: whole rings, or
+    // none), and those of a whole ring.
+    std::uint32_t ring_tokens       = 0;
+    std::uint32_t whole_ring_tokens = 0;
     std::string step;      // the axis it stepped: top, pool, states, context, chunk, survival, ...
     bool survival = false; // below the context floor: served with a warning
     // Its Program reservation with the CUDA graph allowance, and what the selection needs free
@@ -1794,6 +1881,9 @@ struct MemorySummary {
     std::uint32_t max_context_native          = 0;
     // The prefill chunk the Program runs (EngineOptions::prefill_chunk_automatic may narrow it).
     std::uint32_t prefill_chunk               = 0;
+    // The call a prompt as long as max_context is read at in memory that the expert offload's cache
+    // lends (DECISIONS 340); 0: no wider than prefill_chunk.
+    std::uint32_t lent_prompt_tokens = 0;
     // With max_concurrency above 1 and an automatic context below its floor (8192, or the model's
     // own when smaller): for each lower concurrency that fits more, the longest context it fits.
     std::vector<ConcurrencyFit> lower_concurrency_fits;
@@ -1836,6 +1926,8 @@ struct MemorySummary {
     // (SpeculativeOptions::side_drafts), by draft depth and rows. None where the model's round
     // verifies no columns beside its chain.
     std::vector<SideDrafts> side_drafts;
+    // The launches whose chains stop themselves (SpeculativeOptions::sure_chains).
+    std::vector<SureChains> sure_chains;
     std::size_t kv_payload_bytes                  = 0;
     // Cached Device StateImages of the context cache beyond the active ones; automatic when the
     // count was not configured (then chosen from [1, default] by the free memory).
@@ -1942,6 +2034,10 @@ struct RuntimeStats {
     std::uint32_t terminal_pending_requests = 0;
     std::uint64_t active_captures_completed = 0;
     std::uint64_t active_captures_aborted   = 0;
+    // Failures inside the Engine that it went on from: the requests in flight were answered
+    // Unavailable and the context cache was emptied. Each is a defect, or a CUDA error the device
+    // survived.
+    std::uint64_t engine_resets = 0;
     // Capture decisions that assessed a target, the targets they assessed, their host time and
     // the longest one (since start): what the work units of a search are held against
     // (materialization_budget.h).
@@ -2134,6 +2230,10 @@ struct LoadSummary {
     // A speculative drafter's load notes (the dense decoder's DFlash feature projection: split by
     // tap, or whole and why); empty without one.
     std::string drafter;
+    // What a prompt's calls do with the attention matrices the publisher marked for 16-bit
+    // activations, and by which measurement (models/common/prompt_activations.h); empty without
+    // such matrices and under --activations exact.
+    std::string prompt_activations;
     // Steps an ordinary decode round runs, and the machine fact that default follows: the
     // process's CPU bandwidth quota (0: none). Both enter the decision fingerprint.
     std::uint32_t decode_steps_per_round = 1;
@@ -2143,6 +2243,9 @@ struct LoadSummary {
     bool truncated_prefix_reuse          = false;
     std::uint64_t cpu_quota_us           = 0;
     std::uint64_t cpu_quota_period_us    = 0;
+    // What the bound beside the output head takes, which spares a speculative round most of the
+    // head's rows (ops/pruned_head.h). 0: none.
+    std::uint64_t head_bound_bytes     = 0;
     double load_seconds                = 0.0;
     double upload_seconds              = 0.0;
     std::uint64_t artifact_bytes_read  = 0;

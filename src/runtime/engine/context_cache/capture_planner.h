@@ -59,6 +59,8 @@ public:
         PortfolioDemandMask candidate_demand_mask = 0;
         // The running request itself: it asks for the shared prefix it publishes.
         PortfolioDemandMask candidate_request       = 0;
+        // A request waits that begins with the shared prefix: a use as sure as a declared one's.
+        bool candidate_waited_for                   = false;
         std::uint64_t candidate_rebuild_ns          = 0;
         // The uses the candidate's checkpoint is valued with: those expected of the private
         // continuation it is published into when the baseline does not already publish it, 0 when
@@ -128,8 +130,12 @@ public:
         const std::uint64_t baseline  = input.private_baseline_immediate_ns;
         const std::uint64_t immediate = saturating_multiply(now > baseline ? now - baseline : 0U,
                                                             1ULL + input.blocked_runnable_requests);
-        const std::uint64_t cost =
-            saturating_add(immediate, found->diagnostics.predicted_future_loss_ns);
+        std::uint64_t cost = saturating_add(immediate, found->diagnostics.predicted_future_loss_ns);
+        for (const OwnerPolicy& policy : input.owner_policies) {
+            if (input.direct_shared_victim == policy.owner) {
+                cost = saturating_add(cost, policy.giving_up_ns);
+            }
+        }
         if (gain <= cost) { return std::nullopt; }
         return Result{
             .pressure                = std::move(found->plan),
@@ -295,6 +301,7 @@ private:
         if (input.capture->publishes_shared) {
             const SharedCandidateEvidence evidence = input.capture->shared_evidence;
             add({.explicit_shared_credit =
+                     input.candidate_waited_for ||
                      has_shared_candidate_evidence(evidence,
                                                    SharedCandidateEvidence::ExplicitBoundary) ||
                      has_shared_candidate_evidence(evidence,

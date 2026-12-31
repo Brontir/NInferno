@@ -394,9 +394,11 @@ times the launch's width) stay within 16. It decodes plainly beyond that, or onc
 step drafts.
 
 The floor is a break-even against plain decode of one request. While another request of its step
-keeps drafting, the step's speculative launch runs anyway. A request below its floor therefore keeps
-drafting as long as it emits at least 1.4 tokens per round (`--spec-shared-floor`;
-`shared_trip_deferrals` counts such verdicts). It stops once it falls below that or drafts alone.
+keeps drafting, the step's speculative launch runs anyway, and a request that stopped would get one
+token from each round without making it shorter. A request below its floor therefore keeps drafting
+while another one does (`shared_trip_deferrals` counts such verdicts). It stops when it drafts alone,
+and the requests of a step stop together once each of them is below its floor. `--spec-shared-floor F`
+stops a request earlier, below `F` tokens per round; `0` stops it at its own floor.
 
 ### Bounds under load
 
@@ -602,7 +604,7 @@ prefix so that a following compatible turn can reuse it.
 | `GET /health` | Engine readiness |
 | `GET /v1/models` | configured OpenAI model alias, effective `max_model_len`, and a llama.cpp-compatible `meta` object |
 | `GET /props` | llama.cpp-style server properties (model alias, context, training context, vocabulary size, slots) |
-| `GET /metrics` | Prometheus text exposition: llama.cpp's `llamacpp:*` series (prompt and generated tokens, decode rounds, busy slots, running and deferred requests) and `ninferno_reused_prompt_tokens_total`, `ninferno_requests_prefilling`, `ninferno_requests_materializing`, `ninferno_http_active_requests`, `ninferno_weight_walk_gave_up_total` (decoding rounds that took 70 ms or waited for their companion kernel, see `--weight-walk` in [the environment](../maintainer/environment.md)); under `--expert-offload` the cache's `ninferno_expert_cache_slots` and the counters `ninferno_expert_cache_staged_calls_total`, `ninferno_expert_cache_call_experts_total` (distinct experts the staged MoE calls routed), `ninferno_expert_cache_pcie_experts_total` and `ninferno_expert_cache_cpu_experts_total`, each with `phase="decode"` (calls of at most 256 routed rows, which the cache admits from: decode and verify) and `phase="prefill"` (wider calls, whose misses it does not admit) (held share = 1 - (PCIe + CPU) / call experts, per phase; a snapshot every 64 decode rounds); plus the info gauges `ninferno_decision_fingerprint_info{fingerprint,manifest,schema}` and `ninferno_server_info{server_instance_id}` (value 1; the instance id is the request log's `server_instance_id`, `serve-<pid>-<start µs>`) and `process_start_time_seconds`: both change on a restart, which empties the context cache |
+| `GET /metrics` | Prometheus text exposition: llama.cpp's `llamacpp:*` series (prompt and generated tokens, decode rounds, busy slots, running and deferred requests) and `ninferno_reused_prompt_tokens_total`, `ninferno_requests_prefilling`, `ninferno_requests_materializing`, `ninferno_http_active_requests`, `ninferno_engine_resets_total` and `ninferno_engine_seconds_without_progress` (as `/health` reports them), `ninferno_weight_walk_gave_up_total` (decoding rounds that took 70 ms or waited for their companion kernel, see `--weight-walk` in [the environment](../maintainer/environment.md)); under `--expert-offload` the cache's `ninferno_expert_cache_slots` and the counters `ninferno_expert_cache_staged_calls_total`, `ninferno_expert_cache_call_experts_total` (distinct experts the staged MoE calls routed), `ninferno_expert_cache_pcie_experts_total` and `ninferno_expert_cache_cpu_experts_total`, each with `phase="decode"` (calls of at most 256 routed rows, which the cache admits from: decode and verify) and `phase="prefill"` (wider calls, whose misses it does not admit) (held share = 1 - (PCIe + CPU) / call experts, per phase; a snapshot every 64 decode rounds); plus the info gauges `ninferno_decision_fingerprint_info{fingerprint,manifest,schema}` and `ninferno_server_info{server_instance_id}` (value 1; the instance id is the request log's `server_instance_id`, `serve-<pid>-<start µs>`) and `process_start_time_seconds`: both change on a restart, which empties the context cache |
 | `GET /v1/models/{id}` | lookup of the configured alias, `max_model_len`, and `meta` object |
 | `POST /v1/chat/completions` | OpenAI-style chat generation |
 | `POST /v1/responses` | OpenAI Responses Core generation, state, typed Items, and SSE |
@@ -627,8 +629,12 @@ prefix, with the same behavior, errors, and request IDs.
 - `GET /health` returns HTTP 200 with `{"status":"ok"}` while the Engine can accept work. After an
   Engine-wide failure it returns HTTP 503 with `{"status":"unavailable"}`; while draining or stalled
   (below), 503 with `"draining"` or `"stalled"`. The body also carries the load gauges
-  `active_requests`, `running_requests`, `waiting_requests` and `materializing_requests`. Temporary queue
-  saturation does not make the Engine unavailable. The endpoint remains unauthenticated.
+  `active_requests`, `running_requests`, `waiting_requests` and `materializing_requests`, and two signs
+  of trouble that leave the status `ok`: `seconds_without_progress`, how long the Engine has held
+  work and done none of it (0 while it works or is idle, so a hang shows long before
+  `--health-stall-ms`), and `engine_resets`, the failures since start that the Engine went on from.
+  Temporary queue saturation does not make the Engine unavailable. The endpoint remains
+  unauthenticated.
 - On SIGTERM or SIGINT the server drains: `/health` and new requests get 503 while requests in
   flight finish, for at most `--drain-timeout-ms` (default 60000). A second signal stops at once.
   Either way the requests still running then end: a stream stops (its client sees the connection
@@ -659,8 +665,10 @@ prefix, with the same behavior, errors, and request IDs.
   `Retry-After`, the Engine resets its sequence state and the context cache, and the queued
   requests go on. A second such error within five minutes is treated as Engine-wide, so a condition
   the reset did not cure ends in a restart.
+- **Unreadable output.** An error met while reading one request's output (its text, its stop
+  strings, its tool calls) fails that request alone (HTTP 500); the others go on undisturbed.
 - **Request failure.** Any other error raised while serving requests on a healthy device (a defect
-  met by one request's output decoding, media prefill or admission) does not stop the server. A
+  met by one request's media prefill or admission) does not stop the server. A
   request being admitted when it happened is answered with the error (HTTP 500); the requests
   already running are answered HTTP 503 with `Retry-After`; the Engine resets its sequence state
   and the context cache as above, and the queued requests go on. Three such failures with no
@@ -742,7 +750,7 @@ effective `max_model_len` (the `--max-context` ceiling) and a `meta` object in t
 | `size` | encoded weight payload bytes of the registered artifact |
 | `ftype` | encoded tensor formats of the artifact, joined with `+` when mixed |
 | `plan_level` | the plan ladder's rung the free memory picked at startup (1 is the top) |
-| `plan` | that rung: `rung`, `rungs`, `selected_rung` (before the kernel warm-up), `configured_rung` (the first rung at the configured prefill chunk; the rungs above it only widen an MoE's automatic chunk), `reserve` (`kept`, `soft`, `warm_up`), `step`, `survival`, `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `bytes`, `free_bytes`, `weight_bytes`, `device_total_bytes`, `top_shortfall_bytes`, `next_shortfall_bytes`, `reserve_limited_context` and `reserve_limited_kv_tokens` (the longest context, and its pool, that fits without the class reserve when the reserve alone limits the plan; 0 otherwise), `advice` ([automatic context selection](#automatic-context-selection)) |
+| `plan` | that rung: `rung`, `rungs`, `selected_rung` (before the kernel warm-up), `configured_rung` (the first rung at the configured prefill chunk; the rungs above it only widen an MoE's automatic chunk), `reserve` (`kept`, `soft`, `warm_up`), `step`, `survival`, `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `ring_tokens` (the sliding rings' tokens for each request where the requests share them, else 0), `bytes`, `free_bytes`, `weight_bytes`, `device_total_bytes`, `top_shortfall_bytes`, `next_shortfall_bytes`, `reserve_limited_context` and `reserve_limited_kv_tokens` (the longest context, and its pool, that fits without the class reserve when the reserve alone limits the plan; 0 otherwise), `advice` ([automatic context selection](#automatic-context-selection)) |
 | `decision_fingerprint` | the engine's [decision fingerprint](../maintainer/deterministic-decisions.md#fingerprint), `nf1-` and 16 hex digits |
 | `decision_manifest` | its plan manifest, `nm1-` and 16 hex digits |
 | `speculation` | what the server runs since startup: `config`, `selection`, `reason`, `fallback` ([per-request record](#per-request-record)) |
@@ -812,7 +820,8 @@ llama.cpp-style base URLs.
   offsets in `[-100,100]`, added to the logit before the penalties and the sampler; -100 bans the
   token: it loses to every token that is not banned, whatever its logit or the penalties (where an
   output constraint allows only banned tokens, one of those is still picked). A token id past the model's vocabulary is refused with 400; zero offsets are
-  dropped. Speculative verification samples from the same biased logits.
+  dropped. The tokens the checkpoint itself holds back (`suppress_tokens` in its
+  `generation_config.json`) stay out, whatever their offset. Speculative verification samples from the same biased logits.
 - `logprobs` and `top_logprobs` (Chat Completions; `top_logprobs` in `[0,20]`, nonzero only with
   `logprobs:true`): each output token's log probability, its text and bytes, and its most likely
   alternatives in `choices[0].logprobs.content`. They are vLLM's raw log probabilities: a
@@ -925,6 +934,8 @@ llama.cpp-style base URLs.
 - The top-level `reasoning_effort` field, where the `default` and `auto` aliases mean the
   template's own default (as if omitted).
 - `enable_thinking` and `preserve_thinking`, either at top level or in `chat_template_kwargs`.
+- A cap on the thinking tokens under the names other servers' clients send
+  ([below](#thinking-controls)).
 
 ### Rejected options
 
@@ -997,9 +1008,10 @@ See also [error codes](#error-codes-summary).
   read by the markers of the model's own chat template: `<think>` (Qwen, DeepSeek R1, Granite and
   most others), Gemma 4's thought channel, gpt-oss's analysis channel, Muse Glimmer's message to
   itself, Mistral's `[THINK]` (Magistral, Ministral 3 Reasoning, Mistral 5 Nano).
-- A reasoning close that the model writes right after a quote mark or backtick, and follows with
-  anything but a line break (it is quoting the marker, in code or prose about the format), stays
-  reasoning. A close followed by a line break, or one that ends the output, ends it, and so does
+- A reasoning close that the model quotes, in code or prose about the format, stays reasoning: one
+  right behind an opening quote mark or backtick and followed by anything but a line break, or one
+  between two like quote marks. A close behind a quote that ends a quotation (`"only."`, a code
+  fence) ends the reasoning, as does one followed by a line break, one that ends the output, and
   every close that is a control token of the model (Gemma 4, gpt-oss, Muse Glimmer, Mistral): these
   models write the answer right behind it, and spell a marker they quote in ordinary tokens.
 - Under an output constraint (`response_format`, strict tools, `tool_choice` required or named, or
@@ -1010,10 +1022,12 @@ See also [error codes](#error-codes-summary).
 
 This applies across Chat Completions, Responses, and Anthropic Messages.
 
-- A direct top-level tool-parameter `type`, or an `anyOf`/`oneOf` composed entirely of explicit
-  primitive types, guides conversion of Qwen's untyped parameter text. It does not decide whether
+- A direct top-level tool-parameter `type`, the values of an `enum` or `const` without one, the types
+  an `allOf` shares, or an `anyOf`/`oneOf` composed entirely of explicit primitive types, guides
+  conversion of Qwen's untyped parameter text; a local `$ref` is followed. It does not decide whether
   structurally complete markup is a tool call.
-- String-admitting values remain strings, including the empty string. An empty block for a declared
+- String-admitting values remain strings, including the empty string; only `null` for a parameter
+  that may also be null is null. An empty block for a declared
   non-string parameter is omitted.
 - Admitted JSON values retain their JSON type. Case-insensitive boolean text is normalized to `true`
   or `false`.
@@ -1030,27 +1044,50 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
 
 - **Nested markers.** String parameters preserve function/tool-call markers and balanced nested
   `<parameter=...>...</parameter>` text as value bytes. The Qwen wire format has no delimiter
-  escape. A standalone `</parameter>` that is not followed, after whitespace, by `<parameter=` or
-  `</function>` is value text. A string value therefore cannot contain `</parameter>` followed by
-  whitespace and then `<parameter=` or `</function>`, nor an unmatched nested parameter opener.
-  Either causes the complete tool-call region to fall back to ordinary content.
+  escape, so what follows decides where a value ends. A `</parameter>` that is not followed, after
+  whitespace, by `<parameter=` or `</function>` is value text. So is one that looks like the call's
+  end while another closing `</parameter>` is left over behind it: a written file that holds
+  `</parameter></function></tool_call>` keeps its rest. When the tag left over could close either of
+  two calls, the output falls back to ordinary content.
+- **Missing `</parameter>`.** A value without its closing tag ends at a line that opens another
+  parameter the tool declares and the call does not have yet, or at a `</function></tool_call>` that
+  ends the output or comes right before the next call (counted in `closed_calls`). Any other tag of
+  the call at the start of a line before that leaves the output text.
 - **Repeated parameter.** A parameter repeated within one call keeps its last value, as a repeated
   JSON key does.
 - **Quoted opener.** When text quotes the tool-call opener before the real call, the region
   starting at that quote does not parse. If that first opener does not begin a complete call, the
   parser tries the last four later openers, earliest first. The first one that parses completely
   supplies the tool calls, and the text before it is returned as ordinary content. If none parses,
-  the whole output falls back to content with the first opener's fallback reason.
+  the whole output falls back to content with the first opener's fallback reason. An opener behind a
+  value that a declared tool's call never closed is not tried: it may be the value's text.
 - **Trailing text.** A complete first call followed by text is not a quote. The calls are kept and
   that text is returned as content after the text before them (vLLM keeps both too), counted in
-  `trailing_content_bytes`. When the text after the calls opens another call, the whole output
-  falls back as `trailing_content`.
+  `trailing_content_bytes`. A remark between two calls keeps both. When what follows the remark is
+  no complete call of a declared tool, or the remark quotes it in backticks, the whole output falls
+  back as `trailing_content`.
 - **Bare blocks and unclosed calls.** A Qwen 3.x model now and then writes its calls as bare
   `<function=NAME>...</function>` blocks without `<tool_call>`, or ends its turn with the stop token
   after a call's last `</parameter>`, before `</function>`. As vLLM does, bare blocks are calls when
   every block names a declared tool (counted in `unwrapped_calls`), and such a last call is closed
   (`closed_calls`). A call the output limit cut off is not closed, since more of its parameters may
   have followed. Neither applies to a call recovered from a thinking span the stop token left open.
+- **Mistral.** One `]` missing from a call's arguments is put back where only it can be missing, when
+  the object then ends the call (`closed_calls`).
+- **Muse Glimmer.** The message header names the tool, so a call whose opening tags are missing is
+  still a call, and so is one whose closing tags are missing where the model ended the message after a
+  closed parameter or a whole list or object (`closed_calls`). An argument that may be a string and has
+  no closing tag may be unfinished: that output stays text. A message without a body is a call without
+  arguments when the tool requires none, and a tool's name written twice (`run.run`) is that tool.
+  What the model addresses to `commentary` (text for the user between calls) and to `user` is one
+  answer, a paragraph for each message.
+- **A long tool call as it is written.** In Chat Completions and Messages streams a Qwen XML call
+  longer than 512 bytes comes in parts: the tool's name, then its arguments up to the first tag that
+  might end the value being written. The last value's end and further calls come with the end of the
+  output, which alone decides whether it was a call. A call the output limit cut, or markup that
+  turns out to be no call, leaves the part that was sent as unfinished JSON: do not run it. Where
+  the output holds another call after all, that one follows whole. Without a stream, for a custom
+  tool, for the other call syntaxes and in Responses the call comes whole, as before.
 - **Undeclared names.** See [Responses function tools](#function-tools) and `undeclared_calls` in
   [the request log](#tool-call-diagnostics).
 
@@ -1059,8 +1096,13 @@ This applies across Chat Completions, Responses, and Anthropic Messages.
 - `--chat-template FILE` selects a local Jinja template. By default the server uses the template
   stored in the artifact. A hub or local checkpoint that ships none (a base model) is converted
   with it, so it can be served. See the [CLI guide](../cli.md#input-and-output) for an example.
+- A template that writes today's date (`strftime_now`) keeps the day the conversation began, so the
+  prompt keeps its cached prefix past midnight. The server knows a conversation by the messages before
+  its first assistant turn; a restart forgets the dates.
 - Messages enter the selected template in their input order. The maintained Qwen templates keep
   system/developer messages at their original positions.
+- A `developer` message reaches the template as a `system` message: templates know that role, and
+  the official Qwen ones refuse any other.
 - A stock template that refuses a system or developer message after the first ("System message must
   be at the beginning.") renders the conversation again, with each of them after the first as a
   user message. This also applies when several open the conversation (two system messages; a
@@ -1146,11 +1188,15 @@ and the grammar opens there ([reasoning output](#reasoning-output)). Whitespace 
 whitespace until `max_tokens`; a pretty-printed object with four-space indents fits it to depth 15,
 and deeper indents are written shorter. Nesting depth is not bounded.
 
-Twenty strict tools compile in about 1.2 s to 35-56 MB on the 248k (Qwen3.5) and 262k (Gemma 4)
-vocabularies, and a token mask along a call costs under 1 ms, in every syntax
-(`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a tokenizer.json). A
-free Gemma 4 argument key may be any name, so the mask at its start checks the key-like tokens at
-run time: up to 30 ms.
+A schema may lead through 256 types and references inside one another (a recursive type counts once),
+and a property name of an object that admits other keys may have 256 bytes. A request beyond either
+answers HTTP 400.
+
+Twenty strict tools, each with length bounds of its own, compile in 0.9 to 1.5 s to 34-54 MB on the
+248k (Qwen3.5) and 262k (Gemma 4) vocabularies, and a token mask along a call costs under 1 ms, in
+every syntax (`ninferno_tool_grammar_budget_test` with `NINFERNO_GRAMMAR_TOKENIZER` naming a
+tokenizer.json). A free Gemma 4 argument key may be any name, so the mask at its start checks the
+key-like tokens at run time: up to 30 ms.
 
 `tools/smoke/serve_key_order.py` measures this against a running server: five optional fields
 asked for out of schema order, constrained and unconstrained, reporting the fields lost per run,
@@ -1162,8 +1208,14 @@ the share of responses in schema order and near-empty objects that stopped early
   on models whose chat template defines how to end thinking early (Qwen, Gemma 4;
   gpt-oss's template does not, and there the default is not applied, while a request's own budget
   is refused). Non-thinking requests receive no cap. It may coexist with `--no-thinking`, because
-  requests can explicitly enable thinking. Anthropic `thinking:{"type":"enabled","budget_tokens":N}`
-  overrides this default for that request. For example, add `--default-thinking-budget 512` to the
+  requests can explicitly enable thinking. A request's own budget overrides this default:
+  Anthropic `thinking:{"type":"enabled","budget_tokens":N}` (at least 1024, that API's minimum), and
+  on Chat Completions and Responses a positive `thinking_token_budget` (vLLM), `thinking_budget`
+  (Qwen's API), `thinking_budget_tokens` or `reasoning_budget_tokens` (llama.cpp); Chat Completions
+  also reads SGLang's `custom_params.thinking_budget` and `thinking.budget_tokens`. There `-1` means
+  none of the request's own, `0` is refused (turn thinking off instead), and different values
+  return `conflicting_template_option`. A `thinking_budget` in `chat_template_kwargs` is the
+  template's own parameter and caps nothing by itself. For example, add `--default-thinking-budget 512` to the
   startup command to cap model-origin thinking at 512 tokens for every thinking-enabled request.
   Where the prompt starts the thinking (Qwen), the cap counts from the first output token; where the
   model opens it itself (Gemma 4 writes `<|channel>thought`), it counts from the token after that
@@ -1254,6 +1306,9 @@ true, otherwise the finish-reason chunk.
   token is committed. Generation time starts at that first token and ends at the last committed
   output token. Generation speed therefore uses `max(predicted_n - 1, 0)` token intervals: the first
   token belongs to prompt latency and is not counted again as a decode interval.
+- `predicted_n` counts decoded tokens. The text that closes the thinking at its budget is committed
+  at once, without a decode: its tokens are in `usage.completion_tokens`, and `injected_n`, present
+  where there are any, counts them, so `predicted_n + injected_n` equals the usage.
 - Zero-token, one-token, zero-duration, and exact-cache-hit cases report finite zero rates rather
   than `NaN` or infinity.
 - Speculative requests additionally include terminal `draft_n` and `draft_n_accepted` when draft work
@@ -1403,6 +1458,10 @@ the four marker slots: when a request also carries the most explicit breakpoints
 explicit one is dropped, as for the last-content candidate. `prompt_cache_options.mode: "explicit"`
 never adds it. `--no-auto-system-shared-prefix` turns it off for both protocols.
 
+Requests sent at once that begin alike (an agent's subtasks) read the shared beginning once: the
+others wait while the first one is read, and a full cache then makes room for that beginning as it
+does for a client's own marker.
+
 ## 8. OpenAI Responses Core
 
 NInferno implements the typed-Item and semantic-event core of the OpenAI
@@ -1462,6 +1521,7 @@ response contains typed `output` Items.
 | `reasoning.summary` | omitted, `null`, or any string; every string requests the same fixed protocol placeholder without changing model execution, and the original value is echoed in the response |
 | `chat_template_kwargs` | template parameters as a JSON object; standard options merge with typed fields |
 | `preserve_thinking` | alias for `chat_template_kwargs.preserve_thinking`; conflicting values are rejected |
+| `thinking_token_budget`, `thinking_budget`, `thinking_budget_tokens`, `reasoning_budget_tokens` | extension: a cap on the thinking tokens, a positive integer or `-1` for none ([thinking controls](#thinking-controls)) |
 | `text.format` | omitted, `{"type":"text"}`, `{"type":"json_object"}` or `{"type":"json_schema", "name", "schema", ...}` (`name` required; strict or not), enforced as Chat Completions' `response_format` is ([constrained output](#constrained-output)); `client.responses.parse(text_format=...)` returns a Response whose `output_parsed` is the parsed object |
 | `tools` | direct function definitions or namespace groups containing function definitions; see [Function tools](#function-tools) |
 | `tool_choice` | `auto`, `none`, `required`, a named `{"type":"function","name"}` or `{"type":"custom","name"}`, or function-only `allowed_tools` with mode `auto` or `required`; `required` and a named tool are enforced by a constraint (an empty `allowed_tools` set leaves nothing to force); a namespaced selection carries both `namespace` and `name` |
@@ -1519,8 +1579,11 @@ media bytes must be immutable.
   content parts, multiple calls retain declaration order, and a reasoning-only turn is retained.
 - A `reasoning` Item between calls (a model that reasons before each parallel call) joins the turn.
   Its text follows the earlier reasoning, separated by a blank line, ahead of all the calls.
-- A user, system, developer, or `function_call_output` Item ends the group. An order that would
-  require rearranging assistant content fails with `invalid_assistant_history`.
+- An assistant message between a call and its result (LiteLLM's adapter sends a turn's calls before
+  its text) is the text of that turn, ahead of the calls. A user, system or developer message there
+  follows the results.
+- A user, system, developer, or `function_call_output` Item ends the group. Reasoning behind the
+  turn's message content or other reasoning fails with `invalid_assistant_history`.
 - Results are validated by `call_id` and reordered to call declaration order before prompt
   rendering. Unknown, duplicate, or unrepresentable partial result sets fail with
   `invalid_tool_history`.
@@ -1597,14 +1660,28 @@ They may also be grouped in a Responses namespace:
   `response.custom_tool_call_input.delta`/`.done`. `custom_tool_call` and `custom_tool_call_output`
   history Items are read back. `tool_choice` `{"type": "custom", "name"}` forces it. Its declared
   `format` (text, or a grammar with `syntax` and `definition`) is prompt metadata only.
-- Deferred loading, output schemas, and caller restrictions that exclude direct invocation are
-  rejected because their semantics cannot be honored.
+- Output schemas and caller restrictions that exclude direct invocation are rejected because their
+  semantics cannot be honored.
+- A `tool_search` tool with `execution: "client"` (Codex keeps most of its tools behind one) is served
+  as a function, and a call to it is answered as a `tool_search_call` Item. The tools of the
+  `tool_search_output` the client sends back join the request's `tools`. A tool with
+  `defer_loading: true` is offered only once such an Item has loaded it.
 - Tools may also arrive as `additional_tools` input Items (`{"type": "additional_tools", "tools":
   [...]}`, as Codex sends them). Their tools join the request's `tools`, in input order (sorted by
   name under `--tool-order sorted`), and the
   Item makes no message. A later Item may define a tool or namespace again. The latest definition
   replaces the earlier one where it stands, and a namespace keeps the description it was first
   declared with.
+
+**Agents and compaction (Codex).**
+
+- An `agent_message` Item is a user message with the text of its parts; `multi_agent_call` and
+  `multi_agent_call_output` are read as a call and its result. NInferno runs no agents itself.
+- A `compaction_trigger` as the last Item asks the model for a summary of the conversation. The answer
+  has the summary as a message and, when it is complete, as a `compaction` Item, whose
+  `encrypted_content` is that text and is **not encrypted**. A `compaction` Item in a later input
+  stands for the conversation it summarizes; one from another server cannot be read and is left out
+  with a note in the request log.
 
 ### Response object and usage
 
@@ -1614,7 +1691,8 @@ in `status`, and a typed `output` array. NInferno may emit:
 - a `reasoning` item containing raw `reasoning_text` (with a placeholder summary if
   `reasoning.summary` is requested);
 - an assistant `message` containing an `output_text` part;
-- one or more `function_call` Items.
+- one or more `function_call` Items (`custom_tool_call`, `tool_search_call` for those tools);
+- a `compaction` Item, when the input ended in a `compaction_trigger`.
 
 When `include:["reasoning.encrypted_content"]` is requested, reasoning Items also carry an
 `encrypted_content` equal to their raw `reasoning_text`. This field is **not encrypted** and
@@ -1775,8 +1853,9 @@ and Anthropic SSE.
 - Consecutive User or Assistant messages are joined without adding separators. Mid-conversation
   System messages retain their input position.
 - A final text-only Assistant message is an Assistant prefill: generation continues its existing
-  text instead of opening another turn. Assistant prefill cannot contain media, Thinking, or tool
-  calls and cannot start with Thinking enabled.
+  text instead of opening another turn, from exactly the text sent: white space at its ends counts,
+  also where the chat template trims a message. Assistant prefill cannot contain media, Thinking, or
+  tool calls and cannot start with Thinking enabled.
 - **Claude Code billing header.** Claude Code may place its attribution metadata in the first block
   of a top-level System array. If that block is a text block beginning exactly with
   `x-anthropic-billing-header:`, NInferno consumes the whole block before token counting, prompt
@@ -1823,8 +1902,14 @@ and Anthropic SSE.
 - `tool_choice` `auto`, `none`, `any`, and a named `tool` are executable. `any`, a named tool,
   `strict:true` arguments, and `disable_parallel_tool_use` attach a tool-call constraint that
   enforces them.
-- Rejected, because their loader or executor is absent: deferred tools, tools that exclude direct
-  model calls, Anthropic-provided/server tools, toolsets (MCP among them), and containers.
+- Tools may change inside the conversation. A `role: "system"` message can hold `tool_addition` blocks
+  (with a `tool_reference` to a declared tool, or a `tool_definition` that carries a new one) and
+  `tool_removal` blocks, and a `tool_reference` in a `tool_result` loads the tool it names, as Claude
+  Code's own tool search answers. A tool with `defer_loading: true` is offered to the model only once
+  one of these names it; the request log notes how many were not. The template renders one tool list
+  ahead of the messages, so a change of the list makes the next request read the conversation again.
+- Rejected, because their loader or executor is absent: tools that exclude direct model calls,
+  Anthropic-provided/server tools, toolsets (MCP among them), and containers.
 - `tool_result` preserves text/image order and marks `is_error:true` explicitly in the model prompt.
   For a visible Assistant tool-use turn, the next User turn must provide exactly one leading result
   for every declared ID. Valid results are matched by ID and normalized to call order. A history
@@ -1838,6 +1923,10 @@ and Anthropic SSE.
 - Request-level `cache_control` targets the last cacheable block. It merges with an explicit
   breakpoint at the same target and TTL, conflicts at the same target with a different TTL, and
   needs an available fifth slot when four different explicit targets already exist.
+- **Claude Code's auto mode** has each action checked by a request of its own, whose transcript grows
+  in front of a closing `</transcript>` block. That block gets a breakpoint before it when the last
+  User turn holds a `<transcript>` block as well and one of the four slots is free, so the next check
+  reads the new action and the instructions only. The prompt is unchanged.
 - TTL must be `5m` or `1h`. It is a protocol hint, not a wall-clock residency guarantee.
 - NInferno maps representable boundaries to exact prompt frontiers and ignores a legal but
   unrepresentable advisory boundary without changing the prompt. Reuse still requires exact rendered
@@ -1985,8 +2074,10 @@ contract.
 | `--max-pending-requests N` | additional requests allowed to wait for admission | `16` |
 | `--pending-timeout-ms N` | maximum preparation-plus-admission wait | `600000` |
 | `--prefill-chunk N` | text-prefill chunk; omitted, an MoE on a GPU generation with lab constants (Ada) takes the configuration choice's widest chunk (2048 or 4096 where the prompt fills it: an MoE's prefill grows with the tokens each expert takes) | `1024`; an MoE with `--max-concurrency 1` up to 4096 where the memory has room after the context ([automatic context selection](#automatic-context-selection)); halved down to 128 when needed; an explicit value is kept |
-| `--kv-lease-window N` | KV a request reserves past its prompt at admission, in output tokens (at least one speculative round); it extends the reservation as it decodes, releasing idle cached context when the pool is short. When a reservation still cannot grow, the request admitted last leaves its lane (recompute preemption, as in vLLM: the older requests keep running), its conversation cached like a cancelled one's, and queues again at the head to resume from its text once another request has finished, recomputing only what the cache lost; its stream does not break. Requests that cannot resume from their text (a media prompt, presence or frequency penalties, an output constraint; a thinking budget resumes where it was, never while its closing tokens are pending) wait instead, their KV kept and no request admitted meanwhile, while the others run and free pages; only when every running request waits does the one furthest into its answer end with its output limit. An agent client asking `max_tokens` 32000 no longer holds a whole context while it answers in a few hundred tokens. Where the pool does not bind it costs nothing measurable (RTX 4090, RTX 5090, A100: decode at 24K and C1/C4 within noise); `0` reserves the whole output budget | `4096` |
+| `--kv-lease-window N` | KV a request reserves past its prompt at admission, in output tokens (at least one speculative round); it extends the reservation as it decodes, releasing idle cached context when the pool is short. When a reservation still cannot grow, the request admitted last leaves its lane (recompute preemption, as in vLLM: the older requests keep running), its conversation cached like a cancelled one's, and queues again at the head to resume from its text once another request has finished, recomputing only what the cache lost; its stream does not break. Penalties, an output constraint and a thinking budget go on where they were (never while the closing tokens of a thought are pending). A request with a media prompt cannot resume and waits instead, its KV kept and no request admitted meanwhile, while the others run and free pages; only when every running request waits does the one admitted last end early, with `device_memory` as its reason in the request log and beside `finish_reason` `length` (`stop_reason` in Chat Completions, `incomplete_details.reason` in Responses; Messages: `model_context_window_exceeded`). An agent client asking `max_tokens` 32000 no longer holds a whole context while it answers in a few hundred tokens. Where the pool does not bind it costs nothing measurable (RTX 4090, RTX 5090, A100: decode at 24K and C1/C4 within noise); `0` reserves the whole output budget | `4096` |
+| `--ring-pages N` | Gemma 4 without shared keys (12B, 26B, 31B): pages of 64 tokens of the sliding layers' rings for each request and each cached state, in one pool for all of them, never less than one whole ring. A request has the pages of its text, up to a whole ring (17 for the 1,024-token window), so the pool may be smaller than all the rings together. Where it is short, cached states move to the Host or are dropped, a request's own last, then the request admitted last leaves its lane and resumes, as with `--kv-lease-window`; a request that cannot resume reserves the rings of its whole answer. Other models ignore it. `0`, or omitted: whole rings, and fewer where the context would be below 32,768 tokens beside a drafter or 16,384 without one ([automatic context selection](#automatic-context-selection)); the start log's `context | the sliding layers' rings` says what they hold | the plan's |
 | `--concurrent-prefill` | admit waiting requests while others prefill: the prefilling requests take chunks in turn (a later request's first token comes sooner, an earlier long prompt's later); output unchanged | off |
+| `--answer-share PERCENT` | what running answers keep of the GPU, `0..90`, once another request's prompt has been read beside them for half a second; its chunks then take about 150 ms at most. More of it makes the answers faster and that prompt's first token later; `0` gives the answers one round a chunk of the full width. Under `--concurrent-prefill` every request has an equal share instead | `20` |
 | `--kv-dtype auto\|bf16\|int8\|fp8\|nvfp4\|k8v4` | KV-cache storage; see below. `auto`: the [configuration choice](#the-plan-without-the-weights) for the model on this GPU (the family's codec where the GPU generation has no lab constants) | `auto` |
 | `--sliding-kv-dtype bf16\|fp8` | the sliding-window layers' rings (Gemma 4, the dense decoders that have them): `fp8` keeps E4M3 codes with an FP32 scale per row, about half the StateImage bytes ([FP8 keys and values](#fp8-keys-and-values)); a model without sliding-window layers refuses `fp8`. Omitted, the rings follow the KV cache: `fp8` under a narrower KV codec where the family's rings take it, else `bf16` | follows the KV cache |
 | `--state-dtype f32\|bf16\|f16` | the recurrent state of the Qwen 3.5/3.6/3.8 Gated DeltaNet layers: `bf16` and `f16` halve every state slot and cached state image (`f16` rounds eight times finer, within FP16's range); the recurrence still runs in FP32 and rounds the state to the storage when it stores it and at every 16-token chunk end of a prefill call, so a prefill cut on the chunk grid (a prefill chunk size, a cache capture or restore) leaves the bytes as they are. Omitted, the state is one step finer than the KV cache: `f32` under a `bf16` KV cache and under `--activations exact`, else `f16` (the startup's capacity line says which). One wide call and the same tokens one call each still round differently, so `--activations exact` refuses an explicit `bf16` or `f16`, as do the other families (Nemotron-H keeps its Mamba2 state in FP32). Measured on Qwen3.8 27B: a 16K stepwise decode with `f16` stays closest to FP32 prefill logits (KLD 0.0018, top-1 98.1 %; `bf16` 0.0052 / 97.0 %), and batched decode (C4, C8) is up to 5 % faster on consumer GPUs, flat on the A100 | `f16` (Qwen 3.5 fast), else `f32` |
@@ -1994,7 +2085,7 @@ contract.
 | `--rope-yarn-factor F` | Qwen 3.5/3.6: rotate with YaRN over the checkpoint's own context and admit `F` (`1..64`) times it. Other families refuse any other value. | `1` |
 | `--host-table auto\|device\|host\|disk` | Where a model's host table lives (Qwen4's 11-22 GB engram): `auto` places it in pinned host memory the GPU reads through PCIe; where this machine cannot pin the table now (#1373), in the artifact's file on the disk, its rows read a call at a time through a RAM row cache (`disk`); `device`; `host` (refused with `host_ram_short` when the RAM cannot pin it); `disk` (MTP or plain decode only: a DFlash round drafts inside the round, past the host's staging). On the disk a call's rows cost a few percent of decode (RTX 3090, Qwen4-35B-A3B UD-IQ3_XXS: -4.6 %); the outputs equal the RAM placement's. Other models have none. | `auto` |
 | `--host-table-cache PERCENT` | Under `--host-table disk`, the share of the table's rows the RAM row cache keeps (1-100; Qwen4: 0.35 GB a 3 %). | `3` |
-| `--expert-offload off\|auto\|MIB` | Keeps a MoE model's routed experts in host memory and the most used of them in a GPU cache (Qwen4, Gemma 4 MoE and Mistral 5 Nano models with GGUF or groupwise expert banks; Gemma 4 runs its experts through the generic expert Op, NVFP4 banks are refused, and `--expert-cpu` stays off for Gemma 4 (its GeGLU is not in the CPU pool); for any other model `--plan` and the start refuse it, before the weights load; probe stage): a call's missed experts are copied over PCIe into the cache (CLOCK replacement), a prefill call's into staging slots. `auto` gives the cache what the plan leaves free beside the cheapest plan that still holds a 32K-token request (or the asked context, when lower) at the asked chunk and concurrency; a number is the cache in MiB. A prefill chunk left automatic starts at 4096. Lets a model larger than the GPU run (Qwen4-35B-A3B UD-Q4_K_M on a 12 GB card: 64-99 tok/s) and trades a little speed for KV where it fits (RTX 3090: 237 vs 266 tok/s, 177K vs 52K tokens). Where the host cannot pin every routed layer's experts either, the last layers' experts stay in the model's file and each call reads the ones it misses from there (through the page cache; prefill-width calls read most of a layer), so the model still starts (Qwen4-35B-A3B UD-IQ3_XXS on an RTX 2080 Ti with 30 GB of RAM: 17 of 41 layers in the file, 30 tok/s at one request); such layers start with an empty cache, take no CPU experts and are not prestaged. | `off` |
+| `--expert-offload off\|auto\|MIB` | Keeps a MoE model's routed experts in host memory and the most used of them in a GPU cache (Qwen4, Qwen 3.5 and 3.6 MoE, Gemma 4 MoE, Mistral 5 Nano, Nemotron-H, Inkling 2 and gpt-oss models with GGUF, NVFP4, MXFP4 or groupwise expert banks; Gemma 4 runs its experts through the generic expert Op; an NVFP4 expert must be whole blocks of 32 rows; `--expert-cpu` stays off for Gemma 4, Inkling 2 and gpt-oss (their activations are not in the CPU pool) and for a file whose experts have their gate and up matrices in two formats; for any other model `--plan` and the start refuse it, before the weights load; probe stage): a call's missed experts are copied over PCIe into the cache (in place of the one the calls of the last tokens asked for least), a prefill call's into staging slots. `auto` gives the cache what the plan leaves free beside the cheapest plan that still holds a 32K-token request (or the asked context, when lower) at the asked chunk and concurrency; where that holds every expert, the model runs as without the option; a number is the cache in MiB. A prefill chunk left automatic starts at 4096; with `--max-concurrency 1` and a cache given in MiB it is up to 32768 where the memory beside the cache, the context and the cached states holds it, so that a long prompt copies the experts the cache lacks once (30,000 tokens: 1.6 to 3.4 times as fast). Where it does not hold it, and with `auto`, the cache lends its own memory to such a call for its time, as long as no other request decodes; an explicit `--prefill-chunk` is kept. Lets a model larger than the GPU run (Qwen4-35B-A3B UD-Q4_K_M on a 12 GB card: 64-99 tok/s) and trades a little speed for KV where it fits (RTX 3090: 237 vs 266 tok/s, 177K vs 52K tokens). Where the host cannot pin every routed layer's experts either, the last layers' experts stay in the model's file and each call reads the ones it misses from there (through the page cache; prefill-width calls read most of a layer), so the model still starts (Qwen4-35B-A3B UD-IQ3_XXS on an RTX 2080 Ti with 30 GB of RAM: 17 of 41 layers in the file, 30 tok/s at one request); such layers start with an empty cache, take no CPU experts and are not prestaged. | `off` |
 | `--expert-cpu on\|off` | Under `--expert-offload`, computes part of each call's missed experts (4 or more) on the CPU with ggml's dots instead of copying them; K-quant expert banks only (+9-17 % on 12-24 GB cards; IQ formats' CPU dots are slower than the copy). The CPU's dots quantize the activations their own way, which moves the output (Qwen4-35B-A3B UD-Q4_K_M on an RTX 3090, 4 GiB cache: mean KLD 0.0125 and 95.7 % top-1 agreement against every expert on the GPU, perplexity within 0.1 %), and which experts miss depends on what earlier requests left in the cache, so with it on the output is not reproducible across requests. | `off` |
 | `--no-cuda-graph` | disable CUDA Graph decode | graphs on |
 | `--decode-steps auto\|N` | ordinary decode steps per round, `1..32` ([decode round pacing](../cli.md#decode-round-pacing)) | `auto` |
@@ -2078,12 +2169,13 @@ not take at startup.
 | `--spec-select fixed\|thinking` | under `--spec auto`: one configuration for every request, or the profile's thinking/non-thinking default per request | by the profile's measurements |
 | `--spec-load LANES:DEPTH[:block\|drafts],...\|none` | bounds on speculation under decode load instead of the profile's `load` table, each optionally with the DFlash draft width of its launches | the profile's |
 | `--draft-width block\|drafts` | the DFlash draft width of every launch (`block`: every column the drafter was trained on; `drafts`: the anchor and the round's drafts); `--spec auto` drops a width its speculation does not run | `block` at one row, `drafts` from two |
-| `--spec-shared-floor F` | a request below its break-even floor keeps drafting while another request of its step drafts and it emits at least `F` tokens per round (`1` or less: it stops at its floor) | `1.4` |
+| `--spec-shared-floor F` | a request below its break-even floor keeps drafting while another request of its step drafts and it emits at least `F` tokens per round (every round emits one, so `1`: whatever it accepts; below `1`: it stops at its floor) | `1` |
 | `--draft-tokens N` | MTP `1..15`, up to the model's own MTP depth (Qwen 3.5 `5`, the Gemma 4 assistant `15`); DFlash/DFlash2 `1..15` | with `--spec mtp\|dflash\|dflash2`: the model's profile depth for that backend, else MTP `3`, DFlash/DFlash2 `7` |
 | `--drafter DRAFTER.ninferno` | drafter artifact | the model's |
 | `--lm-head-draft` | optimized proposal head | off |
 | `--ngram-draft-tokens N` | Copies from the context beside an MTP drafter (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4) or a DFlash2 one with side drafts: the tokens that followed an earlier occurrence of a request's last tokens are a second set of drafts, and a round verifies the likeliest of both. Where they promise more than the drafter's depth, a round of up to four requests verifies up to 15 of them, and where one request decodes and they promise much more, up to `N` (at most 63) of them alone, without the drafter: a file written again with a new name in it comes out two to five times as fast, a chat as fast as without. How far they are believed follows what the request's own copies did. The model decides every token as without them: under `--activations exact` the text is the same (behind DFlash2 there are none then), in the default mode a round of another width may settle a near tie otherwise. `0` turns them off; a nonzero value is refused where no round verifies them. | auto (`63` where rounds verify copies) |
 | `--ngram-min-match M` | Tokens that must recur before what followed them is a copy, at least 1. | `3` |
+| `--stop-chains auto\|off` | MTP chains that end where they stop being likely (Qwen 3.5/3.6/3.8, Qwen4, Gemma 4). Where one request decodes, the drafter goes on past the profile's depth, to 9 drafts or the model's deepest, while the chance it gives its own chain is high enough to pay for another draft, and ends sooner where it is not: plain text gets short chains, code and repeated structure long ones. The floor comes from the round's price on this card. The model decides every token as without it; in the default mode a round of another width may settle a near tie otherwise. `off`, an explicit `--draft-tokens`, several requests at once, and a request that names its own depth: chains as deep as the launch. | `auto` |
 | `--side-drafts auto\|off\|N` | The columns a round verifies behind an MTP or DFlash2 drafter (Qwen 3.5/3.6/3.8, Gemma 4 with MTP). They go to the likeliest places of the drafted chain and beside it, where the drafter's next choices stand; where the chain breaks at one the target agrees with, the round goes on from it. The model decides every token as without them, and sampled output keeps its distribution; in the default mode a round of another width may settle a near tie otherwise. `N`: that many columns more than the chain has drafts. `auto` takes as many as the round's price pays for at each depth and number of requests, none more for a mixture of experts. `off`, and any setting under `--activations exact`: the whole chain and nothing beside it. Other families refuse a nonzero `N`. A request with a token mask or a draft depth of its own verifies its chain. | `auto` |
 
 ### Generation defaults
@@ -2163,7 +2255,7 @@ Serve writes human-readable operational records to stderr as
 | Event | Contents |
 |---|---|
 | `server_start` | artifact path, architecture, public name, actual formats and prefill signature; the decision fingerprint (`decision`: fingerprint, manifest, taint and canonical text); the plan ladder's rung (`plan`: `rung`, `rungs`, `selected_rung`, `configured_rung`, `reserve`, `chosen` with the
-rung's `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `step`, `survival`,
+rung's `max_context`, `kv_tokens`, `cached_device_states`, `prefill_chunk`, `ring_tokens`, `step`, `survival`,
 `bytes` and `needed_bytes`, the device, weight and free bytes, the margins `base_margin_bytes`,
 `reserve_bytes` and `allowance_bytes`, `top_shortfall_bytes`, `next_shortfall_bytes`,
 `reserve_limited_context`, `reserve_limited_kv_tokens` and `advice`); resolved Engine and context-cache capacities, the decode pacing (`engine.decode_pacing`: `steps` as `auto` or an integer, `wait`, `cuda_sync`) and the maintainer options (`engine.maintainer`: `route_table`, `route_dir`, `dense_tune`, `moe_tune`, `tune_cache`, `debug_prefill_cuts`, `debug_poison`, `debug_poison_skip`, `artifact_io`, `drafter_registry`; [maintainer options](../maintainer/environment.md)), thinking/non-thinking sampler defaults plus process overrides, thinking-history and thinking-budget defaults, Device arenas, the optional non-additive Vision layout inside the unified workspace, Host State/KV capacity and occupancy, KV sizing ledger, CUDA Graph allowance, CUDA/GPU environment (GPU name, `gpu_pci_bus_id`, `gpu_uuid`; schema 33 added environment.gpu_pci_bus_id; schema 34 added decision.route_evidence; schema 35 added plan.configured_rung), and redacted argv |
@@ -2336,10 +2428,13 @@ or a shared prefix at the end of a message.
 
 Every round checks each request's final hidden state (the prompt's last position after prefill, each
 decode step's, and each verified column of a speculative round) for a NaN or an infinity. The check
-rides on the round's own synchronization.
+rides on the round's own synchronization. A state of the prompt that the context cache is to keep is
+checked the same way, at the last position read, also when the request ends while its prompt is read.
 
 - A request whose state is not finite fails alone with HTTP 500 and code `numerical_failure`. The
   batch's other requests go on.
+- The context cache keeps nothing of a prompt from the failure on, so the same prompt sent again is
+  computed again from the last state before it.
 - The message names the model, its architecture, its weight formats and the GPU class. A failure
   that repeats on the same prompt points at a kernel route of those weight formats on that GPU
   class, or at a damaged artifact.
@@ -2383,11 +2478,15 @@ about 95.7 % (2^(-1/16), less the rounding to whole pages) of the axis it moves:
 4. with a Host tier, the cached Device states step down to none (checkpoints are then captured to
    and restored from Host memory), before the pool where the context is asked for each slot
    (`--max-context`, `--max-context-cap`); without one, one per slot stays down to 8,192 tokens;
-5. the context steps down to 8,192 tokens (or the model's own, when smaller);
-6. a configured `--prefill-chunk` wider than 1024 halves down to 1024 at 8,192 tokens. That is
+5. on Gemma 4 without shared keys (12B, 26B, 31B), once the context would go below 32,768 tokens:
+   an omitted `--prefill-chunk` of the 12B or 31B goes to 512, which reads prompts as fast; then the
+   requests share fewer pages of the sliding layers' rings (`--ring-pages`), from 1,088 tokens each
+   down to 768, and down to 320 once the context is at 8,192;
+6. the context steps down to 8,192 tokens (or the model's own, when smaller);
+7. a configured `--prefill-chunk` wider than 1024 halves down to 1024 at 8,192 tokens. That is
    the floor quality: 8,192 tokens (or the asked `--max-context`), chunk 1024, a cached state per
    slot without a Host tier and none with one, the poorest plan served with the class reserve kept;
-7. survival rungs, below the floor quality and without the class reserve: on a card that has one,
+8. survival rungs, below the floor quality and without the class reserve: on a card that has one,
    first the floor quality itself, then the chunk halves down to 128 (a narrower chunk takes less
    workspace and, on a model with sliding-window layers such as Gemma 4, a smaller StateImage per
    state: window + chunk - 1 rows per layer), the remaining cached states go (down to one without
@@ -2474,6 +2573,11 @@ with the context it fits).
   the free memory and keeps the code of the kernels it launched, so `--plan` can read a little more
   free memory than the start, which may land a rung lower. When nothing fits, the advice is the
   refusal alone, and the exit code is 2.
+- Qwen's drafters read a short output head that the conversion makes by a token ranking, which is
+  installed beside the program (`share/ninferno/rankings`). A program copied alone does not find it:
+  its drafters read the model's full head, which lengthens every round. The start's log warns of it.
+  A plan says it below its `spec` line and as `plan.speculation.full_head` (the reason, else null);
+  `plan.speculation.ranking_found` is false then, and null where no conversion needs the ranking.
 
 Examples on a 16 GB card (RTX 5070 Ti, Linux, no display). "Measured start" is what a start fitted
 before the plan ladder; "Ladder" is the ladder's byte arithmetic (`tests/test_plan_ladder.cpp`):
@@ -2734,7 +2838,7 @@ change.
 | Field | Content |
 |---|---|
 | `estimate` | always `true` |
-| `model` | `source`, `kind` (`hub`, `gguf`, `checkpoint`, `artifact`), `architecture`, `family` (the artifact's model_type, `""` when no family serves it), `native_context`, `params`, `shape_known`, `weights_bytes`, `weights_basis`, `kv_bytes_per_token` (`bf16`, `int8`, `fp8`, `nvfp4`, `k8v4`), `window`, `builtin_mtp` |
+| `model` | `source`, `kind` (`hub`, `gguf`, `checkpoint`, `artifact`), `architecture`, `family` (the artifact's model_type, `""` when no family serves it), `native_context`, `params`, `shape_known`, `weights_bytes`, `weights_basis`, `own_facts` (whether the file's own tensors were read; else a round is priced from the registry's record of the model, and what a start keeps in host memory counts as the GPU's: a plan that does not fit may fit), `kv_bytes_per_token` (`bf16`, `int8`, `fp8`, `nvfp4`, `k8v4`), `window`, `builtin_mtp` |
 | `device` | `name`, `source` (`GPU n`, `named board ...`, `GPU (NVML)` where CUDA does not know the GPU), `total_bytes` (CUDA's totalGlobalMem, the server's own), `class_bytes`, `card_gb` (the memory as sold: the total rounded up to whole GiB), `compute_capability`, `pci_device_id`, `pci_subsystem_id` (only for a registered variant of the product id, named by `--plan-device` or read from the card: the board the plan priced), `wddm`, `display` (the kernel-run watchdog), `integrated`, `free_basis` (`measured` or `idle_card`), `free_bytes` (before the weights), `class_reserve_bytes` (the class reserve the selection keeps beside the free memory, for the growth of what Windows holds), `desktop_bytes` (the desktop's declared share an idle card's free memory lacks); `free_now_bytes` and `fits_now` beside a quant table built on the idle card of a live GPU |
 | `ask` | `context` (`"auto"` or tokens), `concurrency`, `kv_dtype` (`"auto"` or the codec), `spec` (`auto`, `none`, `mtp:3`, ...) |
 | `plan` | the plan of the chosen quantization (or of the model): PLAN with `ladder` |
@@ -2756,11 +2860,11 @@ PLAN:
 | `rung`, `rungs` | the selected rung (1 is the top; 0 when none) and the ladder's length |
 | `reserve`, `reserve_kept` | how the rung was admitted (`kept`, `soft`, `warm_up`) |
 | `context`, `pool_contexts`, `private_contexts` | the rung's context, the whole contexts its pool holds, and whether every stream has one of its own (`false`: the streams share one pool) |
-| `chosen` | the rung: `context`, `kv_tokens`, `cached_states`, `prefill_chunk`, `step`, `survival`, `bytes` (`kv`, `states`, `rings`, `workspace`, `graphs`, `fixed`, `total`, `workspace_basis`: `start: <what sized it>` where the family sizes it with a start's own capacity functions over the facts (Gemma 4 without vision, #302: "start: no speculative round" or "start: the MTP round at window W, R row(s)"), else `formula` or `formula: <why the query did not answer>`), `needed_bytes` |
+| `chosen` | the rung: `context`, `kv_tokens`, `cached_states`, `ring_tokens` (each request's in the sliding layers' rings where the requests share them, else 0), `prefill_chunk`, `step`, `survival`, `bytes` (`kv`, `states`, `rings`, `workspace`, `graphs`, `fixed`, `total`, `workspace_basis`: `start: <what sized it>` where the family sizes it with a start's own capacity functions over the facts (Gemma 4 without vision, #302: "start: no speculative round" or "start: the MTP round at window W, R row(s)"), else `formula` or `formula: <why the query did not answer>`), `needed_bytes` |
 | `description` | the rung in words |
 | `workspace_regions` | the chosen rung's text prefill arena region by region, where the family's planner records them (Qwen 3.5): `op` (`L03.gdn.output`, `output_head`, `sampling`), `offset` (from the prefill arena's base, not the whole workspace), `bytes`, `scratch` (an op's raw scratch, not a tensor); `[]` under the formula or when nothing fits |
 | `kv_dtype`, `state_dtype` | the codecs the plan resolved (`auto` resolved for the family and the card) |
-| `weights_bytes`, `free_bytes`, `free_after_weights_bytes`, `class_reserve_bytes`, `base_margin_bytes`, `allowance_bytes`, `context_ceiling` | the selection's inputs |
+| `weights_bytes`, `free_bytes`, `free_after_weights_bytes`, `head_bound_bytes`, `class_reserve_bytes`, `base_margin_bytes`, `allowance_bytes`, `context_ceiling` | the selection's inputs; `head_bound_bytes` is what a start puts beside a BF16 output head so that a speculative round leaves out most of its rows (0: nothing), already taken off `free_after_weights_bytes` |
 | `estimate_basis`, `estimate_reason` | `family_planner` (the rung bytes are the start planner's but the workspace) or `approximate` and why |
 | `reason`, `fits_instead` | when nothing fits: why, and `[{concurrency, context}]`, the longest automatic context each concurrency fits |
 | `reason_code`, `reason_params` | the reason as data: `""` (fits), `shape_unknown`, `weights_too_big` (`weights_bytes`, `free_bytes`), `smallest_plan_short` (`weights_bytes`, `needed_bytes`, `free_after_weights_bytes`, `short_bytes`, `context`, `concurrency`), `survival_only` (`context`, `reserve_bytes`), `activations_not_run` (the `--activations` mode pinned is one the model's family does not run: `fits` is false whatever the memory holds, and a start refuses it before any weight loads with the same words), `kv_not_run` (the same for a `--kv-dtype` the model does not take), `spec_not_run` (the same for an explicit `--spec` backend or depth the model's Engine family does not run, e.g. any `--spec` on Inkling 2, DFlash on Gemma 4, MTP deeper than 5 on Qwen), `expert_offload_not_run` (the same for `--expert-offload` on a model whose experts stay on the GPU) |
@@ -2789,7 +2893,7 @@ CHOICE:
 | `chunk_estimate` | with `carried_curve`: the chunk the carried curve predicts fastest on this board; an estimate for an A/B, the pick stays the default |
 | `kv_options` | every `--kv-dtype` codec as a start of this model takes it: `codec`, `allowed`, `why_code` (`""`, `family_codec`: the family keeps BF16 or FP8 only, `head_width`: the Qwen paged pool's layout takes another head width, `shape_unknown`), `why` (English), `slow_on_card` (FP8 codes widened in software: no E4M3 instructions below sm_89; the codec runs, slower). The engine's own rules; ninferno-ui's KV buttons are drawn from it |
 | `activations_allowed` | the `--activations` modes the model's family runs (`fast`, `exact`, and `int8` for Qwen), whatever is pinned: what ninferno-ui's selector offers |
-| `drafter_load_price`, `drafter_default`, `drafter_default_by_load` | each drafter option's price over the loads the server runs (its speed over plain decode's on DECISIONS 73's mix at 1, 2, 4, ... and `--max-concurrency` requests, every request held, each at its own load table; `null`: not priced), the drafter that stands where the worth does not decide the axis, and whether that is another than the profile's own (DECISIONS 117: at two streams or more, the best priced option) |
+| `drafter_load_price`, `drafter_default`, `drafter_default_by_load` | each drafter option's price over the loads the server runs (its speed over plain decode's on DECISIONS 73's mix at 1, 2, 4, ... and `--max-concurrency` requests, every request held, each at its own load table; `null`: not priced), the drafter that stands where the worth does not decide the axis, and whether that is another than the profile's own (DECISIONS 117, 334: the best priced option) |
 | `chosen` | `null` when nothing fits (or a pinned `--activations` mode the family does not run: `why` says so); else `quant` (the quantization it was made at), `chunk` (the widest prefill chunk), `kv`, `ring`, `state`, `activations`, `depth` and `decode_tok_s_at_depth` (its decode at the quant table's depth), `drafter_gain` with a drafter (`one_request`: the gain one request measured; `at_concurrency`: the gain counted at the task's concurrency; `bounded_depth` and `depth_measured` where the load table bounds the depth there; `plain_from_streams` where it decodes plainly; `joint_verify_scale` where a computed price supplies the gain (the round cost's, not a measured loaded gain): R_1 / R_C at the count that supplies it, which is the task's own streams or, when `joint_priced_at_streams` is present, that smaller count the gain is held from (the field is that entry's scale, never a blend; absent where no price is counted: a single stream, plain decode (`plain_from_streams` reached), an unmeasured drafter, a bounded depth the profile did not measure (at the task's streams, or at the smaller count that would supply the price), a price above 1 (it would raise the gain), a count with no price at or below it); `note` under load: priced, held from a smaller count, or a ceiling where the joint verify is not priced), `quality_authority` (whether the quantization's accuracy term may decide between quantizations: `direct` (its own files measured), `transfer`, `estimate` (shown only), `unknown`), and ESTIMATES |
 | `alternatives` | every other value of each axis with the others kept (and, under a pick moved by the resolution rule, the best worth once, under the first axis it differs on, its `value` naming each differing value joined by ` + `): `axis` (`kv`, `activations`, `drafter`, `chunk`, `state`, `ring`: the choice is made at one quantization, the quantization table's row), `value`, `why_code` (`no_fit`, `lower_worth`, `within_resolution` (it loses by no more than the smaller of its own comparison's width with the chosen (#618: the band of the wider of the two estimates' bases, the full `own` band where it decides, else that band's floor, so not the choice's `resolution` where the best worth is `transferred`) and the two's speed difference: indistinguishable, the point estimate decides; the one exception is the best worth passed over for a strictly more accurate candidate inside its comparison's width (or for one no slower and more accurate than such a candidate: the text says so), and any other candidate inside its band, with a positive `worth_delta`), `outside_resolution` (a higher worth than the chosen, but slower than the best worth by more than its comparison's width: the rule does not weigh it), `tie_context` (the same worth: the chosen keeps more context), `tie_order` (the same in every respect: the listing order), `default` (a gate is closed: the family's default, the default chunk or the speculation profile's drafter stands), `unmeasured` (a drafter's gain is not measured on this card: the profile's drafter stands), `coupled`: the ring and state follow the KV codec and the activations), `why_not` (English), `worth_delta`, and ESTIMATES |
 
@@ -2840,6 +2944,7 @@ SPEC:
 | `load`, `load_label`, `load_basis` | the profile's load table (`[{lanes, depth}]`, after the stand-in cap); `load_basis` is `measured` (the profile's own measured table), `facts` (derived from the card's facts and the measured gain), `literal` (a built-in table, or a table cut for a shallower or fallback depth it was not checked at) or `none` |
 | `depth_at_concurrency` | the depth a step of `--max-concurrency` lanes runs at |
 | `side_drafts` | the side drafts a launch gives each of its rows (`--side-drafts`), as `depth x rows: columns` (`5x1:10,5x2:4`); `none` without any |
+| `sure_chains` | the launches whose chains stop themselves (`--stop-chains`), as `rows:most drafts@floor` (`1:5@0.63`); `none` without any |
 | `side_price` | under `--spec auto`, what side drafts do to a round's price on this card: per configuration label and stream count, the price with 1, 2, ... of them a row over the chains' alone (`{"mtp:5": {"1": [1.004, 1.008, ...], ...}, ...}`). `side_drafts` takes the count whose rounds take the least time over the measured sections for it |
 | `fallbacks` | the start's order as tried: `[{step, label, fits, served, note}]`, `step` one of `profile`, `explicit`, `fit_fallback`, `shallower`, `head`, `plain`, `pool_head`, `pool_plain`; `served` marks the one the start ends on |
 | `notes` | the resolution's notes |
@@ -2961,7 +3066,7 @@ Compatible prefixes are reused for both text and multimodal histories unless the
 
 - Output-limit and context-capacity finishes map to `length` / `max_tokens`. Ordinary model or
   string stops map to `stop` / `end_turn`. A turn with tool calls reports `tool_calls` /
-  `tool_use`, unless the output was cut short (output limit, context capacity, a repetition loop):
+  `tool_use`, unless the output was cut short (output limit, context capacity, the device's memory, a repetition loop):
   then it reports `length` / `max_tokens` (`model_context_window_exceeded` for the context) and
   still carries the calls that were complete, as Responses does with `incomplete`. A client that
   runs calls only on `tool_calls` / `tool_use` thus does not run a cut turn's calls and can retry
@@ -2989,7 +3094,7 @@ Compatible prefixes are reused for both text and multimodal histories unless the
 | 400 | `media_budget_exceeded` | media preprocessing resource rejection |
 | 400 | `too_many_messages` | more than `--max-request-messages` |
 | 400 | `thinking_budget_capacity_insufficient` | no room for the early-close suffix |
-| 400 | `conflicting_template_option` | conflicting `enable_thinking` and effort |
+| 400 | `conflicting_template_option` | conflicting `enable_thinking` and effort, or thinking budgets |
 | 400 | `unknown_parameter` | unknown top-level Responses field |
 | 400 | `background_not_supported` | `POST /v1/responses/{id}/cancel` |
 | 400 | (no code; `param` names the field) | a sampling value out of range: `temperature` [0,2] (Chat, Responses) or [0,1] (Messages), `top_p` and `min_p` [0,1], `top_k` [0,64], penalties [-2,2] |

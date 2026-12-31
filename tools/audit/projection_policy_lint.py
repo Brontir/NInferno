@@ -24,12 +24,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SUFFIXES = {".h", ".cpp", ".cu", ".cuh"}
 OPS = ("linear", "linear_release_next", "linear_add", "linear_swiglu", "linear_geglu", "linear_pair",
-       "linear_relu2", "attn_input_proj", "gdn_input_proj", "gdn_input_proj_conv_snapshot")
+       "linear_relu2", "attn_input_proj", "gdn_input_proj", "gdn_input_proj_conv_snapshot",
+       "shared_gate")
 # Besides the ops, the generic path's own entry: `generic::run(call, policy, workspace, stream)`.
 CALL = re.compile(r"(?<![\w.>:])((?:\w+::)*)(" + "|".join(OPS) + r")\s*\(|(?<![\w.>])((?:\w+::)*generic::run)\s*\(")
 POLICY = re.compile(r"policy(?:_of)?(?:\((?:[^()]|\([^()]*\))*\))?$")
 PARAMETER = re.compile(r"^(?:const\s+)?(?:\w+::)*(?:Tensor|Weight|Call|WeightInput)\s*[&*]")
 
+NARROW = ("the BF16 schedule of the op's own plan, on the generic path at the widths where it is the "
+          "faster one (fp8_narrow_generic)")
 PAIR = ("a pair of the fixed Q4 and Q5 parents: its kernels compute BF16 activations, and "
         "prefill_a8_policy alone moves it to int8 inside a prefill")
 INVARIANT = "an A16 schedule of the op's own plan, on the generic path under the invariant profile"
@@ -57,6 +60,10 @@ ALLOW = {
         ("generic::run(call, LinearPolicy::A16Only,", INVARIANT),),
     "src/ops/gdn_input_proj/fp8/fp8_gdn_input_plan.cpp": (
         ("generic::run(call, LinearPolicy::A16Only,", INVARIANT),),
+    "src/ops/linear/fp8/fp8_dispatch.cpp": (
+        ("generic::run(generic::store_call(x, weight, out), LinearPolicy::A16Only,", NARROW),),
+    "src/ops/linear_swiglu/fp8/fp8_linear_swiglu_plan.cpp": (
+        ("generic::run(generic::swiglu_call(x, weight, out), LinearPolicy::A16Only,", NARROW),),
     "src/ops/linear_swiglu/nvfp4/nvfp4_linear_swiglu_plan.cpp": (
         ("linear(x, weight, destination, LinearPolicy::A16Only,",
          "the plan's A16 route, projected and then gated"),),
@@ -66,8 +73,8 @@ ALLOW = {
         ("linear(x, head, logits, LinearPolicy::A16Only,",
          "the best tokens of a head come from BF16 activations, as in its fused kernels"),),
     "src/ops/moe/moe.cpp": (
-        ("linear(x, w.shared_gate, gate, LinearPolicy::A16Only,",
-         "one row, the shared expert's gate: no time to win on it"),),
+        ("shared_gate(x, w.shared_gate, gate, arena, s)",
+         "the shared expert's single-row projection keeps BF16 activations on all schedules"),),
     "src/ops/wrapper/attn_input_proj.cpp": (
         ("attn_input_proj(x, query_key_weight, gate_value_weight,", PAIR),
         ("generic::run(call, invariant ? LinearPolicy::A16Only :", PAIR),

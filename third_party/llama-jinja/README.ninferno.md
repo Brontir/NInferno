@@ -33,6 +33,9 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   through untraced, and `src/text/jinja.cpp` hands its message on without the source name, so a
   template's refusal ("No user query found in messages.") reaches the client as written; genuine
   template errors keep the source name and the source-location trace.
+- Local: templates nested too deep are refused (400 levels and 10,000 tokens a tag in the parser,
+  3,000 statements inside one another at a render); a macro that calls itself without end took the
+  process down (#1782).
 - llama.cpp #29776 and #32396 (a scope holds what it sets and looks outward for the rest; a loop
   opens one for its filter only where it has a filter) and #32023 (a value is as large as its kind
   needs, literals and names are made once, a lookup copies no builtin table), ported by hand. Here a
@@ -44,3 +47,6 @@ Adopted and local fixes, each pinned by `tests/text/test_jinja.cpp`:
   tests that name nothing of the loop, as nothing can change behind it. Templates look for something
   among all messages so, once for each of them, and jinja has no `break`: Gemma 4's took 20 times
   as long for 301 messages (`for_statement::over`).
+- Local: a float prints as Python's `repr` and `json.dumps` write it (`python_float` in `json.cpp`;
+  `tests/text/python_float_cases.inc` is a table made with Python). nlohmann's writer gives some
+  decimals 17 digits (0.37747) and changes to an exponent at 1e15 and not at 1e16.

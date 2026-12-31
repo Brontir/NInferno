@@ -5,6 +5,7 @@
 #include "core/ascii.h"
 #include "core/hub_revision.h"
 #include "core/sha256.h"
+#include "core/weight_view.h"
 #include "spec/artifact_round_facts.h"
 #include "spec/engine_support.h"
 #include "spec/fingerprint.h"
@@ -988,8 +989,8 @@ ProposalRows artifact_proposal_rows(const artifact::Directory& dir) {
     if (text == dir.components.end() || !text->second.proposal) { return out; }
     const auto& proposal = *text->second.proposal;
     // A drafter's own prefix is read only where the head's layout has row views (core/weight_view
-    // weight_row_prefix: none for row- or block-scaled FP8 and NVFP4's swizzled scales); elsewhere
-    // it reads all the rows.
+    // weight_layout_has_rows: none for row- or block-scaled FP8 and NVFP4's swizzled scales);
+    // elsewhere it reads all the rows.
     bool prefixes = true;
     if (const auto b = dir.bindings.find("proposal/head"); b != dir.bindings.end()) {
         for (const auto& part : b->second.parts) {
@@ -997,10 +998,7 @@ ProposalRows artifact_proposal_rows(const artifact::Directory& dir) {
             if (tensor == nullptr) { continue; }
             out.q4            = tensor->format == artifact::format_name(QType::Q4_G64_FP16);
             const auto layout = artifact::parse_layout(tensor->layout);
-            if (layout == QuantLayout::RowScale || layout == QuantLayout::BlockScaleK16M128x4 ||
-                layout == QuantLayout::BlockScale128F32) {
-                prefixes = false;
-            }
+            prefixes          = prefixes && weight_layout_has_rows(layout);
         }
     }
     // The drafters the head takes the final hidden states of (product proposal_head_drafters).

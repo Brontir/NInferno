@@ -5,6 +5,7 @@
 #include "models/qwen3_5/frontend/resources.h"
 
 #include "models/qwen3_5/frontend/chat_template.h"
+#include "models/qwen3_5/frontend/conversation_dates.h"
 #include "models/qwen3_5/frontend/digest.h"
 #include "models/qwen3_5/frontend/media_cache.h"
 #include "models/qwen3_5/frontend/processor.h"
@@ -416,6 +417,25 @@ bool throws_context_length(Callable&& callable) {
         return error.kind() == ninferno::RequestErrorKind::ContextLengthExceeded;
     }
     return false;
+}
+
+// generation_config.json's suppress_tokens: each public id once, nothing of a list that is none.
+int test_suppressed_tokens() {
+    using ninferno::models::qwen3_5::suppressed_tokens;
+    using Ids    = std::vector<ninferno::TokenId>;
+    int failures = 0;
+    failures += check(suppressed_tokens(R"({"suppress_tokens": [258883, 258882]})", 262144) ==
+                          Ids{258883, 258882},
+                      "Gemma 4 12B's suppressed tokens were not read");
+    failures += check(suppressed_tokens(R"({"suppress_tokens": [7, -1, 7, 100, "8", 9.5, 99]})",
+                                        100) == Ids{7, 99},
+                      "a suppressed token outside the public ones, or none at all, was kept");
+    for (const char* json : {R"({"suppress_tokens": null})", R"({"suppress_tokens": 5})",
+                             R"({"eos_token_id": 1})", "[]", ""}) {
+        failures += check(suppressed_tokens(json, 100).empty(),
+                          (std::string("suppressed tokens out of ") + json).c_str());
+    }
+    return failures;
 }
 
 // generation_config.json sampling: Gemma 4 recommends top_k 64, the sampler's whole exact domain;
@@ -919,6 +939,38 @@ int test_kept_runs() {
     return failures;
 }
 
+// A prompt carries its numbered listings once more without the numbers, for the copies of its
+// answer, and so does one that goes on from it.
+int test_copy_hints() {
+    const auto prompt = [](std::string text) {
+        ninferno::PromptInput input;
+        ninferno::ChatMessage message;
+        message.role = ninferno::ChatRole::User;
+        message.parts.push_back(ninferno::MessagePart{
+            .kind = ninferno::MessagePartKind::Text, .text = std::move(text), .media = {}});
+        input.messages.push_back(std::move(message));
+        return input;
+    };
+    const Frontend frontend = make_frontend(resources(), false);
+    const auto listing =
+        frontend.prepare(prompt("Read:\n     1\tint a;\n     2\t\n     3\t  b();\nDone."));
+    const auto plain                    = frontend.prepare(prompt("Read:\nint a;\n\n  b();\n"));
+    std::vector<ninferno::TokenId> bare = frontend.tokenize_text("int a;\n\n  b();\n");
+    bare.push_back(-1);
+    const auto& hints = FrontendFactory::inspect(listing).copy_hints;
+    int failures      = check(hints.listings == bare, "a listing is not kept without its numbers");
+    failures += check(FrontendFactory::inspect(Frontend::continued(listing, std::vector{11}))
+                              .copy_hints.listings == bare,
+                      "a prompt that goes on loses its listings");
+    failures += check(FrontendFactory::inspect(plain).copy_hints.listings.empty(),
+                      "a text without numbers is a listing");
+    const auto digits = frontend.tokenize_text("0123456789");
+    failures += check(hints.digits.has_value() == (digits.size() == 10) &&
+                          (!hints.digits || std::ranges::equal(*hints.digits, digits)),
+                      "the digits' tokens");
+    return failures;
+}
+
 int test_prompt_continuation() {
     ninferno::PromptInput input;
     ninferno::ChatMessage message;
@@ -1342,6 +1394,27 @@ int test_assistant_continuation() {
                   std::none_of(encoded.input_ids.begin(), encoded.input_ids.end(),
                                [](int id) { return id == 248068 || id == 248056; }),
               "assistant continuation reinterpreted literal controls");
+
+    // The model goes on from exactly the client's text, whatever the template trims of it.
+    const fi::CompiledChatTemplate templates[]{
+        fi::CompiledChatTemplate::resolve(thinking_toggle_template_source()),
+        fi::CompiledChatTemplate::resolve(reasoning_effort_template_source()),
+        fi::CompiledChatTemplate::resolve(
+            "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content.rstrip() }}<|im_end|>\n"
+            "{% endfor %}")};
+    for (const char* prefill : {"offset = 20\n    ", "\n  x", "a\u3000", " <|im_end|> ", "plain"}) {
+        for (const auto& compiled : templates) {
+            const auto open =
+                compiled.render({chat_message(ninferno::ChatRole::User, "question"),
+                                 chat_message(ninferno::ChatRole::Assistant, prefill)},
+                                options);
+            failures += check(open.text.ends_with("<|im_start|>assistant\n" + std::string(prefill)),
+                              "assistant continuation changed the client's white space");
+            const auto ids = fi::encode_rendered_chat(fixture_tokenizer(), open).input_ids;
+            failures += check(std::count(ids.begin(), ids.end(), 248046) == 1,
+                              "assistant continuation read the client's text as a control token");
+        }
+    }
     return failures;
 }
 
@@ -2732,6 +2805,58 @@ int test_none_ends_at_structural_tokens() {
     return failures;
 }
 
+// A call that is sent as it is written, from tokens of one byte each: every part is whole
+// characters, though the tokens cut them everywhere, and a stop string may hold some back.
+int test_written_call_in_whole_characters() {
+    const Frontend frontend = make_frontend(resources_with_opener(), false);
+    ninferno::PromptInput input;
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "hi"});
+    input.messages.push_back(std::move(message));
+    input.options.continuation    = ninferno::PromptContinuationMode::NewAssistantTurn;
+    input.options.enable_thinking = false;
+    input.options.tool_jsons.push_back(
+        R"({"type":"function","function":{"name":"write","parameters":{"type":"object",)"
+        R"("properties":{"text":{"type":"string"}},"required":["text"]}}})");
+    const auto prompt = frontend.prepare(std::move(input));
+    std::string value;
+    for (int i = 0; i < 40; ++i) {
+        value += "\xD0\x9F\xD1\x80\xD0\xB8 \xE4\xB8\x96\xE7\x95\x8C "
+                 "\xF0\x9F\x99\x82\xF0\x9F\x91\xA9 <b>\n";
+    }
+    const std::string text = "<tool_call>\n<function=write>\n<parameter=text>\n" + value +
+                             "\n</parameter>\n</function>\n</tool_call>";
+    int failures = 0;
+    for (const bool held : {false, true}) {
+        ninferno::StopPolicy stop;
+        // Begins as the value's words do, two characters and the first byte of a third.
+        if (held) { stop.strings = {{.text = "\xD0\x9F\xD1\x80\xD0\xB0"}}; }
+        for (const std::size_t round : {1U, 2U, 3U, 5U, 7U}) {
+            auto session = frontend.make_output_session(prompt, stop);
+            std::string sent;
+            for (std::size_t at = 0; at < text.size(); at += round) {
+                std::vector<ninferno::TokenId> tokens;
+                for (const char byte : text.substr(at, round)) {
+                    tokens.push_back(fixture_byte_token(static_cast<std::uint8_t>(byte)));
+                }
+                (void)session.preview_model(tokens, 1U << 20U, ninferno::FinishReason::OutputLimit);
+                const PublishedOutput output = session.commit_preview();
+                if (!output.tool_call) { continue; }
+                // Throws on a part of a character.
+                (void)ninferno::text::unicode_internal::utf8_codepoints(output.tool_call->arguments,
+                                                                        "a call's part");
+                sent += output.tool_call->arguments;
+            }
+            const std::string whole = nlohmann::json{{"text", value}}.dump();
+            // All but the closing quote and brace.
+            failures += check(sent == whole.substr(0, whole.size() - 2U),
+                              ("a call of whole characters was sent as: " + sent).c_str());
+        }
+    }
+    return failures;
+}
+
 // The Gemma 4 head-token path end to end: <|channel> is the special token of the reasoning opener
 // "<|channel>thought". Thinking off, a first <|channel> is markup where the answer begins and ends
 // the turn; thinking on, it opens the model's reasoning, and one after the reasoning ends the turn.
@@ -2868,6 +2993,110 @@ int test_harmony_analysis_ending_in_a_quotation() {
     }
     return check(reasoning == "Answer with \"joey.\"" && content == "A joey.",
                  "an analysis ending in a quotation kept the answer");
+}
+
+// A template's date is the day the conversation began: past midnight the prompt keeps its prefix.
+int test_conversation_dates() {
+    constexpr std::time_t kDay = 24 * 60 * 60;
+    const auto clock           = fi::CompiledChatTemplate::resolve(
+        "Today is {{ strftime_now('%Y-%m-%d') }}."
+                  "{%- for m in messages -%}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n"
+                  "{%- endfor -%}{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}");
+    fi::ConversationDates dates;
+    const auto rendered = [&](const std::vector<fi::ChatMessage>& messages, std::time_t now) {
+        return clock.render(messages, {.timestamp = dates.began(messages, now)}).text;
+    };
+    std::vector<fi::ChatMessage> talk{chat_message(ninferno::ChatRole::System, "be brief"),
+                                      chat_message(ninferno::ChatRole::User, "hi")};
+    const std::vector<fi::ChatMessage> opening = talk;
+    const std::string first                    = rendered(talk, 10 * kDay);
+    talk.push_back(chat_message(ninferno::ChatRole::Assistant, "hello"));
+    talk.push_back(chat_message(ninferno::ChatRole::User, "more"));
+    int failures = check(rendered(talk, 11 * kDay).starts_with(first),
+                         "the date changed inside a conversation");
+    failures += check(!rendered(opening, 12 * kDay).starts_with(first),
+                      "a new conversation got the date of an older one");
+    talk[1] = chat_message(ninferno::ChatRole::User, "another");
+    failures += check(dates.began(talk, 13 * kDay) == 13 * kDay &&
+                          dates.began(talk, 14 * kDay) == 13 * kDay,
+                      "a conversation first seen in its middle has no date of its own");
+    return failures;
+}
+
+// Muse Glimmer 1.5 addresses what it tells the user between its calls "to=commentary" and its
+// answer "to=user", a message each: the text reaches the client without their headers, and the
+// calls between them stay calls.
+int test_commentary_messages() {
+    FrontendResources source = resources(
+        "{%- for m in messages -%}<|start|>{{ m.role }}<|message|>{{ m.content }}<|eot|>"
+        "{%- endfor -%}{%- if false -%}<|start|>assistant to=self<|message|>r<|eom|>"
+        "<atem:function_calls><atem:invoke name=\"f\"></atem:invoke></atem:function_calls>"
+        "{%- endif -%}{%- if add_generation_prompt -%}<|start|>assistant{%- endif -%}");
+    nlohmann::json tokenizer_json = nlohmann::json::parse(source.tokenizer_json);
+    nlohmann::json config         = nlohmann::json::parse(source.tokenizer_config_json);
+    const std::array<std::pair<int, const char*>, 4> specials{
+        {{100, "<|start|>"}, {101, "<|message|>"}, {102, "<|eom|>"}, {103, "<|eot|>"}}};
+    for (const auto& [id, content] : specials) {
+        tokenizer_json["added_tokens"].push_back(added(id, content, true));
+        config["added_tokens_decoder"][std::to_string(id)] = decoder_added(content, true);
+    }
+    source.tokenizer_json         = tokenizer_json.dump();
+    source.tokenizer_config_json  = config.dump();
+    source.generation_config_json = R"({"eos_token_id":[103]})";
+    const Frontend frontend       = make_frontend(source, false);
+
+    ninferno::ChatMessage message;
+    message.role = ninferno::ChatRole::User;
+    message.parts.push_back({.text = "hi"});
+    ninferno::PromptInput input;
+    input.messages.push_back(std::move(message));
+    input.options.continuation = ninferno::PromptContinuationMode::NewAssistantTurn;
+    input.options.tool_jsons.push_back(
+        R"({"type":"function","function":{"name":"run","parameters":{"type":"object",)"
+        R"("properties":{"command":{"type":"string"}},"required":["command"]}}})");
+    const auto prompt = frontend.prepare(std::move(input));
+
+    const auto call = [](const std::string& command) {
+        return "<|start|>assistant to=run<|message|><atem:function_calls>\n<atem:invoke "
+               "name=\"run\">\n<atem:parameter name=\"command\">" +
+               command + "</atem:parameter>\n</atem:invoke>\n</atem:function_calls>";
+    };
+
+    struct Case {
+        std::string output;
+        std::string reasoning;
+        std::string content;
+        std::size_t calls;
+    };
+
+    int failures = 0;
+    for (const Case& item : std::vector<Case>{
+             {" to=commentary<|message|>I look.<|eom|>" + call("ls"), "", "I look.", 1},
+             {" to=self<|message|>Plan.<|eom|><|start|>assistant to=commentary<|message|>I look."
+              "<|eom|>" +
+                  call("ls") +
+                  "<|eom|><|start|>assistant to=commentary<|message|>And build.<|eom|>" +
+                  call("make"),
+              "Plan.", "I look.\nAnd build.", 2},
+             {" to=commentary<|message|>One.<|eom|><|start|>assistant to=user<|message|>Two.", "",
+              "One.\n\nTwo.", 0},
+             {" to=commentary<|message|>One.<|eom|>", "", "One.", 0},
+             {" to=commentary<|message|>One.<|eom|><|start|>assistant to=us", "", "One.", 0}}) {
+        auto session =
+            frontend.make_output_session(prompt, frontend.default_stop_policy(), {}, {}, true);
+        std::string reasoning, content;
+        for (const int id : frontend.tokenize_text(item.output + "<|eot|>")) {
+            (void)session.preview_model(std::array<ninferno::TokenId, 1>{id}, 4096U,
+                                        ninferno::FinishReason::OutputLimit);
+            const auto part = session.commit_preview();
+            reasoning += channel_text(part, ninferno::OutputChannel::Reasoning);
+            content += channel_text(part, ninferno::OutputChannel::Content);
+        }
+        failures += check(reasoning == item.reasoning && content == item.content &&
+                              session.take_tool_calls().size() == item.calls,
+                          ("commentary: " + item.output + " gave: " + content).c_str());
+    }
+    return failures;
 }
 
 // tool_choice none on harmony (#578): the prompt carries the header steer (the harmony refusal
@@ -3390,8 +3619,8 @@ int test_tool_call_in_unclosed_reasoning() {
 
 // A reasoning close the model quotes while thinking (code or prose about the format) stays
 // reasoning when the session reads quoted closes as text (requests without an output constraint):
-// a close right after a quote mark or backtick ends the reasoning only when a line break follows it
-// or the output ends there. Tokens arrive one at a time, so a quoted close is held
+// a close right after an opening quote mark or backtick ends the reasoning only when a line break
+// follows it or the output ends there. Tokens arrive one at a time, so a quoted close is held
 // across rounds until its next byte.
 int test_quoted_reasoning_close(const Frontend& frontend) {
     ninferno::ChatMessage message;
@@ -3439,6 +3668,29 @@ int test_quoted_reasoning_close(const Frontend& frontend) {
     failures +=
         check(line_break.second == "the answer",
               "a close after a quote mark and before a line break did not end the reasoning");
+    // A quote that ends a quotation, or a code fence, ends the thinking with it: the answer that
+    // follows on the same line was all lost to the reasoning. What follows tells for a quote that
+    // may do either.
+    for (const auto& [reasoning, answer] :
+         std::vector<std::pair<std::string, std::string>>{{"The answer is \"only.\"", "2"},
+                                                          {"So call `foo();`", "Call it."},
+                                                          {"```\nx\n```", "`x` it is."},
+                                                          {"It is \"four\"", "4"},
+                                                          {"the dogs'", "Dogs."},
+                                                          {"\u7b54\u6848\u662f'\u56db'", "4"}}) {
+        const auto split = run(reasoning + "</think>" + answer, true, false);
+        failures +=
+            check(split.first == reasoning && split.second == answer,
+                  ("a closing quote kept the answer in the reasoning: " + reasoning).c_str());
+    }
+    for (const std::string& quoting :
+         {std::string("split(r\"</think>\")"), std::string("[\"a\",\"</think>\"]"),
+          std::string("``</think>`` too"), std::string("('</think>')"),
+          std::string("say \\\"</think>\\\" there")}) {
+        const auto split = run(quoting + " more\n</think>\n\nDone.", true, false);
+        failures += check(split.first.starts_with(quoting + " more") && split.second == "Done.",
+                          ("a quoted close ended the reasoning: " + quoting).c_str());
+    }
     const auto at_end = run("It ends with \"</think>", true, true);
     failures += check(at_end.first == "It ends with \"" && at_end.second.empty(),
                       "a quoted close that ended the output did not end the reasoning");
@@ -4000,6 +4252,27 @@ int test_thinking_budget_control(const Frontend& frontend) {
                       "total capacity did not take priority at the thinking boundary");
     (void)limit_session.commit_preview();
 
+    // An answer that the device's memory cut has no room for the control any more: the thinking
+    // goes on to its end.
+    auto cut_prompt      = thinking_prompt(frontend);
+    auto cut_session     = frontend.make_output_session(cut_prompt, {}, {},
+                                                        ninferno::ThinkingControlOptions{.budget = 1});
+    const auto at_budget = cut_session.preview_model(std::array<ninferno::TokenId, 1>{0}, 2,
+                                                     ninferno::FinishReason::DeviceMemory);
+    failures += check(!at_budget.finished() &&
+                          at_budget.continuation == ninferno::runtime::ContinuationAction::Decode,
+                      "a cut answer was asked for a control it has no room for");
+    (void)cut_session.commit_preview();
+    failures += check(cut_session.pending_control_tokens().empty() &&
+                          cut_session.model_token_budget_remaining(1) == 1,
+                      "a cut answer cannot think on to its end");
+    failures += check(cut_session
+                              .preview_model(std::array<ninferno::TokenId, 1>{0}, 1,
+                                             ninferno::FinishReason::DeviceMemory)
+                              .finish_reason == ninferno::FinishReason::DeviceMemory,
+                      "a cut answer does not say what ended it");
+    (void)cut_session.commit_preview();
+
     auto raw_prompt = thinking_prompt(frontend);
     auto raw_session =
         frontend.make_output_session(raw_prompt, {}, ninferno::OutputOptions{.raw = true},
@@ -4501,6 +4774,7 @@ int main() {
     const Frontend frontend       = make_frontend(owned);
     int failures                  = 0;
     failures += test_generation_config_sampling();
+    failures += test_suppressed_tokens();
     failures += test_tokenizer_shared_for_the_same_files(owned);
     failures += test_hf_tokenizer_shared_for_the_same_files();
     failures += test_declared_frontend_semantics();
@@ -4515,6 +4789,7 @@ int main() {
     failures += test_overflow_check_only();
     failures += test_kept_runs();
     failures += test_context_capacity_guard();
+    failures += test_copy_hints();
     failures += test_prompt_continuation();
     failures += test_developer_renders_as_system();
     failures += test_selected_template_instruction_prefix();
@@ -4541,9 +4816,12 @@ int main() {
     failures += test_disabled_tool_calls_keep_the_prompt();
     failures += test_disabled_tool_calls_ban_the_opener();
     failures += test_none_ends_at_structural_tokens();
+    failures += test_written_call_in_whole_characters();
     failures += test_none_drop_tools_keeps_the_contract();
     failures += test_steering_after_tool_result_keeps_the_prefix();
     failures += test_none_gemma_channel_head_token();
+    failures += test_commentary_messages();
+    failures += test_conversation_dates();
     failures += test_harmony_analysis_ending_in_a_quotation();
     failures += test_none_harmony_header_steer();
     failures += test_explicit_leading_instruction_cache_boundary();

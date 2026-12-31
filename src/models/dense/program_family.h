@@ -9,8 +9,8 @@
 // With a DFlash drafter (the published block-diffusion assistant of a dense target, loaded as its
 // own artifact) the family also runs the DFlash speculative backend: the target's forward taps the
 // drafter's feature layers, the drafter keeps its own keys and values in fixed cyclic rings of
-// each sequence's state image, and models/dense/dflash.cpp drafts a whole block per round and
-// verifies it through the target.
+// each sequence's state image, and models/speculation/block_rounds.h drafts a whole block per round
+// and verifies it through the target.
 
 #include "core/device.h"
 #include "models/dense/model.h"
@@ -34,7 +34,8 @@ namespace ninferno::models::dense {
 [[nodiscard]] std::unique_ptr<const qwen3_5::detail::ModelExecution>
 make_program_execution(const Model& model, const speculation::DFlashDrafter* drafter,
                        DeviceContext& device, std::int32_t public_tokens,
-                       ActivationMode activations, EnginePurpose purpose);
+                       std::vector<TokenId> suppressed_tokens, ActivationMode activations,
+                       EnginePurpose purpose);
 
 // The shape of the persistent state the dense decoder `config` lays out
 // (models/qwen3_5/program/planning/sequence_bytes.h, plan_persistent_layout): with a DFlash

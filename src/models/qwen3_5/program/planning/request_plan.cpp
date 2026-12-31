@@ -135,8 +135,10 @@ detail::PhysicalDeviceResources
 convertible_source_resources(detail::PhysicalDeviceResources active,
                              detail::PhysicalDeviceResources source) noexcept {
     return detail::PhysicalDeviceResources{
-        .active_lanes     = 0,
-        .state_slots      = std::min(active.state_slots, source.state_slots),
+        .active_lanes = 0,
+        .images       = detail::DeviceImages::both(
+            active.images, source.images,
+            [](std::uint32_t left, std::uint32_t right) { return std::min(left, right); }),
         .main_kv_pages    = std::min(active.main_kv_pages, source.main_kv_pages),
         .backend_kv_pages = std::min(active.backend_kv_pages, source.backend_kv_pages),
     };
@@ -146,9 +148,9 @@ detail::PhysicalDeviceResources
 additional_resources(detail::PhysicalDeviceResources active,
                      detail::PhysicalDeviceResources converted) noexcept {
     return detail::PhysicalDeviceResources{
-        .active_lanes     = active.active_lanes,
-        .state_slots      = active.state_slots - converted.state_slots,
-        .main_kv_pages    = active.main_kv_pages - converted.main_kv_pages,
+        .active_lanes  = active.active_lanes,
+        .images        = detail::DeviceImages::both(active.images, converted.images, std::minus{}),
+        .main_kv_pages = active.main_kv_pages - converted.main_kv_pages,
         .backend_kv_pages = active.backend_kv_pages - converted.backend_kv_pages,
     };
 }
@@ -161,8 +163,11 @@ detail::PhysicalResources positive_difference(detail::PhysicalResources value,
             {
                 .active_lanes = static_cast<std::uint32_t>(
                     subtract(value.device.active_lanes, removed.device.active_lanes)),
-                .state_slots = static_cast<std::uint32_t>(
-                    subtract(value.device.state_slots, removed.device.state_slots)),
+                .images = detail::DeviceImages::both(value.device.images, removed.device.images,
+                                                     [&](std::uint32_t left, std::uint32_t right) {
+                                                         return static_cast<std::uint32_t>(
+                                                             subtract(left, right));
+                                                     }),
                 .main_kv_pages = static_cast<std::uint32_t>(
                     subtract(value.device.main_kv_pages, removed.device.main_kv_pages)),
                 .backend_kv_pages = static_cast<std::uint32_t>(
@@ -234,6 +239,7 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
         }
     }
     base->logit_bias = options.sampling.logit_bias;
+    base->answered_tokens = options.answered_tokens;
     base->speculation = RequestSpeculationPlan{.draft_depth      = default_draft_depth,
                                                .acceptance_floor = watchdog_policy.floor_tokens_per_round,
                                                .step_down        = default_step_down};
@@ -283,9 +289,23 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
     } else if (is_masked_draft_backend(speculative_backend)) {
         base->backend_kv_page_entitlement = paged_kv_pages(reserved_context_tokens);
     }
+    // The sliding rings hold the text's last positions, one reservation for the whole answer: a
+    // window of it is all they ever hold. Where the images share a pool of ring pages, the lease
+    // window would take a whole ring for a question of a few hundred tokens, so a request starts on
+    // its prompt's and takes more as it decodes. One that cannot leave its lane still reserves for
+    // the whole answer: it would end where its rings do.
+    const bool grows_rings =
+        kv_lease_window != 0 && options.resumable && state_store->shares_rings();
+    const std::uint32_t ring_output =
+        grows_rings
+            ? std::min<std::uint32_t>(base->summary.effective_output_tokens, kPagedKVPageSize)
+            : base->summary.effective_output_tokens;
+    base->ring_page_entitlement =
+        ring_lease_pages(static_cast<std::uint32_t>(std::min<std::uint64_t>(
+            capacity, std::uint64_t{base->summary.prompt_tokens} + ring_output)));
     detail::PhysicalDeviceResources root_active{
         .active_lanes     = 1,
-        .state_slots      = 1U,
+        .images           = state_store->image_for(base->ring_page_entitlement),
         .main_kv_pages    = base->text_kv_page_entitlement,
         .backend_kv_pages = base->backend_kv_page_entitlement,
     };
@@ -465,7 +485,6 @@ RequestBasePlan ProgramImpl::plan_request(const PreparedPromptData& prompt,
             group.identity = std::move(identity);
         }
     }
-    root_active.state_slots = 1U;
     const detail::PhysicalResources root_vector{.device = root_active};
     base->root_demand = detail::PhysicalDemand{
         .active_entitlement       = root_vector,
@@ -507,8 +526,10 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
     plan->summary                     = base.summary;
     plan->sampling                    = base.sampling;
     plan->logit_bias                  = base.logit_bias;
+    plan->answered_tokens             = base.answered_tokens;
     plan->speculation                 = base.speculation;
     plan->text_kv_page_entitlement    = base.text_kv_page_entitlement;
+    plan->ring_page_entitlement       = base.ring_page_entitlement;
     plan->backend_kv_page_entitlement = base.backend_kv_page_entitlement;
     plan->root_rebuild_work           = base.root_rebuild_work;
     plan->root_rebuild_tail_begin     = base.root_rebuild_tail_begin;
@@ -742,15 +763,8 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
                 // states it owns alone (reserve_state_entitlement), and an image counted here
                 // would leave its destination unreserved on a full store (#315).
                 if (!state_exclusive_to_sequence(*source, state)) { continue; }
-                const StateReplicaResidency residency = state_store->residency(state);
-                if (residency == StateReplicaResidency::DeviceOnly ||
-                    residency == StateReplicaResidency::Both) {
-                    ++plan->active_optional_resources.device.state_slots;
-                }
-                if (residency == StateReplicaResidency::HostOnly ||
-                    residency == StateReplicaResidency::Both) {
-                    ++plan->active_optional_resources.host.state_slots;
-                }
+                plan->active_optional_resources =
+                    checked_resource_sum(plan->active_optional_resources, state_resources(state));
             }
         }
     }
@@ -780,15 +794,8 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
             }
             unique.push_back(state);
             if (!state_exclusive_to_sequence(*source, state)) { continue; }
-            const StateReplicaResidency residency = state_store->residency(state);
-            if (residency == StateReplicaResidency::DeviceOnly ||
-                residency == StateReplicaResidency::Both) {
-                ++plan->active_optional_resources.device.state_slots;
-            }
-            if (residency == StateReplicaResidency::HostOnly ||
-                residency == StateReplicaResidency::Both) {
-                ++plan->active_optional_resources.host.state_slots;
-            }
+            plan->active_optional_resources =
+                checked_resource_sum(plan->active_optional_resources, state_resources(state));
         }
     }
 
@@ -1036,11 +1043,10 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
         }
     }
     detail::PhysicalDeviceResources active = base.root_demand.active_entitlement.device;
-    if (plan->active_optional_resources.device.state_slots >
-        std::numeric_limits<std::uint32_t>::max() - active.state_slots) {
-        throw std::overflow_error("active optional StateImage entitlement overflow");
-    }
-    active.state_slots += plan->active_optional_resources.device.state_slots;
+    active =
+        checked_resource_sum({.device = active},
+                             {.device = {.images = plan->active_optional_resources.device.images}})
+            .device;
     if ((source != nullptr || shared_source != nullptr) &&
         plan->source_mode == runtime::PrivateSourceMode::Retain) {
         const SequenceKVBundle* source_kv =
@@ -1063,7 +1069,7 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
             .device =
                 {
                     .active_lanes     = active.active_lanes,
-                    .state_slots      = active.state_slots,
+                    .images           = active.images,
                     .main_kv_pages    = active.main_kv_pages - main_full_pages,
                     .backend_kv_pages = active.backend_kv_pages - backend_full_pages,
                 },
@@ -1149,11 +1155,14 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
                 return std::nullopt;
             }
         }
-        const bool splits_private_state = [&] {
-            if (source == nullptr) { return false; }
+        // The image of a checkpoint that is on Host too: the sequence goes on in it.
+        const detail::DeviceImages split_state = [&]() -> detail::DeviceImages {
+            if (source == nullptr) { return {}; }
             const StateImageHandle selected =
                 selected_state(*source, plan->reuse, plan->selected_checkpoint);
-            return state_store->residency(selected) == StateReplicaResidency::Both;
+            return state_store->residency(selected) == StateReplicaResidency::Both
+                       ? state_store->device_images(selected)
+                       : detail::DeviceImages{};
         }();
         detail::PhysicalResources added = active_resources;
         if (source_replica_additions.device.main_kv_pages >
@@ -1168,13 +1177,11 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
         detail::PhysicalResources credit;
         detail::PhysicalResources removed;
         detail::PhysicalResources physical_peak = added;
-        if (splits_private_state) {
-            credit.device.state_slots  = 1;
-            removed.device.state_slots = 1;
-            if (physical_peak.device.state_slots == 0) {
-                throw std::logic_error("StateImage identity split has no active destination");
-            }
-            --physical_peak.device.state_slots;
+        if (split_state.count != 0) {
+            credit.device.images  = split_state;
+            removed.device.images = split_state;
+            physical_peak =
+                checked_resource_difference(physical_peak, {.device = {.images = split_state}});
         }
         credit.device.main_kv_pages     = retained_tail_removed.device.main_kv_pages;
         credit.device.backend_kv_pages  = retained_tail_removed.device.backend_kv_pages;
@@ -1238,14 +1245,15 @@ ProgramImpl::inspect_lane(std::uint32_t lane, const PreparedPromptData& prompt,
             selected_state(*source, plan->reuse, plan->selected_checkpoint);
         const StateReplicaResidency selected_residency =
             state_store->residency(selected_state_handle);
-        conversions.state_slots = plan->active_optional_resources.device.state_slots;
+        conversions.images = plan->active_optional_resources.device.images;
         if (!plan->state_fork_required &&
             (selected_residency == StateReplicaResidency::DeviceOnly ||
              selected_residency == StateReplicaResidency::Both)) {
-            if (conversions.state_slots == std::numeric_limits<std::uint32_t>::max()) {
-                throw std::overflow_error("active StateImage conversion overflow");
-            }
-            ++conversions.state_slots;
+            conversions =
+                checked_resource_sum(
+                    {.device = conversions},
+                    {.device = {.images = state_store->device_images(selected_state_handle)}})
+                    .device;
         }
 
         if (!source->kv) { throw std::logic_error("private checkpoint has no KV address space"); }
@@ -1424,6 +1432,17 @@ void ProgramImpl::select_shared_captures(AdmissionCandidate& candidate,
     plan.remaining_prefill_work = scheduled_prefill_work(
         plan.reuse_base, plan.summary.prompt_tokens, vision_items, vision_patches, prefill_chunk,
         prefill_boundaries(prompt, plan.reuse_base, plan.capture_groups));
+}
+
+std::uint64_t ProgramImpl::prefill_units_left(const RequestControl::Prefill& staged,
+                                              std::uint32_t begin) const {
+    const auto& frontiers = staged.prompt.identity.rewrite_execution_frontiers;
+    std::vector<std::uint32_t> boundaries(frontiers.begin(), frontiers.end());
+    for (const CaptureGroup& capture : staged.capture_groups) {
+        boundaries.push_back(capture.frontier);
+    }
+    std::sort(boundaries.begin(), boundaries.end());
+    return segmented_prefill_chunks(begin, staged.prompt_tokens, prefill_chunk, boundaries);
 }
 
 std::vector<std::uint32_t>

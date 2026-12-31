@@ -238,10 +238,8 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             // Expert offload: every routed expert in pinned host memory the Device reads in
             // place, the last file_layers layers' in the artifact's file (#1574); the expert cache
             // holds the hot ones in Device memory.
-            const bool in_file   = static_cast<std::uint32_t>(c.layers - i) <= offload.file_layers;
-            const auto residency = !offload.mapped ? artifact::Residency::Device
-                                   : in_file       ? artifact::Residency::Remote
-                                                   : artifact::Residency::Mapped;
+            const auto residency = offload.residency(static_cast<std::uint32_t>(i),
+                                                     static_cast<std::uint32_t>(c.layers));
             for (std::uint64_t x = 0; x < e; ++x) {
                 const std::string ep = p + "moe/experts/" + std::to_string(x) + "/";
                 ids.expert_gate_up.push_back(
@@ -378,14 +376,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
                 }
                 m.gate_up       = gate_up->weight;
                 m.down          = down->weight;
-                m.expert_policy = models::loading::expert_policy(*gate_up, *down);
-                // The expert cache relocates ggml, groupwise and BF16 banks; NVFP4's weight
-                // divisors are not relocated yet (ops::moe_expert_plane_bytes).
-                if (offload.mapped &&
-                    (m.gate_up.weight_divisors != nullptr || m.down.weight_divisors != nullptr)) {
-                    throw std::invalid_argument("--expert-offload: NVFP4 expert banks are not "
-                                                "offloaded yet: drop it, or use a GGUF");
-                }
+                m.expert_policy    = models::loading::expert_policy(*gate_up, *down);
                 const Tensor scale = prepare.tensor(ids.router_scale);
                 std::vector<float> values(static_cast<std::size_t>(c.hidden_size));
                 if (cudaMemcpy(values.data(), scale.data, values.size() * sizeof(float),
@@ -405,6 +396,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
                 buffer.copy_from_host(norm.data(), buffer.bytes);
                 layer.router_norm = Tensor(buffer.p, DType::BF16, {c.hidden_size});
                 layer.generic_moe = m;
+                layer.generic_moe->offloaded = offload.mapped;
                 ops::MoeConfig& mc = layer.generic_moe_config;
                 mc.top_k           = c.experts_per_token;
                 mc.scoring         = ops::MoeScoring::Softmax;
@@ -447,6 +439,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
             throw std::runtime_error("text/layers/" + std::to_string(i) + ": " + error.what());
         }
     }
+    model->verify_head_ = std::make_unique<VerifyHead>(w.output_head.weight);
     if (offload.mapped && c.moe()) {
         // The Device cache of the mapped experts (models/common/expert_cache.h), of the size the
         // plan chose; it points each layer's expert tables at a slot or at the mapped bank.
@@ -454,16 +447,10 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
         for (auto& layer : w.layers) {
             if (layer.generic_moe) { layers.push_back(&*layer.generic_moe); }
         }
-        // The CPU experts (ops/host_moe) compute SwiGLU; Gemma 4's experts are GeGLU (tanh), so
-        // the pool stays off here until it computes that too.
-        if (offload.cpu) {
-            std::fprintf(stderr, "expert cache | CPU experts off: Gemma 4's GeGLU experts are not "
-                                 "in the CPU pool\n");
-        }
+        // The CPU experts (ops/host_moe) compute SwiGLU; Gemma 4's experts are GeGLU (tanh).
         model->expert_cache_ =
-            std::make_unique<ExpertCache>(std::move(layers), std::size_t{offload.cache_mib} << 20,
-                                          false, &model->backing_->materialized);
-        std::fprintf(stderr, "expert cache | %s\n", model->expert_cache_->describe().c_str());
+            make_expert_cache(std::move(layers), 0, offload, model->backing_->materialized,
+                              {.absent = "Gemma 4's GeGLU"});
     }
     return model;
 }

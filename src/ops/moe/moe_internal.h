@@ -35,8 +35,13 @@
 namespace ninferno::ops::detail::moe {
 
 // Up: a non-gated (Relu2) expert's first projection, one set of rows whose one sum the activation
-// takes; GateUp reads a gate and an up row per output.
-enum class Stage : std::uint8_t { Router, GateUp, Down, Up };
+// takes; GateUp reads a gate and an up row per output. Half: one of the two rows of a gated expert
+// whose gate and up are banks of two formats (MoeWeights::up): the gate's launch writes its part of
+// the activation, the up's (kUpHalf) multiplies its own into it (moe_half).
+enum class Stage : std::uint8_t { Router, GateUp, Down, Up, Half };
+
+// Added to GemmArgs::activation in the Half stage over the up bank.
+inline constexpr int kUpHalf = 16;
 
 // Columns of one job: the slots of one expert, cut into runs of at most this many. A call picks
 // its job width (the columns one gate/up CTA covers) up to this.
@@ -190,9 +195,10 @@ struct GemmArgs {
     // at expert_codes[e] (code plane), expert_codes[E + e] (high plane) and expert_codes[2E + e]
     // (scale plane) instead of the bank, each plane's row l at local row l * row_step (+ up_offset)
     // of its base, with the bank's row bytes per plane; the entries of a plane the bank lacks are
-    // not read. table_experts is E. Banks with divisors (NVFP4) are not relocated (moe.cpp
-    // relocatable_bank); null: every expert in the bank. Last in the struct, so the fields above
-    // keep master's parameter offsets and the plain kernels master's code (#1571).
+    // not read. table_experts is E. An NVFP4 bank's divisors and the experts' biases stay the
+    // bank's (moe_expert_planes, moe_bias_row). Null: every expert in the bank. Last in the struct,
+    // so the fields above keep master's parameter offsets and the plain kernels master's code
+    // (#1571).
     const std::uint8_t* const* expert_codes = nullptr;
     int table_experts                       = 0;
     // Relu2's soft cap (MoeConfig::relu2_clamp; the Up stage only, moe_up_activation). After the
@@ -483,7 +489,7 @@ enum class MoeAuthority {
     TableR8Refused,  // a route-table band whose R8 stages this layer does not admit
     VoltaHmma,       // T >= 17 on a build without mma.sync
     PrefillW4a8,     // a prefill call of T >= 17 on the grouped W4A8
-    PrefillSchedule, // a prefill call of T >= 17 on the one register-MMA prefill schedule
+    PrefillSchedule, // a prefill call of T >= 17 on the register MMA (moe.cpp rmma_columns)
     SpeedW4a8,       // a wide call outside the prefill profile on the grouped W4A8
     SpeedSchedule,   // the same, the grouped W4A8 refused: plan_for's wide one
     DecodeR8,        // a decode or verify call, an R8 gate/up
@@ -546,6 +552,11 @@ enum class MoeRouterKernel { Simt, VoltaHmma, RegisterMma };
 // Whether two plain MXFP4 banks take the block-scaled MMA with MXFP8 activations (route name
 // "w4a8.mx8") where the plan runs the W4A8 tier.
 [[nodiscard]] bool moe_mx8_banks(const MoeWeights& weights);
+
+// Whether the shared expert of a call runs as passes of the exact ring (Family::RingMma), of a
+// prompt under the invariant profile: its gate and up as one SwiGLU, or of two formats as a product
+// each (segmented_swiglu). It then follows the experts on the call's own stream (moe.cpp run).
+[[nodiscard]] bool shared_in_ring_passes(const MoeWeights& weights, std::int32_t tokens);
 [[nodiscard]] bool table_covers(const MoeWeights& weights, const MoeConfig& config,
                                 std::int32_t tokens);
 // Forgets every tuned plan (tests).
@@ -635,7 +646,9 @@ void launch_volta_x_f16(const void* x, int ldx, int rows, int live, int k, void*
 // streaming tile takes no less than reading kMoeStreamReadBytes. So a layer in Q4 changes over
 // at 8.5 slots and one in Q6_K at 6.7. Weights heavier than kMoeWideReadBytes (Q8) keep both tiles
 // waiting for the memory, and the wide one asks less of it: such a layer never streams from 64
-// tokens on. One layer, us, the wide tiles > the streaming ones:
+// tokens on. The exact profile asks the same law in rounds and prompts (moe.cpp invariant_plan);
+// its wide tiles have 32 columns and overtake no sooner (DECISIONS 311). One layer, us, the wide
+// tiles > the streaming ones:
 //                             tokens  slots    RTX 5090        4090         3090      4060 Ti
 //   IQ2_XXS Qwen 35B-A3B        64      2     477 > 193   632 > 262  1266 >  494  2092 >  871
 //   IQ3_XXS Qwen 35B-A3B       256      8     770 > 391   961 > 519  2215 >  978  3318 > 1872
@@ -660,8 +673,9 @@ inline constexpr double kMoeStreamReadBytes = 0.7;
 [[nodiscard]] double expert_bytes_per_weight(const MoeWeights& weights);
 // The W4A8 tile of a wide call by the slots an expert has on average (T x top_k / E): 16 slots up
 // to the first, 32 up to the second, 64 past it where an SM holds two such CTAs
-// (moe_w4a8_wide_pays; moe.cpp w4a8_columns). The register MMA's wide plan keeps its 64 columns:
-// fewer lose up to 46 % at FP8, BF16 and NVFP4.
+// (moe_w4a8_wide_pays; moe.cpp w4a8_columns). The register MMA's prefill plan goes by the same two
+// for weights of up to kMoeStreamReadBytes, and keeps its 64 columns for heavier ones (moe.cpp
+// rmma_columns, DECISIONS 321).
 inline constexpr double kMoeNarrowTileSlots = 12;
 inline constexpr double kMoeMiddleTileSlots = 32;
 
@@ -803,21 +817,23 @@ NINFERNO_MOE_FRAG_FORMATS(NINFERNO_MOE_DECLARE)
 // Calls of at most this many assignments (decode, verify) admit their misses into the device
 // cache; wider ones (prefill) only stage them, so a long prompt does not flush decode's experts.
 inline constexpr int kStageAdmitAssignments  = 256;
-inline constexpr int kStageMaxExperts        = 1024;
-inline constexpr std::size_t kStagePlanBytes = 16 + kStageMaxExperts * 7 * sizeof(void*);
+inline constexpr int kStageMaxExperts        = kMoeStageMaxExperts;
+inline constexpr std::size_t kStagePlanBytes = kMoeStagePlanBytes;
 
 struct StageArgs {
     const int* ids                       = nullptr; // [assignments]
     int assignments                      = 0;
     int experts                          = 0;
-    const std::uint8_t* const* tables[2] = {};      // gate/up, down: 3E entries each (plane-major)
-    const std::uint8_t** out[2]          = {};      // the call's tables, same layout
+    // gate/up, down and, where the ups are a bank of their own, up: 3E entries each (plane-major)
+    const std::uint8_t* const* tables[kExpertPlanes / 3] = {};
+    const std::uint8_t** out[kExpertPlanes / 3]          = {}; // the call's tables, same layout
+    int planes                                           = 6;  // kExpertPlanes with an up bank
     const std::uint8_t* arena_begin      = nullptr; // an entry inside is held in VRAM
     const std::uint8_t* arena_end        = nullptr;
     std::uint8_t* staging                = nullptr;
     std::size_t slot_bytes               = 0;
-    std::size_t at[6]                    = {}; // each plane's offset in a slot
-    std::int64_t chunks[6]               = {}; // each plane's 16-byte chunks an expert
+    std::size_t at[kExpertPlanes]                        = {}; // each plane's offset in a slot
+    std::int64_t chunks[kExpertPlanes]   = {}; // each plane's 16-byte chunks an expert
     std::int64_t chunks_per_expert       = 0;
     // CPU experts (MoeWeights::cpu_mailbox; ops/host_moe): the misses past the PCIe share go to
     // the pool, their table entries to the zero expert.
@@ -862,6 +878,10 @@ void launch_prefetch(const StageArgs& args, int ctas, cudaStream_t stream);
 // beside the previous layer's kernels).
 void launch_prestage(const StageArgs& args, int* slot_of, int ctas, cudaStream_t stream);
 
+// moe_lend and moe_take_back (ninferno/ops/moe.h), for the slots [first, first + count).
+void launch_lend(const StageArgs& args, int first, int count, cudaStream_t stream);
+void launch_take_back(const StageArgs& args, int first, int count, int ctas, cudaStream_t stream);
+
 // Waits for the CPU experts of the call the last launch_stage handed over (if any) and adds
 // their sums into out (BF16 [tokens][hidden]).
 void launch_cpu_merge(void* mailbox, std::size_t y_offset, const unsigned* state,
@@ -894,6 +914,10 @@ static_assert(arena_tickets::kMoeCombine + kCombineTickets <= arena_tickets::kMo
 // starts and when it ends: the arena's ticket page (kMoeLogits) or the call's workspace.
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr);
+
+// The caller's BF16 [E, T] logits as FP32 (MoeConfig::router_input_logits), and the R8 activations
+// the router quantizes beside its own work where the gate/up needs them.
+void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
 
 // Route choices the test compares with their alternatives, process-wide: the MXFP4 banks'
 // block-scaled MMA against MXFP8 activations (sm_120a family builds; the int8 W4A8 otherwise) and
@@ -932,9 +956,23 @@ __device__ __forceinline__ auto moe_expert_planes(const GemmArgs& a, int expert)
             w.high = moe_rebase(a.w.high, a.expert_codes[a.table_experts + expert]);
         if (w.scales != nullptr)
             w.scales = moe_rebase(a.w.scales, a.expert_codes[2 * a.table_experts + expert]);
+        // The divisors stay where they are (NVFP4, one per source matrix): the expert's own first.
+        if (w.divisors != nullptr) { w.divisors += expert * a.expert_rows / w.divisor_rows; }
         return w;
     } else {
         return MoeBankPlanes{};
+    }
+}
+
+// Where the bias of a row stands (GemmArgs::bias): a relocated expert's rows count from 0 of its
+// own planes, and the biases stay the bank's.
+template <bool kRelocated>
+__device__ __forceinline__ std::int64_t moe_bias_row(const GemmArgs& a, int expert,
+                                                     std::int64_t row) {
+    if constexpr (kRelocated) {
+        return static_cast<std::int64_t>(expert) * a.expert_rows + row;
+    } else {
+        return row;
     }
 }
 #endif

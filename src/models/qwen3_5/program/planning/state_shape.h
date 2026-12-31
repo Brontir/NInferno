@@ -27,6 +27,14 @@ enum class StateFamily : std::uint8_t {
                   // PLE convolution history and the hyper-connection residual
 };
 
+// The copies from the context a family's rounds verify (SpeculativeOptions::ngram_draft_tokens).
+enum class CopyRounds : std::uint8_t {
+    None,
+    Tree,  // in the tree of its drafter: MTP's, whose columns the host chooses, and DFlash2's where
+           // the round chooses them (side drafts); past that tree one row's copy alone
+    Alone, // Tree, and behind DFlash2 without side drafts one row's copy alone, a plain chain
+};
+
 // Whether the family's prefill calls join (ModelTraits::joined_prefill): one runs over the prompt's
 // execution boundaries and the captures of a turn. Elsewhere each of them ends a call, the
 // boundaries behind the last message too (a plan's tail calls). Not Qwen4, whose n-gram and indexer
@@ -78,7 +86,7 @@ struct DrafterStateShape {
 // The widest call Gemma 4's short rings hold (gemma4::kRingCallTokens, held equal by a
 // static_assert in models/gemma4/program_family.cpp): the planners outside the family read it from
 // here.
-inline constexpr std::uint32_t kGemma4RingCallTokens = 256;
+inline constexpr std::uint32_t kGemma4RingCallTokens = 65;
 
 struct StateShape {
     StateFamily family = StateFamily::Qwen35;
@@ -104,7 +112,7 @@ struct StateShape {
     std::int32_t key_dim           = 0;
     std::int32_t conv_kernel       = 0;
     // Inkling 2: the short convolutions' channels a visit slot (keys, values, the attention and
-    // the MoE outputs), each an FP32 history of three inputs; recurrent_layers counts the slots.
+    // the MoE outputs), each a ring of its inputs; recurrent_layers counts the slots.
     std::int32_t conv_channels = 0;
     // Qwen4 (docs/maintainer/qwen4-model.md): the values a cell of every attention layer's (and
     // the MTP layer's) QSA indexer cache holds (its pooled keys: 128 / compress_ratio = 32;

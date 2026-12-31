@@ -14,7 +14,7 @@ namespace ninferno::ops {
 enum SamplePurpose : std::int32_t {
     kSamplePurposePrefill               = 0,
     kSamplePurposeDecode                = 1,
-    kSamplePurposeSpeculativeAccept     = 2,
+    kSamplePurposeSpeculativeAccept     = 2, // these four: speculative_accept_sparse_drafts
     kSamplePurposeSpeculativeCorrection = 3,
     kSamplePurposeSpeculativeBonus      = 4,
     kSamplePurposeDFlash2Proposal       = 5,
@@ -109,16 +109,22 @@ inline constexpr unsigned long long kTokenMaskReleaseMaxWaitNs = 30'000'000'000U
  * which only a vocabulary within one sampler tile takes).
  * Candidate weights are exp(adjusted_v/temperature-max). min_p removes the suffix below
  * min_p*max_weight; top_p keeps the shortest remaining prefix whose cumulative weight reaches
- * top_p times the pre-truncation candidate weight. At least the best candidate remains, the
- * support is renormalized, and one id is drawn for that row.
+ * top_p times the pre-truncation candidate weight. At least the best candidate remains and the
+ * support is renormalized to probabilities p_v. The row's token is
  *
- * Row b uses counter-based RNG key
- * (configs[b].seed,logical_positions[b],purpose), without mutable RNG state or dependence on the
- * compact row index. In every mode the selected token atomically increments
- * configs[b].token_counts when it is non-null. Non-null token-count arrays belonging to distinct
- * active requests must not alias. `out` must not overlap logits, configs, logical_positions, or any
- * token-count array. The Op writes all of out, uses caller-owned transient storage reported by
- * sampling_workspace_capacity_bytes(), and has no other persistent-state side effect.
+ *   argmin_v E_v / p_v = argmax_v (log p_v - log E_v),
+ *
+ * E_v the noise of token v there: a draw of the unit exponential distribution (-log E_v is a Gumbel
+ * draw) keyed by (configs[b].seed,logical_positions[b],purpose,v). Token v wins with the
+ * probability p_v. The noise is a pure function of its key, without mutable RNG state or dependence
+ * on the compact row index, so whoever knows the seed and the place knows it before the logits:
+ * speculative rounds draw the tokens single steps would, and a drafter can weigh its choices with
+ * the noise of the draw to come (draft_choices, candidate_selector_path). In every mode the
+ * selected token atomically increments configs[b].token_counts when it is non-null. Non-null
+ * token-count arrays belonging to distinct active requests must not alias. `out` must not overlap
+ * logits, configs, logical_positions, or any token-count array. The Op writes all of out, uses
+ * caller-owned transient storage reported by sampling_workspace_capacity_bytes(), and has no other
+ * persistent-state side effect.
  */
 void sample(const Tensor& logits, Tensor& out, std::int32_t token_domain,
             const SamplingConfig* configs, const Tensor& logical_positions, std::int32_t purpose,

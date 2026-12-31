@@ -769,6 +769,10 @@ double mended_share(std::int32_t sides, std::int32_t depth) noexcept {
     return 1.0 - std::pow(places, -0.69);
 }
 
+double stopped_side_tokens(std::int32_t sides) noexcept {
+    return sides <= 0 ? 0.0 : 0.63 * double(sides) / (double(sides) + 2.5);
+}
+
 namespace {
 
 // What a round of a chain yields on a group of sections: `chain` tokens, and `breaks`, its chance
@@ -858,6 +862,13 @@ double rounds_mended(const std::vector<ChainRounds>& mix, double share) {
     return sum;
 }
 
+// The tokens a round of the whole chain yields over `mix`.
+double tokens_of(const std::vector<ChainRounds>& mix) {
+    double weight = 0;
+    for (const ChainRounds& s : mix) { weight += s.weight; }
+    return weight / rounds_mended(mix, 0.0);
+}
+
 // The count of columns past the chain's of `depth` drafts whose rounds take the least time over
 // `mix`, `prices` their price for 1, 2, ... of them (null: not priced, none), and what they cost.
 struct Columns {
@@ -890,6 +901,65 @@ std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& asked,
     const auto* prices = column_prices(profile, config, streams);
     return prices == nullptr ? 0
                              : best_columns(sections_of(profile, config), prices, config.k).sides;
+}
+
+std::optional<double> priced_copy_tokens(const Profile& profile, const SpecConfig& asked,
+                                         std::int32_t streams) {
+    SpecConfig config  = asked;
+    const auto* prices = column_prices(profile, config, streams);
+    const auto wide    = static_cast<std::size_t>(std::max(0, kCopyRoundDrafts - config.k));
+    const auto mix     = sections_of(profile, config);
+    if (prices == nullptr || wide == 0 || prices->size() < wide || mix.empty()) {
+        return std::nullopt;
+    }
+    const ColumnsServed own = columns_served(profile, config, streams);
+    const double dearer     = (*prices)[wide - 1] / own.over - 1.0;
+    return std::max(0.0, double(streams) * tokens_of(mix) * own.yield * dearer);
+}
+
+std::int32_t stopped_side_drafts(const Profile& profile, const SpecConfig& asked,
+                                 std::int32_t drafts) {
+    // Priced with the other head where not with its own, as column_prices.
+    for (const bool head : {asked.proposal_head, !asked.proposal_head}) {
+        SpecConfig config    = asked;
+        config.proposal_head = head;
+        const auto priced    = profile.stopped_price.find(config.label());
+        if (priced == profile.stopped_price.end()) { continue; }
+        const auto mix = sections_of(profile, config);
+        if (drafts < 1 || drafts > std::ssize(priced->second) || mix.empty()) { return 0; }
+        const std::vector<double>& round = priced->second[static_cast<std::size_t>(drafts) - 1];
+        const double rate                = tokens_of(mix);
+        std::int32_t best                = 0;
+        double most                      = 0;
+        for (std::size_t m = 1; m < round.size(); ++m) {
+            const auto sides  = static_cast<std::int32_t>(m);
+            const double gain = stopped_side_tokens(sides) - rate * (round[m] - round[0]);
+            if (gain > most) {
+                most = gain;
+                best = sides;
+            }
+        }
+        return best;
+    }
+    return 0;
+}
+
+std::optional<double> priced_chain_floor(const Profile& profile, const SpecConfig& asked,
+                                         std::int32_t streams) {
+    // Priced with the other head where not with its own, as column_prices.
+    for (const bool head : {asked.proposal_head, !asked.proposal_head}) {
+        SpecConfig config    = asked;
+        config.proposal_head = head;
+        const auto priced    = profile.next_draft.find(config.label());
+        if (priced == profile.next_draft.end()) { continue; }
+        const auto over = priced->second.find(streams);
+        const auto mix  = sections_of(profile, config);
+        if (over == priced->second.end() || over->second <= 0 || mix.empty()) {
+            return std::nullopt;
+        }
+        return std::clamp(std::pow(over->second * tokens_of(mix) / 0.7, 0.4), 0.05, 0.95);
+    }
+    return std::nullopt;
 }
 
 ColumnsServed columns_served(const Profile& profile, const SpecConfig& asked, std::int32_t streams,

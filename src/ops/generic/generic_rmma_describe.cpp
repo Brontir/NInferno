@@ -36,7 +36,6 @@ namespace {
 
 using Facts = std::optional<kernel_facts::KernelFacts>;
 
-
 // The committed facts of the kernel instances of the kernels this thread's device runs, read once
 // per device (a substituted board's, once per substitute's content: PerDevice) and keyed by
 // integers (decoder, variant, schedule, epilogue): after the first read of an instance a priced
@@ -65,7 +64,7 @@ FactsMemo* facts_memo() {
 }
 
 // The kernel instances of one decoder a launch chooses between (launch_rmma_schedule).
-enum class Variant : int { Plain, Latency, AddSums, Wide };
+enum class Variant : int { Plain, Latency, AddSums, Wide, Q3StoreFull, Q45Store };
 
 // One call's decoder, schedule and epilogue, with the device's table.
 struct Instance {
@@ -85,7 +84,7 @@ const std::optional<kernel_facts::KernelFacts>& facts_of(const Instance& in, con
                                                          Variant variant) {
     static const std::optional<kernel_facts::KernelFacts> none;
     if (in.memo == nullptr || !in.memo->arch) return none;
-    const std::uint64_t key = (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 4 +
+    const std::uint64_t key = (((static_cast<std::uint64_t>(in.codec) * 2 + (in.quad ? 1 : 0)) * 6 +
                                 static_cast<std::uint64_t>(variant)) *
                                    4096 +
                                static_cast<std::uint64_t>(in.schedule)) *
@@ -95,13 +94,19 @@ const std::optional<kernel_facts::KernelFacts>& facts_of(const Instance& in, con
     auto it = in.memo->facts.find(key);
     if (it == in.memo->facts.end()) {
         const RmmaScheduleInfo& s = in.s;
-        it                        = in.memo->facts
-                 .emplace(key,
-                          kernel_facts::rmma_facts(
-                              *in.memo->arch,
-                              {variant == Variant::Wide ? dec.wide : dec.name, s.warps_m, s.warps_k,
-                               s.m_tiles, s.n_tiles, s.cluster, static_cast<int>(in.epilogue),
-                               variant == Variant::Latency, variant == Variant::AddSums ? 1 : 0}))
+        const int row_tiles       = variant == Variant::Q3StoreFull ? 2 : s.m_tiles;
+        const char* const decoder =
+            variant == Variant::Q3StoreFull ? kQ3StoreFullName
+            : variant == Variant::Q45Store
+                ? (in.codec == WeightCodec::GgmlQ4K ? kQ4StoreName : kQ5StoreName)
+            : variant == Variant::Wide ? dec.wide
+                                       : dec.name;
+        it = in.memo->facts
+                 .emplace(key, kernel_facts::rmma_facts(
+                                   *in.memo->arch,
+                                   {decoder, s.warps_m, s.warps_k, row_tiles, s.n_tiles, s.cluster,
+                                    static_cast<int>(in.epilogue), variant == Variant::Latency,
+                                    variant == Variant::AddSums ? 1 : 0}))
                  .first;
     }
     return it->second; // node-based map: the reference outlives the lock
@@ -183,6 +188,39 @@ bool wide_pays(const Instance& in, const RmmaDecoder& dec, const GemmArgs& args)
 
 } // namespace
 
+// The launch and both descriptions use the same test. No dynamic shared
+// memory or clusters on this tile. Recompute residency on a substituted
+// device, even when its kernel differs from this build's.
+bool rmma_fp8_three_takes(const GemmArgs& args) {
+    if (!rmma_fp8_three_width(args.tokens) || !rmma_fp8_packet_described(args.tokens) ||
+        args.spread_smem != 0)
+        return false;
+
+    struct Capacity {
+        int sms = 0, plain = 0, three = 0;
+    };
+
+    static PerDevice<Capacity> kept;
+    try {
+        const auto limit = kept.get([](int) {
+            const auto arch = kernel_facts::sass_arch();
+            if (!arch) return Capacity{};
+            const auto& d     = device_class();
+            const auto blocks = [&](int tiles) {
+                constexpr auto decoder = rmma_decoder_of(WeightCodec::Fp8RowF32, 16, false);
+                const auto f = kernel_facts::rmma_facts(*arch, {decoder.name, 1, 4, 1, tiles, 1,
+                                                                static_cast<int>(Epilogue::Store),
+                                                                tiles == 3, 0});
+                if (!f || f->spill_bytes() != 0) return 0;
+                return resident_ctas_per_sm(
+                    d, KernelShape{f->registers, f->static_shared_bytes, 128, 0});
+            };
+            return Capacity{d.sms, blocks(4), blocks(3)};
+        });
+        return rmma_fp8_three_grid(args.rows, limit.sms, limit.plain, limit.three);
+    } catch (const std::exception&) { return false; }
+}
+
 std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epilogue epilogue,
                                               std::int32_t tokens, std::int32_t rows) {
     // The live check reads the running GPU's kernels, which only the launch reaches: under it the
@@ -195,7 +233,7 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
         return std::nullopt;
     }
     const WeightCodec codec = codec_of(w);
-    const auto s            = rmma_schedule_info(schedule);
+    auto s                  = rmma_schedule_info(schedule);
     if (!rmma_tile_compiled(codec, s.m_tiles, s.n_tiles, w.k) || (w.k % k_multiple(codec)) != 0) {
         return std::nullopt;
     }
@@ -215,13 +253,35 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
     }
     const RmmaDecoder dec = rmma_decoder_of(codec, args.k, kRmmaMxfp4Spread);
     if (dec.name == nullptr) return std::nullopt; // no register-MMA launch for the codec
+    const bool three =
+        codec == WeightCodec::Fp8RowF32 && epilogue == Epilogue::Store &&
+        rmma_fp8_packet_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+        rmma_fp8_three_takes(args);
+    // Keep the public schedule. The instance key separates latency and plain facts.
+    if (three) s.n_tiles = 3;
     const Instance instance{facts_memo(), codec, args.k % 128 == 0, schedule, s, epilogue};
 
     // launch_rmma_schedule's choice of the kernel instance: the call's add-sums form, else the
     // latency variant where it pays, else the wide-load one, else the plain kernel. A failed read
     // of the device's facts takes the plain kernel, as the launch does.
     Variant variant = Variant::Plain;
-    if (dec.min_term && s.n_tiles >= 4 && args.add_sums != 0) {
+    if (three) {
+        variant = Variant::Latency;
+    } else if (codec == WeightCodec::GgmlQ3K && epilogue == Epilogue::Store &&
+               rmma_q3_store_full_call(args, s)) {
+        variant = Variant::Q3StoreFull;
+    } else if (codec == WeightCodec::Fp8RowF32 && epilogue == Epilogue::AddResidual &&
+               rmma_fp8_packet_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+               rmma_fp8_packet_described(tokens)) {
+        variant = Variant::Latency;
+    } else if (codec == WeightCodec::GgmlIq1S && epilogue != Epilogue::AddResidual &&
+               rmma_iq1_half_shape(s.warps_m, s.warps_k, s.m_tiles, s.n_tiles, s.cluster) &&
+               rmma_iq1_half_described(tokens)) {
+        variant = Variant::Latency;
+    } else if ((codec == WeightCodec::GgmlQ4K || codec == WeightCodec::GgmlQ5K) &&
+               epilogue == Epilogue::Store && rmma_q45_store_call(args, s)) {
+        variant = Variant::Q45Store;
+    } else if (dec.min_term && s.n_tiles >= 4 && args.add_sums != 0) {
         variant = Variant::AddSums;
     } else {
         bool pays = false;
@@ -240,7 +300,8 @@ std::optional<KernelResources> rmma_resources(int schedule, const Weight& w, Epi
     }
 
     // launch_rmma_kernel in describe mode: the kernel's committed facts and the launch's geometry.
-    const std::int64_t rows_per_cta   = static_cast<std::int64_t>(s.warps_m) * s.m_tiles * 16;
+    const int row_tiles               = variant == Variant::Q3StoreFull ? 2 : s.m_tiles;
+    const std::int64_t rows_per_cta   = static_cast<std::int64_t>(s.warps_m) * row_tiles * 16;
     const std::int64_t tokens_per_cta = static_cast<std::int64_t>(s.n_tiles) * 8;
     const std::int64_t grid_x         = (args.rows + rows_per_cta - 1) / rows_per_cta;
     const std::int64_t grid_y         = (args.tokens + tokens_per_cta - 1) / tokens_per_cta;

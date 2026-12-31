@@ -594,6 +594,11 @@ int main() {
     compare({16, 32, 8, 8, 0, f32, 0, false}, seed += 10);
     compare({16, 48, 16, 8, 16, f32, 3, false}, seed += 10);
     compare({16, 32, 7, 1, 16, f32, 0, true, ops::GateActivation::Sigmoid}, seed += 10);
+    // Several waves of value CTAs, short chains, sides and repeated ticket reuse.
+    compare({16, 32, 3, 8, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 10);
+    compare({16, 48, 4, 8, 16, f16, 3, false}, seed += 10);
+    replay({16, 48, 11, 8, 16, f16, 5, false}, seed += 1000);
+    replay({16, 32, 12, 8, 0, f16, 0, false}, seed += 1000);
     // One row's copy alone.
     for (const std::int32_t width : {17, 32, 64}) {
         compare({16, 48, width, 1, 16, f32, 0, true}, seed += 10);
@@ -610,14 +615,17 @@ int main() {
     compare({16, 48, 39, 1, 16, b16, 33, false, ops::GateActivation::Sigmoid}, seed += 10);
     compare({16, 32, 31, 1, 16, f32, 5, false}, seed += 1000);
     replay({16, 48, 48, 1, 16, b16, 7, false}, seed += 1000);
-    // Independent head publication starts at 128 reader groups. Cover both
+    // Short sigmoid normalization starts at 128 reader groups. Cover both
     // sides of the threshold, an odd width, distinct Q/K sharing ratios,
     // a gated norm with output groups, and replays on the arena ticket page.
     compare({16, 32, 3, 3, 0, f16, 0, false}, seed += 10);
     compare({16, 32, 3, 4, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 10);
     compare({16, 48, 2, 4, 16, f16, 0, true}, seed += 10);
+    compare({16, 32, 3, 6, 0, f16, 0, false}, seed += 10);
+    compare({16, 32, 3, 6, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 10);
     compare({16, 48, 4, 4, 16, f16, 0, false}, seed += 10);
     compare({16, 32, 5, 4, 0, f16, 0, false}, seed += 10);
+    replay({16, 32, 3, 4, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
     replay({16, 32, 3, 8, 0, f16, 0, false, ops::GateActivation::Sigmoid}, seed += 1000);
     replay({16, 48, 4, 4, 16, f16, 0, false}, seed += 1000);
     check_refusals();

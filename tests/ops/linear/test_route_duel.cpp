@@ -289,9 +289,8 @@ void check_order() {
     check(duel_order(walked, rounds(1000)) == Routes{1, 0},
           "a call whose route the ranking puts far back comes before two close scores");
     const std::array sure{DuelBid{.round_us = 100, .timing_us = 100, .gap = 6},
-                          DuelBid{.round_us = 100, .timing_us = 100, .gap = 6, .unranked = true}};
-    check(duel_order(sure, rounds(200)) == Routes{1},
-          "a clear lead is not timed again, unless the ring tile stands beside it unranked");
+                          DuelBid{.round_us = 100, .timing_us = 100, .gap = 0}};
+    check(duel_order(sure, rounds(200)) == Routes{1}, "a clear lead is not timed again");
 }
 
 void check_width() {
@@ -505,8 +504,8 @@ void check_calls(const std::filesystem::path& directory) {
           "a board the fit is not carried to duels the walk's route against the ranking's first");
 }
 
-// The ring tile, which the ranking has no inputs for: a duel times it at its first widths, where
-// its rule names it and where it does not, and past eight tokens its rule needs none.
+// The ring tile is one of the ranking's routes: a duel times it where the ranking puts it near its
+// first, and where a companion follows its calls its rule has them and no duel is held.
 void check_ring(const std::filesystem::path& directory) {
     const auto board = board_class(raced_board());
     const ScopedDeviceClass scoped(board);
@@ -517,35 +516,24 @@ void check_ring(const std::filesystem::path& directory) {
     };
     const Route ring{Family::RingMma, kRingA8};
     if (menu(4).size() < 2 || !has_features(board.features, route_requires(ring))) return;
-    const auto held = [&](int tokens) {
-        const auto routes = menu(tokens);
-        return std::ranges::find(routes, ring) != routes.end();
+    const auto listed = [&](const Problem& q, int tokens) {
+        return std::ranges::any_of(
+            relative_candidates_query(board, q, tokens, std::size_t{1} << 30, 1, false, 0),
+            [](const RelativeCandidate& c) { return c.route.family == Family::RingMma; });
     };
-    check(!held(kRingMinTokens - 1) && held(kRingMinTokens) && held(8) && menu(12).empty(),
-          "the ring tile is timed to eight tokens, and nothing is past them");
-    // A format whose rule asks the tile's work at every width (ring_verify_by_work), and a matrix
-    // of too little of it.
-    Problem loose = p;
-    loose.qtype   = QType::GGML_Q2_K;
-    loose.n       = 1024;
-    loose.k       = 2048;
-    const auto by = duel_menu_query(board, loose, 6, 1, false, 0);
-    check(by.unranked == (std::ranges::find(by.routes, ring) != by.routes.end()) &&
-              !duel_menu_query(board, p, 6, 1, false, 0).unranked,
-          "no rule and no score is behind it there, and the menu says so");
-    // A matrix of too little work for the tile's CTAs (ring_verify_pays). To eight tokens its
-    // rule names the tile all the same and a duel has the word; past them the ranking has the
-    // call, and the tile is timed beside it unranked.
-    Problem small  = p;
-    small.n        = 1024;
-    small.k        = 2048;
-    const auto few = duel_menu_query(board, small, 8, 1, false, 0);
-    const auto far = duel_menu_query(board, small, 12, 1, false, 0);
-    check(!few.routes.empty() && few.routes.front() == ring && !few.unranked,
-          "a small matrix keeps the tile to eight tokens");
-    check(!far.routes.empty() && far.routes.front() != ring &&
-              far.unranked == (std::ranges::find(far.routes, ring) != far.routes.end()),
-          "and is ranked past them");
+    for (int t = kRingMinTokens; t <= 32; ++t) {
+        const auto answer = *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+        check(listed(p, t), "the ranking has the ring tile among its routes");
+        check(answer.evidence.source != "ring-verify-rule" ||
+                  relative_abstain_query(board, p, t, 1, false, 0) != RelativeAbstain::None,
+              "and has the call where it trusts its order");
+        const auto routes = menu(t);
+        check(!routes.empty() && routes.front() == answer.route,
+              "a duel of any width starts with the route the call has");
+    }
+    Problem small = p;
+    small.n       = 1024;
+    small.k       = 2048;
     // Where a companion reads the weights ahead of the calls the tile has it there too, its int8
     // activations and not those of 16 bits.
     for (const auto policy : {ops::LinearPolicy::AllowA8, ops::LinearPolicy::A16Only}) {
@@ -568,10 +556,10 @@ void check_ring(const std::filesystem::path& directory) {
     set_route_duel({.timing = TuneMode::On}, directory, "ring");
     const auto routes = menu(6);
     check(routes.front() == answer().route, "the route of the call without a duel comes first");
-    for (const Route winner : {ring, routes[routes.front() == ring ? 1 : 0]}) {
+    for (const Route winner : routes) {
         keep_duel_result({p, 6}, {winner, {}});
         check(answer().route == winner && answer().evidence.source == "duel",
-              "the winner takes the call, the tile's or from it");
+              "whichever wins takes the call, the tile or another");
     }
     set_route_duel({}, {}, "");
 }
@@ -766,6 +754,31 @@ void check_own(const std::filesystem::path& directory) {
           "and the next start, which finds the call on the generic path, does not time it again");
     set_route_duel({}, {}, "");
     check(!taken(), "nothing takes it while the duel is off");
+}
+
+// A call the ranking has no word on: its menu is the one route it runs without a duel, which a
+// shape's own kernel is timed against. On a build without a fit that is every call.
+void check_unranked() {
+    const auto board = board_class(raced_board());
+    const ScopedDeviceClass scoped(board);
+    const Problem p{QType::Q8_G32_FP16, ops::LinearPolicy::AllowA8, 2816, 2112, Epilogue::Store};
+    int unranked = 0;
+    for (int t = 1; t <= kRingMaxColumns; ++t) {
+        const ops::ScopedRoutePolicy policy(RoutePolicy::Relative);
+        if (relative_abstain_query(board, p, t, 1, false, 0) == RelativeAbstain::None) continue;
+        if (!relative_candidates_query(board, p, t, std::size_t{1} << 30, 1, false, 0).empty())
+            continue; // a board the fit is not carried to: the ranking still fills the menu
+        const auto answer = *route_answer_query(board, p.qtype, p.policy, p.epilogue, p.n, p.k, t);
+        const auto menu   = duel_menu_query(board, p, t, 1, false, 0).routes;
+        check(menu.size() == 1 && menu.front() == answer.route,
+              "a call no ranking orders is timed with the route it takes without a duel");
+        ++unranked;
+    }
+    check(unranked == kRingMaxColumns || relative_fit_status() != "unsupported",
+          "a build without a fit ranks no call");
+    const ops::ScopedRoutePolicy policy(RoutePolicy::Evidence);
+    check(duel_menu_query(board, p, 4, 1, false, 0).routes.empty(),
+          "under a policy that holds no duels there is no menu");
 }
 
 // Two engines of one process: each device is set up by itself. An engine that starts on a second
@@ -975,6 +988,7 @@ int main(int argc, char** argv) {
     check_rounds(directory);
     std::filesystem::remove_all(directory);
     check_own(directory);
+    check_unranked();
     std::filesystem::remove_all(directory);
     check_two_devices(directory);
     std::filesystem::remove_all(directory);

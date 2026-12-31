@@ -33,6 +33,9 @@ struct MoeLayerShape {
     QType gate_up = QType::BF16, down = QType::BF16;
     QuantLayout gate_up_layout = QuantLayout::RowSplit, down_layout = QuantLayout::RowSplit;
     std::int32_t experts = 0, top_k = 0, hidden = 0, gate_up_k = 0, inter = 0;
+    // The up rows of a layer that keeps them in a format of their own (MoeWeights::up).
+    std::optional<QType> up;
+    QuantLayout up_layout = QuantLayout::RowSplit;
     bool relu2          = false; // a non-gated expert (Nemotron-H): one up set, no gate
     LinearPolicy policy = LinearPolicy::AllowA8;
 };

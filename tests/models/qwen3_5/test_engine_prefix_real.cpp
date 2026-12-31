@@ -2205,14 +2205,25 @@ int exercise_private_checkpoint_pressure_retention(const char* artifact) {
     return 0;
 }
 
-// The path a follow-up turn resumes its session's private lineage by: the endpoint when the
-// template renders the previous answer exactly as generated (Qwen3.8), otherwise the turn closure
-// before it (the template renders the answer differently from the generated tokens).
-std::optional<ninferno::PrefixReusePath> session_resume_path(const ninferno::Engine& engine) {
+// Where the checkpoint of `turn`, answered with `answer`, takes the session's `next` prompt on: at
+// the end of the answer where the template keeps reasoning and the prompt holds every token of it,
+// otherwise at the end of `turn`. An answer cut or run on at a fixed length may not come back as it
+// was: the template trims its text, and what follows the model's end is no text.
+std::optional<ninferno::PrefixReusePath>
+session_resume_path(const ninferno::Engine& engine, const ninferno::PromptInput& turn,
+                    const ninferno::GenerationResult& answer,
+                    const ninferno::PreparedPrompt& next) {
     const std::optional<TemplateFamily> family = registered_template_family(engine);
     if (!family) { return std::nullopt; }
-    return *family == TemplateFamily::Qwen3_8 ? ninferno::PrefixReusePath::PrivateEndpoint
-                                              : ninferno::PrefixReusePath::PrivateTurnClosure;
+    const ninferno::PreparedPrompt asked = engine.prepare(turn);
+    std::vector<ninferno::TokenId> held(asked.token_ids().begin(), asked.token_ids().end());
+    held.insert(held.end(), answer.generated_token_ids.begin(), answer.generated_token_ids.end());
+    const std::span<const ninferno::TokenId> ids = next.token_ids();
+    const bool goes_on =
+        ids.size() > held.size() && std::equal(held.begin(), held.end(), ids.begin());
+    return *family == TemplateFamily::Qwen3_8 && goes_on
+               ? ninferno::PrefixReusePath::PrivateEndpoint
+               : ninferno::PrefixReusePath::PrivateTurnClosure;
 }
 
 ninferno::PromptInput followup_turn(ninferno::PromptInput turn,
@@ -2283,11 +2294,12 @@ int exercise_concurrent_wave_host_tier_admission(const char* artifact) {
         return 1;
     }
 
-    const ninferno::GenerationResult next = engine.generate(
-        engine.prepare(followup_turn(session_turn("host-tier-wave-0", questions[0]), results[0],
-                                     "Now give the same answer in one sentence.")),
-        fixed_output(4));
-    const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
+    const ninferno::PromptInput asked = session_turn("host-tier-wave-0", questions[0]);
+    ninferno::PreparedPrompt followup = engine.prepare(
+        followup_turn(asked, results[0], "Now give the same answer in one sentence."));
+    const std::optional<ninferno::PrefixReusePath> resume =
+        session_resume_path(engine, asked, results[0], followup);
+    const ninferno::GenerationResult next = engine.generate(std::move(followup), fixed_output(4));
     if (next.generated_token_ids.size() != 4 || !resume || next.prefix_reuse_path != *resume ||
         next.reused_prompt_tokens == 0) {
         std::cerr << "host-tier wave session lost its private checkpoint: path="
@@ -2346,7 +2358,6 @@ int exercise_lone_conversation_device_reuse(const char* artifact) {
             options.context_cache.max_long_anchors_per_continuation = 2;
         }
         ninferno::Engine engine(std::move(options));
-        const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
         for (int conversation = 0; conversation < server.conversations; ++conversation) {
             // Long enough that its checkpoints are worth the room they take.
             std::string question = "Explain the CAP theorem with one example for cluster " +
@@ -2357,6 +2368,7 @@ int exercise_lone_conversation_device_reuse(const char* artifact) {
             }
             ninferno::PromptInput turn = session_turn(
                 "lone-conversation-" + std::to_string(conversation), std::move(question));
+            std::optional<ninferno::PrefixReusePath> resume;
             for (int index = 0; index < kTurns; ++index) {
                 const ninferno::RuntimeStats before     = engine.runtime_stats();
                 const ninferno::GenerationResult result = engine.generate(
@@ -2380,8 +2392,10 @@ int exercise_lone_conversation_device_reuse(const char* artifact) {
                     failed = 1;
                     break;
                 }
-                turn = followup_turn(std::move(turn), result,
-                                     "Give example number " + std::to_string(index + 2) + ".");
+                ninferno::PromptInput next = followup_turn(
+                    turn, result, "Give example number " + std::to_string(index + 2) + ".");
+                resume = session_resume_path(engine, turn, result, engine.prepare(next));
+                turn   = std::move(next);
             }
         }
     }
@@ -2503,11 +2517,12 @@ int exercise_late_request_host_tier_admission(const char* artifact) {
                       << " host_states=" << joined.host_state_occupied_slots << '\n';
             return 1;
         }
-        next = followup_turn(session_turn("late-first", question), answer,
-                             "Now give the same answer in one sentence.");
+        const ninferno::PromptInput asked = session_turn("late-first", question);
+        next = followup_turn(asked, answer, "Now give the same answer in one sentence.");
+        const std::optional<ninferno::PrefixReusePath> resume =
+            session_resume_path(engine, asked, answer, engine.prepare(next));
         const ninferno::GenerationResult resumed =
             engine.generate(engine.prepare(next), fixed_output(16));
-        const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
         if (resumed.generated_token_ids.size() != 16 || !resume ||
             resumed.prefix_reuse_path != *resume || resumed.reused_prompt_tokens == 0) {
             std::cerr << "late request took the first session's checkpoint: path="
@@ -2696,19 +2711,25 @@ int exercise_branched_conversation_last_image(const char* artifact) {
     if (!wait_for_captures(engine, captures + 1)) { return 1; }
 
     const ninferno::RuntimeStats before    = engine.runtime_stats();
-    const ninferno::GenerationResult third = engine.generate(
-        engine.prepare(anchored(followup_turn(second, answer, "Why?"))), fixed_output(8));
+    ninferno::PreparedPrompt why = engine.prepare(anchored(followup_turn(second, answer, "Why?")));
+    const std::optional<ninferno::PrefixReusePath> resume =
+        session_resume_path(engine, second, answer, why);
+    const ninferno::GenerationResult third = engine.generate(std::move(why), fixed_output(8));
     const ninferno::RuntimeStats after = engine.runtime_stats();
     (void)running.wait();
-    const std::optional<ninferno::PrefixReusePath> resume = session_resume_path(engine);
+    // The anchor before the second question lies on the grid below it, inside the first answer: a
+    // turn that goes on from that answer's end has read past it and keeps none.
+    const ninferno::PrefixReusePath edited_from =
+        answer.prefix_reuse_path == ninferno::PrefixReusePath::PrivateEndpoint
+            ? ninferno::PrefixReusePath::Root
+            : ninferno::PrefixReusePath::PrivateLongAnchor;
     // With every image taken the checkpoints of both requests go to Host, and so does the anchor.
     const std::uint64_t captured =
         after.active_captures_completed - before.active_captures_completed;
     const std::uint64_t copied = after.state_d2h_count - before.state_d2h_count;
-    if (edited_answer.prefix_reuse_path != ninferno::PrefixReusePath::PrivateLongAnchor ||
-        third.generated_token_ids.size() != 8 || after.running_requests == 0 || !resume ||
-        third.prefix_reuse_path != *resume || third.reused_prompt_tokens == 0 ||
-        copied != captured + 1) {
+    if (edited_answer.prefix_reuse_path != edited_from || third.generated_token_ids.size() != 8 ||
+        after.running_requests == 0 || !resume || third.prefix_reuse_path != *resume ||
+        third.reused_prompt_tokens == 0 || copied != captured + 1) {
         std::cerr << "branched conversation: edited path="
                   << static_cast<int>(edited_answer.prefix_reuse_path)
                   << " next turn path=" << static_cast<int>(third.prefix_reuse_path)

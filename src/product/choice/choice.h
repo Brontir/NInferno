@@ -279,7 +279,7 @@ struct ModelFacts {
     std::vector<DrafterOption> drafters;
     std::size_t default_drafter = 0;
     // Each drafter's price over the loads the server runs, beside `drafters` (product DrafterAxis,
-    // DECISIONS 117); empty where they are not all priced (or at one stream). Where it is given,
+    // DECISIONS 117, 334); empty where they are not all priced. Where it is given,
     // the worth decides plain decode against drafting (it prices their memory), and among the
     // drafters that beat plain decode this price decides: the worth prices a drafter at the task's
     // streams alone, while the server runs every load up to them. The default drafter is the one
@@ -898,6 +898,14 @@ struct OwnContext {
     // The longest request the start that serves it takes under an automatic context: its plan's
     // context, the whole pool where its streams share one (0: not told).
     std::uint32_t longest = 0;
+    // The pages of the sliding rings the start's plan leaves a request (PlanRung::ring_pages; 0:
+    // whole rings, or none).
+    std::uint32_t ring_pages = 0;
+
+    // What one request may take, whichever way the start holds it.
+    [[nodiscard]] std::uint32_t reach() const noexcept {
+        return std::max({tokens, longest, pool_contexts > 0 ? pool_context : 0U, survival});
+    }
 
     [[nodiscard]] bool holds(std::uint32_t context) const noexcept {
         return tokens >= context || (pool_contexts > 0 && pool_context >= context);
@@ -942,6 +950,9 @@ struct Choice {
     // Under ModelFacts::drafter_load_price, the drafters that beat plain decode by worth and that
     // the load price ranked below the chosen one, by option index (DECISIONS 117).
     std::vector<std::size_t> drafter_by_load_out;
+    // The drafters that gain more than the chosen one and lose it to the context their start leaves
+    // the requests, or to the error of the KV codec it needs, by option index (DECISIONS 295).
+    std::vector<std::size_t> drafter_by_context_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;
     // with typed_resolution closed, the reference card's generation's measured decode error,

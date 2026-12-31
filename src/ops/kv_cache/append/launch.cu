@@ -13,6 +13,12 @@ namespace {
 
 constexpr int kBlock = 256;
 
+// Each warp owns an entire token-head. Give small grids a CTA per two rows,
+// bounded by one CTA per SM. A partial eight-warp CTA rarely benefits.
+int int8_append_warps(std::int64_t rows, std::int64_t batch) {
+    return rows >= 8 && rows * batch <= 2LL * device_class().sms ? 2 : kBlock / 32;
+}
+
 template <typename Geometry, typename CacheView, typename Metadata>
 void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, CacheView cache,
                  Metadata metadata, cudaStream_t stream) {
@@ -70,17 +76,19 @@ void launch_full(const Tensor& k, const Tensor& v, const Tensor& positions, Cach
                     static_cast<__half*>(cache_k_scale.data),
                     static_cast<__half*>(cache_v_scale.data), tokens);
         } else {
-            constexpr int FillWarps       = kBlock / 32;
+            const int warps               = int8_append_warps(k.ne[2] * Geometry::KVHeads, 1);
             const std::int64_t fill_units = static_cast<std::int64_t>(tokens) * Geometry::KVHeads;
             const int fill_grid =
-                static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(FillWarps)));
-            kv_cache_append_full_i8_kernel<Geometry, Metadata><<<fill_grid, kBlock, 0, stream>>>(
-                static_cast<const __nv_bfloat16*>(k.data),
-                static_cast<const __nv_bfloat16*>(v.data),
-                static_cast<const std::int32_t*>(positions.data), metadata,
-                static_cast<std::int8_t*>(cache_k.data), static_cast<std::int8_t*>(cache_v.data),
-                static_cast<__half*>(cache_k_scale.data), static_cast<__half*>(cache_v_scale.data),
-                tokens);
+                static_cast<int>(div_up(fill_units, static_cast<std::int64_t>(warps)));
+            kv_cache_append_full_i8_kernel<Geometry, Metadata>
+                <<<fill_grid, warps * 32, 0, stream>>>(
+                    static_cast<const __nv_bfloat16*>(k.data),
+                    static_cast<const __nv_bfloat16*>(v.data),
+                    static_cast<const std::int32_t*>(positions.data), metadata,
+                    static_cast<std::int8_t*>(cache_k.data),
+                    static_cast<std::int8_t*>(cache_v.data),
+                    static_cast<__half*>(cache_k_scale.data),
+                    static_cast<__half*>(cache_v_scale.data), tokens);
         }
         CUDA_CHECK(cudaGetLastError());
         return;
@@ -326,9 +334,10 @@ void kv_cache_append_batch_launch(const Tensor& k, const Tensor& v, const Tensor
         }
         if (cache.storage == KvCacheStorage::Int8Group64 && k.ne[3] > 1) {
             const auto append = [&]<class Geometry>() {
-                const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, 8), 1, k.ne[3]);
+                const int warps = int8_append_warps(k.ne[2] * Geometry::KVHeads, k.ne[3]);
+                const dim3 grid(div_up(k.ne[2] * Geometry::KVHeads, warps), 1, k.ne[3]);
                 kv_cache_append_full_i8_kernel<Geometry, PagedKVBatchMetadata<Masked>, true>
-                    <<<grid, kBlock, 0, stream>>>(
+                    <<<grid, warps * 32, 0, stream>>>(
                         static_cast<const __nv_bfloat16*>(k.data),
                         static_cast<const __nv_bfloat16*>(v.data),
                         static_cast<const std::int32_t*>(positions.data), metadata,
@@ -431,6 +440,12 @@ void append_projected_prefix_launch(const KVCachePrefixProjection& source, const
     const auto p = projected_prefix(source, positions, counts, selectors, keys, values, tables,
                                     capacity, pitch, plan);
     const dim3 grid(plan.max_count, positions.ne[1]);
+    if (!tables && keys.dtype == DType::BF16 &&
+        source.transform == KVCachePrefixProjection::Transform::DraftRope) {
+        append_draft_ring_kernel<<<grid, 256, 0, stream>>>(p);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const auto launch = [&]<int D, bool Rotate = true, class Params>(const Params& params) {
         if (tables) {
             append_projected_prefix_kernel<D, true, Params, Rotate>

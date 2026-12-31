@@ -15,7 +15,7 @@ import relative_fit_trees
 
 BOARDS = {75: 0x1E07, 86: 0x2204, 89: 0x2782, 120: 0x2C02}
 TILE = "rmma.m1.n1.w1x4"
-# The rule that gives the ring tile a verify whole, ahead of the ranking and of the evidence walk.
+# The rule that gives the ring tile a verify whole where the ranking leaves the call to it.
 RING = "ring-verify-rule"
 
 
@@ -88,8 +88,10 @@ class RelativeSelector(unittest.TestCase):
         if diagnostic:
             self.assertEqual(abstain, "unverified")
         if answer["authority"] == RING:
-            # The ranking is listed all the same.
+            # The ranking is listed all the same. It has the call where it trusts its order and
+            # the tile is in it.
             self.assertTrue(answer["executed"].startswith("ring"))
+            self.assertTrue(abstain != "none" or answer["asked"] not in routes)
         elif abstain == "none":
             self.assertEqual(answer["authority"], "relative")
             self.assertEqual(answer["evidence"], "predicted")
@@ -134,6 +136,25 @@ class RelativeSelector(unittest.TestCase):
                 compared += 1
         self.assertGreater(compared, 60)
 
+    def test_packet_finish_preserves_the_fitted_schedule_cost(self):
+        # Four token tiles cover all these widths in one pass. The plain
+        # schedule priced by the fit has the same cost and residency at
+        # every width, even when execution switches to the cooperative finish.
+        if self.fitted != 86:
+            self.skipTest("packet finish is an Ampere implementation")
+        target = "rmma.m1.n4.w1x4"
+        for ep, n, k in (("add", 5120, 6144), ("store", 16384, 5120)):
+            rows = self.query([projection(self.pci, format="fp8r32", epilogue=ep,
+                                          policy="a16", n=n, k=k, tokens=t,
+                                          relative=True, features_for=[target])
+                               for t in (16, 17, 24, 25, 32)])
+            inputs = [r["relative_inputs"][0] for r in rows]
+            # raw[] in relative_score.cpp: cost/stream, bank pressure and waves/CTA.
+            for i in (43, 61, 62):
+                self.assertGreater(inputs[0][i], 0)
+                for x in inputs[1:]:
+                    self.assertEqual(inputs[0][i], x[i])
+
     def test_the_fit_was_raced_on_this_builds_kernels(self):
         # An aged fit keeps ranking, and nothing else would say so before a release ships it:
         # a kernel change either comes with its races or is listed with its reason.
@@ -165,9 +186,6 @@ class RelativeSelector(unittest.TestCase):
         stood = yielded = rescheduled = 0
         for call, walk, answer, pair in zip(calls, walks, answers, pairs):
             routes = self.ranked(answer)
-            if walk["authority"] == RING:
-                self.assertEqual(answer["executed"], walk["executed"], call)
-                continue
             scores, held = answer["relative_scores"], walk["executed"]
             held_family, first_family = pair["relative_families"]
             changes = held_family != first_family
@@ -333,7 +351,8 @@ class RelativeSelector(unittest.TestCase):
         self.assertNotIn("ggml_mmq", self.ranked(partial))
 
     def test_fallback_keeps_the_evidence_walk(self):
-        # Each abstention names its one reason, and the answer is Evidence's to the field.
+        # Each abstention names its one reason, and the answer is Evidence's to the field, but for
+        # the duel's menu: that route alone, for a shape's own kernel to be timed against.
         # The fit states its own scope (fit_tokens): one call past a format's widest race, and
         # every format its races do not hold.
         formats = [dict(format="q2k"), dict(format="nvfp4", policy="a16"),
@@ -370,6 +389,8 @@ class RelativeSelector(unittest.TestCase):
                 self.assertEqual(relative.pop("relative_abstain"), reason)
                 self.assertEqual(relative.pop("shortlist"), [])
                 self.assertEqual(relative.pop("relative_scores"), [])
+                self.assertEqual(relative.pop("duel", []),
+                                 [] if reason == "profile" else [relative["executed"]])
                 self.assertEqual(relative.pop("route_policy"), "relative")
                 self.assertEqual(release.pop("route_policy"), "evidence")
                 self.assertEqual(release, relative)
@@ -439,16 +460,15 @@ class RelativeSelector(unittest.TestCase):
                                                          if v == self.pci))
                 self.assertRegex(reply["fit_kernel_sha256"], r"^[0-9a-f]{64}$")
                 self.assertTrue(reply["fit_candidates"])
-                # The ring tile is raced for the next fit and ranked by none. It needs a workspace
-                # and an sm_80 board, and only the schedule of its rule is in the menu.
+                # The ring tile needs a workspace and an sm_80 board, and only the schedule of its
+                # rule is in the menu.
                 rings = [r for r in reply["fit_candidates"] if r.startswith("ring")]
                 if "workspace_bytes" in q or reply["fit_arch"] < 80:
                     self.assertEqual(rings, [])
                 else:
                     self.assertIn(rings, (["ring"], ["ring.rows"]))
-                self.assertCountEqual(reply["fit_undescribed"], rings)
-                self.assertCountEqual([r for r in reply["fit_candidates"] if r not in rings],
-                                      reply["shortlist"])
+                self.assertEqual(reply["fit_undescribed"], [])
+                self.assertCountEqual(reply["fit_candidates"], reply["shortlist"])
         self.query([dict(projection(self.pci), fit_candidates=True)], status=2)
 
     def test_features_are_independent_ordered_and_nullable(self):
@@ -473,7 +493,7 @@ class RelativeSelector(unittest.TestCase):
         self.assertEqual(vectors[0], vectors[3])
         self.assertNotEqual(vectors[0], vectors[1])
         for vector in vectors[:2]:
-            self.assertEqual(len(vector), 63)
+            self.assertEqual(len(vector), 68)
             self.assertTrue(all(map(finite, vector)))
         self.assertIsNone(vectors[2])
         # A format is described whether or not the fit holds it, so its races can be collected.

@@ -8,6 +8,7 @@
 #include "models/dense/program_family.h"
 #include "models/speculation/dflash.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -26,6 +27,33 @@ public:
     std::unique_ptr<models::speculation::DFlashDrafter> drafter;
     HfTextFiles text;
 };
+
+// LoadSummary::prompt_activations.
+std::string prompt_activations_note(const models::dense::Model& model) {
+    const auto rule = model.prompt_int8();
+    if (!rule) { return {}; }
+    const std::string& family = model.config().source_model_type;
+    if (*rule == models::PromptInt8::Unmeasured) {
+        return "prompts keep the publisher's 16 bits on the attention's matrices: what 8 cost has "
+               "not been measured for " +
+               (family.empty() ? std::string("this family") : family);
+    }
+    std::string measured;
+    for (const auto& m : models::kPromptInt8Measurements) {
+        if (m.source_model_type != family) { continue; }
+        char numbers[96];
+        std::snprintf(numbers, sizeof numbers,
+                      ": mean KLD from exact %.5f for %.5f, %.0f %% less time", m.kld_8, m.kld_16,
+                      100 * m.time_saved);
+        measured += (measured.empty() ? "" : "; ") + std::string(m.board) + numbers;
+    }
+    return std::string(*rule == models::PromptInt8::Taken
+                           ? "prompts run the attention's 16-bit matrices on int8 activations, "
+                             "rounds on 16 bits (--activations exact: 16 everywhere)"
+                           : "prompts keep the publisher's 16 bits on the attention's matrices: 8 "
+                             "cost more accuracy than their time is worth") +
+           " | measured on " + family + ": " + measured;
+}
 
 } // namespace
 
@@ -50,11 +78,11 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
         StartupPhaseScope binding(options.startup_observer, StartupPhase::TargetPlan);
         // --activations exact: BF16 activations on every projection, and (below) the invariant
         // route profile on every call.
-        loaded->model =
-            models::dense::Model::load(options.artifact_path, device,
-                                       options.activations == ActivationMode::Exact
-                                           ? models::dense::ActivationProfile::A16
-                                           : models::dense::ActivationProfile::Artifact);
+        loaded->model = models::dense::Model::load(options.artifact_path, device,
+                                                   options.activations == ActivationMode::Exact
+                                                       ? models::dense::ActivationProfile::A16
+                                                       : models::dense::ActivationProfile::Artifact,
+                                                   models::expert_offload_load(options));
         if (dflash) {
             if (options.speculative.drafter.empty()) {
                 throw std::invalid_argument(
@@ -99,9 +127,10 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
     const ExpertFacts experts = expert_facts(config); // family_experts.h
     out.routed_experts        = experts.routed;
     out.experts_per_token     = experts.per_token;
-    out.execution = models::dense::make_program_execution(model, loaded->drafter.get(), device,
-                                                          vocabulary, options.activations,
-                                                          options.purpose);
+    out.execution             = models::dense::make_program_execution(
+        model, loaded->drafter.get(), device, vocabulary,
+        models::qwen3_5::suppressed_tokens(loaded->text.generation_config_json, vocabulary),
+        options.activations, options.purpose);
     frontend.complete();
 
     LoadSummary& summary         = out.summary;
@@ -116,7 +145,8 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
                                 std::to_string(config.hidden_size) + ":" +
                                 std::to_string(config.vocab_size) +
                                 (config.moe ? ":moe" + std::to_string(config.moe->experts) : "");
-    summary.drafter = std::move(drafter_note);
+    summary.drafter            = std::move(drafter_note);
+    summary.prompt_activations = prompt_activations_note(model);
     out.model       = std::move(loaded);
     return out;
 }

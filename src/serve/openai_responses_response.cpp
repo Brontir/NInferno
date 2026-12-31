@@ -23,6 +23,7 @@ std::string response_status(ninferno::FinishReason reason) {
     switch (reason) {
     case ninferno::FinishReason::OutputLimit:
     case ninferno::FinishReason::ContextCapacity:
+    case ninferno::FinishReason::DeviceMemory:
     case ninferno::FinishReason::Repetition:
         return "incomplete";
     case ninferno::FinishReason::Cancelled:
@@ -40,6 +41,7 @@ struct ItemIds {
     std::string message;
     std::vector<std::string> function_calls;
     std::vector<std::string> call_ids;
+    std::string compaction;
 };
 
 void add_wire_function_identity(Json& object, const OpenAIResponsesCreateRequest& request,
@@ -59,10 +61,31 @@ bool custom_tool(const OpenAIResponsesCreateRequest& request, std::string_view e
     return position != request.tool_identities.end() && position->second.custom;
 }
 
+// Whether it is the client's tool search (tool_search_call Items).
+bool tool_search(const OpenAIResponsesCreateRequest& request, std::string_view engine_name) {
+    const auto position = request.tool_identities.find(std::string(engine_name));
+    return position != request.tool_identities.end() && position->second.tool_search;
+}
+
+std::string call_item_id(const OpenAIResponsesCreateRequest& request,
+                         std::string_view engine_name) {
+    return new_openai_response_item_id(tool_search(request, engine_name)   ? "tsc"
+                                       : custom_tool(request, engine_name) ? "ctc"
+                                                                           : "fc");
+}
+
 // A completed call Item: function_call with its arguments, or custom_tool_call with its input.
 Json call_item(const OpenAIResponsesCreateRequest& request, const ninferno::GeneratedToolCall& call,
                const std::string& item_id, const std::string& call_id, const char* status) {
     Json item = {{"id", item_id}, {"status", status}, {"call_id", call_id}};
+    if (tool_search(request, call.name)) {
+        item["type"]      = "tool_search_call";
+        item["execution"] = "client";
+        item["arguments"] = std::string_view(status) == "completed"
+                                ? Json::parse(call.arguments_json)
+                                : Json::object();
+        return item;
+    }
     if (custom_tool(request, call.name)) {
         item["type"]  = "custom_tool_call";
         item["input"] = std::string_view(status) == "completed"
@@ -156,6 +179,18 @@ bool needs_message_item(const GenerationOutcome& outcome, const std::string& sta
     return status == "completed";
 }
 
+// Whether the answer is a whole summary for the client's compaction_trigger.
+bool compacts(const OpenAIResponsesCreateRequest& request, const GenerationOutcome& outcome,
+              std::string_view status) {
+    return request.prompt.compaction && status == "completed" && !outcome.text.empty();
+}
+
+Json compaction_item(const std::string& id, const std::string& summary) {
+    return Json{{"id", id},
+                {"type", "compaction"},
+                {"encrypted_content", openai_compaction_content(summary)}};
+}
+
 BuiltOpenAIResponse build_response(const std::string& id, std::int64_t created_at,
                                    const OpenAIResponsesCreateRequest& request,
                                    const OpenAIResponsesRuntimeValues& runtime,
@@ -195,14 +230,18 @@ BuiltOpenAIResponse build_response(const std::string& id, std::int64_t created_a
     for (std::size_t index = 0; index < outcome.tool_calls.size(); ++index) {
         const ninferno::GeneratedToolCall& call = outcome.tool_calls[index];
         if (ids.function_calls[index].empty()) {
-            ids.function_calls[index] =
-                new_openai_response_item_id(custom_tool(request, call.name) ? "ctc" : "fc");
+            ids.function_calls[index] = call_item_id(request, call.name);
         }
         if (ids.call_ids[index].empty()) {
             ids.call_ids[index] = new_openai_response_item_id("call");
         }
         built.output_items.push_back(
             call_item(request, call, ids.function_calls[index], ids.call_ids[index], "completed"));
+    }
+
+    if (compacts(request, outcome, status)) {
+        if (ids.compaction.empty()) { ids.compaction = new_openai_response_item_id("cmp"); }
+        built.output_items.push_back(compaction_item(ids.compaction, outcome.text));
     }
 
     if (!outcome.reasoning.empty() || !outcome.text.empty() || !outcome.tool_calls.empty() ||
@@ -227,8 +266,10 @@ BuiltOpenAIResponse build_response(const std::string& id, std::int64_t created_a
     response["completed_at"] = status == "completed" ? Json(unix_time_now()) : Json(nullptr);
     response["error"]        = nullptr;
     response["output"]       = built.output_items;
-    response["incomplete_details"] =
-        status == "incomplete" ? Json{{"reason", "max_output_tokens"}} : Json(nullptr);
+    response["incomplete_details"] = status != "incomplete" ? Json(nullptr)
+                                     : outcome.finish_reason == ninferno::FinishReason::DeviceMemory
+                                         ? Json{{"reason", "device_memory"}}
+                                         : Json{{"reason", "max_output_tokens"}};
     const int observed_cached = std::max(runtime.cached_input_tokens,
                                          static_cast<int>(outcome.metrics.prefix_cache_hit_tokens));
     const int cached_tokens   = std::clamp(observed_cached, 0, outcome.prompt_tokens);
@@ -271,6 +312,17 @@ BuiltOpenAIResponse make_openai_response_object(const std::string& id, std::int6
                                                 const OpenAIResponsesRuntimeValues& runtime,
                                                 const GenerationOutcome& outcome) {
     return build_response(id, created_at, request, runtime, outcome, {});
+}
+
+constexpr std::string_view kCompactionMark = "ninferno.summary:";
+
+std::string openai_compaction_content(std::string_view summary) {
+    return std::string(kCompactionMark).append(summary);
+}
+
+std::optional<std::string> openai_compaction_summary(std::string_view encrypted_content) {
+    if (!encrypted_content.starts_with(kCompactionMark)) { return std::nullopt; }
+    return std::string(encrypted_content.substr(kCompactionMark.size()));
 }
 
 std::string make_openai_response_input_tokens_body(int input_tokens) {
@@ -537,7 +589,7 @@ OpenAIResponsesStreamFinish OpenAIResponsesEventStream::finish(const GenerationO
     impl_->ids.call_ids.reserve(outcome.tool_calls.size());
     for (const ninferno::GeneratedToolCall& call : outcome.tool_calls) {
         const bool custom         = custom_tool(impl_->request, call.name);
-        const std::string item_id = new_openai_response_item_id(custom ? "ctc" : "fc");
+        const std::string item_id = call_item_id(impl_->request, call.name);
         const std::string call_id = new_openai_response_item_id("call");
         impl_->ids.function_calls.push_back(item_id);
         impl_->ids.call_ids.push_back(call_id);
@@ -546,6 +598,17 @@ OpenAIResponsesStreamFinish OpenAIResponsesEventStream::finish(const GenerationO
             "response.output_item.added",
             Json{{"output_index", output_index},
                  {"item", call_item(impl_->request, call, item_id, call_id, "in_progress")}})));
+        const auto done = [&] {
+            finished.events_before_terminal.push_back(sse(impl_->event(
+                "response.output_item.done",
+                Json{{"output_index", output_index},
+                     {"item", call_item(impl_->request, call, item_id, call_id, "completed")}})));
+        };
+        // A tool search has no events of its own for its arguments.
+        if (tool_search(impl_->request, call.name)) {
+            done();
+            continue;
+        }
         // A custom tool's input streams as custom_tool_call_input events, a function's arguments
         // as function_call_arguments events.
         const std::string payload =
@@ -562,10 +625,15 @@ OpenAIResponsesStreamFinish OpenAIResponsesEventStream::finish(const GenerationO
         add_wire_function_identity(payload_done, impl_->request, call.name);
         finished.events_before_terminal.push_back(
             sse(impl_->event(std::string(events_of) + ".done", std::move(payload_done))));
-        finished.events_before_terminal.push_back(sse(impl_->event(
-            "response.output_item.done",
-            Json{{"output_index", output_index},
-                 {"item", call_item(impl_->request, call, item_id, call_id, "completed")}})));
+        done();
+    }
+    if (compacts(impl_->request, outcome, status)) {
+        impl_->ids.compaction = new_openai_response_item_id("cmp");
+        const Json fields     = {{"output_index", impl_->next_output_index++},
+                                 {"item", compaction_item(impl_->ids.compaction, outcome.text)}};
+        for (const char* type : {"response.output_item.added", "response.output_item.done"}) {
+            finished.events_before_terminal.push_back(sse(impl_->event(type, fields)));
+        }
     }
 
     finished.response = build_response(impl_->id, impl_->created_at, impl_->request, impl_->runtime,

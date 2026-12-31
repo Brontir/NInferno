@@ -132,6 +132,15 @@ int gguf_qwen35() {
     const auto f = pr::plan_facts_of_gguf(file, 999999);
     failures += qwen35_dense_facts(f, "qwen35 gguf");
     failures += same(f.model.weight_bytes, 2520, "qwen35 gguf tensor bytes");
+    // A matrix in F32 is written in BF16 and counts half (#2316); a vector counts as it is, a row
+    // of one column too.
+    GgufFile floats = file;
+    floats.tensors.push_back(tensor("blk.0.ffn_gate_inp.weight", {5120, 256},
+                                    ninferno::convert::ggml::F32, 5120ULL * 256 * 4));
+    floats.tensors.push_back(tensor("blk.0.ffn_gate_inp_shexp.weight", {5120, 1},
+                                    ninferno::convert::ggml::F32, 5120ULL * 4));
+    failures += same(pr::plan_facts_of_gguf(floats, 0).model.weight_bytes,
+                     2520ULL + 5120 * 256 * 2 + 5120 * 4, "a router in F32 is stored in BF16");
     failures += check(f.model.weight_basis == rt::WeightBasis::GgufTensors, "qwen35 gguf basis");
     failures += same(f.model.vocab, 248320, "qwen35 gguf vocab from token_embd");
     failures += check(has(f.shape.weight_formats, "ggml_q4_k") &&
@@ -260,8 +269,7 @@ int gguf_qwen35() {
 
     // The routed layers by kind, as the MoE op's route query is asked for them (#616 step 7): two
     // layers of Q4_K gate and up over a Q6_K down are one kind; a layer whose gate and up are two
-    // formats is a kind with no formats (not read whole); the MTP layer's banks are not the
-    // trunk's.
+    // formats is another, the second named apart; the MTP layer's banks are not the trunk's.
     GgufFile kinds = file;
     for (const int block : {0, 1, 2}) {
         const std::string b = "blk." + std::to_string(block) + ".";
@@ -277,27 +285,29 @@ int gguf_qwen35() {
         tensor("blk.64.ffn_down_exps.weight", {512, 5120, 64}, ninferno::convert::ggml::Q6_K, 70));
     const auto layers = pr::plan_facts_of_gguf(kinds, 999999).model.expert_layers;
     const auto read = std::find_if(layers.begin(), layers.end(), [](const rt::PlanExpertLayers& l) {
-        return !l.gate_up_format.empty();
+        return l.up_format.empty();
     });
-    const auto unread =
+    const auto halves =
         std::find_if(layers.begin(), layers.end(),
-                     [](const rt::PlanExpertLayers& l) { return l.gate_up_format.empty(); });
-    failures += check(layers.size() == 2 && read != layers.end() && unread != layers.end(),
+                     [](const rt::PlanExpertLayers& l) { return !l.up_format.empty(); });
+    failures += check(layers.size() == 2 && read != layers.end() && halves != layers.end(),
                       "routed layers: two kinds");
     failures += check(pr::plan_facts_of_gguf(kinds, 999999).model.routed_layer_bytes ==
                           std::vector<std::uint64_t>{320, 320, 320},
                       "routed layers' bytes in layer order, the MTP layer's apart (#1574)");
-    if (read != layers.end() && unread != layers.end()) {
+    if (read != layers.end() && halves != layers.end()) {
         failures += check(read->gate_up_format == "ggml_q4_k" && read->down_format == "ggml_q6_k" &&
                               !read->gate_up_layout.empty() && !read->down_layout.empty() &&
                               read->gate_up_k == 5120 && read->down_k == 512 && read->gated &&
                               read->policy == rt::PlanExpertPolicy::AllowA8 && read->layers == 2 &&
                               read->bytes == 640,
                           "routed layers: Q4_K gate/up over Q6_K down, two layers, int8 kept");
-        failures +=
-            check(unread->layers == 1 && unread->bytes == 320 && unread->down_format.empty() &&
-                      unread->policy == rt::PlanExpertPolicy::Unknown,
-                  "routed layers: gate and up of two formats are not read whole");
+        failures += check(halves->layers == 1 && halves->bytes == 320 &&
+                              halves->gate_up_format == "ggml_q4_k" &&
+                              halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
+                              halves->down_format == "ggml_q6_k" &&
+                              halves->policy == rt::PlanExpertPolicy::AllowA8,
+                          "routed layers: gate and up of two formats are named each");
     }
     // The GGUF banks' policy (gguf_expert_policy): MXFP4 kept as stored (AllowA8, qwen3_5's and
     // moe_recipe's); NVFP4 without an activation divisor at BF16 inputs; NVFP4 with one
@@ -1073,7 +1083,7 @@ int inkling2() {
     failures += same(f.model.state.conv_channels, 6656, "inkling2 convolution channels");
     failures += same(f.model.state.kv_heads, 8, "inkling2 kv heads");
     failures += same(f.model.state.window, 1024U, "inkling2 window");
-    failures += same(f.model.recurrent_conv_bytes, 48ULL * 3 * 6656 * 4, "inkling2 conv bytes");
+    failures += same(f.model.recurrent_conv_bytes, 48ULL * 4 * 6656 * 2, "inkling2 conv bytes");
     // What a token runs beyond each layer once: the core's 12 layers twice more, over 24 layers.
     // The parameters stay the weights' (24 layers); a token's linears run by its 48 visits.
     failures += same(f.shape.revisit_share, 1.0, "inkling2 revisits over its layers");
@@ -1372,6 +1382,46 @@ json gpt_oss_text_config() {
 // An artifact's routed layers by kind (#616 step 7, plan_facts_of_directory): each bank's policy is
 // the one its Use records (what a start reads, models/common/weight_use.cpp); a layer of a bank
 // whose use records none has an unknown policy; the MTP layer's banks are not the trunk's.
+// The scales of NVFP4 experts that end inside a tile of 128 rows (PlanModelFacts::own_scale_bytes):
+// 1,856 rows take 15 tiles, whole ones none, in a bank of one name and in one named by expert.
+int artifact_own_scales() {
+    namespace art     = ninferno::artifact;
+    const auto scales = [](const std::string& format, std::vector<std::uint64_t> shape) {
+        art::Directory dir;
+        dir.components["text"].config = gpt_oss_text_config();
+        const bool stacked            = shape.size() == 3;
+        art::TensorObject t;
+        t.id     = "bank";
+        t.shape  = shape;
+        t.format = format;
+        t.layout = std::string(
+            art::layout_name(ninferno::default_weight_layout(art::parse_format(format))));
+        t.bytes = 100;
+        const art::ObjectHandle handle{0};
+        dir.objects.emplace_back(t);
+        dir.object_index["bank"]    = handle;
+        const std::uint64_t experts = 4;
+        const std::uint64_t elements =
+            stacked ? shape[0] * shape[1] * shape[2] : shape[0] * shape[1] / experts;
+        for (std::uint64_t e = 0; e < (stacked ? 1 : experts); ++e) {
+            art::Binding b;
+            b.whole_object       = stacked;
+            b.elements           = elements;
+            b.parts              = {art::Part{handle, e * elements, (e + 1) * elements}};
+            dir.bindings["text/layers/0/moe/experts/" + (stacked ? "" : std::to_string(e) + "/") +
+                         "down"] = b;
+        }
+        return pr::plan_facts_of_directory(dir, "a test directory").model.own_scale_bytes;
+    };
+    constexpr std::uint64_t kOwn = 4 * 1920 * (2688 / 16);
+    int failures                 = 0;
+    failures += check(scales("nvfp4", {4, 1856, 2688}) == kOwn, "a bank of ragged experts");
+    failures += check(scales("nvfp4", {4 * 1856, 2688}) == kOwn, "the same named by expert");
+    failures += check(scales("nvfp4", {4, 1920, 2688}) == 0, "experts of whole tiles");
+    failures += check(scales("mxfp4", {4, 1856, 2688}) == 0, "a format without tiles of scales");
+    return failures;
+}
+
 int artifact_expert_layers() {
     namespace art = ninferno::artifact;
     int failures  = 0;
@@ -2140,7 +2190,7 @@ int main() {
     const int failures = gguf_qwen35() + gguf_mtp_sidecar() + config_qwen35() + qwen35_moe() +
                          gemma4() + gpt_oss() + nemotron_h() + inkling2() + llama() +
                          model_types() + boards() + artifact_errors() + artifact_expert_layers() +
-                         artifact_prefill_policy() + gguf_linear_formats() +
+                         artifact_own_scales() + artifact_prefill_policy() + gguf_linear_formats() +
                          artifact_tensor_table() + table_counting() + plan_device_error() +
                          artifact_bank_formats() + qwen4();
     if (failures == 0) { std::cout << "plan facts OK\n"; }

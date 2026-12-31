@@ -134,10 +134,11 @@ struct GenerationOutcome {
 };
 
 // The output was cut short rather than finished by the model or a stop declaration: an output
-// limit, the context capacity, or a repetition loop.
+// limit, the context capacity, the device's memory, or a repetition loop.
 [[nodiscard]] inline bool output_was_cut(const GenerationOutcome& outcome) noexcept {
     return outcome.finish_reason == ninferno::FinishReason::OutputLimit ||
            outcome.finish_reason == ninferno::FinishReason::ContextCapacity ||
+           outcome.finish_reason == ninferno::FinishReason::DeviceMemory ||
            outcome.finish_reason == ninferno::FinishReason::Repetition;
 }
 
@@ -156,6 +157,8 @@ struct StreamSink {
     std::function<void(const ninferno::GenerationTimingObservation& timing)> on_timing;
     std::function<void(const std::string& delta_text)> on_content;
     std::function<void(const std::string& delta_text)> on_reasoning;
+    // A part of a call the model is still writing; without a handler it comes with the outcome.
+    std::function<void(const ninferno::ToolCallDelta& delta)> on_tool_call;
     // The log probabilities of the tokens generated since the last call, before their text.
     std::function<void(std::vector<ServedLogprob> entries)> on_logprobs;
     std::function<bool()> is_cancelled;
@@ -349,7 +352,8 @@ private:
                      DeadlinePolicy deadline_policy, const char* full_message) const;
     [[nodiscard]] std::shared_ptr<const ninferno::OutputConstraint>
     compile_output_constraint(const OutputConstraintRequest& constraint, bool follows_reasoning,
-                              bool special_tokens_visible) const;
+                              bool special_tokens_visible,
+                              const ninferno::CancellationView& cancellation) const;
 
     // Refuses (HTTP 400) a request draft depth past the window the Engine captured at startup.
     void check_draft_depth(std::uint32_t depth) const;

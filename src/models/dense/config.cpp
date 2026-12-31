@@ -126,6 +126,7 @@ Config parse_config(const artifact::Json& c) {
         fail("model_type must be dense_decoder or moe_decoder");
     }
     Config out;
+    out.source_model_type = c.value("source_model_type", std::string());
     if (model_type == "moe_decoder") {
         if (!c.contains("moe") || !c.at("moe").is_object()) { fail("a moe_decoder needs a moe object"); }
         out.moe = moe_spec(c.at("moe"));

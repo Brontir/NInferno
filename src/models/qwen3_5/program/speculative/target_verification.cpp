@@ -21,30 +21,19 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
         card.target_verify_batch(frame.ids, frame.cache_positions, frame.rope_positions,
                                  frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
                                  envelope, frame.target_hidden, frame.target_logits,
-                                 frame.target_tokens, *frame.feature_sink, beside);
+                                 frame.target_tokens, frame.sampling, *frame.feature_sink, beside);
     } else {
         card.target_verify_batch(frame.ids, frame.cache_positions, frame.rope_positions,
                                  frame.valid_columns, frame.kv_table_rows, frame.state_source_slots,
                                  envelope, frame.target_hidden, frame.target_logits,
-                                 frame.target_tokens, beside);
+                                 frame.target_tokens, frame.sampling, beside);
     }
-    if (frame.proposal_q.data != nullptr) { // drawn drafts: no round with side drafts has them
-        ops::speculative_accept_sparse_drafts(
-            frame.target_tokens, frame.target_logits, frame.drafts, frame.candidate_ids,
-            frame.proposal_q, frame.current_extents, frame.frontiers, frame.anchors,
-            frame.licensed_tokens, frame.licensed_counts, frame.accepted_drafts,
-            dimension(
-                qwen3_5::detail::qwen_parameters(execution).model.resources().public_token_count),
-            frame.sampling, {false}, execution.work, execution.device.stream);
-    } else {
-        ops::speculative_accept_greedy_drafts(
-            frame.target_tokens, frame.target_logits, frame.drafts, frame.current_extents,
-            frame.frontiers, frame.anchors, frame.licensed_tokens, frame.licensed_counts,
-            frame.accepted_drafts,
-            dimension(
-                qwen3_5::detail::qwen_parameters(execution).model.resources().public_token_count),
-            frame.sampling, execution.work, execution.device.stream, frame.side_drafts);
-    }
+    ops::speculative_accept_greedy_drafts(
+        frame.target_tokens, frame.target_logits, frame.drafts, frame.current_extents,
+        frame.frontiers, frame.anchors, frame.licensed_tokens, frame.licensed_counts,
+        frame.accepted_drafts,
+        dimension(qwen3_5::detail::qwen_parameters(execution).model.resources().public_token_count),
+        frame.sampling, execution.work, execution.device.stream, frame.side_drafts);
     if (frame.side_drafts != nullptr) {
         // An accepted side draft takes its place in the row's text, where the drafter, the
         // continuation and the next rounds read it.

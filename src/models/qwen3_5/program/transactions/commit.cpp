@@ -635,7 +635,8 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         // image the lane borrowed, or a cursor inside an image's tokens (whose features a later
         // turn could not resume) keeps the abort path.
         if (request.lifecycle == Lifecycle::Prefilling) {
-            if (!request.prefill || request.prefill->pending_capture_offer != 0 ||
+            if (!request.prefill || !request.prefill->finite ||
+                request.prefill->pending_capture_offer != 0 ||
                 (state.state.fork_pending && state.state.borrows_read()) || !state.kv) {
                 return out;
             }
@@ -674,9 +675,14 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
                              ? state.mtp_kv_valid + 1U < frontier || !state.tail_hidden_valid
                              : is_masked_draft_backend(speculative_backend) &&
                                    state.dflash_context_frontier < frontier;
-        // As abort: the lane's last launches may still be queued.
+        // As abort: the lane's last launches may still be queued. Nobody has looked at the hidden
+        // of a prompt read in part or of forced tokens: behind a NaN the lane keeps the abort path.
         try {
-            device.synchronize();
+            if (state.tail_hidden_valid) {
+                if (!stands_finite(state)) { return out; }
+            } else {
+                device.synchronize();
+            }
         } catch (...) { return out; }
     } else if (request.lifecycle != Lifecycle::Finishable) {
         return out;
@@ -755,6 +761,7 @@ FinishResult ProgramImpl::finish_terminal(SequenceHandle sequence, bool cancelle
         }
         if (state_store->role(state.state.read) == StateImageRole::ActiveMutable) {
             state_store->freeze(state.state.read, state.text_kv_valid);
+            state_store->trim_rings(state.state.read);
         } else if (state_store->role(state.state.read) != StateImageRole::CheckpointImmutable) {
             return out;
         }
@@ -848,15 +855,15 @@ ReleaseResult ProgramImpl::release_continuation(ContinuationHandle&& continuatio
     return out;
 }
 
-bool ProgramImpl::can_release_shared_prefix_state(std::uint32_t index,
-                                                  SharedPrefixSlotRole expected_role) const {
+bool ProgramImpl::can_release_unused_prefix(std::uint32_t index,
+                                            SharedPrefixSlotRole expected_role) const {
     if (index >= shared_prefix_capacity || !state_store || !text_kv_addresses ||
         shared_prefix_slots[index].role != expected_role) {
         return false;
     }
     const SharedPrefixState& shared = shared_prefix_states[index];
-    if (shared.active_references != 0 || !shared.kv || !shared.identity ||
-        !state_store->valid(shared.state) || !text_kv_addresses->can_release(shared.kv->text) ||
+    if (!shared.kv || !shared.identity || !state_store->valid(shared.state) ||
+        !text_kv_addresses->can_release(shared.kv->text) ||
         (shared.kv->backend &&
          (!backend_kv_addresses || !backend_kv_addresses->can_release(*shared.kv->backend)))) {
         return false;
@@ -865,6 +872,12 @@ bool ProgramImpl::can_release_shared_prefix_state(std::uint32_t index,
     return state_references != 0 &&
            (state_references != 1 ||
             state_store->can_release_after_checkpoint_references(shared.state, 1));
+}
+
+bool ProgramImpl::can_release_shared_prefix_state(std::uint32_t index,
+                                                  SharedPrefixSlotRole expected_role) const {
+    return can_release_unused_prefix(index, expected_role) &&
+           shared_prefix_states[index].active_references == 0;
 }
 
 detail::PhysicalResources

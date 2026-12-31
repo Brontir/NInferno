@@ -59,6 +59,12 @@ public:
     [[nodiscard]] ParameterReference binding(std::string name, const Binding& binding, Shape shape,
                                              Residency residency,
                                              std::optional<QType> exact_format = {});
+    // The leading `rows` rows of `name`, a matrix or vector of `shape`, on the device: only they
+    // are loaded, unless something else asks for the whole object. All rows where the layout has
+    // none to cut (weight_row_prefix); the reference's shape says which.
+    [[nodiscard]] ParameterReference leading_rows(std::string_view name, Shape shape,
+                                                  std::uint64_t rows,
+                                                  std::optional<QType> exact_format = {});
     [[nodiscard]] const Use& use(std::string_view parameter, std::string_view input) const;
     [[nodiscard]] bool contains(std::string_view parameter) const;
 
@@ -66,6 +72,11 @@ public:
 
     void require_device(ObjectHandle object, std::uint64_t alignment = 256);
     void require_mapped(ObjectHandle object);
+    // `rows`, matrices a fused kernel reads as one parent in this order: where the artifact keeps
+    // them in several row-scaled FP8 objects, some with BF16 multipliers and some with FP32 ones,
+    // those become one parent on the device with FP32 multipliers. A BF16 value is one of FP32,
+    // so every weight stays what it was. Anything else stays as it is stored.
+    void join_rows(std::span<const ParameterReference* const> rows);
     void require_remote(ObjectHandle object);
     [[nodiscard]] std::span<const std::byte> host_object(ObjectHandle object);
     [[nodiscard]] ObjectHandle resource(std::string_view component, std::string_view role);
@@ -75,6 +86,7 @@ public:
 private:
     struct Demand {
         bool device             = false;
+        std::uint64_t rows      = 0; // the leading rows the device takes; 0: all
         bool host               = false;
         bool mapped             = false;
         bool remote             = false;
@@ -84,6 +96,7 @@ private:
 
     const Reader& reader_;
     std::vector<Demand> demands_;
+    std::vector<std::vector<ObjectHandle>> joins_;
     std::set<std::string, std::less<>> bound_; // binding names parameter() was asked for
     std::uint64_t read_bytes_        = 0;
     std::uint64_t owned_value_bytes_ = 0;

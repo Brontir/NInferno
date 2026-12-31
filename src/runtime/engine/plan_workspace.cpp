@@ -189,8 +189,9 @@ std::optional<std::uint64_t> gemma_drafter_pass(const gemma4::Config& c,
 // [E H, F] in the tensors' expert formats (every pair). nullopt where they are unknown. The start takes
 // this Op for experts the fused NVFP4 kernel does not read; where it does, gemma4_moe's capacity
 // (target_op_bytes) is the larger, so counting both bounds either.
-std::optional<std::size_t> generic_moe_bytes(const PlanModelFacts& m, const models::gemma4::Config& c,
-                                             std::int32_t columns, std::string& why) {
+std::optional<std::size_t> generic_moe_bytes(const PlanModelFacts& m,
+                                             const models::gemma4::Config& c, std::int32_t columns,
+                                             bool offloaded, std::string& why) {
     // The banks' shapes from the linears' expert entries, their formats from the tensors
     // (expert_up_formats, expert_down_formats): every pair of them.
     const PlanLinear* gate_up = nullptr;
@@ -230,6 +231,7 @@ std::optional<std::size_t> generic_moe_bytes(const PlanModelFacts& m, const mode
             // prefill quantizes its activations into the workspace (the grouped W4A8).
             weights.expert_policy =
                 ops::moe_policy(policy_of(up->weight.qtype), policy_of(dn->weight.qtype));
+            weights.offloaded = offloaded;
             widest = std::max(widest, ops::moe_workspace_bytes(weights, config, 1, columns));
         }
     }
@@ -310,18 +312,20 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     const auto chunk   = static_cast<std::int32_t>(std::min(rung.prefill_chunk, rung.max_context));
     const auto batch   = static_cast<std::int32_t>(concurrency);
     const auto context = static_cast<std::int32_t>(rung.max_context);
+    const bool offloaded = options.expert_offload != ExpertOffload::Off;
     // A MoE's generic layer at each pass's own columns, as the start sizes it
     // (gemma4::Target::workspace_bytes); unknown expert formats leave the formula to stand.
     if (c.experts > 0) {
         std::string why;
-        if (!generic_moe_bytes(m, c, std::max<std::int32_t>(chunk, 1), why)) {
+        if (!generic_moe_bytes(m, c, std::max<std::int32_t>(chunk, 1), offloaded, why)) {
             return {std::nullopt, why};
         }
     }
     const gemma4::CodedRows coded = gemma4::coded_rows(options.kv_cache, options.sliding_kv_cache);
     const auto target = [&](std::int32_t columns, std::int32_t head_columns) -> std::uint64_t {
         std::string why;
-        const std::size_t routed = c.experts > 0 ? generic_moe_bytes(m, c, columns, why).value_or(0) : 0;
+        const std::size_t routed =
+            c.experts > 0 ? generic_moe_bytes(m, c, columns, offloaded, why).value_or(0) : 0;
         return gemma4::target_activation_bytes(c, columns, head_columns) +
                gemma4::target_op_bytes(c, {}, head, context, columns, head_columns,
                                                    std::max(routed, projection_op_bytes(linears, columns)),
@@ -342,7 +346,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
     // family's rule, as a start resolves it: an MTP start captures depth 15 for copy rounds).
     detail::SequencePlanImpl own;
     if (plan == nullptr && options.speculative.backend == SpeculativeBackend::Mtp) {
-        const bool copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
+        const auto copy_rounds  = detail::family_copy_rounds(models::StateFamily::Gemma4);
         const bool side_drafts  = detail::family_side_drafts(models::StateFamily::Gemma4);
         EngineOptions planned   = options;
         planned.max_concurrency = concurrency;
@@ -357,6 +361,7 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         own.launch_windows          = in.launch_windows;
         own.launch_window_shapes    = in.launch_window_shapes;
         own.side_drafts             = in.side_drafts;
+        own.sure_chains             = in.sure_chains;
         own.launch_window_batches   = in.launch_window_batches;
         own.speculative_batch_limit = in.speculative_batch_limit;
         own.speculative_backend     = in.speculative_backend;
@@ -377,8 +382,8 @@ PlanWorkspaceAnswer gemma4_workspace(const PlanModelFacts& m, const PlanRung& ru
         // mtp_round).
         std::string why;
         const auto one = gemma_drafter_pass(c, m.drafter_geometry, context, 1, false, coded, why);
-        const auto round =
-            gemma_drafter_pass(c, m.drafter_geometry, context, rows, plan->side_drafts, coded, why);
+        const auto round = gemma_drafter_pass(c, m.drafter_geometry, context, rows,
+                                              detail::reports_choices(*plan), coded, why);
         if (!one || !round) { return {std::nullopt, why}; }
         general = std::max(general, text_prefill + *one);
         if (columns > 0) {
@@ -926,7 +931,7 @@ PlanWorkspaceAnswer inkling2_workspace(const PlanModelFacts& m, const EngineOpti
     }
     if (const char* pinned = route_override(options, true)) { return {std::nullopt, pinned}; }
     if (options.speculative.backend != SpeculativeBackend::None) {
-        return {std::nullopt, "the start refuses it: Inkling 2 runs no speculative backend"};
+        return {std::nullopt, "a speculative round is sized at the start, with its drafter"};
     }
     if (options.enable_vision) {
         return {std::nullopt, "the start refuses it: Inkling 2 artifacts carry no Vision encoder"};

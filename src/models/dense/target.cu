@@ -71,11 +71,12 @@ ops::SegmentedProjectionWeights split_swiglu(const Projection& gate, ops::Linear
     return w;
 }
 
-ops::LinearPolicy policy_of(const Projection& p, Activations activations) {
-    return activations == Activations::Verify ? ops::verify_linear_policy(p.policy) : p.policy;
-}
-
 } // namespace
+
+ops::LinearPolicy DensePass::policy_of(const Projection& p, Activations activations) const {
+    if (activations == Activations::Verify) { return ops::verify_linear_policy(p.policy); }
+    return activations == Activations::Prompt ? model_.prompt_policy(p) : p.policy;
+}
 
 DensePass::DensePass(const Model& model, DeviceContext& device)
     : model_(model), c_(model.config()), device_(device) {}
@@ -124,11 +125,13 @@ std::uint64_t Target::kv_bytes() const noexcept {
 
 std::size_t Target::workspace_bytes(const Model& model, std::int32_t max_context,
                                     std::int32_t prefill_chunk, std::int32_t head_columns) {
-    return DensePass::workspace_bytes(model, max_context, prefill_chunk, head_columns);
+    return DensePass::workspace_bytes(model, max_context, prefill_chunk, head_columns,
+                                      Activations::Prompt);
 }
 
 std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_context,
-                                       std::int32_t prefill_chunk, std::int32_t head_columns) {
+                                       std::int32_t prefill_chunk, std::int32_t head_columns,
+                                       Activations activations) {
     const auto& c        = model.config();
     const std::int64_t t = prefill_chunk;
     const std::int64_t h = c.hidden_size;
@@ -152,6 +155,12 @@ std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_cont
     add(std::int64_t(c.vocab_size) * std::max<std::int64_t>(head_columns, 1));
     std::size_t op = 0;
     for (const auto& layer : model.weights().layers) {
+        for (const Projection* p : attention_projections(layer)) {
+            const Projection prompt{p->weight, model.prompt_policy(*p)};
+            if (activations != Activations::Prompt || prompt.policy == p->policy) { continue; }
+            op = std::max(op, ops::linear_workspace_capacity_bytes(prompt, 1, prefill_chunk));
+            op = std::max(op, ops::linear_add_workspace_capacity_bytes(prompt, 1, prefill_chunk));
+        }
         if (layer.moe) {
             // Both route profiles and every T up to a chunk.
             op = std::max(op, ops::moe_workspace_bytes(*layer.moe, c.moe->op, 1, prefill_chunk));
@@ -173,14 +182,8 @@ std::size_t DensePass::workspace_bytes(const Model& model, std::int32_t max_cont
             }
             continue;
         }
-        std::vector<const Projection*> all{&layer.output, &layer.down};
-        if (layer.attention_gate) { all.push_back(&*layer.attention_gate); }
-        if (layer.qkv) {
-            all.push_back(&*layer.qkv);
-            if (layer.value.weight.n != 0) { all.push_back(&layer.value); }
-        } else {
-            all.insert(all.end(), {&layer.query, &layer.key, &layer.value});
-        }
+        std::vector<const Projection*> all = attention_projections(layer);
+        all.push_back(&layer.down);
         if (layer.gate_up) {
             if (c.activation == Activation::SiLU) {
                 op = std::max(op, ops::linear_swiglu_workspace_capacity_bytes(
@@ -346,7 +349,7 @@ speculation::TargetShape Target::shape() const noexcept {
 Tensor Target::draft_forward(const Tensor& ids, const Tensor& pos,
                              ops::Gemma4AttentionEnvelope envelope, bool verify,
                              const FeatureTap* tap) {
-    return forward(ids, pos, envelope, verify ? Activations::Verify : Activations::Recorded, tap);
+    return forward(ids, pos, envelope, verify ? Activations::Verify : Activations::Prompt, tap);
 }
 
 void Target::greedy_logits(const Tensor& normed, Tensor& out, bool verify) {
@@ -365,7 +368,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                           Activations activations, const FeatureTap* tap,
                           const Tensor* final_output) const {
     const cudaStream_t s     = device_.stream;
-    const std::int32_t t     = ids.ne[0];
+    std::int32_t t           = ids.ne[0];
     const std::int32_t batch = kv.batch;
     if (static_cast<std::int32_t>(kv.layers.size()) != c_.layers || batch < 1 || t % batch != 0) {
         throw std::invalid_argument("dense forward: KV bindings do not match the layers or T");
@@ -387,9 +390,19 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                            tap->sink.ne[1] != (mapped ? t / batch : t))) {
         throw std::invalid_argument("dense forward: the feature tap does not match the layers or T");
     }
+    if (kv.last_output && (batch != 1 || kv.places != nullptr || final_output != nullptr ||
+                           (tap != nullptr && tap->slots.back() >= 0))) {
+        throw std::invalid_argument("dense forward: only a prompt's call that taps no last layer "
+                                    "returns its last output alone");
+    }
     // A batched call runs attention over [.., T/B, B]; every other step is per column.
     const std::int32_t row_tokens = t / batch;
-    const Tensor attention_pos    = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_pos          = batch == 1 ? pos : pos.view({row_tokens, batch});
+    Tensor attention_places;
+    if (kv.places != nullptr) {
+        attention_places = batch == 1 ? *kv.places : kv.places->view({row_tokens, batch});
+    }
+    const Tensor* const places    = kv.places != nullptr ? &attention_places : nullptr;
     const auto& w        = model_.weights();
     const auto eps       = c_.rms_norm_eps;
     const auto d         = c_.head_dim;
@@ -437,7 +450,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             nvtx::ScopedRange range(spec.window > 0 ? nvtx::Name::PrefillLayerGdn
                                                     : nvtx::Name::PrefillLayerFull,
                                     nvtx::Category::Attention, i);
-            const Tensor& attention_input = pre ? h : x;
+            Tensor attention_input = pre ? h : x;
             ops::DenseQkvPrepare prep;
             // The attention output gate reads the attention input too: at decode widths it is
             // computed beside q/k/v (project_side_by_side) and applied after attention.
@@ -540,6 +553,7 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             prep.query_period  = c_.query_period;
             prep.join_previous = qkv_released;
             prep.positions    = pos;
+            if (kv.places != nullptr) { prep.places = *kv.places; }
             prep.q_out        = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             prep.cache        = kv.layers[i];
             // The decode graph stays one chain: prefetching the output projection's weights into
@@ -548,6 +562,19 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
             // little from L2-resident weights.
             ops::dense_qkv_prepare(prep, s);
             if (dump_call) { dump(*dump_call, prep.q_out, i, "q"); }
+            if (kv.last_output && i + 1 == c_.layers && t > 1 && !dump_call) {
+                const auto keep = [&](Tensor& columns, int dim) {
+                    columns = columns.slice(dim, t - 1, 1);
+                };
+                keep(prep.q_out, 2);
+                keep(x, 1);
+                keep(h, 1);
+                keep(attention_input, 1);
+                keep(attention_pos, 0);
+                if (gate.data != nullptr) { keep(gate, 1); }
+                t                   = 1;
+                envelope.max_tokens = 1;
+            }
 
             Tensor context = work_.alloc(DType::BF16, {d, c_.query_heads, t});
             {
@@ -560,15 +587,15 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                     256)));
                 const Tensor* sinks = layer.sinks.data != nullptr ? &layer.sinks : nullptr;
                 if (batch == 1) {
-                    ops::gemma4_attention(prep.q_out, pos, kv.layers[i], c_.attention_scale,
-                                          envelope, scratch, context, s,
-                                          ops::Gemma4AttentionMask::Causal, sinks);
+                    ops::gemma4_attention(prep.q_out, attention_pos, kv.layers[i],
+                                          c_.attention_scale, envelope, scratch, context, s,
+                                          ops::Gemma4AttentionMask::Causal, sinks, places);
                 } else {
                     const Tensor q_rows = prep.q_out.view({d, c_.query_heads, row_tokens, batch});
                     Tensor context_rows = context.view({d, c_.query_heads, row_tokens, batch});
                     ops::gemma4_attention(q_rows, attention_pos, kv.layers[i], c_.attention_scale,
                                           envelope, scratch, context_rows, s,
-                                          ops::Gemma4AttentionMask::Causal, sinks);
+                                          ops::Gemma4AttentionMask::Causal, sinks, places);
                 }
             }
             Tensor context_rows = context.view({q_rows, t});
@@ -630,7 +657,10 @@ Tensor DensePass::forward(DeviceArena& work_, const Tensor& ids, const Tensor& p
                          fold ? x : branch, scratch, s);
             } else {
                 added = fold;
-                mlp_released = dense_mlp(work_, layer, mlp_input, fold ? x : branch, t, activations,
+                // The measurement a prompt's int8 rests on is the attention's.
+                mlp_released = dense_mlp(work_, layer, mlp_input, fold ? x : branch, t,
+                                         activations == Activations::Prompt ? Activations::Recorded
+                                                                            : activations,
                                          fold, !dump_call);
             }
             if (dump_call) { dump(*dump_call, branch, i, "mlp"); }

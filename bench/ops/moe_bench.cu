@@ -4,7 +4,7 @@
 // kernels look faster) and random inputs with a random BF16 router, so routing spreads over the
 // experts roughly uniformly. Every sample flushes L2, then times one Op call with events.
 //
-// Usage: ninferno_moe_bench --format F [--down-format F] --experts E --topk K
+// Usage: ninferno_moe_bench --format F [--down-format F] [--up-format F] --experts E --topk K
 //                         --hidden H --inter F [--act swiglu|geglu|clamped|relu2]
 //                         [--layout concatenated|interleaved] [--tokens 1,2,4,...]
 //                         [--plans auto|sweep|gate-up|down|widths|tiles] [--prefill] [--repeat 20]
@@ -14,9 +14,12 @@
 //                         [--frag 0|1] [--waits 0|1] [--ctas n]
 //
 // Formats: mxfp4 nvfp4 bf16 fp8 q4 q5 q6 q8, and ggml's blocks as published: q4_k q5_k q6_k q3_k
-// q2_k iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s and the 32-value q4_0 q4_1 q5_0 q5_1 iq4_nl.
+// q2_k q2_0 iq4_xs iq3_xxs iq3_s iq2_xxs iq2_xs iq2_s iq1_s iq1_m and the 32-value q4_0 q4_1 q5_0
+// q5_1 iq4_nl.
 // --down-format gives the down bank its own format (a GGUF mixture keeps gate/up and down in
-// different blocks); default: --format. A ggml bank has random code bytes and FP16 scale words in
+// different blocks); default: --format. --up-format puts the up rows in a bank of their own
+// (MoeWeights::up: two launches), --format then being the gates'; the same format as the gates'
+// shows what the second launch costs. A ggml bank has random code bytes and FP16 scale words in
 // a small range.
 //
 // --frag 1 stores the expert banks of a format with a ggml_frag_v1 map (q4_0, q4_k, iq3_xxs,
@@ -107,6 +110,12 @@ __global__ void fix_scales(std::uint8_t* p, std::uint64_t n, int format) {
     case 2: // FP16 group scales (two bytes, little endian): 2^-8 .. 2^-6
         p[i] = (i & 1) ? static_cast<std::uint8_t>(0x1c + (r & 3)) : r;
         break;
+    case 4: // IQ1_M stores one FP16 d across the high nibbles of four scale words.
+        // Leave the 16 three-bit factors and the low byte of d random. Restrict its
+        // high byte to 0x1c..0x1f, the same finite interval as ordinary FP16 scales.
+        if ((i & 7) == 5) p[i] = static_cast<std::uint8_t>(r | 0xc0);
+        if ((i & 7) == 7) p[i] = static_cast<std::uint8_t>((r & 15) | 0x10);
+        break;
     case 3: // BF16 row scales / BF16 weights: small magnitudes
         p[i] = (i & 1) ? static_cast<std::uint8_t>(0x3c + (r & 1) - ((r >> 1) & 1) * 0x80) : r;
         break;
@@ -139,12 +148,15 @@ QType parse_format(const std::string& s) {
     if (s == "q6_k") return QType::GGML_Q6_K;
     if (s == "q3_k") return QType::GGML_Q3_K;
     if (s == "q2_k") return QType::GGML_Q2_K;
+    if (s == "q2_0") return QType::GGML_Q2_0;
     if (s == "iq4_xs") return QType::GGML_IQ4_XS;
     if (s == "iq3_xxs") return QType::GGML_IQ3_XXS;
     if (s == "iq3_s") return QType::GGML_IQ3_S;
     if (s == "iq2_xxs") return QType::GGML_IQ2_XXS;
     if (s == "iq2_xs") return QType::GGML_IQ2_XS;
     if (s == "iq2_s") return QType::GGML_IQ2_S;
+    if (s == "iq1_s") return QType::GGML_IQ1_S;
+    if (s == "iq1_m") return QType::GGML_IQ1_M;
     if (s == "q4_0") return QType::GGML_Q4_0;
     if (s == "q4_1") return QType::GGML_Q4_1;
     if (s == "q5_0") return QType::GGML_Q5_0;
@@ -195,7 +207,7 @@ DeviceMatrix make_matrix(QType q, std::uint64_t n, std::uint64_t k, std::uint64_
         // GgmlBlocks keep each block's FP16 words inside its bytes: left random (the timing does
         // not depend on the values). Every other layout has a scale plane of FP16 words.
         if (layout_of(q) != QuantLayout::GgmlBlocks) {
-            scale_words(base + g.scale_offset, g.scale_bytes, 2);
+            scale_words(base + g.scale_offset, g.scale_bytes, q == QType::GGML_IQ1_M ? 4 : 2);
         }
         break;
     }
@@ -344,12 +356,22 @@ int main(int argc, char** argv) {
         auto router  = make_matrix(QType::BF16, E, H, 1);
         // relu2 (NemotronH): a non-gated expert, gate_up holds its F up rows only.
         const int gate_up_rows = a["act"] == "relu2" ? 1 : 2;
-        auto gate_up = make_matrix(q, static_cast<std::uint64_t>(E) * gate_up_rows * F, H, 2);
+        const bool halves      = a.count("up-format") != 0;
+        if (halves && (gate_up_rows == 1 || stages)) {
+            throw std::invalid_argument("--up-format is for gated experts, without --stages");
+        }
+        DeviceMatrix up;
+        if (halves) {
+            up = make_matrix(parse_format(a["up-format"]), static_cast<std::uint64_t>(E) * F, H, 4);
+        }
+        auto gate_up =
+            make_matrix(q, static_cast<std::uint64_t>(E) * (halves ? 1 : gate_up_rows) * F, H, 2);
         auto down    = make_matrix(qd, static_cast<std::uint64_t>(E) * H, F, 3);
         ops::MoeWeights w;
         w.router  = router.weight;
         w.gate_up = gate_up.weight;
         w.down    = down.weight;
+        if (halves) { w.up = up.weight; }
         if (a.count("a8") && a["a8"] == "1") w.expert_policy = ops::LinearPolicy::AllowA8;
         const int shared = a.count("shared") ? std::stoi(a["shared"]) : 0;
         DeviceMatrix shared_gate_up, shared_down, shared_gate;
@@ -365,7 +387,7 @@ int main(int argc, char** argv) {
             if (a.count("a8") && a["a8"] == "1") w.shared_policy = ops::LinearPolicy::AllowA8;
         }
         if (a.count("frag") && a["frag"] == "1") {
-            for (Weight* bank : {&w.gate_up, &w.down}) {
+            for (Weight* bank : {&w.gate_up, &w.up, &w.down}) {
                 if (ggml_frag_format(bank->qtype)) bank->layout = QuantLayout::GgmlFrag;
             }
         }
@@ -425,7 +447,9 @@ int main(int argc, char** argv) {
         if (a.count("ctas")) moe::set_w4a8_ctas(std::stoi(a["ctas"]));
 
         const double expert_bytes =
-            static_cast<double>(gate_up.weight.payload_bytes + down.weight.payload_bytes) / E;
+            static_cast<double>(gate_up.weight.payload_bytes + up.weight.payload_bytes +
+                                down.weight.payload_bytes) /
+            E;
         std::printf("format,down_format,graph,E,K,H,F,T,prefill,router,plan,job,median_us,"
                     "min_us,expert_weight_gbs,gate_up_us,down_us,out_digest\n");
         for (const int t : tokens) {
@@ -604,11 +628,11 @@ int main(int argc, char** argv) {
                 CUDA_CHECK(cudaStreamSynchronize(device.stream));
                 std::printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%s,%d,%.2f,%.2f,%.1f,%.2f,%.2f,"
                             "%016llx\n",
-                            a["format"].c_str(), down_format.c_str(), graph ? 1 : 0, E, K, H, F, t,
-                            prefill ? 1 : 0, plans[i].router_schedule,
-                            moe::plan_name(plans[i]).c_str(), plans[i].job_columns, us, beside,
-                            touched * expert_bytes / (us * 1e3), figure(samples[i][1]).first,
-                            figure(samples[i][2]).first,
+                            (halves ? a["format"] + "+" + a["up-format"] : a["format"]).c_str(),
+                            down_format.c_str(), graph ? 1 : 0, E, K, H, F, t, prefill ? 1 : 0,
+                            plans[i].router_schedule, moe::plan_name(plans[i]).c_str(),
+                            plans[i].job_columns, us, beside, touched * expert_bytes / (us * 1e3),
+                            figure(samples[i][1]).first, figure(samples[i][2]).first,
                             static_cast<unsigned long long>(digest(host)));
             }
             std::fflush(stdout);

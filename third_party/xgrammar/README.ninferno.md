@@ -87,3 +87,39 @@ JSON-string regex whose counted repeat exceeds the unroll threshold (128) compil
 as a JSON-string regex too, so the subrule keeps the filter of `"`, `\` and control bytes (upstream
 v0.2.7 dropped it: a `{1,900}` pattern inside a strict string could end the string early). The same
 change as mlc-ai/xgrammar#949 (merged 2026-11-07); drop it when updating past that fix.
+
+Local change: `cpp/earley_parser.cc`, `UTF8CodepointRange` and its four callers, marked "NInferno
+(xgrammar #1207)": a character class outside an automaton (a lookahead) no longer keeps a UTF-8 lead
+that can only spell an overlong code point, so a mask does not admit a token (" " and the byte E0
+before a run of whitespace) that the matcher then refuses. The same change as the open upstream PR
+mlc-ai/xgrammar#1207; drop it once that is merged and released.
+
+Local change: `cpp/grammar_functor.cc`, `LookaheadAssertionAnalyzerImpl`, `DetectLookaheadAssertion`
+marked "NInferno local change": a rule's lookahead is what follows it at all its occurrences, and a
+rule that ends another one takes that one's (upstream v0.2.7: only a rule that occurs once and ends
+no other). The rules a counted repetition expands to are of both kinds; without a lookahead every
+token that reaches past the end of such a rule is checked at run time, 40 to 70 ms per token of a
+Qwen XML argument with a `maxLength`. The open upstream PRs mlc-ai/xgrammar#1073 and #1090 do parts
+of this; compare when updating past them.
+
+Local change: `cpp/grammar_matcher.cc`, `FillBitmaskForStates`, `widest_mask` marked "NInferno local
+change": a token that a mask stored as rejected tokens accepts is not checked again in the other
+states (upstream skips only those of the other two storage types: 80 ms at the start of such an
+argument, where a run of whitespace and the text itself are both possible).
+
+Local change: `cpp/grammar_functor.cc`, `RepetitionRangeExpanderImpl`, `SharedRules` marked
+"NInferno local change": counted repetitions of one element with different bounds share the rules
+that hold their states ("at most n more", the counted step, the last 128 elements). Upstream shares
+only repetitions with equal bounds, so each `maxLength` of a schema cost its own 256 token masks:
+2 s of a compile on a 248k vocabulary, and a strict tool with five of them passed the 10 s limit.
+What stays per pair of bounds is the count itself and the elements of a `minLength` (up to 127).
+When updating, re-apply it and run `ninferno_structured_output_test` (`length_bounds_contract`).
+
+Local change: three limits on what a client's definition nests, marked "NInferno local change", where
+upstream calls itself once a level and a request of 60 KB ended the process (8 MiB of stack; 1 MiB
+took 4 KB): `cpp/json_schema_converter.cc`, `GenerateFromSpec`, 256 types and references inside one
+another (a reference counts where it is first followed, so a recursive type is one level), and
+`ParseObject`, 256 bytes of a property name in an object that admits other keys, whose pattern nests
+once a byte; `cpp/fsm_builder.cc`, `ParseRegexToIR`, 200 groups and quantifiers (a deeper pattern
+takes upstream's fallback, whose parser stops at its own limit). When updating, re-apply them and run
+`ninferno_structured_output_test` (`deep_definitions_contract`).

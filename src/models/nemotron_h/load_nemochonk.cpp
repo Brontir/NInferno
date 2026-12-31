@@ -1,7 +1,7 @@
 // NemoChonk (Mistral 5, #1608) bindings of models/nemotron_h: the converter's names
 // (src/convert/nemochonk.cpp) to GdpWeights, MlpWeights, ShortcutMoe and the wide-residual ports.
 
-#include "models/common/expert_cache.h"
+#include "models/common/expert_offload.h"
 #include "models/common/loading.h"
 #include "models/nemotron_h/model.h"
 
@@ -75,8 +75,6 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     const auto fm  = static_cast<std::uint64_t>(c.mlp_inter);
     const auto ns  = static_cast<std::uint64_t>(c.wide.streams);
     const auto hd  = static_cast<std::uint64_t>(g.heads);
-    const auto experts_at =
-        offload.mapped ? artifact::Residency::Mapped : artifact::Residency::Device;
 
     Demands demands(reader);
     const Id embedding  = demands.direct("text/token_embedding", {v, h}, std::nullopt);
@@ -106,12 +104,9 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
     const auto routed_layers =
         static_cast<std::uint32_t>(std::count(c.shortcut_moe.begin(), c.shortcut_moe.end(), true)) +
         (has_mtp ? 1U : 0U);
-    const std::uint32_t first_file =
-        offload.file_layers < routed_layers ? routed_layers - offload.file_layers : 0U;
     std::uint32_t routed_index = 0;
     const auto demand_shortcut = [&](ChonkIds& l, const std::string& p, bool ports) {
-        const auto at = offload.mapped && routed_index++ >= first_file ? artifact::Residency::Remote
-                                                                       : experts_at;
+        const auto at = offload.residency(routed_index++, routed_layers);
         if (ports) {
             l.ffn     = port(demands, p + "ffn_port", ns);
             l.sc_read = demands.direct(p + "shortcut_read", {ns}, QType::FP32);
@@ -326,6 +321,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
         model.embedded_mtp_ = std::move(m);
         offloaded.push_back(&model.embedded_mtp_->shortcut->moe);
     }
+    for (ops::MoeWeights* moe : offloaded) { moe->offloaded = offload.mapped; }
     model.offload_ = offload;
     if (device != nullptr) {
         model.side_ = std::unique_ptr<Model::SideBranch>(
@@ -337,11 +333,10 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
                                   CudaCompletionEvent(*device),
                                   {CudaCompletionEvent(*device), CudaCompletionEvent(*device)}});
     }
-    if (offload.mapped && device != nullptr) {
-        model.expert_cache_ = std::make_unique<ExpertCache>(
-            std::move(offloaded), std::size_t{offload.cache_mib} << 20, offload.cpu,
-            &model.backing_->materialized, true, c.moe.op.relu2_clamp);
-        std::fprintf(stderr, "expert cache | %s\n", model.expert_cache_->describe().c_str());
+    if (device != nullptr) {
+        model.expert_cache_ =
+            make_expert_cache(std::move(offloaded), 0, offload, model.backing_->materialized,
+                              {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
 }
 

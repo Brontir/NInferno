@@ -114,8 +114,8 @@ A call (a decode/verify round of W rows per sequence, or a prefill chunk) runs:
    rows complete, written to their pooled slots. A pool's members come from the tail (committed
    ranks) and from this call's raw keys.
 2. `qwen4_qsa_index_select`: the scores of every visible pool for every row (the pooled keys are
-   read once for all rows of a sequence), the per-row top 512 and the selection as a per-row
-   bitmap over 4-key blocks.
+   read once for all rows of a sequence; from sm_80 on BF16 products on the tensor cores), the
+   per-row top 512 and the selection as a per-row bitmap over 4-key blocks.
 3. attention: `qwen4_qsa_sparse_attention` (decode and verify, W <= 16) or
    `qwen4_qsa_masked_attention` (any W, prefill). Over INT8 KV both run the row kernel, in which
    every row reads its own blocks; over BF16 and FP8 the first runs the union-sparse kernel, which
@@ -128,7 +128,11 @@ committed, exactly like the KV rows below the committed frontier: a round writes
 rows complete into their slots (beyond the frontier, as it appends its K/V rows there), the rows
 of that round read them, and a rejected row leaves a slot that no later read reaches before a
 later round completes that pool again and rewrites it. Persistent state that a rejection must not
-touch is only the tail, and it changes only in `qwen4_qsa_commit`. A prefix-cache snapshot carries
+touch is only the tail, and it changes only in `qwen4_qsa_commit`. That commit runs inside the round
+by what the device accepted. When the request ends inside those tokens (a stop token with accepted
+drafts behind it), the host keeps fewer, and the round's tail commits again from the slot as the round
+found it (`qwen4_recommit_round`: the PLE histories, the trunk's tails and the MTP block's,
+[decision 299](decisions.md)). A prefix-cache snapshot carries
 the tail with it (as the GDN and conv states); a restored sequence rewrites the pool its next round
 completes.
 
@@ -233,6 +237,10 @@ follows neither the context nor the overlap.
   row and a key, max(W, 64) x (N - W / 2), are at most 1.5 times the union-sparse kernel's, W in
   groups of 8 rows x N (1 - (1 - min(N, 2052) / N)^8) for rows that choose independently: never up
   to 40 rows, to 8.6K keys at 48 and to 16K from 57 rows on (17.6K at 2048).
+- The scratch is planned for the widest call. A narrower one, as a prompt's last chunk is, is cut
+  into more splits and may ask for more than that: it takes as many splits as the arena holds
+  (`splits_in`), and over BF16 KV the tiled kernel, which needs no scratch (#2353). FP8 and BF16
+  bytes follow the call anyway.
 - Rows with r + 1 <= 2051 select every key, and the plain `causal_softmax_attention` serves them
   with any storage. Over INT8 keys a prompt's call that passes that length is cut there in the
   attention alone (`TextContext::qwen4_dense_rows`): a row's kernel follows its place in the

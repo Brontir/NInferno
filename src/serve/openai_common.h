@@ -66,7 +66,8 @@ struct ServerProcess {
 std::string make_prometheus_metrics(const ninferno::RuntimeStats& stats,
                                     std::uint32_t http_active_requests,
                                     const ninferno::ModelMetadata& metadata,
-                                    const ServerProcess& process = {});
+                                    double seconds_without_progress = 0.0,
+                                    const ServerProcess& process    = {});
 std::string make_error_body(const ApiError& error);
 // OpenAI's per-token log probabilities (Chat logprobs.content, Responses output_text.logprobs):
 // each token's text, log probability, bytes and top_logprobs.

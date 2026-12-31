@@ -92,6 +92,9 @@ struct MtpDecodeIngress {
     std::array<TokenId, kMaximumConcurrency> anchors{};
     std::array<std::int32_t, kMaximumConcurrency> base_frontiers{};
     std::array<std::int32_t, kMaximumConcurrency> remaining_budgets{};
+    // The most drafts a row's next round takes: a depth its request named. Its chain ends there
+    // where chains stop themselves (ops::draft_chain_continue).
+    std::array<std::int32_t, kMaximumConcurrency> draft_caps{};
     std::array<std::int32_t, kMaximumConcurrency> current_extents{};
     std::array<std::int32_t, kMaximumConcurrency> verify_extents{};
     std::array<std::int32_t, kMaximumConcurrency> target_valid_columns{};
@@ -104,6 +107,9 @@ struct MtpDecodeIngress {
     std::array<std::int32_t, kMaximumConcurrency> state_source_slots{};
     std::array<std::int32_t, kMaximumConcurrency> state_destination_slots{};
     std::array<std::int32_t, kMaximumConcurrency> rope_deltas{};
+    // Not 0: every draft step of a chain that stops itself runs, wherever the chain ends
+    // (DecodeGraphExecutable::parts_unrun).
+    std::int32_t run_all_steps = 0;
     std::array<ops::SamplingConfig, kMaximumConcurrency> sampling{};
 };
 
@@ -128,6 +134,8 @@ struct MtpDecodeEgress {
     std::array<float, kMaximumConcurrency * kMtpDecodeMaximumDrafts * detail::kDraftStepChoices>
         next_probabilities{};
     std::array<std::int32_t, kMaximumConcurrency> choices_arrived{};
+    // Each row's chance to hold so far (ops::draft_chain_continue); the device's own.
+    std::array<float, kMaximumConcurrency> chain_held{};
 };
 
 inline constexpr std::size_t kMtpDecodeChainEgressBytes = offsetof(MtpDecodeEgress, last_columns);
@@ -331,6 +339,7 @@ struct MtpDecodeState {
     Tensor anchors;
     Tensor base_frontiers;
     Tensor remaining_budgets;
+    Tensor draft_caps;
     Tensor current_extents;
     Tensor verify_extents;
     Tensor target_valid_columns;
@@ -343,6 +352,7 @@ struct MtpDecodeState {
     Tensor state_source_slots;
     Tensor state_destination_slots;
     Tensor rope_deltas;
+    Tensor run_all_steps; // [1]
     const ops::SamplingConfig* sampling = nullptr;
     Tensor licensed_tokens;
     Tensor licensed_counts;
@@ -355,6 +365,7 @@ struct MtpDecodeState {
     Tensor next_choices;       // I32 [kDraftStepChoices, B, K]
     Tensor next_probabilities; // FP32 [kDraftStepChoices, B, K]
     Tensor choices_arrived;
+    Tensor chain_held;
     Tensor verify_ids;
     Tensor target_positions;
     Tensor target_argmax;
@@ -387,7 +398,7 @@ struct MtpDecodeState {
 
 private:
     // The tensors in the host's transfer formats, for `batch` rows of `drafts` drafts.
-    void bind_transfers(std::int32_t batch, std::int32_t drafts);
+    void bind_transfers(std::int32_t batch, std::int32_t drafts, std::int32_t depth);
 };
 
 struct DFlashDecodeState {

@@ -1,10 +1,12 @@
 #include "models/qwen3_5/frontend/output_session.h"
 #include "chat/conventions.h"
 #include "chat/tool_calls.h"
+#include "core/debug_poison.h"
 #include "text/token_codec.h"
 #include "text/unicode.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <limits>
 #include <optional>
 #include <span>
@@ -104,11 +106,39 @@ constexpr bool is_quote_byte(char byte) noexcept {
     return byte == '"' || byte == '\'' || byte == '`';
 }
 
-// The first reasoning close in `text` (whose preceding byte is `before`) that ends the reasoning.
-// With quoted_is_text, a close right after a quote mark or backtick and followed by anything but a
-// line break is text: models quote the marker while thinking about code that contains it
-// (7 times in 4 of 6 agent runs), and the end of the thinking is followed by a line
-// break. Such a close at the end of `text` is `undecided` until its next byte arrives.
+// What the quote mark or backtick that stands right before a reasoning close does there. One that
+// opens a quotation quotes the close; one that ends a quotation ("only.", `foo();`, a code fence)
+// was the last thing the model thought. The bytes before it tell, where they can.
+enum class QuoteRole : std::uint8_t { None, Opens, Ends, Either };
+
+// The bytes quote_role reads: a code fence and the byte before it.
+constexpr std::size_t kQuoteContext = 4;
+
+QuoteRole quote_role(std::string_view before) noexcept {
+    if (before.empty() || !is_quote_byte(before.back())) { return QuoteRole::None; }
+    const char quote = before.back();
+    std::size_t run  = 0;
+    while (run < before.size() && before[before.size() - 1 - run] == quote) { ++run; }
+    if (run >= 3 && quote == '`') { return QuoteRole::Ends; }
+    if (run >= 2) { return QuoteRole::Either; }
+    const char prior = before.size() == run ? '\n' : before[before.size() - 1 - run];
+    if (std::string_view(".!?;)]}").find(prior) != std::string_view::npos) {
+        return QuoteRole::Ends;
+    }
+    // A letter may be a string's prefix (r"</think>"), a comma or colon stand in compact code or in
+    // prose, and a quote mark of another kind on either side.
+    const auto byte   = static_cast<unsigned char>(prior);
+    const bool either = byte >= 0x80U || std::isalnum(byte) != 0 || prior == '_' || prior == ',' ||
+                        prior == ':' || is_quote_byte(prior);
+    return either ? QuoteRole::Either : QuoteRole::Opens;
+}
+
+// The first reasoning close in `text` (which follows `before`, its last kQuoteContext bytes or
+// fewer) that ends the reasoning. With quoted_is_text, a quoted close is text: models quote the
+// marker while thinking about code that contains it (7 times in 4 of 6 agent runs). A close behind
+// an opening quote is quoted unless a line break follows, as it follows the end of the thinking;
+// one behind a quote of either kind is quoted when the same quote follows it. Such a close at the
+// end of `text` is `undecided` until its next byte arrives.
 // `control`: `text` ends with the close as a control token (Mistral's [/THINK], harmony's <|end|>),
 // which the model writes only to end its reasoning, with the answer or its header right behind it:
 // a quotation of the marker is spelled in ordinary tokens.
@@ -117,20 +147,32 @@ struct ReasoningClose {
     bool undecided       = false;
 };
 
-ReasoningClose find_reasoning_close(std::string_view text, char before, std::string_view close,
-                                    bool quoted_is_text, bool control) noexcept {
+ReasoningClose find_reasoning_close(std::string_view text, std::string_view before,
+                                    std::string_view close, bool quoted_is_text, bool control) {
     if (quoted_is_text && control && text.ends_with(close)) {
         return {.position = text.size() - close.size()};
     }
     for (std::size_t at = text.find(close); at != std::string_view::npos;
          at             = text.find(close, at + 1)) {
-        const char prior = at == 0 ? before : text[at - 1];
-        if (!quoted_is_text || !is_quote_byte(prior)) { return {.position = at}; }
+        if (!quoted_is_text) { return {.position = at}; }
+        std::string context(at < kQuoteContext ? before : std::string_view{});
+        context +=
+            text.substr(at < kQuoteContext ? 0 : at - kQuoteContext, std::min(at, kQuoteContext));
+        const QuoteRole role = quote_role(context);
+        if (role == QuoteRole::None || role == QuoteRole::Ends) { return {.position = at}; }
         const std::size_t next = at + close.size();
         if (next == text.size()) { return {.position = at, .undecided = true}; }
-        if (text[next] == '\n') { return {.position = at}; }
+        const bool quoted =
+            role == QuoteRole::Opens ? text[next] != '\n' : text[next] == context.back();
+        if (!quoted) { return {.position = at}; }
     }
     return {};
+}
+
+// Keeps in `tail` the last bytes of the reasoning published so far, `published` the newest of them.
+void keep_quote_context(std::string& tail, std::string_view published) {
+    tail += published.substr(published.size() - std::min(published.size(), kQuoteContext));
+    if (tail.size() > kQuoteContext) { tail.erase(0, tail.size() - kQuoteContext); }
 }
 
 // Tracks the canonical reasoning close inside the output. The pattern and its failure table are
@@ -195,14 +237,18 @@ struct DecoderState {
     // bytes held while they match one.
     std::string content_header_pending;
     bool awaiting_content_header   = false;
+    bool joins_messages            = false; // join_messages
+    // The answer's message was ended by its control token and another message may continue the
+    // answer: that token and what follows it while it may be such a message's header.
+    std::string message_end_pending;
     // Non-whitespace content has been published.
     bool content_started = false;
     // A reasoning close was written where no reasoning is open and the answer has not begun.
     bool stray_close_seen          = false;
     bool in_reasoning              = false;
     bool quoted_close_is_text      = false;
-    // The last reasoning byte published before think_marker_pending.
-    char reasoning_last            = '\n';
+    // The last reasoning bytes published before think_marker_pending (keep_quote_context).
+    std::string reasoning_tail;
     bool strip_content_leading     = false;
     bool terminal                  = false;
     std::uint64_t decoded_bytes    = 0;
@@ -230,15 +276,15 @@ struct SemanticThinkingState {
     bool applied                        = false;
     bool loop_concluded                 = false;
     bool quoted_close_is_text           = false;
-    // The byte before close_pending.
-    char last = '\n';
+    // The bytes before close_pending (keep_quote_context).
+    std::string tail;
 };
 
 void feed_semantic_thinking(SemanticThinkingState& state, std::string_view bytes,
                             std::string_view close, bool control_close) {
     if (!state.in_reasoning || bytes.empty()) { return; }
     state.close_pending.append(bytes);
-    const ReasoningClose found = find_reasoning_close(state.close_pending, state.last, close,
+    const ReasoningClose found = find_reasoning_close(state.close_pending, state.tail, close,
                                                       state.quoted_close_is_text, control_close);
     if (found.position != std::string_view::npos && !found.undecided) {
         state.close_pending.clear();
@@ -250,7 +296,7 @@ void feed_semantic_thinking(SemanticThinkingState& state, std::string_view bytes
         found.undecided
             ? found.position
             : state.close_pending.size() - longest_suffix_prefix(state.close_pending, close, true);
-    if (drop != 0) { state.last = state.close_pending[drop - 1]; }
+    keep_quote_context(state.tail, std::string_view(state.close_pending).substr(0, drop));
     state.close_pending.erase(0, drop);
 }
 
@@ -404,6 +450,37 @@ void feed_content(DecoderState& state, std::string text, const StopPolicy& polic
                  best_match);
 }
 
+// An answer in several messages reads as one, a paragraph each: Muse Glimmer writes what it does
+// between its calls "to=commentary" and answers "to=user". Returns the text to publish as content,
+// or nothing while the held bytes may still be the end of one message and the next one's header.
+// Only a message ended by the control token itself counts; a call's header is left to the parser
+// of the calls, with that token before it.
+std::optional<std::string> join_messages(DecoderState& state, std::string_view text,
+                                         const OutputConventions& conventions, bool control_close) {
+    const std::string_view close = conventions.reasoning_close;
+    if (control_close && text.ends_with(close)) {
+        std::string before = std::move(state.message_end_pending);
+        before.append(text.substr(0, text.size() - close.size()));
+        state.message_end_pending = close;
+        return before;
+    }
+    if (state.message_end_pending.empty()) { return std::string(text); }
+    state.message_end_pending.append(text);
+    const std::string_view next = std::string_view(state.message_end_pending).substr(close.size());
+    bool partial                = false;
+    for (const std::string& header : conventions.content_open) {
+        if (next.starts_with(header)) {
+            std::string joined = state.content_started ? "\n\n" : "";
+            joined.append(next.substr(header.size()));
+            state.message_end_pending.clear();
+            return joined;
+        }
+        partial = partial || header.starts_with(next);
+    }
+    if (partial) { return std::nullopt; }
+    return std::exchange(state.message_end_pending, {});
+}
+
 void feed_decoded_text(DecoderState& state, std::string_view text, const StopPolicy& policy,
                        const OutputConventions& conventions, PublishedOutput& emitted,
                        std::uint32_t committed_tokens, StopMatch* best_match,
@@ -432,8 +509,14 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
         text                  = opened;
     }
     if (!state.in_reasoning) {
-        feed_content(state, std::string(text), policy, emitted, committed_tokens, best_match,
-                     conventions.content_open);
+        std::optional<std::string> content = std::string(text);
+        if (state.joins_messages) {
+            content = join_messages(state, text, conventions, control_close);
+        }
+        if (content && !content->empty()) {
+            feed_content(state, std::move(*content), policy, emitted, committed_tokens, best_match,
+                         conventions.content_open);
+        }
         return;
     }
     while (!state.reasoning_strip.empty() && !text.empty()) {
@@ -448,7 +531,7 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
     const std::string_view think_close = conventions.reasoning_close;
     state.think_marker_pending.append(text);
     const ReasoningClose found =
-        find_reasoning_close(state.think_marker_pending, state.reasoning_last, think_close,
+        find_reasoning_close(state.think_marker_pending, state.reasoning_tail, think_close,
                              state.quoted_close_is_text, control_close);
     const std::size_t marker = found.undecided ? std::string::npos : found.position;
     if (marker != std::string::npos) {
@@ -474,7 +557,8 @@ void feed_decoded_text(DecoderState& state, std::string_view text, const StopPol
     feed_channel(state, OutputChannel::Reasoning,
                  std::string_view(state.think_marker_pending).substr(0, safe), policy, emitted,
                  committed_tokens, best_match);
-    if (safe != 0) { state.reasoning_last = state.think_marker_pending[safe - 1]; }
+    keep_quote_context(state.reasoning_tail,
+                       std::string_view(state.think_marker_pending).substr(0, safe));
     state.think_marker_pending.erase(0, safe);
 }
 
@@ -504,6 +588,8 @@ void terminalize(DecoderState& state, const StopPolicy& policy,
                      nullptr, conventions.content_open);
         state.open_pending.clear();
     }
+    // The output ended behind a message: its end is no content, nor is a header it cut short.
+    state.message_end_pending.clear();
     if (state.awaiting_content_header) {
         // The output ended on a prefix of a header: those bytes are content after all, unless
         // they are header markup the budget cut short (chat::is_cut_content_header).
@@ -539,6 +625,7 @@ DecoderState terminal_state(DecoderState state) {
     state.awaiting_open = false;
     state.content_header_pending.clear();
     state.awaiting_content_header = false;
+    state.message_end_pending.clear();
     state.stop_pending = {};
     state.terminal     = true;
     return state;
@@ -576,6 +663,7 @@ public:
         // An answer the model begins without reasoning may carry its header too.
         state.awaiting_content_header = !output.raw && !starts_in_reasoning &&
                                         !conventions->content_open.empty();
+        state.joins_messages          = !output.raw && !conventions->content_open.empty();
         state.quoted_close_is_text    = start.quoted_close_is_text;
         semantic.quoted_close_is_text = start.quoted_close_is_text;
         prefix_execution.tracking     = starts_in_reasoning;
@@ -624,12 +712,14 @@ public:
 };
 
 PublishedOutput::PublishedOutput(PublishedOutput&& other) noexcept
-    : values_(std::move(other.values_)), size_(std::exchange(other.size_, 0)) {}
+    : tool_call(std::exchange(other.tool_call, std::nullopt)), values_(std::move(other.values_)),
+      size_(std::exchange(other.size_, 0)) {}
 
 PublishedOutput& PublishedOutput::operator=(PublishedOutput&& other) noexcept {
     if (this != &other) {
-        values_ = std::move(other.values_);
-        size_   = std::exchange(other.size_, 0);
+        tool_call = std::exchange(other.tool_call, std::nullopt);
+        values_   = std::move(other.values_);
+        size_     = std::exchange(other.size_, 0);
     }
     return *this;
 }
@@ -637,6 +727,7 @@ PublishedOutput& PublishedOutput::operator=(PublishedOutput&& other) noexcept {
 void PublishedOutput::clear() noexcept {
     for (std::size_t index = 0; index < size_; ++index) { values_[index] = {}; }
     size_ = 0;
+    tool_call.reset();
 }
 
 void PublishedOutput::push_back(OutputDelta value) {
@@ -681,7 +772,8 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
         throw std::invalid_argument("generated-token round exceeds the remaining budget");
     }
     if (limit_reason != FinishReason::OutputLimit &&
-        limit_reason != FinishReason::ContextCapacity) {
+        limit_reason != FinishReason::ContextCapacity &&
+        limit_reason != FinishReason::DeviceMemory) {
         throw std::invalid_argument("generated-token budget has an invalid limit reason");
     }
 
@@ -869,6 +961,13 @@ runtime::OutputDecision OutputSession::preview_model(std::span<const TokenId> to
     }
     if (impl_->preview_semantic.in_reasoning && impl_->preview_semantic.budget &&
         impl_->preview_semantic.model_thinking_tokens == *impl_->preview_semantic.budget) {
+        if (total_budget_remaining - count < impl_->thinking_control_tokens->size() + 1U) {
+            // The device's memory cut the output after the request came in
+            // (GenerationBudget::cap_remaining): the control suffix no longer fits, and the
+            // thinking ends with the output.
+            impl_->preview_semantic.budget.reset();
+            return complete(count, FinishReason::None);
+        }
         if (auto stopped = held_close_stop()) { return *stopped; }
         impl_->preview_semantic.control_pending = true;
         return complete(count, FinishReason::None, runtime::ContinuationAction::ApplyTargetControl);
@@ -940,12 +1039,12 @@ runtime::OutputDecision OutputSession::preview_control(std::span<const TokenId> 
         if (match.found) {
             throw std::logic_error("a held close completed a stop string after control was due");
         }
-        impl_->preview_state.reasoning_last = held.back();
+        keep_quote_context(impl_->preview_state.reasoning_tail, held);
     }
     if (!model_close.empty() && impl_->preview_semantic.quoted_close_is_text &&
         impl_->preview_semantic.in_reasoning &&
         impl_->preview_semantic.close_pending.ends_with(model_close)) {
-        impl_->preview_semantic.last = impl_->preview_semantic.close_pending.back();
+        keep_quote_context(impl_->preview_semantic.tail, impl_->preview_semantic.close_pending);
         impl_->preview_semantic.close_pending.clear();
     }
     const bool quoted_close_is_text              = impl_->preview_state.quoted_close_is_text;
@@ -1039,6 +1138,7 @@ PublishedOutput OutputSession::commit_preview() {
     impl_->preview_ready = false;
     impl_->finish_reason = impl_->preview_finish_reason;
 
+    if (impl_->tool_contract) { debug_output_error_point(); }
     for (OutputDelta& delta : output) {
         if (delta.channel == OutputChannel::Content) {
             delta.text = impl_->tool_call_output.feed(delta.text);
@@ -1046,6 +1146,7 @@ PublishedOutput OutputSession::commit_preview() {
             impl_->reasoning_text.append(delta.text);
         }
     }
+    if (!impl_->state.terminal) { output.tool_call = impl_->tool_call_output.take_written(); }
     if (impl_->state.terminal) {
         // The caller's stop string matched inside a forced call: what it left unfinished is as
         // unfinished as a call the limit cut off, and the forced answer is never the call's markup.
@@ -1057,6 +1158,7 @@ PublishedOutput OutputSession::commit_preview() {
         chat::ToolCallOutputDecoder::Terminal terminal = impl_->tool_call_output.finish(
             impl_->finish_reason == FinishReason::OutputLimit ||
                 impl_->finish_reason == FinishReason::ContextCapacity ||
+                impl_->finish_reason == FinishReason::DeviceMemory ||
                 impl_->finish_reason == FinishReason::Repetition || forced_stop,
             stop_text ? std::optional<std::string_view>(*stop_text) : std::nullopt);
         impl_->tool_calls                              = std::move(terminal.tool_calls);

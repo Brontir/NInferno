@@ -60,6 +60,8 @@ public:
     void note_timing(const ninferno::GenerationTimingObservation& timing);
     std::string reasoning_delta(const std::string& text);
     std::string content_delta(const std::string& text);
+    // Nothing for a custom tool, whose input is read out of the whole arguments.
+    std::vector<std::string> tool_call_delta(const ninferno::ToolCallDelta& delta);
     // Held until the next event, which carries them in its choice's logprobs.content.
     void note_logprobs(const std::vector<ServedLogprob>& entries);
     std::vector<std::string> finish(const GenerationOutcome& outcome);
@@ -70,11 +72,12 @@ private:
     nlohmann::json opening(nlohmann::json delta);
     // One stream event: its delta goes through opening(), so no event path can drop the role.
     std::string stream_event(nlohmann::json delta, nlohmann::json finish_reason,
-                             nlohmann::json timings);
+                             nlohmann::json timings, const GenerationOutcome* outcome = nullptr);
 
     OpenAIChatResponseIdentity identity_;
     std::string reasoning_;
     std::string content_;
+    StreamedCall call_;
     std::optional<ninferno::GenerationTimingObservation> live_timing_;
     nlohmann::json pending_logprobs_ = nlohmann::json::array();
     std::uint32_t prompt_tokens_            = 0;

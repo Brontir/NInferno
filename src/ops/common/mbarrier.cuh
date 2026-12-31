@@ -143,4 +143,10 @@ __device__ __forceinline__ void kv_mbarrier_wait(std::uint64_t* barrier, std::ui
 #endif
 }
 
+// A barrier of the CTA's threads that are left once a tile's producer has exited.
+template <int Threads>
+__device__ __forceinline__ void consumer_threads_barrier() {
+    asm volatile("bar.sync 1, %0;" ::"r"(Threads) : "memory");
+}
+
 } // namespace ninferno::ops

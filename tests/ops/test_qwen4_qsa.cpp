@@ -30,6 +30,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -98,6 +99,8 @@ struct Case {
     int heads              = kHq; // query heads: 16 (Qwen4-35B-A3B) or 24 (Qwen3.8-Flash-Next)
     bool exact             = false; // under the invariant route profile (--activations exact)
     bool poison_pages      = false;
+    // The scratch of a call of so many rows on a board of so many SMs, and no more (0: its own).
+    int planned = 0, sms = 0;
 };
 
 // Host copy of one sequence's inputs, by rank.
@@ -452,14 +455,20 @@ struct Fixture {
         ops::qwen4_qsa_index_prepare(Tensor(d_iq.p, DType::BF16, {128, 4, width, batch}),
                                      Tensor(d_ik.p, DType::BF16, {128, width, batch}), norms(),
                                      rows, cache, query, stream);
-        DeviceArena arena(
-            ops::qwen4_qsa_selection_bytes(max_keys, width, batch) +
-            ops::qwen4_qsa_sparse_attention_workspace_bytes(c.storage, max_keys, width, batch,
-                                                            c.heads, execution) +
-            ops::qwen4_qsa_masked_attention_workspace_bytes(c.storage, {1, std::uint32_t(max_keys)},
-                                                            width, batch, c.heads, execution) +
-            (1 << 20));
-        const auto selection = ops::qwen4_qsa_allocate_selection(arena, max_keys, width, batch);
+        DeviceArena selected(ops::qwen4_qsa_selection_bytes(max_keys, width, batch) + (1 << 20));
+        const auto masked_bytes = [&](int rows_planned) {
+            return ops::qwen4_qsa_masked_attention_workspace_bytes(
+                c.storage, {1, std::uint32_t(max_keys)}, rows_planned, batch, c.heads, execution);
+        };
+        DeviceArena arena(c.planned > 0
+                              ? std::max<std::size_t>(masked_bytes(c.planned), 256)
+                              : ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                    c.storage, max_keys, width, batch, c.heads, execution) +
+                                    masked_bytes(width) + (1 << 20));
+        if (c.planned > 0) {
+            check(masked_bytes(width) > arena.capacity(), label + ": wants more than was planned");
+        }
+        const auto selection = ops::qwen4_qsa_allocate_selection(selected, max_keys, width, batch);
         ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
         DeviceBuffer d_out_sparse(q.size() * 2), d_out_masked(q.size() * 2);
         d_out_sparse.fill(0x55);
@@ -480,6 +489,17 @@ struct Fixture {
                                             {1, std::uint32_t(max_keys)}, arena, out_masked,
                                             execution, c.gate ? &gt : nullptr);
         cuda_synchronize(stream);
+        if (c.storage == KvCacheStorage::BFloat16 && c.heads == kHq) {
+            // Its BF16 kernels, whose cut may follow the scratch, never serve an exact call.
+            const ops::ScopedInvariantRoutes routes(true);
+            bool refused = false;
+            try {
+                ops::qwen4_qsa_masked_attention(qt, kt, vt, rows, selection, kv_view(),
+                                                {1, std::uint32_t(max_keys)}, arena, out_masked,
+                                                execution, nullptr);
+            } catch (const std::invalid_argument&) { refused = true; }
+            check(refused, label + ": an exact call over BF16 keys");
+        }
 
         // Device state back.
         const auto e = [&] {
@@ -583,7 +603,13 @@ struct Fixture {
                     query_ref.push_back(qref[e2]);
                 }
                 const int nv = oq::visible_pools(rank);
-                // Scores against the kernel's own pooled keys (FP32 arithmetic only).
+                // Scores against the kernel's own pooled keys and, from sm_80 on, its query in BF16
+                // (the sums alone).
+                auto kernel_query = qref;
+#if NINFERNO_BUILD_ARCH >= 80
+                for (int e2 = 0; e2 < 512; ++e2)
+                    kernel_query[e2] = bf16_to_f32(f32_to_bf16(h_query[col * 512 + e2]));
+#endif
                 std::vector<float> kscores(nv);
                 std::vector<double> oscores(nv);
                 for (int j = 0; j < nv; ++j) {
@@ -591,7 +617,7 @@ struct Fixture {
                     if (nv > oq::kTopPools) {
                         kscores[j] = h_scores[col * std::max(pools, 1) + j];
                         score_got.push_back(kscores[j]);
-                        score_ref.push_back(oq::score(qref, kernel_pool[j].data()));
+                        score_ref.push_back(oq::score(kernel_query, kernel_pool[j].data()));
                     }
                 }
                 // Exact selection by the tie rule on the kernel's scores.
@@ -750,6 +776,18 @@ int check_prepare_tails(cudaStream_t stream) {
     cuda_synchronize(stream);
     const auto q     = from_device<float>(output.p, iq.size());
     const auto pools = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    // Pool-only preparation uses a single warp. Clear the output so
+    // a skipped tail or a write to the padded batch row is observable.
+    CUDA_CHECK(cudaMemsetAsync(f.d_pooled.p, 0x7f, f.d_pooled.bytes, stream));
+    Tensor no_query;
+    ops::qwen4_qsa_index_prepare(Tensor{}, Tensor(dk.p, DType::BF16, {128, width, batch}),
+                                 f.norms(), rows, f.index_cache(), no_query, stream);
+    cuda_synchronize(stream);
+    const auto only = from_device<std::uint16_t>(f.d_pooled.p, f.d_pooled.bytes / 2);
+    if (pools != only) {
+        std::fprintf(stderr, "prepare tail: pool-only output differs\n");
+        return 1;
+    }
     std::vector<double> expected(q.size(), 0.0);
     int errors = 0;
     for (int b = 0; b < batch; ++b) {
@@ -832,6 +870,7 @@ int check_commit_layers(cudaStream_t stream, ops::Qwen4QsaCount count) {
 }
 
 int run_case(const Case& c, DeviceExecutionView execution) {
+    if (c.sms > 0) { execution.multiprocessor_count = c.sms; }
     const ops::ScopedInvariantRoutes routes(c.exact);
     const auto start = std::chrono::steady_clock::now();
     Fixture f(c);
@@ -917,13 +956,15 @@ int run_width_case(int L, int width, int heads, KvCacheStorage storage, bool exa
                 Tensor(at(d_iq, std::size_t(first) * 512), DType::BF16, {128, 4, w, 1}), ik,
                 f.norms(), rows, cache, query, stream);
             const ops::CausalAttentionExecutionEnvelope envelope{1, std::uint32_t(keys)};
-            DeviceArena arena(ops::qwen4_qsa_selection_bytes(keys, w, 1) +
-                              std::max(ops::qwen4_qsa_sparse_attention_workspace_bytes(
-                                           storage, keys, w, 1, heads, execution),
+            // Exact calls get the scratch planned for the widest one and no more, as a server's do:
+            // their bytes do not follow it, for they never cut a row by what is left.
+            const int planned = exact ? width : w;
+            DeviceArena selected(ops::qwen4_qsa_selection_bytes(keys, w, 1) + 4096);
+            DeviceArena arena(std::max(ops::qwen4_qsa_sparse_attention_workspace_bytes(
+                                           storage, keys, planned, 1, heads, execution),
                                        ops::qwen4_qsa_masked_attention_workspace_bytes(
-                                           storage, envelope, w, 1, heads, execution)) +
-                              4096);
-            const auto selection = ops::qwen4_qsa_allocate_selection(arena, keys, w, 1);
+                                           storage, envelope, planned, 1, heads, execution)));
+            const auto selection = ops::qwen4_qsa_allocate_selection(selected, keys, w, 1);
             ops::qwen4_qsa_index_select(query, rows, cache, selection, stream);
             const std::size_t q_at = std::size_t(first) * heads * kD,
                               k_at = std::size_t(first) * kHkv * kD;
@@ -1122,6 +1163,68 @@ BenchTimes bench_case(int context, int width, KvCacheStorage storage, DeviceExec
     return {t_prepare, t_select, t_sparse, t_chain, t_masked, t_dense};
 }
 
+// The score of a one-hot query against a key is proportional to the chosen coordinate.
+// Use this to place the 512th score exactly, including ties across equality chunks.
+// The three-row score buffer forces reuse with a nonzero row offset and a masked last row.
+void selection_chunks(cudaStream_t stream) {
+    constexpr int width = 8, tile = 3, live = width - 1;
+    std::vector<float> q(width * 512);
+    for (int i = 0; i < width; ++i) q[i * 512 + i] = 1.0F;
+    auto query = to_device_f32(q);
+    auto valid = to_device_i32({live}), table_row = to_device_i32({0});
+    DeviceBuffer tail(128 * 4 * sizeof(std::uint16_t)), tail_pos(sizeof(int));
+    for (int pools : {513, 1025, 2049, 16385, 33337, 66067}) {
+        const int max_keys = 4 * pools + 3;
+        const int pages = (pools + 16) / 16, words = (pools + 32) / 32;
+        std::vector<int> positions(width), table(pages), order(pools);
+        std::iota(positions.begin(), positions.end(), max_keys - width);
+        std::iota(table.begin(), table.end(), 0);
+        std::vector<std::uint16_t> keys(std::size_t(pages) * 16 * 128);
+        std::vector<std::uint32_t> expected(width * words);
+        for (int i = 0; i < live; ++i) {
+            const int end = positions[i] + 1, n = end / 4;
+            const auto value = [&](int j) {
+                if (i == 0) return 0;
+                if (i <= 3) return int(j >= n - (510 + i));
+                if (i == 4) return int(j >= 32768 - 178);
+                if (i == 5) return int(j >= 65536 - 129);
+                return j % 3;
+            };
+            for (int j = 0; j < n; ++j) {
+                const int v       = value(j);
+                keys[j * 128 + i] = v == 0 ? 0 : v == 1 ? 0x3f80 : 0x4000;
+            }
+            std::iota(order.begin(), order.end(), 0);
+            std::partial_sort(
+                order.begin(), order.begin() + 512, order.begin() + n,
+                [&](int a, int b) { return value(a) == value(b) ? a < b : value(a) > value(b); });
+            const auto take = [&](int j) { expected[i * words + j / 32] |= 1U << (j & 31); };
+            for (int j = 0; j < 512; ++j) take(order[j]);
+            if (end % 4 != 0) take(n);
+        }
+        auto pos = to_device_i32(positions), tables = to_device_i32(table),
+             pooled = to_device(keys);
+        DeviceBuffer scores(std::size_t(tile) * pools * 4), bits(expected.size() * 4);
+        bits.fill(0x55);
+        const Tensor ranks(pos.p, DType::I32, {width, 1});
+        const ops::Qwen4QsaRows rows{ranks, ranks, Tensor(valid.p, DType::I32, {1}),
+                                     Tensor(table_row.p, DType::I32, {1})};
+        const ops::Qwen4QsaIndexCache cache{Tensor(pooled.p, DType::BF16, {128, 16, pages}),
+                                            Tensor(tables.p, DType::I32, {pages, 1}),
+                                            Tensor(tail.p, DType::BF16, {128, 4, 1}),
+                                            Tensor(tail_pos.p, DType::I32, {1, 1})};
+        const ops::Qwen4QsaSelection selection{Tensor(scores.p, DType::FP32, {pools, tile, 1}),
+                                               Tensor(bits.p, DType::I32, {words, width, 1}),
+                                               max_keys};
+        ops::qwen4_qsa_index_select(Tensor(query.p, DType::FP32, {128, 4, width, 1}), rows, cache,
+                                    selection, stream);
+        cuda_check(cudaStreamSynchronize(stream), "selection chunks");
+        if (from_device<std::uint32_t>(bits.p, expected.size()) != expected)
+            throw std::runtime_error("incorrect QSA selection with " + std::to_string(pools) +
+                                     " pools");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1132,6 +1235,14 @@ int main(int argc, char** argv) {
     cuda_check(cudaStreamCreate(&stream), "stream");
     const DeviceExecutionView execution{stream, sms};
     const std::string only = argc > 1 ? argv[1] : "";
+    if (only.empty() || only == "selection_chunks") {
+        selection_chunks(stream);
+        if (!only.empty()) {
+            std::cout << "PASS selection_chunks\n";
+            cuda_check(cudaStreamDestroy(stream), "stream destroy");
+            return 0;
+        }
+    }
     if (only == "--bench-prefill" && argc >= 5) {
         // A prompt of `total` tokens in chunks of `chunk` rows: per-layer attention time summed.
         const int total = std::atoi(argv[2]), chunk = std::atoi(argv[3]);
@@ -1324,6 +1435,23 @@ int main(int argc, char** argv) {
             c.gate     = true;
             c.seed     = seed++;
             cases.push_back(c);
+        }
+        // A prompt's last chunk in the scratch of its full ones, on a board whose SMs those fill
+        // without splits: a narrow call, cut as fine as the SMs ask, wants more.
+        for (const auto& [storage, width, planned, sms] :
+             {std::tuple{KvCacheStorage::Fp8E4M3Row256, 500, 640, 80}, // the dense prompt kernel
+              {KvCacheStorage::Fp8E4M3Row256, 40, 768, 48},            // the union-sparse one
+              {KvCacheStorage::BFloat16, 40, 640, 80}}) {
+            Case tail;
+            tail.name = std::string(storage == KvCacheStorage::Fp8E4M3Row256 ? "fp8" : "bf16") +
+                        "_tail_T" + std::to_string(width);
+            tail.width    = width;
+            tail.contexts = {5000};
+            tail.storage  = storage;
+            tail.planned  = planned;
+            tail.sms      = sms;
+            tail.seed     = seed++;
+            cases.push_back(tail);
         }
         // FP8 on both sides of masked_attention.cu's dense_masked_takes: the union-sparse kernel
         // has the first call of a pair, the dense prompt kernel with the key mask the second.
@@ -1587,6 +1715,17 @@ int main(int argc, char** argv) {
     for (const auto& c : cases)
         if (only.empty() || c.name.find(only) != std::string::npos)
             failures += run_case(c, execution) ? 1 : 0;
+    // Short splits cross the 33- and 65-word boundaries. The long call also
+    // checks the result against the unchanged large-grid path.
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || only == "row_pairs"))
+        for (const int heads : {16, 24})
+            for (const int L : {4223, 8191})
+                failures +=
+                    run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                        ? 1
+                        : 0;
+
     // 2040: the first rows see every key, the last ones a selection.
     if (only.empty() || std::string("exact_widths").find(only) != std::string::npos)
         for (const auto storage : {KvCacheStorage::Int8Group64, KvCacheStorage::Fp8E4M3Row256})
@@ -1602,6 +1741,27 @@ int main(int argc, char** argv) {
                     run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
                         ? 1
                         : 0;
+    // The first one-row call sees 4,092 keys in 32 bitmap words. The next six
+    // need 33 words. The reference runs every row in one whole-row launch. Cover
+    // both one and two eight-head query tiles and the unused columns of the second.
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || only == "row_qk"))
+        for (const int heads : {16, 24})
+            failures +=
+                run_width_case(4091, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                    ? 1
+                    : 0;
+    // A call crosses from 15 to 16 bitmap words, then from a complete
+    // 16-split prefix to the last partial split. Compare with the whole CTA.
+    if (ops::prefill_attention_ignores_width(KvCacheStorage::Int8Group64, NINFERNO_BUILD_ARCH) &&
+        (only.empty() || only == "row_merge"))
+        for (const int heads : {16, 24})
+            for (const int L : {1919, 2047})
+                failures +=
+                    run_width_case(L, 1200, heads, KvCacheStorage::Int8Group64, false, execution)
+                        ? 1
+                        : 0;
+
     cuda_check(cudaStreamDestroy(stream), "stream destroy");
     std::cout << (failures ? "FAILED " : "PASSED ") << failures << " case(s) failed\n";
     return failures ? 1 : 0;

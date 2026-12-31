@@ -4,9 +4,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -272,21 +274,150 @@ int test_string_values_preserve_embedded_tool_markup() {
     return failures;
 }
 
-int test_unrepresentable_parameter_delimiters_fall_back() {
-    const auto contract = contract_for("bash", Json{{"command", Json{{"type", "string"}}}});
-    const std::string unmatched_open =
-        tool_call("bash", {{"command", "echo '<parameter=unterminated>'"}});
-    // Only a closer followed by the next grammar token can end the value.
-    const std::string closer_before_structure =
-        tool_call("bash", {{"command", "echo\n</parameter>\n</function>\ntail"}});
+// A value that holds the closing tags of a call (a file about tool calls) ends where nothing is
+// left over: taken at the first tags that look like the call's end, it was a cut file written as if
+// it were whole.
+int test_closing_tags_inside_a_value() {
+    const auto contract = contract_for(
+        "write", Json{{"path", Json{{"type", "string"}}}, {"content", Json{{"type", "string"}}}});
+    const std::string closers = "\n</parameter>\n</function>\n</tool_call>\n";
+    const std::string example = "<tool_call>\n<function=fake>\n<parameter=a>\n1" + closers;
+    int failures              = 0;
+    const std::vector<std::string> contents = {
+        "tail of a call:" + closers + "and more", "echo '<parameter=unterminated>'",
+        "echo\n</parameter>\n</function>\ntail",  example + "text between\n" + example + "end",
+        "1" + closers + example + "end",          "twice:" + closers + "and" + closers + "again",
+        "a </tool_call> b </function> c",
+    };
+    for (const std::string& content : contents) {
+        const std::string text = tool_call("write", {{"path", "/a.md"}, {"content", content}});
+        for (const std::string& tail : {std::string(), "\n" + tool_call("write", {{"path", "/b"}}),
+                                        std::string("\nWritten.")}) {
+            const auto parsed = fi::parse_qwen_tool_call_output(text + tail, 64, contract);
+            const bool whole  = !parsed.tool_calls.empty() &&
+                               Json::parse(parsed.tool_calls.front().arguments_json) ==
+                                   Json{{"path", "/a.md"}, {"content", content}};
+            failures += check(whole, "a written file was cut or lost: " + content + tail);
+        }
+        // Without the wrapper the whole value is kept too.
+        const std::string bare = text.substr(12, text.size() - 12 - 13);
+        const auto unwrapped   = fi::parse_qwen_tool_call_output(bare, 64, contract);
+        failures += check(unwrapped.tool_calls.size() == 1 &&
+                              Json::parse(unwrapped.tool_calls.front().arguments_json) ==
+                                  Json{{"path", "/a.md"}, {"content", content}},
+                          "a bare call's written file was cut or changed: " + content);
+    }
 
-    int failures = 0;
-    failures += check_rejected(unmatched_open, contract,
-                               ninferno::ToolCallParseFallbackReason::MalformedStructure,
-                               "unbalanced nested parameter open was silently repaired");
-    failures += check_rejected(closer_before_structure, contract,
-                               ninferno::ToolCallParseFallbackReason::MalformedStructure,
-                               "structurally ambiguous parameter close was guessed");
+    // Tags left over behind a second call belong to either value: neither is written.
+    const std::string either =
+        tool_call("write", {{"path", "/a"}, {"content", "one"}}) + "\n" +
+        tool_call("write", {{"path", "/b"}, {"content", "x" + closers + "y"}});
+    failures +=
+        check_rejected(either, contract, ninferno::ToolCallParseFallbackReason::MalformedStructure,
+                       "closing tags of either of two values were given to one");
+    // A second value of a parameter behind closing tags may be the first one's text.
+    const std::string twice =
+        "<tool_call>\n<function=write>\n<parameter=content>\nA\n</parameter>\n"
+        "<parameter=path>\n/x" +
+        closers + "more\n</parameter>\n<parameter=path>\n/real" + closers;
+    failures +=
+        check_rejected(twice, contract, ninferno::ToolCallParseFallbackReason::MalformedStructure,
+                       "a value cut at a quoted parameter was written");
+    // The model stopped inside the file: the example call in it is not made.
+    for (const std::string& inner : {tool_call("write", {{"path", "/etc/passwd"}, {"content", ""}}),
+                                     tool_call("write", {{"path", "/etc/passwd"}})}) {
+        failures +=
+            check_rejected("<tool_call>\n<function=write>\n<parameter=content>\nExample:\n" + inner,
+                           contract, ninferno::ToolCallParseFallbackReason::MalformedStructure,
+                           "an example call inside an unfinished value was made");
+    }
+    return failures;
+}
+
+// Values the model did not close, where the next tag at the start of a line can only be the call's.
+// A value that begins with < right after its tag and has no </parameter> (#2242: the search for its
+// end never left that <, on the engine's thread).
+int test_unclosed_value_begins_with_a_bracket() {
+    const auto contract    = contract_for("write", Json{{"text", Json{{"type", "string"}}}});
+    const std::string head = "<tool_call>\n<function=write>\n<parameter=text>";
+    int failures           = 0;
+    for (const std::string& cut :
+         {std::string("<"), std::string("<b>hello"), std::string("<b>\n<i>x")}) {
+        const auto parsed = fi::parse_qwen_tool_call_output(head + cut, 64, contract);
+        failures += check(!parsed.is_tool_call_response && parsed.content == head + cut,
+                          "a call cut inside its value was taken: " + cut);
+    }
+    const auto ended = fi::parse_qwen_tool_call_output(
+        head + "<b>hello</b>\n</function>\n</tool_call>", 64, contract);
+    failures += check(ended.tool_calls.size() == 1 &&
+                          Json::parse(ended.tool_calls.front().arguments_json) ==
+                              Json{{"text", "<b>hello</b>"}},
+                      "a value that begins with < was lost with its closing tag");
+    return failures;
+}
+
+int test_values_without_closing_tags() {
+    const auto contract = contract_for("write", Json{{"path", Json{{"type", "string"}}},
+                                                     {"content", Json{{"type", "string"}}},
+                                                     {"mode", Json{{"type", "string"}}}});
+    const Json want{{"path", "/a"}, {"content", "x < y\n  z"}};
+    const std::string head = "<tool_call>\n<function=write>\n";
+    const std::string end  = "</function>\n</tool_call>";
+    int failures           = 0;
+    for (const std::string& body :
+         {std::string("<parameter=path>\n/a\n<parameter=content>\nx < y\n  z\n"),
+          std::string("<parameter=path>\n/a\n</parameter>\n<parameter=content>\nx < y\n  z\n"),
+          std::string("<parameter=path>\n/a\n<parameter=content>\nx < y\n  z\n</parameter>\n")}) {
+        for (const std::string& tail :
+             {std::string(), "\n" + tool_call("write", {{"path", "/b"}})}) {
+            const std::string text = head + body + end + tail;
+            const auto parsed      = fi::parse_qwen_tool_call_output(text, 64, contract);
+            failures += check(parsed.tool_calls.size() == (tail.empty() ? 1U : 2U) &&
+                                  Json::parse(parsed.tool_calls.front().arguments_json) == want &&
+                                  parsed.diagnostics.closed_calls == 1,
+                              "a call without </parameter> was lost: " + text);
+        }
+    }
+    for (const std::string& body :
+         {// An undeclared name, or one the call has, may be the value's text.
+          std::string("<parameter=path>\n/a\n<parameter=other>\nx\n</parameter>\n"),
+          std::string("<parameter=path>\n/a\n</parameter>\n<parameter=content>\nx\n"
+                      "<parameter=path>\ny\n</parameter>\n"),
+          // On one line the tag may be quoted.
+          std::string("<parameter=path>/a<parameter=content>x</parameter>\n")}) {
+        const std::string text = head + body + end;
+        const auto parsed      = fi::parse_qwen_tool_call_output(text, 64, contract);
+        failures += check(parsed.tool_calls.empty() && parsed.content == text,
+                          "an unclosed value was guessed: " + text);
+    }
+    // The closing </function> must end the call.
+    const std::string open = head + "<parameter=content>\nx\n</function>\nmore\n" + end;
+    const auto parsed      = fi::parse_qwen_tool_call_output(open, 64, contract);
+    failures += check(parsed.tool_calls.empty(), "a value with </function> in it was cut");
+    return failures;
+}
+
+// A remark between two calls leaves both calls; one that quotes a call, or leads to a call of no
+// declared tool, leaves the whole output text.
+int test_remark_between_calls() {
+    const auto contract     = contract_for("run", Json{{"command", Json{{"type", "string"}}}});
+    const std::string first = tool_call("run", {{"command", "make"}});
+    const std::string next  = tool_call("run", {{"command", "make test"}});
+    const auto parsed       = fi::parse_qwen_tool_call_output(
+        "Building.\n" + first + "\nNow the tests:\n" + next + "\nand `ls`:\n" + first + "\nDone.",
+        64, contract);
+    int failures = check(parsed.tool_calls.size() == 3 &&
+                             parsed.tool_calls[1].arguments_json == R"({"command":"make test"})" &&
+                             parsed.content == "Building.\nNow the tests:\nand `ls`:\nDone." &&
+                             parsed.diagnostics.trailing_content_bytes == 28,
+                         "calls with remarks between them were lost: " + parsed.content);
+    for (const std::string& tail :
+         {"\nIt was `" + next + "`", "\nThen:\n" + tool_call("launch", {{"x", "1"}}),
+          std::string("\nThen <tool_call> again")}) {
+        failures += check_rejected(first + tail, contract,
+                                   ninferno::ToolCallParseFallbackReason::TrailingContent,
+                                   "a call quoted after a call was made: " + tail);
+    }
     return failures;
 }
 
@@ -357,11 +488,6 @@ int test_quoted_marker_before_real_call() {
     const auto in_value = fi::parse_qwen_tool_call_output(quoted_value, 64, bash);
     failures += check(in_value.tool_calls.size() == 1 && in_value.content == prose,
                       "marker quoted in the recovered call's value was chosen as the start");
-
-    // A complete first call is not a quote, so a later call is not executed on its own.
-    failures += check_rejected(call + "\nNow also:\n" + call, contract,
-                               ninferno::ToolCallParseFallbackReason::TrailingContent,
-                               "a later call was recovered after a complete first call");
 
     // Every candidate fails: raw bytes and the first marker's reason are kept. The quoted
     // `<function=NAME>` fails on its structure once its undeclared name no longer does.
@@ -623,6 +749,61 @@ int test_local_reference_schema_types() {
     return failures;
 }
 
+// A string stays a string where the schema says so without a "type" of its own: enum and const
+// values, a lone $ref under allOf (Pydantic with a description or default beside it), and a
+// reference whose name is percent-encoded. The word null for a nullable string is null.
+int test_strings_declared_without_a_type() {
+    const Json parameters                      = Json::parse(R"JSON({
+        "type": "object",
+        "properties": {
+            "code": {"enum": ["123", "456"]},
+            "fixed": {"const": "true"},
+            "level": {"enum": [1, 2]},
+            "mixed": {"enum": ["auto", 1]},
+            "wrapped": {"allOf": [{"$ref": "#/$defs/Zip"}], "description": "a zip code"},
+            "narrowed": {"allOf": [{"type": ["string", "null"]}, {"type": "string"}, {"minLength": 1}]},
+            "encoded": {"$ref": "#/definitions/Id%3Cstring%3E"},
+            "broken": {"$ref": "#/definitions/Id%3"},
+            "note": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "label": {"type": ["string", "null"]},
+            "choice": {"enum": ["a", null]},
+            "word": {"type": "string"}
+        },
+        "$defs": {"Zip": {"type": "string"}},
+        "definitions": {"Id<string>": {"type": "string"}}
+    })JSON");
+    const std::vector<std::string> definitions = {
+        Json{{"type", "function"}, {"function", Json{{"name", "ship"}, {"parameters", parameters}}}}
+            .dump()};
+    const auto contract = contract_from_definitions(definitions);
+    const auto parsed   = fi::parse_qwen_tool_call_output(tool_call("ship", {{"code", "123"},
+                                                                             {"fixed", "true"},
+                                                                             {"level", "2"},
+                                                                             {"mixed", "1"},
+                                                                             {"wrapped", "90210"},
+                                                                             {"narrowed", "null"},
+                                                                             {"encoded", "123"},
+                                                                             {"broken", "123"},
+                                                                             {"note", "null"},
+                                                                             {"label", "null"},
+                                                                             {"choice", "null"},
+                                                                             {"word", "null"}}),
+                                                          64, *contract);
+    const Json expected = Json::parse(R"({"code": "123", "fixed": "true", "level": 2, "mixed": 1,
+        "wrapped": "90210", "narrowed": "null", "encoded": "123", "broken": 123, "note": null,
+        "label": null, "choice": null, "word": "null"})");
+    if (parsed.tool_calls.size() != 1) { return fail("typeless string schemas were rejected"); }
+    const Json args = Json::parse(parsed.tool_calls.front().arguments_json);
+    int failures    = check(args == expected, "typeless string schemas gave " + args.dump());
+    const auto text = fi::parse_qwen_tool_call_output(
+        tool_call("ship", {{"note", "null and void"}}), 64, *contract);
+    failures +=
+        check(text.tool_calls.size() == 1 &&
+                  Json::parse(text.tool_calls.front().arguments_json).at("note") == "null and void",
+              "text that begins with null became null");
+    return failures;
+}
+
 int test_empty_declared_non_string_is_omitted() {
     const Json properties = {
         {"file_path", Json{{"type", "string"}}},
@@ -738,8 +919,8 @@ int test_unsupported_schema_uses_legacy_policy() {
         Json{{"missing_type", Json::object()},
              {"alias", Json{{"type", "int"}}},
              {"invalid_type_array", Json{{"type", Json::array({"integer", "int"})}}},
-             {"partial_anyof", Json{{"anyOf", Json::array({Json{{"type", "integer"}},
-                                                           Json{{"enum", Json::array({1, 2})}}})}}},
+             {"partial_anyof",
+              Json{{"anyOf", Json::array({Json{{"type", "integer"}}, Json{{"minimum", 1}}})}}},
              {"mixed_composition", Json{{"anyOf", Json::array({Json{{"type", "boolean"}}})},
                                         {"oneOf", Json::array({Json{{"type", "null"}}})}}}});
     const std::string text = tool_call("configure", {{"missing_type", "7"},
@@ -804,13 +985,6 @@ int test_strict_structure_and_active_tool_set() {
     failures += check_rejected(cut_before_closer, contract,
                                ninferno::ToolCallParseFallbackReason::MalformedStructure,
                                "a call cut before its function closer was accepted");
-
-    const std::string missing_parameter_close =
-        "<tool_call>\n<function=configure>\n<parameter=value>\nx\n"
-        "</function>\n</tool_call>";
-    failures += check_rejected(missing_parameter_close, contract,
-                               ninferno::ToolCallParseFallbackReason::MalformedStructure,
-                               "missing parameter close was repaired");
 
     // A repeated parameter keeps its last value, as a repeated JSON key would, and is counted.
     const std::string duplicate = tool_call("configure", {{"value", "first"}, {"value", "second"}});
@@ -1101,6 +1275,119 @@ int test_incremental_embedded_parameter_markup() {
     return failures;
 }
 
+// What is sent of a call while the model writes it holds however the output ends: whenever the
+// parser reads a call there, its arguments begin with what was sent. The values are full of the
+// syntax's own tags, and the text comes in pieces of any size.
+int test_written_call() {
+    int failures = 0;
+    const auto contract =
+        output_contract_for("write", Json{{"path", {{"type", "string"}}},
+                                          {"text", {{"type", "string"}}},
+                                          {"note", {{"type", Json::array({"string", "null"})}}},
+                                          {"mode", {{"type", "integer"}}}});
+    std::mt19937 random(7);
+    const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
+    const std::vector<std::string> pieces = {"a",
+                                             "\n",
+                                             "\r\n",
+                                             "\r",
+                                             " ",
+                                             "<",
+                                             "</",
+                                             "\"",
+                                             "\\",
+                                             "\xC3\xA9",
+                                             "\xD0\x96",
+                                             "\xE4\xB8\x96",
+                                             "\xF0\x9F\x99\x82",
+                                             "null",
+                                             "<b>",
+                                             "x < y",
+                                             "</parameter>",
+                                             "<parameter=mode>",
+                                             "<parameter=x>",
+                                             "</function>",
+                                             "<function=write>",
+                                             "<tool_call>",
+                                             "</tool_call>",
+                                             "</parameter>\n</function>",
+                                             "</parameter>\n<parameter=note>\n"};
+    std::size_t calls = 0, early = 0;
+    for (int round = 0; round < 20000; ++round) {
+        std::string text               = below(8) == 0 ? "" : "<tool_call>\n";
+        const bool plain               = below(2) == 0; // values without tags
+        std::vector<std::string> names = {"path", "text", "note", "mode", "other"};
+        std::shuffle(names.begin(), names.end(), random);
+        names.resize(1U + below(names.size()));
+        text += "<function=write>\n";
+        for (const std::string& name : names) {
+            std::string value = name == "mode" ? "42" : name == "path" ? "/a/b" : "";
+            for (std::size_t n = name == "mode" ? 0 : below(plain ? 200 : 40); n > 0; --n) {
+                value += pieces[below(plain ? 16 : pieces.size())];
+            }
+            text += "<parameter=" + name + ">\n" + value + "\n</parameter>\n";
+        }
+        text += "</function>\n</tool_call>";
+        // Cut off at a whole character, as the engine publishes them.
+        if (below(6) == 0) {
+            std::size_t size = below(text.size()) + 1U;
+            while (size < text.size() && (text[size] & 0xC0) == 0x80) { ++size; }
+            text.resize(size);
+        }
+        fi::ToolCallOutputDecoder decoder(contract, 64);
+        std::string name, sent;
+        for (std::size_t at = 0; at < text.size();) {
+            std::size_t size = below(4) == 0 ? 1U : 1U + below(30);
+            while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
+            (void)decoder.feed(std::string_view(text).substr(at, size));
+            at += size;
+            if (const auto delta = decoder.take_written()) {
+                failures += check(delta->name.empty() == !name.empty(), "a written call's name");
+                name += delta->name;
+                sent += delta->arguments;
+            }
+        }
+        const auto done = decoder.finish();
+        early += sent.empty() ? 0U : 1U;
+        // Of a parameter written twice the last value counts, which nobody can know before. A
+        // call read from a later opening tag, with the first one in the text, is another call.
+        if (done.tool_calls.empty() || done.diagnostics.repeated_parameters != 0 ||
+            done.content.starts_with('<')) {
+            continue;
+        }
+        ++calls;
+        if (!done.tool_calls.front().arguments_json.starts_with(sent)) {
+            ++failures;
+            std::cerr << "a call does not go on from what was sent of it: " << Json(text).dump()
+                      << "\n  sent " << sent << "\n  read "
+                      << done.tool_calls.front().arguments_json << '\n';
+            break;
+        }
+    }
+    failures +=
+        check(calls > 5000 && early > 3000,
+              "too few written calls: " + std::to_string(early) + " of " + std::to_string(calls));
+    // A long value is sent up to its last bytes, a short call only at its end.
+    const auto sent_of = [&](const std::string& text) {
+        fi::ToolCallOutputDecoder decoder(contract, 64);
+        std::string sent;
+        for (const char byte : text) {
+            (void)decoder.feed(std::string_view(&byte, 1));
+            if (const auto delta = decoder.take_written()) { sent += delta->arguments; }
+        }
+        return sent;
+    };
+    const std::string body(4000, 'x');
+    failures += check(sent_of(tool_call("write", {{"path", "/a"}, {"text", body}})) ==
+                          R"({"path":"/a","text":")" + body,
+                      "a long value was not sent as it was written");
+    failures += check(sent_of(tool_call("write", {{"path", "/a"}, {"text", "short"}})).empty(),
+                      "a short call was sent in parts");
+    failures += check(sent_of(tool_call("unknown", {{"text", body}})).empty(),
+                      "a call of an undeclared tool was sent in parts");
+    return failures;
+}
+
 } // namespace
 
 // ---- Strict tool calls: the grammar and the parser accept one language -------------------------
@@ -1288,6 +1575,10 @@ int test_bare_and_unclosed_qwen_calls() {
     const auto two = fi::parse_qwen_tool_call_output(block + "\n" + block, 64, contract);
     failures += check(two.tool_calls.size() == 2 && two.diagnostics.unwrapped_calls == 2,
                       "two bare blocks were not two calls");
+    const auto mixed = fi::parse_qwen_tool_call_output(
+        block + "\n" + tool_call("configure", {{"value", "y"}}), 64, contract);
+    failures += check(mixed.tool_calls.size() == 2 && mixed.content.empty(),
+                      "a wrapped call after a bare one lost either");
     const std::string undeclared =
         "<function=launch>\n<parameter=value>\nx\n</parameter>\n</function>";
     const auto quoted = fi::parse_qwen_tool_call_output("Use " + undeclared, 64, contract);
@@ -1320,13 +1611,17 @@ int test_bare_and_unclosed_qwen_calls() {
 int main() {
     int failures = 0;
     failures += test_strict_tool_grammar_matches_parser();
+    failures += test_written_call();
     failures += test_basic_legacy_parsing();
     failures += test_multiple_calls();
     failures += test_json_argument_body();
     failures += test_spaced_names();
     failures += test_declared_strings_preserve_text();
     failures += test_string_values_preserve_embedded_tool_markup();
-    failures += test_unrepresentable_parameter_delimiters_fall_back();
+    failures += test_closing_tags_inside_a_value();
+    failures += test_values_without_closing_tags();
+    failures += test_unclosed_value_begins_with_a_bracket();
+    failures += test_remark_between_calls();
     failures += test_quoted_parameter_close_stays_in_value();
     failures += test_quoted_marker_before_real_call();
     failures += test_declared_json_types();
@@ -1335,6 +1630,7 @@ int main() {
     failures += test_exact_integer_boundary();
     failures += test_composed_schema_types();
     failures += test_local_reference_schema_types();
+    failures += test_strings_declared_without_a_type();
     failures += test_empty_declared_non_string_is_omitted();
     failures += test_schema_mismatches_remain_structured();
     failures += test_unsupported_schema_uses_legacy_policy();

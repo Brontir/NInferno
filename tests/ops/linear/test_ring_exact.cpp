@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -135,14 +136,26 @@ std::size_t place(int i, int pair, int order) {
 
 // Both quantizers against the host: of 16 bits ring_exact::quantize, and the int8 one, whose block
 // rule (quantize_block) the tile that quantizes its activation itself shares.
-void check_quantizers(std::mt19937& rng) {
+void check_quantizers(std::mt19937& original) {
+    std::mt19937 edges(501473U);
     std::size_t codes = 0;
-    for (int c = 0; c < 96; ++c) {
-        const int planes = 1 + c % 2;
+    for (int c = 0; c < 148; ++c) {
+        // Keep the original stream of test inputs. Additional one-plane
+        // launches exercise both sides of the signal budget and equality.
+        const bool extra = c >= 96;
+        auto& rng        = extra ? edges : original;
+        const int planes = extra ? 1 : 1 + c % 2;
         const int k      = kStage * (c % 16 >= 14 ? pick(rng, 60, 90) : pick(rng, 2, 24));
         const int tokens = pick(rng, 1, 64 / planes), columns = (planes * tokens + 7) / 8 * 8;
-        const int row = k + 16 * pick(rng, 0, 4), parts = pick(rng, 0, 20000);
-        const int pair = 1 + c / 2 % 2, order = pair == 1 ? c / 4 % 2 : 0, mins = 8 * (c / 8 % 3);
+        // The last cases keep the input dense and vary the number of
+        // signal words on either side of one thread per eight inputs.
+        const bool contiguous = c >= 132;
+        const int row         = contiguous ? k : k + 16 * pick(rng, 0, 4),
+                  parts       = contiguous ? k * tokens / 2 + c % 3 - 1
+                                           : (extra ? k * tokens + c % 3 - 1 : pick(rng, 0, 20000));
+        const int pair        = contiguous ? 1 : 1 + c / 2 % 2,
+                  order       = contiguous ? 1 : (pair == 1 ? c / 4 % 2 : 0),
+                  mins        = contiguous ? 0 : 8 * (c / 8 % 3);
         const Bits x = activation(rng, tokens, k, row);
         const ring_exact::Planes got =
             ring_exact::quantized(planes, x, row, k, tokens, columns, pair, order, mins, parts);
@@ -273,8 +286,10 @@ struct Sample {
     ring_exact::Values values; // the reference's [tokens, rows], before an epilogue
 };
 
-// Tokens [first, first + t) of the sample through the schedule, against the reference.
-void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937& rng) {
+// Tokens [first, first + t) of the sample through the schedule, against the reference: in an arena
+// of the call's own, or in `kept`, which other calls have run in.
+void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937& rng,
+                DeviceArena* kept = nullptr) {
     constexpr generic::Route kRoute{generic::Family::RingMma, generic::kRingExact};
     const int all = s.packed->weight.n, rows = op == Op::SwiGlu ? all / 2 : all;
     const auto epilogue = op == Op::SwiGlu ? generic::Epilogue::SwiGlu
@@ -324,10 +339,13 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
     }
     // A tile that quantizes its activation itself (ring_direct) takes the arena's signals, or sets
     // its own.
-    DeviceArena workspace(generic::ring_workspace_bytes(generic::kRingExact,
-                                                        generic::codec_of(s.weight), s.k, rows,
-                                                        epilogue, t),
-                          pick(rng, 0, 1) != 0 ? generic::ring_signal_bytes() : 0);
+    std::optional<DeviceArena> own;
+    if (kept == nullptr) {
+        own.emplace(generic::ring_workspace_bytes(generic::kRingExact, generic::codec_of(s.weight),
+                                                  s.k, rows, epilogue, t),
+                    pick(rng, 0, 1) != 0 ? generic::ring_signal_bytes() : 0);
+    }
+    DeviceArena& workspace = kept != nullptr ? *kept : *own;
     DeviceBuffer out(count * sizeof(std::uint16_t));
     out.copy_from_host(residual.data(), out.bytes);
     Tensor tx(static_cast<std::uint16_t*>(s.x.p) + static_cast<std::size_t>(first) * s.k,
@@ -498,6 +516,61 @@ void check_weight(const std::string& name, const qw::PackedWeight& packed, const
     }
 }
 
+// Calls of many passes, whose activation one launch quantizes for several (ring_batch_passes): the
+// reference's bytes too, so those of the calls of one pass. Of each kind of the last pass and of
+// the passes before it: a batch cut short, whole ones, one pass between two launches.
+void check_long_calls(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
+                      int tokens, int turn, std::mt19937& rng) {
+    const int n = packed.weight.n, k = packed.weight.k;
+    DeviceBuffer payload(packed.payload.size());
+    payload.copy_from_host(packed.payload.data(), payload.bytes);
+    Sample s{.label  = name + " [" + std::to_string(n) + "," + std::to_string(k) + "]",
+             .packed = &packed,
+             .weight = packed.device_weight(payload.p),
+             .k      = k,
+             .tokens = tokens,
+             .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
+             .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
+    s.x.copy_from_host(x.data(), s.x.bytes);
+    for (const int t : {64, 96, 128, 305, 500, tokens}) {
+        check_call(s, static_cast<Op>(turn % 3), pick(rng, 0, tokens - t), t, cut_of(turn, rng),
+                   rng);
+        ++turn;
+    }
+}
+
+// Calls that follow one another in one arena, whose signals each tile must leave missing for the
+// next (generic_ring.cuh, "Who quantizes"): of more CTAs and of fewer. A call that is given up
+// ends between two launches, never inside a tile, which runs to its end; what it leaves is then
+// what a call of its first tokens leaves: 64 of the 160 here, 32 of the 80. check_call looks at
+// the signals after each.
+void check_arena_kept(const std::string& name, const qw::PackedWeight& packed, const Bits& x,
+                      int tokens, std::mt19937& rng) {
+    const int n = packed.weight.n, k = packed.weight.k;
+    DeviceBuffer payload(packed.payload.size());
+    payload.copy_from_host(packed.payload.data(), payload.bytes);
+    Sample s{.label  = name + " in one arena [" + std::to_string(n) + "," + std::to_string(k) + "]",
+             .packed = &packed,
+             .weight = packed.device_weight(payload.p),
+             .k      = k,
+             .tokens = tokens,
+             .x      = DeviceBuffer(x.size() * sizeof(std::uint16_t)),
+             .values = ring_exact::values(packed, ring_exact::quantize(x, k, tokens))};
+    s.x.copy_from_host(x.data(), s.x.bytes);
+    const Cut whole    = cut_of(0, rng);
+    const int widths[] = {tokens, 5, 96, 40, 80, 1, 64, tokens, 32, 17, 80, tokens};
+    std::size_t bytes  = 0; // the last pass's tile may ask for more than a longer call's
+    for (const int t : widths) {
+        bytes = std::max(bytes, generic::ring_workspace_bytes(generic::kRingExact,
+                                                              generic::codec_of(s.weight), k, n,
+                                                              generic::Epilogue::Store, t));
+    }
+    DeviceArena arena(bytes, generic::ring_signal_bytes());
+    for (const int t : widths) {
+        check_call(s, Op::Store, pick(rng, 0, tokens - t), t, whole, rng, &arena);
+    }
+}
+
 // The CTAs of every tile of the codec, of all schedules: an SM holds the registers and the shared
 // memory of as many as a full grid gives it. One left over would start as another ends.
 void check_resident(const std::string& name, const qw::PackedWeight& packed) {
@@ -610,6 +683,15 @@ int main() {
             const qw::PackedWeight w = weight_of(q, n, k, rng());
             const Bits x             = activation(rng, kTokens, k, k);
             check_weight(name, w, x, kTokens, turn++, all, rng);
+        }
+        {
+            constexpr int kLong = 1024, kLongK = 3 * kStage;
+            const Bits x = activation(rng, kLong, kLongK, kLongK);
+            check_long_calls(name, weight_of(q, 2 * pick(rng, 20, 60), kLongK, rng()), x, kLong,
+                             turn, rng);
+            // Rows enough for tiles that CTAs share on every board.
+            check_arena_kept(name, weight_of(q, 1024, kLongK, rng()),
+                             activation(rng, 160, kLongK, kLongK), 160, rng);
         }
         // The largest sums: every value the same but for its sign, which is one over all of K, over
         // whole superblocks or a value's own. An output just below the 2^21 it may reach; the

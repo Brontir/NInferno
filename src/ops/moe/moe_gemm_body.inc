@@ -1,14 +1,21 @@
 // The body of moe_gemm_kernel (kRelocated false: the banks as stored) and relocated_moe_gemm (true:
-// expert planes from GemmArgs::expert_codes), included into both (#1571).
+// expert planes from GemmArgs::expert_codes), also used by the one-subtile IQ2_XS Down CTA.
 constexpr int R     = Decoder::kRun;
 constexpr int KStep = 4 * R;
 constexpr int J     = R / 4;
 constexpr int MT    = Schedule::kMTiles;
 constexpr int NT    = Schedule::kNTiles;
 constexpr int WK    = Schedule::kWarpsK;
+// Only a decoder launched on one complete subtile, full K steps and full row tiles
+// may skip these checks. All other paths retain their original bounds.
+constexpr bool kWhole = [] {
+    if constexpr (requires { Decoder::kWholeNvfp4Down; }) return Decoder::kWholeNvfp4Down;
+    return false;
+}();
+static_assert(!kWhole || (S == Stage::Down && MT == 1 && NT == 1 && WK == 2 && R == 16));
 constexpr int kSets = S == Stage::GateUp ? 2 : 1;
 // The expert's first projection: slots gather their tokens, the epilogue applies the activation.
-constexpr bool kFirst = S == Stage::GateUp || S == Stage::Up;
+constexpr bool kFirst = S == Stage::GateUp || S == Stage::Up || S == Stage::Half;
 constexpr int kWidth  = NT * 8;
 using Run             = typename Decoder::Run;
 
@@ -46,8 +53,9 @@ if constexpr (S == Stage::Router) {
     col0  = static_cast<int>(blockIdx.y) * kWidth;
     count = min(kWidth, a.tokens - col0);
 } else {
-    const int job = static_cast<int>(blockIdx.y) / a.sub_tiles;
-    const int sub = static_cast<int>(blockIdx.y) - job * a.sub_tiles;
+    const int tiles = kSingleSubtile || kWhole ? 1 : a.sub_tiles;
+    const int job   = static_cast<int>(blockIdx.y) / tiles;
+    const int sub   = static_cast<int>(blockIdx.y) - job * tiles;
     if (job >= *a.job_total) return;
     expert = a.job_expert[job];
     col0   = a.job_begin[job] + sub * kWidth;
@@ -91,7 +99,7 @@ for (int s = 0; s < kSets; ++s)
             acc[s][m][n][0] = acc[s][m][n][1] = acc[s][m][n][2] = acc[s][m][n][3] = 0.0F;
 
 const auto weight_row = [&](int l, int s) -> int {
-    return static_cast<int>(row_base + static_cast<std::int64_t>(l) * a.row_step +
+    return static_cast<int>(row_base + static_cast<std::int64_t>(l) * (kWhole ? 1 : a.row_step) +
                             (s == 1 ? a.up_offset : 0));
 };
 
@@ -107,13 +115,15 @@ const auto load_step = [&](Runs& dst, int step) {
             for (int h = 0; h < 2; ++h) {
                 const int l = local0 + m * 16 + h * 8 + group;
                 if constexpr (relocated) {
-                    dst[s][m][h] = l >= a.rows ? Decoder::zero()
-                                   : k_ok      ? Decoder::load(w, weight_row(l, s), k0)
-                                               : Decoder::masked(w, weight_row(l, s), step * KStep);
+                    dst[s][m][h] = (!kWhole && l >= a.rows) ? Decoder::zero()
+                                   : (kWhole || k_ok)
+                                       ? Decoder::load(w, weight_row(l, s), k0)
+                                       : Decoder::masked(w, weight_row(l, s), step * KStep);
                 } else {
-                    dst[s][m][h] = l >= a.rows ? Decoder::zero()
-                                   : k_ok      ? Decoder::load(a.w, weight_row(l, s), k0)
-                                          : Decoder::masked(a.w, weight_row(l, s), step * KStep);
+                    dst[s][m][h] = (!kWhole && l >= a.rows) ? Decoder::zero()
+                                   : (kWhole || k_ok)
+                                       ? Decoder::load(a.w, weight_row(l, s), k0)
+                                       : Decoder::masked(a.w, weight_row(l, s), step * KStep);
                 }
             }
 };
@@ -122,7 +132,7 @@ const auto compute_step = [&](const Runs& src, int step) {
     const int k0 = (generic::GroupTailOf<Decoder>::value ? 0 : quad * R) + step * KStep;
     const __nv_bfloat16* col[NT];
 #pragma unroll
-    for (int n = 0; n < NT; ++n) col[n] = k0 < a.w.k ? xcol[n] : nullptr;
+    for (int n = 0; n < NT; ++n) col[n] = (kWhole || k0 < a.w.k) ? xcol[n] : nullptr;
     generic::mma_step<Decoder, NT, J, kSets, MT>(acc, src, col, step * KStep, quad, a.w.k);
 };
 
@@ -181,16 +191,24 @@ if constexpr (WK > 1) {
                         acc[s][m][n][e] += partial[w][warp_m][s][m][n][e][lane];
 }
 
+[[maybe_unused]] float expert_scale = 1.0F;
+if constexpr (kWhole)
+    expert_scale = a.w.divisors ? 1.0F / a.w.divisors[expert] : a.w.inverse_divisor;
+
 // C fragment: rows group and group + 8 of each m16 tile, columns 2*quad and 2*quad + 1.
 #pragma unroll
 for (int m = 0; m < MT; ++m) {
 #pragma unroll
     for (int e = 0; e < 4; ++e) {
         const int l = local0 + m * 16 + group + (e >= 2 ? 8 : 0);
-        if (l >= a.rows || warp_k != 0) continue;
+        if ((!kWhole && l >= a.rows) || warp_k != 0) continue;
         const int row0 = weight_row(l, 0);
         float scale0;
-        if constexpr (relocated) {
+        if constexpr (kWhole) {
+            // All rows of this direct, unbiased expert share one divisor.
+            static_assert(!relocated);
+            scale0 = expert_scale;
+        } else if constexpr (relocated) {
             scale0 = Decoder::row_scale(w, row0);
         } else {
             scale0 = Decoder::row_scale(a.w, row0);
@@ -205,8 +223,11 @@ for (int m = 0; m < MT; ++m) {
                 scale1 = Decoder::row_scale(a.w, row1);
             }
         }
-        const float bias0 = moe_bias(a, S == Stage::Router ? l : row0);
-        const float bias1 = S == Stage::GateUp ? moe_bias(a, row1) : 0.0F;
+        const float bias0 =
+            kWhole ? 0.0F
+                   : moe_bias(a, S == Stage::Router ? l : moe_bias_row<relocated>(a, expert, row0));
+        const float bias1 =
+            S == Stage::GateUp ? moe_bias(a, moe_bias_row<relocated>(a, expert, row1)) : 0.0F;
 #pragma unroll
         for (int n = 0; n < NT; ++n) {
             const int c = n * 8 + 2 * quad + (e & 1);
@@ -214,6 +235,10 @@ for (int m = 0; m < MT; ++m) {
             const float v0 = acc[0][m][n][e] * scale0 + bias0;
             if constexpr (S == Stage::Router) {
                 a.out_f32[static_cast<std::int64_t>(col0 + c) * a.rows + l] = v0;
+            } else if constexpr (S == Stage::Half) {
+                __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                                            static_cast<std::int64_t>(col0 + c) * a.ldo + l;
+                *cell = moe_half(a, v0, cell);
             } else {
                 float value = v0;
                 if constexpr (S == Stage::GateUp) {

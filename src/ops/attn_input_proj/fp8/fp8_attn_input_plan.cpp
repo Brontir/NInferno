@@ -35,7 +35,7 @@ void launch_a16(const Tensor& x, const Weight& weight, Tensor& q, Tensor& gate, 
     // The invariant route profile (the exact contract) takes the generic path's register MMA at
     // every width (the parent's row order: q, k, gate, v): the decode, small and tiled A16
     // kernels each sum K their own way.
-    if (invariant_routes_active()) {
+    if (invariant_routes_active() || fp8_narrow_generic(weight.qtype, weight.k, x.ne[1])) {
         generic::Call call;
         call.x                    = &x;
         call.weight               = &weight;

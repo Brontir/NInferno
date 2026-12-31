@@ -1,12 +1,14 @@
 #pragma once
 
 #include "artifact/binder.h"
+#include "models/common/expert_offload.h"
 #include "models/qwen3_5/config.h"
 #include "models/qwen3_5/frontend/resources.h"
 #include "models/qwen3_5/qwen4_weights.h"
 #include "models/qwen3_5/weights.h"
 #include "ninferno/types.h"
 
+#include <initializer_list>
 #include <map>
 #include <span>
 #include <string>
@@ -36,12 +38,19 @@ public:
                                      std::vector<std::string> inputs   = {},
                                      std::optional<QType> exact_format = {},
                                      artifact::Residency residency = artifact::Residency::Device);
+    // The leading `rows` rows of a weight alone (artifact::Binder::leading_rows).
+    [[nodiscard]] WeightId leading_rows(std::string name, artifact::Shape shape, std::uint64_t rows,
+                                        std::vector<std::string> inputs   = {},
+                                        std::optional<QType> exact_format = {});
     [[nodiscard]] WeightId direct(std::string name, artifact::Shape shape,
                                   QType format = QType::BF16);
     // A table read in place from pinned host memory mapped into the device (Residency::Mapped).
     [[nodiscard]] WeightId mapped(std::string name, artifact::Shape shape);
     // A table whose rows are read from the artifact's file on demand (Residency::File).
     [[nodiscard]] WeightId file(std::string name, artifact::Shape shape);
+
+    // The matrices of one fused input projection, in its order (artifact::Binder::join_rows).
+    void join_rows(std::initializer_list<WeightId> rows);
 
     [[nodiscard]] const PendingWeight& at(WeightId id) const { return weights.at(id.index); }
 
@@ -51,6 +60,9 @@ public:
     std::vector<PendingWeight> weights;
 
 private:
+    WeightId add(std::string name, artifact::ParameterReference reference,
+                 const std::vector<std::string>& inputs);
+
     std::map<std::string, WeightId, std::less<>> parameters_;
 };
 
@@ -60,13 +72,15 @@ private:
                                       std::uint64_t intermediate, const std::string& prefix,
                                       bool draft = false);
 [[nodiscard]] BlockWeights bind_block(Bindings& bindings, const TextConfig& config,
-                                      const std::string& prefix, MixerKind mixer);
+                                      const std::string& prefix, MixerKind mixer,
+                                      artifact::Residency experts);
+// `mtp`: the load binds the MTP block too, whose experts are the last of the routed layers.
 [[nodiscard]] TextWeights bind_text(Bindings& bindings, const TextConfig& config,
-                                    const LoadOptions& options);
+                                    const LoadOptions& options, bool mtp);
 [[nodiscard]] VisionWeights bind_vision(Bindings& bindings, const VisionConfig& config,
                                         const TextConfig& target);
 [[nodiscard]] MtpWeights bind_mtp(Bindings& bindings, const TextConfig& config,
-                                  const TextWeights& target);
+                                  const TextWeights& target, const LoadOptions& options);
 [[nodiscard]] DraftWeights bind_draft(Bindings& bindings, const DraftConfig& config,
                                       const TextConfig& target, const TextWeights& weights,
                                       const std::string& component);

@@ -47,7 +47,7 @@ ExpertFetch::ExpertFetch(std::vector<std::filesystem::path> files, std::vector<F
         if (l.slot > slot_bytes_) {
             throw std::invalid_argument("expert fetch: a layer's slot past the bounce's");
         }
-        for (int q = 0; q < 6; ++q) {
+        for (int q = 0; q < ops::kExpertPlanes; ++q) {
             if (l.plane_bytes[q] != 0 && l.at[q] + l.plane_bytes[q] > l.slot) {
                 throw std::invalid_argument("expert fetch: a plane past its slot");
             }
@@ -56,6 +56,7 @@ ExpertFetch::ExpertFetch(std::vector<std::filesystem::path> files, std::vector<F
     box_memory_.emplace(sizeof(ops::host_moe::FetchBox));
     std::memset(box_memory_->data(), 0, box_memory_->size());
     box_ = static_cast<ops::host_moe::FetchBox*>(box_memory_->data());
+    box_->progressive = 1;
     bounce_memory_.emplace(static_cast<std::size_t>(slots_) * slot_bytes_);
     bounce_ = static_cast<std::uint8_t*>(bounce_memory_->data());
     workers_.reserve(static_cast<std::size_t>(threads_));
@@ -78,7 +79,7 @@ ExpertFetch::~ExpertFetch() {
     }
 }
 
-void ExpertFetch::read_one(int index) {
+void ExpertFetch::read_one(int index, int part, int parts) {
     const int layer = layer_;
     if (layer < 0 || static_cast<std::size_t>(layer) >= layers_.size()) {
         throw std::runtime_error("expert fetch: layer " + std::to_string(layer) + " is not known");
@@ -87,15 +88,19 @@ void ExpertFetch::read_one(int index) {
     const int e         = box_->expert[index];
     // The layer's own slot stride (its formats' planes), as the copy kernel reads the bounce.
     std::uint8_t* slot  = bounce_ + static_cast<std::size_t>(index) * l.slot;
+    const std::size_t begin = static_cast<std::size_t>(part) * ops::host_moe::kFetchRange;
+    const std::size_t end   = parts == 1 ? l.slot : begin + ops::host_moe::kFetchRange;
     std::uint64_t bytes = 0;
-    for (int q = 0; q < 6; ++q) {
-        if (l.plane_bytes[q] == 0) { continue; }
-        auto* dst = reinterpret_cast<std::byte*>(slot + l.at[q]);
-        read_at(l.offset[q] + static_cast<std::uint64_t>(e) * l.plane_bytes[q],
-                std::span<std::byte>(dst, l.plane_bytes[q]));
-        bytes += l.plane_bytes[q];
+    for (int q = 0; q < ops::kExpertPlanes; ++q) {
+        const auto first = std::max(begin, l.at[q]);
+        const auto last  = std::min(end, l.at[q] + l.plane_bytes[q]);
+        if (first >= last) { continue; }
+        auto* dst = reinterpret_cast<std::byte*>(slot + first);
+        read_at(l.offset[q] + static_cast<std::uint64_t>(e) * l.plane_bytes[q] + (first - l.at[q]),
+                std::span<std::byte>(dst, last - first));
+        bytes += last - first;
     }
-    experts_.fetch_add(1);
+    if (part == 0) { experts_.fetch_add(1); }
     bytes_.fetch_add(bytes);
 }
 
@@ -133,7 +138,17 @@ void ExpertFetch::work(int) {
         }
         // A failed read is fatal: the copy kernel would read a slot the readers never filled.
         try {
-            for (int i = next_.fetch_add(1); i < count_; i = next_.fetch_add(1)) { read_one(i); }
+            const int jobs = count_ * parts_;
+            for (int i = next_.fetch_add(1); i < jobs; i = next_.fetch_add(1)) {
+                read_one(i / parts_, i % parts_, parts_);
+                if (parts_ > 1) {
+                    const int ticket = completed_.fetch_add(1, std::memory_order_relaxed);
+                    auto& ready      = box_->ready[ticket];
+                    ready.index      = i;
+                    std::atomic_thread_fence(std::memory_order_release);
+                    ready.seq = sequence_;
+                }
+            }
         } catch (const std::exception& error) {
             std::fprintf(stderr, "expert fetch: %s\n", error.what());
             std::abort();
@@ -168,6 +183,15 @@ void ExpertFetch::lead() {
             std::unique_lock<std::mutex> lock(mutex_);
             layer_ = box_->layer;
             count_ = std::min(box_->count, slots_);
+            // The producer sends one part for whole-slot reads and never
+            // exceeds the fixed ticket budget for a range request.
+            parts_ = std::max(box_->parts, 1);
+            if (parts_ > 1 && (count_ <= 0 || parts_ > ops::host_moe::kFetchTickets / count_)) {
+                std::fprintf(stderr, "expert fetch: invalid range count\n");
+                std::abort();
+            }
+            sequence_ = seq;
+            completed_.store(0, std::memory_order_relaxed);
             next_.store(0);
             busy_ = threads_;
             ++generation_;
