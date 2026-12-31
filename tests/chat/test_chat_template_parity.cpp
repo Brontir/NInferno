@@ -4,10 +4,10 @@
 //   NINFERNO_CHAT_TEMPLATE_PARITY_ROOT=<root> ninferno_chat_template_parity_test
 //
 // The script writes one directory per model (the frontend files ninferno-serve reads from an
-// artifact, frontend.json naming the serving family, and cases.jsonl: OpenAI Chat Completions
-// requests with the ids transformers' apply_chat_template(..., tokenize=True) gives for their
-// messages) and required.json (every convention of src/chat/data/conventions.json). The test runs
-// each request the way ninferno-serve does -- the dialect's request parser, prompt semantics,
+// artifact, frontend.json naming the serving family and the time, and cases.jsonl: OpenAI Chat
+// Completions requests with the ids transformers' apply_chat_template(..., tokenize=True) gives for
+// their messages) and required.json (every convention of src/chat/data/conventions.json). The test
+// runs each request the way ninferno-serve does -- the dialect's request parser, prompt semantics,
 // to_prompt_input, and the frontend built as the model's family builds it (runtime/engine: the
 // Qwen 3.5 tokenizer, or attach_hf_text_tokenizer / apply_hf_text_options for the dense decoders
 // and Gemma 4) -- and requires the same prompt ids, token for token. A second render must give
@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -37,6 +38,24 @@
 #include <set>
 #include <string>
 #include <vector>
+
+namespace {
+
+std::time_t rendered_at = 0;
+
+} // namespace
+
+// The clock of this program stands at the time the reference in hand was rendered: some templates
+// write the date into the prompt.
+#ifndef _WIN32 // there the C library defines it in its header
+extern "C" std::time_t time(std::time_t* out) noexcept {
+    std::timespec now{};
+    std::timespec_get(&now, TIME_UTC);
+    const std::time_t told = rendered_at != 0 ? rendered_at : now.tv_sec;
+    if (out != nullptr) { *out = told; }
+    return told;
+}
+#endif
 
 namespace {
 
@@ -76,6 +95,7 @@ struct Totals {
 ninferno::chat::ChatConventions run_model(const std::filesystem::path& dir, Totals& all) {
     const auto meta           = nlohmann::json::parse(read_file(dir / "frontend.json"));
     const std::string family  = meta.at("family").get<std::string>();
+    rendered_at                         = meta.value("rendered_at", std::time_t{0});
     const std::string tokenizer_json    = read_file(dir / "tokenizer.json");
     const std::string tokenizer_config  = read_file(dir / "tokenizer_config.json");
     const std::string chat_template     = read_file(dir / "chat_template.jinja");

@@ -47,6 +47,7 @@ import itertools
 import json
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
@@ -265,6 +266,7 @@ def build(tag, repo, revision, family, why, out, conventions):
     derive_resources(d)
     auto = AutoTokenizer.from_pretrained(d)
     raw = Tokenizer.from_file(str(d / "tokenizer.json"))
+    rendered_at = int(time.time())  # some templates write the date into the prompt
     template = (d / "chat_template.jinja").read_text(encoding="utf-8")
     # transformers renders the template the tokenizer holds; the converter's derivation must
     # agree with it (a list of named templates is where they could differ).
@@ -340,7 +342,8 @@ def build(tag, repo, revision, family, why, out, conventions):
         for case in cases:
             f.write(json.dumps(case, ensure_ascii=False) + "\n")
     (d / "frontend.json").write_text(json.dumps(
-        {"family": family, "repo": repo, "revision": revision, "why": why}), encoding="utf-8")
+        {"family": family, "repo": repo, "revision": revision, "why": why,
+         "rendered_at": rendered_at}), encoding="utf-8")
     print(f"{tag}: {repo}@{(revision or 'main')[:8]} family {family} ({why}): {counts}")
 
 
