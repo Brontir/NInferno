@@ -2573,6 +2573,11 @@ with the context it fits).
   the free memory and keeps the code of the kernels it launched, so `--plan` can read a little more
   free memory than the start, which may land a rung lower. When nothing fits, the advice is the
   refusal alone, and the exit code is 2.
+- Qwen's drafters read a short output head that the conversion makes by a token ranking, which is
+  installed beside the program (`share/ninferno/rankings`). A program copied alone does not find it:
+  its drafters read the model's full head, which lengthens every round. The start's log warns of it.
+  A plan says it below its `spec` line and as `plan.speculation.full_head` (the reason, else null);
+  `plan.speculation.ranking_found` is false then, and null where no conversion needs the ranking.
 
 Examples on a 16 GB card (RTX 5070 Ti, Linux, no display). "Measured start" is what a start fitted
 before the plan ladder; "Ladder" is the ladder's byte arithmetic (`tests/test_plan_ladder.cpp`):
