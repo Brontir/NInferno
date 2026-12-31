@@ -285,9 +285,11 @@ struct Profile {
     // with joint_scale. Not written to a profile file; empty where nobody priced it.
     std::map<std::string, std::vector<std::vector<double>>> stopped_price;
     // Under the expert offload: what a start with the drafter serves over one without it, whose
-    // cache holds more of the experts (price_expert_offload); 0: not weighed. Below 1 the profile
-    // is plain. Not written to a profile file.
-    double drafter_start = 0;
+    // cache holds more of the experts (price_expert_offload), over the loads the server runs and at
+    // the one asked for alone; 0: not weighed. Where the first is below 1 or the second loses more
+    // than kAskedLoadLoss the profile is plain (DECISIONS 352). Not written to a profile file.
+    double drafter_start       = 0;
+    double drafter_start_asked = 0;
     // The deepest a load bound may run at each count (empty: any): where the expert offload priced
     // the profile, the bounds it had without the offload (price_expert_offload). The misses add to
     // a deeper verify's round more than to a shallower one's, so no count drafts deeper with them;
