@@ -452,6 +452,10 @@ struct PlanModelFacts {
     // leaves the rest in the file, #1574; expert_layers coalesces kinds out of order). Empty:
     // not read, the kinds expanded stand in.
     std::vector<std::uint64_t> routed_layer_bytes;
+    // What an expert cache that does not hold every expert pins beside the banks: the scales of
+    // NVFP4 experts that share a tile, laid out anew (models::ExpertCache::own_scale_tiles). An
+    // artifact's; 0: none share one.
+    std::uint64_t own_scale_bytes = 0;
     // Where a whole GGUF's tensor data starts (its tensor table ends just before), 0: not a GGUF.
     std::uint64_t gguf_data_offset = 0;
     // A drafter's full-attention KV per token (DFlash's own layers), 0 when none or unknown: the

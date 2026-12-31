@@ -4007,6 +4007,12 @@ int main(int argc, char** argv) {
                                              : ends ? 100U
                                                     : 99U,
                                              {1, 2, 5, 8, 24, 40});
+                if (ends) { // 32 and 96 rows into a tile, where those are 64
+                    c.label += ", 32 and 96 rows in";
+                    c.hidden = 224;
+                    c.inter  = 160;
+                    failures += check_relocation(c, 101U, {1, 2, 5, 8, 24, 40});
+                }
             }
             // Experts with biases, which stay the bank's (gpt-oss's shape and formats, and one of
             // each kernel that adds them).

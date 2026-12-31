@@ -412,10 +412,11 @@ void ExpertCache::own_scale_tiles() {
     each([&](Layer&, const Weight&, std::size_t, std::size_t n) { bytes += aligned(n); });
     if (bytes == 0) { return; }
     scale_tiles_.emplace(bytes);
-    auto* at = static_cast<std::uint8_t*>(scale_tiles_->data());
+    std::size_t at = 0;
     each([&](Layer& l, const Weight& bank, std::size_t q, std::size_t n) {
-        ops::moe_own_scale_tiles(bank, l.experts, l.bank[q], at);
-        l.bank[q] = at;
+        ops::moe_own_scale_tiles(bank, l.experts, l.bank[q],
+                                 static_cast<std::uint8_t*>(scale_tiles_->data()) + at);
+        l.bank[q] = static_cast<std::uint8_t*>(scale_tiles_->device()) + at;
         at += aligned(n);
     });
 }

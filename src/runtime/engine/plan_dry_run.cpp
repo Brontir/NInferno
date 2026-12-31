@@ -1587,8 +1587,9 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
 // Under expert offload, the routed layers' banks the host can pin (#1574): in layer order while
 // the pin limit, less the pinned host table and a bounce of the largest layer's bank, holds them;
 // the rest stay in the artifact's file. Without the layers' facts, Qwen4-35B-A3B's geometry (41
-// layers of the routed bytes).
-void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
+// layers of the routed bytes). `cache`: the expert cache's bytes. One that does not hold every
+// expert pins PlanModelFacts::own_scale_bytes too.
+void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model, std::uint64_t cache,
                         std::optional<std::uint64_t> limit) {
     const std::uint64_t routed = model.routed_expert_bytes + model.mtp_routed_expert_bytes;
     if (routed == 0) { return; }
@@ -1607,15 +1608,17 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
     const std::uint64_t listed = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
     if (listed < routed) { layers.push_back(routed - listed); }
     const std::uint64_t largest = *std::max_element(layers.begin(), layers.end());
+    const std::uint64_t scales  = cache < routed ? model.own_scale_bytes : 0;
     out.expert_bank_layers      = static_cast<std::uint32_t>(layers.size());
     if (!limit) {
         for (const auto bytes : layers) { out.expert_pinned_bytes += bytes; }
+        out.expert_pinned_bytes += scales;
         return;
     }
     const std::uint64_t table = out.host_table_placement == "host" ? out.host_table_bytes : 0;
     const std::uint64_t all   = std::accumulate(layers.begin(), layers.end(), std::uint64_t{0});
-    if (table + all <= *limit) {
-        out.expert_pinned_bytes = all;
+    if (table + all + scales <= *limit) {
+        out.expert_pinned_bytes = all + scales;
         return;
     }
     out.expert_fetch_bounce_bytes = largest;
@@ -1650,7 +1653,7 @@ DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& d
     // Whole MiB, the last one begun too: a MiB short of every expert is one less in each layer.
     constexpr std::uint64_t kMib = std::uint64_t{1} << 20;
     if (offload) { out.expert_cache_mib = static_cast<std::uint32_t>((cache + kMib - 1) / kMib); }
-    if (offload) { place_expert_banks(out, model_in, device.host_pin_limit); }
+    if (offload) { place_expert_banks(out, model_in, cache, device.host_pin_limit); }
     return out;
 }
 } // namespace ninferno::runtime

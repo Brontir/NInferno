@@ -1735,6 +1735,26 @@ void test_dry_run_expert_file_layers() {
                   plan.expert_pinned_bytes == static_cast<std::uint64_t>(12.0 * kGiB),
               "the pinned prefix in layer order");
     }
+    // NVFP4 experts that share a tile of scales: a GiB of scales laid out anew is pinned beside the
+    // banks, unless the cache holds every expert.
+    {
+        auto shared            = facts;
+        shared.own_scale_bytes = static_cast<std::uint64_t>(1.0 * kGiB);
+        auto d                 = device;
+        d.host_pin_limit       = static_cast<std::uint64_t>(12.0 * kGiB);
+        const auto roomy       = rt::dry_run_plan(shared, d, o);
+        check(roomy.expert_file_layers == 0 &&
+                  roomy.expert_pinned_bytes == static_cast<std::uint64_t>(11.0 * kGiB),
+              "the scales laid out anew are counted beside the banks");
+        d.host_pin_limit = static_cast<std::uint64_t>(10.5 * kGiB);
+        check(rt::dry_run_plan(shared, d, o).expert_file_layers > 0 &&
+                  rt::dry_run_plan(facts, d, o).expert_file_layers == 0,
+              "a host that pins the banks alone does not hold them too");
+        auto whole             = o;
+        whole.expert_cache_mib = 10 * 1024;
+        check(rt::dry_run_plan(shared, d, whole).expert_file_layers == 0,
+              "a cache of every expert lays out none");
+    }
     o.expert_offload = ExpertOffload::Off;
     check(rt::dry_run_plan(facts, device, o).expert_bank_layers == 0,
           "without offload no bank is placed on the host");
