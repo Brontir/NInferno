@@ -996,7 +996,7 @@ int main() {
             // prefilling in chunks of 128) against plain decode's eight contexts in chunks of 1024
             // (a 4070 Ti, Qwen3.6-35B-A3B UD-IQ2_XXS at 8K x 8: the drafter decoded x1.66 at one
             // request; on long prompts it served x0.38-0.70 and prefilled 55-66 % slower). By the
-            // answers alone its lighter loads pay; with the prompts' prefill at each pool's chunk
+            // answers alone it gains over the loads; with the prompts' prefill at each pool's chunk
             // (a token at 128 twice the one at 1024 here) they do not.
             {
                 const auto survival = pr::PoolSize{
@@ -1014,8 +1014,10 @@ int main() {
                 };
                 const auto answers = pr::pool_head_price(8, survival, top, gain, steps);
                 const auto prompts = pr::pool_head_price(8, survival, top, gain, steps, by_chunk);
-                failures += check(answers.pays && answers.over_plain && *answers.over_plain > 1,
-                                  "a survival rung by its answers alone: pays (as before #1531)");
+                failures += check(!answers.pays && answers.over_plain && *answers.over_plain > 1 &&
+                                      *answers.asked < 1,
+                                  "a survival rung by its answers alone: pays over the loads, and "
+                                  "not at the eight asked for (352)");
                 failures += check(!prompts.pays && prompts.over_plain && *prompts.over_plain < 1 &&
                                       *prompts.over_plain < *answers.over_plain,
                                   "a survival rung's chunk of 128 priced: plain decode, x" +
@@ -1032,7 +1034,8 @@ int main() {
                 // drafter keeps its lighter loads.
                 auto wide  = survival;
                 wide.chunk = 1024;
-                failures += check(pr::pool_head_price(8, wide, top, gain, steps, by_chunk).pays,
+                const auto alike = pr::pool_head_price(8, wide, top, gain, steps, by_chunk);
+                failures += check(alike.over_plain && *alike.over_plain > 1,
                                   "the same chunk on both pools: the answers decide");
             }
             // At four streams the six long requests run turns of 4 and 2 on either pool that holds
