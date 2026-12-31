@@ -5,6 +5,8 @@ follows rules derived from chip facts; measurements check those rules rather tha
 needed a judgement call, or a measurement disagreed with the model, the reasoning is recorded here under
 a stable number. Source comments cite these entries as `DECISIONS <n>`.
 
+**New entries are files of their own in [decisions/](decisions/README.md)**, not lines at the end of this log.
+
 Entries 29-53 are summaries; 54 onwards are kept as written at the time, including the open questions.
 Dates are 2026. Card names refer to the lab's own GPUs (see [docs/performance](../performance/README.md)).
 The fit scripts these entries mention live in [`tools/fits`](../../tools/fits/). Measurement scripts named
@@ -14789,7 +14791,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 | no flag, all weights on the board | 3.295, 3.301, 3.301 | 3.134, 3.133 | -5.0 % |
 | `--expert-offload auto`, every expert held | 3.463, 3.401, 3.405 | 3.294, 3.312, 3.234 | -4.2 % |
 
-**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart.
+**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart. The 4 us belong to that chain and are no general price: the zeroes under the attention layers, taken away later (below), gave 1 us each.
 
 **No other model has it.** Nano alone brings its scores; the others route inside the Op, whose way did not change: the router's 76 other kernels in two object files are the same to the byte. Nor are there other places like it in the most used models. Memory nodes in the graph of a plain round on the RTX 4090: Qwen3.6 35B 1, Qwen4 35B 3, Gemma 4 26B 2, gpt-oss 20B 2.
 
@@ -14797,7 +14799,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 
 **Checked.** `ninferno_moe_projected_test`: 1 to 4,097 tokens, ties, the refusals of a missing input, a wrong shape and a router with a bias.
 
-**What is left.** Eight layers with attention still zero their output before they add to it.
+**What was left, and is done.** Eight layers with attention zeroed their output and then added to it. The output projection writes every row, so it stores now. RTX 5090, three servers a form in turned order: 3.131 to 3.123 ms a token, -0.25 %, the same texts.
 
 **What would reverse it.** Nothing foreseen: it is work left out.
 
@@ -14939,3 +14941,28 @@ bytes an SM-clock, 509 GB/s; `--activations exact` keeps the kernel that widens 
 barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
 **What would reverse it.** What would reverse DECISIONS 144.
+
+## 365. Gemma 4 keeps a BF16 embedding once: 2.0 GB less on the board for 12B NVFP4 (31.12, #2388)
+
+**What it was.** Gemma 4 multiplies an embedding row by `sqrt(H)` and reads the same matrix unscaled as its output head. The converter folded the factor into the table, so a BF16 checkpoint got two matrices, one scaled and one not: 2,013 MB twice in 12B, 1,476 MB twice in 26B. A quantized table (a GGUF's) was kept once already, with its rows scaled as they are read.
+
+**Decision.** `gemma4_published` keeps a BF16 table once too. The rows are scaled at run time by the kernels that the quantized tables use. The fold rounded the product to BF16, and so do they: the rows are the same bits. Two matrices stay where the checkpoint holds the table wider than BF16 (the fold rounds once, a table stored in BF16 and then scaled twice) and in the official recipes, whose table and head have formats of their own.
+
+**Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
+
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
+
+| requests | | weights | KV pool, tokens | a request's even share | tokens/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | before | 9.60 GiB | 162,752 | 162,752 | 69.5 |
+| | after | 7.72 | 262,144 | 262,144 | 69.5 |
+| 4 | before | 9.60 | 92,672 | 23,168 | 134.9 |
+| | after | 7.72 | 262,144 | 65,536 | 138.0 |
+| 8 | before | 9.60 | 32,768 | 4,096 | 224.9 |
+| | after | 7.72 | 240,384 | 30,048 | 230.3 |
+
+26B NVFP4 did not start on an RTX 4060 Ti 16 GB (15.60 GiB of weights); it starts now: 14.22 GiB, 37,312 tokens for one request, 79.5 tokens/s.
+
+**Other families.** Every converted file on the ten boards was read for tied heads held twice and for equal tensors: these two models only.
+
+**What would reverse it.** Nothing known: the scale costs no measured time.

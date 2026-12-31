@@ -440,13 +440,14 @@ std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
     const convert::FetchOptions fetch = fetch_options();
     // The tokenizer the conversion will carry: a drafter of the same vocabulary size and other
     // tokens is refused here, before any download.
-    const product::PlannedTarget target{
-        .repo              = model.repo,
-        .facts             = model.facts,
-        .gguf              = model.gguf,
-        .commit            = model.commit,
-        .vocab_fingerprint = convert::hub_vocab_fingerprint(
-            pinned_spec(model), model.quant, model.gguf, model.facts.shape.base_models, fetch)};
+    const auto vocabulary = convert::hub_vocab_fingerprint(
+        pinned_spec(model), model.quant, model.gguf, model.facts.shape.base_models, fetch);
+    const product::PlannedTarget target{.repo              = model.repo,
+                                        .facts             = model.facts,
+                                        .gguf              = model.gguf,
+                                        .commit            = model.commit,
+                                        .vocab_fingerprint = vocabulary.value,
+                                        .pruned_tokens     = vocabulary.pruned};
     return convert::check_named_drafter(product::drafter_target_of(target), *named, fetch);
 }
 

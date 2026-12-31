@@ -1106,10 +1106,10 @@ Model build_text(const Checkpoint& base, const ResourceOverrides& overrides,
     const auto r    = config["vocab_size"].get<std::uint64_t>();
     const auto root = base.config().contains("text_config") ? std::string("model.language_model.")
                                                             : std::string("model.");
-    // A plain table has the scale folded in at conversion time (exactly transformers' BF16
-    // product); the tied head reads the same bytes unscaled. A table the publisher quantized
-    // (GGUF Q8_0, Q4_0, K-quants) is kept as published and its rows are scaled at run time:
-    // folding would quantize it a second time.
+    // A table has the scale folded in at conversion time (exactly transformers' BF16 product); the
+    // tied head reads the same bytes unscaled. gemma4_published keeps one table for both where it
+    // can, its rows scaled at run time: one the publisher quantized (GGUF Q8_0, Q4_0, K-quants),
+    // which folding would quantize a second time, and a BF16 one (share_unscaled_table).
     // Which of the two is the recipe's: gemma4_published imports a quantized table (the encoded
     // source is the unscaled matrix), the other recipes quantize the folded values.
     builder.table("text/token_embedding", root + "embed_tokens.weight", {r, h},
@@ -1319,6 +1319,27 @@ std::map<std::size_t, KeptEncoding> encoded_sites(const Model& model, const Chec
     return found;
 }
 
+// A BF16 table beside the head it is tied to: the head's own bytes, scaled when a row is read. With
+// the scale folded in the two differ, and a second table took 2.0 GB of the Device on 12B (#2388).
+// The engine rounds the product to BF16 as the fold did, so the rows are the same. Not where the
+// checkpoint holds it wider (folding rounds once, reading twice) or the head keeps a few rows only.
+void share_unscaled_table(Model& model, Recipe& recipe) {
+    const auto table = model.at("text/token_embedding");
+    const auto head  = model.at("text/output_head");
+    const auto& rows = model.parameters[head];
+    if (!model.config().value("tie_word_embeddings", false) ||
+        rows.shape != model.parameters[table].shape) {
+        return;
+    }
+    rows.source->resolve();
+    if (rows.source->dequantizes() || rows.source->value_type() != ValueType::BF16 ||
+        recipe.selections[head].format != QType::BF16) {
+        return;
+    }
+    recipe.share(model, table, head);
+    model.components["text"]["config"]["embedding_scale_at_run_time"] = true;
+}
+
 // The official NVFP4 recipes (`published` false) keep the checkpoint's encoded projections and
 // quantize everything else themselves: Q8 projections, a Q8 table and a Q6 head.
 // gemma4_published (`published` true) quantizes nothing: every encoded projection the engine
@@ -1351,6 +1372,8 @@ void gemma4_kept(Model& model, Recipe& recipe, const Checkpoint& base, bool publ
                 tied->encoded_format() == format && tied->label() == unscaled->label()) {
                 recipe.share(model, head, index);
             }
+        } else {
+            share_unscaled_table(model, recipe);
         }
     }
     for (std::size_t i = 0; i < model.parameters.size(); ++i) {

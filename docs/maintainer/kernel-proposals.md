@@ -4432,6 +4432,29 @@ untouched D256 calls took 18.304 → 18.128 µs, 1.007× paired over 7 matched s
 candidate replays). The minimum was 0.9426×. The 5090 timing run is also a bypass
 control. Both of its output checks matched. All D128 model results exclude this board.
 
+### Retire the ticket of the short BF16 HC down projection in pairs
+
+- Regime. The fused rank-256 Qwen4 HC down projection, 9 to 16 tokens, with a ticket across
+  sixteen K slices. The normal BF16 tiles of decision 281 use different arithmetic.
+- Law. A 32-row tile with sixteen tokens has exactly two outputs per thread. The last CTA
+  reads each of sixteen slices for both outputs in turn after the inverse norms are known.
+  Issue one aligned read for both tokens per slice while the first two warps compute the
+  inverse norms. Write pairs directly to the partial buffer, keeping the same fences and
+  reducing slices in the original order.
+- Prediction before timing. A five percent gain on the ticket path against native MMA.
+  Compare SIMT, cluster reduction where available and paired writes or delayed loads alone.
+  Require identical FP32 outputs, including token tails, and check all four entry kinds.
+- Screen. Ten shuffled and reversed trials of 16-node graphs at each width with rotating
+  and repeated data. Against the fastest existing control, all 80 serial cells on RTX 3060,
+  3090, 4060 Ti, 4070 Ti and 4090 cleared five percent. On RTX 5070 Ti and 5090 the same
+  isolated experiment cleared it in 31 of 32 cells. This did not test overlap with the next
+  kernel. Retain the old launches when dependent scheduling or a cluster is available.
+- Limits. Keep the existing code for other K decompositions and for all other formats.
+  Alignment of the scratch tile is specific to the paired path. Applying it unconditionally
+  also changed the original kernel's instruction listing, so that comparison is excluded.
+- Independent serial recheck with CUDA 12.8. All 32 cells and 640 paired trials were at least 5% faster than the fastest eligible control. The medians for H=2048 were 19.760 to 14.048 us on RTX 3090 and 15.424 to 12.064 us on RTX 4090. This measures the fused Down only.
+- Served (DECISIONS 363). The kernel never launched with a GGUF, whose mixers are Q8, so the pairing has a Q8 instance too. Qwen4 35B IQ3_XXS, `--activations exact`: +2.8% at four chats on RTX 3090 and 4090, 0 at one.
+
 ### AP. Qwen4's hyper-connection mix on int8 tiles in two passes (DECISIONS 162)
 - **Regime.** The mix of a prompt's call, 1 to 4 096 tokens, and since DECISIONS 194 of a round's under
   `fast`, `qwen4_hc_mix` of rank 256, down in Q8_0 and up in an integer format, boards whose tensor cores
@@ -6649,6 +6672,54 @@ remain intact. This does not resolve that independent build issue.
   at most one token. Above that, require two complete waves at the
   new eight-block limit. Test the boundaries and the short-call
   fallback on a separate random seed before accepting the change.
+
+### Recheck short GDN verify after #2147
+
+- **Regime.** FP16 state, no side columns, two to four tokens, at least 128
+  value heads across sequences. Prioritize Qwen4's 16/32 heads at B4 and B8.
+- **Prediction.** Before timing, expect 5–15% over current dispatch for B4 on
+  large devices where the packed path stays off. At B8 the packed path may
+  already cover the gain. Compare each existing kernel on the same inputs.
+  Try the original short grid, packed plus per-head arrivals and the smaller
+  change of one normalization token per warp alone. Compare six and eight
+  resident CTAs for the packed short forms. Require identical bytes.
+- **Screen.** On RTX 4090 B4 T3 cold, stock 14.080 µs, packed 12.320 µs,
+  original per-head short 13.056 µs. The combined kernel ran in 11.776 µs.
+  This invalidates the previous comparison against stock alone. Across
+  the admitted shapes on this device the simpler packed norm-only kernel
+  reached 1.021× median over the faster control. Six blocks with per-head
+  publication gave 1.038×. Eight gave 1.069×, minimum 1.026×.
+- **Refutation.** The 4090 and 5090 runs with seed 879531 refuted the all-gate rule. SiLU lost
+  at 192 heads when packed was off. The final host guard retains the existing packing
+  threshold for SiLU. Only sigmoid can enter early. Before this guard, 1.0866× median against
+  the faster existing entry, 319/468 at or above 1.05×, 16 below 1.00×, minimum 0.8610×. The
+  median relative to current dispatch was 1.1619×.
+- **After the SiLU guard.** 1.0489× median against the faster existing entry, 400/816 at or above
+  1.05×, 13 below 1.00×, minimum 0.9691×. The median relative to current dispatch was 1.0580×.
+  The lowest ratio was on RTX 3090, Hq16/Hv48 B8 T2, padded warm.
+- **Additional boards.** 1.0414× median against the faster existing entry, 154/468 at or above
+  1.05×, 11 below 1.00×, minimum 0.9691×. The median relative to current dispatch was 1.0414×.
+- **Depth limit.** A separate stress run (seed 547931) covered 128 to 896
+  value heads across sequences, including partial batches. The combined
+  grid lost to the faster entry in 63/264 cases on RTX 3090 and 138/264
+  on RTX 3070. All 201 losses were past 16 reader CTAs per SM. Limit the
+  short grid to two waves at its eight-block launch bound. This also skips
+  all calls below 64 SMs. Keep both original entries as controls.
+- **Tradeoff.** Applied to the four-board sweep, 426 cases remain. Median
+  1.0721× over the faster control and 1.1072× over dispatch, 284 at least
+  1.05×, one at 0.9999×. Of the 390 dropped cases, 116 were at least 1.05×.
+  The stress run retains 24 cases, median 1.0633×, minimum 1.0369×.
+- **Prediction before recheck.** On seed 907623 expect at least 1.05×
+  median over the faster control inside the limit. Test 16 fixed grids
+  including both sides of the limit, T2 to T4, both gates and full and
+  partial batches. Report excluded wins and all selected losses.
+- **Recheck.** On the 3 devices, 456 cases switched. Median
+  1.0961× over the faster control and 1.1296× over dispatch.
+  334 reached 1.05× and 1 fell below parity, minimum
+  0.9997×. Above the new ceiling, 204/456 would have reached
+  1.05×. The captured public dispatch matched all 106 checks per device.
+- **Served (DECISIONS 362).** Qwen4 35B IQ3_XXS, four chats: +1.6% on RTX 5090, +0.6% on RTX 4090; eight chats: +0.8% and 0.
+
 ### SM75 Q4 A16 paired SwiGLU, direct producer for the four small-T tiles
 
 Prediction recorded before combining the screened direct paths. The four-warps-by-one-stage
