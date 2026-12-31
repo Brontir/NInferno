@@ -1,0 +1,173 @@
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708212diagonal_rowILi2EEEvNS1_7generic8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708212diagonal_rowILi2EEEvNS1_7generic8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 256 bytes smem, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 24.558 ms
+ptxas info    : Compiling entry function '__nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708212diagonal_rowILi4EEEvNS1_7generic8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708212diagonal_rowILi4EEEvNS1_7generic8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 128 bytes smem, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 19.590 ms
+ptxas info    : Compiling entry function '__nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708212diagonal_rowILi8EEEvNS1_7generic8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708212diagonal_rowILi8EEEvNS1_7generic8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 64 bytes smem, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 15.673 ms
+ptxas info    : Compiling entry function '__nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708217single_row_kernelENS1_7generic8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_28__73242efc_7_main_cu_797a7082__ZN8ninferno3ops6detail3moe39_GLOBAL__N__73242efc_7_main_cu_797a708217single_row_kernelENS1_7generic8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 46 registers, used 1 barriers, 512 bytes smem, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 20.365 ms
+ptxas info    : Compiling entry function '_Z7sweepL2P5uint4i' for 'sm_89'
+ptxas info    : Function properties for _Z7sweepL2P5uint4i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 1.372 ms
+OK T=1 k=1024 p=0 arms=OBCD
+OK T=1 k=1024 p=1 arms=OBCD
+OK T=1 k=1024 p=2 arms=OBCD
+OK T=1 k=1024 p=3 arms=OBCD
+OK T=2 k=1024 p=0 arms=OBC
+OK T=2 k=1024 p=1 arms=OBC
+OK T=2 k=1024 p=2 arms=OBC
+OK T=2 k=1024 p=3 arms=OBC
+OK T=3 k=1024 p=0 arms=OB
+OK T=3 k=1024 p=1 arms=OB
+OK T=3 k=1024 p=2 arms=OB
+OK T=3 k=1024 p=3 arms=OB
+OK T=4 k=1024 p=0 arms=OB
+OK T=4 k=1024 p=1 arms=OB
+OK T=4 k=1024 p=2 arms=OB
+OK T=4 k=1024 p=3 arms=OB
+OK T=1 k=1536 p=0 arms=OBCD
+OK T=1 k=1536 p=1 arms=OBCD
+OK T=1 k=1536 p=2 arms=OBCD
+OK T=1 k=1536 p=3 arms=OBCD
+OK T=2 k=1536 p=0 arms=OBC
+OK T=2 k=1536 p=1 arms=OBC
+OK T=2 k=1536 p=2 arms=OBC
+OK T=2 k=1536 p=3 arms=OBC
+OK T=3 k=1536 p=0 arms=OB
+OK T=3 k=1536 p=1 arms=OB
+OK T=3 k=1536 p=2 arms=OB
+OK T=3 k=1536 p=3 arms=OB
+OK T=4 k=1536 p=0 arms=OB
+OK T=4 k=1536 p=1 arms=OB
+OK T=4 k=1536 p=2 arms=OB
+OK T=4 k=1536 p=3 arms=OB
+OK T=1 k=1984 p=0 arms=OBCD
+OK T=1 k=1984 p=1 arms=OBCD
+OK T=1 k=1984 p=2 arms=OBCD
+OK T=1 k=1984 p=3 arms=OBCD
+OK T=2 k=1984 p=0 arms=OBC
+OK T=2 k=1984 p=1 arms=OBC
+OK T=2 k=1984 p=2 arms=OBC
+OK T=2 k=1984 p=3 arms=OBC
+OK T=3 k=1984 p=0 arms=OB
+OK T=3 k=1984 p=1 arms=OB
+OK T=3 k=1984 p=2 arms=OB
+OK T=3 k=1984 p=3 arms=OB
+OK T=4 k=1984 p=0 arms=OB
+OK T=4 k=1984 p=1 arms=OB
+OK T=4 k=1984 p=2 arms=OB
+OK T=4 k=1984 p=3 arms=OB
+OK T=1 k=2048 p=0 arms=OBCD
+OK T=1 k=2048 p=1 arms=OBCD
+OK T=1 k=2048 p=2 arms=OBCD
+OK T=1 k=2048 p=3 arms=OBCD
+OK T=2 k=2048 p=0 arms=OBC
+OK T=2 k=2048 p=1 arms=OBC
+OK T=2 k=2048 p=2 arms=OBC
+OK T=2 k=2048 p=3 arms=OBC
+OK T=3 k=2048 p=0 arms=OB
+OK T=3 k=2048 p=1 arms=OB
+OK T=3 k=2048 p=2 arms=OB
+OK T=3 k=2048 p=3 arms=OB
+OK T=4 k=2048 p=0 arms=OB
+OK T=4 k=2048 p=1 arms=OB
+OK T=4 k=2048 p=2 arms=OB
+OK T=4 k=2048 p=3 arms=OB
+OK T=1 k=2080 p=0 arms=OBCD
+OK T=1 k=2080 p=1 arms=OBCD
+OK T=1 k=2080 p=2 arms=OBCD
+OK T=1 k=2080 p=3 arms=OBCD
+OK T=2 k=2080 p=0 arms=OBC
+OK T=2 k=2080 p=1 arms=OBC
+OK T=2 k=2080 p=2 arms=OBC
+OK T=2 k=2080 p=3 arms=OBC
+OK T=3 k=2080 p=0 arms=OB
+OK T=3 k=2080 p=1 arms=OB
+OK T=3 k=2080 p=2 arms=OB
+OK T=3 k=2080 p=3 arms=OB
+OK T=4 k=2080 p=0 arms=OB
+OK T=4 k=2080 p=1 arms=OB
+OK T=4 k=2080 p=2 arms=OB
+OK T=4 k=2080 p=3 arms=OB
+OK T=1 k=3072 p=0 arms=OBCD
+OK T=1 k=3072 p=1 arms=OBCD
+OK T=1 k=3072 p=2 arms=OBCD
+OK T=1 k=3072 p=3 arms=OBCD
+OK T=2 k=3072 p=0 arms=OBC
+OK T=2 k=3072 p=1 arms=OBC
+OK T=2 k=3072 p=2 arms=OBC
+OK T=2 k=3072 p=3 arms=OBC
+OK T=3 k=3072 p=0 arms=OB
+OK T=3 k=3072 p=1 arms=OB
+OK T=3 k=3072 p=2 arms=OB
+OK T=3 k=3072 p=3 arms=OB
+OK T=4 k=3072 p=0 arms=OB
+OK T=4 k=3072 p=1 arms=OB
+OK T=4 k=3072 p=2 arms=OB
+OK T=4 k=3072 p=3 arms=OB
+OK T=1 k=4096 p=0 arms=OBCD
+OK T=1 k=4096 p=1 arms=OBCD
+OK T=1 k=4096 p=2 arms=OBCD
+OK T=1 k=4096 p=3 arms=OBCD
+OK T=2 k=4096 p=0 arms=OBC
+OK T=2 k=4096 p=1 arms=OBC
+OK T=2 k=4096 p=2 arms=OBC
+OK T=2 k=4096 p=3 arms=OBC
+OK T=3 k=4096 p=0 arms=OB
+OK T=3 k=4096 p=1 arms=OB
+OK T=3 k=4096 p=2 arms=OB
+OK T=3 k=4096 p=3 arms=OB
+OK T=4 k=4096 p=0 arms=OB
+OK T=4 k=4096 p=1 arms=OB
+OK T=4 k=4096 p=2 arms=OB
+OK T=4 k=4096 p=3 arms=OB
+PASS oracle
+OK T=1 k=1024 p=2 arms=OBCD
+OK T=2 k=1024 p=2 arms=OBC
+OK T=3 k=1024 p=2 arms=OB
+OK T=4 k=1024 p=2 arms=OB
+OK T=1 k=2048 p=2 arms=OBCD
+OK T=2 k=2048 p=2 arms=OBC
+OK T=3 k=2048 p=2 arms=OB
+OK T=4 k=2048 p=2 arms=OB
+OK T=1 k=3072 p=2 arms=OBCD
+OK T=2 k=3072 p=2 arms=OBC
+OK T=3 k=3072 p=2 arms=OB
+OK T=4 k=3072 p=2 arms=OB
+OK T=1 k=4096 p=2 arms=OBCD
+OK T=2 k=4096 p=2 arms=OBC
+OK T=3 k=4096 p=2 arms=OB
+OK T=4 k=4096 p=2 arms=OB
+PASS timed
+OK T=1 k=1024 p=2 arms=OBCD
+OK T=2 k=1024 p=2 arms=OBC
+OK T=3 k=1024 p=2 arms=OB
+OK T=4 k=1024 p=2 arms=OB
+OK T=1 k=2048 p=2 arms=OBCD
+OK T=2 k=2048 p=2 arms=OBC
+OK T=3 k=2048 p=2 arms=OB
+OK T=4 k=2048 p=2 arms=OB
+OK T=1 k=3072 p=2 arms=OBCD
+OK T=2 k=3072 p=2 arms=OBC
+OK T=3 k=3072 p=2 arms=OB
+OK T=4 k=3072 p=2 arms=OB
+OK T=1 k=4096 p=2 arms=OBCD
+OK T=2 k=4096 p=2 arms=OBC
+OK T=3 k=4096 p=2 arms=OB
+OK T=4 k=4096 p=2 arms=OB
+PASS timed
