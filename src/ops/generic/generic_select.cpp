@@ -2005,7 +2005,7 @@ ScheduleRefusal staged_refusal(int index, const Weight& w) {
 }
 
 namespace {
-constexpr std::array<Fp8BlockScheduleInfo, 2> kFp8BlockSchedules{{{128, 128}, {128, 256}}};
+constexpr std::array<Fp8BlockScheduleInfo, 3> kFp8BlockSchedules{{{128, 128}, {128, 256}, {64, 64}}};
 } // namespace
 
 int fp8_block_schedule_count() noexcept { return static_cast<int>(kFp8BlockSchedules.size()); }
