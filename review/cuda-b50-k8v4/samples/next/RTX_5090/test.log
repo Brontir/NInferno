@@ -1,0 +1,124 @@
+pilot.cuh(463): warning #177-D: variable "nxt" was declared but never referenced
+                  const int nxt = cur ^ 1;
+                            ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::pilot_kernel<Geometry,Schedule,Values,Metadata,Order,Pair,Bulk,Q,PV,Scale,KeyMask>(const __nv_bfloat16 *, const uint8_t *, const uint8_t *, const __half *, const Values::Scale *, Metadata, const int32_t *, float, int32_t, ninferno::ops::detail::CausalKvPartition, ninferno::ops::detail::CausalPartialView, ninferno::ops::detail::CausalKeyBlockMask) [with Geometry=ninferno::ops::detail::CausalGeometry<256, 16, 2>, Schedule=ninferno::ops::detail::<unnamed>::Schedule, Values=ninferno::ops::detail::<unnamed>::Values, Metadata=ninferno::ops::detail::<unnamed>::Meta, Order=2, Pair=true, Bulk=true, Q=0, PV=true, Scale=true, KeyMask=false]" at line 88 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 100 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 134 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 144 of main.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+pilot.cuh(444): warning #177-D: variable "PVLoads" was declared but never referenced
+          constexpr int PVLoads = PVKs * PVHalf;
+                        ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::pilot_kernel<Geometry,Schedule,Values,Metadata,Order,Pair,Bulk,Q,PV,Scale,KeyMask>(const __nv_bfloat16 *, const uint8_t *, const uint8_t *, const __half *, const Values::Scale *, Metadata, const int32_t *, float, int32_t, ninferno::ops::detail::CausalKvPartition, ninferno::ops::detail::CausalPartialView, ninferno::ops::detail::CausalKeyBlockMask) [with Geometry=ninferno::ops::detail::CausalGeometry<256, 16, 2>, Schedule=ninferno::ops::detail::<unnamed>::Schedule, Values=ninferno::ops::detail::<unnamed>::Values, Metadata=ninferno::ops::detail::<unnamed>::Meta, Order=2, Pair=true, Bulk=true, Q=0, PV=true, Scale=true, KeyMask=false]" at line 88 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 100 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 134 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 144 of main.cu
+
+pilot.cuh(463): warning #177-D: variable "nxt" was declared but never referenced
+                  const int nxt = cur ^ 1;
+                            ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::pilot_kernel<Geometry,Schedule,Values,Metadata,Order,Pair,Bulk,Q,PV,Scale,KeyMask>(const __nv_bfloat16 *, const uint8_t *, const uint8_t *, const __half *, const Values::Scale *, Metadata, const int32_t *, float, int32_t, ninferno::ops::detail::CausalKvPartition, ninferno::ops::detail::CausalPartialView, ninferno::ops::detail::CausalKeyBlockMask) [with Geometry=ninferno::ops::detail::CausalGeometry<256, 16, 2>, Schedule=ninferno::ops::detail::<unnamed>::Schedule, Values=ninferno::ops::detail::<unnamed>::Values, Metadata=ninferno::ops::detail::<unnamed>::Meta, Order=2, Pair=true, Bulk=true, Q=0, PV=true, Scale=true, KeyMask=false]" at line 88 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 100 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 134 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 144 of main.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+pilot.cuh(444): warning #177-D: variable "PVLoads" was declared but never referenced
+          constexpr int PVLoads = PVKs * PVHalf;
+                        ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::pilot_kernel<Geometry,Schedule,Values,Metadata,Order,Pair,Bulk,Q,PV,Scale,KeyMask>(const __nv_bfloat16 *, const uint8_t *, const uint8_t *, const __half *, const Values::Scale *, Metadata, const int32_t *, float, int32_t, ninferno::ops::detail::CausalKvPartition, ninferno::ops::detail::CausalPartialView, ninferno::ops::detail::CausalKeyBlockMask) [with Geometry=ninferno::ops::detail::CausalGeometry<256, 16, 2>, Schedule=ninferno::ops::detail::<unnamed>::Schedule, Values=ninferno::ops::detail::<unnamed>::Values, Metadata=ninferno::ops::detail::<unnamed>::Meta, Order=2, Pair=true, Bulk=true, Q=0, PV=true, Scale=true, KeyMask=false]" at line 88 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::invoke(int, __nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 100 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::Case<G>::run(__nv_bool) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 134 of main.cu
+            instantiation of "void ninferno::ops::detail::<unnamed>::suite<G>(int, int, int) [with G=ninferno::ops::detail::CausalGeometry<256, 16, 2>]" at line 144 of main.cu
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb0ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb0ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 52 bytes spill stores, 92 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 373.632 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi2ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi2ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    48 bytes stack frame, 88 bytes spill stores, 140 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 318.359 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    48 bytes stack frame, 60 bytes spill stores, 104 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 365.484 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 44 bytes spill stores, 52 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 365.968 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    64 bytes stack frame, 80 bytes spill stores, 128 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 362.892 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 56 bytes spill stores, 132 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 363.998 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi64ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi64ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 48 bytes spill stores, 64 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 338.277 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi24ELi4EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 48 bytes spill stores, 64 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 446.226 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb0ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb0ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    32 bytes stack frame, 28 bytes spill stores, 72 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 358.205 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi2ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi2ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    56 bytes stack frame, 92 bytes spill stores, 144 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 323.998 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    32 bytes stack frame, 32 bytes spill stores, 56 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 356.780 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 60 bytes spill stores, 136 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 363.023 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi1ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    56 bytes stack frame, 76 bytes spill stores, 112 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 364.488 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail12pilot_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELi2ELb1ELb1ELi0ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 56 bytes spill stores, 132 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 359.051 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi64ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi64ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 44 bytes spill stores, 60 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 331.656 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail25mxfp8_kv_tiled_mma_kernelINS1_14CausalGeometryILi256ELi16ELi2EEENS1_22K8V4KvTiledMmaScheduleILi128ELi64ELi255EEENS1_17K8V4KvTiledValuesENS0_20PagedKVBatchMetadataILb0EEELb0EEEvPK13__nv_bfloat16PKhSE_PK6__halfPKNT1_5ScaleET2_PKifiNS1_17CausalKvPartitionENS1_17CausalPartialViewENS1_18CausalKeyBlockMaskE
+    40 bytes stack frame, 44 bytes spill stores, 60 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 331.692 ms
+device=NVIDIA GeForce RTX 5090 sms=170 sm=120 samples=7 seed=80497
+PASS 16/2 heads, 29 shapes, 203 byte comparisons of all partials and guard words
+PASS 24/4 heads, 29 shapes, 203 byte comparisons of all partials and guard words
