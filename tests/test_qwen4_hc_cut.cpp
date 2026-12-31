@@ -64,6 +64,24 @@ void check_fixture() {
     if (rows != 13 * 2 * 20) { fail(std::to_string(rows) + " rows of the fixture"); }
 }
 
+void check_q8_down_bands() {
+    // At H=2048 the two Down grids have 32 and 64 CTAs. Up has 32.
+    // Halving or doubling the grid sizes moves both boundaries.
+    for (int slices : {8, 16, 32}) {
+        const int groups = 2 * slices;
+        for (int sms = 1; sms <= 256; ++sms) {
+            for (int bands : {1, 2, 4}) {
+                const int got  = hc::q8_down_bands(bands, slices, groups, sms);
+                const int free = sms - groups;
+                const bool fit = free >= 2 * slices && free < 4 * slices;
+                if (got != (bands == 4 && fit ? 2 : bands)) {
+                    fail("Q8 Down at " + std::to_string(sms) + " SMs");
+                }
+            }
+        }
+    }
+}
+
 // Check the limits in units of sixteen channels per short CTA.
 // Exercise both sides of each transition without a CUDA runtime.
 void check_q8_tile() {
@@ -119,6 +137,7 @@ void check_legal() {
 int main() {
     check_fixture();
     check_q8_tile();
+    check_q8_down_bands();
     check_legal();
     if (failures == 0) { std::puts("qwen4_hc_cut: all checks passed"); }
     return failures == 0 ? 0 : 1;

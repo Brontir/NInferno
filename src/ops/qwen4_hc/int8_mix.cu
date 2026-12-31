@@ -978,14 +978,21 @@ void launch(Params a, int bands, cudaStream_t stream) {
     const int groups = hidden / kChannels;
     using Down       = DownStage<D, 8 * NT>;
     using Up         = UpStage<F, 8 * NT>;
-    const auto down  = [&](auto warps) {
+    if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine && kEarly &&
+                  NINFERNO_BUILD_ARCH == 120) {
+        if (bands == 4 && tokens <= kQuarteredColumns && a.slices == 1 && a.splits() == 4 &&
+            a.mix.rows == L + S) {
+            bands = q8_down_bands(bands, S * slices, groups, device_class().sms);
+        }
+    }
+    const auto down = [&](auto warps) {
         constexpr int W = decltype(warps)::value;
         static PerDevice<bool> raised;
         allow_dynamic_smem(raised, down_kernel<D, NT, E, W>, sizeof(Down));
         CUDA_CHECK(
             pdl::launch_dependent({dim3(S * slices / a.slices, tiles, kWarps / W), dim3(32 * W),
                                    a.slices > 1 ? sizeof(Down) : offsetof(Down, total), stream},
-                                   down_kernel<D, NT, E, W>, a));
+                                  down_kernel<D, NT, E, W>, a));
     };
     if constexpr (NT == 1) {
         if (bands == 4) { down(std::integral_constant<int, kWarps / 4>{}); }

@@ -7532,3 +7532,34 @@ H=2048 widths gave 1.038×–1.286× in Up against the best control
 and 1.007×–1.218× in the mix against #2409. 21/28 met the 5% Up
 target. The separate reduction for T2–4 was exercised on RTX 3060.
 See decision 367 for the measured limits.
+
+### Leave room for both projection grids on short dependent Q8 calls
+
+- **Regime.** Decision 367, SM120 fast Q8 Combine, 2048 channels,
+  single K slice per CTA and one to four columns. Four Down bands
+  start 64 CTAs and Up starts 32. Two Down bands start 32 CTAs.
+- **Counted law.** When both two-band grids fit side by side and
+  four bands would leave Up CTAs waiting for an SM, use two bands.
+  Use the sum of grid sizes, independent of device names. Outside
+  that window keep the existing choice. Each projection retains the
+  same kernels and trigger positions.
+- **Prediction before confirming.** Earlier forced-band probes
+  gave a faster T1 mix on 5070 Ti and 5080 with two bands but a
+  slower one on 5060 Ti and 5090. The independent Down screen at
+  T3 and T4 on 5070 Ti gave 1.127× and 1.133×. Predict 1.06–1.14×
+  in the chained T3 and T4 mix in the overlap window, smaller
+  isolated gains. Require at least 0.25 µs saved per mix and 5%
+  vs current dispatch at those widths. Verify the forced two-band
+  control reaches the same time and keep it visible in the report.
+- **Coverage.** Measure a new seed with the exact production launch
+  on both sides, a forced control for every legal band count and
+  explicit negative shapes. Include smaller and larger grids,
+  T6, T8, T12 and T16 and a shared partial workspace replay. Check
+  byte parity and dependency types. The earlier tests used a T1
+  Up experiment. Confirm on the unmodified #2415 Up.
+
+**Outcome.** The 1.06–1.14× mix forecast held on both 5080 runs
+and missed on both 5070 Ti runs, where T3–4 returned 1.039–1.057×.
+All isolated Down medians reached 1.05× and every T3–4 mix pair
+cleared 0.25 µs. The same Down kernel forced as a control matched
+the selected one. See decision 367 for both seeds.

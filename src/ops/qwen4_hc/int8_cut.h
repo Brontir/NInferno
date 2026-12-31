@@ -9,6 +9,12 @@
 
 namespace ninferno::ops::hc {
 
+// A short dependent mix starts Up while Down is still resident. Leave one SM
+// for each Up CTA if halving the number of Down bands makes both grids fit.
+inline constexpr int q8_down_bands(int bands, int slices, int groups, int sms) {
+    return bands == 4 && 2 * slices + groups <= sms && sms < 4 * slices + groups ? 2 : bands;
+}
+
 // The shortest Q8 Combine up CTA projects sixteen channels. At 128
 // registers a thread, an SM holds four such CTAs or one of sixteen
 // warps. A separate reduction leaves 96 registers after allocation
