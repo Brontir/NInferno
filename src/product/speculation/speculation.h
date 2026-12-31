@@ -582,7 +582,8 @@ void require_named_tune(const std::filesystem::path& artifact, int device,
 
 // What copies must promise before a round verifies them in the copy window (SpeculativeOptions::
 // copy_costs): at every depth up to the speculation's window and every number of rows,
-// spec::priced_copy_tokens. No entry where `priced` does not price the round.
+// spec::priced_copy_tokens, and for one row spec::priced_copy_alone. No entry where `priced` does
+// not price the round.
 [[nodiscard]] std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
                                                        const spec::Profile& priced);
 [[nodiscard]] std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,

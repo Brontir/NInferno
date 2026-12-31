@@ -147,13 +147,20 @@ struct CopyRecord {
 // long, 1.4 to 1.6 the MoEs'. Walked over the recorded rounds at the prices of eleven such pairs,
 // the one factor is within 0.6 % of each one's best (2.0 for 64 columns loses 1.9 % on the last),
 // and a rule by the price or a second window of 32 columns is worth under 0.5 %.
+//
+// Under the expert offload the columns bring misses too, and how many depends on the link and the
+// share of the experts held: 64 columns took 2.2 to 3.1 times a tree's round and had to bring 10 to
+// 25 tokens (DECISIONS 369). There `priced` says both (CopyCosts::alone_over, alone_tokens).
 inline constexpr float kDrafterRoundTokens = 5.0F;
 
 [[nodiscard]] inline bool copy_alone_pays(const CopyDrafts& copy, std::uint32_t tree,
-                                          std::uint32_t drafts) noexcept {
-    const float dearer = 1.0F + 1.5F * static_cast<float>(drafts + 1U) / 64.0F;
-    return copy_tokens(copy, drafts) >=
-           dearer * std::max(copy_tokens(copy, tree), kDrafterRoundTokens);
+                                          std::uint32_t drafts,
+                                          const CopyCosts* priced = nullptr) noexcept {
+    const bool by_price = priced != nullptr && priced->alone_over > 0.0F;
+    const float dearer =
+        by_price ? priced->alone_over : 1.0F + 1.5F * static_cast<float>(drafts + 1U) / 64.0F;
+    const float least = by_price ? priced->alone_tokens : dearer * kDrafterRoundTokens;
+    return copy_tokens(copy, drafts) >= std::max(dearer * copy_tokens(copy, tree), least);
 }
 
 // What a row verifies: a chain of `chain` drafts, the last `copied` of them a copy's alone, then

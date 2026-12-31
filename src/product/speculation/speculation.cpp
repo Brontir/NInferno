@@ -1707,8 +1707,13 @@ std::vector<CopyCosts> priced_copy_costs(const SpeculativeOptions& options,
             const auto tokens =
                 spec::priced_copy_tokens(priced, config, static_cast<std::int32_t>(rows));
             if (tokens) {
-                out.push_back(
-                    {.draft_tokens = depth, .rows = rows, .tokens = static_cast<float>(*tokens)});
+                const auto alone =
+                    rows == 1 ? spec::priced_copy_alone(priced, config) : std::nullopt;
+                out.push_back({.draft_tokens = depth,
+                               .rows         = rows,
+                               .tokens       = static_cast<float>(*tokens),
+                               .alone_over   = alone ? static_cast<float>(alone->over) : 0.0F,
+                               .alone_tokens = alone ? static_cast<float>(alone->tokens) : 0.0F});
             }
         }
     }

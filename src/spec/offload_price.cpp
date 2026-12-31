@@ -43,6 +43,11 @@ double offload_miss_share(double cache_fraction, const OffloadMisses& misses, st
                              std::pow(lacks, misses.power) * ((1 - added) + added * further));
 }
 
+double rewrite_miss_share(double cache_fraction, const RewriteMisses& misses) noexcept {
+    const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
+    return std::min(1.0, misses.share * std::pow(lacks, misses.power));
+}
+
 namespace {
 
 // The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
@@ -220,6 +225,21 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
             if (scale > 0) { chain(streams, one->second / scale); }
         }
     }
+    // One request's copy that goes alone and the copy window it would else take, both writing a
+    // text of its context again.
+    const StepPrices prices(facts, card);
+    const auto rewritten = [&](const SpecConfig& config, double rows, double before,
+                               const RewriteMisses& misses) {
+        const PassFacts& verify = facts.target;
+        const double routed     = double(verify.experts_used) / double(verify.experts);
+        const double further =
+            std::max(0.0, moe_call_spread(routed, rows, 1) - moe_call_spread(routed, before, 1));
+        return units * verify.expert_bytes * routed * further *
+               rewrite_miss_share(cache_fraction_of(price, config), misses) /
+               price.link_bytes_per_s;
+    };
+    const auto wide_verify  = prices.verify(1 + kCopyAloneDrafts);
+    const auto plain_verify = prices.plain();
     std::vector<ColumnsServed> was;
     for (const auto& m : p.measurements) {
         was.push_back(m.config.enabled() ? columns_served(p, m.config, 1, &m) : ColumnsServed{});
@@ -236,6 +256,19 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                 wide > 0 && wide <= over.size()) {
                 const double further =
                     units * offload_copy_seconds(facts, config, price, streams, drafted);
+                if (streams == 1 && wide_verify && plain_verify && *plain_verify > 0) {
+                    OffloadPrice held   = price;
+                    held.cache_fraction = cache_fraction_of(price, config);
+                    const double tree =
+                        over[wide - 1] * chain->second + missed(config, 1, drafted) +
+                        rewritten(config, 1.0 + kCopyRoundDrafts, 1.0 + drafted, kRewriteBeside);
+                    const double wider =
+                        *wide_verify * plain / *plain_verify +
+                        units * offload_miss_seconds(facts, SpecConfig{}, held, 1, 0) +
+                        rewritten(config, 1.0 + kCopyAloneDrafts, 1.0, kRewriteAlone);
+                    p.copy_alone_price[label] = {.over_chain = wider / alone,
+                                                 .over_tree  = wider / tree};
+                }
                 p.copy_price[label][streams] =
                     (over[wide - 1] * chain->second + missed(config, streams, drafted) + further) /
                     alone;

@@ -101,8 +101,8 @@ inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::si
 // against the drafter alone, launches drawn from the rounds of Qwen3.8 27B at one, two and four
 // rows: files written again 2.68, 2.18 and 1.88, parts of one and diffs 1.32, 1.21 and 1.11, chats
 // 1.003, 1.001 and 1.001.
-[[nodiscard]] inline float copy_window_cost(std::span<const CopyCosts> costs, std::uint32_t depth,
-                                            std::size_t rows) noexcept {
+[[nodiscard]] inline const CopyCosts*
+copy_costs_at(std::span<const CopyCosts> costs, std::uint32_t depth, std::size_t rows) noexcept {
     const CopyCosts* found = nullptr;
     for (const CopyCosts& entry : costs) {
         if (entry.rows == rows && entry.draft_tokens <= depth &&
@@ -110,7 +110,12 @@ inline CopyProposal copy_proposal(std::span<const std::int32_t> history, std::si
             found = &entry;
         }
     }
-    if (found != nullptr) { return found->tokens; }
+    return found;
+}
+
+[[nodiscard]] inline float copy_window_cost(std::span<const CopyCosts> costs, std::uint32_t depth,
+                                            std::size_t rows) noexcept {
+    if (const CopyCosts* found = copy_costs_at(costs, depth, rows)) { return found->tokens; }
     const auto n = static_cast<float>(rows);
     return std::max(1.5F, n * n / 2.0F);
 }

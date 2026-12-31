@@ -505,6 +505,15 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
     return step;
 }
 
+std::optional<double> StepPrices::verify(std::int32_t rows) const {
+    StepTerms step;
+    if (rows < 1 || rows > kMostPricedRows ||
+        !impl_->add(step, impl_->facts.target, impl_->target, rows, 1, 1)) {
+        return std::nullopt;
+    }
+    return step.seconds();
+}
+
 std::optional<double> StepPrices::plain(std::int32_t streams) const {
     const auto step = terms(SpecConfig{}, {}, streams);
     return step ? std::optional<double>(step->seconds()) : std::nullopt;

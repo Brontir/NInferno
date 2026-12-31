@@ -42,6 +42,21 @@ inline constexpr double kOffloadMissAddedGrowth = 0.273;
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
 
+// What the copied rows of one request miss while it writes a text of its context again, of the
+// experts they add: share (1 - c)^power, a copy window's rows beside the drafter and those of a
+// copy that goes alone. The two are weighed against each other there alone, for no other text has a
+// copy of so many tokens hold (DECISIONS 369); a copy window's price against the drafter's own
+// rounds is OffloadMisses::copy_share, of all texts. Seven cells of three models, 18 to 62 % of the
+// experts not held (tests/fixtures/round_cost/expert_rewrites.json).
+struct RewriteMisses {
+    double share = 0, power = 0;
+};
+
+inline constexpr RewriteMisses kRewriteBeside{0.460, 1.80};
+inline constexpr RewriteMisses kRewriteAlone{0.857, 1.99};
+[[nodiscard]] double rewrite_miss_share(double cache_fraction,
+                                        const RewriteMisses& misses) noexcept;
+
 // The expert offload (EngineOptions::expert_offload, #1570): a round's routed experts that the
 // Device cache does not hold are copied over PCIe first, at the link's rate, not read at DRAM's.
 // A start prices that copy into every measured configuration of the profile and selects again,

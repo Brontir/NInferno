@@ -141,6 +141,9 @@ std::string copy_costs_text(const std::vector<CopyCosts>& costs) {
     for (const CopyCosts& entry : costs) {
         items.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
                         bits(entry.tokens));
+        if (entry.alone_over > 0.0F) {
+            items.back() += "@" + bits(entry.alone_over) + "/" + bits(entry.alone_tokens);
+        }
     }
     return joined(items);
 }

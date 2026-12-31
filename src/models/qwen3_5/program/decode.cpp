@@ -872,7 +872,8 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
     const std::size_t taken = gain > 0.0F && gain >= cost ? tree : window;
     return alone != window && !masks.active(part.rows[0]) &&
                    copy_alone_pays(requests[part.lanes[0]].copy_drafts(),
-                                   launch_windows[taken].drafts, launch_windows[alone].drafts)
+                                   launch_windows[taken].drafts, launch_windows[alone].drafts,
+                                   copy_costs_at(copy_costs, launch_windows[window].depth, 1))
                ? alone
                : taken;
 }

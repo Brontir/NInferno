@@ -2390,6 +2390,16 @@ int main() {
             failures += check(alone(63, 32, 0.1F) && alone(45, 32, 0.1F) && !alone(30, 32, 0.1F) &&
                                   !alone(5, 32, 0.0F) && !alone(63, 3, plan::kCopyMiss),
                               "a copy goes alone where it is long and holds");
+            // Under the expert offload by its price: twice as many tokens as the tree, 40 at least.
+            const ninferno::CopyCosts dear{.rows = 1, .alone_over = 2.0F, .alone_tokens = 40.0F};
+            const ninferno::CopyCosts unpriced{.rows = 1, .tokens = 2.0F};
+            const auto priced = [&](std::size_t length, const ninferno::CopyCosts& costs) {
+                return plan::copy_alone_pays({std::span(passage).first(length), 32, 0.1F}, 15, 63,
+                                             &costs);
+            };
+            failures += check(!priced(36, dear) && priced(45, dear) &&
+                                  !priced(36, unpriced) == !alone(36, 32, 0.1F),
+                              "a copy goes alone by its price where it has one");
 
             // Room: the launch's columns, within the places of the row's KV cache.
             using plan::draft_columns_room;

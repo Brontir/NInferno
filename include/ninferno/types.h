@@ -219,11 +219,15 @@ struct SideDrafts {
 
 // What a copy must promise (SpeculativeOptions::copy_costs): a launch of `rows` rows whose chains
 // are `draft_tokens` deep gives way to the copy window where the copies of its rows promise
-// `tokens` more than it can verify of them.
+// `tokens` more than it can verify of them. One row's copy goes alone, without the drafter, where
+// it promises `alone_over` times what the copy window would verify of it and `alone_tokens` at
+// least (0: the widths' own prices, copy_alone_pays).
 struct CopyCosts {
     std::uint32_t draft_tokens = 0;
     std::uint32_t rows         = 0;
     float tokens               = 0.0F;
+    float alone_over           = 0.0F;
+    float alone_tokens         = 0.0F;
 
     friend bool operator==(const CopyCosts&, const CopyCosts&) = default;
 };

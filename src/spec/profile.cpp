@@ -986,6 +986,17 @@ std::optional<double> priced_copy_tokens(const Profile& profile, const SpecConfi
     return std::max(0.0, double(streams) * tokens_of(mix) * own.yield * dearer);
 }
 
+std::optional<CopyAlone> priced_copy_alone(const Profile& profile, const SpecConfig& asked) {
+    SpecConfig config = asked;
+    (void)column_prices(profile, config, 1); // the head it is priced with
+    const auto priced = profile.copy_alone_price.find(config.label());
+    const auto mix    = sections_of(profile, config);
+    if (priced == profile.copy_alone_price.end() || mix.empty()) { return std::nullopt; }
+    const ColumnsServed own = columns_served(profile, config, 1);
+    return CopyAlone{.over   = priced->second.over_tree,
+                     .tokens = tokens_of(mix) * own.yield * priced->second.over_chain / own.over};
+}
+
 std::int32_t stopped_side_drafts(const Profile& profile, const SpecConfig& asked,
                                  std::int32_t drafts) {
     // Priced with the other head where not with its own, as column_prices.

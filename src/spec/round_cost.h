@@ -256,6 +256,8 @@ public:
                                                  const ProposalRows& head_rows = {},
                                                  std::int32_t streams          = 1,
                                                  std::int32_t sides            = 0) const;
+    // The target alone over `rows` rows of one request (a copy without its drafter), seconds.
+    [[nodiscard]] std::optional<double> verify(std::int32_t rows) const;
     // A plain step, seconds.
     [[nodiscard]] std::optional<double> plain(std::int32_t streams = 1) const;
     // A round, seconds; nullopt for a configuration that drafts nothing.

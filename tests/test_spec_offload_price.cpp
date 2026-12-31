@@ -253,6 +253,34 @@ int main() {
                    "the tokens a copy has to promise: " + std::to_string(held_copies.value_or(-1)) +
                        " with every expert held, " + std::to_string(copied.value_or(-1)) +
                        " with misses");
+            // One request's copy that goes alone is priced under the offload only, and has to
+            // promise more over a slower link: both its columns' misses and their number grow.
+            const auto alone_at = [&](double link) {
+                Profile at          = profile_of();
+                at.draft_columns    = true;
+                at.joint_scale      = before;
+                at.plain_step_scale = joint.plain_step_scale;
+                at.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+                for (std::int32_t m = 1; m <= kCopyRoundDrafts - d3.k; ++m) {
+                    at.side_price["mtp:3"][1].push_back(1 + 0.03 * m);
+                }
+                if (link > 0) {
+                    OffloadPrice asked     = price;
+                    asked.link_bytes_per_s = link;
+                    (void)price_expert_offload(at, facts, card, asked);
+                }
+                return priced_copy_alone(at, d3);
+            };
+            const bool unpriced = !alone_at(0);
+            const auto fast     = alone_at(price.link_bytes_per_s);
+            const auto slow     = alone_at(price.link_bytes_per_s / 4);
+            expect(unpriced && fast && slow && fast->over > 1 && slow->tokens > fast->tokens,
+                   "a copy alone: " + std::to_string(fast ? fast->over : -1) +
+                       " times the tree's, " + std::to_string(fast ? fast->tokens : -1) +
+                       " tokens; over a quarter of the "
+                       "link " +
+                       std::to_string(slow ? slow->over : -1) + " and " +
+                       std::to_string(slow ? slow->tokens : -1));
         }
         // A drafter whose weights and experts take the cache's room (OffloadPrice::plain_fraction):
         // chosen where a start without it would cache no more, plain decode where the room it

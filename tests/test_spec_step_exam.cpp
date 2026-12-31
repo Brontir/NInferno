@@ -1141,6 +1141,75 @@ void exam_copies(bool full) {
            "core/fitted_holdouts.h)");
 }
 
+// The experts that a request misses while it writes a text of its context again
+// (tests/fixtures/round_cost/expert_rewrites.json), of those the copied rows add to its own
+// rounds', against spec/offload_price.h rewrite_miss_share: one law of what the cache lacks for all
+// models, a round of the copy window and one that goes alone. Weighed as in exam_copies.
+void exam_rewrites(bool full) {
+    const auto counted = fixture("expert_rewrites.json");
+
+    struct Cell {
+        std::string type;
+        double held = 0, x = 0, y = 0, weight = 0;
+    };
+
+    const auto examined = [&](const char* round, const sp::RewriteMisses& ours,
+                              std::string_view record, const char* name) {
+        std::vector<Cell> cells;
+        std::set<std::string> types;
+        for (const auto& row : counted.at("rows")) {
+            const auto more = [&](const char* what) {
+                return row.at(round).at(what).get<double>() - row.at("own").at(what).get<double>();
+            };
+            const double held  = row.at("held").get<double>();
+            const double share = more("missed") / more("experts");
+            cells.push_back({row.at("type").get<std::string>(), held, std::log(1 - held),
+                             std::log(share), share / (share + 0.05)});
+            types.insert(cells.back().type);
+        }
+        const auto fitted = [&](const std::string& without) {
+            double w = 0, x = 0, y = 0, xx = 0, xy = 0;
+            for (const Cell& c : cells) {
+                if (c.type == without) { continue; }
+                const double k = c.weight * c.weight;
+                w += k;
+                x += k * c.x;
+                y += k * c.y;
+                xx += k * c.x * c.x;
+                xy += k * c.x * c.y;
+            }
+            const double power = (xy - x * y / w) / (xx - x * x / w);
+            return sp::RewriteMisses{std::exp((y - power * x) / w), power};
+        };
+        const auto off = [&](const sp::RewriteMisses& law, const Cell& c) {
+            return c.weight * (std::log(sp::rewrite_miss_share(c.held, law)) - c.y);
+        };
+        const sp::RewriteMisses best = fitted("");
+        double unseen = 0, apart = 0;
+        for (const Cell& c : cells) {
+            unseen += std::pow(off(fitted(c.type), c), 2);
+            apart = std::max(apart, std::abs(off(ours, c) - off(best, c)));
+        }
+        unseen = 100 * std::sqrt(unseen / double(cells.size()));
+        if (full) {
+            std::printf("  %s: share %.3f, power %.3f at a refit, %.3f and %.3f shipped\n", round,
+                        best.share, best.power, ours.share, ours.power);
+        }
+        std::printf("the experts a text written again misses (%s), %zu cells of %zu models: %.1f "
+                    "%% off for a model left out of the fit\n",
+                    round, cells.size(), types.size(), unseen);
+        expect(apart < 0.02, std::string("what a text written again misses is not what the price "
+                                         "takes (") +
+                                 name + ")");
+        expect(std::abs(unseen - std::atof(std::string(record).c_str())) < kHoldoutDrift,
+               std::string("the holdout record of ") + name +
+                   " states another error (core/fitted_holdouts.h)");
+    };
+    examined("beside", sp::kRewriteBeside, ninferno::fitted::h_rewrite_beside.error,
+             "kRewriteBeside");
+    examined("alone", sp::kRewriteAlone, ninferno::fitted::h_rewrite_alone.error, "kRewriteAlone");
+}
+
 } // namespace
 
 // The experts side drafts add to a call (tests/fixtures/round_cost/expert_sides.json), over those
@@ -1500,6 +1569,7 @@ int main(int argc, char** argv) {
     exam_side_rows();
     exam_misses(full);
     exam_copies(full);
+    exam_rewrites(full);
     exam_activations();
     exam_widths();
     exam_formats();
