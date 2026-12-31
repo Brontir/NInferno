@@ -438,7 +438,7 @@ def main() -> int:
     global CUOBJDUMP
     CUOBJDUMP = find_cuobjdump(args.cuobjdump)
     if CUOBJDUMP is None:
-        print("pdl audit: cuobjdump not found; skipped")
+        print("NOT PREPARED: no cuobjdump")
         return 77
     if args.objects:
         # A tree built target by target may not hold them (the sabotage object is built by `all`).
@@ -446,7 +446,7 @@ def main() -> int:
     else:
         objects = objects_for(args.build, args.source, pdl_sources(args.source.resolve()))
     if not objects:
-        print("pdl audit: no built objects to audit; skipped")
+        print("NOT PREPARED: no built objects to audit")
         return 77
     kernels, violations = audit(objects, args.allow, args.list)
     if kernels == 0 and not pdl_arches(objects):

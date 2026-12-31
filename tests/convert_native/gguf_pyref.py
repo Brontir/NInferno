@@ -24,7 +24,8 @@ try:
     import gguf
     from gguf import GGMLQuantizationType as Q
     from gguf.quants import dequantize
-except ImportError:
+except ImportError as missing:
+    print(f"NOT PREPARED: {missing} (tests/convert_native/requirements.txt)")
     sys.exit(77)
 
 TYPES = [

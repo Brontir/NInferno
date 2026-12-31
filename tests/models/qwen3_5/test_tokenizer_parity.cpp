@@ -33,7 +33,8 @@ namespace fi = ninferno::models::qwen3_5::frontend;
 int main() {
     const char* dir_text = std::getenv("NINFERNO_TOKENIZER_PARITY_DIR");
     if (dir_text == nullptr || *dir_text == '\0') {
-        std::cout << "tokenizer parity: NINFERNO_TOKENIZER_PARITY_DIR not set, skipped\n";
+        std::cout << "NOT PREPARED: no NINFERNO_TOKENIZER_PARITY_DIR "
+                     "(tests/prepare_references.py)\n";
         return 77;
     }
     const std::filesystem::path dir(dir_text);
