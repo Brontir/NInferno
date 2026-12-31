@@ -710,6 +710,7 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     }
     gpu.streams     = options.max_concurrency; // the start's streams (spec::GpuKey::streams)
     gpu.activations = options.activations;
+    gpu.stop_chains = options.speculative.stop_chains;
     ModelRead model = read_model(options);
     if (weight_bytes && !model.gguf) {
         model.facts = product::with_weights(model.facts, *weight_bytes, runtime::WeightBasis::FileSize);
@@ -1064,6 +1065,7 @@ largest_fitting_hub_quant(const ServeOptions& options,
         gpu    = spec::gpu_identity(options.device).key;
         gpu->streams     = options.max_concurrency;
         gpu->activations = options.activations;
+        gpu->stop_chains = options.speculative.stop_chains;
     } catch (const std::exception& e) { no_gpu = e.what(); }
 
     ModelRead model;
@@ -1249,6 +1251,7 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
         spec::GpuKey gpu                      = spec::gpu_identity(options.device).key;
         gpu.streams                           = options.max_concurrency;
         gpu.activations                       = options.activations;
+        gpu.stop_chains                       = options.speculative.stop_chains;
         const ModelRead model                 = read_model(options);
         if (!model.gguf || !model.facts.model.known()) { return false; }
         Planning planning       = planning_of(options, model, device, gpu);
@@ -1284,6 +1287,7 @@ choose_served_axes(const ServeOptions& options, const std::function<void(const s
         gpu         = spec::gpu_identity(options.device).key;
         gpu.streams = options.max_concurrency;
         gpu.activations = options.activations;
+        gpu.stop_chains = options.speculative.stop_chains;
     } catch (const std::exception& e) {
         if (log) { log(std::string("not planned (no GPU facts: ") + e.what() + ")"); }
         return std::nullopt;

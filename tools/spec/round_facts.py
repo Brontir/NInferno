@@ -83,6 +83,19 @@ WHOLE_BLOCK_ENGINES = {"dense"}
 KEPT_APART = re.compile(r"(^|\.)fc\.weight$")
 
 
+# A matrix's part in a layer of routed experts (round_cost.h MoePart): the router, and the expert every
+# row takes beside them, which runs at the same time (ops/moe/moe.cpp; NemoChonk's follows them).
+ROUTER = re.compile(r"(\.ffn_gate_inp|\.(mlp|mixer)\.gate|\.router(\.proj)?)\.weight$")
+SHARED = re.compile(r"(_shexp|\.shared_experts?\.\w+)\.weight$")
+
+
+def moe_part(name: str, meta: dict) -> str:
+    kinds = (meta.get("general.architecture", ""), meta.get("model_type", ""))
+    if any("nemochonk" in str(k) for k in kinds):
+        return ""
+    return "router" if ROUTER.search(name) else "shared" if SHARED.search(name) else ""
+
+
 def is_gguf(table: dict) -> bool:
     return any(n.startswith("blk.") for n in table["tensors"])
 
@@ -242,7 +255,7 @@ CONVERTED = {"q8": (34 / 32, "conv:q8", False), "q4": (34 / 64, "conv:q4_g64", T
 def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: int = 0,
             kept: re.Pattern | None = None) -> list[dict]:
     """The linears of a table's classes in `wanted` grouped as {format, n, k, count, head, expert},
-    and "a16" where they keep BF16 activations (an output head always does): a pass's matrices as
+    "a16" where they keep BF16 activations (an output head always does) and "moe" (moe_part): a pass's matrices as
     published (a tied head: the input table's), in the converter's encoding where it re-encodes them
     (as_converted; `kept`: the names it leaves), a head over at most `head_rows` rows. Empty
     without shapes."""
@@ -272,10 +285,13 @@ def linears(table: dict, wanted: tuple[str, ...], quant: str = "", head_rows: in
             fmt, a16 = convert[1], convert[2] and c != "head"
         if c == "head" and head_rows:
             n = min(n, head_rows)
-        key = (fmt, n, k, c == "head", c in ("experts", "mtp_experts"), a16)
+        routed = c in ("experts", "mtp_experts")
+        part = "" if routed else moe_part(name, table.get("meta", {}))
+        key = (fmt, n, k, c == "head", routed, a16, part)
         groups[key] = groups.get(key, 0) + count
-    return [dict(format=f, n=n, k=k, count=count, head=h, expert=x, **({"a16": True} if a else {}))
-            for (f, n, k, h, x, a), count in sorted(groups.items(), key=lambda g: (g[0][3], g[0][4], g[0]))]
+    return [dict(format=f, n=n, k=k, count=count, head=h, expert=x, **({"a16": True} if a else {}),
+                 **({"moe": part} if part else {}))
+            for (f, n, k, h, x, a, part), count in sorted(groups.items(), key=lambda g: (g[0][3], g[0][4], g[0]))]
 
 
 # The output projection of a recurrent layer (gated delta net, Mamba2), whose input columns are the
@@ -569,6 +585,8 @@ def _config_meta(cfg: dict) -> tuple[dict, int]:
                    ("top_k_experts", "expert_used_count")):
         if text.get(k):
             meta[out] = text[k]
+    if text.get("model_type"):
+        meta["model_type"] = text["model_type"]
     if text.get("vocab_size"):
         meta["vocab_size"] = text["vocab_size"]
     block = cfg.get("block_size") or (cfg.get("dflash_config") or {}).get("block_size")

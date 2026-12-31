@@ -630,6 +630,7 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
         spec::GpuKey gpu = spec::gpu_identity(options_.device).key;
         gpu.streams      = options_.max_concurrency;
         gpu.activations  = options_.activations;
+        gpu.stop_chains  = options_.speculative.stop_chains;
         auto subject =
             product::speculation_subject(options_.artifact_path, gpu, options_.spec_profile);
         if (options_.speculation_mode) {

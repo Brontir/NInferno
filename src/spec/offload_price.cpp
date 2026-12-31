@@ -150,8 +150,13 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     }
     for (auto& m : p.measurements) {
         if (!step.contains(m.family)) { continue; }
-        const double drafted =
+        double drafted =
             m.config.enabled() && m.rounds > 0 ? double(m.drafted) / double(m.rounds) : -1.0;
+        // Chains that stop themselves decode the experts of what they drafted. Their floor stays
+        // the one without the misses: about the best floor a round's time hardly changes.
+        if (const double own = columns_served(p, m.config, 1, &m).drafts; own > 0) {
+            drafted = own;
+        }
         m.seconds += units * offload_round_seconds(facts, m.config, price, 1, drafted) *
                      double(m.config.enabled() ? m.rounds : m.tokens);
     }
@@ -181,8 +186,9 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         const double drafted    = measured != drafted_of.end() && measured->second.second > 0
                                       ? measured->second.first / measured->second.second
                                       : double(config.k);
-        const double r1 =
-            (one->second * plain + miss(config, 1, drafted)) / (plain + miss(SpecConfig{}, 1, 0));
+        const double own        = columns_served(p, config, 1).drafts;
+        const double r1         = (one->second * plain + miss(config, 1, own > 0 ? own : drafted)) /
+                          (plain + miss(SpecConfig{}, 1, 0));
         // A draft more decodes experts too, whose misses are in both rounds' price.
         const auto next     = p.next_draft.find(label);
         const auto one_more = [&](std::int32_t streams, double round) {

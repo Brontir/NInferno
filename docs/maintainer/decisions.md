@@ -13632,6 +13632,105 @@ between two launches and leaves what a shorter call leaves.
 
 **What would reverse it.** A board on which a tile that sets its sums back takes longer in a round than one after a quantizer that did.
 
+## 317. A call of ggml's blocks is priced by the queues too, and the latencies its warps wait for one after another are read off the kernel (30.12, 62,000 raced calls on nine boards)
+
+**Question.** A decode step is priced from its matrices. The register MMA had two laws for that: the queue law of 193 for the engine's own Q4, Q5, Q6 and BF16, and the round law for the other formats. The round law lets a kernel's waits for memory follow one another. Q5_1 has 16 of them a trip, so its calls came out up to 1.8 times as long as they take, and with them the exact rounds of a mixture whose bank is Q5_1 (34 %, decision 311). The blocks of two and three bits came out 30 to 40 % too short on an RTX 2080 Ti. Which law should price ggml's blocks, and from what?
+
+**Decision.** The queue law. It prices a step; no route is ordered by it. It needs one number of a kernel: how many latencies of the DRAM a warp waits for one after another in a trip when it is alone on its SM. For the engine's own formats that is two, with exceptions read off lone warps. ggml's blocks have as many answers as there are blocks and generations, so the kernel facts carry the number now (`wldg_chain`, schema 6). `weight_chain` walks a trip with its stall clocks and scoreboards. A load costs the DRAM's latency where it is the first of the weight at its 128-byte line, and the L1's otherwise; activations come from the cache. Of Q5_1's 16 waits on an RTX 40, eight are for activations and four read a block that was fetched just before: four are left. No constant of it was fitted to a format or a board.
+
+**Lone warps.** A tile so small that a warp has an SM to itself, four rows of warps, the means over 17 to 18 formats, in latencies:
+
+| | measured | walked | waits in the code |
+|---|---:|---:|---:|
+| RTX 20 | 4.8 | 5.3 | 7.7 |
+| RTX 30 | 2.7 | 2.9 | 6.2 |
+| RTX 40 | 3.0 | 2.9 | 6.2 |
+| RTX 50 | 2.4 | 3.6 | 7.4 |
+
+A format alone is off by about one latency. The walk is an upper bound: a register written anew counts as a new line, though a plane of a few bytes stays in one for several trips, and on an RTX 50 that is most of the difference. Lines of 256 bytes changed nothing there; planes followed from trip to trip were better on the RTX 50 and worse on the three others. A rule for one generation would be a fit, so there is none.
+
+**Raced calls.** The fastest register MMA of each call of 18 blocks, matrices of 1 MB and more, its price against its time: how far all of them are off together, and how far they scatter around that.
+
+| | 1 to 8 tokens: round law | queue law | 9 to 32 tokens: round law | queue law |
+|---|---:|---:|---:|---:|
+| RTX 2080 Ti | -20 %, 26 % | -9 %, 15 % | -27 %, 25 % | -11 %, 15 % |
+| RTX 3060 | -8, 29 | -9, 11 | -23, 24 | -15, 12 |
+| RTX 3090 | -9, 30 | -11, 10 | -21, 28 | -13, 11 |
+| RTX 4060 Ti | -2, 16 | -7, 9 | -5, 22 | -9, 10 |
+| RTX 4070 Ti | +2, 25 | -11, 10 | -3, 29 | -13, 11 |
+| RTX 4070 Ti SUPER | -7, 21 | -13, 10 | -13, 24 | -16, 12 |
+| RTX 4090 | -2, 26 | -15, 12 | -9, 32 | -18, 14 |
+| RTX 5070 Ti | +11, 22 | 0, 11 | +3, 27 | -6, 12 |
+| RTX 5090 | +11, 25 | 0, 16 | -5, 32 | -13, 17 |
+| all, 62,178 calls | -3, 27 | -8, 13 | -12, 29 | -13, 14 |
+
+The engine's own formats stand 6 to 8 % too low under the same law.
+
+**The step exam**, bounds untouched (the build for sm_89):
+
+| | before | now |
+|---|---:|---:|
+| 1,262 cells, off within a group | 3.00 % | 2.91 % |
+| off in their level | 5.85 % | 5.68 % |
+| a board left out, 240 choices lose, mean and at worst | 0.26 %, 3.6 % | 0.20 %, 3.0 % |
+| exact rounds of Gemma 4 26B UD-Q4_K_XL, RTX 4090, level (24 cells) | +23 % | +6 % |
+| exact rounds of Qwen3.6 35B UD-IQ3_XXS, RTX 5070 Ti, level (16 cells) | +9 % | +16 % |
+
+Gemma's cells stood apart under #1310 and are judged with the others again. The last row is the walk's fault on the RTX 50: that model's gate and up experts are IQ2_S, walked at 3.9 latencies there and measured at 2.9.
+
+A common factor on the law was tried, because it stands about a tenth too low on the raced calls: at 1.05 nothing improves, from 1.10 on the exam fails.
+
+**Plans.** Twenty models on nine boards at 1, 2, 4 and 8 requests, in the default and the exact mode, 1,440 starts: the depth at that count moves in 44, the side drafts alone in 35 (with the lookups below).
+
+**Served.** Forty chat questions, greedy, a server an arm, in the order before, now, now, before; tokens a second a request:
+
+| the queue law without the lookups below | requests | drafts before, now | before | now | |
+|---|---:|---|---:|---:|---:|
+| RTX 2080 Ti, Qwen3.5 9B Q4_K_M | 4 | 3, 1 | 120.0, 121.5 | 121.3, 121.5 | +0.5 % |
+| | 8 | 1, 3 | 81.7, 81.8 | 86.3, 85.8 | +5.3 % |
+| RTX 3090, Qwen3.5 9B Q4_K_M | 2 | 5, 4 | 292.4, 291.3 | 297.1, 295.9 | +1.6 % |
+| | 8 | 3, 2 | 204.9, 205.5 | 203.2, 203.5 | -0.9 % |
+| RTX 3090, Gemma 4 26B Q4_K_XL | 4 | the side drafts | 199.0, 199.6 | 200.0, 198.2 | -0.1 % |
+| | 8 | 3, 4 | 143.4, 142.0 | 141.8, 141.1 | -0.9 % |
+| RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS | 1 | DFlash2 7, MTP 3 | 81.2, 81.0 | 79.2, 79.3 | **-2.3 %** |
+| | 2 | MTP 3, MTP 1 | 55.9, 55.9 | 51.5, 51.2 | **-8 %** |
+
+**A codebook's lookups.** The queue law alone lost the last two rows, and the fault was not in it. A call of eight rows takes 1.37 times one of four there, raced and served; the queue law beside the old neighbours said 1.58, the round law 1.13. Eight rows stood 10 % too low, as that board does. Four stood 22 % too low, because they run on `ggml_vec` and R8, and those two were priced 18 to 28 % too low for the blocks with a codebook (IQ1 to IQ3) at four rows and fewer. Two errors had hidden each other.
+
+`ggml_vec` keeps the codebook in shared memory, as R8 does below sm_80. Its price charged a lookup as if the 32 lanes never met; R8's charged nothing. The lanes read entries that have nothing to do with each other, several fall into one bank, and each row of a bank takes a wavefront of its own. Counters of calls of 17408 x 5120 at four rows on the RTX 2080 Ti:
+
+| | wavefronts a lookup: counted | computed | the load unit held, at 2 clocks a wavefront | issue | integer pipe |
+|---|---:|---:|---:|---:|---:|
+| IQ2_XXS, `ggml_vec` | 5.84 | 5.83 | 96 % | 31 % | 25 % |
+| IQ3_XXS, `ggml_vec` | 3.15 | 3.15 | 95 % | 32 % | 25 % |
+| IQ1_S, `ggml_vec` | 3.49 | 3.48 | 95 % | 28 % | 19 % |
+| IQ2_XXS, R8 | 5.84 | 5.83 | 96 % | 44 % | 37 % |
+| IQ3_XXS, R8 | 3.15 | 3.15 | 95 % | 44 % | 38 % |
+
+So the load unit holds these calls. The computed column follows from the size of the table, banks of 4 bytes and passes of 128 bytes; nothing is fitted. A step's price counts them now, in both kernels; the stored ranking keeps the price it was fitted on. Raced codebook calls of the RTX 2080 Ti, off in their level:
+
+| | 1 token | 2 to 4 | 5 and more |
+|---|---:|---:|---:|
+| `ggml_vec` | -18 to -2 % | -22 to -7 % | -27 to -17 % |
+| R8 | -28 to -26 | -22 to -13 | -7 to -3 |
+
+The other eight boards move by 4 points at most: a wavefront takes 1 clock there and 2 on Turing. The 27B's matrices come out 3 % too high at one row and 2 % at four; they were 14 and 22 % too low. Of the 1,440 starts two choose differently for it, and they are the two that lost: the 27B takes DFlash2 7 at one request and MTP 3 at two again.
+
+The integer pipe, which decodes a codebook, was tried as the bound before the counters were read: it changes nothing in `ggml_vec`, and with it the exam fails. `ggml_mmq` is still 33 % too low on these blocks at 9 to 16 rows there (#2302).
+
+**Served with the lookups.** The same questions, the build before this change against the whole of it, before, now, now, before:
+
+| RTX 2080 Ti, Qwen3.8 27B UD-IQ2_XXS | requests | before | now | |
+|---|---:|---:|---:|---:|
+| DFlash2 7 in both | 1 | 80.9, 81.3 | 81.1, 81.2 | +0.1 % |
+| MTP 3 in both | 2 | 55.6, 55.4 | 55.9, 55.9 | +0.7 % |
+
+**The round law stays** where it is not a price: four inputs of the stored ranking are read off it. A fit without them loses more everywhere: 7.51 % for 6.23 with a board left out, 1.09 for 0.93 with a shape left out, 0.62 for 0.47 on the RTX 4060 Ti, which no fit holds. A fit with the queue law's prices in those four places was grown too and is not taken: with a board left out it loses more, 6.90 % for 6.25, and it gains 0.01 points with a shape left out (0.96 for 0.97) and 0.04 on the RTX 4060 Ti (0.68 for 0.72). It also still names the cheapest route that caps a dispatched one's price.
+
+**What it costs.** A column more in the snapshots of all eight architectures. No kernel changed, so the digest that ties the stored ranking and a start's timings to their kernels leaves the column out: nobody's timings are taken again. The snapshots of the Windows builds were not read again; without the column their blocks keep the round law's price until they are (the release script stops on such a snapshot).
+
+**What would reverse it.** A board or a block whose steps the exam finds farther off under this law than under the old one.
+
 ## 318. Under `exact` a prompt's shared expert follows the experts instead of running beside them, for the L1 they would lose to it (30.12, a probe on three boards, a chunk's stages on an RTX 4090, whole prompts on four)
 
 **Question.** The rest of the loss of decision 316: the experts' down stage of Qwen3.6 35B UD-Q4_K_M took 2.07 ms a chunk on 3 December on an RTX 4090 and 2.38 now. The Q5_K kernel is the same, byte for byte, and
@@ -13725,6 +13824,56 @@ worst again, the new floor first or in turn: -0.7, +0.5 and +1.3 % at eight requ
 789 for 801 tok/s before this decision, and still 660 for 697 after it on the 3090. The price was right there as well; these chats accept 2.07 tokens a round where the corpus says 2.31.
 
 **What would reverse it.** A drafter whose phase costs by the rows that draft and not by the launch, so that a stopped row saves the others time.
+
+## 320. One request's price counts the chains a start really runs, and the recorded chains choose where they stop (31.12, five pairs with chains, the step exam, 600 plans, served on five boards)
+
+**Question.** An MTP drafter's chain at one request stops itself where the drafter grows unsure (274). The price did not know that: it took one request for rounds of a fixed depth. So MTP was priced slower than it is, and a start took DFlash where MTP is faster. Two served cells showed it: Qwen3.6 35B on the RTX 4070 Ti SUPER, where DFlash was served 9 % behind MTP, and Qwen3.5 9B on the RTX 4070 Ti.
+
+**The price is right for the chain it ranks. It ranks the wrong chain.**
+
+**Decision.**
+
+1. *A tune records its chains.* It lets them run as long as they can (to nine drafts) and replays the same text cut at nine floors, 0.2 to 0.95: how many rounds of each length, and how many drafts held (`chains` in the registry, `spec/chain_cuts.h`). Where a chain ends is the card's matter, what the text gives is not, so one record serves every board.
+2. *The price of one request* takes each length at this card's price and the share of the rounds that have it. The tokens a floor costs are read inside the chains' own run.
+3. *The floor* is the one of least time among the nine. The law `(c E / 0.7)^0.4` stays for pairs without a record.
+4. *The depth* of such a drafter is what two requests and more draft, for one request does not use it. It is chosen by whole chains.
+
+**What the recorded floor is worth.** It keeps the price and the server at one and the same floor, and it cannot run off a scale. In speed it is level with the law so far (sampled chats, two or more servers a side):
+
+| | law | recorded | | never stopping |
+|---|---:|---:|---:|---:|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | 442.7 tok/s at 0.62 | 443.6 at 0.40 | +0.2 % | |
+| the same, greedy | 442.9 | 450.0 | +1.6 % | |
+| Qwen3.8 27B UD-IQ2_XXS, RTX 2080 Ti | 75.0 at 0.85 | 73.6 at 0.60 | -1.8 % | 73.0 |
+
+The law was found where one more draft costs a twentieth of a round. On the RTX 2080 Ti it costs a quarter, and there the law had run to its end: a floor of 0.95 was 2.9 % slower than never to stop. With 317's prices the same law gives 0.85 and is no longer behind. Its rounds are shorter (2.42 tokens in 31.5 ms for 2.59 in 34.4), and which floor is ahead is within what two texts differ by. A start's log says when a floor stands at the end of the scale.
+
+**A record that cannot be true is refused.** Chains that stop earlier cannot yield more tokens a round than the same chains left alone. `registry_add.py` checks that by section, inside the chains' own run, with three standard errors of room. Against the run of a fixed depth it only notes a difference: that run wrote another text. Qwen4 on the RTX 5090 is the case, 2.31 tokens a round in prose for 2.05, and 2.36 for 2.07 when it was measured again over twice the text.
+
+**Records.** Qwen3.5 4B and 9B, Qwen3.6 35B and Qwen3.8 27B keep their times and get their chains (27B's from the same weights on an RTX 4090), Gemma 4 12B too. Qwen4's file of 27 December has two new records, RTX 3090 and RTX 5090. The others keep the law until they are measured again. Nemotron's chains do not stop themselves.
+
+**The step exam** passes, no limit moved. With 317 and 327 beside it: 2.80 % off within a group, a board left out loses 0.22 %. One question in it had to change. It asked what a start's depth loses at one request, but a request whose chains stop themselves runs the same rounds at every depth. Gemma 4 12B on the RTX 3060 "lost" 4.9 % so, the scatter of the depths' times. Such a drafter now has one gain there, the mean of what its depths say. Both answers are printed: of 33 starts, 0.20 % lost on the mean and 4.1 % at worst; of the 19 with such chains, by their depth's own time, 0.98 % and 4.9 %. The second is not judged, so that a later loss there is seen.
+
+**The plans.** Fifteen files on ten boards at one, two, four and eight requests, against 317 and 327: 12 of 600 move what they serve, 53 a load bound alone.
+
+**Served,** sampled chats of 384 tokens (512 at eight requests), two servers a side in both orders, tok/s:
+
+| | requests | before | after | |
+|---|---:|---|---|---:|
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti | 1 | DFlash 7: 242.3, 244.4 | MTP: 255.1, 256.1 | +5.0 % |
+| the same, RTX 3090 | 2 | MTP 4: 641.5, 638.6 | MTP 5: 651.6, 638.0 | +0.7 % |
+| | 8 | MTP 4: 1,654.9, 1,652.2 | MTP 5: 1,691.4, 1,698.9 | +2.5 % |
+| Qwen3.6 35B MTP UD-IQ3_XXS, RTX 4090 | 1 | DFlash 7: 599.0, 598.8 | MTP: 622.6, 622.8 | +4.0 % |
+| Qwen3.8 27B UD-Q4_K_S, RTX 4090 | 8 | DFlash2 7: 822.7, 803.3 | MTP 5: 809.3, 807.3 | -0.6 % |
+| Qwen4 35B UD-IQ3_XXS, RTX 5090 | 1 | MTP: 649.8, 649.7 | DFlash2 7: 633.1, 632.9 | **-2.6 %** |
+| | 2 | MTP 3: 939.1, 935.5 | MTP 4: 933.1, 939.4 | -0.1 % |
+| | 8 | MTP 3: 1,866, 1,868 | MTP 4: 1,894, 1,892 | +1.4 % |
+
+**One start gets worse,** Qwen4 on the RTX 5090 at one request. The price has it right: over the whole mix MTP gains 1.82 and DFlash2 1.71. But one request's drafter is chosen by the thinking section alone, and there this record gives DFlash2 with seven drafts 3.29 tokens a round. The chats thought at 2.9. With five drafts DFlash2 is level with MTP (643.4 and 642.5). What the choice at one request should weigh is #2269.
+
+**How much two runs of the same chats differ.** The same drafter at the same floor made 649.7 and 642.5 tok/s in two of these pairs, each twice, for it wrote other texts. A difference of 1 % between two drafters says nothing here.
+
+**What would reverse it.** More pairs like the RTX 2080 Ti's, where the law's floor is ahead of the recorded one: then the replay misses something, and the law is the shorter code.
 
 ## 321. A prompt's experts on the 16-bit tile take its columns by the rows an expert has, and the codebook formats in fragment order stay on it (30.12, prompts of 64 to 21,700 tokens on six boards, one layer in seven formats on two)
 
@@ -14005,6 +14154,63 @@ Each number is one server. Of the starts that decide otherwise than before none 
 some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 against 154 with the same two drafts in another run. Qwen4 UD-IQ2_XXS was served here from its upload of 4 December, whose MTP block Qwen replaced three days later: at three drafts it brings 2.42 tokens a round in mathematics where the present file brings 3.20 (#2317). So its rows show less for the drafter than a start of today's file has.
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
+
+## 327. A model's shared expert takes no time of a step beside its routed ones (31.12, four profiled steps, the step exam, 400 plans, served on two boards)
+
+**Question.** The price of a step (193) was furthest off in Qwen3.6 35B: a plain step of UD-IQ3_XXS on the RTX 4070 Ti SUPER priced 4.93 ms ran in 3.99 to 4.08, a round of two to five drafts was 5 to 13 % too dear. The rows are of late December and the step has not changed since (3.94), so their age is not the reason. What does the law count twice?
+
+**Cause.** The law adds up the matrices of a pass, one after another. In a layer of routed experts two chains run at once: the router, the experts' gate and up and their down on the call's stream, the shared expert on a stream of its own, and the merge waits for both (`ops/moe/moe.cpp`). Qwen3.6, Qwen4 and Nemotron 3.5 have one. By nsys the two overlap by 0.80 ms of a plain step of 4.31, 0.81 of a round of 6.44 (four rows) and 0.79 of one of 7.99 (eight). So the error is a time, not a share: a plain step, the shortest, was too dear by most, and every drafter looked better for it.
+
+**Decision.** The two chains take the longer of them, or the work of both where that is more:
+
+    max(router + experts, shared, W(router + experts) + W(shared))
+
+W is what a chain takes past its launches, what twice the matrix costs more by the analyzer's own price. Launches and kernels that fill a part of the card overlap; two kernels that each want all of the memory do not. Nothing is fitted, and the four constants stay as they were. The facts of a round name the router and the shared expert (`LinearGroup::moe`), from a GGUF's tensors, a checkpoint's and a converted file's alike. NemoChonk's shared expert follows its routed ones and stays a matrix like the others; Gemma 4 and gpt-oss have none.
+
+**Both halves are needed.** One layer from its router to its merge, times the layers, by the profile and by the price:
+
+| | profile | longer chain | work of both | priced |
+|---|---:|---:|---:|---:|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER, plain | 1.16 ms | 1.10 | 0.94 | 1.10 |
+| the same, four rows | 2.4 | 2.26 | 1.93 | 2.26 |
+| the same, eight rows | 3.4 | 3.29 to 3.67 | 2.8 to 3.2 | 3.29 to 3.67 |
+| Nemotron 3.5 30B UD-IQ3_XXS, RTX 3090, plain | 1.78 | 1.13 | 1.46 | 1.46 |
+
+(The profile's from two or three layers in the middle of a step. The price at eight rows depends on which experts the rows are taken to share.)
+
+**Predicted, then scored.** The prices were written down before the exam ran: 4.62 ms for the cell of the question. The overlap measured suggested 4.1. The law had the shared expert at 0.31 ms where its kernels run 0.8, so there was only that much to take back.
+
+| Qwen3.6 35B, RTX 4070 Ti SUPER, one request | before | after |
+|---|---:|---:|
+| plain | +21 to +24 % | +14 to +16 % |
+| mtp:2 to mtp:5 | +5 to +13 % | 0 to +7 % |
+| dflash:3 to dflash:11 | +4 to +6 % | 0 to +1 % |
+
+**The step exam,** the same cells and constants, no limit moved:
+
+| | before | after |
+|---|---:|---:|
+| off within a group, 1,262 cells | 3.01 % | 2.90 % |
+| a board left out of the fit: the choices lose, mean and worst | 0.26, 3.6 % | 0.23, 3.5 % |
+| the registry's cells, off in their level | 4.4 % | 3.8 % |
+| the worst cell of the registry | +22.8 % | +15.3 % |
+| a start's choices lose | 0.42 % | 0.35 % |
+
+One thing is worse, the level of the steady cells, 5.8 to 6.2 %. Nemotron and Qwen4 were priced 4 to 8 % too low before and are 10 to 13 % too low now. The faults hid each other. Their whole steps are low alike, which ranks nothing wrong; the refit after the cells are timed again is to look there first.
+
+**Still open in the first cell.** Plain is 14 % too dear and its rounds are right. The companion that reads the weights ahead (132) takes a plain step from 4.37 to 3.94 ms there and a round of seven drafts from 8.06 to 8.09. The price has no term for it.
+
+**The plans.** Ten files on ten boards at one, two, four and eight requests, 400 plans: 11 move what they serve, 61 a load bound alone, no context shrinks but two by 4 %. Most take fewer drafts under load, for a plain step costs less than it was taken to. Qwen3.6 35B MTP starts at three drafts for five on the RTX 3090 and 4070 Ti SUPER. (The 4070 Ti SUPER of the table below kept its five and moved its load bounds.) Two borderline starts at four requests leave their drafter for three times the context: Qwen3.6 35B UD-IQ2_XXS on the RTX 4070 Ti (35,712 tokens a request to 131,072) and Qwen4 UD-Q4_K_M on the RTX 3090 (40,640 to 125,504).
+
+**Served.** The file whose plans move most, Qwen3.6 35B MTP UD-IQ3_XXS, sampled chats of 384 tokens (512 at eight requests), two servers a side in both orders, tok/s:
+
+| requests | RTX 3090, before | after | | RTX 4070 Ti SUPER, before | after | |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 467.6 | 476.9 | +2.0 % | the same plan | | |
+| 2 | 620.9 | 635.8 | +2.4 % | 616.2 | 616.4 | 0.0 % |
+| 8 | 1,150 | 1,155 | +0.4 % | 1,149 | 1,143.5 | -0.5 % |
+
+**What would reverse it.** A shared expert that no longer has a stream of its own. Under `exact` one that runs in several passes of the ring follows the experts (318): that begins past 48 tokens, more than a round verifies but with seven drafts for each of seven or eight requests, and the price does not follow it there.
 
 ## 331. The end of an old turn costs at least a copy to give up, except the one that is missed least (31.12, #2307)
 

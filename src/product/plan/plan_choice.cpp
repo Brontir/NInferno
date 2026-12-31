@@ -1281,6 +1281,7 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.gpu         = spec::gpu_identity(device).key;
         inputs.gpu.streams = options.max_concurrency;
         inputs.gpu.activations            = options.activations;
+        inputs.gpu.stop_chains            = options.speculative.stop_chains;
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);

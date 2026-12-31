@@ -772,8 +772,11 @@ void OperationalLog::engine_capacity(const GenerationService& service) const {
     for (const auto& chains : memory.sure_chains) {
         logger_->info(
             "speculation | a chain of {} request{} drafts on, to {} drafts, while its chance "
-            "is {:.2f} or more",
-            chains.rows, chains.rows == 1 ? "" : "s", chains.most, chains.floor);
+            "is {:.2f} or more{}",
+            chains.rows, chains.rows == 1 ? "" : "s", chains.most, chains.floor,
+            chains.floor >= static_cast<float>(spec::kMostChainFloor)
+                ? " (the end of the scale: by the price another draft hardly pays here)"
+                : "");
     }
     // One line with what runs since startup, whatever chose it (/v1/models meta.speculation).
     {

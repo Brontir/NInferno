@@ -202,6 +202,22 @@ int gguf_qwen35() {
     const auto e = pr::plan_facts_of_gguf(moe, 999999);
     failures += same(e.model.routed_expert_bytes, 300, "routed expert banks as stored");
     failures += same(e.model.mtp_routed_expert_bytes, 70, "the MTP layer's routed bank apart");
+    // The router and the shared expert of a layer, by their names: a step runs the latter beside
+    // the routed experts, and its price has to know them (spec::MoePart).
+    GgufFile parts = moe;
+    parts.tensors.push_back(
+        tensor("blk.0.ffn_gate_inp.weight", {5120, 64}, ninferno::convert::ggml::F32, 90));
+    parts.metadata["qwen35.expert_count"]      = 64;
+    parts.metadata["qwen35.expert_used_count"] = 8;
+    const auto known                           = pr::plan_facts_of_gguf(parts, 999999).round_facts;
+    const auto rows                            = [&](ninferno::spec::MoePart part) {
+        std::int64_t n = 0;
+        for (const auto& g : known->target.linears) { n += g.moe == part ? g.n * g.count : 0; }
+        return n;
+    };
+    failures += check(known && rows(ninferno::spec::MoePart::Router) == 64 &&
+                          rows(ninferno::spec::MoePart::Shared) == 512,
+                      "a layer's router and shared expert among its matrices");
     // Their prefill GEMM (ops/moe w4a8_bank_refusal, bank by bank): Q4_K banks (fragment order) on
     // the grouped W4A8; IQ3_XXS and IQ3_S banks in fragment order the W4A8 does not read, so the
     // 16-bit register MMA; MXFP4 banks their own route.

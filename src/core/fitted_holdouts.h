@@ -569,10 +569,9 @@ inline constexpr FittedHoldout kGenerationHoldouts[] = {
 // and drafter, fitted together and scored together.
 inline constexpr Holdout h_step = Holdout::checked(
     "the steps of one to eight requests on nine boards of four generations: the registry's tunes "
-    "since 2026-12-24, servers under a steady load, the rounds a start times "
-    "(tests/fixtures/round_cost)",
+    "since 2026-12-24, tunes and servers under a steady load (tests/fixtures/round_cost)",
     "each board in turn left out of the fit",
-    "measured / priced, rms inside a board's configurations of one model", "3.4 %",
+    "measured / priced, rms inside a board's configurations of one model", "2.9 %",
     "tests/test_spec_step_exam.cpp");
 
 // The small kernels beside a step's matrices, off profiles of plain steps.

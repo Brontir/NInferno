@@ -25,6 +25,9 @@ struct EngineSupport {
     // A round behind MTP or DFlash2 gives its verify columns to the likeliest places of its draft
     // tree, side drafts among them (choose_draft_columns; not under --activations exact).
     bool draft_columns = false;
+    // The chains of an MTP round stop themselves where its launch has one row
+    // (SpeculativeOptions::sure_chains).
+    bool stops_chains = false;
 
     // Prompt lookup runs in no Engine family.
     [[nodiscard]] constexpr bool runs(const SpecConfig& c) const noexcept {
@@ -55,14 +58,21 @@ inline constexpr std::int32_t kDFlashBlockColumns = 16;
                 .dflash_depth  = 15,
                 .dflash2       = true,
                 .proposal_head = true,
-                .draft_columns = true};
+                .draft_columns = true,
+                .stops_chains  = true};
     }
-    if (model_type == "gemma4_text") { return {.mtp_depth = 15, .draft_columns = true}; }
+    if (model_type == "gemma4_text") {
+        return {.mtp_depth = 15, .draft_columns = true, .stops_chains = true};
+    }
     // Qwen4 runs in the Qwen 3.5 family's Program (its MTP block, a DFlash2 drafter reading the
     // row the layer after a tapped one reads); its MTP layer drafts through the ranked proposal
     // head a conversion builds (#1364, TextContext::proposal_argmax's Qwen4 branch).
     if (model_type == "qwen4_moe_text") {
-        return {.mtp_depth = 5, .dflash_depth = 15, .dflash2 = true, .proposal_head = true};
+        return {.mtp_depth     = 5,
+                .dflash_depth  = 15,
+                .dflash2       = true,
+                .proposal_head = true,
+                .stops_chains  = true};
     }
     // Mistral 5 (nemochonk) runs in the Nemotron-H Program with its MTP head in the artifact.
     if (model_type == "nemotron_h" || model_type == "nemochonk") { return {.mtp_depth = 7}; }
@@ -121,7 +131,8 @@ static_assert(
             if (own.mtp_depth != family.mtp_depth || own.dflash_depth != family.dflash_depth ||
                 own.dflash2 != family.dflash2 || own.proposal_head != family.proposal_head ||
                 own.dflash_block_width != family.dflash_block_width ||
-                own.draft_columns != family.draft_columns) {
+                own.draft_columns != family.draft_columns ||
+                own.stops_chains != family.stops_chains) {
                 return false;
             }
         }
