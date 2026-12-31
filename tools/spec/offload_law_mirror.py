@@ -6,7 +6,7 @@ change to the law's constants and copy its output into the test (never type them
 import math
 # src/spec/moe_spread.h moe_call_spread
 def spread(used, E, rows, C): p=used/E; n=C*max(1,rows)**0.77; a=0.82; b=a*(1/p-1); L=math.lgamma; return (1-math.exp(L(b+n)-L(b)+L(a+b)-L(a+b+n)))/p
-SHARE,POWER,STREAMS,ADDED,ADDEDPOWER=0.51,2.4,0.326,0.709,0.908 # src/spec/offload_price.h kOffloadMisses, kOffloadMissStreams, kOffloadMissAdded, kOffloadMissAddedPower
+SHARE,POWER,STREAMS,ADDED,ADDEDPOWER=0.48,2.4,0.331,0.684,0.94 # src/spec/offload_price.h kOffloadMisses, kOffloadMissStreams, kOffloadMissAdded, kOffloadMissAddedPower
 def share(c, C, added): return 0 if c>=1 else min(1, C**STREAMS*((1-added)*SHARE*(1-c)**POWER+added*ADDED*(1-c)**(ADDEDPOWER*POWER)))
 def callbytes(xb, E, used, rows, C, c): s=spread(used,E,rows,C); return xb/E*used*s*share(c,C,1-spread(used,E,1,C)/s)
 T=dict(b=1.6e9,p=2.8e9,xb=21.15e9,xp=32.2e9,E=256,u=8); M=dict(xb=0.53e9,E=256,u=8)

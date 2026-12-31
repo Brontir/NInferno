@@ -19,12 +19,12 @@ namespace ninferno::spec {
 OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.585, 2.92}},
-        {"inkling2_text", {0.43, 2.3}},
-        {"moe_decoder", {0.577, 1.96}},
-        {"nemotron_h", {0.558, 1.74}},
-        {"qwen3_5_moe_text", {0.464, 2.58}},
-        {"qwen4_moe_text", {0.344, 2.57}},
+        {"gemma4_text", {0.506, 2.46}},
+        {"inkling2_text", {0.427, 2.31}},
+        {"moe_decoder", {0.574, 1.97}},
+        {"nemotron_h", {0.546, 1.69}},
+        {"qwen3_5_moe_text", {0.449, 2.5}},
+        {"qwen4_moe_text", {0.331, 2.47}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
