@@ -14801,6 +14801,24 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 
 **What would reverse it.** Nothing foreseen: it is work left out.
 
+## 351. No expert is predicted where every one is held: Mistral 5 Nano 5 % less time a token under `--expert-offload` (31.12, #1608)
+
+**What it was.** Under the offload Nano predicts, at each layer's start, which experts the next MoE layer will route, to copy them early: a read of the streams on the main stream, the gate and a top-16 on a stream beside it. It did so wherever a cache object existed. Since decision 343 a cache that holds every expert is a plain bank on the board and nothing can be copied, but the prediction still ran, 28 times a token.
+
+**Decision.** Predict only where an expert has no slot (`ExpertCache::missed_bytes() > 0`). That is a fact of the load, so a recorded graph may rest on it: only the constructor sets the count of slots. With `--expert-cpu` and every expert held the slots are full from the start. A layer whose experts stay in the file was never prefetched.
+
+**Served**, RTX 5090, one request, no speculation, `--expert-offload auto`, all 14,336 experts held, by server in turned order, ms a token, the same texts:
+
+| before | after | |
+|---|---|---:|
+| 3.294, 3.312, 3.234 | 3.123, 3.143, 3.126 | -4.6 % |
+
+**A part-full cache still fetches.** At 14,000 MiB the prediction runs as before: 4.08 ms before, 4.08 and 4.07 after. (A first server of the old form took 5.2 ms: a build ran beside it, and with misses a token waits for the host's memory.)
+
+**Other families.** None records work for the cache on the pointer alone: only Nano prefetches, and the lending of decision 340 already asked for missed bytes.
+
+**What would reverse it.** A cache that gives slots up after the load.
+
 ## 353. Where memory is short, a start keeps 8,192 tokens before it keeps a drafter, and the plan says the same (31.12, #2343)
 
 **Seen.** The configuration choice reads an idle board of the class, so that it does not follow the moment; the start then plans in the memory that is free. With 0.4 to 1.3 GB taken by other programs, which is a usual desktop, `--plan` showed a drafter on the ladder's last rungs: 1,024 to 4,864 tokens, where plain decode had 21,000 to 65,000. 722 starts planned, eight files on four boards at 1, 2 and 4 requests with 0 to 1,280 MiB kept free: 9 below 8,192 tokens.

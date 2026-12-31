@@ -15,6 +15,7 @@
 
 #include "models/nemotron_h/pass.h"
 #include "models/nemotron_h/pass_nemochonk.h"
+#include "models/common/expert_cache.h"
 
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gated_delta_net.h"
@@ -834,7 +835,9 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     // routed half. A buffer is read again only after the router two prefetches back has read it
     // (the prefetch stream never holds this stream back on its copies).
     constexpr std::int32_t prefetch_k = kPrefetchDefaultK;
-    const bool prefetch               = overlap && model.expert_cache() != nullptr;
+    // Where every expert is held there is nothing to fetch.
+    const bool prefetch =
+        overlap && model.expert_cache() != nullptr && model.expert_cache()->missed_bytes() > 0;
     Tensor pf_in[2], pf_logits;
     int* pf_ids = nullptr;
     std::optional<DeviceArena> pf_work;
