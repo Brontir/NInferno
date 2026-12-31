@@ -2510,6 +2510,10 @@ bool ProgramImpl::persistent_backfill_safe(
            fits(checked_resource_sum(borrowers, head.final_added), capacity);
 }
 
+TransferWork ProgramImpl::state_copy_work() const noexcept {
+    return state_images ? state_image_transfer_work(state_images->host_layout()) : TransferWork{};
+}
+
 qwen3_5::PhysicalUsageSnapshot ProgramImpl::physical_usage() const noexcept {
     const detail::PhysicalResources usage = physical_occupancy();
     return qwen3_5::PhysicalUsageSnapshot{
