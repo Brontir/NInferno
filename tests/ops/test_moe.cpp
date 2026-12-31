@@ -20,6 +20,7 @@
 #include "core/weight.h"
 #include "core/weight_view.h"
 #include "core/weight_walk.h"
+#include "models/common/expert_cache.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -2821,6 +2822,25 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             ops::moe_lend(l.weights, 0, lent, nullptr);
             check(cudaMemset(arena.p, 0xcc, lent * slot_bytes), "written over");
             tiled(l, "five slots lent");
+            // Nor does a short call between the wide ones take them: it admits nothing.
+            dc.admit_assignments = 0;
+            for (std::size_t i = 0; i < calls.size(); ++i) {
+                const ops::ScopedPrefillRoutes profile(calls[i].w4a8);
+                const auto p  = plan_of(calls[i]);
+                const Run run = run_op(c, l, x, 0, calls[i].t, residual, &p);
+                if (std::memcmp(run.out.data(), reference[i].out.data(), run.out.size() * 2) != 0) {
+                    std::cerr << c.label << " beside lent slots T=" << calls[i].t
+                              << ": bytes differ from the banks'\n";
+                    ++failures;
+                }
+            }
+            dc.admit_assignments = ops::MoeDeviceCache{}.admit_assignments;
+            std::vector<unsigned char> held(lent * slot_bytes);
+            check(cudaMemcpy(held.data(), arena.p, held.size(), cudaMemcpyDeviceToHost), "lent");
+            if (std::ranges::count(held, 0xcc) != static_cast<std::ptrdiff_t>(held.size())) {
+                std::cerr << c.label << ": a call wrote into lent slots\n";
+                ++failures;
+            }
             ops::moe_take_back(l.weights, 0, lent, nullptr);
             tiled(l, "taken back");
         }
@@ -3258,6 +3278,111 @@ int check_prefill_columns() {
     return failures;
 }
 
+// A prompt's calls and the copies they start for the next layer (ops::MoePrestage) into the staging
+// of the experts' cache, whose next user may be a recorded round, which waits for none (#2359). Two
+// layers of a target and a drafter's block.
+int check_cache_prestage() {
+    Case c;
+    c.label          = "cache prestage q4 E32 k4 H256 F64";
+    c.experts        = 32;
+    c.top_k          = 4;
+    c.hidden         = 256;
+    c.inter          = 64;
+    c.shared_inter   = 0;
+    c.gate_up        = QType::Q4_G64_FP16;
+    c.down           = QType::Q4_G64_FP16;
+    c.config.top_k   = 4;
+    c.router_bias    = false;
+    c.selection_bias = false;
+    c.expert_scale   = false;
+    c.expert_bias    = false;
+    c.shared_gate    = false;
+    c.epilogue       = ops::MoeEpilogue::Store;
+    if (filtered_out(c.label)) { return 0; }
+    constexpr std::int32_t kWide = 128; // 16 assignments an expert: a prompt's call
+    const auto x = random_bf16(static_cast<std::size_t>(kWide) * c.hidden, 71, -1.0, 1.0);
+    std::vector<Layer> layers;
+    std::vector<std::vector<std::uint16_t>> want;
+    for (std::uint32_t i = 0; i < 3; ++i) { layers.push_back(make_layer(c, 81 + 20 * i)); }
+    for (const Layer& l : layers) { want.push_back(run_op(c, l, x, 0, kWide, {}).out); }
+    // The banks in mapped host memory, where the offload keeps them.
+    std::vector<PinnedHostBuffer> banks;
+    for (Layer& l : layers) {
+        for (Weight* w : {&l.weights.gate_up, &l.weights.down}) {
+            const auto plane  = ops::moe_expert_plane_bytes(*w, c.experts);
+            const auto mapped = [&](const void*& at, std::size_t bytes) {
+                if (bytes == 0) { return; }
+                PinnedHostBuffer& host = banks.emplace_back(bytes);
+                check(cudaMemcpy(host.data(), at, bytes, cudaMemcpyDeviceToHost), "bank");
+                at = host.device();
+            };
+            mapped(w->qdata, plane[0] * c.experts);
+            mapped(w->qhigh, plane[1] * c.experts);
+            mapped(w->scales, plane[2] * c.experts);
+        }
+    }
+    // Eight slots a layer.
+    const std::size_t slot = ops::moe_expert_slot(layers[0].weights, c.experts).bytes;
+    models::ExpertCache cache({&layers[0].weights, &layers[1].weights, &layers[2].weights},
+                              /*keys_only=*/1, 3 * 8 * slot);
+    int failures      = 0;
+    const auto expect = [&](bool ok, const char* what) {
+        if (ok) { return; }
+        std::cerr << c.label << ": " << what << '\n';
+        ++failures;
+    };
+    const ops::MoePrestage& pre = *layers[0].weights.prestage;
+    expect(run_op(c, layers[0], x, 0, kWide, {}).out == want[0], "the first layer: bytes differ");
+    expect(pre.pending == &layers[1].weights, "no copies for the target's next layer");
+    expect(run_op(c, layers[1], x, 0, kWide, {}).out == want[1], "with its copies: bytes differ");
+    expect(pre.pending == nullptr, "copies for a drafter's block, which no prompt call takes");
+
+    // A prompt call that ends before the layer its copies are for. They stand behind a host
+    // function here, as they do behind a slow link; the next round has to wait for them.
+    struct Hold {
+        std::atomic<bool> go{false};
+        cudaStream_t stream = nullptr;
+
+        ~Hold() {
+            go = true;
+            (void)cudaStreamSynchronize(stream);
+        }
+    } hold;
+
+    DeviceBuffer in(x.size() * 2), out(x.size() * 2);
+    in.copy_from_host(x.data(), in.bytes);
+    const Tensor tx(in.p, DType::BF16, {c.hidden, kWide});
+    Tensor tout(out.p, DType::BF16, {c.hidden, kWide});
+    DeviceArena workspace(ops::moe_workspace_bytes(layers[0].weights, c.config, kWide, kWide) +
+                          256);
+    cudaStream_t rounds = nullptr;
+    check(cudaStreamCreateWithFlags(&rounds, cudaStreamNonBlocking), "stream");
+    hold.stream = pre.stream;
+    check(cudaLaunchHostFunc(
+              pre.stream,
+              [](void* go) {
+                  while (!static_cast<std::atomic<bool>*>(go)->load()) {
+                      std::this_thread::yield();
+                  }
+              },
+              &hold.go),
+          "hold the copies");
+    ops::moe(tx, layers[0].weights, c.config, c.epilogue, tout, workspace, rounds);
+    check(cudaStreamSynchronize(rounds), "prompt call");
+    expect(pre.pending == &layers[1].weights, "no copies left behind: nothing tested");
+    cache.between_rounds(rounds);
+    expect(cudaStreamQuery(rounds) == cudaErrorNotReady && pre.pending == nullptr,
+           "a round does not wait for the copies left behind");
+    ops::moe(tx, layers[0].weights, c.config, c.epilogue, tout, workspace, rounds);
+    hold.go = true;
+    check(cudaStreamSynchronize(rounds), "round");
+    std::vector<std::uint16_t> got(x.size());
+    check(cudaMemcpy(got.data(), out.p, out.bytes, cudaMemcpyDeviceToHost), "download");
+    expect(got == want[0], "the round after them: bytes differ");
+    (void)cudaStreamDestroy(rounds);
+    return failures;
+}
+
 // Two MoE layers in flight on one GPU at once (#882), as two engines run them: each its own stream
 // and workspace, E = 128 at T = 1 and E = 256 at T = 4 (router grids of 32 and 64 CTAs). The words
 // that a grid's CTAs leave one another (the SIMT router's logits, the tickets of the R8 down
@@ -3577,9 +3702,9 @@ int main(int argc, char** argv) {
     const std::string part = argc == 3 && std::string_view(argv[1]) == "--part" ? argv[2] : "";
     if (argc != 1 && part != "random0" && part != "random1" && part != "random2" &&
         part != "layers" && part != "mx8" && part != "int8" && part != "streams" &&
-        part != "halves") {
+        part != "halves" && part != "cache") {
         std::cerr << "usage: ninferno_moe_test "
-                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves]\n";
+                     "[--part random0|random1|random2|layers|mx8|int8|streams|halves|cache]\n";
         return 2;
     }
     if (part == "halves") {
@@ -3597,6 +3722,23 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::cout << "moe halves: OK\n";
+        return 0;
+    }
+    if (part == "cache") {
+        if (!cuda_available()) return 77;
+        int failures = 0;
+        try {
+            failures += check_cache_prestage();
+        } catch (const std::exception& e) {
+            std::cerr << "cache: " << e.what() << '\n';
+            ++failures;
+        }
+        if (!filter_matched(part)) return 1;
+        if (failures != 0) {
+            std::cerr << "moe cache: " << failures << " failure(s)\n";
+            return 1;
+        }
+        std::cout << "moe cache: OK\n";
         return 0;
     }
     if (part == "streams") {

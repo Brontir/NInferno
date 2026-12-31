@@ -80,7 +80,10 @@
    "Muse Glimmer",
    "30B"
   ],
-  "readme": true
+  "readme": true,
+  "about": [
+   "Muse Glimmer 1.5 NVFP4: `--activations fast` reads a prompt with four-bit activations. Its answers' distributions are 0.0165 nats (KL, the mean of a token) from `exact`'s, and the first token of a prompt of 8,600 tokens takes 1.02 s on an RTX 5090. With `--prefill-route a16` it is 0.0004 nats and 3.56 s."
+  ]
  },
  "nemotron-3.5-lightning-30b-a3b": {
   "name": "Nemotron 3.5 Lightning 30B-A3B",
@@ -91,7 +94,10 @@
    "Nemotron 3.5",
    "30B-A3B"
   ],
-  "readme": true
+  "readme": true,
+  "about": [
+   "The NVFP4 file, `--activations fast` against `exact` on an RTX 5090: a mean KL of 0.0024 nats a token. Muse Glimmer 1.5 NVFP4 has 0.0165. An FP8 KV cache under `exact` moves the model more, 0.0056."
+  ]
  },
  "inkling-2-mini": {
   "name": "Inkling-2-Mini",

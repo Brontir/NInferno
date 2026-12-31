@@ -221,7 +221,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
             if (layer.moe) { offloaded.push_back(&*layer.moe); }
         }
         model->expert_cache_ =
-            make_expert_cache(std::move(offloaded), offload, backing.materialized,
+            make_expert_cache(std::move(offloaded), 0, offload, backing.materialized,
                               {.relu2 = true, .relu2_clamp = c.moe.op.relu2_clamp});
     }
     return model;
