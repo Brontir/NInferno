@@ -121,8 +121,7 @@ struct MtpDecodeEgress {
     // launch window's frame holds (MtpDecodeState::laid_out).
     std::array<TokenId, kMaximumConcurrency * kMtpDecodeMaximumDrafts> next_drafts{};
     std::array<std::int32_t, kMaximumConcurrency> next_extents{};
-    // The rest belongs to an engine with side drafts (MtpBatchContext::side_drafts); the
-    // others' round copies kMtpDecodeChainEgressBytes. What the accept says of each row
+    // What the accept of a round with side drafts (MtpBatchContext::side_drafts) says of each row
     // (ops::SpeculativeSideDrafts), then each step's best tokens and their probabilities
     // (detail::DraftStepChoices), step-major as next_drafts with the rank fastest, and
     // ops::draft_choices' counters, which only the device reads.
@@ -138,7 +137,6 @@ struct MtpDecodeEgress {
     std::array<float, kMaximumConcurrency> chain_held{};
 };
 
-inline constexpr std::size_t kMtpDecodeChainEgressBytes = offsetof(MtpDecodeEgress, last_columns);
 static_assert(detail::kMaximumRowDrafts == kMtpDecodeMaximumDrafts);
 
 // Prefill binds the current chunk independently of the compact decode batch.

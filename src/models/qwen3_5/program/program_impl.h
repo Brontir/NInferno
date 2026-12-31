@@ -505,9 +505,8 @@ struct SequenceState {
     std::uint32_t dflash_context_frontier = 0;
     std::array<TokenId, qwen3_5::kMtpDecodeMaximumDrafts> mtp_drafts{};
     std::uint32_t mtp_draft_count = 0;
-    // Beside mtp_drafts, what the drafter's steps might have drafted, where the engine runs side
-    // drafts: the first mtp_choice_count steps', none where the drafts are a prefill's, not the
-    // last round's drafter's.
+    // Beside mtp_drafts, what the drafter's steps might have drafted: the first mtp_choice_count
+    // steps', none where the drafts are a prefill's, not the last round's drafter's.
     std::array<DraftStepChoices, qwen3_5::kMtpDecodeMaximumDrafts> mtp_choices{};
     std::uint32_t mtp_choice_count = 0;
     bool tail_hidden_valid        = false;
@@ -1706,14 +1705,11 @@ private:
     // its drafting stopped.
     [[nodiscard]] std::uint32_t launch_depth(std::uint32_t lane, std::uint32_t bound) const;
 
-    // How an MTP launch of `rows` rows in `window` drafts: the most drafts, the least chance a
-    // chain goes on at (0: every chain is as deep as that), and whether its steps report their best
-    // tokens (for side drafts and such a floor; on an RTX 3090 four rows' rounds take 2 % longer
-    // with it).
+    // How an MTP launch of `rows` rows in `window` drafts: the most drafts, and the least chance a
+    // chain goes on at (0: every chain is as deep as that).
     struct Drafting {
         std::uint32_t depth = 0;
         float floor         = 0.0F;
-        bool choices        = false;
     };
 
     [[nodiscard]] Drafting drafting_of(const LaunchWindow& window, std::size_t rows) const;

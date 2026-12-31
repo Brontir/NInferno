@@ -500,7 +500,6 @@ WorkspacePlanKey workspace_plan_key(const SequencePlanImpl& plan) {
             .launch_windows          = launch_windows,
             .launch_window_batches   = launch_window_batches,
             .side_drafts             = side_drafts,
-            .draft_choices           = reports_choices(plan),
             .speculative_batch_limit = speculative_batch_limit,
             .speculative_backend     = speculative_backend,
             .kv_storage              = kv_storage,
@@ -719,10 +718,8 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         } else {
             linear_scratch(layout, inputs.mtp->output_head, columns, columns);
         }
-        // A round may report each step's best tokens (TextContext::proposal_argmax).
-        if (reports_choices(plan)) {
-            scratch(layout, ops::draft_choices_workspace_bytes(rows, columns));
-        }
+        // A round reports each step's best tokens (TextContext::proposal_argmax).
+        scratch(layout, ops::draft_choices_workspace_bytes(rows, columns));
     };
     const auto mtp_stem = [&](WorkspaceLayoutBuilder& layout, std::int32_t tokens,
                               bool preembedded) {
@@ -846,6 +843,10 @@ WorkspacePlan build_workspace_plan(const WorkspaceInputs& inputs, const Sequence
         const auto mtp_call = [&](WorkspaceLayoutBuilder& layout, std::int32_t tokens,
                                   std::int32_t batch, std::int32_t width) {
             const auto head_scratch = [&](WorkspaceLayoutBuilder& at) {
+                scratch(at, ops::draft_choices_workspace_bytes(
+                                optimized_head ? dimension(inputs.proposal->rows)
+                                               : inputs.public_tokens,
+                                tokens));
                 if (optimized_head) {
                     // The ranked draft head's logits (TextContext::proposal_argmax).
                     matrix(at, DType::BF16, dimension(inputs.proposal->rows), tokens);

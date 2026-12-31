@@ -370,6 +370,8 @@ std::size_t MtpPass::workspace_bytes(const Model& target, const MtpWeights& mtp,
     }
     op =
         std::max(op, ops::linear_workspace_capacity_bytes(target.weights().output_head, 1, tokens));
+    op = std::max(op, ops::draft_choices_workspace_bytes(target.weights().output_head.weight.n,
+                                                         tokens)); // propose
     const ops::Gemma4AttentionEnvelope envelope{static_cast<std::uint32_t>(max_context), tokens};
     op = std::max(op, ops::gemma4_attention_workspace_bytes(c.head_dim, c.query_heads, c.kv_heads,
                                                             envelope, 0));
@@ -452,7 +454,8 @@ void MtpPass::forward(DeviceArena& work, const Tensor& ids, const Tensor& hidden
 }
 
 void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor& tokens,
-                      std::int32_t public_tokens, std::span<const TokenId> suppressed) const {
+                      std::int32_t public_tokens, std::span<const TokenId> suppressed,
+                      ops::DraftChoices* choices) const {
     const cudaStream_t s = device_.stream;
     const std::int32_t b = u.ne[1];
     auto scope           = work.scope();
@@ -480,6 +483,10 @@ void MtpPass::propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor
         ops::linear(normed, out.weight, logits, out.policy, work, s);
     }
     ops::suppress_tokens(logits, suppressed, s);
+    if (choices != nullptr) {
+        ops::draft_choices(logits, public_tokens, nullptr, tokens, *choices, work, s);
+        return;
+    }
     ops::argmax(logits, tokens, public_tokens, s);
 }
 

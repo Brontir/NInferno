@@ -249,12 +249,6 @@ struct SequencePlanImpl {
     std::size_t device_reservation_bytes = 0;
 };
 
-// Whether an MTP round's drafter reports each step's best tokens and their chances
-// (ops::draft_choices): for side drafts, and for chains that stop themselves.
-[[nodiscard]] inline bool reports_choices(const SequencePlanImpl& plan) noexcept {
-    return plan.side_drafts || !plan.sure_chains.empty();
-}
-
 // The most drafts a row verifies in any launch window.
 [[nodiscard]] inline std::uint32_t widest_window(const SequencePlanImpl& plan) noexcept {
     return std::max(plan.draft_window, plan.copy_window);
