@@ -2708,6 +2708,87 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
   minimum 1.0162×. Replayed 83 distinct addresses, cycling eight
   pairs of Qwen4 35B-A3B weights with generated block outputs. Compared
   residual, inject and mixed bytes, including unchanged widths 9–16.
+
+## Decode two IQ4_NL halves before separating the columns
+
+Gemma 4 26B UD-IQ3_XXS has 29 IQ4_NL Down banks of 30, 704 by
+2816 per expert. The register Down under the exact profile is a
+different kernel. In grouped W4A8 a 64 by 128 step holds 256
+blocks of 32 values. Each word in the block has four low and
+four high nibbles. Today both sets are separately masked,
+folded and gathered by iq4nl_s8. Each use does a shift and OR,
+a permutation, two masks, a selector shift and OR and three
+permutations. Try applying the selectors to the intact adjacent
+nibbles in each halfword. Unzip only the two final lookup words.
+This should replace about twenty integer operations by fourteen,
+without shared memory, rounding or new register loads. Measure
+with and without an early weight load. Test an equivalent selector
+formed by shifting the high bits before and after splitting, and
+two more warp layouts. If decode occupies one quarter of issue
+time and saves a quarter of that, expect 1/(1-1/16) or 1.067x.
+Demand 5% over the best current 16/32/64 equivalent within a
+claimed group on several boards and all bytes equal including
+K padding. Reject occupancy regressions. Use actual expert banks.
+
+## Store both rows of an aligned W4A8 Down lane together
+
+The first IQ4_NL permutation screen gained 2.8% on a 5080,
+but lost 0.5% on a 3090. The int8 MMA gives each lane two
+contiguous output rows for each of two slots. On a 64 by 64
+Down tile, 32 scalar BF16 stores per thread revisit the same
+addresses in adjacent halfwords. When the base is aligned to
+4 bytes, the stride is even and rows are whole tiles, write
+16 pairs instead. Test as a separate change with the stock
+decoder. Also test a branch-free unit-stride, no-bias body,
+an omitted final CTA barrier after the last iteration (it has
+no shared-memory reuse), and the combined decode. The goal is
+5% over the best matching control on multiple boards with equal
+bytes, not a change to the quantizer. At 12% epilogue cost,
+halving its stores would save up to 6% if they dominate.
+
+### IQ4_NL confirmation
+
+Changing only the store and hoisting its biases won on all 180
+real-weight cells over the current 64-slot execution, with its
+decoder and barriers unchanged. Compare to the fastest of that tile,
+the two-step prefetch and the narrower 16/32-slot subtiles at the
+same jobs. The geometric mean was 1.125x for Gemma 4 (K=704),
+1.075x for Inkling 2 (1152) and 1.039x for Nemotron 3.5 Lightning
+(1856) over 60 cells each on the 3090, 4080 SUPER, 4090, 5070 Ti
+and 5080. Three lost to a narrower subtile, the worst at 0.956x.
+For the 180 cells pooled, 125 cleared 5% and the mean was 1.079x.
+No permutation change is needed. The lane pair needs a four-byte
+aligned base, even output stride, unit row step, whole row tiles
+and a direct bank. The 16- and 32-slot entries keep scalar stores.
+
+### Same Down lane on the Qwen4 35B-A3B expert banks
+
+- **Regime and prediction.** IQ3_S, IQ4_XS and Q4_K Down in both
+  published and fragment order, 512 to 2048 features, top eight over
+  256 experts, grouped W4A8 with a 64 by 64 output tile. Four visits
+  of 128 features leave a larger share of the work in the 32 stores
+  and, when present, 16 row biases per lane. Pair the stores and
+  read each bias once. Predicted 1.05 to 1.25 times, requiring 5%
+  over the best eligible control on several devices, equal bytes
+  and no change to the routing threshold or the activation codes.
+- **Second prediction.** On Ada the first Q4_K pair lost to the
+  unmodified epilogue with one set of prefetched weights. With four
+  K visits only two can prefetch a second tile ahead. Late decode
+  keeps both sets live and spills. Predicted 1.13 to 1.22 against
+  the shipped kernel and 1.05 to 1.13 over the shorter prefetch
+  control by pairing the stores there. Keep double lookahead with
+  mid-tile decode. Check 256, 768, 1024 and 1536 input features too.
+- **Result.** In 13 real-weight width and routing cells per layout
+  on each of five boards, geometric mean speedups over the shipped
+  launch were 1.122–1.237 for IQ3_S, 1.112–1.168 for IQ4_XS and
+  1.181–1.340 for Q4_K. Against the best stock, opposite prefetch,
+  16-slot or 32-slot control, 223 of 260 cells cleared 1.05, all
+  160 at T of 2048 and above. The 32-slot planner still won 24
+  shorter cases. The new launch applies only where the existing
+  planner already uses 64 slots. The 3090's repeated baseline
+  medians varied by more than 10% in 37 of 52 cells. Compare
+  within-sample ratios. These are isolated stage timings.
+
 ## Place the heat cache's admitted misses in parallel
 
 - Regime: offloaded MoE in decode and verification, with a partially held cache, admission and no CPU split. Decision 344 ranks slots by decaying heat. A call whose experts are all held takes the early return.

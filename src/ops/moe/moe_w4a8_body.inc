@@ -138,37 +138,63 @@ if constexpr (!Ahead) {
 // n8 tile. A gated stage's n-tile pairs (n even: gate rows, n + 1: the same local rows' up).
 const int g = lane >> 2;
 const int t = lane & 3;
+// A Down lane owns two adjacent expert rows in each slot. On aligned
+// whole tiles, reuse both row biases across slots and write one 32-bit
+// word. The launcher checks the base, slot stride and row step.
+if constexpr (St == Stage::Down && kMoePairDown<C>) {
+    static_assert(S::kBlockN % 2 == 0);
 #pragma unroll
-for (int m = 0; m < S::kMmaM; ++m) {
+    for (int n = 0; n < S::kMmaN; ++n) {
+        const int row  = block_row * S::kBlockN + warp_n * S::kWarpN + n * 8 + 2 * t;
+        const float b0 = moe_bias(a, row_base + row);
+        const float b1 = moe_bias(a, row_base + row + 1);
 #pragma unroll
-    for (int n = 0; n < S::kMmaN; n += (kGated ? 2 : 1)) {
-        const int tile_row = warp_n * S::kWarpN + n * 8 + 2 * t;
-#pragma unroll
-        for (int c = 0; c < 2; ++c) {
-            const int l = generic::w4a4_local_row<kGated, S::kBlockN>(block_row, tile_row + c);
-            if (l >= a.rows) continue;
-            const std::int64_t row0 = row_base + static_cast<std::int64_t>(l) * a.row_step;
-            const float bias0       = moe_bias(a, row0);
-            const float bias1       = kGated ? moe_bias(a, row0 + a.up_offset) : 0.0F;
+        for (int m = 0; m < S::kMmaM; ++m) {
 #pragma unroll
             for (int h = 0; h < 2; ++h) {
                 const int slot = warp_m * S::kWarpM + m * 16 + g + h * 8;
                 if (slot >= count) continue;
-                const float v0 = acc[m][n][h * 2 + c] + bias0;
-                float value    = v0;
-                if constexpr (kGated) {
-                    value = moe_activation(a, v0, acc[m][n + 1][h * 2 + c] + bias1);
-                } else if constexpr (St == Stage::Up) {
-                    value = moe_activation(a, v0, v0);
-                } else if constexpr (St == Stage::Half) {
-                    __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
-                                                static_cast<std::int64_t>(col0 + slot) * a.ldo + l;
-                    *cell = moe_half(a, v0, cell);
-                    continue;
+                const auto idx = static_cast<std::int64_t>(col0 + slot) * a.ldo + row;
+                auto* dst      = static_cast<__nv_bfloat16*>(a.out_bf16) + idx;
+                *reinterpret_cast<__nv_bfloat162*>(dst) =
+                    __floats2bfloat162_rn(acc[m][n][h * 2] + b0, acc[m][n][h * 2 + 1] + b1);
+            }
+        }
+    }
+} else {
+#pragma unroll
+    for (int m = 0; m < S::kMmaM; ++m) {
+#pragma unroll
+        for (int n = 0; n < S::kMmaN; n += (kGated ? 2 : 1)) {
+            const int tile_row = warp_n * S::kWarpN + n * 8 + 2 * t;
+#pragma unroll
+            for (int c = 0; c < 2; ++c) {
+                const int l = generic::w4a4_local_row<kGated, S::kBlockN>(block_row, tile_row + c);
+                if (l >= a.rows) continue;
+                const std::int64_t row0 = row_base + static_cast<std::int64_t>(l) * a.row_step;
+                const float bias0       = moe_bias(a, row0);
+                const float bias1       = kGated ? moe_bias(a, row0 + a.up_offset) : 0.0F;
+#pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    const int slot = warp_m * S::kWarpM + m * 16 + g + h * 8;
+                    if (slot >= count) continue;
+                    const float v0 = acc[m][n][h * 2 + c] + bias0;
+                    float value    = v0;
+                    if constexpr (kGated) {
+                        value = moe_activation(a, v0, acc[m][n + 1][h * 2 + c] + bias1);
+                    } else if constexpr (St == Stage::Up) {
+                        value = moe_activation(a, v0, v0);
+                    } else if constexpr (St == Stage::Half) {
+                        __nv_bfloat16* const cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                                                    static_cast<std::int64_t>(col0 + slot) * a.ldo +
+                                                    l;
+                        *cell = moe_half(a, v0, cell);
+                        continue;
+                    }
+                    static_cast<__nv_bfloat16*>(
+                        a.out_bf16)[static_cast<std::int64_t>(col0 + slot) * a.ldo + l] =
+                        __float2bfloat16_rn(value);
                 }
-                static_cast<__nv_bfloat16*>(
-                    a.out_bf16)[static_cast<std::int64_t>(col0 + slot) * a.ldo + l] =
-                    __float2bfloat16_rn(value);
             }
         }
     }

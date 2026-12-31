@@ -369,6 +369,31 @@ int check_w4a8(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+// Every token visits every expert, so the two plans cover both sides of
+// the 32- and 64-slot job boundaries without depending on router scores.
+// The 32-slot Down always uses the scalar stores. Also compare both Q4_K layouts.
+int check_down_pairs(const Case& c, std::uint32_t seed) {
+    Layer l                   = make_layer(c, seed);
+    l.published.expert_policy = l.frag.expert_policy = ops::LinearPolicy::AllowA8;
+    const auto x = random_bf16(static_cast<std::size_t>(129) * c.hidden, seed + 9);
+    int failures = 0;
+    for (const int t : {31, 32, 33, 63, 64, 65, 129}) {
+        auto p         = dmoe::select_plan(l.published, l.config, t, true);
+        p.w4a8_gate_up = p.w4a8_down = true;
+        p.volta_hmma                 = false;
+        p.gate_up_r8 = p.down_r8 = -1;
+        p.job_columns            = 32;
+        const auto reference     = run(c, l, l.published, x, t, &p);
+        p.job_columns            = 64;
+        const auto label         = c.label + " T=" + std::to_string(t);
+        failures += compare(label, reference, run(c, l, l.published, x, t, &p));
+        if (c.down == QType::GGML_Q4_K) {
+            failures += compare(label + " fragment", reference, run(c, l, l.frag, x, t, &p));
+        }
+    }
+    return failures;
+}
+
 int check_linear_refuses(std::uint32_t seed) {
     const auto bank = make_bank(QType::GGML_Q4_0, 64, 2048, seed);
     DeviceBuffer dx(2048 * 2), dout(64 * 2);
@@ -434,6 +459,13 @@ int main() {
         failures += check_a8({"iq2s all slots H3072 F256", QType::GGML_IQ2_S, QType::GGML_IQ3_XXS,
                               8, 8, 3072, 256, A::SwiGlu},
                              seed + 2);
+        for (const auto q :
+             {QType::GGML_IQ3_S, QType::GGML_IQ4_XS, QType::GGML_IQ4_NL, QType::GGML_Q4_K}) {
+            const int k = q == QType::GGML_IQ4_NL ? 704 : 512;
+            failures += check_down_pairs({"paired Down " + std::to_string(static_cast<int>(q)),
+                                          QType::GGML_Q4_0, q, 4, 4, 512, k, A::SwiGlu},
+                                         seed += 100);
+        }
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';
