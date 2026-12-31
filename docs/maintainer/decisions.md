@@ -14966,7 +14966,8 @@ one-byte rows since 360).
 **gpt-oss and the drafters** run through the same tile: 64- and 128-wide heads, 2 to 41 % less in each of 40 cells on the RTX 2080 Ti, 3 to 45 % on the
 GV100. Decode calls of one to eight tokens keep their time there, -1.6 to +0.7 % over 100 cells.
 
-**Served.** @SERVED@
+**Served.** Gemma 4 12B Q4_K_M on the GV100, two servers each: a prompt of 5,085 tokens at 1,845 and 1,826 → 2,017 and 2,022 tokens a second
+(llama.cpp 1,862 and 1,866), a long one at 1,047 and 1,020 (36,514 tokens) → 1,354 twice (32,061); llama.cpp reads 32,064 at 1,365 and 1,340.
 
 **What differs.** Toward zero differs from to nearest only for magnitudes under 2^-14, which FP16 holds with fewer bits than BF16. The
 kernels of RTX 30 and newer are the same machine code.
