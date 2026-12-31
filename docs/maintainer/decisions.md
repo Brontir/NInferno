@@ -13722,10 +13722,23 @@ longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A rea
 
 The mix finds the faster one in all eight that have one, the thinking section in four. With decision 320's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
 
-**What it costs.** At temperature 0 the same chats say the opposite for two models: DFlash decodes 9B 13.9 % faster than MTP on the RTX 4070 Ti, 4B 11.7 % on the RTX 3060. A request that names no temperature samples with all our main models, so a default start is judged by sampled text. A server that only sees greedy requests of 9B or 4B is better off with `--spec dflash`.
+**The moved starts themselves,** six drawn before any was served: master against this rule, one request always in flight, 24 prompts of six kinds, thinking on, answers of 256 tokens, two servers a side in the order A B B A:
+
+| | sampled | greedy |
+|---|---:|---:|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | 421.8 → 468.4 tok/s, +11.0 % | 443.7 → 483.8, +9.0 % |
+| Qwen3.5 4B Q4_K_M, RTX 5070 Ti | 632.0 → 678.6, +7.4 % | 718.0 → 699.2, -2.6 % |
+| Qwen3.5 9B Q4_K_M, RTX 3090 (one server of master so far) | 367.6 → 381.1, +3.7 % | 422.0 → 396.0, -6.2 % |
+| Qwen3.5 4B Q4_K_M, RTX 3060 | 261.3 → 270.8, +3.6 % | 291.0 → 280.3, -3.7 % |
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti | 242.3 → 248.2, +2.4 % | 276.1 → 259.8, -5.9 % |
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4090 | not served yet | |
+
+**What it costs.** At temperature 0 DFlash is the faster drafter for 9B and 4B: the moved starts lose 3 to 6 % there. On twelve other questions with longer answers the loss was larger, 12 % (9B, RTX 4070 Ti) and 11 % (4B, RTX 3060). The mix has no greedy share, because a request that names no temperature samples with all our main models, and chat clients rarely send 0. Benchmarks and some coding agents do: for them `--spec dflash` is the better start of these two models. How many requests are greedy has not been counted (#2269).
+
+**Why 117 had it the other way.** It left one request to the thinking section because DFlash served 9B faster on the RTX 3090, 330 tok/s against 312. Those chats were greedy.
 
 **The plans.** 28 ways to ask for a model, ten boards, one, two, four and eight requests: 29 of 1,120 move, all at one request, all from DFlash or DFlash2 to MTP: Qwen3.5 4B and 9B on most boards, 35B MTP on two, its NVFP4 on the RTX 5090, and Qwen3.8 27B's own pick of a file on the RTX 4090.
 
-**Served with 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone made slower, two servers a side: DFlash2 with seven drafts 631.8 and 632.5 tok/s, MTP by the mix 637.2 and 637.3. Before 320 MTP made 649.7 there, at the same floor of 0.60 and with rounds of the same length (3.69 and 3.70 ms). It wrote another text, 2.47 tokens a round for 2.43.
+**With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
