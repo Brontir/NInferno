@@ -543,7 +543,8 @@ bool ggml_vec_admits(const Weight& w, LinearPolicy policy) { return vec_admits(w
 std::optional<Route> volta_fixed_route(const Problem& problem, const Weight& weight,
                                        std::int32_t tokens, bool speed) {
     if (const auto r = volta_tiled_route(weight, problem.policy, tokens, speed)) return r;
-    return volta_hmma_route(problem, weight, tokens, speed);
+    if (const auto r = volta_hmma_route(problem, weight, tokens, speed)) return r;
+    return volta_bf16_route(problem, weight, tokens, speed);
 }
 
 namespace {
