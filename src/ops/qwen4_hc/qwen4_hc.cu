@@ -706,13 +706,13 @@ constexpr int kMCluster = 16; // the slices of a row group at H 2048: one cluste
 // The down projection on tensor cores. A CTA: 32 rows x one 512-value K slice, 8 warps (warp w:
 // m tile w & 1, chunks 4 (w >> 1) .. + 3). Cluster: the row group's 16 slices reduce through
 // distributed shared memory (rank j sums rows 2j, 2j + 1); else the last-CTA ticket.
-template <Fmt F, int TB, bool kCluster>
+template <Fmt F, int TB, bool kCluster, bool Paired = false>
 __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
     down_mma_kernel(DownParams p) {
     constexpr int NT = TB > 8 ? 2 : 1, NB = 8 * NT;
     __shared__ __align__(16) __nv_bfloat16 act[2][NB][kMPitch];
     __shared__ float asum[NB][kMChunks];
-    __shared__ float red[4][kMRows][NB];
+    __shared__ __align__(Paired ? 16 : 4) float red[4][kMRows][NB];
     __shared__ float part_s[kMRows][NB];
     __shared__ float ss_s[NB];
     __shared__ float warp_ss[kThreads / 32][TB];
@@ -807,18 +807,42 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         mma_chunk<F, NT>(di, &act[0][0][0], kMPitch, NB * kMPitch, kl, &asum[0][kq * 4 + i],
                          kMChunks, lane, acc);
     }
+    if constexpr (Paired) {
+        static_assert(!kCluster && TB == 16 && kMRows * TB == 2 * kThreads);
+        // Keep a pair of adjacent tokens in one transaction. Swap the eight-token halves
+        // every other row pair so the four stores of an MMA fragment use distinct banks.
+        const int row = mt * 16 + g;
 #pragma unroll
-    for (int nt = 0; nt < NT; ++nt) {
-        const int t0                     = nt * 8 + 2 * q;
-        red[kq][mt * 16 + g][t0]         = acc[nt][0];
-        red[kq][mt * 16 + g][t0 + 1]     = acc[nt][1];
-        red[kq][mt * 16 + g + 8][t0]     = acc[nt][2];
-        red[kq][mt * 16 + g + 8][t0 + 1] = acc[nt][3];
-    }
-    __syncthreads();
-    for (int idx = tid; idx < kMRows * NB; idx += kThreads) {
-        const int rr = idx / NB, t = idx % NB;
-        part_s[rr][t] = red[0][rr][t] + red[1][rr][t] + red[2][rr][t] + red[3][rr][t];
+        for (int nt = 0; nt < NT; ++nt) {
+            const int pos                                  = (nt * 8 + 2 * q) ^ ((row & 2) ? 8 : 0);
+            *reinterpret_cast<float2*>(&red[kq][row][pos]) = make_float2(acc[nt][0], acc[nt][1]);
+            *reinterpret_cast<float2*>(&red[kq][row + 8][pos]) =
+                make_float2(acc[nt][2], acc[nt][3]);
+        }
+        __syncthreads();
+        const int r   = tid / (TB / 2);
+        const int pos = (2 * tid % TB) ^ ((r & 2) ? 8 : 0);
+        float2 v[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j) v[j] = *reinterpret_cast<const float2*>(&red[j][r][pos]);
+        const float a                          = v[0].x + v[1].x + v[2].x + v[3].x;
+        const float b                          = v[0].y + v[1].y + v[2].y + v[3].y;
+        auto* target                           = p.part + (rg * splits + split) * kMRows * TB;
+        reinterpret_cast<float2*>(target)[tid] = make_float2(a, b);
+    } else {
+#pragma unroll
+        for (int nt = 0; nt < NT; ++nt) {
+            const int t0                     = nt * 8 + 2 * q;
+            red[kq][mt * 16 + g][t0]         = acc[nt][0];
+            red[kq][mt * 16 + g][t0 + 1]     = acc[nt][1];
+            red[kq][mt * 16 + g + 8][t0]     = acc[nt][2];
+            red[kq][mt * 16 + g + 8][t0 + 1] = acc[nt][3];
+        }
+        __syncthreads();
+        for (int idx = tid; idx < kMRows * NB; idx += kThreads) {
+            const int rr = idx / NB, t = idx % NB;
+            part_s[rr][t] = red[0][rr][t] + red[1][rr][t] + red[2][rr][t] + red[3][rr][t];
+        }
     }
     const int per_stream = p.hidden / kMSlice;
 
@@ -858,10 +882,12 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         cluster.sync();
 #endif
     } else {
-        __syncthreads();
-        for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
-            const int rr = idx / TB, t = idx % TB;
-            p.part[((rg * splits + split) * kMRows + rr) * TB + t] = part_s[rr][t];
+        if constexpr (!Paired) {
+            __syncthreads();
+            for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
+                const int rr = idx / TB, t = idx % TB;
+                p.part[((rg * splits + split) * kMRows + rr) * TB + t] = part_s[rr][t];
+            }
         }
         if (tid < TB) { p.ss_part[(rg * splits + split) * TB + tid] = ss_s[tid]; }
         __threadfence();
@@ -870,30 +896,72 @@ __global__ void __launch_bounds__(kThreads, TB > 8 ? 1 : kDownMinBlocks)
         __syncthreads();
         if (!last) { return; }
         __threadfence();
-        if (tid < S * TB) {
-            const int s = tid / TB, t = tid % TB;
-            float sum = 0.0F;
-            for (int j = 0; j < per_stream; ++j) {
-                sum += __ldcg(p.ss_part + (rg * splits + s * per_stream + j) * TB + t);
+        if constexpr (Paired) {
+            // The same sixteen slices as a cluster. Issue both reads per thread for every
+            // slice before computing the inverse norms. Consume them in the original order.
+            constexpr int per = kMCluster / S;
+            const int output = 2 * tid, t0 = output % TB, n = row0 + output / TB;
+            const auto* origin = p.part + rg * kMCluster * kMRows * TB + output;
+            float2 sums[kMCluster];
+#pragma unroll
+            for (int j = 0; j < kMCluster; ++j) {
+                sums[j] = __ldcg(reinterpret_cast<const float2*>(origin + j * kMRows * TB));
             }
-            const float rs = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
-            rstd_s[s][t]   = rs;
-            if (rg == 0 && t < p.tokens) { p.rstd[t * S + s] = rs; }
-        }
-        __syncthreads();
-        for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
-            const int rr = idx / TB, t = idx % TB, n = row0 + rr;
-            if (n >= p.n || t >= p.tokens) { continue; }
-            float y = 0.0F;
-            for (int j = 0; j < splits; ++j) {
-                y = fmaf(rstd_s[j / per_stream][t],
-                         __ldcg(p.part + ((rg * splits + j) * kMRows + rr) * TB + t), y);
+            if (tid < S * TB) {
+                const int s = tid / TB, t = tid % TB;
+                float sum = 0.0F;
+#pragma unroll
+                for (int j = 0; j < per; ++j) {
+                    sum += __ldcg(p.ss_part + (rg * kMCluster + s * per + j) * TB + t);
+                }
+                const float rs = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+                rstd_s[s][t]   = rs;
+                if (rg == 0 && t < p.tokens) { p.rstd[t * S + s] = rs; }
             }
-            y *= 1.0F / S;
-            if (n < L) {
-                p.lo[t * L + n] = y * sigmoidf_(y);
-            } else {
-                p.inject[t * S + (n - L)] = y;
+            __syncthreads();
+            float a = 0.0F, b = 0.0F;
+#pragma unroll
+            for (int j = 0; j < kMCluster; ++j) {
+                a = fmaf(rstd_s[j / per][t0], sums[j].x, a);
+                b = fmaf(rstd_s[j / per][t0 + 1], sums[j].y, b);
+            }
+            const auto finish = [&](int t, float v) {
+                if (n >= p.n || t >= p.tokens) { return; }
+                const float y = v * (1.0F / S);
+                if (n < L) {
+                    p.lo[t * L + n] = y * sigmoidf_(y);
+                } else {
+                    p.inject[t * S + n - L] = y;
+                }
+            };
+            finish(t0, a);
+            finish(t0 + 1, b);
+        } else {
+            if (tid < S * TB) {
+                const int s = tid / TB, t = tid % TB;
+                float sum = 0.0F;
+                for (int j = 0; j < per_stream; ++j) {
+                    sum += __ldcg(p.ss_part + (rg * splits + s * per_stream + j) * TB + t);
+                }
+                const float rs = rsqrtf(sum / static_cast<float>(p.hidden) + p.eps);
+                rstd_s[s][t]   = rs;
+                if (rg == 0 && t < p.tokens) { p.rstd[t * S + s] = rs; }
+            }
+            __syncthreads();
+            for (int idx = tid; idx < kMRows * TB; idx += kThreads) {
+                const int rr = idx / TB, t = idx % TB, n = row0 + rr;
+                if (n >= p.n || t >= p.tokens) { continue; }
+                float y = 0.0F;
+                for (int j = 0; j < splits; ++j) {
+                    y = fmaf(rstd_s[j / per_stream][t],
+                             __ldcg(p.part + ((rg * splits + j) * kMRows + rr) * TB + t), y);
+                }
+                y *= 1.0F / S;
+                if (n < L) {
+                    p.lo[t * L + n] = y * sigmoidf_(y);
+                } else {
+                    p.inject[t * S + (n - L)] = y;
+                }
             }
         }
         if (tid == 0) { p.tickets[rg] = 0; }
@@ -2155,6 +2223,11 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
             const bool cl =
                 device_class().features.clusters && splits == kMCluster && clusters_fit(fn, mrgs);
             if (!cl) { fn = down_mma_for<false, Mma>(fd, tb); }
+            // On a serial ticket launch the full tile has exactly two outputs per thread.
+            if (!cl && !pdl::supported() && fd == Fmt::Bf16 && tb == 16 && splits == kMCluster &&
+                reinterpret_cast<std::uintptr_t>(d.part) % alignof(float2) == 0) {
+                fn = down_mma_kernel<Fmt::Bf16, 16, false, Mma>;
+            }
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
             launch_decode(up_mma_for<Mma>(fu, tb),
                           dim3((hidden + 4 * kUpWarps - 1) / (4 * kUpWarps)), dim3(32 * kUpWarps),
