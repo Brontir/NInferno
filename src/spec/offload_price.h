@@ -21,7 +21,8 @@ struct OffloadMisses {
     // other, and models differ in how far theirs do.
     double growth = 0;
     // A drafter's own block of experts (an MTP block): its calls miss this many times the target's
-    // first row. The draft it goes on from is wrong more often than the text.
+    // first row. The draft it goes on from is wrong more often than the text. 0: the block is a
+    // file of its own and its experts stay on the board, outside the cache.
     double drafter = 1;
     // Of the experts that a copy round's rows (kCopyRoundDrafts) add to the chain's, those missed:
     // C^growth copy_share (1 - c)^copy_power, at most 1. Where a model mostly copies

@@ -97,6 +97,15 @@ int main() {
             expect(offload_round_seconds(both, SpecConfig{}, full) == 0 &&
                        of("dflash:3", full) == 0 && of("mtp:3", full) > 0,
                    "a start that holds every expert misses none, one that does not still does");
+            // A drafter whose experts stay on the board: its rounds miss the verify's alone, as a
+            // drafter's without experts at the same cache.
+            OffloadPrice apart     = own;
+            apart.drafter_fraction = {};
+            apart.misses.drafter   = 0;
+            expect(std::abs(of("mtp:3", apart) - of("dflash:3", apart)) < 1e-12 &&
+                       of("mtp:3", apart) < of("mtp:3", price) &&
+                       offload_misses("nemotron_h").drafter == 0,
+                   "a drafter's block outside the cache misses nothing");
         }
         const auto profile_of = [] {
             Profile p;

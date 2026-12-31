@@ -708,12 +708,14 @@ std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subjec
         return std::nullopt;
     }
     const spec::RoundFacts& facts = *read;
+    const spec::OffloadMisses misses = spec::offload_misses(start.model_type);
     // The cache's slots are split over the target's experts and those of the drafter it starts
-    // with, not over those of a drafter it does not load.
+    // with, not over those of a drafter it does not load or that keeps its own on the board.
     const auto held = [&](std::uint32_t cache_mib, const std::string& drafter) {
         const auto own      = facts.drafters.find(drafter);
-        const double routed = facts.target.expert_bytes +
-                              (own != facts.drafters.end() ? own->second.pass.expert_bytes : 0.0);
+        const bool cached   = own != facts.drafters.end() && misses.drafter > 0;
+        const double routed =
+            facts.target.expert_bytes + (cached ? own->second.pass.expert_bytes : 0.0);
         return std::min(1.0, double(std::uint64_t{cache_mib} << 20) / routed);
     };
     const SpeculativeOptions served = start.speculation(subject);
@@ -743,7 +745,7 @@ std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subjec
         out.drafter_fraction[name] = held(own, name);
     }
     out.link_bytes_per_s = start.link_bytes_per_s;
-    out.misses           = spec::offload_misses(start.model_type);
+    out.misses           = misses;
     out.streams          = start.streams;
     return out;
 }

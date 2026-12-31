@@ -23,7 +23,7 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
         {"gemma4_text", {0.31, 2.86, 0.74, other.drafter, 0.343, 2.92}},
         {"inkling2_text", {0.384, 2.71, 0.49, other.drafter, other.copy_share, other.copy_power}},
         {"moe_decoder", {0.596, 2.25, 0.48, other.drafter, other.copy_share, other.copy_power}},
-        {"nemotron_h", {0.55, 1.65, 0.06, other.drafter, other.copy_share, other.copy_power}},
+        {"nemotron_h", {0.55, 1.65, 0.06, 0, other.copy_share, other.copy_power}},
         {"qwen3_5_moe_text", {0.39, 2.41, 0.31, 1.08, 0.529, 2.01}},
         {"qwen4_moe_text", {0.25, 2.32, 0.35, 2.25, 1.17, 1.56}},
     }};
