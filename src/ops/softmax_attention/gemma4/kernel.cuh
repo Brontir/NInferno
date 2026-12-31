@@ -678,6 +678,12 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // done with the plane (land). A plane at a time: 32 registers a thread.
     constexpr bool Ahead = Volta && !Partial && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
+    // A pair to f16 toward zero: a finite value past f16's range stops at its last one, as
+    // bf16x2_to_f16x2 has it stop with two comparisons a value, a quarter of the loop.
+    [[maybe_unused]] const auto f16_of = [](unsigned v) {
+        const __half2 h = __halves2half2(__float2half_rz(__uint_as_float(v << 16)), __float2half_rz(__uint_as_float(v & 0xffff0000U)));
+        return *reinterpret_cast<const unsigned*>(&h);
+    };
     [[maybe_unused]] const auto land = [&](bool value_plane) {
         if constexpr (Ahead) {
             __half* dst = reinterpret_cast<__half*>(gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
@@ -688,8 +694,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int col   = chunk - row * RowChunks;
                 const uint4 v   = ahead[i];
                 store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
-                          make_uint4(bf16x2_to_f16x2(v.x), bf16x2_to_f16x2(v.y),
-                                     bf16x2_to_f16x2(v.z), bf16x2_to_f16x2(v.w)));
+                          make_uint4(f16_of(v.x), f16_of(v.y), f16_of(v.z), f16_of(v.w)));
             }
         }
     };
