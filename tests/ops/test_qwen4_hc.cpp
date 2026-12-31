@@ -404,7 +404,7 @@ int one_arithmetic_case(const Pair& w, bool fast, int T, std::uint32_t seed, int
     bool same        = true;
     for (const bool prompt : {false, true}) {
         if (!one[prompt]) { continue; }
-        same = same && run({1, 2, 3, 4, 6, 9, 16, 17, 40, T - 98}, prompt) == whole;
+        same = same && run({1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 40, T - 118}, prompt) == whole;
     }
     if (same && run({T}, fast, true) == whole) { return 0; } // the last: it writes over the block
     std::cerr << "FAIL: " << label << ": a column's bytes follow the call that carries it\n";
@@ -625,7 +625,7 @@ int main() {
         const Pair q8b = pair(QType::Q8_G32_FP16, QType::Q8_G32_FP16, Lr + S);
         failures += graph_chain_case(q8, q8b, 4, 5000);
         // A prompt's calls: the int8 form's tiles of 8, 16 and 32 columns, and each entry.
-        for (int t : {1, 5, 8, 13, 17, 36, 70}) {
+        for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 17, 36, 70}) {
             failures += mix_case(q8, Qwen4HcEntry::Combine, t, 1300 + t, true, Form::Prompt);
         }
         failures += mix_case(q8, Qwen4HcEntry::Init, 9, 1400, true, Form::Prompt);
