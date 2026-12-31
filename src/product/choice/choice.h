@@ -279,7 +279,7 @@ struct ModelFacts {
     std::vector<DrafterOption> drafters;
     std::size_t default_drafter = 0;
     // Each drafter's price over the loads the server runs, beside `drafters` (product DrafterAxis,
-    // DECISIONS 117); empty where they are not all priced (or at one stream). Where it is given,
+    // DECISIONS 117, 334); empty where they are not all priced. Where it is given,
     // the worth decides plain decode against drafting (it prices their memory), and among the
     // drafters that beat plain decode this price decides: the worth prices a drafter at the task's
     // streams alone, while the server runs every load up to them. The default drafter is the one
