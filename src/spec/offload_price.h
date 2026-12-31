@@ -31,11 +31,11 @@ struct OffloadMisses {
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.38, 2.44, 0.44, 2.38, 1.17, 1.56};
+inline constexpr OffloadMisses kOffloadMisses{0.38, 2.47, 0.44, 2.41, 1.17, 1.56};
 // The further rows of a request: drafts, half of which are not what the target answers, route to
 // experts that the cache holds less often.
-inline constexpr double kOffloadMissAdded      = 0.492;
-inline constexpr double kOffloadMissAddedPower = 0.911; // times the model's
+inline constexpr double kOffloadMissAdded      = 0.527;
+inline constexpr double kOffloadMissAddedPower = 0.921; // times the model's
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;
