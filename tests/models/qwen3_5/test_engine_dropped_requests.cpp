@@ -555,6 +555,62 @@ void prompt_with_a_nan(std::uint32_t at, std::uint32_t chunk, bool closed, Check
     ask_again(engine, drafting, question(), checkpoint == Checkpoint::Own ? 0 : last, where);
 }
 
+// ---- A decode round computes a NaN while the cache has a transaction open for another request's
+// prompt: it copies a state of 16 MiB to the host or back, which takes longer than a round. That
+// row's request fails; the other answer and the prompt's are whole. False: no round ran beside it.
+bool nan_beside_a_transaction(std::uint32_t states, std::uint32_t host_states) {
+    const std::string where = "a NaN beside a transaction, " + std::to_string(states) +
+                              " kept images, " + std::to_string(host_states) + " on the host";
+    ninferno::EngineOptions options                 = engine_options(3, states);
+    options.context_cache.host_state_slots          = host_states;
+    options.context_cache.host_kv_capacity_bytes    = 64ULL << 20U;
+    options.context_cache.max_private_continuations = 9;
+    Served engine(options, 2048);
+    constexpr std::uint32_t kAnswer = 4, kLong = 1200;
+    const auto question = [](std::uint32_t person) { return prompt(person, 1500, {320, 1024}); };
+    const auto chat     = [](std::uint32_t person) { return prompt(person, 300); };
+    for (std::uint32_t person = 8; person > 1; --person) {
+        (void)engine.run(question(person), kAnswer);
+    }
+    std::atomic<bool> asked{false};
+    bool hit                 = false; // the engine's thread's, until every answer is in
+    engine.model().in_decode = [&] {
+        if (asked && !hit && engine.program().has_context_transaction()) {
+            hit = engine.model().nan_in_round = true;
+        }
+    };
+    std::vector<std::pair<std::vector<TokenId>, Served::Core::Submission>> running;
+    for (const std::uint32_t person : {20U, 21U}) {
+        running.emplace_back(chat(person).token_ids, engine.submit(chat(person), kLong));
+    }
+    asked = true;
+    for (std::uint32_t person = 8; person > 1; --person) {
+        require(engine.run(question(person), kAnswer).generated_token_ids ==
+                    expected(question(person).token_ids, kAnswer),
+                where + ": a wrong answer");
+    }
+    int failed = 0;
+    for (auto& [ids, submission] : running) {
+        try {
+            require(submission.wait(nullptr, {}).generated_token_ids == expected(ids, kLong),
+                    where + ": a wrong answer beside it");
+        } catch (const ninferno::RequestError& error) {
+            require(error.kind() == ninferno::RequestErrorKind::NumericalFailure,
+                    where + ": " + error.what());
+            ++failed;
+        }
+    }
+    require(failed == (hit ? 1 : 0), where + ": " + std::to_string(failed) + " requests failed");
+    require_no_fault(engine, where);
+    for (const std::uint32_t person : {20U, 21U}) {
+        require(engine.run(chat(person), kLong).generated_token_ids ==
+                    expected(chat(person).token_ids, kLong),
+                where + ": a wrong answer to the chat sent again");
+    }
+    require_no_fault(engine, where);
+    return hit;
+}
+
 // ---- Two long prompts are read in turns, and a person asks the next question of a conversation
 // the server keeps. The page is closed while the question has its lane and waits for its first
 // call: the conversation is still there for the question sent again.
@@ -1201,6 +1257,15 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        test("a NaN beside a transaction", [&] {
+            int hits = 0;
+            for (const std::uint32_t states : {1U, 2U, 3U}) {
+                for (const std::uint32_t host_states : {2U, 6U}) {
+                    hits += nan_beside_a_transaction(states, host_states) ? 1 : 0;
+                }
+            }
+            require(hits != 0, "no round ran beside a transaction");
+        });
         test("a thought cut short", [&] { thought_cut_short(); });
         test("a repetition penalty resumes", [&] { repetition_penalty_resumes(); });
         using enum SpeculativeBackend;
