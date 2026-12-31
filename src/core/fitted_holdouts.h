@@ -254,6 +254,14 @@ inline constexpr Holdout h_prompt_schedule = Holdout::checked(
     "the error of a call's time, and what the schedules so chosen take over the fastest measured",
     kPromptAttentionHeldOut, kPromptAttentionFit,
     "it picks one of the schedules that give the same bytes");
+// Qwen4's sparse attention in a prompt, the keys of each kernel's rows: its script's --holdout
+// line. The 51 % are one call; the other pairs lie within 6.
+inline constexpr Holdout h_qwen4_prompt = Holdout::checked(
+    "one layer's calls of 1024 and 4096 tokens over BF16, FP8 and INT8 keys after 2K to 61K on "
+    "seven boards, the figures one for all",
+    "each board by the fit of the others", "the error of a call's time",
+    "at most bf16 mask 28 %, bf16 pairs 51 %, fp8 mask 29 %, int8 rows 23 %, union of eight 18 %",
+    "tools/fits/prefill/fit_qwen4_prompt.py (DECISIONS 348)");
 inline constexpr Holdout h_prompt_half = Holdout::none(
     "`half`: a sweep of CTAs of half the height against one of full ones: 65 and 66 % of a CTA's "
     "time over FP8 and INT8 keys, 96 over BF16, where they gain nothing: 100",
@@ -426,6 +434,21 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
                       "the error of a call's time, and what the schedules so chosen take over the "
                       "fastest measured",
                       kPromptAttentionHeldOut, kPromptAttentionFit)},
+    {kChoice, "kQwen4PromptCost", h_qwen4_prompt},
+    {kChoice, "kQwen4UnionKey", h_qwen4_prompt},
+    {kChoice, "kQwen4UnionGrowth",
+     Holdout::none(
+         "the blocks that six neighbouring rows of a text choose between them, 2.3 to 2.8 "
+         "times one row's; n rows n to this power",
+         "one width: none left out; a served pair on an RTX 3090 (FP8 against INT8 at "
+         "31300 tokens) 607 ms, by the price 547",
+         "DECISIONS 142, 348")},
+    {kChoice, "kQwen4TuringKeyClocks",
+     Holdout::none("the RTX 2080 Ti's calls of 1024 and 4096 tokens over BF16 keys without a mask, "
+                   "after 0 to 13K",
+                   "one board: transferred; the kernels' figures it is multiplied by are of the "
+                   "other boards (BF16 +14 .. +34 %, FP8 and INT8 +17 .. +60 %)",
+                   "DECISIONS 348")},
     {kChoice, "kGemmaAttentionCost",
      Holdout::none(
          "Gemma 4 12B Q4_K_M's 7K and 21K prompts (nsys, a layer's median a 1024-token chunk): RTX "
