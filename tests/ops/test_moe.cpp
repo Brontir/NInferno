@@ -4238,10 +4238,13 @@ int main(int argc, char** argv) {
                 }
             }
             // The one-subtile plan takes a GateUp call of whole K steps and row tiles on a kernel
-            // of its own (moe_step_gate.cuh). K 2816 leaves two of the eight warps a step short.
+            // of its own (moe_step_gate.cuh). K 2304 and 2816 leave six and two of the eight warps
+            // a step short.
             // Compare with the generic split-K path and the FP64 reference.
             for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
+                                          {QType::GGML_IQ3_XXS, 2304},
                                           {QType::GGML_IQ3_XXS, 2816},
+                                          {QType::GGML_IQ3_XXS, 3072},
                                           {QType::GGML_IQ3_XXS, 4096},
                                           {QType::GGML_IQ3_S, 2048},
                                           {QType::GGML_IQ3_S, 2816},
@@ -4267,11 +4270,16 @@ int main(int argc, char** argv) {
                 c.gate_up                = gate;
                 c.down                   = QType::GGML_Q4_K;
                 c.frag_experts =
-                    k == 2048 && (gate == QType::GGML_IQ3_XXS || gate == QType::GGML_IQ2_S ||
+                    k <= 2304 && (gate == QType::GGML_IQ3_XXS || gate == QType::GGML_IQ2_S ||
                                   gate == QType::GGML_Q4_K);
                 c.expert_bias = k == 4096;
                 c.config.activation =
                     c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+                if (k == 2304) {
+                    c.config.activation = ops::MoeActivation::Situ;
+                    c.config.alpha      = 4.0F;
+                    c.config.limit      = 25.0F;
+                }
                 c.config.gate_up_layout = c.expert_bias ? ops::MoeGateUpLayout::Interleaved
                                                         : ops::MoeGateUpLayout::Concatenated;
                 c.epilogue              = ops::MoeEpilogue::Store;
