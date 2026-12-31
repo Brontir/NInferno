@@ -1,0 +1,166 @@
+main.cu(25): warning #177-D: variable "kShortDown" was declared but never referenced
+      constexpr bool kShortDown=false;
+                     ^
+          detected during:
+            instantiation of "void ninferno::ops::detail::moe::probe::invoke<C,NT>(const ninferno::ops::detail::moe::GemmArgs &, int, char, cudaStream_t) [with C=ninferno::ops::detail::moe::W4a8Iq2SFrag, NT=8]" at line 117
+            instantiation of "void ninferno::ops::detail::moe::probe::launch_typed<NT>(const ninferno::ops::detail::moe::GemmArgs &, int, char, cudaStream_t) [with NT=8]" at line 120
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 40979 bytes gmem
+ptxas info    : Function properties for _ZN41_INTERNAL_47ea9573_7_main_cu_480a9a17_5778ninferno3ops6detail3moe8moe_situEffff
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Compile time = 4.014 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 0.872 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 73.447 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 73.322 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 66.081 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 87 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 67.801 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 72.472 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi8EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 72.628 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 65.368 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_14GatherIq2SFragILi4EEEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 94 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 66.926 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe13moe_r8_kernelINS2_14GatherIq2SFragILi8EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe13moe_r8_kernelINS2_14GatherIq2SFragILi8EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 912 bytes cmem[0], 60 bytes cmem[2]
+ptxas info    : Compile time = 85.135 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16relocated_moe_r8INS2_14GatherIq2SFragILi8EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16relocated_moe_r8INS2_14GatherIq2SFragILi8EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 81 registers, used 1 barriers, 912 bytes cmem[0], 60 bytes cmem[2]
+ptxas info    : Compile time = 85.602 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe13moe_r8_kernelINS2_14GatherIq2SFragILi4EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe13moe_r8_kernelINS2_14GatherIq2SFragILi4EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, used 1 barriers, 912 bytes cmem[0], 60 bytes cmem[2]
+ptxas info    : Compile time = 78.330 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16relocated_moe_r8INS2_14GatherIq2SFragILi4EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16relocated_moe_r8INS2_14GatherIq2SFragILi4EEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 81 registers, used 1 barriers, 912 bytes cmem[0], 60 bytes cmem[2]
+ptxas info    : Compile time = 81.033 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 58.212 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 60.014 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 59.258 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_10R8GatePairINS2_12W4a8Iq2SFragEEENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers, 912 bytes cmem[0], 24 bytes cmem[2]
+ptxas info    : Compile time = 61.176 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb0ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 912 bytes cmem[0], 96 bytes cmem[2]
+ptxas info    : Compile time = 101.540 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5studyINS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5studyINS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELb1ELi2ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 912 bytes cmem[0], 96 bytes cmem[2]
+ptxas info    : Compile time = 97.657 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe13moe_r8_kernelINS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe13moe_r8_kernelINS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 912 bytes cmem[0], 60 bytes cmem[2]
+ptxas info    : Compile time = 73.416 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16relocated_moe_r8INS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16relocated_moe_r8INS2_12W4a8Iq2SFragENS1_7generic10R8ScheduleILi4ELi1EEELi8ELNS2_5StageE1EEEvNS2_8GemmArgsE
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers, 912 bytes cmem[0], 60 bytes cmem[2]
+ptxas info    : Compile time = 74.546 ms
+verified gate.bin 85983232 b5d8179b0db3a2656e90876107ecbfb11424845ec6a9c39ca2016cf09af6e39d
+verified up.bin 85983232 64373bdc798026f812759ab9c557d7dfd223e1773e331bf19bbdd5a5e91cfa7f
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=1 pdl=0
+cases=24 checks=216 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=1 pdl=0
+cases=24 checks=216 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=1 pdl=0
+cases=24 checks=216 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=1 pdl=0
+cases=24 checks=216 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=1 pdl=0
+cases=56 checks=504 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=0 pdl=0
+T=5 jobs=38 hist 36 2 0 0 0 0 0 0
+T=6 jobs=45 hist 42 3 0 0 0 0 0 0
+T=8 jobs=59 hist 54 5 0 0 0 0 0 0
+T=12 jobs=80 hist 65 14 1 0 0 0 0 0
+T=16 jobs=95 hist 68 22 4 1 0 0 0 0
+T=24 jobs=139 hist 101 26 9 3 0 0 0 0
+T=32 jobs=161 hist 97 42 14 7 1 0 0 0
+cases=7 checks=108 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=0 pdl=0
+T=5 jobs=28 hist 19 6 3 0 0 0 0 0
+T=6 jobs=30 hist 15 12 3 0 0 0 0 0
+T=8 jobs=37 hist 18 13 4 2 0 0 0 0
+T=12 jobs=42 hist 13 13 8 7 1 0 0 0
+T=16 jobs=48 hist 10 14 13 7 2 1 1 0
+T=24 jobs=48 hist 2 6 11 14 7 4 2 2
+T=32 jobs=52 hist 4 6 5 4 10 8 9 6
+cases=7 checks=126 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=DFHUVWXYZ samples=7
+gapped=0 pdl=0
+T=5 jobs=8 hist 0 0 0 0 8 0 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+cases=7 checks=126 mismatches=0
+PASS warp
