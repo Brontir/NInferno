@@ -94,8 +94,9 @@ over D = 512. The attention scale is folded into `query_norm`. The router reads 
 after the attention update; the expert contract is in
 [`gemma4_moe.h`](../../include/ninferno/ops/gemma4_moe.h).
 
-The embedding table is stored pre-scaled by `sqrt(H)`. The head is tied to the embedding source
-but stored unscaled (Q6); logits are `softcap * tanh(z / softcap)`. The cap is monotonic, so
+The embedding table is stored pre-scaled by `sqrt(H)` by the official NVFP4 recipes, whose head, tied
+to the same source, is its own Q6 matrix. `gemma4_published` keeps one unscaled matrix for both and
+the rows are scaled as they are read (`embedding_scale_at_run_time`, decision 365). Logits are `softcap * tanh(z / softcap)`. The cap is monotonic, so
 callers that only take an argmax (verify, greedy acceptance) use the uncapped head.
 
 ## KV pools
@@ -290,7 +291,7 @@ Two readings of the published sources were ambiguous and are settled by an FP32 
 drafter run on the target's own residual stream, whose acceptance was highest with these choices:
 
 - The drafter embeds with the target's rows scaled by `sqrt(H)`: as stored where the conversion folded
-  the scale into the table, scaled after the gather where a GGUF's table is kept as published.
+  the scale into the table, scaled after the gather where the table is kept as published.
 - The sliding layers are causal inside the block; the full layer sees the whole block.
 
 The engine's round-by-round acceptance length matches that reference.
