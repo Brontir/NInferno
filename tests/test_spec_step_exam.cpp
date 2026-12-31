@@ -105,7 +105,7 @@ constexpr double kUnseenMeanLoss = 0.35, kUnseenWorstLoss = 4.8; // on a board l
 // Of kLaunches: how far the profiles' median may stand from it, and how near most of them lie.
 constexpr double kLaunchesDrift = 0.05, kLaunchesNear = 0.25;
 // Qwen4's mix on a Quadro GV100: rms over the cells, and one cell.
-constexpr double kMixOff = 12, kMixWorst = 26;
+constexpr double kMixOff = 6, kMixWorst = 14;
 
 // A file that was measured: what it holds, the rows of its drafters' heads, and the drafters.
 struct Model {
@@ -1317,12 +1317,11 @@ void exam_activations() {
            "exact keeps every matrix at 16 bits");
 }
 
-// Qwen4's hyper-connection mix on a Quadro GV100, whose kernels are the mix's own (DECISIONS 400):
-// the time of one, down and up, in ninferno_qwen4_hc_bench (tests/fixtures/round_cost/mix.json,
-// µs: 83 mixes in a row as a verify round has them), over 1 to 48 columns in five pairs of
-// formats. Five to eight columns are open: the law is a third short of them in every format, and
-// their up kernel keeps part of its sums on the stack (DECISIONS 402); they are judged once it
-// holds them.
+// Qwen4's hyper-connection mix on a Quadro GV100: the time of one, down and up, in
+// ninferno_qwen4_hc_bench (tests/fixtures/round_cost/mix.json, us: the 83 mixes of a round in a
+// row), over 1 to 48 columns in five pairs of formats. Up to eight columns it runs kernels of its
+// own (DECISIONS 400); above, linear() for each side and four small kernels beside them, which this
+// price does not count: said, not judged.
 void exam_mix() {
     const auto mix = [](const char* key, std::int64_t n, std::int64_t k, sp::MixPart part,
                         const nlohmann::json& pair, std::uint32_t board, int columns) {
@@ -1332,8 +1331,11 @@ void exam_mix() {
     };
     const auto bench = fixture("mix.json");
     const auto board = bench.at("board").get<std::uint32_t>();
-    double squares = 0, worst = 0, open = 0;
-    int judged = 0, left = 0;
+
+    struct Off {
+        double squares = 0, sum = 0, worst = 0;
+        int cells = 0;
+    } own, linear;
     for (const auto& pair : bench.at("pairs")) {
         for (std::size_t i = 0; i < bench.at("columns").size(); ++i) {
             const int columns = bench.at("columns")[i].get<int>();
@@ -1341,22 +1343,19 @@ void exam_mix() {
                 1e-3 * (mix("down", 260, 8192, sp::MixPart::Down, pair, board, columns) +
                         mix("up", 8192, 256, sp::MixPart::Up, pair, board, columns));
             const double off = 100 * (us / pair.at("us")[i].get<double>() - 1);
-            if (columns > 4 && columns <= 8) {
-                open += off;
-                ++left;
-                continue;
-            }
-            squares += off * off;
-            worst = std::abs(off) > std::abs(worst) ? off : worst;
-            ++judged;
+            Off& at          = columns <= 8 ? own : linear;
+            at.squares += off * off;
+            at.sum += off;
+            at.worst = std::abs(off) > std::abs(at.worst) ? off : at.worst;
+            ++at.cells;
         }
     }
-    const double rms = std::sqrt(squares / judged);
-    std::printf("Qwen4's mix on %s: %.1f %% off over %d cells, %.0f %% in the worst; five to eight "
-                "columns %.0f %% (open, 402)\n",
-                board_name(board).c_str(), rms, judged, worst, open / left);
-    expect(rms < kMixOff && std::abs(worst) < kMixWorst, "the price of Qwen4's mix");
-    expect(open / left < -kMixWorst, "the mix at five to eight columns: judge it with the others");
+    const double rms = std::sqrt(own.squares / own.cells);
+    std::printf(
+        "Qwen4's mix on %s: %.1f %% off over %d cells to eight columns, %.0f %% in the worst; "
+        "above, by its two matrices alone, %.0f %% in the mean\n",
+        board_name(board).c_str(), rms, own.cells, own.worst, linear.sum / linear.cells);
+    expect(rms < kMixOff && std::abs(own.worst) < kMixWorst, "the price of Qwen4's mix");
     // Another board's mix keeps the price of the calls of its shapes.
     const auto& pair = bench.at("pairs").front();
     expect(mix("down", 260, 8192, sp::MixPart::Down, pair, 0x2684, 4) ==
