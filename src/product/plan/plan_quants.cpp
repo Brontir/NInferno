@@ -639,6 +639,20 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                 } catch (const std::exception&) {}
             }
             if (fetch != nullptr) { bytes = gguf_restricted_bytes(d, bytes, *fetch); }
+            // Its state by the file's header, as another drafter's by its config.json. Estimated
+            // instead, Glimmer 1.5's gave eight requests on 16 GB twice the context a start has.
+            if (!out.state && fetch != nullptr && !d.repo.empty() &&
+                (d.kind == "dflash" || d.kind == "dflash2")) {
+                try {
+                    auto ask = *fetch;
+                    ask.include.clear();
+                    ask.quant       = d.gguf;
+                    ask.revision    = d.revision;
+                    const auto head = convert::fetch_gguf_header(d.repo, ask);
+                    out.state       = plan_drafter_state_of_config(
+                        convert::gguf_drafter_config(head.file, head.path), target_hidden);
+                } catch (const std::exception&) {} // the estimate stands
+            }
         } else if (!d.repo.empty() && fetch != nullptr) {
             const std::string spec = d.repo + (d.revision.empty() ? "" : "@" + d.revision);
             const bool dflash      = d.kind == "dflash" || d.kind == "dflash2";

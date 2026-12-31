@@ -8,6 +8,8 @@
 #include "artifact/formats.h"
 #include "convert/cache.h"
 #include "convert/drafters.h"
+#include "convert/ggml_quants.h"
+#include "convert_native/gguf_writer.h"
 #include "core/device_class.h"
 #include "core/weight_view.h"
 #include "product/choice/choice_constants.h"
@@ -2852,6 +2854,78 @@ void test_speculation_order() {
         const auto memory = pr::attached_drafter_memory(attached, listing, "qwen3_5_text", 5120, nullptr);
         check(memory.bytes == 600ULL << 20 && !memory.state,
               "the GGUF drafter file's size; the repository's not read offline");
+        // A GGUF drafter of another repository: its state by the file's header, not estimated.
+        {
+            namespace gg = ninferno::convert::ggml;
+            ninferno::convert::testing::GgufWriter w;
+            w.kv_str("general.architecture", "dflash");
+            for (const auto& [key, value] : std::initializer_list<std::pair<const char*, unsigned>>{
+                     {"embedding_length", 8},
+                     {"block_count", 2},
+                     {"attention.head_count", 2},
+                     {"attention.head_count_kv", 1},
+                     {"attention.key_length", 4},
+                     {"feed_forward_length", 8},
+                     {"context_length", 4096},
+                     {"attention.sliding_window", 512},
+                     {"block_size", 8}}) {
+                w.kv_u32(std::string("dflash.") + key, value);
+            }
+            w.kv_f32("dflash.attention.layer_norm_rms_epsilon", 1e-6F);
+            w.kv_arr_bool("dflash.attention.sliding_window_pattern", {true, false});
+            w.kv_arr_i32("dflash.target_layers", {1, 3, 5});
+            w.kv_u32("tokenizer.ggml.mask_token_id", 3);
+            w.kv_arr_str("tokenizer.ggml.tokens", {"a", "b", "c", "d"});
+            const auto tensor = [&](const std::string& name, std::uint64_t columns,
+                                    std::uint64_t rows) {
+                w.tensor(name + ".weight",
+                         rows == 1 ? std::vector<std::uint64_t>{columns}
+                                   : std::vector<std::uint64_t>{columns, rows},
+                         gg::F32, std::vector<std::uint8_t>(columns * rows * 4, 0));
+            };
+            tensor("fc", 24, 8);
+            tensor("enc.output_norm", 8, 1);
+            tensor("output_norm", 8, 1);
+            for (const std::string layer : {"blk.0.", "blk.1."}) {
+                for (const char* norm : {"attn_norm", "ffn_norm"}) { tensor(layer + norm, 8, 1); }
+                for (const char* norm : {"attn_q_norm", "attn_k_norm"}) {
+                    tensor(layer + norm, 4, 1);
+                }
+                for (const char* matrix :
+                     {"attn_q", "attn_output", "ffn_gate", "ffn_up", "ffn_down"}) {
+                    tensor(layer + matrix, 8, 8);
+                }
+                for (const char* matrix : {"attn_k", "attn_v"}) { tensor(layer + matrix, 8, 4); }
+            }
+            const auto bytes = w.finish();
+            const auto cache =
+                std::filesystem::temp_directory_path() / "ninferno_plan_gguf_drafter";
+            const auto commit = std::string(40, 'a');
+            const auto files  = cache / "models--maker--Drafts-GGUF" / "snapshots" / commit;
+            std::filesystem::remove_all(cache);
+            std::filesystem::create_directories(files);
+            std::ofstream(files / "dflash-Model-Q4_K.gguf", std::ios::binary)
+                .write(reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<std::streamsize>(bytes.size()));
+            pr::SpeculationSubject apart;
+            ninferno::spec::DrafterDecl file;
+            file.name               = "dflash";
+            file.kind               = "dflash";
+            file.repo               = "maker/Drafts-GGUF";
+            file.revision           = commit;
+            file.gguf               = "dflash-Model-Q4_K";
+            apart.attached_drafters = {file};
+            ninferno::convert::FetchOptions fetch;
+            fetch.cache      = cache;
+            fetch.cache_only = true;
+            const auto state =
+                pr::attached_drafter_memory(apart, {}, "dense_decoder", 8, &fetch).state;
+            check(state && state->local_layers == 1 && state->full_layers == 1 &&
+                      state->window == 512 && state->kv_heads == 1 && state->head_dim == 4 &&
+                      state->feature_rows == 24 && !state->dflash2,
+                  "a GGUF drafter's state is read from its header");
+            std::filesystem::remove_all(cache);
+        }
         // Converted here: counted from the file the subject's speculation names (its three
         // tensors), whatever the registry declares.
         const ninferno::test::artifact_fixture::Fixture converted;
