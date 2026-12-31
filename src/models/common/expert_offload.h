@@ -61,10 +61,12 @@ struct CpuExpertKind {
     std::string_view absent;
 };
 
-// The cache over `layers` (their banks bound at ExpertOffloadLoad::residency), logged; null without
-// the offload.
+// The cache over `layers` (their banks bound at ExpertOffloadLoad::residency), of which the last
+// `keys_only` compute no experts in a prompt's call (ExpertCache), logged; null without the
+// offload.
 [[nodiscard]] std::unique_ptr<ExpertCache>
-make_expert_cache(std::vector<ops::MoeWeights*> layers, const ExpertOffloadLoad& offload,
-                  const artifact::MaterializedArtifact& backing, const CpuExpertKind& kind = {});
+make_expert_cache(std::vector<ops::MoeWeights*> layers, std::size_t keys_only,
+                  const ExpertOffloadLoad& offload, const artifact::MaterializedArtifact& backing,
+                  const CpuExpertKind& kind = {});
 
 } // namespace ninferno::models

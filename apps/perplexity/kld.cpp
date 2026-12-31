@@ -185,6 +185,14 @@ double position_kld(std::span<const float> p, std::span<const float> q) {
     return std::max(0.0, kld);
 }
 
+double token_gap(std::span<const TokenId> listed, std::span<const float> p, TokenId liked) {
+    const auto at = std::find(listed.begin(), listed.end(), liked);
+    if (at != listed.end()) { return p.front() - p[static_cast<std::size_t>(at - listed.begin())]; }
+    // The slots past a short list are empty: -inf.
+    const auto last = std::find_if(p.rbegin(), p.rend(), [](float x) { return std::isfinite(x); });
+    return last == p.rend() ? 0.0 : p.front() - *last;
+}
+
 void KldAggregate::add(double position, bool same_top1, double reference_logprob, double logprob) {
     kld.push_back(position);
     top1_same += same_top1 ? 1 : 0;
@@ -195,6 +203,7 @@ void KldAggregate::add(double position, bool same_top1, double reference_logprob
 void KldAggregate::add(const KldAggregate& other) {
     kld.insert(kld.end(), other.kld.begin(), other.kld.end());
     top1_same += other.top1_same;
+    worst.add(other.worst);
     reference_nll += other.reference_nll;
     nll += other.nll;
 }

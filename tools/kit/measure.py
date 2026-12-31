@@ -45,7 +45,7 @@ import gpu  # noqa: E402
 import validate  # noqa: E402
 
 KIT_VERSION = "3"
-SCHEMA = "ninferno-user-run/1.4"
+SCHEMA = "ninferno-user-run/1.5"
 HAYSTACK = ROOT / "examples/cli/messages/long_niah_256k.json"  # perf_matrix.py's long text
 QUESTION = "\n\nSummarize the text above in detail, section by section."
 START_TIMEOUT_S = 900
@@ -1192,7 +1192,7 @@ def switch_factors(serve, model, args, progress, smi_id, workdir, wddm):
 KLD_CORPUS = ROOT / "eval/corpora/perplexity-1m/manifest.json"
 KLD_SWITCHES = (("kv", "int8"), ("kv", "fp8"), ("kv", "k8v4"), ("kv", "nvfp4"), ("activations", "fast"))
 KLD_CONTEXT, KLD_STRIDE = 4096, 2048
-KLD_COST_S = 1800  # six scorings of the quick corpus, generous on a slow card
+KLD_COST_S = 2100  # seven scorings of the quick corpus, generous on a slow card
 
 
 def perplexity(ppl, artifact, kv, activations, device, out_dir, kld_out=None, kld=None):
@@ -1222,6 +1222,15 @@ def plan_term(serve, model, device, axis, kv, activations):
     return {k: term.get(k) for k in ("value", "kld", "measured", "transferred", "evidence", "source")}
 
 
+def start_pair(serve, model, device):
+    """The KV format and the activations a default start of this model pairs on this card, where it
+    switches both: no term above scores them together. None otherwise, or without a plan."""
+    plan, _ = plan_json(serve, model, run_flags(model, device))
+    chosen = ((plan or {}).get("choice") or {}).get("chosen") or {}
+    kv, activations = chosen.get("kv"), chosen.get("activations")
+    return (kv, activations) if kv and kv != "bf16" and activations == "fast" else None
+
+
 def kld_run(serve, ppl, model, device, workdir):
     run = {"id": model["id"], "repo": model["repo"], "quant": model["quant"], "mode": "kld",
            "reference": {"activations": "exact", "kv": "bf16", "state": "f32", "context": KLD_CONTEXT,
@@ -1238,19 +1247,25 @@ def kld_run(serve, ppl, model, device, workdir):
         corpus = ref.get("corpus") or {}
         run["reference"]["corpus"] = f"{corpus.get('id')}/{corpus.get('mode')}"
         run["reference"]["perplexity"] = (ref.get("overall") or {}).get("perplexity")
-        for axis, value in KLD_SWITCHES:
-            kv, activations = (value, "exact") if axis == "kv" else ("bf16", value)
-            term = {"axis": axis, "value": value, "plan": plan_term(serve, model, device, axis, kv, activations)}
+        pair = start_pair(serve, model, device)
+        for axis, value in KLD_SWITCHES + ((("pair", pair),) if pair else ()):
+            if axis == "pair":
+                (kv, activations), term = value, {"axis": axis, "value": "+".join(value), "plan": {}}
+            else:
+                kv, activations = (value, "exact") if axis == "kv" else ("bf16", value)
+                term = {"axis": axis, "value": value,
+                        "plan": plan_term(serve, model, device, axis, kv, activations)}
             run["terms"].append(term)
             try:
                 rep = perplexity(ppl, artifact, kv, activations, device,
-                                 workdir / f"{model['id']}.kld.{axis}.{value}", kld=reference)
+                                 workdir / f"{model['id']}.kld.{axis}.{term['value']}", kld=reference)
                 k = (rep.get("kld") or {}).get("overall") or {}
                 term.update({"kld": k.get("mean_kld"), "top1": k.get("top1_agreement"),
-                             "p99_kld": k.get("p99_kld"),
+                             "p99_kld": k.get("p99_kld"), "worst_token": k.get("worst_token"),
                              "perplexity": (rep.get("overall") or {}).get("perplexity")})
-                print(f"    {axis} {value}: KLD {term['kld']}, top-1 {term['top1']} (plan "
-                      f"{term['plan'].get('kld')})", flush=True)
+                print(f"    {axis} {term['value']}: KLD {term['kld']}, top-1 {term['top1']} (plan "
+                      f"{term['plan'].get('kld')}), worst token "
+                      f"{(term['worst_token'] or {}).get('nats')} nats", flush=True)
             except Exception as e:  # noqa: BLE001 - the next switch goes on
                 term["error"] = scrub(e)
     except Exception as e:  # noqa: BLE001

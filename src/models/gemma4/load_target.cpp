@@ -449,7 +449,7 @@ std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceCont
         }
         // The CPU experts (ops/host_moe) compute SwiGLU; Gemma 4's experts are GeGLU (tanh).
         model->expert_cache_ =
-            make_expert_cache(std::move(layers), offload, model->backing_->materialized,
+            make_expert_cache(std::move(layers), 0, offload, model->backing_->materialized,
                               {.absent = "Gemma 4's GeGLU"});
     }
     return model;

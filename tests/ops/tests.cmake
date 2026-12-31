@@ -76,7 +76,7 @@ ninferno_add_op_test(ninferno_moe_route_test
 # independent, so ctest -j spreads them. ninferno_moe_test keeps its name for the layers.
 ninferno_add_op_test(ninferno_moe_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_moe.cpp"
-  LIBRARIES ninferno_ops ninferno::json
+  LIBRARIES ninferno_ops ninferno_model_common ninferno::json
   NO_DEFAULT_TEST)
 add_test(NAME ninferno_moe_test COMMAND ninferno_moe_test --part layers)
 ninferno_label_tests(ninferno_moe_test LABELS gpu slow)
@@ -99,8 +99,11 @@ ninferno_label_tests(ninferno_moe_streams_test LABELS gpu)
 # Experts whose gates and ups are two banks of two formats (MoeWeights::up).
 add_test(NAME ninferno_moe_halves_test COMMAND ninferno_moe_test --part halves)
 ninferno_label_tests(ninferno_moe_halves_test LABELS gpu)
+# The copies a prompt's call starts for the next layer, in the experts' cache (#2359).
+add_test(NAME ninferno_moe_cache_test COMMAND ninferno_moe_test --part cache)
+ninferno_label_tests(ninferno_moe_cache_test LABELS gpu)
 list(APPEND ninferno_moe_runs ninferno_moe_mx8_test ninferno_moe_int8_test ninferno_moe_streams_test
-  ninferno_moe_halves_test)
+  ninferno_moe_halves_test ninferno_moe_cache_test)
 set_tests_properties(${ninferno_moe_runs} PROPERTIES SKIP_RETURN_CODE 77)
 
 ninferno_add_op_test(ninferno_linear_topk_test
