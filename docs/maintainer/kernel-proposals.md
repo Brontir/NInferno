@@ -2656,6 +2656,77 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
   over 30 S4 calls per graph at T3,4,7,8. Four matched groups in
   B/A/A/B order. No whole-request speed claim.
 
+### Single-tile Q8 HC up for a short fast call
+
+- **Regime.** AP, the rank-256 hyper-connection mix of a Qwen4 35B-A3B
+  layer, Combine entry, RowSplit Q8 up on the int8 form. Test H2048 and
+  T1 through T16. Rank 320, a separate inject projection, the invariant
+  route and the BF16 kernels use other paths.
+- **Law.** A 2048-channel mix has only 32 CTAs of 16 warps. Even if each
+  lands on a distinct SM, a 128-SM board can use at most one quarter of
+  its SMs. A lane asks for two rows of eight codes and their scales in
+  each of eight steps. The row scales occupy 16 bytes a row, yet take
+  sixteen scalar loads for the two rows, eight shared writes by one lane
+  in four and eight shared reads. The final cross-stream sum is between
+  lanes 16 apart in the same warp, but takes a second CTA barrier.
+- **Variant.** One tile, both scale vectors in registers, the same IMMA
+  products, high/low code correction and FP32 accumulation order. Compare
+  the shared epilogue, a warp exchange and tiles of 16, 8 and 4 warps.
+  Keep the reduce work inside the CTA wherever it fits. If reduction
+  becomes a separate launch, include that launch in the comparison.
+  Retain the current down grid, cut and PDL dependency.
+- **Forecast before timing.** Cutting the scale loads 16 to 2 and removing
+  their shared round trip should save 5–12% on a narrow call. Shorter
+  blocks expose 64 or 128 independent CTAs, for a combined 12–30% gain
+  at 82–170 SMs. Losing half or more of the L2 reuse of the reduction can
+  erase the gain at T3–4. A separate reduction can cost a launch.
+- **Acceptance.** Measure a forced production control for each width,
+  randomized reversed pairs, cold independent layers and warm replay.
+  Keep bitwise equality of the residual, mixed BF16 and any inject
+  output. Include controls on both sides of any narrower rule and report
+  all losses. Require at least 1.05× over the faster existing valid
+  control on the switched cases on multiple devices and check a fresh
+  sample before proposing dispatch. No inference speed claim.
+- **Refutation.** The first replay on real Q8 weights (seed 921367)
+  rejected the broad form. T2 with four warps on RTX 5090 was 1.294×
+  in isolation but 0.879× when launched under the preceding mix's tail.
+  On RTX 3090 two tiles per call overfilled the board and T16 fell to
+  0.933× in isolation.
+- **Before independent replay.** One tile of up, no early launches.
+  Stage all eight columns of codes in four warps. If up also reduces
+  down's partials, use at least four warps per live column, rounded
+  up to a power of two. Retain the shared epilogue. Do not send more
+  than two of the smallest CTAs to an SM. Require aligned rank-256
+  Q8 rows and the Combine entry. Predict at least a 5% median gain on
+  affected isolated up calls and a positive median on chained mixes
+  against the faster production control. Repeat all widths 1 to 16
+  with seed 286951. Check the full down, reduce and up sequence for
+  identical bytes on the changed and unchanged routes.
+- **Confirmation.** Seed 286951. For the changed Up cases, 1.1120×
+  median over the faster control across 32 runs, 27 at least 1.05×,
+  minimum 1.0430×. The complete mixes reached 1.0599× median,
+  minimum 1.0162×. Replayed 83 distinct addresses, cycling eight
+  pairs of Qwen4 35B-A3B weights with generated block outputs. Compared
+  residual, inject and mixed bytes, including unchanged widths 9–16.
+## Place the heat cache's admitted misses in parallel
+
+- Regime: offloaded MoE in decode and verification, with a partially held cache, admission and no CPU split. Decision 344 ranks slots by decaying heat. A call whose experts are all held takes the early return.
+- Law: one thread still scans N routed experts, insertion-sorts M misses in as many as M(M-1)/2 shifts and chooses M destinations. A lane per miss needs N shared comparisons and one destination. The separate slot ranking costs up to S comparisons per thread for S slots fitting a CTA, and more for larger caches.
+- Variant: rank misses by descending assignment count then increasing expert ID. Pair each with the same rank in the existing cold list, staging any excess in order. Keep the CPU split, heat, prefetch semantics, shared storage and all pointer formats.
+- Prediction (frozen 2026-12-31): 1.15 to 1.6 times as fast in planner replays of 32 and 64 assignments at about one third or half held, with less gain for eight assignments. The PCIe transfer itself should be unchanged.
+- Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
+- A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
+
+## Rank the heat cache's slots with ordered comparison ranges
+
+- Regime: offload admission, a partial cache with at least one miss. This is the slot ranking of decision 344, independent of how misses get their destinations. The planner already publishes the heat array with empty slots below all residents and protected slots at positive infinity.
+- Law: for S slots, a thread scans S values up to ceil(S/256) times. Every comparison tests heat and the slot index for ties. For a slot numbered s, compare inclusively before s and strictly after s. In a group of contiguous targets, only that group's own small tile needs explicit tie handling. The hot path does no global reads in this loop.
+- Controls: upstream after decision 344 and the parallel miss placement of #2375, against the faster of the two per graph. Try direct floating-point comparison with earlier or later ties, uniform tiles, and redistribution of spare lanes when fewer than 256 slots fit. No new storage or persistent state. Test exactness with an independent host stable sort, both signs of zero, empty and protected slots, rescaling, payload and plane holes.
+- Prediction (2026-12-31, frozen before implementing or timing): with at least one warp of slots per CTA warp (S >= 256), removing most tie checks and unrolling the uniform range gives 1.10 to 1.40 times faster planning for 8, 32 and 64 assignments. S < 128 leaves little work to remove and may lose. At full hits the planner should stay within 2%. No change expected to transfers or model arithmetic.
+- Acceptance: at least 1.05 times as fast by geometric mean of paired graph ratios on S >= 256 for each assignment width on each of two GPUs, identical state and bytes. Also measure S < 256 and all-hit controls. Prefer an unguarded candidate only if both groups reach parity on each GPU within 2%. Otherwise keep the original short loop and retest a geometry-only dispatch. Any implementation chosen by screening requires a new seed with independent slot sizes and a production integration check. Report slow cases alongside wins. No end-to-end inference claim.
+
+- A/B for slot ranking on RTX 2070, RTX 3070, RTX 3090, RTX 4090 and RTX 5090. At 256 or more slots, 8, 32 and 64 assignments, the planner ran 1.1974–1.8872× as fast by device and width. 165/165 graphs cleared 5% against the faster of #2358 and #2375. Below 256 slots the aggregate was 1.0868×, worst 0.9510× on RTX 5090, 8 assignments and 17 slots (4.522 → 4.752 µs). Full hits were 0.9994× on this holdout. A Turing screen showed a full-hit regression in a combined binary. With the production translation unit in separate processes the all-hit planner and stage groups were 1.0004–1.0008× against #2375. An independent stable sort checked routing and the copied bytes. No transfer or model timing.
+
 ### AF. MoE expert offload: miss staging, a device CLOCK cache, CPU experts (PR #1568): built before its entry
 - **Regime.** Generic MoE (`moe.cpp`) of a model whose routed experts do not fit the Device
   (Qwen4-35B-A3B UD-Q4_K_M, 19.7 GiB of experts, on 12 GB cards; UD-IQ3_XXS, 13.6 GiB, on 24-32
@@ -5863,6 +5934,130 @@ This retains the selector's existing price for GGML preparation.
   1.118×. RTX 4090 gave 5908.55 to 5617.59 µs, 1.052×. Independent
   live steps measured 1.035× and 1.024×. Smaller groups can gain
   little or lose slightly. There is no change to the native path.
+### One K step at a time in grouped IQ3_S GateUp
+
+- **Regime.** A16 grouped register MMA, GateUp only, 16 rows per
+  CTA, eight K warps, one eight-slot job, K a multiple of 2048.
+  The Qwen4-35B-A3B UD-IQ3_XXS GGUF e1bd2361e113 has IQ3_S in
+  both routed projections of layers 8 through 39. In exact mode
+  the invariant profile selects schedule 0 through T272 for
+  E256 top-8 H2048 F512. R8 rounds use another kernel.
+- **Counted work.** A complete slab gives each warp two K steps.
+  Each lane decodes two projections of two rows with eight groups
+  per step, 64 sign applications in all. There are 512 grid words
+  per CTA or two per lane. Compare staging pairs of exact BF16 or
+  FP16 words once to converting every lookup. This saves two
+  permutations and two packed subtractions per lookup but doubles
+  the table traffic. Also test a compact biased grid like the
+  existing IQ3_S Down. Expand a sign nibble to four byte masks
+  with one multiply and a sign-extending permutation. Combining
+  the grid with bits 1 through 6 of those masks changes a biased
+  magnitude 64+m to 64-m when m is odd in [1,15] and its sign is negative.
+- **Before timing.** Test each against today's full GateUp on
+  e06a7eb41. Also test the shared IQ3 GateUp slab without a new
+  decoder, and the compact Down decoder alone. Predict 1.08–1.25×
+  for complete slabs with a spread epilogue, preserving warp 0,
+  +1 through +7 in that order. The compact masks may add 0–6%.
+  The larger table may lose up to 10% to bank conflicts.
+- **Acceptance.** Compare all bytes including relocated experts,
+  check guards and sample scalar FP64 products. Require at least
+  1.05× geometric mean against the current dispatch on each of
+  two boards over the primary T1,2,4,8,12,16,24,32 at the spread
+  of the model. Include repeated, scattered and wider controls,
+  real IQ3_S projections and a fresh independent replay
+  before changing production. Report losses. A decoder alone
+  needs a repeatable advantage relative to the same slab with
+  the existing decoder to justify extra code. No serving claim.
+- **Before independent replay.** Seed 69157 chose the compact
+  sign implementation already used on Down, shared with GateUp
+  by scaling the loader to the CTA width. At the primary spreads,
+  the full slab with these signs measured 1.528× on RTX 3090 and
+  1.248× on RTX 4090, versus 1.376× and 1.238× with the original
+  decoder. Test unchanged eligibility on seed 47561. Include
+  real K2048 F512 and generated K4096 F384, widths through 272,
+  resident and relocated pointers, scatter, repeated and synthetic
+  model-like spreads. On each board require 1.05× geometric mean
+  of the eight primary widths over the existing dispatch. Compare
+  the new slab with the existing decoder as an ablation.
+- **Refutation.** With a full pair live the sm_120a compiler
+  reported 136 spill bytes per thread in each direction. With
+  repeated experts RTX 5090 reached only 0.896×, 0.808× worst
+  case. Ampere and Ada did not have these spills.
+- **Second prediction.** Reducing the launch bound, moving a
+  load past a product, a warp fence and a single-step loop were
+  compared on seed 41783. One step at a time kept the register
+  target of two CTAs without spills. The eight resident widths
+  reached 1.387× on RTX 5090 and 1.273× on RTX 4090. Expect
+  1.10–1.40× on a new set of inputs. Use only one K step on
+  every native BF16 build. Keep the two-step IQ3_XXS entry.
+  Retain the full slab requirement and the same gates and test
+  matrix for seed 31027. Report all losses, including controls.
+- **Result.** Seed 31027. Boards tested were RTX 3080, RTX 3090, RTX 4080 SUPER, RTX 4090, RTX 5090.
+  On the primary widths with the real weight pair and generated
+  expert assignments the single-step variant achieved 1.3854×, 80/80 at least 1.05×, 0 slower.
+  Across all three patterns and widths up to 272, 1.3267×, 420/420 at least 1.05×, 0 slower
+  with those weights. Including generated K4096 F384, 1.2739×, 837/840 at least 1.05×, 0 slower.
+  The minimum, 1.0410×, was K4096 F384 on RTX 5090 with the
+  same experts for all 272 tokens and resident pointers.
+  Compared all output bytes on 792 launches per device and checked
+  selected outputs against scalar FP64 products. Routed
+  both resident banks and relocated pointers in device memory.
+  The measurement covers GateUp alone.
+
+### Process complete paired slabs on the split-K IQ3_XXS A16 gate
+
+- **Regime.** Qwen4 35B A3B UD-IQ3_XXS, exact mode, grouped A16
+  GateUp, 16 rows and eight warps along K, one subtile. H=2048
+  gives 16 K steps of 128, two per warp. The current grouped GEMM
+  tests partial rows, partial K steps, alternating loads and the
+  run-time subtile divisor. The short Down path works on one K
+  warp and is not applicable.
+- **Law.** A complete slab covers 8 × 2 × 128 weights per row.
+  Issue both steps before either is consumed, keep the same MMA
+  accumulation and remove the partial-case guards. Each of the 8
+  warps produces 2 × 4 × 32 FP32 values. The last 7 currently store
+  these in shared memory and only the first warp adds and projects
+  all columns. Test redistributing the final reads and activation to
+  one warp per pair of live columns. A stride of 33 places the four
+  values of each 8-lane row group on distinct shared banks. Retain
+  the order warp 0, then +warp 1 through +warp 7. Reuse BB's direct
+  masks as a separate control, with one table word per thread.
+- **Prediction before timing.** Expect 1.08–1.25× from guaranteed
+  complete slabs and direct masks, with an additional 0.96–1.12×
+  from spreading the final reduction. Test both separately and
+  together. A paired full-K slab can increase register demand. Gate
+  on no byte mismatches with the exact production kernel, selected
+  scalar reference outputs and a geometric mean of 1.05× on two
+  devices over all primary scatter T=2,4,8,12,16,24,32. Check
+  concentrated routing and other eligible shapes before merging.
+  Do not change any route or the ordered reduction.
+- **Measured.** The combined kernel exceeded the prediction on some
+  cards. At K=2048, F=512, 256 experts, top 8, use Qwen4 35B A3B
+  UD-IQ3_XXS block 0 gate and up weights, fragment order. Activations
+  and assignments are synthetic. Stock is the selected 1×8 split-K
+  A16 `moe_gemm_kernel` at e06a7eb41. For each primary T above, take
+  the median of 11 paired ABBA/BAAB CUDA Graph event samples, then
+  the geometric mean across T. Ratios use the paired samples.
+  The minimum is over all 360 confirmation groups per GPU.
+
+  | GPU | Stock µs | Combined µs | Speedup | Minimum |
+  |---|---:|---:|---:|---:|
+  | RTX 3090 | 142.19 | 82.94 | 1.716× | 1.381× |
+  | RTX 4080S | 115.63 | 81.54 | 1.418× | 1.261× |
+  | RTX 4090 | 76.67 | 61.15 | 1.254× | 1.115× |
+  | RTX 5090 | 55.23 | 42.36 | 1.304× | 1.098× |
+
+  A new seed covered both weight orders and direct and relocated
+  banks, scattered, repeated and 48-expert routing, T=1–64 and a
+  second synthetic shape K=4096, F=384. Checks through T=257 include
+  sparse expert IDs. Across 4 GPUs, 11,568 byte comparisons of
+  baseline and alternatives passed, with sampled FP64 reference
+  checks. The reduction stores 8,448 instead of 7,168 shared bytes.
+  On sm_120a the new kernels spilled 8–16 bytes each way. Only
+  complete one-subtile jobs on this A16 schedule are eligible.
+  These measurements cover the kernel only.
+- **Served (DECISIONS 371, 372).** Qwen4 35B UD-IQ3_XXS, `--activations exact`, both formats together: four chats +4.6% on RTX 5090, +5.7% on RTX 4090, +8.6% on RTX 3090; one chat +3.8, +3.5 and +4.6%.
+
 ### BB. Factor the grouped IQ3_XXS operand table into magnitudes and signs
 
 - **Regime.** Qwen4 35B UD-IQ2_XXS on RTX 4060 Ti, T=24. Eight
@@ -7379,3 +7574,37 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
+
+## Pack the Q8 up projection of Qwen4's invariant hyper-connection mix
+
+- Regime. The four-stream, rank-256 mix on native BF16 tensor cores without dependent launches.
+  A trace with Qwen4 35B UD-IQ3_XXS, four exact chats with drafts on an RTX 4090, gave 5.2 %
+  of the round to this Up projection. Its weights are Q8, unlike the BF16 packet of #2378.
+- Law. A warp takes sixteen rows of eight groups. At each group four lanes of a row issue
+  two loads of sixteen code bytes and read the group's scale again. Each thread requests
+  sixteen separate scales across its two rows and stages its BF16 activation in two planes.
+  A single aligned read of eight scales per row replaces those requests. Put both halves of
+  a four-value activation in one vector and share four-channel residual packets in a warp.
+  Measure changing the weight issue order and packing signed bytes by exact BF16 arithmetic
+  independently. Keep each product, the order over K, scales and the final reduction.
+- Prediction before timing. A gain of 20 to 30 percent over the selected Up kernel at
+  9 to 16 columns, at least five percent at 3 to 8. Require a median of at least five percent
+  over the fastest of existing MMA, SIMT and wide controls per admitted width band per GPU
+  in an independent run. Check each BF16 bit and tail guards against native MMA, verify
+  represented operands against FP64, and rerun with the paired Down of #2386. Include warm
+  and rotating weights, negative cases and the original bucket boundaries.
+- Measured on 628078d14 with the eight attention and FFN Up weights and norms of blocks
+  0, 1, 20 and 39 from Qwen4 35B-A3B UD-IQ3_XXS and generated activations, H 2048.
+  For each width 3 through 16 and each of repeated or rotating addresses take the median
+  of 20 graph trials. Median stock time divided by candidate time per cell at 9 to 16
+  was 1.597 on RTX 3090 and 1.238 on RTX 4090. Against the fastest control per cell,
+  including extra MMA tiles, the median ratios at 3 to 4, 5 to 8 and 9 to 16 were
+  1.183, 1.533 and 1.560 on 3090 and 1.106, 1.249 and 1.238 on 4090. Every band passed.
+  The warm 4090 at 3 columns gained only 1.7 % over the fastest control. With paired
+  Down unchanged, 83 Down and Up pairs at distinct addresses gained 23.6 % and 9.4 %
+  respectively. Repeating one address on 4090 at 3 columns lost 1.7 % for the pair.
+  All candidate outputs matched stock MMA bytes. These are isolated projection timings.
+- Boundary check with generated weights, H 512 to 4608. Of the 112 admitted width, cache
+  and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
+  control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
+  4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.

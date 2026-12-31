@@ -916,33 +916,48 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
         out.choice.why_code = "expert_offload_not_run";
         return out;
     }
-    out.choice          = choice::choose(model, card, out.quant, allowed, p, out.task, cached);
+    const auto pages = [](const choice::OwnContext& held) {
+        return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
+    };
     // Shorter sliding rings buy context and a drafter (DECISIONS 294), not a wider KV codec or
     // prompt chunk: with the drafter it has, the choice is made again among the candidates that
     // keep whole rings, then kPlanRingPages, then a page less at a time while that is more than
     // the first choice kept, and the first that reaches as far stands. Below kPlanRingPages at the
     // chunk it has: a narrower one costs prompts more there than a page or two is worth.
-    const auto pages = [](const choice::OwnContext& held) {
-        return held.ring_pages != 0 ? held.ring_pages : std::numeric_limits<std::uint32_t>::max();
+    const auto choose_with = [&](const choice::Pins& asked) {
+        choice::Choice taken =
+            choice::choose(model, card, out.quant, allowed, asked, out.task, cached);
+        for (std::uint32_t floor = std::numeric_limits<std::uint32_t>::max(); taken.chosen;
+             floor               = std::min(floor - 1U, runtime::kPlanRingPages)) {
+            const choice::Candidate first = taken.scored[*taken.chosen].candidate;
+            const choice::OwnContext held = cached(first);
+            if (pages(held) >= floor) { break; }
+            choice::Pins same = asked;
+            if (!model.drafters.empty()) { same.drafter = first.drafter; }
+            if (floor < runtime::kPlanRingPages) { same.chunk = first.chunk; }
+            choice::Choice again = choice::choose(
+                model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
+                    const choice::OwnContext v = cached(c);
+                    return pages(v) >= floor ? v : choice::OwnContext{};
+                });
+            if (!again.chosen) { continue; }
+            const choice::OwnContext v = cached(again.scored[*again.chosen].candidate);
+            if (pages(v) >= floor && v.reach() >= held.reach()) {
+                taken = std::move(again);
+                break;
+            }
+        }
+        return taken;
     };
-    for (std::uint32_t floor = std::numeric_limits<std::uint32_t>::max(); out.choice.chosen;
-         floor               = std::min(floor - 1U, runtime::kPlanRingPages)) {
-        const choice::Candidate first = out.choice.scored[*out.choice.chosen].candidate;
-        const choice::OwnContext held = cached(first);
-        if (pages(held) >= floor) { break; }
-        choice::Pins same = p;
-        if (!model.drafters.empty()) { same.drafter = first.drafter; }
-        if (floor < runtime::kPlanRingPages) { same.chunk = first.chunk; }
-        choice::Choice again = choice::choose(
-            model, card, out.quant, allowed, same, out.task, [&](const choice::Candidate& c) {
-                const choice::OwnContext v = cached(c);
-                return pages(v) >= floor ? v : choice::OwnContext{};
-            });
-        if (!again.chosen) { continue; }
-        const choice::OwnContext v = cached(again.scored[*again.chosen].candidate);
-        if (pages(v) >= floor && v.reach() >= held.reach()) {
-            out.choice = std::move(again);
-            break;
+    out.choice = choose_with(p);
+    if (out.choice.chosen && inputs.ask.automatic) {
+        const choice::Candidate& drafted = out.choice.scored[*out.choice.chosen].candidate;
+        if (drafted.drafter != 0) {
+            choice::Pins bare      = p;
+            bare.drafter           = 0;
+            bare.activations       = drafted.activations;
+            choice::Choice without = choose_with(bare);
+            if (without.chosen) { out.plain = std::move(without); }
         }
     }
     out.drafters       = std::move(axis.served);
@@ -1245,6 +1260,7 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // memory and its context, not of the family's automatic codec the choice did not take.
     DryRunInputs inputs      = inputs_at_choice(asked, served, pins);
     const EngineOptions& was = asked.options;
+    if (inputs.ask.automatic) { inputs.ask.plain = axes.plain; }
     // The start resolves its drafter in the activation mode the choice took.
     std::optional<SpeculationSubject> at_mode;
     if (axes.activations && *axes.activations != was.activations) {
@@ -1285,7 +1301,11 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
                               served.drafters[option - 1].engine.draft_tokens ==
                                   planned.speculation.engine.draft_tokens);
     if (!drafter) { return storages_differ ? plan_model(facts, inputs) : planned; }
-    if (*drafter == serving && same_config && !storages_differ) { return planned; }
+    // Weighed against plain decode at the drafter's own axes: once more at plain decode's.
+    const bool plain_differs = plain_axes_differ(inputs.options, inputs.ask.plain);
+    if (*drafter == serving && same_config && !storages_differ && !plain_differs) {
+        return planned;
+    }
     // Planned again at the choice's drafter (its mode pinned: the profile's own pick at other
     // storages may be another) and the choice's storages.
     DryRunInputs again = inputs;
@@ -1311,26 +1331,32 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
 StartAxes start_axes(const ServedChoice& served, const ChoicePins& pins) {
     StartAxes out;
     if (!served.choice.chosen) { return out; }
-    const choice::Scored& s = served.choice.scored[*served.choice.chosen];
-    const auto has          = [&](choice::Axis axis) {
-        return std::any_of(s.accuracy.terms.begin(), s.accuracy.terms.end(),
-                                    [axis](const choice::Term& t) { return t.axis == axis; });
-    };
-    if (!pins.kv) { out.kv = s.candidate.kv; }
-    if (!pins.activations) { out.activations = s.candidate.activations; }
-    if (!pins.state && has(choice::Axis::State)) { out.state = s.candidate.state; }
-    if (!pins.ring && has(choice::Axis::Ring)) { out.ring = s.candidate.ring; }
-    if (!pins.chunk) {
-        out.chunk          = s.candidate.chunk;
-        out.chunk_by_speed = served.choice.chunk_by_speed;
-        if (s.candidate.chunk < choice::kDefaultChunk) {
-            out.chunk_narrowed_from = choice::kDefaultChunk;
+    // The storages and the chunk `taken` chose, where the user left them automatic.
+    const auto lay_out = [&](const choice::Choice& taken, auto& to) {
+        const choice::Scored& s = taken.scored[*taken.chosen];
+        const auto has          = [&](choice::Axis axis) {
+            return std::any_of(s.accuracy.terms.begin(), s.accuracy.terms.end(),
+                                        [axis](const choice::Term& t) { return t.axis == axis; });
+        };
+        if (!pins.kv) { to.kv = s.candidate.kv; }
+        if (!pins.state && has(choice::Axis::State)) { to.state = s.candidate.state; }
+        if (!pins.ring && has(choice::Axis::Ring)) { to.ring = s.candidate.ring; }
+        if (!pins.chunk) {
+            to.chunk          = s.candidate.chunk;
+            to.chunk_by_speed = taken.chunk_by_speed;
+            if (s.candidate.chunk < choice::kDefaultChunk) {
+                to.chunk_narrowed_from = choice::kDefaultChunk;
+            }
         }
-    }
+    };
+    lay_out(served.choice, out);
+    const choice::Scored& s = served.choice.scored[*served.choice.chosen];
+    if (!pins.activations) { out.activations = s.candidate.activations; }
     if (!served.drafters.empty()) {
         out.drafter = s.candidate.drafter == 0 ? spec::Mode::None
                                                : served.drafters[s.candidate.drafter - 1].menu.mode;
     }
+    if (served.plain) { lay_out(*served.plain, out.plain.emplace()); }
     return out;
 }
 

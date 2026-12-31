@@ -3,6 +3,7 @@
 #include "core/device_identity.h"
 #include "ninferno/types.h"
 #include "product/logging/logging.h"
+#include "product/plan/plan_speculation.h"
 #include "spec/profile.h"
 #include "serve/request.h"
 
@@ -176,6 +177,9 @@ struct ServeOptions {
     // The configuration choice's speculation mode (product::StartAxes::drafter) for --spec auto:
     // the profile chosen again for it (product::subject_of_mode). nullopt: the profile's own.
     std::optional<spec::Mode> speculation_mode;
+    // What plain decode runs where the start puts it in that drafter's place
+    // (product::StartAxes::plain).
+    std::optional<product::PlainAxes> plain_axes;
     // An explicit --spec without --draft-tokens: the service takes the depth the model's profile
     // runs that backend with on this GPU, else product::default_draft_tokens.
     bool draft_tokens_from_model = false;

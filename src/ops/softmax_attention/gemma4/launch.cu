@@ -8,12 +8,15 @@
 #include "ops/common/arch_limits.h"
 #include "ops/common/math.h"
 #include "ops/generic/kernel_facts.h"
+#include "ops/softmax_attention/gemma4/fp16_prompt.h"
 #include "ops/softmax_attention/gemma4/kernel.cuh"
 #include "ops/softmax_attention/gemma4/launch_args.cuh"
 #include "ops/softmax_attention/gemma4/prompt.h"
 #include "ops/softmax_attention/gemma4/side_decode.h"
 #include "ops/softmax_attention/gemma4/thin_decode.h"
 #include "ops/softmax_attention/gemma4/volta_decode.h"
+
+#include "ninferno/ops/prefill_routes.h"
 
 #include <algorithm>
 #include <atomic>
@@ -94,7 +97,8 @@ struct PrefillConfig<64> {
 };
 
 // The prefill key tile of a layer: PrefillConfig::FullBc where a geometry has one and the layer
-// has no window, else PrefillConfig::Bc.
+// has no window, else PrefillConfig::Bc. Full layers of one warp column take kGemma4TallWarpRows
+// and kGemma4TallKeys instead, but under the invariant routes from Turing on.
 template <int D>
 constexpr int prefill_full_bc() {
     if constexpr (requires { PrefillConfig<D>::FullBc; }) {
@@ -387,6 +391,20 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
                 return;
             }
         }
+        constexpr bool Tall = WR == kGemma4TallWarpRows;
+        if constexpr (!Partial && !Chain &&
+                      (Tall ? kGemma4Fp16Full<Geo, kGemma4BuildArch>
+                            : kGemma4Fp16Sliding<Geo, kGemma4BuildArch> &&
+                                  Bc == PrefillConfig<Geo::D>::Bc)) {
+            if (Tall || !invariant_routes_active()) {
+                const Gemma4AttentionKernel sums = gemma4_fp16_prompt_kernel<Geo, WR, Bc, Fp8>();
+                static ::ninferno::PerDevice<bool> raised;
+                ::ninferno::allow_dynamic_smem(raised, sums, Tile::SmemBytes);
+                sums<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         if constexpr (kGemma4SideDecode<Geo, Partial>) {
             if (args.places != nullptr) {
                 const Gemma4AttentionKernel beside = gemma4_side_decode_kernel<Geo, WR, Bc, Fp8>();
@@ -397,9 +415,11 @@ void launch_attention(const Gemma4AttentionArgs& args, dim3 grid, cudaStream_t s
                 return;
             }
         }
-        const auto kernel = prepared_kernel<Geo, WR, Bc, Partial, Fp8, Chain>();
-        kernel<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
-        CUDA_CHECK(cudaGetLastError());
+        if constexpr (!Tall || kGemma4VoltaHmma) { // else fp16_prompt.cu's, above
+            const auto kernel = prepared_kernel<Geo, WR, Bc, Partial, Fp8, Chain>();
+            kernel<<<grid, Tile::Threads, Tile::SmemBytes, stream>>>(args);
+            CUDA_CHECK(cudaGetLastError());
+        }
     };
     if constexpr (Bf16Only) {
         if (args.k_scale != nullptr) {
@@ -731,16 +751,29 @@ void gemma4_attention_prefill_launch(const Gemma4AttentionLaunch& launch, std::i
             const std::int32_t group      = args.q_heads / args.kv_heads;
             const std::int32_t block_rows = (16 * WR / group) * group;
             const std::int32_t blocks     = div_up(args.tokens * group, block_rows) + 1;
-            // A full layer of a geometry with its own full-layer key tile (no chain below D=256).
-            constexpr int FullBc = kPrefillBc<TileGeo, WR, prefill_full_bc<Geo::D>(), !Bf16Only>;
-            if constexpr (FullBc != Bc) {
+            // A full layer of a geometry with a tile of its own for it, or one of a wide window (no
+            // chain below D=256).
+            const auto full = [&]<int FullWR, int Keys>() {
+                constexpr int FullBc = kPrefillBc<TileGeo, FullWR, Keys, !Bf16Only>;
+                const dim3 full_grid(
+                    static_cast<unsigned>(div_up(args.tokens, 16 * FullWR / group) + 1),
+                    static_cast<unsigned>(args.kv_heads), 1u);
+                for (std::int32_t b = 0; b < batch; ++b) {
+                    launch_attention<TileGeo, FullWR, FullBc, false, Bf16Only>(
+                        gemma4_batch_row_args(args, b, Geo::D), full_grid, stream);
+                }
+            };
+            if constexpr (Geo::Parts == 1 &&
+                          (kGemma4VoltaHmma || kGemma4Fp16Full<Geo, kGemma4BuildArch>)) {
+                if (gemma4_tall_window(args.window) &&
+                    (kGemma4VoltaHmma || !invariant_routes_active())) {
+                    full.template operator()<kGemma4TallWarpRows, kGemma4TallKeys>();
+                    return;
+                }
+            }
+            if constexpr (prefill_full_bc<Geo::D>() != PrefillConfig<Geo::D>::Bc) {
                 if (args.window == 0) {
-                    const dim3 grid(static_cast<unsigned>(blocks),
-                                    static_cast<unsigned>(args.kv_heads), 1u);
-                    for (std::int32_t b = 0; b < batch; ++b) {
-                        launch_attention<TileGeo, WR, FullBc, false, Bf16Only>(
-                            gemma4_batch_row_args(args, b, Geo::D), grid, stream);
-                    }
+                    full.template operator()<WR, prefill_full_bc<Geo::D>()>();
                     return;
                 }
             }
