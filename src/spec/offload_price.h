@@ -58,14 +58,14 @@ struct OffloadPrice {
     std::map<std::string, double> drafter_fraction;
 };
 
-// The miss law (DECISIONS 326): one decode call of `streams` requests of `rows` rows each misses
-// expert_bytes * u * moe_call_spread(u, rows, streams) * offload_miss_share bytes, u = experts_used
-// / experts (spec/moe_spread.h).
-// The share is fitted to the misses a server's decode counters show, one, two, four and eight chats
-// in turn (tests/fixtures/round_cost/expert_misses.json, examined by
-// tests/test_spec_step_exam.cpp): six model types on five boards, 17 to 90 % of the experts held,
-// no draft to three. The one before it was fitted to two models at 21 to 45 % and put the misses of
-// the others 1.3 to 6 times too low.
+// The miss law (DECISIONS 326, 355): one decode call of `streams` requests of `rows` rows each
+// misses expert_bytes * u * moe_call_spread(u, rows, streams) * offload_miss_share bytes, u =
+// experts_used / experts (spec/moe_spread.h). The share is fitted to the misses a server's decode
+// counters show, one, two, four and eight chats in turn
+// (tests/fixtures/round_cost/expert_misses.json, examined by tests/test_spec_step_exam.cpp): six
+// model types, 20 to 75 % of the experts held, no draft to three, under the eviction of DECISIONS
+// 344, whose cache this is a law of. A drafter's own block is counted apart and misses
+// OffloadMisses::drafter times the target's first row.
 //
 // The share of those the cache misses at a cache holding `cache_fraction` of the experts, where
 // `added` of them are routed to by the further rows of the requests alone: C^growth
