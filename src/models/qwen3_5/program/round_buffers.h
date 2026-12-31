@@ -252,6 +252,7 @@ struct DFlashDecodeStateLayout {
     TensorRegion chain_columns;
     std::optional<TensorRegion> candidate_ids;
     std::optional<TensorRegion> proposal_q;
+    std::optional<TensorRegion> choices_arrived;
     TensorRegion append_positions;
     TensorRegion append_counts;
     TensorRegion draft_tokens;
@@ -439,6 +440,8 @@ struct DFlashDecodeState {
     Tensor chain_columns;
     Tensor candidate_ids;
     Tensor proposal_q;
+    // Of a drafter whose block has no selector (DFlash): ops::draft_choices' counters.
+    Tensor choices_arrived;
     Tensor append_positions;
     Tensor append_counts;
     Tensor draft_tokens;
