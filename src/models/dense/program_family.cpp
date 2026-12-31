@@ -71,7 +71,9 @@ DenseExecution::DenseExecution(const Model& model, const speculation::DFlashDraf
                                                 .layers            = c_.layers,
                                                 .places            = c_.layers,
                                                 .public_tokens     = public_tokens,
-                                                .suppressed_tokens = traits_.suppressed_tokens});
+                                                .suppressed_tokens = traits_.suppressed_tokens,
+                                                .softcap           = c_.softcap.value_or(0.0F),
+                                                .logit_multiplier  = c_.logit_multiplier});
     }
 }
 

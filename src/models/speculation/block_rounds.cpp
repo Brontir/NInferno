@@ -10,6 +10,7 @@
 #include "core/nvtx.h"
 #include "models/qwen3_5/program/graph_execution.h"
 #include "models/qwen3_5/program/planning/startup.h"
+#include "models/qwen3_5/program/speculative/draft_chain.h"
 #include "ninferno/ops/argmax.h"
 #include "ninferno/ops/candidate_selector.h"
 #include "ninferno/ops/dense_fused.h"
@@ -19,6 +20,7 @@
 #include "ninferno/ops/kv_cache_append.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
+#include "ninferno/ops/logit_softcap.h"
 #include "ninferno/ops/logits_top16.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/prepare_ragged_prefix.h"
@@ -359,7 +361,10 @@ std::size_t BlockRounds::proposal_bytes(std::uint32_t capacity, std::int32_t dra
     std::size_t mlp  = carved(h * columns) + 3 * carved(inter * columns);
     std::size_t tail = 2 * carved(h * drafted) + carved(std::int64_t(shape_.logits) * drafted);
     std::size_t op   = 0;
-    if (dc.dflash2) {
+    if (!dc.dflash2) { // program::block_drafts
+        tail += 2 * carved(std::int64_t(ops::kDraftChoices) * drafted, 4);
+        op = ops::draft_choices_workspace_bytes(shape_.public_tokens, drafted);
+    } else {
         // Each sublayer's convolution: the prepared input and its finish coefficients; the tail's
         // candidates and their scores, the selector's projection, and the Ops' own scratch.
         const std::int64_t groups = h / dc.dflash2->conv_group_size;
@@ -834,8 +839,7 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     }
 
     // Columns 1..k of each row's block are its drafts (column 0 re-reads the anchor): the drafter's
-    // final norm, then the target's head, whose argmax is the draft (its logit multiplier and soft
-    // cap are monotonic).
+    // final norm, then the target's head (its logit multiplier and soft cap are monotonic).
     if (!sum_tail) {
         const Tensor tail = residual.view({h, block, batch_size}).slice(1, 1, depth);
         normed            = work.alloc(DType::BF16, {h, depth, batch_size});
@@ -845,11 +849,16 @@ void BlockRounds::propose(program::DFlashBatchContext& state, std::int32_t batch
     Tensor logits = work.alloc(DType::BF16, {shape_.logits, drafted});
     target_.draft_logits(work, normed, logits, s);
     ops::suppress_tokens(logits, shape_.suppressed_tokens, s);
-    Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
     if (!dc.dflash2) {
-        ops::argmax(logits, drafts, shape_.public_tokens, s);
+        // Their probabilities are weighed, so they are of the logits the target draws from.
+        if (shape_.softcap > 0.0F) {
+            ops::logit_softcap(logits, shape_.softcap, s, shape_.logit_multiplier);
+        }
+        program::block_drafts(logits, shape_.public_tokens, nullptr, frame, depth, batch_size, work,
+                              s);
         return;
     }
+    Tensor drafts = frame.draft_tokens.slice(1, 0, batch_size).view({drafted});
     // DFlash2: each draft is one of the head's sixteen best tokens of its column, chosen along the
     // block by the candidate selector (the uncapped logits are its unary scores, as llama.cpp's
     // DFlash2 graph takes them without a cap of the drafter's own).

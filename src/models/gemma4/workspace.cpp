@@ -114,7 +114,7 @@ std::size_t target_signal_bytes(const Config& c, std::int32_t max_context, std::
 std::size_t drafter_pass_bytes(const DrafterConfig& dc,
                                std::span<const WorkspaceLinear> projections,
                                const WorkspaceLinear& head, std::int32_t max_context,
-                               std::int32_t batch, bool choices, CodedRows coded) {
+                               std::int32_t batch, CodedRows coded) {
     const std::int64_t n = batch;
     std::size_t bytes    = 0;
     const auto add       = [&](std::int64_t elements) { bytes += bf16_row_bytes(elements); };
@@ -148,7 +148,7 @@ std::size_t drafter_pass_bytes(const DrafterConfig& dc,
         op = std::max(op, ops::gemma4_attention_workspace_bytes(g->head_dim, dc.query_heads,
                                                                 g->kv_heads, envelope));
     }
-    if (choices) { op = std::max(op, ops::draft_choices_workspace_bytes(head.n, batch)); }
+    op = std::max(op, ops::draft_choices_workspace_bytes(head.n, batch));
     return bytes + op + (std::size_t(16) << 20);
 }
 
