@@ -1,0 +1,95 @@
+Cuda compilation tools, release 12.8, V12.8.93
+all 65536 packed selectors return exact BF16 values
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 5.419 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic16GgmlIq4XsDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic16GgmlIq4XsDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 134 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 66.339 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic16GgmlIq4XsDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18relocated_moe_gemmINS1_7generic16GgmlIq4XsDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 144 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 65.887 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe14alternate_downILb0ELi4ELi0ENS2_8PackedXsELi2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe14alternate_downILb0ELi4ELi0ENS2_8PackedXsELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 104 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 50.033 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe14alternate_downILb1ELi4ELi0ENS2_8PackedXsELi2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe14alternate_downILb1ELi4ELi0ENS2_8PackedXsELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 52.392 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe14alternate_downILb0ELi4ELi1ENS1_7generic16GgmlIq4XsDecoderELi2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe14alternate_downILb0ELi4ELi1ENS1_7generic16GgmlIq4XsDecoderELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 111 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 59.933 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe14alternate_downILb1ELi4ELi1ENS1_7generic16GgmlIq4XsDecoderELi2EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe14alternate_downILb1ELi4ELi1ENS1_7generic16GgmlIq4XsDecoderELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 112 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 63.082 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe10iq4xs_downILb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe10iq4xs_downILb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 108 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 55.154 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe10iq4xs_downILb1EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe10iq4xs_downILb1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 0 barriers, 912 bytes cmem[0]
+ptxas info    : Compile time = 51.768 ms
+verified down.bin 142606336 07ceb4dd187dfea3690554081cc7a44040f9db698792fde26058c90f02997401
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=1 pdl_capability=0
+code_offset=0 relocated=0
+Loaded 142606336 IQ4_XS tensor bytes, synthetic activation and routing
+cases=30 checks=60 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=1 pdl_capability=0
+code_offset=0 relocated=1
+Loaded 142606336 IQ4_XS tensor bytes, synthetic activation and routing
+cases=48 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=1 pdl_capability=0
+code_offset=4 relocated=1
+Loaded 142606336 IQ4_XS tensor bytes, synthetic activation and routing
+cases=48 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=0 pdl_capability=0
+code_offset=0 relocated=0
+Loaded 142606336 IQ4_XS tensor bytes, synthetic activation and routing
+cases=10 checks=20 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=0 pdl_capability=0
+code_offset=0 relocated=1
+Loaded 142606336 IQ4_XS tensor bytes, synthetic activation and routing
+cases=6 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=0 pdl_capability=0
+code_offset=4 relocated=1
+Loaded 142606336 IQ4_XS tensor bytes, synthetic activation and routing
+cases=6 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=1 pdl_capability=0
+code_offset=4 relocated=1
+cases=42 checks=84 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=0 pdl_capability=0
+code_offset=4 relocated=1
+cases=4 checks=8 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=1 pdl_capability=0
+code_offset=4 relocated=1
+cases=42 checks=84 mismatches=0
+device=NVIDIA GeForce RTX 3060 sm=86 arms=X samples=9
+gapped=0 pdl_capability=0
+code_offset=4 relocated=1
+cases=4 checks=8 mismatches=0
