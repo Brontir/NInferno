@@ -150,11 +150,16 @@ See the header for exact shapes. Per QSA layer and sequence at context N (n_pool
 | stage | bytes read | bytes written | launches |
 |---|---|---|---|
 | prepare | W x (1 KB q + 256 B k) + completed pools x 1 KB | W x 2 KB + pools x 256 B | 1 |
-| score | n_pool x 256 B pooled keys (2.1 MB at 32K) + W x 2 KB | W x n_pool x 4 B | 1 |
+| score | n_pool x 256 B pooled keys per row group (2.1 MB at 32K) + W x 2 KB | W x n_pool x 4 B | 1 |
 | select | W x n_pool x 4 B x (<= 4 passes, L2) | W x n_pool / 8 B + n_pool x 4 B | 1 |
 | row attention (INT8 KV) | W x 513 x 4 x 2 x 528 B | partials (few rows) | 1 or 2 (+1 append) |
 | union-sparse attention | U x 4 x 2 x 1 KB (BF16 KV), U = union of selected blocks <= min(N/4, W x 513) | partials | 2 (+1 append) |
 | commit | <= 3 x 256 B | <= 3 x 256 B | 1 for all layers |
+
+On the sm_120 build a warp stages one page for a short score tile. At 1 to 8 rows the CTA
+takes pairs of rows, or groups of four or eight to avoid reading the keys again. A split
+into smaller groups is allowed while the split grid fits two CTAs per SM. A taller score
+tile keeps the 16-row groups and two-stage key pipeline. Other builds retain their previous schedules. Other builds retain their previous schedules.
 
 Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of one row is
 2051 keys, 4.2 MB.

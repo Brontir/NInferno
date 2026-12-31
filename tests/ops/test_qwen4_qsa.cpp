@@ -1522,8 +1522,8 @@ int main(int argc, char** argv) {
             h.seed     = 5050 + total;
             cases.push_back(h);
         }
-        // One active row per pool group and short query tiles with an unused row.
-        for (const int width : {2, 3, 4}) {
+        // A short tile split into pairs or groups of four can end inside either group.
+        for (const int width : {2, 3, 4, 5, 7, 8}) {
             Case h;
             h.name     = "short_score_grid_" + std::to_string(width);
             h.width    = width;

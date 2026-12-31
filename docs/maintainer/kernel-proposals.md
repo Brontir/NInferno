@@ -7379,3 +7379,57 @@ The five-percent test applies to the kernel only.
 - Acceptance / refutation (frozen): the same texts and at least 0.5 % of a decode step; the kernels of a mixture of 256 experts, top-8, the same to the byte.
 - A/B (three servers a side, turned order): -5.0 % on the start without flags, -4.2 % with `--expert-offload auto`. Twice the forecast: the two nodes also kept the next kernels from an early launch.
 - Decision: decisions.md 350.
+
+## One page per warp for short Qwen4 QSA scores
+
+- **Regime and law.** Qwen4 decode and verification, BF16 tensor cores, 1–8 rows and
+  more than 512 visible pools. See [QSA](qwen4-qsa.md) for the score traffic and #2222
+  for the two-stage tile. One 64-pool step needs only one 16 KiB stage for keys.
+  With 2 or 8 query rows the shared allocation falls from 34/40 to 18/24 KiB.
+  With 100 KiB per SM and 1 KiB reserved per CTA on sm_86, sm_89 and sm_120
+  (gpu_facts.json), the shared-memory limit goes from two CTAs to five or four.
+  One warp stages all sixteen pools of a page from one table lookup.
+- **Frozen before timing.** Expect 5–15% from one stage, a further 3–10% from page
+  ownership. Test 16/32/64 pools and direct fragment loads (10–25% if latency hides).
+  Require a 1.05× geometric mean of paired median speedups for each row class
+  (1–2 and 3–8) on at least two GPUs and exact score and selection bytes.
+  Leave the wide launch alone.
+- **Screens.** Direct fragments lost at long contexts. Contiguous query loads (2–8%
+  predicted), L2-only keys (up to 5%) and 128-pool tiles did not give a consistent
+  gain. The 64-pool page owner gained 4.45% at 3–8 rows on 4080 SUPER but lost
+  1.24% against the best existing tile. Compare to the fastest of R=2/8/16 per
+  sample from here on. Four rows at R=4 should save 5–15% over a padded R=8.
+  The screen favored splitting across rows up to two CTAs per SM.
+- **Confirmation rule.** Expect 5–15% for the resulting split policy, less on Ada.
+  Keep R=8's contraction for its new splits. On sm_120a the original R=2 and R=8
+  themselves differ on some scores. Compare the candidate with the dispatched
+  tile byte for byte including the scratch buffer at the dense boundary.
+  Giving splits that tile's exact score footprint should move class means by <3%.
+- **A/B.** 3489c3c43, CUDA 12.8.93, shuffled, mirrored CUDA Graph timings.
+  Median paired speedups over 11 trials, geometric means across W=1–2 and 3–8,
+  B=1/3/4, 13 key counts 2052–262144, synthetic queries and rotating paged keys.
+  Results below use the fastest old tile per trial including unshipped R=4/6.
+  Losses count both classes versus the old dispatched launch, out of 312.
+
+| RTX | W=1–2 | W=3–8 | Losses |
+| --- | ---: | ---: | ---: |
+| 3090 | 0.9946× | 1.0090× | 47 |
+| 5060 Ti | 1.0895× | 1.0810× | 0 |
+| 5070 Ti | 1.0997× | 1.0717× | 0 |
+| 5080 | 1.1083× | 1.0810× | 0 |
+| 5090 | 1.1248× | 1.0794× | 0 |
+| 3090 repeat | 1.0494× | 1.0518× | 13 |
+| 4070 Ti | 1.0231× | 1.0051× | 40 |
+| 4080 SUPER | 1.0251× | 1.0111× | 30 |
+| 5060 Ti repeat | 1.1057× | 1.1048× | 0 |
+| 5070 Ti repeat | 1.0944× | 1.0718× | 0 |
+
+The primary Blackwell runs passed even with the two extra controls. The Ada and
+Ampere runs missed the target in one or both classes. On the first 3090 the worst
+ratio versus dispatch was 0.865, with the unchanged wide control as low as 0.950.
+The repeat still lost 13 cases versus dispatch. No profiler trace to attribute
+the outliers. The scratch check passed on every final run, as did 498 public
+selection masks per run. The measured sm_120 build alone takes the
+short path. It drops a barrier, 16 KiB of shared keys and 18/42 registers per
+thread for R=2/8. Other builds keep their original code path. This performance
+restriction follows those misses and is separate from the frozen threshold.
