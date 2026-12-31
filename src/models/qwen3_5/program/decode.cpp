@@ -710,7 +710,8 @@ ProgramImpl::decode_raw(std::span<const std::uint32_t> lanes,
 
         const auto finished  = Clock::now();
         const double seconds = std::chrono::duration<double>(finished - started).count();
-        if (timed_round) {
+        // A round that slept, or lagged for want of a core until the host did, is no probe's.
+        if (timed_round && !device.sleeps()) {
             round_pacing->observe(ordinary_steps,
                                   std::chrono::duration<double>(finished - launched).count(),
                                   round_timer->elapsed_ms() / 1000.0, finished, follows_round);
