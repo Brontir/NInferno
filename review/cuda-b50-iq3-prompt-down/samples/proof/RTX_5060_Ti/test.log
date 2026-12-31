@@ -1,0 +1,97 @@
+Verified blk.16.ffn_down_exps.weight 102760448 be23efe1943df4c863d34ecc517504ff712d172944fc54a16156d96df1c45604
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi1ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 94 registers, used 1 barriers
+ptxas info    : Compile time = 61.573 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 158 registers, used 1 barriers
+ptxas info    : Compile time = 97.621 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS1_7generic21GgmlIq3XxsFragDecoderENS4_12RmmaScheduleILi4ELi1ELi1ELi8ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    8 bytes stack frame, 4 bytes spill stores, 8 bytes spill loads
+ptxas info    : Used 255 registers, used 1 barriers
+ptxas info    : Compile time = 192.705 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS2_12Iq3DownSignsINS1_7generic21GgmlIq3XxsFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe15moe_gemm_kernelINS2_12Iq3DownSignsINS1_7generic21GgmlIq3XxsFragDecoderEEENS5_12RmmaScheduleILi4ELi1ELi1ELi4ELi1EEELNS2_5StageE2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 162 registers, used 1 barriers
+ptxas info    : Compile time = 91.174 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18iq3xxs_prompt_downINS1_7generic21GgmlIq3XxsFragDecoderELi1EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18iq3xxs_prompt_downINS1_7generic21GgmlIq3XxsFragDecoderELi1EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 149 registers, used 1 barriers
+ptxas info    : Compile time = 44.316 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe18iq3xxs_prompt_downINS1_7generic21GgmlIq3XxsFragDecoderELi2EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe18iq3xxs_prompt_downINS1_7generic21GgmlIq3XxsFragDecoderELi2EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 149 registers, used 1 barriers
+ptxas info    : Compile time = 44.002 ms
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00046768574
+FP64 n=512 worst=0.00048198704
+FP64 n=512 worst=0.00048390939
+FP64 n=512 worst=0.00045942779
+FP64 n=512 worst=0.00044341601
+FP64 n=512 worst=0.00046892891
+FP64 n=512 worst=0.00048569389
+cases=7 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00083183372
+FP64 n=512 worst=0.00045351809
+FP64 n=512 worst=0.00047834472
+FP64 n=512 worst=0.00047725986
+FP64 n=512 worst=0.000442106
+FP64 n=512 worst=0.0004761634
+FP64 n=512 worst=0.00047856786
+cases=7 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00046837909
+FP64 n=512 worst=0.00046952307
+FP64 n=512 worst=0.00048690318
+FP64 n=512 worst=0.00048689327
+FP64 n=512 worst=0.00047643666
+FP64 n=512 worst=0.00048297306
+FP64 n=512 worst=0.00047033955
+cases=7 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00047949454
+FP64 n=512 worst=0.00047801693
+FP64 n=512 worst=0.00024302554
+cases=3 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00096858881
+FP64 n=512 worst=0.00093565459
+FP64 n=512 worst=0.00046982389
+cases=3 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00047715947
+FP64 n=512 worst=0.00047992141
+FP64 n=512 worst=0.00048610939
+FP64 n=512 worst=0.0004859942
+cases=4 checks=16 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00047726977
+FP64 n=512 worst=0.00046867986
+FP64 n=512 worst=0.0008577783
+FP64 n=512 worst=0.00048155483
+cases=4 checks=16 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00043204041
+FP64 n=512 worst=0.00048285273
+FP64 n=512 worst=0.00048698598
+FP64 n=512 worst=0.00048122123
+cases=4 checks=16 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00040948729
+FP64 n=512 worst=0.00037954174
+FP64 n=512 worst=0.00046388702
+cases=3 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 5060 Ti sm=120 arms=BCGO samples=9
+FP64 n=512 worst=0.00083819221
+FP64 n=512 worst=0.00074435778
+FP64 n=512 worst=0.00085547562
+cases=3 checks=12 mismatches=0
