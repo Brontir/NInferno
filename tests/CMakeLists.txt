@@ -93,6 +93,11 @@ add_test(NAME ninferno_registry_add_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_registry_add.py)
 ninferno_label_tests(ninferno_registry_add_test LABELS host)
 
+# tools/spec/registry_thinking.py: a record's thinking section over new texts, no GPU.
+add_test(NAME ninferno_registry_thinking_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_registry_thinking.py)
+ninferno_label_tests(ninferno_registry_thinking_test LABELS host)
+
 # tools/bench/steady_rounds.py: the steps a server's answer reports, no GPU.
 add_test(NAME ninferno_steady_rounds_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_steady_rounds.py)
