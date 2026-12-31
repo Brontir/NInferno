@@ -1,0 +1,17 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Sun_Aug_03_13:24:32_Pacific_Standard_Time_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+Exact stock score extraction, sm_120 candidate source and dispatch
+120a kit (2, 0) 640 f0e022b19966aa5fb4e21a8315201abbff9fdc794ca4a2d5629bb15c5f3de13b True
+120a kit (2, 1) 640 9c656c6c1321922f9188eaa0341c54f592f64c4fbed3f10f9abf4e06b4499407 True
+120a kit (4, 1) 784 52d3bf2ef2a57b3338125b97db5346ab5b08e506f98827ce7fc0f15529132bf1 True
+120a kit (8, 0) 1008 bcbaf21e3bfcbbb18a41e58d319d7bf3fbb83d837c46666d62ff09f3ef0b9fa8 True
+120a kit (16, 0) 1584 2554a8f15c4630492bf282b51af854c61622509cbf41edb6f8a5fef1cfd1cd4c True
+86 stock (2, 0) 1904 140f5c0e6b8d57760ed04c386796a622e9bf45f093781c4c3162e79774f0efea True
+86 stock (8, 0) 2192 a2b3ca57c0d404458a91bf45d641819a398a5a8671d2a6b536b6477a1c8b8b1d True
+86 stock (16, 0) 2608 486020a7c0757cabbe108577aedacb8573d077e7d932cc49b7c92ce282b8cd85 True
+89 stock (2, 0) 1904 140f5c0e6b8d57760ed04c386796a622e9bf45f093781c4c3162e79774f0efea True
+89 stock (8, 0) 2192 a2b3ca57c0d404458a91bf45d641819a398a5a8671d2a6b536b6477a1c8b8b1d True
+89 stock (16, 0) 2608 486020a7c0757cabbe108577aedacb8573d077e7d932cc49b7c92ce282b8cd85 True
