@@ -174,7 +174,7 @@ struct Fp8PromptCodec {
         scores_over<From, To>(score, smem, stage, stage + 2 * kTileBytes, queries, row_base, lane);
     }
 
-    template <int From, int To>
+    template <int From, int To, int Tiles = kCausalPromptScoreTiles>
     __device__ __forceinline__ static void
     scores_over(CausalPromptScores& score, const unsigned char* smem, const unsigned char* keys,
                 const unsigned char* key_scales, const Queries& queries, int row_base, int lane) {
@@ -187,8 +187,6 @@ struct Fp8PromptCodec {
         constexpr int QKKs         = kCausalHeadDim / 32;
         const __nv_bfloat16* q_b16 = reinterpret_cast<const __nv_bfloat16*>(smem);
         const __nv_bfloat16* k_b16 = reinterpret_cast<const __nv_bfloat16*>(keys);
-        const __half* ks_s         = reinterpret_cast<const __half*>(key_scales);
-        const int lid              = lane & 3;
         const int a_mat            = lane >> 3;
         const int a_rin            = lane & 7;
         const int a_rowoff         = a_rin + ((a_mat & 1) << 3);
@@ -196,7 +194,7 @@ struct Fp8PromptCodec {
         const int b_koff           = ((lane >> 3) & 1) << 3;
         if constexpr (From == 0 && !kFp8PromptHalfSums) {
 #pragma unroll
-            for (int nt = 0; nt < kCausalPromptScoreTiles; ++nt) {
+            for (int nt = 0; nt < Tiles; ++nt) {
                 score[nt][0] = score[nt][1] = score[nt][2] = score[nt][3] = 0.0f;
             }
         }
@@ -208,7 +206,7 @@ struct Fp8PromptCodec {
                         smem_addr(&q_b16[(row_base + a_rowoff) * DB16 +
                                          causal_swizzle(row_base + a_rowoff, k * 16 + a_coloff)]));
 #pragma unroll
-            for (int nt = 0; nt < kCausalPromptScoreTiles; ++nt) {
+            for (int nt = 0; nt < Tiles; ++nt) {
                 const int brow = nt * 8 + a_rin;
                 unsigned bf[2];
                 ldmatrix_x2(bf[0], bf[1],
@@ -222,7 +220,16 @@ struct Fp8PromptCodec {
             }
         }
         if constexpr (kFp8PromptHalfSums) causal_prompt_add_half<To>(score, sum);
-        if constexpr (To < 2) return;
+        if constexpr (To == 2 && Tiles == kCausalPromptScoreTiles) {
+            scale_scores(score, key_scales, queries, lane);
+        }
+    }
+
+    __device__ __forceinline__ static void scale_scores(CausalPromptScores& score,
+                                                        const unsigned char* key_scales,
+                                                        const Queries& queries, int lane) {
+        const __half* ks_s   = reinterpret_cast<const __half*>(key_scales);
+        const int lid        = lane & 3;
         const float unit     = kFp8PromptHalfSums ? kFp8PromptHalfUnit : 1.0f;
         const float scale[2] = {queries.scale[0] * unit, queries.scale[1] * unit};
 #pragma unroll
@@ -240,7 +247,7 @@ struct Fp8PromptCodec {
     template <int From, int To>
     __device__ __forceinline__ static void
     values(CausalPromptSums& acc, const CausalPromptWeights& pa, const unsigned char* stage,
-           ValueScales& scales, float alpha0, float alpha1, int lane) {
+           ValueScales& scales, float alpha0, float alpha1, int lane, int first = 0) {
         constexpr int D          = kCausalHeadDim;
         constexpr int PVKs       = kCausalPromptValueSteps;
         const unsigned char* v_s = stage + kTileBytes;
@@ -273,7 +280,7 @@ struct Fp8PromptCodec {
             for (int j = 0; j < PVKs; ++j) {
                 // Matrices: keys 16j+0..7 and 16j+8..15 of d-block db, then of db + 1.
                 const int key   = j * 16 + ((a_mat & 1) << 3) + a_rin;
-                const int chunk = db + (a_mat >> 1);
+                const int chunk = db + first + (a_mat >> 1);
                 unsigned r[4];
                 ldmatrix_x4_t(r[0], r[1], r[2], r[3],
                               smem_addr(&v_s[key * D + ((chunk ^ (key & 7)) << 4)]));
@@ -291,6 +298,67 @@ struct Fp8PromptCodec {
 #pragma unroll
             for (int b = 0; b < 2; ++b) causal_prompt_add_tile(acc[db + b], h[b], alpha0, alpha1);
         }
+    }
+};
+
+template <>
+struct CausalPromptPair<Fp8PromptCodec> : CausalPromptPairShape<Fp8PromptCodec> {
+    // Each warp encoded eight query rows. Retrieve the other eight
+    // scales before the first tile barrier releases the exchange area.
+    __device__ __forceinline__ static void share_scales(unsigned char* smem, int row, int side,
+                                                        int lane, Codec::Queries& q) {
+        auto* temp = reinterpret_cast<float*>(smem + kQBytes + Codec::kStageBytes);
+        if ((lane & 3) == 0) temp[row + side * 8 + (lane >> 2)] = q.scale[side];
+        __syncthreads();
+        q.scale[1 - side] = temp[row + (1 - side) * 8 + (lane >> 2)];
+    }
+
+    __device__ __forceinline__ static void scores(CausalPromptScores& score,
+                                                  const unsigned char* smem, unsigned char* tile,
+                                                  const Codec::Queries& queries, int tid,
+                                                  bool live) {
+        const int half = (tid >> 5) & 1;
+        const int lane = tid & 31, row = (tid >> 6) * 16;
+        const auto* scales = tile + 2 * Codec::kTileBytes;
+        if constexpr (kFp8PromptHalfSums) {
+            // Preserve each FP16 sum over 128 dimensions, then add in FP32.
+            const int offset = half * kCausalHeadDim / 2;
+            if (live)
+                Codec::scores_over<0, 1>(score, smem + offset, tile + offset, scales, queries, row,
+                                         lane);
+            exchange_half(score, tile, tid, live);
+        } else {
+            // A single FP32 sum cannot be partitioned. Instead each warp
+            // keeps the full reduction over half the keys.
+            constexpr int n = kCausalPromptScoreTiles / 2;
+            auto* exchange  = reinterpret_cast<float4*>(tile + Codec::kStageBytes);
+            if (live) {
+                Codec::scores_over<0, 2, n>(score, smem, tile + half * Codec::kTileBytes / 2,
+                                            scales, queries, row, lane);
+#pragma unroll
+                for (int i = 0; i < n; ++i)
+                    store_vec(exchange + i * kThreads + tid, load_vec<float4>(score[i]));
+            }
+            __syncthreads();
+            if (!live) return;
+#pragma unroll
+            for (int i = 0; i < n; ++i) {
+                const auto own  = load_vec<float4>(score[i]);
+                const auto peer = load_vec<float4>(exchange + i * kThreads + (tid ^ 32));
+                store_vec(score[i], half ? peer : own);
+                store_vec(score[i + n], half ? own : peer);
+            }
+        }
+        if (live) Codec::scale_scores(score, scales, queries, lane);
+    }
+
+    __device__ __forceinline__ static void values(CausalPromptSums& acc,
+                                                  const CausalPromptWeights& pa,
+                                                  const unsigned char* tile, float alpha0,
+                                                  float alpha1, int lane, int half) {
+        Codec::ValueScales unused;
+        Codec::values<0, 1>(acc, pa, tile, unused, alpha0, alpha1, lane,
+                            half * kCausalPromptDimBlocks / 2);
     }
 };
 

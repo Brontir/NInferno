@@ -7608,3 +7608,115 @@ The five-percent test applies to the kernel only.
   and board combinations sampled, 110 cleared 5 % against stock and 102 against the best
   control. None lost to stock. The largest loss to any control was 4.35 % against SIMT on
   4090 at H 3584, 3 columns, rotating. Outside one wave keep the existing dispatch.
+
+### Split short grouped prompt rows by dimension
+
+- Short turns with a populated cache give few independent CTAs.
+  For 16 query heads, four KV heads, D256 and 17 queries, the
+  grouped 64-row tile has just two CTAs per head and key block,
+  of four warps each. At 2048 preceding keys, three blocks give
+  only 24 CTAs. A warp works through both 128-dimensional FP16
+  QK halves and all 256 PV dimensions for its sixteen rows.
+- Before testing, pair warps for a 16-row group. Each computes
+  one of the original FP16 sums, trades it in shared memory and
+  adds upper plus lower in FP32. Both use the same lane ordering
+  for max and normalization and keep different halves of the PV
+  accumulator. Hold the query fragments in registers and reuse
+  their shared memory as the mailbox. One warp writes the row
+  statistics. Preserve cuts, block order, partial layout, FP16
+  rounding, signed zero, masking and final merge exactly.
+- The critical path saves half the MMAs and BF16 key conversions
+  in each warp plus half the accumulators. It adds 16 words per
+  thread through shared memory, a synchronization point, and
+  duplicates softmax. Try overlapping the following key fetch
+  with softmax after the exchange. Compare the original whole
+  kernel and a smaller group of rows, including the full merge.
+  A two-warp-per-row-group body with only two groups per CTA may
+  fill more SMs at the cost of reading pages more often.
+- Predict 10 to 30 percent more speed for BF16 cache T17 and T64
+  at 2048 and 8192 preceding keys when all CTAs fit together.
+  A gain for FP8 is less certain as conversion and staging differ.
+  Reject any changed output bytes, changed key cuts, or consistent
+  regressions over two percent in the admitted region. Use the
+  current scheduling decision to pick the launch, avoid model and
+  device names, and test the original grouping as a control.
+
+### Let the existing BF16 codec compute one half for a warp
+
+- The short BF16 pilot kept a query half in registers and used
+  the query area to exchange scores. Two pairs per CTA with the
+  next keys issued after the exchange barrier won by at least 28
+  percent on four boards where the 32-row CTAs all fit at once.
+  Additional waves can erase the benefit. The guard will count
+  the actual grid against the number of SMs, leaving cuts and
+  scheduler decisions alone. Keep the original route otherwise.
+- Before a second screen. A 32-row CTA needs 16 KiB of queries
+  and a whole 64 KiB tile. Add 8 KiB for 128 threads to trade
+  their FP16 sums. Then the existing scores<0,1> can take the row
+  at either 128-dimension offset and the original values<0,1>
+  can take the corresponding half. Look for roughly the same
+  speed, with less register pressure and much less new code.
+  Try both 128-bit and 64-bit mailbox accesses, issuing the next
+  keys at the barrier or at the existing turn. Time the original
+  route, an ordinary 32-row route and the register-held pilot.
+
+### Confirm paired BF16 where one wave holds all 32-row CTAs
+
+- Before confirmation. In the first pilot at 16/4 heads, 17 tokens
+  and a prefix of 2048, the paired 32-row tile improved speed by
+  39 to 52 percent over the current route. Keeping 64 rows was
+  slower on two boards. Splitting past a full wave was costly,
+  e.g. 32 tokens after 8192 on a 3090. Require every CTA to fit
+  at once. Keep the ordinary few-row gate, merge and schedule.
+- Select the shared version with one uint2 per n8 fragment, which
+  uses the existing codec for both halves, and the original next
+  key issue order. Expect 20 to 50 percent at 17 and 64 tokens
+  when admitted. Check against the original implementation, an
+  ordinary 32-row variant and the paired code with register queries.
+  Include all geometries, the partial workspace, paged reads,
+  multiple launch chunks, valid-token tails and signed zeros.
+
+### Split short FP8 queries without changing the existing reduction
+
+- Before testing. Keep schedule, key cuts, query conversion,
+  scale arithmetic, PV and the final reduction. Where the codec
+  accumulates two independent FP16 sums, give one to each warp,
+  exactly as for BF16. Where the existing FP32 sum spans all
+  dimensions, split the independent key columns instead. Each
+  warp then keeps the original eight MMAs of four n8 tiles,
+  and exchanges sixteen FP32 scores. The mailbox has the same
+  size. Synchronize before issuing the next key scales. Keep
+  one common order of softmax and two disjoint PV halves.
+- At T=17 and T=64 over populated caches 32 logical rows and
+  four physical warps should use spare SMs and reduce the latency
+  of FP8 value decode enough to recover the score exchange.
+  Expect 10 to 30 percent over the one-wave region, with no
+  predicted gain on wider launches. Also compare 16 and 64 rows
+  and a plain 32-row control. Require exact output and scratch
+  equality to latest FP8 and retain the #2437 control.
+
+### Confirm short FP8 prompts with the paired shape
+
+- Before confirmation. In the first screen the 32-row paired
+  shape with ordinary key turns won by at least 44 percent in
+  the single-wave region. Retain the original key turn, cuts,
+  schedule, partials and merge. Test the latest exact code and
+  the overlay with faster E4M3 conversion on Ampere, PRMT on
+  SM120 and the K8V4 workers branch. Expect 20 to 50 percent,
+  and insist on zero mismatches of outputs and scratch.
+
+### Observed paired short prompts
+
+- On the final held-out seed, BF16 gained 46.6 percent and FP8
+  58.8 percent over the strongest measured controls, by geometric
+  mean across 255 and 255 admitted cases respectively. The FP8
+  comparison includes the concurrent Ampere and SM120 conversion
+  changes. All four head pairs used widths 17, 33, 64 and 96
+  with visible capacity equal to prefix plus width. Widths 17
+  and 64 used both metadata forms. The comparison includes the
+  unmodified final merge.
+- Larger grids keep the previous route. For 16/4 heads, 64 queries
+  after 8192 keys need 288 CTAs and did not switch. The initial
+  pilot lost over 30 percent outside a single wave. Tests include
+  all output and scratch bytes, inactive positions, negative zero,
+  incomplete final tiles and launches over subsets of the blocks.

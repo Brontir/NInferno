@@ -35,6 +35,7 @@
 #include <math_constants.h>
 
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail {
 
@@ -116,6 +117,44 @@ struct CausalPromptShape {
     // The CTAs that an SM's shared memory holds.
     static constexpr int kMinBlocks = Stages == 1 && Warps == 4 ? Codec::kCtas.paired : 1;
 };
+
+// Both row codecs can assign two warps per group of 16 query rows.
+// Each keeps half of PV. The scratch following K and V exchanges
+// either 32 FP16 sums or 16 FP32 scores per thread.
+template <class Tile>
+struct CausalPromptPairShape : CausalPromptShape<Tile, 2, 1, true> {
+    static constexpr int kThreads     = 128;
+    static constexpr int kSharedBytes = CausalPromptShape<Tile, 2, 1, true>::kSharedBytes +
+                                        kThreads * sizeof(CausalPromptHalfScores);
+
+    __device__ __forceinline__ static void exchange_half(CausalPromptScores& score,
+                                                         unsigned char* tile, int tid, bool live) {
+        auto* exchange = reinterpret_cast<uint2*>(tile + Tile::kStageBytes);
+        if (live) {
+#pragma unroll
+            for (int i = 0; i < kCausalPromptScoreTiles; ++i)
+                store_vec(exchange + i * kThreads + tid, load_vec<uint2>(&score[i][0]));
+        }
+        // Both warps have identical rows and hence the same live flag.
+        // The existing turn barrier follows these reads before reuse.
+        __syncthreads();
+        if (!live) return;
+        CausalPromptHalfScores high;
+#pragma unroll
+        for (int i = 0; i < kCausalPromptScoreTiles; ++i) {
+            const auto own  = load_vec<uint2>(&score[i][0]);
+            const auto peer = load_vec<uint2>(exchange + i * kThreads + (tid ^ 32));
+            store_vec(&high[i][0], (tid & 32) ? own : peer);
+            store_vec(&score[i][0], (tid & 32) ? peer : own);
+        }
+        causal_prompt_add_half<2>(score, high);
+    }
+};
+
+// A codec can provide two warps per group of 16 query rows for
+// short parallel launches. The shape specifies both halves of QK and PV.
+template <class Codec>
+struct CausalPromptPair;
 
 // What a thread holds of a tile's values from one tile to the next, for the codecs whose rows come
 // so.
@@ -269,11 +308,15 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     __nv_bfloat16* __restrict__ out, std::int32_t width, CausalPromptBlocks blocks) {
     using Codec                 = typename Shape::Codec;
     constexpr bool Parallel     = Shape::kParallel;
-    constexpr int Warps         = Shape::kWarps;
+    constexpr int Warps         = Shape::kWarps; // groups of 16 query rows
+    constexpr bool Paired       = std::is_same_v<Shape, CausalPromptPair<Codec>>;
+    constexpr int GroupShift    = Paired ? 6 : 5;
+    static_assert(!Paired || (Parallel && Shape::kStages == 1 && !Codec::kRotatedValues &&
+                              Codec::kTurn == CausalPromptTurn::Parts));
     constexpr int Threads       = Shape::kThreads;
     constexpr int Br            = Shape::kQueryRows;
     constexpr int Bc            = kCausalPromptTileKeys;
-    constexpr int DBlocks       = kCausalPromptDimBlocks;
+    constexpr int DBlocks       = kCausalPromptDimBlocks / (Paired ? 2 : 1);
     constexpr int QKNt          = kCausalPromptScoreTiles;
     constexpr unsigned FullMask = 0xffffffffu;
     static_assert(Geometry::kHeadDim == kCausalHeadDim && kCausalHeadDim == 256);
@@ -282,7 +325,7 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
 
     // Longest-first issue order: the first CTAs take the last rows, of every head.
     const auto rows_of = [&](int tid) -> CausalPromptRows<Geometry, Parallel> {
-        const int warp   = tid >> 5;
+        const int warp   = tid >> GroupShift;
         const int slots  = static_cast<int>(gridDim.x);
         const int linear = static_cast<int>(blockIdx.x + blockIdx.y * gridDim.x);
         if constexpr (Parallel) {
@@ -310,7 +353,8 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     };
 
     const int tid  = static_cast<int>(threadIdx.x);
-    const int warp = tid >> 5;
+    const int warp = tid >> GroupShift;
+    const int side = Paired ? (tid >> 5) & 1 : 0;
     const int lane = tid & 31;
     const int gid  = lane >> 2;
     const int lid  = lane & 3;
@@ -344,17 +388,21 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
                              ? min(blocks.cuts.begin(own_block + 1, kv_head), key_blocks)
                              : first_tile;
 
-    // Each warp brings its own 16 rows to shared memory, keeping what the MMA C layout's two rows
+    // Each group brings its 16 rows to shared memory, keeping what the MMA C layout's two rows
     // of a lane need in registers.
     typename Codec::Queries queries;
     constexpr int kQueryUnroll = Parallel ? 4 : 16;
 #pragma unroll(kQueryUnroll)
-    for (int r = 0; r < 16; ++r) {
+    for (int i = 0; i < (Paired ? 8 : 16); ++i) {
+        const int r     = i + side * 8;
         const int token = rows.token(r);
         Codec::template query<Geometry>(smem_raw, q, rows.query_head(r), token, token < row_end,
                                         warp * 16 + r, lane, queries);
     }
 
+    if constexpr (Paired && requires { Shape::share_scales(smem_raw, 0, 0, lane, queries); }) {
+        Shape::share_scales(smem_raw, warp * 16, side, lane, queries);
+    }
     const auto stage_base = [&](int kb) {
         return smem_raw + Shape::kQBytes +
                (Shape::kStages == 1 ? 0 : (kb & 1) * Codec::kStageBytes);
@@ -427,8 +475,14 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     const auto qk_softmax = [&]<int From, int To>(int kb) {
         const int k0 = kb * Bc;
         if constexpr (From == 0) { tile_live = warp_active && k0 <= warp_max_qabs; }
-        if (!tile_live) { return; }
-        Codec::template scores<From, To>(score, smem_raw, part_at(kb, 0), queries, warp * 16, lane);
+        if constexpr (Paired) {
+            Shape::scores(score, smem_raw, part_at(kb, 0), queries, tid, tile_live);
+            if (!tile_live) { return; }
+        } else {
+            if (!tile_live) { return; }
+            Codec::template scores<From, To>(score, smem_raw, part_at(kb, 0), queries, warp * 16,
+                                             lane);
+        }
         if constexpr (To < 2) { return; }
 
         const bool full_tile = k0 + Bc - 1 <= warp_min_qabs;
@@ -488,8 +542,12 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
     const auto pv = [&]<int From, int To>(int kb) {
         if constexpr (From == 0) { settle_shift(kb); }
         if (!tile_live) { return; }
-        Codec::template values<From, To>(acc, pa, part_at(kb, 1 + From), value_scales, tile_alpha0,
-                                         tile_alpha1, lane);
+        if constexpr (Paired) {
+            Shape::values(acc, pa, part_at(kb, 1), tile_alpha0, tile_alpha1, lane, side);
+        } else {
+            Codec::template values<From, To>(acc, pa, part_at(kb, 1 + From), value_scales,
+                                             tile_alpha0, tile_alpha1, lane);
+        }
     };
 
     // A lane's four values of a row in a 16-dimension block, in the order of their dimensions: the
@@ -732,13 +790,14 @@ __global__ __launch_bounds__(Shape::kThreads, Shape::kMinBlocks) void causal_pro
                     continue;
                 }
             }
-            if (blocks.partial.values && lid == 0) {
+            if (blocks.partial.values && lid == 0 && side == 0) {
                 const auto stat = causal_stat_index<Geometry>(q_head, token, split, width);
                 store_vec(&blocks.partial.stats[stat], make_float2(maxima[r], sums[r]));
             }
 #pragma unroll
-            for (int b = 0; b < DBlocks; ++b) {
-                const float4 v    = lane_values(b, r);
+            for (int i = 0; i < DBlocks; ++i) {
+                const int b       = i + side * DBlocks;
+                const float4 v    = lane_values(i, r);
                 const unsigned v0 = pack_f16x2(v.x * to_mean, v.y * to_mean);
                 const unsigned v1 = pack_f16x2(v.z * to_mean, v.w * to_mean);
                 if (!blocks.partial.values) { // a call of one block
