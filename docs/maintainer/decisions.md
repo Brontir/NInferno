@@ -14939,3 +14939,35 @@ bytes an SM-clock, 509 GB/s; `--activations exact` keeps the kernel that widens 
 barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
 **What would reverse it.** What would reverse DECISIONS 144.
+
+## 361. Volta and Turing ask for the next tile of Gemma 4's BF16 rows before they work on the one in hand (31.12, #2382)
+
+**The loss.** Gemma 4 12B read a prompt of 32K tokens on the Quadro GV100 23 % slower than llama.cpp. The profile of its full
+layer (1,024 tokens after 4,096, ncu): 69 % of the cycles had no warp that could issue. An SM holds one CTA of eight warps, two a
+scheduler; 36 % of their stalls were reads of the next tile, for there is no `cp.async` before RTX 30, and the DRAM was 0.7 % busy.
+The shared loads met 4.3 ways of one bank, the stores 3.9.
+
+**The change**, `kernel.cuh`, for prompts over BF16 rows:
+
+| | full layer, us | sliding layer, us |
+|---|---:|---:|
+| before | 15,070 | 1,400 |
+| each warp reads its chunks of the next tile into registers before it works on this one, and stores them after the barrier | 8,990 | 1,070 |
+| BF16 to FP16 toward zero: a value past FP16's range stops at its last by itself, without two comparisons | 8,919 | 1,021 |
+| Volta: the fours of a row change places by the row, so no two lanes of an `m8n8k4` read one bank | 7,767 | 935 |
+
+Side by side sums of the products in the source did nothing (15,045 us): the compiler had them so.
+
+**All five geometries,** 16 to 1,024 tokens at the start of a prompt and after 4,096, the order master, new, new, master: less time in
+each of the 40 cells of either board, 7 to 49 % on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
+one-byte rows since 360).
+
+**Served.** @SERVED@
+
+**What differs.** Toward zero differs from to nearest only for magnitudes under 2^-14, which FP16 holds with fewer bits than BF16. The
+kernels of RTX 30 and newer are the same machine code.
+
+**The price.** Volta's share in `kPrefillAttentionEta` goes from 0.100 to 0.155, by the bench at the length of its census. Turing's row
+is Qwen's int8 route; its Gemma prompts under `exact` are priced too dear by a third of the attention, which decides nothing there today.
+
+**Not done.** One-byte rows under `exact` on Turing still widen every tile between two barriers.

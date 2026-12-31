@@ -672,15 +672,16 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // The 16-byte chunk a K code chunk lands in (KDirect): the ldmatrix that reads eight keys'
     // chunk c reads eight rows D bytes apart, so the chunk is XORed with the row.
     [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
-    // NINFERNO-SPECIAL(arch:sm70): Volta copies nothing to shared memory by itself, and its warps
-    // stood for a third of a prompt's call on the reads of the next tile. So they ask for its
-    // chunks before they work on the tile in hand (stage: into `ahead`), and store them once every
-    // warp is done with the plane (land). A plane at a time: 32 registers a thread.
+    // NINFERNO-SPECIAL(arch:sm70, arch:sm75): Volta and Turing copy nothing to shared memory by
+    // themselves, and Volta's warps stood for a third of a prompt's call on the reads of the next
+    // tile (DECISIONS 361). So they ask for its chunks before they work on the tile in hand (stage:
+    // into `ahead`), and store them once every warp is done with the plane (land). A plane at a
+    // time: 32 registers a thread.
     constexpr bool Ahead = (Volta || kStagedF16) && !Partial && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
     // Where the four values of a row lie that begin at a dim: the fours of a row change places by
     // the row, so that the 16 rows a warp reads of the keys, and the four rows by four fours it
-    // reads of the values, lie in banks of their own.
+    // reads of the values, lie in banks of their own. Volta's m8n8k4 alone reads by it.
     [[maybe_unused]] const auto four_of = [](int row) {
         return ((row & 3) << 2) | ((row >> 2) & 3);
     };
