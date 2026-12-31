@@ -364,6 +364,15 @@ struct StepPrices::Impl {
         return true;
     }
 
+    // The target's recurrent states moved to and from memory (kStateRow): a plain step reads each
+    // request's and the write drains behind the kernels that follow; a round reads them for its
+    // verify, and the fold reads and writes them once more with the drafts that were accepted.
+    [[nodiscard]] double states(std::int32_t streams, bool drafts) const {
+        const double element = card.activations == ActivationMode::Exact ? 4 : 2; // FP32, else FP16
+        return double(streams) * facts.target.recurrent * kStateRow * element * (drafts ? 3 : 1) /
+               card.dram_bytes_per_s;
+    }
+
     [[nodiscard]] double clocks_per_s() const { return double(card.sms) * card.clock_hz; }
 
     // Kernels that follow one another: their seconds, and what of them is work (joint_seconds).
@@ -478,6 +487,7 @@ std::optional<StepTerms> StepPrices::terms(const SpecConfig& config, const Propo
     if (!impl_->add(step, target, impl_->target, std::int32_t(rows), streams, 1, sides)) {
         return std::nullopt;
     }
+    step.states = impl_->states(streams, drafts);
     if (!drafts) { return step; }
     const std::string mode = mode_name(config.mode);
     const auto d           = impl_->facts.drafters.find(mode);

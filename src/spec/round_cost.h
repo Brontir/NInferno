@@ -5,7 +5,7 @@
 // round yields (E(k), the pair's acceptance: the lab's registry): a configuration decodes
 // E(k) / t(round) tokens a second where plain decode does 1 / t(plain step).
 //
-//     t = sum over the step's passes [ L + X ] + b N + (a S + e Q + r Z) / (SMs x reference clock)
+//     t = sum over the step's passes [ L + X ] + M + b N + (a S + e Q + r Z) / (SMs x reference clock)
 //
 //   L   the pass's dense matrices (layers and output head) over its rows, each at the route
 //       analyzer's price of the kernel the dispatch launches for it (spec/analyzer_price.h);
@@ -19,6 +19,10 @@
 //       sampling);
 //   Q   the routed experts' part of it: a grouped kernel reads an expert's weights once, which is
 //       X, and multiplies them by each row that routes to it, eight at most to a tile;
+//   M   the requests' recurrent states over the DRAM rate, 128 elements a column: read once by a
+//       plain step, three times moved by a round, whose fold reads and writes them again with the
+//       drafts accepted. It goes by the requests and not by the rows: at eight requests of
+//       Qwen3.8 27B under `exact` 5.4 ms of a round, one draft or three (#2338);
 //   Z   the recurrent layers' columns times the rows: their states step row by row.
 //
 // Plain decode of C requests is the target over C rows. A round of k drafts is the target over
@@ -168,7 +172,10 @@ struct RoundFacts {
 inline constexpr double kLaunches     = 3.8;    // b: empty graph nodes a matrix
 inline constexpr double kRowWork      = 4.1e-4; // a: SM clocks a weight and row
 inline constexpr double kExpertRow    = 0.0137; // e: SM clocks a routed weight and row
-inline constexpr double kRecurrentRow = 49;     // r: SM clocks a recurrent column and row
+inline constexpr double kRecurrentRow = 32;     // r: SM clocks a recurrent column and row
+
+// The elements of a recurrent layer's state a column: a head's 128 x 128 over its 128 columns.
+inline constexpr double kStateRow = 128;
 
 // The widest step priced, in rows: the widest token column the matrices' price covers (the
 // register MMA's eight 8-token tiles, the ring tile's 64 columns).
@@ -223,9 +230,10 @@ struct StepTerms {
     double row_work      = 0; // S / (SMs x clock)
     double expert_row    = 0; // Q / (SMs x clock)
     double recurrent_row = 0; // Z / (SMs x clock)
+    double states        = 0; // M
 
     [[nodiscard]] double seconds() const noexcept {
-        return matrices + kLaunches * launches + kRowWork * row_work + kExpertRow * expert_row +
+        return matrices + states + kLaunches * launches + kRowWork * row_work + kExpertRow * expert_row +
                kRecurrentRow * recurrent_row;
     }
 };

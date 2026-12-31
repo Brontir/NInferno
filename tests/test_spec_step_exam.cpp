@@ -320,8 +320,10 @@ Constants counts(const Cell& c) {
     return {t.row_work, t.expert_row, t.recurrent_row};
 }
 
-// What no fit moves: the matrices and the small kernels beside them, seconds.
-double given(const Cell& c) { return c.terms.matrices + sp::kLaunches * c.terms.launches; }
+// What no fit moves: the matrices, the states moved and the small kernels beside them, seconds.
+double given(const Cell& c) {
+    return c.terms.matrices + c.terms.states + sp::kLaunches * c.terms.launches;
+}
 
 double priced(const Cell& c, const Constants& with) {
     double s     = given(c);
@@ -803,6 +805,7 @@ void print_cells(const std::vector<Cell>& all) {
                             {"matrices_ms", c.terms.matrices * 1e3},
                             {"experts_ms", c.terms.experts * 1e3},
                             {"launches_ms", c.terms.launches * 1e3},
+                            {"states_ms", c.terms.states * 1e3},
                             {"row_work", c.terms.row_work},
                             {"expert_row", c.terms.expert_row},
                             {"weights", facts.target.params},
@@ -1223,7 +1226,8 @@ void exam_launches(bool full) {
         }
         const double left =
             (row.at("step_ms").get<double>() - row.at("matrices_ms").get<double>()) * 1e-3 -
-            sp::kRowWork * terms->row_work - sp::kRecurrentRow * terms->recurrent_row;
+            terms->states - sp::kRowWork * terms->row_work -
+            sp::kRecurrentRow * terms->recurrent_row;
         seen.push_back({board, left / terms->launches,
                         terms->launches * 1e3 / row.at("step_ms").get<double>()});
         if (full) {
