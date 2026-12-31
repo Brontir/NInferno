@@ -13953,37 +13953,55 @@ request of the rule's mix (or the asked context, where that is shorter). Here th
 the experts where a start without them keeps 64 %, and every plain round pays for that. The price now sets the two starts side by side over one, two, four and eight requests, as far as the server takes them, and drops the drafter where the
 start without it is faster on their mean (`OffloadPrice::plain_fraction`). A drafter that the user names stays.
 
-*The misses, by the model.* DECISIONS 121 fitted the share of a call's experts that the cache misses to Qwen4 and Gemma 4 alone, at 21 to 45 % held. Six model types are counted now, 17 to 81 % held, one to eight chats, up to three drafts
-(`tests/fixtures/round_cost/expert_misses.json`, examined by `tests/test_spec_step_exam.cpp`). Two things were missing. Models differ in how much their layers have favourites, so each has a factor and a power of what the cache lacks; how
-many experts it picks from says nothing more once these are known. And the further rows of a request, its drafts, route to experts that the cache holds less often: they miss at a rate of their own, one for all models. The error of a step's
-price from its misses, percent:
+*The misses, by the model and under a steady load.* DECISIONS 121 fitted the share of a call's experts that the cache misses to Qwen4 and Gemma 4 alone, at 21 to 45 % held, on chats started together. Three things were wrong with it.
+
+- Chats that start together end raggedly where they draft and on the same step where they do not, so the drafted rounds were counted, and timed, with fewer requests than the plain ones. That was the 8 to 35 % by which the price erred
+  towards the deeper verify at load, and the reason for a margin of 10 % on every load bound. Counted with a constant number of chats in flight the price holds without a margin, which is gone. The experts a call reads are
+  `spec/moe_spread.h`'s, as in the price of a round (193); the offload had kept the older law.
+- Models differ in how much their layers have favourites: each of six counted model types has a factor and a power of what the cache lacks. How many experts it picks from says nothing more once these are known.
+- The further rows of a request, its drafts, route to experts that the cache holds less often: they miss at a rate of their own, one for all models.
+
+The error of a step's price from its misses, percent (`tests/fixtures/round_cost/expert_misses.json`, examined by `tests/test_spec_step_exam.cpp`):
 
 | | cells | before, mean | before, rms | now, rms | uncounted | factor, power |
 |---|---:|---:|---:|---:|---:|---:|
-| Gemma 4 26B | 50 | -6 | 10 | 8 | 8 | 0.544, 2.56 |
-| Inkling 2 Mini | 24 | -1 | 7 | 5 | 7 | 0.457, 2.46 |
-| gpt-oss 20B | 12 | -18 | 22 | 6 | 26 | 0.582, 1.86 |
-| Nemotron-H 30B | 32 | -54 | 58 | 7 | 35 | 0.509, 1.59 |
-| Qwen3.6 35B | 70 | -16 | 17 | 5 | 7 | 0.433, 2.44 |
-| Qwen4 35B | 41 | -8 | 14 | 8 | 15 | 0.302, 2.28 |
+| Gemma 4 26B | 53 | -8 | 15 | 10 | 10 | 0.506, 2.46 |
+| Inkling 2 Mini | 12 | -2 | 10 | 7 | 8 | 0.427, 2.31 |
+| gpt-oss 20B | 8 | -14 | 21 | 8 | 27 | 0.574, 1.97 |
+| Nemotron-H 30B | 19 | -52 | 54 | 7 | 32 | 0.546, 1.69 |
+| Qwen3.6 35B | 43 | -18 | 19 | 4 | 7 | 0.449, 2.50 |
+| Qwen4 35B | 58 | -8 | 13 | 8 | 15 | 0.331, 2.47 |
 
-All together 25.3 before and 6.8 now, 8.0 for a start left out of the fit. "Uncounted" is what the medians give a model that nobody counted: near for four of the six, far off for the two with few favourites, gpt-oss and Nemotron-H.
+All together 22.3 before and 7.9 now, 9.5 for a start left out of the fit. "Uncounted" is what the medians give a model that nobody counted.
 
-**Served**, sampled chats of 192 tokens under a server of eight, tok/s at one, two, four and eight:
+Three drafts over plain decode in the same cache, priced over served, by the number of chats:
+
+| chats | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| starts | 10 | 10 | 7 | 6 |
+| priced over served, mean | -4 % | +2 % | +4 % | -1 % |
+| spread | 10 | 12 | 7 | 13 |
+
+Those are Qwen3.6 35B NVFP4 on an RTX 5070 Ti, Qwen4 35B UD-IQ2_XXS on an RTX 4060 Ti, Gemma 4 26B and Nemotron 30B, both UD-Q4_K_XL, on an RTX 5090, each with a quarter to three quarters of its experts held.
+
+**Served**, a constant number of sampled chats, tok/s at one, two, four and eight:
 
 | | before | now | plain |
 |---|---:|---:|---:|
-| Qwen3.6 35B NVFP4, RTX 5070 Ti, auto | 216, 224, 265, 285 | 199, 277, 320, 356 | 199, 277, 320, 355 |
-| the same, 7,000 MiB | 155, 173, 177, 182 | 150, 189, 196, 203 | 150, 189, 196, 204 |
-| Qwen4 35B UD-IQ3_XXS, RTX 4090, 4,000 MiB | 155, 183, 185, 184 | 146, 192, 190, 190 | 146, 191, 191, 192 |
-| the same, 6,000 MiB: a tie, the drafter stays | 208, 259, 283, 302 | as before | 178, 268, 296, 323 |
-| the same, 12,000 MiB | 404, 471, 733, 967 | 397, 472, 701, 952 | 243, 420, 638, 923 |
-| Gemma 4 26B NVFP4, RTX 4090, 3,000 MiB | 110, 81, 90, 107 | 107, 80, 91, 111 | 87, 80, 72, 75 |
-| the same, 8,000 MiB | 333, 353, 364, 367 | 331, 350, 355, 361 | 189, 271, 291, 306 |
-| the same, RTX 4060 Ti, auto | 116, 129, 141, 147 | 119, 131, 140, 150 | 68, 105, 131, 151 |
+| Qwen3.6 35B NVFP4, RTX 5070 Ti, auto | 224, 226, 258, 252 | 201, 272, 301, 326 | 201, 272, 301, 326 |
+| the same, 7,000 MiB | 158, 169, 169, 169 | 152, 182, 184, 189 | 152, 184, 183, 188 |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4060 Ti, 4,000 MiB | 140, 172, 182, 181 | 142, 171, 179, 180 | 105, 144, 172, 185 |
+| Qwen4 35B UD-IQ2_XXS, RTX 4060 Ti, 5,000 MiB | 122, 120, 173, 221 | 123, 124, 222, 255 | 103, 152, 222, 264 |
+| the same, 3,000 MiB | 94, 111, 138, 145 | 88, 112, 141, 146 | 84, 113, 148, 151 |
+| Qwen4 35B UD-IQ3_XXS, RTX 4090, 6,000 MiB | 205, 255, 289, 276 | 211, 254, 290, 281 | 179, 265, 293, 296 |
+| the same, 4,000 MiB | 165, 182, 183, 180 | 151, 184, 189, 186 | 151, 185, 188, 182 |
+| Gemma 4 26B NVFP4, RTX 4090, 3,000 MiB | 107, 82, 95, 113 | 106, 81, 93, 110 | 87, 80, 72, 75 |
+| Gemma 4 26B UD-Q4_K_XL, RTX 5090, 6,000 MiB | 206, 146, 151, 139 | 201, 147, 150, 140 | 168, 148, 131, 120 |
+| Nemotron 30B UD-Q4_K_XL, RTX 5090, 8,000 MiB | 60, 66, 65, 68 | 68, 68, 65, 69 | 68, 69, 66, 68 |
+| the same, 16,000 MiB | 189, 203, 207, 224 | 179, 208, 215, 220 | 179, 208, 216, 221 |
 
-By the price the start with the drafter serves 0.90, 0.94 and 0.96 of the one without for Qwen3.6 at auto, 7,000 and 4,000 MiB, and 1.00 for Qwen4 on the RTX 4090 at 6,000; served, 0.88, 0.94, 0.94 and 1.00. Where both columns decide the
-same, their difference is the chats' scatter, up to 5 %. A server for several requests gives up 4 to 8 % at one request for what it gains from two on; one for a single request, the default, weighs that one alone. Open: Qwen4 UD-IQ2_XXS,
-whose tokens a round are its sibling's record and too high (#2317).
+No start loses more than 1 % on the mean of its four loads, and those that lose decide as before. By the price the starts with the drafter serve 0.89, 0.94, 0.96, 0.97 and 1.01 of those without (Qwen3.6 at auto and at 7,000 MiB, Nemotron at 8,000 and 16,000, Qwen4 on the RTX
+4090 at 6,000); served, 0.89, 0.95, 0.95, 1.00 and 1.01. A server for several requests can give up some speed at one for what it gains from two on; one for a single request, the default, weighs that one alone. One chat at a time scatters by
+some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 against 154 with the same two drafts in another run. Open: Qwen4 UD-IQ2_XXS, whose tokens a round are its sibling's record and too high (#2317).
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
