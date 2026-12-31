@@ -13776,7 +13776,7 @@ longer with DFlash2, and an RTX 3060's eight chats give 234 tok/s for 246. A rea
 
 **What would reverse it.** Requests much longer than the mix's: then the pool the smaller drafter leaves is worth more than its rounds are.
 
-## 324. A model's shared expert takes no time of a step beside its routed ones (31.12, four profiled steps, the step exam, 400 plans, served on two boards)
+## 327. A model's shared expert takes no time of a step beside its routed ones (31.12, four profiled steps, the step exam, 400 plans, served on two boards)
 
 **Question.** The price of a step (193) was furthest off in Qwen3.6 35B: a plain step of UD-IQ3_XXS on the RTX 4070 Ti SUPER priced 4.93 ms ran in 3.99 to 4.08, a round of two to five drafts was 5 to 13 % too dear. The rows are of late December and the step has not changed since (3.94), so their age is not the reason. What does the law count twice?
 
