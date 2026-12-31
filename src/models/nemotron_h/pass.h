@@ -11,6 +11,7 @@
 #include "core/linear_attention_state.h"
 #include "core/tensor.h"
 #include "models/nemotron_h/model.h"
+#include "ninferno/ops/draft_choices.h"
 #include "ninferno/ops/dsa.h"
 #include "ninferno/ops/gemma4_attention.h"
 #include "ninferno/types.h"
@@ -107,10 +108,11 @@ public:
                  const ops::Gemma4KvLayer& kv, std::int32_t batch,
                  ops::Gemma4AttentionEnvelope envelope, Tensor& out) const;
 
-    // logits [vocab, B] and the argmax tokens [B] (over the first public_tokens rows, less the
-    // suppressed ones) of u [H, B].
+    // logits [vocab, B] and the drafts [B] (over the first public_tokens rows, less the suppressed
+    // ones) of u [H, B]: the argmax, or with `choices` ops::draft_choices' first.
     void propose(DeviceArena& work, const Tensor& u, Tensor& logits, Tensor& tokens,
-                 std::int32_t public_tokens, std::span<const TokenId> suppressed) const;
+                 std::int32_t public_tokens, std::span<const TokenId> suppressed,
+                 ops::DraftChoices* choices = nullptr) const;
 
 private:
     const Model& target_;

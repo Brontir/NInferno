@@ -426,7 +426,6 @@ void ProgramImpl::prepare_graphs(const RoundTrial& trial) {
             drafting.depth,
             side_drafts,
             window.alone,
-            drafting.choices,
             drafting.floor};
     };
     const auto dflash_state = [&](LaunchWindow& window) {
