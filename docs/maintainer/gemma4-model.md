@@ -219,7 +219,7 @@ pending token for the first step and the drafter's post-projected state afterwar
 x = pre_projection([embedding; carried])       # 2 * backbone -> H
 x = layers(x)                                   # query-only; K/V from the target's caches at P
 h = norm(x, final_norm)
-token_(i+1) = argmax(head(h))                   # remapped through head_token_ids when shortlisted
+token_(i+1) = draft_choices(head(h))            # mapped through head_token_ids when shortlisted
 carried = post_projection(h)                    # H -> backbone
 ```
 
@@ -251,9 +251,10 @@ on from it and yields the token after it too: it is mended.
   that owns them, one launch for all (`ops::gemma4_kv_move`). The round's hidden column is the side
   draft's.
 - **Which places.** A drafter step returns its eight likeliest tokens with their probabilities `p` in
-  the launch that takes its argmax (`ops::draft_choices`). A choice `c` holds at a place the round
+  the launch that picks its draft (`ops::draft_choices`). A choice `c` holds at a place the round
   reaches with the chance `0.93 p_c^0.7 / sum of p_j^0.7`, one law for every drafter (DECISIONS 156),
-  a sampled row's `p` weighed with the noise of the target's draw first (DECISIONS 288),
+  a sampled row's `p` weighed with the noise of the target's draw first, as in every round of the
+  drafter, with side drafts or without (DECISIONS 288, 359),
   and the round reaches a place with the product of the chain's chances before it. The columns go to
   the largest products, a draft of the chain and a side draft alike, so an unlikely tail of the
   chain gives its columns to the second choices of its first places
