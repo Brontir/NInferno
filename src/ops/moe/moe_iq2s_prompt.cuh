@@ -11,7 +11,7 @@ namespace ninferno::ops::detail::moe {
 template <int Parts>
 __global__ __launch_bounds__(128, 3) void iq2s_prompt_gate_up(GemmArgs a) {
     static_assert(Parts == 1 || Parts == 2);
-    using Decoder = Iq2Down<generic::GgmlIq2SFragDecoder>;
+    using Decoder = Iq2Signs<generic::GgmlIq2SFragDecoder, 128>;
     pdl::wait_for_dependencies();
     if (threadIdx.x == 0) pdl::trigger_dependents();
     const int job = blockIdx.y / Parts, sub = blockIdx.y % Parts;
