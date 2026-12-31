@@ -366,7 +366,9 @@ struct StepPrices::Impl {
 
     // The target's recurrent states moved to and from memory (kStateRow): a plain step reads each
     // request's and the write drains behind the kernels that follow; a round reads them for its
-    // verify, and the fold reads and writes them once more with the drafts that were accepted.
+    // verify (gated_delta_net_mix_record), and the fold reads and writes them once more with the
+    // drafts that were accepted (GdnReplayFoldPlan::execute). Whoever changes one of the passes
+    // changes the 3 (DECISIONS 412).
     [[nodiscard]] double states(std::int32_t streams, bool drafts) const {
         const double element = card.activations == ActivationMode::Exact ? 4 : 2; // FP32, else FP16
         return double(streams) * facts.target.recurrent * kStateRow * element * (drafts ? 3 : 1) /
