@@ -14468,16 +14468,16 @@ A lab build that logs every round shows what it takes, on an RTX 4070 Ti SUPER a
 
 Side drafts now have their misses as further drafts have, copies their own (`Profile::copy_price`).
 
-The same start with the finished price, and 48 greedy requests that repeat their context (rewrite a file, fill in a JSON, quote a text), RTX 4070 Ti, tokens a second:
+The same start with the finished price, and 48 greedy requests that repeat their context (rewrite a file, fill in a JSON, quote a text), RTX 4070 Ti, tokens a second, servers in the order of the columns and back. All of them have the repair of #2359, without which repeated text at two requests and more fails:
 
-| | finished price | copies off | as it was |
-|---|---:|---:|---:|
-| chats, 1 request | 233.3, 233.3 | 234.0, 233.8 | 208.2, 208.1 |
-| chats, 2 | 275.1, 275.1 | 275.1, 277.3 | 227.9, 239.7 |
-| chats, 4 | 335.8, 334.4 | 335.6, 332.3 | 325.5, 340.1 |
-| repeated text, 1 | 441.7, 441.7 | 349.9, 349.9 | 414.8, 431.0 |
-
-Repeated text at two requests and more waited for the repair of #2359. @@REP24@@
+| | finished price | the price before | | copies off |
+|---|---:|---:|---:|---:|
+| chats, 1 request | 234.2, 234.5 | 214.3, 214.1 | +9 % | 234.6, 234.5 |
+| chats, 2 | 275.5, 275.5 | 228.9, 226.0 | +21 % | 277.6, 275.4 |
+| chats, 4 | 335.8, 335.8 | 330.2, 336.1 | +1 % | 328.7, 332.3 |
+| repeated text, 1 | 438.0, 438.3 | 426.3, 426.3 | +3 % | 350.0, 350.7 |
+| repeated text, 2 | 194.3 | 160.8, 160.0 | +21 % | 154.1, 154.0 |
+| repeated text, 4 | 87.2 | 75.4, 70.6 | +19 % | 76.8, 76.8 |
 
 The width is as before: 16 rows a request at one to four requests, and at one request also a copy alone of up to 64, by the fixed factor of decision 175. That factor does not know the misses.
 
