@@ -5,6 +5,7 @@
 #include "ops/generic/generic_fp8_block.h"
 
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/common/native_nvfp4.h"
 #include "ops/common/route_probe.h"
 #include "ops/generic/generic_select_internal.h"
 #include "ops/route_pins.h"
@@ -26,10 +27,16 @@ std::uint64_t fp8_block_a8_call_count() noexcept { return calls.load(std::memory
 
 void note_fp8_block_a8_call() noexcept { calls.fetch_add(1, std::memory_order_relaxed); }
 
+bool fp8_row_a8_policy(LinearPolicy policy) {
+    return kNativeNvfp4 && allows_a4(policy) && current_features().mma_mxf4nvf4;
+}
+
 bool fp8_block_a8_admits(QType qtype, LinearPolicy policy, std::int32_t k, std::int32_t tokens) {
     // A pin (--prefill-route) acts in the selector's pinned walk, before the rules: a16 takes the
     // register MMA, a family this format cannot compute keeps the automatic route.
-    return qtype == QType::FP8_E4M3FN_B128_F32 && allows_a8(policy) && current_features().mma_fp8 &&
+    const bool format =
+        fp8_row_scaled(qtype) ? fp8_row_a8_policy(policy) : qtype == QType::FP8_E4M3FN_B128_F32;
+    return format && allows_a8(policy) && current_features().mma_fp8 &&
            route_probe_state.quantized_act != 0 && !invariant_routes_active() &&
            prefill_route_tokens(tokens) >= kPrefillBandMinTokens && k > 0 && (k % kFp8BlockK) == 0;
 }

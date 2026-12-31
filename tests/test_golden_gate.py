@@ -222,7 +222,9 @@ NOT_DECIDING = {
     # call of the ring tile is the duel's (route_duel.cpp) and the verify rule's, which know the boards
     # that run one by weight_walk_shape.*
     "src/core/weight_walk.cu", "src/core/weight_walk.h",
-    "src/ops/generic/generic_fp8_block.cu",  # the FP8 tile's kernels; admission: generic_fp8_block.cpp
+    # the FP8 tiles' kernels; admission: generic_fp8_block.cpp
+    "src/ops/generic/generic_fp8_block.cu", "src/ops/generic/generic_fp8_row.cu",
+    "src/ops/generic/generic_tile_finish.cuh",  # the epilogue the TMA tiles share
     # the ring tile's kernels; admission: generic_ring.cpp
     "src/ops/generic/generic_ring.cu", "src/ops/generic/generic_ring.cuh",
     "src/ops/generic/generic_ring_codecs.cuh", "src/ops/generic/generic_ring_launch.cuh",

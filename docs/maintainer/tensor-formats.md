@@ -386,7 +386,9 @@ w_hat[n,k] = binary32(exact_e4m3(c[n,k]) * s[floor(n/128), floor(k/128)])  (b128
 The FP8 kernels of a registered shape read `row_f32` as they read `row_bf16`, activations quantized
 to E4M3 included: the multiplier enters once a row, in binary32, behind the sum over K, so either
 word is exact there. The word is a template parameter of the kernels. A device without the E4M3 MMA
-(before sm_89) runs `row_f32` on the generic path, the faster one there (`fp8_shape_kernels`). Only
+(before sm_89) runs `row_f32` on the generic path, the faster one there (`fp8_shape_kernels`). Every
+other shape runs on the generic path, on 16-bit activations; beside NVFP4 matrices that read theirs
+in four bits, a prompt's calls quantize them to E4M3 there too (`fp8_row_a8_policy`). Only
 `row_bf16` is read by the embedding lookup and by the fused top-16 of the vocabulary head; the logits
 of a `row_f32` head come from Linear.
 
