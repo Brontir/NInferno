@@ -5451,6 +5451,15 @@ it fell from 1017.521 to 997.584 us. At T1 and T8 the selector chose
 other consumers. The graph signatures at those widths were unchanged.
 This retains the selector's existing price for GGML preparation.
 
+## Warp maxima in INT8 G64 prompt attention
+
+- Regime. Single-row D256 prefill on sm_80 and later, also ordinary fast calls above width 256.
+- Law. A warp encodes 16 queries of four groups each. A magnitude maximum costs five dependent shuffles and five maxima per group. V scale settling pays the same chain per tile. The fixed query cost matters most on parallel splits.
+- Variant. Use native unsigned maxima for nonnegative Q and V magnitudes. Clamp unordered inputs to zero as in the append codec. An all-NaN query group already gets zero scale. Keep the 13-step V shift cap and the PV accumulator lifetime.
+- Forecast. The first screen predicted 0–2% for an early vote on V and up to 5% for packed loads or widening PV. Only the vote gained consistently, about 1%. The next prediction was 5–15% on cold short calls, 0–3% after a long prefix. Two magnitude maxima reached 1.0525–1.0597× over 48 shapes. Freeze that pair and expect 5–9% in parallel, 1–3% in pure sweeps. Require matching bytes and at least 1.05× on two devices. The replay kits retain the pre-run entries.
+- Measurement. CUDA 12.8 with nine paired trials per cell, complete scheduled attention and merge from populated pages, both metadata forms, four head pairs. RTX 3090, 4090, 5070 Ti and 5080 reached 1.0632, 1.0643, 1.0740 and 1.0707× respectively. The 492 parallel cells gained 8.42%, the 106 pure sweeps 2.64%. All 672 cells improved over shipped code, 387 by at least 5%. Across the 416 cells wider than 256 the gain was 5.10%. The faster of the original and the V vote per trial cut the aggregate gain from 6.80% to 5.72%, with three losses under 0.08%.
+- Verification. 1,600 complete output and guard comparisons passed. Query encodings and V settling also matched at all 65,536 BF16 and half bit patterns, repeated or one outlier. No change to dispatch, precision or cached layout.
+
 ## Schedule the ordered partial merge of the INT8-G64 QSA row launch
 
 - **Regime.** Qwen4 35B trace, 16 query heads, one to 24 active rows.

@@ -85,12 +85,18 @@ struct Int8PromptCodec {
         }
     }
 
+    // As in the cache writer, unsigned bit order is exact for magnitudes.
+    // A NaN lane contributes zero. If all lanes are NaN, the original
+    // positive tests also produce a zero query scale and no V shift.
+    __device__ __forceinline__ static float magnitude_max(float x) {
+        return __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(fmaxf(x, 0.0f))));
+    }
+
     template <class Geometry>
     __device__ __forceinline__ static void query(unsigned char* smem, const __nv_bfloat16* q,
                                                  int q_head, int token, bool valid, int row,
                                                  int lane, Queries& queries) {
-        constexpr unsigned FullMask = 0xffffffffu;
-        std::int8_t* q_i8           = reinterpret_cast<std::int8_t*>(smem);
+        std::int8_t* q_i8 = reinterpret_cast<std::int8_t*>(smem);
         float q_values[8];
 #pragma unroll
         for (int k = 0; k < 8; ++k) {
@@ -104,7 +110,7 @@ struct Int8PromptCodec {
             const int d0    = grp * kKVCacheInt8Group + lane;
             const float x0  = q_values[2 * grp];
             const float x1  = q_values[2 * grp + 1];
-            const float mx  = warp_max(fmaxf(fabsf(x0), fabsf(x1)), FullMask);
+            const float mx  = magnitude_max(fmaxf(fabsf(x0), fabsf(x1)));
             const float qs  = mx > 0.0f ? mx / 127.0f : 0.0f;
             const float inv = qs > 0.0f ? 1.0f / qs : 0.0f;
             causal_store_query_code(q_i8, row, d0, kv_cache_int8_quant_code(x0, inv));
@@ -232,10 +238,9 @@ struct Int8PromptCodec {
     // The power of two that the tile's value scales were divided by.
     template <int Threads>
     __device__ __forceinline__ static int settle_scales(unsigned char* stage, int tid) {
-        constexpr int Bc            = kCausalPromptTileKeys;
-        constexpr unsigned FullMask = 0xffffffffu;
-        const int lane              = tid & 31;
-        __half* vs_s = reinterpret_cast<__half*>(stage + 2 * kTileBytes) + Bc * kGroups;
+        constexpr int Bc = kCausalPromptTileKeys;
+        const int lane   = tid & 31;
+        __half* vs_s     = reinterpret_cast<__half*>(stage + 2 * kTileBytes) + Bc * kGroups;
         static_assert(Bc * kGroups % (32 * 8) == 0);
         __half2 vmax2 = __float2half2_rn(0.0f);
 #pragma unroll
@@ -246,7 +251,7 @@ struct Int8PromptCodec {
                                                     __hmax2(__habs2(load_vec<__half2>(&v8.z)),
                                                             __habs2(load_vec<__half2>(&v8.w)))));
         }
-        const float vmax = warp_max(fmaxf(__low2float(vmax2), __high2float(vmax2)), FullMask);
+        const float vmax = magnitude_max(fmaxf(__low2float(vmax2), __high2float(vmax2)));
         int shift        = 0;
         if (vmax > kPartialScaleLimit) {
             while (shift < kPartialMaxShift && ldexpf(vmax, -shift) > kPartialScaleLimit) {
