@@ -14106,9 +14106,9 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 | | before | on the tile | top-1 |
 |---|---:|---:|---:|
 | RTX 5090, experts in four bits | 0.02140 | 0.02213 (+3.4 %) | 93.95 -> 93.82 % |
-| RTX 4090, experts in 16 bits | 0.00507 | 0.00789 (+56 %) | 97.56 -> 96.72 % |
+| RTX 4090, experts in eight bits | 0.00507 | 0.00789 (+56 %) | 97.56 -> 96.72 % |
 
-Beside the four-bit step the eight-bit one is small; alone it is most of what `fast` loses. So Ada keeps 16 bits, and its numbers are those of before to the last digit. A file with no four-bit matrix keeps its policies too.
+Beside the experts' four bits this step is small, beside their eight bits it is not. So on Ada these matrices keep 16 bits, and its numbers are those of before to the last digit. A file with no four-bit matrix keeps its policies too, and Qwen3.8-27B NVFP4, whose shapes have kernels of their own, gives the same divergence to the last digit on an RTX 5090.
 
 *The limit.* The first one, set before any run, was 0.003 for the divergence itself and 0.2 points of top-1. The code before this change was already over 0.003 on both boards, which nobody had measured. The growth over master is judged instead, at most 10 %, the rule small gains had before; the 0.2 points stayed. Read by either rule the RTX 4090 fails.
 
@@ -14150,6 +14150,8 @@ Behind an offload the copies of the experts take the time.
 - *The small steps of the MoE path.* Adding the experts' outputs back takes 2.9 to 5.2 % of a prompt of 3,600 tokens and already moves about 2 TB/s, more than the memory does; halving its slices costs 128 us a layer for 58 saved. Gathering and quantizing take 1.0 to 2.2 %, the assignment 0.7 to 1.2 %. None gives 4 % of a prompt.
 - *The router* alone has something left, on the RTX 4090 with short prompts: 4 to 6 % at 45 tokens, about 2 % at 510.
 
-**Left.** Which of the three kinds of matrix costs the divergence on Ada, and how much of the RTX 5090's 0.0214 is the experts' four bits, are not measured. A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
+**What the four bits cost.** With `--activations int8`, the experts in eight bits and these matrices in 16, the RTX 5090 is at 0.00514 and 97.49 %, as the RTX 4090. So three quarters of its divergence before this change, 0.0163 of 0.0214, are the experts' four bits. They buy speed: the same text is scored at 8,674 tokens a second in eight bits and was at 12,937 in four.
+
+**Left.** Whether one of the three kinds of matrix alone would stay inside the limits on Ada is a question of its own. A new source file moves which kernels share a device link: on sm_89 a build with this tile did not link, because an array of 48 KiB of an FP8 kernel was charged to its neighbours. The tile is not built there.
 
 **What would reverse it.** A text on which the divergence of the RTX 5090 grows by more than 10 %, or a file whose FP8 matrices weigh more beside its four-bit ones than here.
