@@ -2439,24 +2439,23 @@ bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t 
            volta_hmma_band(weight, tokens, speed) || volta_bf16_band(weight, tokens, speed);
 }
 
-// The waves of the SMs up to which that call's CTAs keep eight warps along K; sixteen up to one.
-constexpr double kVoltaBf16EightWarpWaves = 3.0;
-
 // Volta's BF16 matrices in a verify of 17 to 32 columns (kVoltaBf16MaxTokens). The tiled route
 // decodes a copy of the weight and multiplies in tiles of 128 columns by 128 rows: a gate or a
 // projection of a few hundred rows is one CTA that waits for its chain of K. The register MMA
-// splits K over a CTA's warps. Quadro GV100, every route timed, nine shapes of 128 to 8192 rows,
+// splits K over a CTA's warps. Quadro GV100, every route timed, eleven shapes of 128 to 8192 rows,
 // us at 24 columns: 128 x 2048 11.5 against 67.6, 1024 x 2048 31.6 against 83.0, 4096 x 2048 97.9
 // against 137.6, 8192 x 2048 183.6 against 215.0. Its MMA is emulated there, so a padded column
-// costs what a real one does: eight columns a CTA, and the fewer warps along K the more waves the
-// grid takes. 1.033 of the best (geomean of 34 calls), 1.21 at the worst (32 columns, 4096 rows
-// and more). DECISIONS 345.
+// costs what a real one does: eight columns a CTA, and sixteen only where the call fills them all
+// (past 24) and that grid still fills the SMs. K over sixteen warps while the grid is one wave,
+// over eight beyond. 1.7 % over the best on the mean of 42 calls, 16 % at the worst. DECISIONS 345.
 std::optional<Route> volta_bf16_route(const Problem& problem, const Weight& weight,
                                       std::int32_t tokens, bool speed) {
     if (!volta_bf16_band(weight, tokens, speed)) return std::nullopt;
-    const double waves = speed_waves(problem.n, tokens, 16, 8);
-    const int split    = waves <= 1.0 ? 16 : waves <= kVoltaBf16EightWarpWaves ? 8 : 4;
-    const Route r{Family::RegisterMma, static_cast<std::uint8_t>(rmma_index(1, split, 1, 1))};
+    const bool pair = tokens > 24 && speed_waves(problem.n, tokens, 16, 16) >= kSpeedFill;
+    const int split = speed_waves(problem.n, tokens, 16, 8) <= 1.0 ? 16 : 8;
+    const Route r{
+        Family::RegisterMma,
+        static_cast<std::uint8_t>(pair ? rmma_index(1, 4, 1, 2) : rmma_index(1, split, 1, 1))};
     return route_admits(r, weight, problem.policy) ? std::optional(r) : std::nullopt;
 }
 

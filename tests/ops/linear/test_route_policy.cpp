@@ -400,8 +400,8 @@ void check_answered_before_tuner() {
 }
 
 // Volta's BF16 verify of 17 to 32 columns keeps the register MMA (volta_bf16_route, DECISIONS 345):
-// eight columns a CTA, K over sixteen warps while its grid fills one wave of the SMs, over eight up
-// to three waves, else over four; a prefill of the same width does not.
+// eight columns a CTA, K over sixteen warps while its grid fits one wave of the SMs and over eight
+// beyond, sixteen columns where the call fills them; a prefill of the same width does not.
 void check_volta_bf16_verify() {
     const RegretBoard* volta = nullptr;
     for (const RegretBoard& b : kRegretBoards) {
@@ -412,7 +412,8 @@ void check_volta_bf16_verify() {
     const ops::ScopedRoundLanes round(4);
     for (const auto& [n, tokens, route] :
          {std::tuple{128, 18, "rmma.m1.n1.w1x16"}, std::tuple{257, 32, "rmma.m1.n1.w1x16"},
-          std::tuple{1024, 24, "rmma.m1.n1.w1x8"}, std::tuple{8192, 17, "rmma.m1.n1.w1x4"}}) {
+          std::tuple{1024, 24, "rmma.m1.n1.w1x8"}, std::tuple{8192, 24, "rmma.m1.n1.w1x8"},
+          std::tuple{4096, 32, "rmma.m1.n2.w1x4"}}) {
         const std::string at =
             "gv100 bf16 " + std::to_string(n) + "x2048 T=" + std::to_string(tokens);
         const auto verify = generic::route_answer_query(d, QType::BF16, LinearPolicy::A16Only,

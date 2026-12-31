@@ -623,9 +623,6 @@ inline constexpr auto kRouteRules = std::to_array<RouteRule>({
      "2048); "
      "nothing was timed past 32",
      ""},
-    {"kVoltaBf16EightWarpWaves", Basis::Fitted, "generic_select.cpp",
-     "constexpr double kVoltaBf16EightWarpWaves = 3.0;", 3, "gv100:80sm", "Quadro GV100",
-     "34 calls: 1.033 of the best (geomean) with 3, 1.037 with 2, 1.034 with 4", ""},
     // --- The vector kernel's verify widths ---
     {"kVecRuleMaxTokens", Basis::PlacedBetweenMeasured, "generic_select.cpp",
      "constexpr std::int32_t kVecRuleMaxTokens = 4;", 4,
