@@ -10,11 +10,14 @@ namespace {
 template <class C>
 void launch_two_scale_iq2(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
                           cudaStream_t stream) {
+    // Pair only on SM8x. At four slots the additional grid staging
+    // lost time on SM120 with a spread of active experts.
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 90
     if (slots <= kR8NearSlots) {
-        launch_paired_moe_r8<C>(stage, schedule, slots, args, grid, stream);
-    } else {
-        launch_moe_r8<C>(stage, schedule, slots, args, grid, stream);
+        return launch_paired_moe_r8<C>(stage, schedule, slots, args, grid, stream);
     }
+#endif
+    launch_moe_r8<C>(stage, schedule, slots, args, grid, stream);
 }
 
 } // namespace

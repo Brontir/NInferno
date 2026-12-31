@@ -5914,6 +5914,13 @@ This retains the selector's existing price for GGML preparation.
   Rows can gain little or regress in neighboring configurations.
   Keep T=1, non-GateUp stages and jobs beyond the near slots
   unchanged. The two-scale dot products and plans do not change.
+- **Native build follow-up.** With whole-program compilation on
+  SM120, the held two-scale specialization lost to the original
+  in 17/54 T3-4 cases across three devices. Changing the seed and
+  adding a smaller device gave 18/54 losses at T3-4 and two at
+  T2. Repeated experts can hide these losses on spread routes.
+  Keep the original launches outside SM8x. This intentionally
+  gives up some gains on the larger SM120 device.
 
 ### BX. Reuse expert divisors and load the scale plane by row groups
 
