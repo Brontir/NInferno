@@ -47,6 +47,7 @@
 #include "ops/common/math.cuh"
 #include "ops/common/math.h"
 #include "ops/softmax_attention/common/causal_softmax.cuh"
+#include "ops/softmax_attention/common/fp16_rows.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/common/mma.cuh"
 #include "ops/common/warp.cuh"

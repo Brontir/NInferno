@@ -323,14 +323,6 @@ __device__ __forceinline__ unsigned bf16x2_to_f16x2(unsigned v) {
     return *reinterpret_cast<const unsigned*>(&h);
 }
 
-// The same rounded toward zero: a finite value past f16's range stops at its last one by itself,
-// without the two comparisons a value. Differs under 2^-14 alone, where f16 has fewer bits.
-__device__ __forceinline__ unsigned bf16x2_to_f16x2_rz(unsigned v) {
-    const __half2 h = __halves2half2(__float2half_rz(__uint_as_float(v << 16)),
-                                     __float2half_rz(__uint_as_float(v & 0xffff0000U)));
-    return *reinterpret_cast<const unsigned*>(&h);
-}
-
 __device__ __forceinline__ void mma_f16(float& c0, float& c1, float& c2, float& c3, unsigned a0,
                                         unsigned a1, unsigned a2, unsigned a3, unsigned b0,
                                         unsigned b1) {
