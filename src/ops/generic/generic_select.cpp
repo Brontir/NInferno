@@ -2454,7 +2454,7 @@ bool volta_generic_owns(const Weight& weight, LinearPolicy policy, std::int32_t 
 //
 // Within 8 % of the times from 2048 rows on, at 32 and 48 columns. Fewer rows are a wave or two of
 // CTAs and stay far ahead. So the register MMA is ahead while its tiles are no more than 550 + 0.2
-// rows: to 60 columns at 2048 rows, 34 at 8192 (DECISIONS 395).
+// rows: to 56 columns at 2048 rows, 32 at 8192 (DECISIONS 395).
 //
 // Every route timed, eleven shapes of 128 to 8192 rows (DECISIONS 345), us at 24 columns: 128 x
 // 2048 11.5 against 67.6, 1024 x 2048 31.6 against 83.0, 4096 x 2048 97.9 against 137.6, 8192 x
