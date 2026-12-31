@@ -3,6 +3,7 @@
 #include "artifact/reader.h"
 #include "product/choice/choice.h"
 #include "product/choice/choice_constants.h"
+#include "product/speculative_options.h"
 #include "spec/artifact_round_facts.h"
 #include "spec/fingerprint.h"
 #include "spec/gpu_identity.h"
@@ -684,6 +685,83 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
     for (auto& other : resolved.other_kinds) {
         price_one(other, other.planned_facts, why, card, rows, whose);
     }
+}
+
+namespace {
+
+// What the misses are priced from: an artifact's own round facts, or those of a target planned
+// before its conversion. Null without either.
+const spec::RoundFacts* offload_facts(const SpeculationSubject& subject) {
+    if (!subject.resolved) { return nullptr; }
+    const auto& own     = subject.resolved->facts;
+    const auto& planned = subject.resolved->planned_facts;
+    return own ? &*own : planned ? &*planned : nullptr;
+}
+
+} // namespace
+
+std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subject,
+                                                const OffloadStart& start) {
+    const spec::RoundFacts* const read = offload_facts(subject);
+    if (read == nullptr || !subject.resolved->found() || read->target.expert_bytes <= 0 ||
+        start.link_bytes_per_s <= 0) {
+        return std::nullopt;
+    }
+    const spec::RoundFacts& facts = *read;
+    // The cache's slots are split over the target's experts and those of the drafter it starts
+    // with, not over those of a drafter it does not load.
+    const auto held = [&](std::uint32_t cache_mib, const std::string& drafter) {
+        const auto own      = facts.drafters.find(drafter);
+        const double routed = facts.target.expert_bytes +
+                              (own != facts.drafters.end() ? own->second.pass.expert_bytes : 0.0);
+        return std::min(1.0, double(std::uint64_t{cache_mib} << 20) / routed);
+    };
+    const SpeculativeOptions served = start.speculation(subject);
+    const std::string served_with   = speculative_backend_name(served.backend);
+    spec::OffloadPrice out;
+    std::uint32_t mib = 0;
+    try {
+        mib = start.cache_mib(served);
+        if (start.other_drafters) { out.plain_fraction = held(start.cache_mib({}), ""); }
+    } catch (const std::exception&) {
+        return std::nullopt; // the start sizes it and says why
+    }
+    out.cache_fraction = held(mib, served_with);
+    for (const spec::Mode mode : {spec::Mode::Mtp, spec::Mode::DFlash, spec::Mode::DFlash2}) {
+        const std::string name = spec::mode_name(mode);
+        if (!facts.drafters.contains(name)) { continue; }
+        std::uint32_t own = mib;
+        if (start.other_drafters && name != served_with) {
+            const SpeculationSubject one = subject_of_mode(subject, mode);
+            if (!one.resolved || !spec::drafting_modes(one.resolved->profile).contains(mode)) {
+                continue;
+            }
+            try {
+                own = start.cache_mib(start.speculation(one));
+            } catch (const std::exception&) {} // no such start: the served one's cache
+        }
+        out.drafter_fraction[name] = held(own, name);
+    }
+    out.link_bytes_per_s = start.link_bytes_per_s;
+    out.misses           = spec::offload_misses(start.model_type);
+    out.streams          = start.streams;
+    return out;
+}
+
+bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
+                   const spec::GpuKey& gpu) {
+    const spec::RoundFacts* const facts = offload_facts(subject);
+    if (facts == nullptr) { return false; }
+    spec::Profile& profile = subject.resolved->profile;
+    spec::SelectOptions options;
+    options.portable_within = 0;
+    options.served          = subject.support;
+    if (!spec::price_expert_offload(profile, *facts, spec::card_rates(gpu), price, options)) {
+        return false;
+    }
+    // A table derived from the facts is derived again for the new choices (as subject_of_mode).
+    if (profile.load_basis == "facts") { profile.load = spec::facts_load(profile); }
+    return true;
 }
 
 SpeculationSubject subject_of_mode(SpeculationSubject subject, spec::Mode mode) {

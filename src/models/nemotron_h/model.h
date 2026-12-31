@@ -80,8 +80,8 @@ struct MlpWeights {
 // The shortcut MoE of a block: the router reads norm(read(streams)) before the mixer writes; the
 // routed experts run in the latent (latent_down, then the MoE Op over `latent` values, then
 // latent_norm and latent_up); the shared expert reads the ffn port after the mixer. moe.router is
-// the identity over the router logits laid in the latent's first rows (Model::identity_router_):
-// the real router is `gate`, applied to the 3072-wide routed input outside the Op.
+// an identity matrix retained for the MoE geometry and plan (Model::identity_router_).
+// The Op takes precomputed scores from the gate applied to the 3072-wide routed input.
 struct ShortcutMoe {
     Tensor read;     // FP32 [streams]
     Tensor norm;     // BF16 [H]
