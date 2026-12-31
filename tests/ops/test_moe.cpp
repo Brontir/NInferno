@@ -2445,7 +2445,7 @@ int check_router_route() {
 
 // Keep the gate and down schedules and K order. Two sub-tiles per
 // job force the generic decoder at otherwise identical geometry.
-int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
+int check_iq3_block(const Case& c, std::uint32_t seed) {
     if (filtered_out(c.label + " full block")) return 0;
     namespace moe   = ops::detail::moe;
     const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
@@ -4237,18 +4237,22 @@ int main(int argc, char** argv) {
                     ++failures;
                 }
             }
-            // The one-subtile plan takes the complete IQ3_XXS GateUp slab.
+            // The one-subtile plan takes the complete IQ3 GateUp slab.
             // Compare with the generic split-K path and the FP64 reference.
-            for (const int k : {2048, 4096}) {
+            for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
+                                          {QType::GGML_IQ3_XXS, 4096},
+                                          {QType::GGML_IQ3_S, 2048},
+                                          {QType::GGML_IQ3_S, 4096}}) {
                 Case c{};
-                c.label   = "IQ3_XXS gate K" + std::to_string(k);
+                c.label = std::string(gate == QType::GGML_IQ3_S ? "IQ3_S" : "IQ3_XXS") + " gate K" +
+                          std::to_string(k);
                 c.hidden  = k;
                 c.inter   = k == 2048 ? 512 : 256;
                 c.experts = 4;
                 c.top_k = c.config.top_k = 2;
-                c.gate_up                = QType::GGML_IQ3_XXS;
+                c.gate_up                = gate;
                 c.down                   = QType::GGML_Q4_K;
-                c.frag_experts           = k == 2048;
+                c.frag_experts           = gate == QType::GGML_IQ3_XXS && k == 2048;
                 c.expert_bias            = k == 4096;
                 c.config.activation =
                     c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
@@ -4257,7 +4261,7 @@ int main(int argc, char** argv) {
                 c.epilogue              = ops::MoeEpilogue::Store;
                 {
                     const ops::ScopedInvariantRoutes invariant(true);
-                    failures += check_iq3xxs_block(c, 759U);
+                    failures += check_iq3_block(c, 759U);
                 }
                 // The relocation fixture fills all twelve device-cache slots.
                 c.experts = 64;
@@ -4281,7 +4285,7 @@ int main(int argc, char** argv) {
                 c.expert_bias   = width != 512;
                 c.epilogue      = ops::MoeEpilogue::Store;
                 failures += check_case(c, 1913U, {1, 4, 8, 12, 24});
-                failures += check_iq3xxs_block(c, 539U);
+                failures += check_iq3_block(c, 539U);
                 if (width == 512) {
                     c.experts = 64;
                     c.hidden  = 1024;

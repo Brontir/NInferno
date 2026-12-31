@@ -1,6 +1,6 @@
-// A16 IQ3_S down projection, one eight-slot job and four row warps.
+// A16 IQ3_S grouped GateUp and Down projections.
 #define NINFERNO_MOE_HALVES
-#include "ops/moe/moe_gemm.cuh"
+#include "ops/moe/moe_iq3_gate.cuh"
 
 namespace ninferno::ops::detail::moe {
 namespace {
@@ -12,17 +12,19 @@ using Base = generic::GgmlIq3SDecoder;
 // 126 equals 64-m. Thus one XOR can apply four signs before the two
 // packed subtractions remove the bias. Both FP16 and BF16 are exact
 // for those operands. Keep the 512-word grid and the original scales.
-struct SignedIq3S : Base {
-    static_assert(kTableWords == 4 * Tile::kThreads);
+template <class Schedule>
+struct SignedBlock : Base {
+    static_assert(kTableWords % Schedule::kThreads == 0);
 
     __device__ static __forceinline__ void stage() {
-        unsigned grid[4];
+        constexpr int N = kTableWords / Schedule::kThreads;
+        unsigned grid[N];
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
-            grid[i] = generic::ggml_iq::kIq3sGrid[threadIdx.x + i * Tile::kThreads];
+        for (int i = 0; i < N; ++i)
+            grid[i] = generic::ggml_iq::kIq3sGrid[threadIdx.x + i * Schedule::kThreads];
 #pragma unroll
-        for (int i = 0; i < 4; ++i)
-            table()[threadIdx.x + i * Tile::kThreads] = grid[i] | 0x40404040U;
+        for (int i = 0; i < N; ++i)
+            table()[threadIdx.x + i * Schedule::kThreads] = grid[i] | 0x40404040U;
     }
 
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
@@ -33,6 +35,9 @@ struct SignedIq3S : Base {
         generic::byte_codes<64, kF16>(table()[index] ^ mask, lo, hi);
     }
 };
+
+using SignedIq3S = SignedBlock<Tile>;
+using GateIq3S   = SignedBlock<Iq3GateTile>;
 
 // A five-CTA register budget helps short loops. At four or more
 // full blocks it can cost throughput on every iteration.
@@ -105,6 +110,10 @@ __global__ __launch_bounds__(Tile::kThreads, 5) void iq3s_down(GemmArgs a) {
 
 void launch_gemm_ggml_iq3s(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                            cudaStream_t stream) {
+    if (stage == Stage::GateUp && build_features().mma_bf16_native &&
+        launch_iq3_gate<GateIq3S, false>(stage, schedule, args, grid, stream)) {
+        return;
+    }
     if (stage == Stage::Down && args.sub_tiles == 1 && args.row_step == 1 &&
         args.rows % Tile::kRowsPerCta == 0 && short_iq3s_down(args.w.k) &&
         build_features().mma_tensor) {

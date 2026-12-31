@@ -7,8 +7,8 @@ namespace ninferno::ops::detail::moe {
 
 using Iq3GateTile = generic::RmmaSchedule<1, 8, 1, 1>;
 
-// Two K steps per warp. Every slab reads complete 128-value steps for
-// all eight warps, so both MMA inputs can be issued without a tail.
+// Each slab has two full K steps per warp. IQ3_XXS issues both loads
+// together. IQ3_S holds one run at a time to avoid spilling the second.
 inline constexpr int kIq3GateWarpStride = 128 * Iq3GateTile::kWarpsK;
 inline constexpr int kIq3GateSlab       = 2 * kIq3GateWarpStride;
 
@@ -20,7 +20,7 @@ static_assert(full_iq3_gate(2048, 16) && full_iq3_gate(4096, 48));
 static_assert(!full_iq3_gate(0, 16) && !full_iq3_gate(2048, 17));
 static_assert(!full_iq3_gate(1024, 16) && !full_iq3_gate(3072, 16));
 
-template <class Decoder, bool Relocated>
+template <class Decoder, bool Relocated, bool Paired = true>
 __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs a) {
     static_assert(Decoder::kRun == 32 && Decoder::kTableWords % Iq3GateTile::kThreads == 0);
     pdl::wait_for_dependencies();
@@ -58,13 +58,15 @@ __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs
         }
     };
 #pragma unroll 1
-    for (int k = 128 * warp; k < a.w.k; k += kIq3GateSlab) {
+    for (int k = 128 * warp; k < a.w.k; k += Paired ? kIq3GateSlab : kIq3GateWarpStride) {
         Runs first, second;
         load(first, k);
-        load(second, k + kIq3GateWarpStride);
+        if constexpr (Paired) load(second, k + kIq3GateWarpStride);
         generic::mma_step<Decoder, 1, 8, 2, 1>(acc, first, xcol, k, quad, a.w.k);
-        generic::mma_step<Decoder, 1, 8, 2, 1>(acc, second, xcol, k + kIq3GateWarpStride, quad,
-                                               a.w.k);
+        if constexpr (Paired) {
+            generic::mma_step<Decoder, 1, 8, 2, 1>(acc, second, xcol, k + kIq3GateWarpStride, quad,
+                                                   a.w.k);
+        }
     }
 
     // One warp per pair of live columns. The lane now selects a row and
@@ -94,7 +96,7 @@ __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs
         __float2bfloat16_rn(y);
 }
 
-template <class Decoder>
+template <class Decoder, bool Paired = true>
 bool launch_iq3_gate(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
                      cudaStream_t stream) {
     if (stage == Stage::GateUp && args.sub_tiles == 1 && full_iq3_gate(args.w.k, args.rows) &&
@@ -102,10 +104,11 @@ bool launch_iq3_gate(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
         const auto tile = schedule_info(schedule);
         if (tile.warps_m == Iq3GateTile::kWarpsM && tile.warps_k == Iq3GateTile::kWarpsK &&
             tile.m_tiles == Iq3GateTile::kMTiles && tile.n_tiles == Iq3GateTile::kNTiles) {
-            CUDA_CHECK(pdl::launch(
-                {grid, dim3(Iq3GateTile::kThreads), 0, stream}, args.pdl != 0, false,
-                args.expert_codes ? iq3_gate_up<Decoder, true> : iq3_gate_up<Decoder, false>,
-                args));
+            CUDA_CHECK(pdl::launch({grid, dim3(Iq3GateTile::kThreads), 0, stream}, args.pdl != 0,
+                                   false,
+                                   args.expert_codes ? iq3_gate_up<Decoder, true, Paired>
+                                                     : iq3_gate_up<Decoder, false, Paired>,
+                                   args));
             return true;
         }
     }
