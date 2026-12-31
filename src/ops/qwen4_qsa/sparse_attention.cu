@@ -727,11 +727,17 @@ void sparse_attention_cached(const __nv_bfloat16* q, int heads, RowsView r,
     const int groups = invariant ? std::min(all_groups, kInvariantRows) : all_groups;
     const UnionView uni{
         row_blocks, static_cast<std::int32_t*>(workspace.alloc(DType::I32, {groups}).data), words};
-    const int split_cap = split_capacity(max_keys, all_groups, execution);
-    const bool direct   = split_cap == 1;
+    const std::int32_t split_rows = tile_stride * groups * kQueryHeads;
+    int split_cap                 = split_capacity(max_keys, all_groups, execution);
+    if (!invariant) { // beside the rotated queries
+        split_cap = std::max(splits_in(workspace, split_rows, split_cap,
+                                       std::size_t(width) * batch * kQueryHeads * kHeadDim * 2),
+                             1);
+    }
+    const bool direct = split_cap == 1;
     Partials partials{};
     if (!direct) {
-        const std::int32_t pr = split_cap * tile_stride * groups * kQueryHeads;
+        const std::int32_t pr = split_cap * split_rows;
         partials = {static_cast<float*>(workspace.alloc(DType::FP32, {kHeadDim, pr}).data),
                     static_cast<float*>(workspace.alloc(DType::FP32, {pr}).data),
                     static_cast<float*>(workspace.alloc(DType::FP32, {pr}).data)};
