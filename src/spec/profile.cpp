@@ -977,7 +977,12 @@ std::optional<double> priced_copy_tokens(const Profile& profile, const SpecConfi
         return std::nullopt;
     }
     const ColumnsServed own = columns_served(profile, config, streams);
-    const double dearer     = (*prices)[wide - 1] / own.over - 1.0;
+    double round            = (*prices)[wide - 1];
+    if (const auto copied = profile.copy_price.find(config.label());
+        copied != profile.copy_price.end() && copied->second.contains(streams)) {
+        round = copied->second.at(streams);
+    }
+    const double dearer = round / own.over - 1.0;
     return std::max(0.0, double(streams) * tokens_of(mix) * own.yield * dearer);
 }
 

@@ -14639,6 +14639,75 @@ Qwen4 35B UD-IQ2_XXS.
 
 **What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
 
+## 341. Under the expert offload a start's drafter, its side drafts and its copies are priced with their misses (31.12, servers on an RTX 5070 Ti, 4070 Ti, 4070 Ti SUPER and 3090)
+
+**Question.** Qwen3.6 35B NVFP4 on an RTX 5070 Ti keeps its experts in system RAM (`--expert-offload auto`, 32,768 tokens, one request). Until #2323 this start drafted with DFlash, since then with MTP, both three deep. #2323 judged by the price over the mix. One greedy text ran 12 % slower with MTP. Is that text an exception, or does the price miss something?
+
+**It is no exception.** The same build with `--spec mtp` and `--spec dflash`, both three deep and with the proposal head, eight servers in the order A B B A B A A B, 24 questions, one chat in flight, answers of 320 tokens, paired chat by chat; the error is a jackknife over the questions:
+
+| DFlash over MTP | whole answers | while decoding | chats |
+|---|---:|---:|---:|
+| sampled, thinking | +8.9 % ± 1.4 | +9.0 ± 1.4 | 140 |
+| sampled, no thinking | +8.2 ± 2.5 | +8.1 ± 2.5 | 137 |
+| greedy, thinking | +11.7 ± 1.6 | +11.6 ± 1.6 | 136 |
+
+MTP yields more tokens a round, 3.13 for 2.88 with thinking, but its round takes 11.9 ms for 10.0.
+
+The prediction written before was the other way round for sampled chats, DFlash 2 to 8 % slower: decision 334 had measured MTP ahead there on models whose experts fit.
+
+**Two faults.**
+
+- *The drafter was settled before the misses were priced.* The choice of a configuration ranks the drafters by their load price (`drafter_axis`, decision 117). It priced rounds as if every expert were in VRAM. The start then priced the misses for the drafter it had been given, and could only move its depth.
+- *Every drafter was priced with one cache.* The start divided the cache over the experts of the target and of all the drafters the file carries, 59 % held. An MTP block has 256 experts of its own here, in 16 bits, and takes that room. DFlash has none: a start with it holds 62 %.
+
+**Decision.** `product::offload_price` sizes the cache for each drafter as a start with it would, and `drafter_axis` ranks them by their price with those misses, against the plain step of a start without a drafter. The start prices depths and bounds as before, with its own drafter's cache. A plan made before the conversion does the same from the facts it has, so it names the drafter the start will take. Where a start without a drafter holds every expert and one with an MTP block does not, that block's start is still priced with its misses. Without the offload nothing changes.
+
+**Copies and side drafts** (#2341). A round that verifies copied text has 16 rows a request, and the start prices it (decision 332) from the table that also prices side drafts, `Profile::side_price`. That table never had the misses. So under the offload a copy round was taken as nearly free. Qwen4 35B UD-IQ2_XXS, 5,000 MiB of cache, RTX 4070 Ti, tokens a second in all, each start served twice:
+
+| requests | plain decode | as it was | the same without copies |
+|---:|---:|---:|---:|
+| 1 | 149.4 | 208.2, 208.1 | 236.8, 236.6 |
+| 2 | 229.4 | 227.8, 227.9 | 276.3, 276.3 |
+| 4 | 321.2 | 328.7, 328.7 | 331.3, 331.3 |
+
+A lab build that logs every round shows what it takes, on an RTX 4070 Ti SUPER at eight lanes of PCIe 4, one request, three drafts:
+
+| experts held | own round | copy round | of the experts a copy adds, missed |
+|---:|---:|---:|---:|
+| 72 % | 9.1 ms | 29.0 ms | 14 % |
+| 51 % | 13.1 ms | 55.9 ms | 34 % |
+| 30 % | 20.5 ms | 93.8 ms | 60 % |
+
+- *Its rows miss far more often than drafts do.* The share goes with what the cache lacks: `copy_share` (1 - c)^`copy_power` times C^0.331 for C requests, two numbers a model (`OffloadMisses`), of the experts that the law of a call's distinct experts adds for 16 rows. Counted at three cache sizes each, one and two requests (`tests/fixtures/round_cost/expert_copies.json`): Qwen4 1.17 and 1.56, Qwen3.6 0.529 and 2.01, Gemma 4 26B 0.343 and 2.92. With one cache size left out of the fit the others give it within 25 % on the root mean square, and Gemma, whose copies cost little, is the worst of the three.
+- *It is the model's habit.* Where a model mostly copies what it goes on to write, the experts are those of the text before and are held. Where its copies break, they are another text's. A model that nobody counted takes Qwen4's numbers, the dearest.
+- *The rounds after a copy owe it nothing.* They miss more than the average round, but so do the rounds before one: it is the text. Against the eight rounds before each of 128 copies, those after missed fewer.
+
+Side drafts now have their misses as further drafts have, copies their own (`Profile::copy_price`).
+
+The same start with the finished price, and 48 greedy requests that repeat their context (rewrite a file, fill in a JSON, quote a text), RTX 4070 Ti, tokens a second, servers in the order of the columns and back. All of them have the repair of #2359, without which repeated text at two requests and more fails:
+
+| | finished price | the price before | | copies off |
+|---|---:|---:|---:|---:|
+| chats, 1 request | 234.2, 234.5 | 214.3, 214.1 | +9 % | 234.6, 234.5 |
+| chats, 2 | 275.5, 275.5 | 228.9, 226.0 | +21 % | 277.6, 275.4 |
+| chats, 4 | 335.8, 335.8 | 330.2, 336.1 | +1 % | 328.7, 332.3 |
+| repeated text, 1 | 438.0, 438.3 | 426.3, 426.3 | +3 % | 350.0, 350.7 |
+| repeated text, 2 | 194.3, 194.4 | 160.8, 160.0 | +21 % | 154.1, 154.0 |
+| repeated text, 4 | 87.2, 89.3 | 75.4, 70.6 | +21 % | 76.8, 76.8 |
+
+The width is as before: 16 rows a request at one to four requests, and at one request also a copy alone of up to 64, by the fixed factor of decision 175. That factor does not know the misses.
+
+**The start itself.** It takes `dflash:3+head` again, priced at 1.31 of a start without a drafter; `mtp:3+head` was priced at 1.21 (each beside its own cache). Old start against new, without `--spec`: the automatic MTP start is some 4 % faster than the pinned one above, so the gain is smaller. Six servers each, paired as above: +7.2 % ± 1.2 sampled with thinking, +4.8 ± 2.3 without, +8.4 ± 1.6 greedy.
+
+**Where MTP has to stay.** Qwen4 35B UD-IQ2_XXS with DFlash2 beside its MTP block, 5,000 MiB of cache, one request, RTX 4060 Ti: a start holds 51 % of the experts with MTP and 54 % with DFlash2, and takes `mtp:3` as before. DFlash2 is priced at 0.97 of a plain step at best, MTP 3 at 1.23. On an RTX 3090 with Qwen3.6 35B UD-IQ3_XXS and 3,000 MiB the start takes `mtp:2` and beats DFlash three deep by 5.1 % ± 1.1, 5.9 ± 1.7 and 1.7 ± 1.4. Before the copies were priced it took `mtp:3`, and DFlash was 4 to 8 % ahead.
+
+**Over 648 planned starts** under the offload, 324 of them with both kinds of drafter, one changes its drafter: Qwen4 UD-IQ1_S on an RTX 2080 Ti for four requests, from MTP to DFlash2. It was not served.
+
+**Open.**
+- *The misses are overpriced for verify calls.* The counts behind the law were taken with copies on, so copy rounds are in them, and the MTP block's calls, which miss two to three times as often, are counted with the target's. An automatic Qwen4 start for eight requests on an RTX 4070 Ti SUPER (5,000 MiB) therefore serves without a drafter: 150 tokens a second at one request, where MTP makes 182 and DFlash2 223. All counts here, the copies' too, were taken with the eviction before decision 344. The recount with the new one follows.
+- *The width of a copy.* See above: the 64-row copy of a lone request is taken by a factor that knows no misses.
+- *A board named in a plan* that is not in the machine is priced at sixteen lanes of its link; an RTX 4060 Ti has eight.
+
 ## 342. The router of a short prompt takes the narrowest token tile that half the SMs hold: first token -2 to -24 % at 24 to 68 tokens (31.12, five boards)
 
 **Question.** The generic MoE path multiplies a prompt by the router's weight on a tile of 64 experts by 64 tokens, whatever the prompt's width. For 44 tokens and 256 experts that is four CTAs on the 128 SMs of an RTX 4090, each multiplying 20 empty columns: 27 µs a layer, against 32 µs for 520 tokens. Decision 335's profiles named the router as the one part of that path with something left.

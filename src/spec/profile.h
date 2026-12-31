@@ -269,6 +269,11 @@ struct Profile {
     // 1 on as far as 15 drafts a row and the price go. Priced with joint_scale. Not
     // written to a profile file; empty where nobody priced it (no side drafts).
     std::map<std::string, std::map<std::int32_t, std::vector<double>>> side_price;
+    // Under the expert offload, the round that verifies kCopyRoundDrafts copied drafts a row over
+    // that of the chains alone, by configuration label and number of streams: a copied row's
+    // experts are held less often than a side draft's (price_expert_offload). Empty elsewhere:
+    // side_price has the round of as many columns. Not written to a profile file.
+    std::map<std::string, std::map<std::int32_t, double>> copy_price;
     // The price of one draft more a row (Profile::side_price's peer for a longer chain): the round
     // of k + 1 drafts over the round of k, less one, by the label at k (MTP's) and number of
     // streams. Priced with joint_scale. Not written to a profile file; empty where nobody priced

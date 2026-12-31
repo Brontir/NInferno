@@ -1052,6 +1052,86 @@ void exam_misses(bool full) {
            "(h_offload_misses, core/fitted_holdouts.h)");
 }
 
+// The experts a copy round misses beyond the rounds of the chains near it
+// (tests/fixtures/round_cost/expert_copies.json), against spec/offload_price.h: of those its rows
+// add by the law of a call's distinct experts, copy_share times what the cache lacks to copy_power,
+// times the growth with the requests. A cell weighs s / (s + 0.05) for its share s: a copy that
+// misses next to nothing costs next to nothing.
+void exam_copies(bool full) {
+    struct CopyCell {
+        double held = 0;
+        double x = 0, y = 0, weight = 0; // ln(1 - held), ln(its share without the requests' growth)
+    };
+
+    struct Line {
+        double at = 0, slope = 0; // y = at + slope x
+    };
+
+    std::map<std::string, std::vector<CopyCell>> models;
+    const auto counted = fixture("expert_copies.json");
+    for (const auto& row : counted.at("rows")) {
+        const double used  = row.at("used").get<double>();
+        const double pick  = used / row.at("experts").get<double>();
+        const double held  = row.at("held").get<double>();
+        const auto streams = row.at("streams").get<std::int32_t>();
+        const double added =
+            used * (sp::moe_call_spread(pick, 1.0 + sp::kCopyRoundDrafts, streams) -
+                    sp::moe_call_spread(pick, 1.0 + row.at("drafts").get<double>(), streams));
+        const double share = row.at("missed").get<double>() / added;
+        models[row.at("type").get<std::string>()].push_back(
+            {held, std::log(1 - held),
+             std::log(share) - sp::kOffloadMissStreams * std::log(double(streams)),
+             share / (share + 0.05)});
+    }
+    const auto fitted = [](const std::vector<CopyCell>& cells, double without) {
+        double w = 0, x = 0, y = 0, xx = 0, xy = 0;
+        for (const auto& c : cells) {
+            if (c.held == without) { continue; }
+            const double k = c.weight * c.weight;
+            w += k;
+            x += k * c.x;
+            y += k * c.y;
+            xx += k * c.x * c.x;
+            xy += k * c.x * c.y;
+        }
+        const double slope = (xy - x * y / w) / (xx - x * x / w);
+        return Line{(y - slope * x) / w, slope};
+    };
+    double unseen = 0;
+    int n         = 0;
+    for (const auto& [type, cells] : models) {
+        const sp::OffloadMisses ours = sp::offload_misses(type);
+        const Line best              = fitted(cells, -1);
+        double apart                 = 0; // the shipped line's distance from the best one
+        for (const auto& c : cells) {
+            apart            = std::max(apart,
+                                        c.weight * std::abs(std::log(ours.copy_share) + ours.copy_power * c.x -
+                                                            best.at - best.slope * c.x));
+            const Line other = fitted(cells, c.held);
+            const double off = c.weight * (other.at + other.slope * c.x - c.y);
+            unseen += off * off;
+            ++n;
+        }
+        if (full) {
+            std::printf("  %-20s %zu cells: copy_share %.3f, copy_power %.3f at a refit, %.3f and "
+                        "%.3f shipped\n",
+                        type.c_str(), cells.size(), std::exp(best.at), best.slope, ours.copy_share,
+                        ours.copy_power);
+        }
+        expect(apart < 0.02, "the misses of a copy round of " + type +
+                                 " are not what the price takes (offload_misses)");
+    }
+    unseen = 100 * std::sqrt(unseen / double(std::max(1, n)));
+    std::printf("the experts a copy round misses, %d cells of %zu models: %.1f %% off at a cache "
+                "left out of the fit\n",
+                n, models.size(), unseen);
+    const double recorded =
+        std::atof(std::string(ninferno::fitted::h_offload_copies.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of a copy round's misses states another error (h_offload_copies, "
+           "core/fitted_holdouts.h)");
+}
+
 } // namespace
 
 // The experts side drafts add to a call (tests/fixtures/round_cost/expert_sides.json), over those
@@ -1410,6 +1490,7 @@ int main(int argc, char** argv) {
     exam_spread(full);
     exam_side_rows();
     exam_misses(full);
+    exam_copies(full);
     exam_activations();
     exam_widths();
     exam_formats();
