@@ -97,7 +97,7 @@ struct DrafterAxis {
     // Each option's load_price at `concurrency` (nullopt: not priced), beside `options`.
     std::vector<std::optional<double>> load_price;
     // The same at `concurrency` alone: a drafter that loses more than spec::kAskedLoadLoss there
-    // to another one is not the default, whatever it wins below (DECISIONS 352).
+    // to another one is not the default, whatever it wins below (DECISIONS 390).
     std::vector<std::optional<double>> asked_price;
 };
 

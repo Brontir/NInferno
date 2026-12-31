@@ -865,7 +865,7 @@ int main() {
             // stays. A DFlash2 of a greater gain keeps its place while its pool holds the chats
             // (RTX 5070 Ti, Qwen3.8 27B at 16K x 8: 714 tok/s in 4 contexts, the head's 695 in 6)
             // and gives it to the head where it holds one of them, or three of four: that gains
-            // more over the loads and is 5 % slower at the four asked for (352).
+            // more over the loads and is 5 % slower at the four asked for (390).
             {
                 sp::Profile both = p;
                 both.overall = both.thinking = both.non_thinking =
@@ -961,7 +961,7 @@ int main() {
                                   pr::pool_loads(0).empty(),
                               "the pool rule's loads: the doubling ones below C, and C");
             // The load asked for weighs half in ln, the lighter ones the other half between them
-            // (choice::load_weight, 352): the head's speed over plain decode's is the loads'
+            // (choice::load_weight, 390): the head's speed over plain decode's is the loads'
             // geometric mean so weighed (the parts' weighted within each load). At one stream
             // the head decodes x2 (ratio 1 / 2), at two x1.2 on either pool (1 / 1.2), from three
             // plainly (depth 0): a tie wherever both pools serve the load's streams.
@@ -975,7 +975,7 @@ int main() {
             // of one chat. At eight, five turns of four streams decoding plainly (5 x 1.06)
             // against four turns of five (4 x 1.08), x4.32 / 5.3; at 1, 2 and 4 both serve every
             // stream. Over the loads the server runs the head pays (#1389), but not at the eight
-            // asked for, which it may not lose (352): plain decode.
+            // asked for, which it may not lose (390): plain decode.
             const auto fifths = rule(p, 3, 8, 5, 4);
             failures += check(fifths.keep == pr::PoolKeep::Plain && fifths.head_price &&
                                   std::abs(*fifths.head_price - std::pow(2.0 * 1.2, 1.0 / 6.0) *
@@ -1492,7 +1492,7 @@ int main() {
                 };
                 // The mix sent by each load's clients (#1389: the doubling loads below the
                 // server's streams and its streams), the last for half of ln, the others for the
-                // other half (352).
+                // other half (390).
                 const auto over_loads = [&]() -> std::optional<double> {
                     const std::vector<std::uint32_t> loads = pr::pool_loads(streams);
                     double log_ratio                       = 0;
@@ -1508,7 +1508,7 @@ int main() {
                 };
                 (price.pays ? kept : refused) += 1;
                 if (const auto ratio = over_loads()) {
-                    // At the streams asked for alone the head may lose no more than 1 % (352).
+                    // At the streams asked for alone the head may lose no more than 1 % (390).
                     const double asked = *speed_over(mix(streams, head_pool, rate_at(gain, step)),
                                                      mix(streams, plain_pool, rate_at(one, step)));
                     const bool holds   = std::log(asked) >= -sp::kAskedLoadLoss;

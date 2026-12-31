@@ -2903,7 +2903,7 @@ void weighs_the_drafters(const json& fixture) {
             }
         }
         check(said, "DFlash explained: lower over the loads");
-        // MTP gains more over the loads and is slower at the streams asked for: DFlash (352).
+        // MTP gains more over the loads and is slower at the streams asked for: DFlash (390).
         Bench slower                     = loads;
         slower.model.drafter_asked_price = {1.4, 1.5};
         const ch::Choice as_asked = ch::choose(slower.model, slower.card, slower.quants[0], allowed,

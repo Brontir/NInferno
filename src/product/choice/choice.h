@@ -287,7 +287,7 @@ struct ModelFacts {
     // it ranks first.
     std::vector<double> drafter_load_price;
     // The same at the load asked for alone, beside it: a drafter that loses more than
-    // spec::kAskedLoadLoss there to another one is out whatever it wins below (DECISIONS 352).
+    // spec::kAskedLoadLoss there to another one is out whatever it wins below (DECISIONS 390).
     // Empty: not given, none is out for it.
     std::vector<double> drafter_asked_price;
     // Board estimates only: the synthetic generation reference uses the measured pair, without
@@ -952,7 +952,7 @@ struct Choice {
     // the requests, or to the error of the KV codec it needs, by option index (DECISIONS 295).
     std::vector<std::size_t> drafter_by_context_out;
     // The drafters that gain more than the chosen one over the loads and lose more than
-    // spec::kAskedLoadLoss to it at the load asked for, by option index (DECISIONS 352).
+    // spec::kAskedLoadLoss to it at the load asked for, by option index (DECISIONS 390).
     std::vector<std::size_t> drafter_by_asked_out;
     // The speed estimate's resolution wherever a reference exists (#301; the chunk axis needs it
     // where the worth does not decide): the error of the best worth's estimate (resolution_of;

@@ -348,7 +348,7 @@ struct MixPart {
 // under the same step prices) and averaged over the loads the server runs (pool_loads, #1389: the
 // mix sent by that many clients, weighed by choice::load_weight); `over_plain` is the head pool's
 // speed over plain decode's, exp of minus that mean log ratio, and `asked` the same at the load
-// asked for alone, where the head may lose no more than spec::kAskedLoadLoss (DECISIONS 352). Not
+// asked for alone, where the head may lose no more than spec::kAskedLoadLoss (DECISIONS 390). Not
 // priced (any part at any load: a gain or a step price the facts do not give, such as on a card
 // whose generation has no round-cost row, Ampere today): the rule before #777, a literal kept until
 // the facts exist (basis Unknown, DECISIONS 80): the head pays where it holds at least four fifths

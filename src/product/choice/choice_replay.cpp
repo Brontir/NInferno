@@ -411,7 +411,7 @@ ModelFacts model_of(const json& j) {
     if (j.contains("drafter_load_price")) {
         read(m.drafter_load_price, j.at("drafter_load_price"));
     }
-    if (j.contains("drafter_asked_price")) { // since DECISIONS 352
+    if (j.contains("drafter_asked_price")) { // since DECISIONS 390
         read(m.drafter_asked_price, j.at("drafter_asked_price"));
     }
     read(m.moe_route_unqueried, j.at("moe_route_unqueried"));

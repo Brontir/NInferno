@@ -3038,7 +3038,7 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
         // whatever codec it has room for: speculation comes before the codec's error, as each
         // request's own context comes before both. Among several the one the load price ranks first
         // (ModelFacts::drafter_load_price, DECISIONS 117), else the best worth. None that loses
-        // at the streams asked for, to plain decode or to another drafter (DECISIONS 352).
+        // at the streams asked for, to plain decode or to another drafter (DECISIONS 390).
         if (chosen && out.drafter_by_worth) {
             std::vector<std::optional<std::size_t>> best_of(model.drafters.size() + 1);
             for (const std::size_t i : holding) {
