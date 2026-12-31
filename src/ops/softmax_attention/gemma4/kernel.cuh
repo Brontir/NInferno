@@ -672,6 +672,27 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // The 16-byte chunk a K code chunk lands in (KDirect): the ldmatrix that reads eight keys'
     // chunk c reads eight rows D bytes apart, so the chunk is XORed with the row.
     [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
+    // NINFERNO-SPECIAL(arch:sm70): Volta copies nothing to shared memory by itself, and its warps
+    // stood for a third of a prompt's call on the reads of the next tile. So they ask for its chunks
+    // before they work on the tile in hand (stage: into `ahead`), and store them once every warp is
+    // done with the plane (land). A plane at a time: 32 registers a thread.
+    constexpr bool Ahead = Volta && !Partial && !Fp8;
+    [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
+    [[maybe_unused]] const auto land = [&](bool value_plane) {
+        if constexpr (Ahead) {
+            __half* dst = reinterpret_cast<__half*>(gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
+#pragma unroll
+            for (int i = 0; i < StageIters; ++i) {
+                const int chunk = tid + i * Threads;
+                const int row   = chunk / RowChunks;
+                const int col   = chunk - row * RowChunks;
+                const uint4 v   = ahead[i];
+                store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
+                          make_uint4(bf16x2_to_f16x2(v.x), bf16x2_to_f16x2(v.y),
+                                     bf16x2_to_f16x2(v.z), bf16x2_to_f16x2(v.w)));
+            }
+        }
+    };
     const auto stage = [&](bool value_plane, int k0, int dead_rows) {
         const int valid_rows = min(Bc, range_hi - k0);
         // The tile's rows from this one on are the call's own, in their own storage.
@@ -716,7 +737,12 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const int row    = chunk / RowChunks;
                 const int col    = chunk - row * RowChunks;
                 __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
-                if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                if constexpr (Ahead) {
+                    ahead[i] = row < valid_rows && row >= dead_rows
+                                   ? __ldcg(reinterpret_cast<const uint4*>(row_at(ring, own, row, D) +
+                                                                           col * 8))
+                                   : make_uint4(0, 0, 0, 0);
+                } else if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
                     const bool live    = row < valid_rows && row >= dead_rows;
                     const auto* source = row_at(ring, own, live ? row : 0, D) + col * 8;
                     cp_async_zfill<16, Cache::cg>(d, source, live ? 16 : 0);
@@ -1221,8 +1247,10 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 
     if (t1 > t0) {
         stage(false, range_lo + t0 * Bc, first_dead);
+        if constexpr (Ahead) { land(false); }
         cp_commit();
         stage(true, range_lo + t0 * Bc, first_dead);
+        if constexpr (Ahead) { land(true); }
         cp_commit();
     }
     for (int kb = t0; kb < t1; ++kb) {
@@ -1231,10 +1259,17 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         __syncthreads();
         if constexpr (!KDirect) { widen(false); }
         float s[QKN][4];
+        if constexpr (Ahead) {
+            if (kb + 1 < t1) { stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0); }
+        }
         score_tile(s);
         __syncthreads(); // partial scores published; every warp is done reading K(kb)
         if (kb + 1 < t1) {
-            stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+            if constexpr (Ahead) {
+                land(false);
+            } else {
+                stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+            }
         }
         cp_commit();
         unsigned pa[PVK][4];
@@ -1242,10 +1277,17 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         cp_wait<1>(); // V(kb) landed; K(kb+1) may still be in flight
         __syncthreads();
         if constexpr (!VDirect) { widen(true); }
+        if constexpr (Ahead) {
+            if (kb + 1 < t1) { stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0); }
+        }
         value_tile(pa);
         __syncthreads(); // every warp is done reading V(kb)
         if (kb + 1 < t1) {
-            stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+            if constexpr (Ahead) {
+                land(true);
+            } else {
+                stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+            }
         }
         cp_commit();
     }
