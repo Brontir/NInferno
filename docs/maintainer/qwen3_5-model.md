@@ -289,8 +289,12 @@ while that product is at least a floor (`SpeculativeOptions::sure_chains`, DECIS
 - **The next verify** runs in the narrowest window that holds what was drafted: every depth to the
   entry's most is captured for one row. A draft made is verified; a second floor for the verify gained
   nothing.
-- **The floor** is `(c E / 0.7)^0.4`, `c` the price of one more draft over the round's and `E` the
-  tokens a round yields (`spec::priced_chain_floor`).
+- **The floor** (`spec::priced_chain_floor`) comes from the pair's record where that keeps its chains
+  (`Profile::chains`): the text of the tune replayed at nine floors, 0.2 to 0.95, each round's length
+  at this card's price, and the floor of the least time a token (DECISIONS 354). Without them it is
+  `(c E / 0.7)^0.4`, `c` the price of one more draft over the round's and `E` the tokens a round
+  yields. That law was found where `c` is a twentieth; at a quarter it ends at 0.95, too high, and the
+  start's log says so.
 - **Not** in launches of more rows, where the width is the longest chain's; nor in the first round
   after a prefill, which drafts at the default depth, for a request that names its depth, or without
   CUDA graphs. Rounds of such chains feed no watchdog, whose floor is a depth's.

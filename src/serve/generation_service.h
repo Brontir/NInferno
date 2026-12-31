@@ -370,6 +370,8 @@ private:
     // The speculation subject of the artifact on this device (its profile chosen again for
     // ServeOptions::speculation_mode), resolved once: every served function reads it.
     std::optional<product::SpeculationSubject> speculation_subject_;
+    // Whether a chat that does not say so thinks (product::chats_think).
+    [[nodiscard]] bool chats_think() const;
     const product::SpeculationSubject& speculation_subject();
     // --expert-offload (#1570): the subject's profile priced with each round's missed experts
     // copied over this board's PCIe link (spec::price_expert_offload), and selected again.

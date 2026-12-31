@@ -12,3 +12,4 @@ ops/softmax_attention/gemma4/narrow.cu gemma4_weigh_kernel LDG\S*\.STRONG each s
 ops/gdn_gating_proj/bf16/bf16_gdn_norm_gating_split_k.cu gdn_norm_gating_split_k_kernel LDG\S*\.STRONG one sm_70
 ops/linear_attention/gated_delta_net/mixer.cu gdn_mix_record_kernel LDG\S*\.STRONG one sm_70
 ops/linear_attention/gated_delta_net/mixer.cu gdn_mix_packed_kernel LDG\S*\.STRONG one sm_70
+ops/linear_attention/gated_delta_net/mixer.cu gdn_mix_record_short_kernel LDG\S*\.STRONG one sm_70

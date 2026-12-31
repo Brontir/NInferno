@@ -127,12 +127,14 @@ struct ProducerCounts {
 // warp's weight bytes in flight; the activations' cached loads are not counted. Then the
 // iteration's waits on any global load (the ggml decoders' weights are plain LDG; activations too)
 // and the static stall clocks from each such generation's first load to its wait, summed
-// (weight_wait_gaps).
+// (weight_wait_gaps). `chain`: the DRAM latencies a lone warp waits for one after another in the
+// iteration, in hundredths (weight_chain, #1310); nullopt in a snapshot older than schema 6.
 struct StreamCounts {
     int loads = 0;
     int bytes = 0;
     int waits = 0;
     int gap   = 0;
+    std::optional<int> chain;
 };
 
 struct LoopCounts {

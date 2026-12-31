@@ -223,11 +223,11 @@ inline constexpr std::size_t kGroupCards = 2;
 // for an empty group. With `support`, only the depths the serving Engine runs. `prices`: the steps
 // of the target asked on the card asked, which every member's rounds are taken at, its proposal
 // head read as `head_rows` says; without them each member's rounds are its own card's, of at most
-// kPortableDepth drafts.
+// kPortableDepth drafts. `thinking`: the part of the start's chats that is thinking.
 [[nodiscard]] std::optional<Profile>
 profile_for_group(const std::vector<const MeasuredPair*>& group, std::string_view kind,
                   const EngineSupport* support = nullptr, const StepPrices* prices = nullptr,
-                  const ProposalRows* head_rows = nullptr);
+                  const ProposalRows* head_rows = nullptr, double thinking = kCorpusThinking);
 
 // A target's bits per weight by its quantization label (quant_label_bits): enough to tell the bit
 // classes apart. 16 for "" (a checkpoint's own weights) and a label that names none.

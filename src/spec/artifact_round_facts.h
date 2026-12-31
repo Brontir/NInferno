@@ -44,6 +44,9 @@ namespace ninferno::spec {
 // "gguf:Q4_K"; any other its own name), which format_of_facts reads back.
 [[nodiscard]] std::string facts_format(const std::string& stored);
 
+// The model_type of the directory's target component ("": none).
+[[nodiscard]] std::string target_model_type(const artifact::Directory& directory);
+
 // nullopt when the directory has no target component with a matrix, or no drafter component.
 [[nodiscard]] std::optional<RoundFacts>
 artifact_round_facts(const artifact::Directory& directory,
