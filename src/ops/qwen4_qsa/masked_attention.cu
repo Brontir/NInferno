@@ -6,6 +6,7 @@
 
 #include "core/device.h"
 #include "ops/kv_cache/append/launch.h"
+#include "ops/qwen4_qsa/prompt_paths.h"
 #include "ops/qwen4_qsa/rows.h"
 #include "ops/qwen4_qsa/sparse_attention.h"
 #include "ops/softmax_attention/common/key_block_mask.h"
@@ -18,7 +19,6 @@
 #include "ops/softmax_attention/dense/causal_cache/fp8/tile_io.cuh"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -56,35 +56,15 @@ void grouped_instance(const CausalAttentionOperands& p, Bf16KvReadView cache,
     }
 }
 
-// The path of a call over FP8 keys, a fixed rule of its shape (never of the data): the kernel that
-// multiplies less. The dense prompt kernel with the key mask multiplies a row by every visible key,
-// N - W / 2 of them on average in a call of W rows ending at N keys, and does no less for a few
-// rows than for half a tile's 64. The union-sparse kernel takes 8 rows at a time over the union of
-// their blocks: for rows choosing their 513 blocks independently (a real text's neighbours overlap
-// more) U(N) = N (1 - (1 - 2052 / N)^8) keys. A row by a key costs it 1.5x. Measured on the RTX
-// 4070 Ti and the RTX 4060 Ti, 244 shapes of 16 to 2048 rows, 1.5K to 24K keys, rows choosing
-// nearly alike and far apart; us, dense / sparse on the RTX 4070 Ti at 6K keys, rows far apart:
-//   W   16:  163 /   71
-//   W   48:  157 /  187
-//   W  256:  339 /  807
-//   W 2048: 2785 / 4809
-// Any ratio from 1.4 to 1.6 loses 5.4 % to the better kernel by the mean of the shapes, the
-// union-sparse kernel alone 33 %.
-//
-// INT8 keys have the row kernel at every width and length: a row's bytes then follow the row alone.
-constexpr int kDenseMaskedLeastRows      = kMxfp8TiledQueryRows / 2;
-constexpr int kSparseGroupRows           = 8;
-constexpr double kSparseOverDenseProduct = 1.5;
+static_assert(kQwen4QsaRowKeys == (kTopPools + 1) * kPool);
 
+// Whether a call runs the dense prompt kernel with the key mask (prompt_paths.h). INT8 keys have
+// the row kernel at every width and length: a row's bytes then follow the row alone.
 bool dense_masked_takes(KvCacheStorage storage, int width, std::uint32_t max_visible) {
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    if (invariant_routes_active() || storage != KvCacheStorage::Fp8E4M3Row256) { return false; }
-    const double n      = std::max<double>(max_visible, 1.0);
-    const double row    = std::min(n, 4.0 * (kQwen4QsaTopPools + 1));
-    const double unions = n * (1.0 - std::pow(1.0 - row / n, kSparseGroupRows));
-    const int grouped   = (width + kSparseGroupRows - 1) / kSparseGroupRows * kSparseGroupRows;
-    return kSparseOverDenseProduct * grouped * unions >=
-           std::max(width, kDenseMaskedLeastRows) * std::max(1.0, n - width / 2.0);
+    static_assert(kMxfp8TiledQueryRows == 128); // qwen4_qsa_fp8_masked_takes: half of them
+    return !invariant_routes_active() && storage == KvCacheStorage::Fp8E4M3Row256 &&
+           qwen4_qsa_fp8_masked_takes(width, max_visible);
 #else
     (void)storage, (void)width, (void)max_visible;
     return false; // the tiled kernel needs sm_80
@@ -241,12 +221,7 @@ void qwen4_qsa_masked_attention(const Tensor& q, const Tensor& k, const Tensor& 
     kv_cache_append_batch_launch(k, v, rows.positions, rows.valid_columns, rows.table_rows, cache,
                                  stream);
 #if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH >= 80
-    // AQ: two rows' union takes at most twice a row's blocks. Four warps repeat QK and
-    // divide PV, at most five rows' worth of products. Leave room for scattered page reads
-    // and for enough pairs (two CTAs each) to fill the board.
-    constexpr int kKeysPerRow = (kTopPools + 1) * kPool;
-    if (batch == 1 && width >= 512 &&
-        std::int64_t(envelope.max_visible_keys) * 2 - width >= 48 * kKeysPerRow) {
+    if (batch == 1 && qwen4_qsa_bf16_pairs_take(width, envelope.max_visible_keys)) {
         bf16_pair_attention_cached(q, r, s, cache, out, stream);
         if (gate) sigmoid_mul(*gate, out, stream);
         return;
