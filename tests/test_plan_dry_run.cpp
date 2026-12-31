@@ -2261,10 +2261,10 @@ void test_rows_count_kept_memory() {
     facts.model                      = qwen27b(15 * kGiB);
     const rt::PlanDeviceFacts device = card(24, 89);
     std::vector<pr::QuantListing> listing;
-    for (int i = 0; i < 12; ++i) {
+    for (int i = 0; i < 24; ++i) {
         listing.push_back({.quant  = "F" + std::to_string(i),
                            .format = "gguf",
-                           .bytes  = static_cast<std::uint64_t>((17.5 + 0.5 * i) * kGiB),
+                           .bytes  = static_cast<std::uint64_t>((11.5 + 0.5 * i) * kGiB),
                            .bits   = 5});
     }
     std::uint64_t last_pick = 0;
