@@ -21,7 +21,7 @@ namespace ninferno::ops::detail {
 // with V's of unit length (Gemma4AttentionEnvelope::unit_values), int8 ones turned (Gemma4KvLayer);
 // heads of 256 or, in a full layer (no window), of 512, a power of two of them a KV head; no sinks;
 // outside the invariant route profile; in the build of an architecture whose MMAs take the codes of
-// its rows (int8 from sm_80 to sm_88, E4M3 from sm_89 on).
+// its rows (int8 from sm_75 to sm_88, E4M3 from sm_89 on).
 [[nodiscard]] bool gemma4_prompt_takes(int arch, std::int32_t head_dim, std::int32_t q_heads,
                                        std::int32_t kv_heads, std::int32_t window,
                                        std::int32_t tokens, bool coded, bool sinks);

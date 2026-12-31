@@ -110,9 +110,12 @@ DryRunInputs at_context(const DryRunInputs& inputs, std::uint32_t context) {
     DryRunInputs out                  = inputs;
     out.options.max_context           = context;
     out.options.max_context_automatic = false;
-    out.options.kv_capacity           = out.options.max_concurrency > 1
-                                            ? KvCapacityPolicy::automatic()
-                                            : KvCapacityPolicy::explicit_capacity(context);
+    // An automatic pool keeps what the user leaves free (--kv-auto-headroom-mib) at a probe too.
+    if (out.options.max_concurrency <= 1) {
+        out.options.kv_capacity = KvCapacityPolicy::explicit_capacity(context);
+    } else if (inputs.options.kv_capacity.mode != KvCapacityMode::Automatic) {
+        out.options.kv_capacity = KvCapacityPolicy::automatic();
+    }
     return out;
 }
 
@@ -639,6 +642,20 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                 } catch (const std::exception&) {}
             }
             if (fetch != nullptr) { bytes = gguf_restricted_bytes(d, bytes, *fetch); }
+            // Its state by the file's header, as another drafter's by its config.json. Estimated
+            // instead, Glimmer 1.5's gave eight requests on 16 GB twice the context a start has.
+            if (!out.state && fetch != nullptr && !d.repo.empty() &&
+                (d.kind == "dflash" || d.kind == "dflash2")) {
+                try {
+                    auto ask = *fetch;
+                    ask.include.clear();
+                    ask.quant       = d.gguf;
+                    ask.revision    = d.revision;
+                    const auto head = convert::fetch_gguf_header(d.repo, ask);
+                    out.state       = plan_drafter_state_of_config(
+                        convert::gguf_drafter_config(head.file, head.path), target_hidden);
+                } catch (const std::exception&) {} // the estimate stands
+            }
         } else if (!d.repo.empty() && fetch != nullptr) {
             const std::string spec = d.repo + (d.revision.empty() ? "" : "@" + d.revision);
             const bool dflash      = d.kind == "dflash" || d.kind == "dflash2";
@@ -849,10 +866,12 @@ bool quant_row_drafts(const QuantRow& row) {
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
     if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
-    // Its drafter does not fit beside these weights, nor any the start would fall back to.
+    // Its drafter does not fit beside these weights, nor any the start would fall back to, or it
+    // leaves the KV pool too little and gives way (product::pool_rule).
     const bool no_room = s.engine.backend == SpeculativeBackend::None &&
                          std::any_of(s.fallbacks.begin(), s.fallbacks.end(), [](const auto& at) {
-                             return at.step == "profile" && at.tried && !at.fits;
+                             return (at.step == "profile" && at.tried && !at.fits) ||
+                                    (at.step == "pool_plain" && at.served);
                          });
     if (no_room) { return false; }
     if (row.drafter_unread) { return true; }
@@ -2075,6 +2094,15 @@ std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row) 
     if (!has_host_table(m)) { return 0; }
     if (row.listing.table && row.listing.table->host_table_bytes) {
         return *row.listing.table->host_table_bytes;
+    }
+    // Gemma 4 E2B and E4B come in one piece, their table about as wide as the file's other
+    // matrices: its share of the elements. At the smallest file's own bytes the larger ones' layers
+    // seemed wider than they are (E4B's BF16 23 bits a weight, its UD-Q5_K_XL more than its Q6_K).
+    if (m.model_type == "gemma4_text" && m.weight_elements > 0 &&
+        row.weight_bytes != m.weight_bytes) {
+        const double table = static_cast<double>(m.ple_width) * m.layers * m.vocab;
+        return static_cast<std::uint64_t>(static_cast<double>(row.weight_bytes) * table /
+                                          (table + m.weight_elements));
     }
     // A split file keeps it alone in its last part. Where the last part is smaller than the table
     // of the smallest file, whose header the shape is, it holds the last layers of a file cut by

@@ -66,7 +66,7 @@ endif()
 
 # The int8 prompt kernel of Gemma 4 fills the register file. ptxas's default level hoists its loads
 # and spills in its loop (112 bytes a lane; 20 % more time on an RTX 3090), level 1 does neither.
-if(NINFERNO_BUILD_ARCH GREATER_EQUAL 80 AND NINFERNO_BUILD_ARCH LESS 89)
+if(NINFERNO_BUILD_ARCH GREATER_EQUAL 75 AND NINFERNO_BUILD_ARCH LESS 89)
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/gemma4/prompt.cu"
     TARGET_DIRECTORY ninferno_ops_non_rdc PROPERTIES COMPILE_OPTIONS "-Xptxas=-O1")
 endif()

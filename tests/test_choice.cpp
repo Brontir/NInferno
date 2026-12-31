@@ -2777,7 +2777,7 @@ void prices_gemma_attention_tiles(const json& fixture) {
 }
 
 // Gemma 4's prompt kernel over FP8 rows by its CTAs (kGemmaPromptCost; DECISIONS 155): the calls
-// tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on five boards.
+// tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on eight boards.
 void prices_gemma_prompt_kernel() {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tools/fits/data/prefill/gemma_prompt.json");
@@ -2814,8 +2814,8 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 266 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
-          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
+    check(calls == 304 && worst < 0.18 && std::sqrt(squares / calls) < 0.06,
+          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 18 %");
 }
 
 void contradictory_pins(const json& fixture) {
@@ -3110,6 +3110,24 @@ void automatic_steps_keep_the_drafter(const json& fixture) {
     check(asked_chunk.chosen && chosen(asked_chunk).candidate.drafter == 0 &&
               asked_chunk.context == 32768,
           "a pinned chunk stays: plain decode");
+    // More memory does not take a drafter away (#2343). At the default chunk this one has no room,
+    // then the last step, where it is not worth its context, then the second; at a chunk of 256 it
+    // holds the first, and is served there each time.
+    Bench edge                     = b;
+    edge.model.drafters[0].speedup = 1.3;
+    for (const std::uint32_t wide : {4000U, 8200U, 16400U}) {
+        const ch::OwnContextFn own = [=](const ch::Candidate& c) {
+            ch::OwnContext holds(c.drafter == 0 || c.chunk == 256 ? 40000 : wide);
+            holds.longest = std::max(holds.tokens, 20000U);
+            return holds;
+        };
+        const ch::Choice c =
+            ch::choose(edge.model, edge.card, edge.quants[0], allowed, {}, automatic, own);
+        check(c.chosen && chosen(c).candidate.drafter == 1 && chosen(c).candidate.chunk == 256 &&
+                  c.context == 32768,
+              "a drafter of " + std::to_string(wide) +
+                  " tokens at the default chunk: the one at 256 is weighed: " + c.why);
+    }
     const ch::Choice half = pooled(60000, 31000, 31000);
     check(half.chosen && chosen(half).candidate.drafter == 1, "more than half of 60K: the drafter");
     const ch::Choice less = pooled(60000, 29000, 29000);
