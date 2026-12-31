@@ -324,7 +324,7 @@ bool closed_as_a_transaction_opens(std::uint32_t nth, std::uint32_t states,
     return closed;
 }
 
-// ---- Two answers outgrow the KV, and neither can leave its lane: one ends where its pages do. It
+// ---- Two answers outgrow the KV, and both keep their lanes: one ends where its pages do. It
 // may be in a thought whose budget ends just before that, with no room left to close it.
 void thought_cut_short() {
     const auto answers = [](std::optional<std::uint32_t> budget) {
@@ -333,9 +333,9 @@ void thought_cut_short() {
         options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2048);
         options.kv_lease_window         = 256;
         Served engine(options);
+        engine.keep_lanes();
         rt::ResolvedRequestOptions request;
-        request.execution.sampling.presence_penalty = 0.001F; // it cannot resume
-        request.execution.thinking.budget           = budget;
+        request.execution.thinking.budget = budget;
         std::vector<std::pair<std::vector<TokenId>, Served::Core::Submission>> asked;
         for (std::uint32_t person = 0; person < 2; ++person) {
             auto text                = prompt(person, 300);
@@ -360,29 +360,71 @@ void thought_cut_short() {
     }
 }
 
-// ---- Two answers under a repetition penalty outgrow the KV. One leaves its lane and resumes from
-// its text: both are whole.
-void repetition_penalty_resumes() {
-    ninferno::EngineOptions options = engine_options(2, 2);
-    options.max_context             = 2048;
-    options.kv_capacity             = ninferno::KvCapacityPolicy::explicit_capacity(2048);
-    options.kv_lease_window         = 256;
-    Served engine(options);
-    rt::ResolvedRequestOptions request;
-    request.execution.sampling.repetition_penalty = 1.001F;
-    std::vector<std::pair<std::vector<TokenId>, Served::Core::Submission>> asked;
-    for (std::uint32_t person = 0; person < 2; ++person) {
-        auto text = prompt(person, 300);
-        auto ids  = text.token_ids;
-        asked.emplace_back(std::move(ids), engine.submit(std::move(text), 1500, true, request));
+// ---- Two answers outgrow the KV, and what each has written so far shapes what it writes next: by
+// penalties on tokens it has used, by a grammar, and either with a thought whose budget ends. One
+// leaves its lane and resumes from its text. Both are whole, and what they are with room for both.
+void shaped_answers_resume() {
+    constexpr std::uint32_t kTokensEach = 1500;
+    const ninferno::structured::ConstraintCompiler compiler(grammar_vocabulary(), {});
+    ninferno::OutputConstraintSpec spec;
+    spec.kind       = ninferno::OutputConstraintKind::Regex;
+    spec.definition = "([a-m]{3}[n-z]{2}){300}";
+    const auto grammar =
+        std::make_shared<const ninferno::OutputConstraint>(compiler.compile(spec), &compiler);
+
+    struct Shape {
+        std::string name;
+        float repetition = 1.0F, presence = 0.0F, frequency = 0.0F;
+        bool constrained = false;
+        std::optional<std::uint32_t> budget;
+    };
+
+    for (const Shape& shape : {
+             Shape{.name = "a repetition penalty", .repetition = 1.3F},
+             Shape{.name = "a presence penalty", .presence = 2.0F},
+             Shape{.name = "a frequency penalty", .frequency = 0.15F},
+             Shape{.name = "all three", .repetition = 1.3F, .presence = 1.0F, .frequency = 0.1F},
+             Shape{.name = "a frequency penalty and a thought", .frequency = 0.15F, .budget = 200U},
+             Shape{.name = "a grammar", .constrained = true},
+             Shape{.name = "a grammar and a penalty", .frequency = 0.3F, .constrained = true},
+         }) {
+        const auto answers = [&](std::uint32_t capacity) {
+            ninferno::EngineOptions options = engine_options(2, 2);
+            options.max_context             = 2048;
+            options.kv_capacity     = ninferno::KvCapacityPolicy::explicit_capacity(capacity);
+            options.kv_lease_window = 256;
+            Served engine(options);
+            rt::ResolvedRequestOptions request;
+            request.execution.sampling.repetition_penalty = shape.repetition;
+            request.execution.sampling.presence_penalty   = shape.presence;
+            request.execution.sampling.frequency_penalty  = shape.frequency;
+            request.execution.thinking.budget             = shape.budget;
+            if (shape.constrained) { request.constraint.compiled = grammar; }
+            std::vector<Served::Core::Submission> asked;
+            for (std::uint32_t person = 0; person < 2; ++person) {
+                auto text                = prompt(person, 300);
+                text.starts_in_reasoning = text.thinking_budget_control = shape.budget.has_value();
+                asked.push_back(engine.submit(std::move(text), kTokensEach, true, request));
+            }
+            std::vector<std::vector<TokenId>> out;
+            for (auto& submission : asked) {
+                out.push_back(submission.wait(nullptr, {}).generated_token_ids);
+            }
+            require_no_fault(engine, shape.name + " on a short pool");
+            return out;
+        };
+        const auto roomy = answers(4096), tight = answers(2048);
+        for (std::size_t person = 0; person < 2; ++person) {
+            require(roomy[person].size() == kTokensEach,
+                    shape.name + ": the answer with room has " +
+                        std::to_string(roomy[person].size()) + " tokens");
+            const auto part = std::ranges::mismatch(roomy[person], tight[person]).in1;
+            require(tight[person] == roomy[person],
+                    shape.name + ": an answer of " + std::to_string(tight[person].size()) +
+                        " tokens on a short pool is another from token " +
+                        std::to_string(part - roomy[person].begin()));
+        }
     }
-    for (auto& [ids, submission] : asked) {
-        const auto got = submission.wait(nullptr, {}).generated_token_ids;
-        require(got == expected(ids, 1500), "an answer under a repetition penalty has " +
-                                                std::to_string(got.size()) +
-                                                " tokens of 1500, or wrong ones");
-    }
-    require_no_fault(engine, "a repetition penalty on a short pool");
 }
 
 // ---- What a closed request leaves, by the server's drafter and by whether the request drafts. A
@@ -966,13 +1008,14 @@ void random_server(std::uint64_t seed, std::uint32_t most_steps, Totals& totals,
     }
     drafting.serve(options);
     rt::ResolvedRequestOptions request = drafting.ask();
-    if (rings && random.chance(20)) { request.execution.sampling.presence_penalty = 0.001F; }
+    if (random.chance(20)) { request.execution.sampling.presence_penalty = 0.001F; }
     // A request that can resume from its text is never cut, whatever the others hold.
-    const bool resumes = request.execution.sampling.presence_penalty == 0.0F;
+    const bool resumes = !rings || !random.chance(20);
     Served engine(options, 8,
                   !rings  ? 0U
                   : grows ? random.of({kRingWindow, 448U, 1024U, 1024U})
                           : random.of({64U, 127U, 128U, kRingWindow, 321U, 1024U}));
+    if (!resumes) { engine.keep_lanes(); }
     ++totals.servers;
 
     std::mutex mutex;
@@ -1202,7 +1245,7 @@ int main(int argc, char** argv) {
             }
         }
         test("a thought cut short", [&] { thought_cut_short(); });
-        test("a repetition penalty resumes", [&] { repetition_penalty_resumes(); });
+        test("what an answer has written shapes it", [&] { shaped_answers_resume(); });
         using enum SpeculativeBackend;
         for (const Drafting& drafting :
              {Drafting{None}, {DFlash}, {DFlash, true}, {Mtp}, {Mtp, true}}) {
