@@ -806,7 +806,8 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
                              planned = engine_options](const ninferno::PlanSummary& plan) {
             const PoolFit fit = pool_fit(plan, planned);
             // Outside the pool rule's range (product::pool_rule) the drafter stays: built on.
-            if (gate == Gate::Rule && (fit.contexts == 0 || fit.contexts >= concurrency)) {
+            if (gate == Gate::Rule &&
+                (fit.contexts == 0 || (fit.contexts >= concurrency && !fit.pool.below_floor))) {
                 return true;
             }
             *gated     = fit;

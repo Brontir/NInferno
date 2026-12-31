@@ -77,30 +77,39 @@ std::int32_t depth_at(const SpeculativeOptions& engine, std::uint32_t lanes) {
     return depth;
 }
 
-// Whole contexts an automatic pool holds at an explicit context (GenerationService's
-// pool_contexts: 0 when the pool or the context is automatic in the other sense).
-std::uint32_t pool_contexts_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
+// The whole contexts of an automatic pool (GenerationService's whole_contexts; 0: it is explicit).
+std::uint32_t whole_contexts_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
     const runtime::DryRunRung* chosen = plan.chosen();
     if (chosen == nullptr || options.kv_capacity.mode != KvCapacityMode::Automatic ||
-        options.max_context_automatic || chosen->rung.max_context == 0) {
+        chosen->rung.max_context == 0) {
         return 0;
     }
     return static_cast<std::uint32_t>(static_cast<std::uint64_t>(chosen->rung.kv_pages) *
                                       runtime::kAutomaticContextGrain / chosen->rung.max_context);
 }
 
-// The pool as the pool rule reads it: its whole contexts (pool_contexts_of), its KV tokens, pages
-// of one grain each, the asked context, whether the rung is a survival one and its prefill chunk,
-// as the server's pool_size reads it (none where pool_contexts_of has none).
+// Those the pool rule weighs a drafter's pool by (GenerationService's pool_contexts): 0 where an
+// automatic context was sized with the pool, but for one on a survival rung.
+std::uint32_t pool_contexts_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
+    const runtime::DryRunRung* chosen = plan.chosen();
+    if (options.max_context_automatic && chosen != nullptr && !chosen->rung.survival) { return 0; }
+    return whole_contexts_of(plan, options);
+}
+
+// The pool as the pool rule reads it: its whole contexts, its KV tokens, pages of one grain each,
+// the asked context, whether the rung is a survival one, its prefill chunk and whether an automatic
+// context is below the plan's floor, as the server's pool_size reads it.
 PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
-    const std::uint32_t contexts = pool_contexts_of(plan, options);
+    const std::uint32_t contexts = whole_contexts_of(plan, options);
     if (contexts == 0) { return {}; }
     return {.contexts = contexts,
             .tokens   = static_cast<std::uint64_t>(plan.chosen()->rung.kv_pages) *
                       runtime::kAutomaticContextGrain,
-            .context  = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
-            .survival = plan.chosen()->rung.survival,
-            .chunk    = plan.chosen()->rung.prefill_chunk};
+            .context     = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
+            .survival    = plan.chosen()->rung.survival,
+            .chunk       = plan.chosen()->rung.prefill_chunk,
+            .below_floor = options.max_context_automatic &&
+                           plan.chosen()->rung.max_context < runtime::kPlanContextFloor};
 }
 
 std::string label_of(const SpeculativeOptions& speculative) {

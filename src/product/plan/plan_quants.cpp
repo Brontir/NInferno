@@ -849,10 +849,12 @@ bool quant_row_drafts(const QuantRow& row) {
 bool quant_row_plain_unknown(const QuantRow& row) {
     const SpeculationReport& s = row.planned.speculation;
     if (!row.candidate.supported || quant_row_drafts(row)) { return false; }
-    // Its drafter does not fit beside these weights, nor any the start would fall back to.
+    // Its drafter does not fit beside these weights, nor any the start would fall back to, or it
+    // leaves the KV pool too little and gives way (product::pool_rule).
     const bool no_room = s.engine.backend == SpeculativeBackend::None &&
                          std::any_of(s.fallbacks.begin(), s.fallbacks.end(), [](const auto& at) {
-                             return at.step == "profile" && at.tried && !at.fits;
+                             return (at.step == "profile" && at.tried && !at.fits) ||
+                                    (at.step == "pool_plain" && at.served);
                          });
     if (no_room) { return false; }
     if (row.drafter_unread) { return true; }
