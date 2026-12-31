@@ -2813,6 +2813,17 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             (void)cudaEventDestroy(pre.join);
             (void)cudaStreamDestroy(pre.stream);
         }
+        // Five slots lent to other work (moe_lend, #2335), which writes over them: a prompt's call
+        // reads their experts from the banks. Taken back, the slots hold them again: the calls and
+        // the tables below find them as they were.
+        {
+            const int lent = 5;
+            ops::moe_lend(l.weights, 0, lent, nullptr);
+            check(cudaMemset(arena.p, 0xcc, lent * slot_bytes), "written over");
+            tiled(l, "five slots lent");
+            ops::moe_take_back(l.weights, 0, lent, nullptr);
+            tiled(l, "taken back");
+        }
         // The narrowest call twice more: the second copies nothing (its experts were admitted).
         std::vector<unsigned long long> before(8), after(8);
         {

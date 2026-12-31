@@ -20,6 +20,10 @@
 #include <optional>
 #include <span>
 
+namespace ninferno::models {
+class ExpertCache;
+}
+
 namespace ninferno::models::qwen3_5::detail {
 
 // The facts of a loaded model the Program's orchestration reads: widths of the buffers it owns,
@@ -98,13 +102,8 @@ public:
     // The output head of the rounds' verify, for the bound it may be given; null: always whole.
     [[nodiscard]] virtual models::VerifyHead* verify_head() const { return nullptr; }
 
-    // Between two decode rounds, on the stream the rounds run on (the expert offload's cache lands
-    // and chooses its swaps there). Never waits for the device. The default has nothing to do.
-    virtual void between_rounds(cudaStream_t stream) const { (void)stream; }
-
-    // The expert offload cache's counters into `out` (RuntimeStats::expert_cache_*); the default
-    // has none.
-    virtual void report_expert_cache(RuntimeStats& out) const noexcept { (void)out; }
+    // The expert offload's cache (models/common/expert_cache.h); null without one.
+    [[nodiscard]] virtual ExpertCache* expert_cache() const noexcept { return nullptr; }
 
     [[nodiscard]] virtual const ModelTraits& traits() const noexcept = 0;
     // The components the model was loaded with (MTP, drafter, Vision); a plan must match them.

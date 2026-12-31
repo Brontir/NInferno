@@ -14277,6 +14277,52 @@ experts back takes 90 ms, and a prompt of 30,000 tokens saves seconds.
 
 **What would reverse it.** A model whose routing differs from one tile to the next by more experts than the staging holds: those are read in place, once a tile.
 
+## 340. The experts' cache lends its memory to a long prompt (31.12, #2335)
+
+**Question.** Decision 339 reads a prompt in wide calls where there is memory for them beside the cache. An automatic cache leaves none, and it is the usual start. Can it have both?
+
+**Decision.** The cache gives a part of its memory away for the time of one call. `ExpertCache::lend` points the experts of the slots at the front of its arena at the banks in host memory, the call runs in that memory, and `take_back`
+copies the experts into their slots again and sets the table entries back. The cache's books stay as they are: which expert a slot belongs to, and what its clock has seen. No other call runs in between, and a call as wide as a prompt's
+admits nothing into the cache.
+
+*What lies there* (`qwen3_5/program/lent_prompt.h`, one Program for all families): the call's workspace, the prompt's hidden states and the drafter's features, each as wide as the call. The start's own buffers keep their size, and so does
+the plan: a start holds as many experts, tokens and states as before. A family where anything else follows the chunk gets no wider call; Gemma 4's rings do not.
+
+*How wide.* The doubling of the start's chunk, up to 32,768 and to what the cache can lend, whose calls wait the shortest for copies. A call copies the experts without a slot and those that make room, beside its attention and its
+recurrences; what takes longer than those is waited for, and the copies back always are. So a prompt of one chunk lends nothing, nor does a cache that holds nearly all experts, nor a board that computes so slowly that it hides every copy.
+The part beside is 0.4 of the time the plan expects the prompt to take with every weight on the card (`EngineOptions::prompt_rate`). That share comes from three boards. Prompts of 30,000 tokens saved 1.24 s on an RTX 3090 (from the served rows
+of decision 339) and 0.77 s on an RTX 4070 Ti, where it gives 1.09 and 0.83; on an RTX 3060 it hides all of the copies.
+
+*The first rule counted bytes*, `calls x (missed + 2 x lent)`. It read 8,000 tokens on the RTX 3060 1.6 % slower: twice the bytes saved, but none of them had been waited for.
+
+*When.* While no request decodes, on servers for several requests too. An explicit `--prefill-chunk` is kept.
+
+**Served**, one request, `--expert-offload auto`, `--max-context 32768`, one binary with the lending off, on, on, off (off: `--prefill-chunk 4096`); prompt tokens a second, and a token of the answer in ms:
+
+| | cache | 2,000 tokens | 8,000 | 30,000 | decode |
+|---|---|---:|---:|---:|---:|
+| Qwen3.6 35B NVFP4, RTX 5070 Ti | 59 % | 4,771 -> 4,772 | 8,279 -> 10,054 | 7,338 -> 9,496 | 3.72 -> 3.71 |
+| Qwen4 35B UD-IQ3_XXS, RTX 4070 Ti | 50 % | 4,229 -> 4,240 | 6,717 -> 7,551 | 6,561 -> 7,924 | 5.50 -> 5.49 |
+| Gemma 4 26B NVFP4, RTX 4060 Ti, at the 8,192 of decision 339 | 78 % | 4,096 -> 4,080 | 4,454 -> 4,451 | 3,924 -> 3,998 | 7.28 -> 7.28 |
+| Qwen4 35B UD-IQ3_XXS, RTX 3060, lends nothing | 50 % | 2,288 -> 2,282 | 3,104 -> 3,085 | 2,911 -> 2,897 | 7.92 -> 7.91 |
+| Qwen4 35B UD-Q4_K_M, RTX 3090, lends nothing | 93 % | 7,673 -> 7,665 | 8,515 -> 8,516 | 8,402 -> 8,399 | 3.41 -> 3.41 |
+| Qwen3.6 35B UD-IQ2_XXS, RTX 4070 Ti, lends nothing | 93 % | 9,907 -> 9,887 | 10,729 -> 10,734 | 9,249 -> 9,249 | 2.61 -> 2.61 |
+
+The forecast for the RTX 5070 Ti was +22 % at 8,000 tokens and +27 % at 30,000.
+
+A server for four requests (the first row's, plain decode there): 8,000 tokens +5 %, 30,000 +14 %. A chat whose first question carries 25,000 tokens (Qwen4, RTX 4070 Ti): its first token after 3,250 ms, not 3,900; the four questions
+after it as before, 86 to 96 ms, and every answer the same.
+
+*The width of decision 339 stays.* A start that has memory left beside a cache of a given size keeps it for wide calls and copies nothing twice: against lending on the same start, 7,000 MiB on the RTX 5070 Ti, 8,000 tokens are read 6 %
+faster and 30,000 4 %.
+
+**Exact.** `ninferno_lent_prompt_real_test` gives a prompt of 12,000 tokens, one of 300 after it and one of 5,000 to a server that lends and to one that does not: the same answers with Qwen3.6 35B NVFP4, Gemma 4 26B UD-IQ3_XXS and
+Qwen4 35B UD-IQ2_XXS.
+
+**The price.** The round after such a prompt waits for the experts to come back: 3 GiB take 130 ms. The first token does not, it is read before.
+
+**What would reverse it.** Calls that admit into the cache while a prompt is being read, such as rounds of other requests between the layers of its call.
+
 ## 342. The router of a short prompt takes the narrowest token tile that half the SMs hold: first token -2 to -24 % at 24 to 68 tokens (31.12, five boards)
 
 **Question.** The generic MoE path multiplies a prompt by the router's weight on a tile of 64 experts by 64 tokens, whatever the prompt's width. For 44 tokens and 256 experts that is four CTAs on the 128 SMs of an RTX 4090, each multiplying 20 empty columns: 27 µs a layer, against 32 µs for 520 tokens. Decision 335's profiles named the router as the one part of that path with something left.

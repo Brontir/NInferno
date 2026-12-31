@@ -177,6 +177,8 @@ struct SequencePlanningInputs {
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
     std::vector<SureChains> sure_chains;       // SpeculativeOptions::sure_chains
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
+    bool prefill_chunk_automatic      = false; // EngineOptions: a call may be wider (lent_prompt.h)
+    double prompt_rate                = 0;     // EngineOptions::prompt_rate
     std::uint32_t ring_pages          = 0;   // EngineOptions::ring_pages
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
@@ -226,6 +228,8 @@ struct SequencePlanImpl {
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
     std::vector<CopyCosts> copy_costs;       // SpeculativeOptions::copy_costs
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
+    bool prefill_chunk_automatic      = false; // EngineOptions: a call may be wider (lent_prompt.h)
+    double prompt_rate                = 0;     // EngineOptions::prompt_rate
     std::uint32_t ring_pages          = 0;   // EngineOptions::ring_pages
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing
     models::LoadOptions features;
