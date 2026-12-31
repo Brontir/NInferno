@@ -274,9 +274,9 @@ int main() {
             const bool unpriced = !alone_at(0);
             const auto fast     = alone_at(price.link_bytes_per_s);
             const auto slow     = alone_at(price.link_bytes_per_s / 4);
-            const auto free     = alone_at(price.link_bytes_per_s * 1e9);
-            expect(free && std::abs(free->over - kCopyAlone.over) < 1e-3 &&
-                       std::abs(free->tokens - kCopyAlone.tokens) < 1e-3,
+            const auto unmissed = alone_at(price.link_bytes_per_s * 1e9);
+            expect(unmissed && std::abs(unmissed->over - kCopyAlone.over) < 1e-3 &&
+                       std::abs(unmissed->tokens - kCopyAlone.tokens) < 1e-3,
                    "where misses cost nothing a copy goes alone as without the offload");
             expect(unpriced && fast && slow && slow->over > fast->over &&
                        slow->tokens > fast->tokens,
