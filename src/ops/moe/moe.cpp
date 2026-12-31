@@ -1696,6 +1696,24 @@ struct RoutedTokens {
     const StagedCall* staged = nullptr;
 };
 
+// What a call's router reads: x's shape beside it, or with router_input_logits the scores.
+void check_router_input(const MoeWeights& w, const MoeConfig& c, const Geometry& g, std::int32_t t,
+                        const Tensor* in) {
+    const auto fail = [](const char* what) {
+        throw std::invalid_argument(std::string("moe: ") + what);
+    };
+    const bool scores = c.router_input_logits;
+    if (scores && (in == nullptr || w.router_bias.data != nullptr)) {
+        fail("precomputed logits require router_input and no router bias");
+    }
+    if (in != nullptr && (in->data == nullptr || in->dtype != DType::BF16 || !in->is_contiguous() ||
+                          in->ne[0] != (scores ? g.experts : g.hidden) || in->ne[1] != t ||
+                          in->ne[2] != 1 || in->ne[3] != 1)) {
+        fail(scores ? "precomputed logits must be contiguous BF16 [E, T]"
+                    : "router_input must be contiguous BF16 [H, T] like x");
+    }
+}
+
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
@@ -1756,12 +1774,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         out.ne[1] != t || out.ne[2] != 1 || out.ne[3] != 1) {
         fail("out must be contiguous BF16 [H, T]");
     }
-    if (router_input != nullptr &&
-        (router_input->dtype != DType::BF16 || !router_input->is_contiguous() ||
-         router_input->ne[0] != g.hidden || router_input->ne[1] != t || router_input->ne[2] != 1 ||
-         router_input->ne[3] != 1)) {
-        fail("router_input must be contiguous BF16 [H, T] like x");
-    }
+    if (routed == nullptr) { check_router_input(w, c, g, t, router_input); }
     auto scope       = workspace.scope();
     Workspace ws     = allocate(workspace, g, c, t, p);
     if (routed != nullptr) {
@@ -1857,7 +1870,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // router and the shared expert's branch stream waited behind them (RTX 5090, Qwen3.6-35B C=4
     // -6.1 %); triggering at exit it is +1.1 % (#617 K). Its CTAs leave the logits for the one that
     // routes on the ticket page, and in the call's workspace, cleared first, where there is none.
-    const bool route_in_router = router_simt && short_route(g.experts, c.top_k);
+    // Scores that come ready (router_input_logits) are only widened: no router to route in.
+    const bool route_in_router =
+        router_simt && !c.router_input_logits && short_route(g.experts, c.top_k);
     float* const logits        = route_in_router && page != nullptr
                                      ? reinterpret_cast<float*>(page + arena_tickets::kMoeLogits)
                                      : static_cast<float*>(ws.logits.data);
@@ -1899,7 +1914,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_lanes  = r8_lanes(w.gate_up);
             args.xq_group  = r8_x_group(w.gate_up);
         }
-        if (router_simt) {
+        if (c.router_input_logits) {
+            launch_projected_router(args, stream);
+        } else if (router_simt) {
             if (route_in_router && page == nullptr) {
                 CUDA_CHECK(cudaMemsetAsync(
                     logits, 0, sizeof(float) * static_cast<std::size_t>(t) * g.experts, stream));
@@ -1915,7 +1932,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     } else if (route_in_router) {
         // Done by a CTA of the router's.
     } else if (t <= kPlanWarps) {
-        launch_select_plan(select, plan, stream, pdl && router_simt);
+        launch_select_plan(select, plan, stream, pdl && (router_simt || c.router_input_logits));
     } else {
         launch_select(select, stream);
         launch_plan(plan, stream);
@@ -2124,6 +2141,7 @@ void run_tiles(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpil
                const Tensor* router_input, const std::function<MoePlan(std::int32_t)>& plan_of) {
     const Geometry g        = validate(w, c);
     const std::int32_t t    = x.ne[1];
+    check_router_input(w, c, g, t, router_input);
     const bool pdl          = device_class().features.pdl && c.pdl;
     auto scope              = workspace.scope();
     Tensor ids              = workspace.alloc(DType::I32, {c.top_k, t});
@@ -2137,8 +2155,12 @@ void run_tiles(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpil
             const MoePlan p      = plan_of(n);
             const Tensor seen    = (router_input != nullptr ? *router_input : x).slice(1, at, n);
             auto* const values   = static_cast<float*>(logits.data);
-            launch_wide_router(router_kernel(w, g, p, n), w, g, p, n,
-                               router_args(w, g, seen.data, n, values, pdl), stream);
+            const GemmArgs args  = router_args(w, g, seen.data, n, values, pdl);
+            if (c.router_input_logits) {
+                launch_projected_router(args, stream);
+            } else {
+                launch_wide_router(router_kernel(w, g, p, n), w, g, p, n, args, stream);
+            }
             launch_select(select_args(w, c, g, n, values,
                                       static_cast<int*>(ids.slice(1, at, n).data),
                                       static_cast<float*>(weights.slice(1, at, n).data)),
