@@ -303,6 +303,9 @@ struct MoeConfig {
     /// Programmatic dependent launches through the decode chain where the device and the layer
     /// take them; false keeps a pass's chain on plain launches (a drafter's: Nemotron 3.5 MTP).
     bool pdl = true;
+    /// Read the final router logits directly from router_input, bypassing the
+    /// router matrix. The activation used by the experts remains x.
+    bool router_input_logits = false;
 };
 
 /**
@@ -379,6 +382,9 @@ void moe_take_back(const MoeWeights& weights, int first, int count, cudaStream_t
  *
  * router_input, when given, is what the router reads instead of x (contiguous BF16 [H, T], the
  * same T): a family whose router sees a differently normalized stream (Gemma 4) passes it.
+ * With router_input_logits, router_input is required and instead contains the final logits
+ * as contiguous BF16 [E,T], promoted to FP32 before selection. No router bias is allowed.
+ * The router weight still defines the layer geometry and plan, but its values are not read.
  */
 void moe(const Tensor& x, const MoeWeights& weights, const MoeConfig& config, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,

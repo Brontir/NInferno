@@ -16,6 +16,7 @@
 #include "spec/engine_support.h"
 #include "spec/manifest.h"
 #include "spec/menu.h"
+#include "spec/offload_price.h"
 #include "spec/profile.h"
 #include "spec/registry.h"
 
@@ -135,6 +136,29 @@ void apply_builtin_default(SpeculationSubject& subject, const spec::GpuKey& gpu)
 
 [[nodiscard]] std::optional<ServedSpeculation> served_speculation(const SpeculationSubject& subject,
                                                                   bool thinking, bool per_request);
+
+// The expert offload (EngineOptions::expert_offload) as a start's speculation is priced with it.
+struct OffloadStart {
+    // What a start of a subject speculates with.
+    std::function<SpeculativeOptions(const SpeculationSubject&)> speculation;
+    // The expert cache of a start that speculates so, MiB; throws where there is no such start.
+    std::function<std::uint32_t(const SpeculativeOptions&)> cache_mib;
+    bool other_drafters = false; // the drafter is not asked for: the others and none are sized too
+    std::string model_type;      // whose misses (spec::offload_misses)
+    double link_bytes_per_s = 0; // core::pcie_copy_bytes_per_s of the board's link
+    std::int32_t streams    = 1;
+};
+
+// The price of the misses for every drafter the subject may start with, each with the cache its own
+// start has: an MTP block's experts take slots, a DFlash drafter has none, and each drafter's
+// weights leave the cache different room (DECISIONS 341). nullopt: no routed experts, no round
+// facts, no link, or no start with the served speculation.
+[[nodiscard]] std::optional<spec::OffloadPrice> offload_price(const SpeculationSubject& subject,
+                                                              const OffloadStart& start);
+// The subject's profile with the misses in it, chosen again (spec::price_expert_offload); false:
+// left as it was.
+bool price_offload(SpeculationSubject& subject, const spec::OffloadPrice& price,
+                   const spec::GpuKey& gpu);
 
 // The load table a server runs `profile` under with `primary` as the Engine's default (#1350): with
 // a per-request choice (`per_request`) each choice runs its own depth under the profile's table
@@ -394,7 +418,10 @@ load_price(const spec::Profile& priced, const ServedSpeculation& served, std::ui
 // 308.7 tok/s at C8 and 255.4 at C4 against plain decode's 278.6 and 192.6, which the rule served
 // when it weighed only an MTP). Where both the head and the drafter pay, the one of the greater
 // price stays (DECISIONS 322). One context always fits a drafter, so a server of one request never
-// loses it. A pool on a survival rung is priced as any other: no literal gives it way (#1389: the
+// loses it, but for one case, which speed does not decide: a drafter that cut an automatic context
+// below the plan's floor (PoolSize::below_floor) gives way at any number of requests to the head or
+// to plain decode, whichever holds the floor (DECISIONS 353). Above the floor a pool on a survival
+// rung is priced as any other: no literal gives it way (#1389: the
 // RTX 3060's Qwen3.8-27B dflash2:3 in 1 context, priced x1.237 and measured 20-29 % faster at C
 // 2-8, went plain on the rung alone). `plain_pool` is called only inside the rule's range,
 // `head_pool` only when plain decode holds more; each builds or plans its configuration as `fits`

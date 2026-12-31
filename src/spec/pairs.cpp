@@ -7,6 +7,7 @@
 #include "core/quant_label.h"
 #include "spec/engine_support.h"
 #include "spec/registry.h"
+#include "spec/thinking_share.h"
 
 #include <algorithm>
 #include <cctype>
@@ -86,8 +87,9 @@ struct Over {
     // accepted tokens, then the sections weigh as above.
     double fine_tune_speed = 0;
 };
+
 std::optional<Over> over(const Sums& table, const std::string& label,
-                         const std::vector<std::string>& families) {
+                         const std::vector<std::string>& families, double thinking) {
     double cost = 0, plain_cost = 0, rounds = 0, drafted = 0, accepted = 0;
     double fine_tune_cost = 0, round_cost = 0, weight = 0;
     for (const auto& f : families) {
@@ -97,7 +99,7 @@ std::optional<Over> over(const Sums& table, const std::string& label,
             p->second.tokens <= 0) {
             return std::nullopt;
         }
-        const double w            = section_weight(f);
+        const double w            = section_weight(f, thinking);
         const double section_cost = m->second.seconds / m->second.tokens;
         cost += w * section_cost;
         // The section's rounds cost the seconds measured and yield, a draft accepted at
@@ -246,6 +248,9 @@ struct StepSeconds {
     std::map<std::string, double> round;
     // One request's Profile::side_price.
     std::map<std::string, std::vector<double>> sides;
+    // One request's Profile::next_draft and Profile::stopped_price.
+    std::map<std::string, double> next;
+    std::map<std::string, std::vector<std::vector<double>>> stopped;
 
     [[nodiscard]] bool known() const noexcept { return plain > 0 && !round.empty(); }
 };
@@ -301,6 +306,17 @@ std::vector<std::vector<double>> stopped_prices(const StepPrices& prices, const 
     return out;
 }
 
+// An entry of Profile::next_draft.
+std::optional<double> next_price(const StepPrices& prices, const SpecConfig& config,
+                                 const ProposalRows& rows, std::int32_t streams) {
+    SpecConfig longer = config;
+    ++longer.k;
+    const auto own  = prices.round(config, rows, streams);
+    const auto next = prices.round(longer, rows, streams);
+    if (!own || !next) { return std::nullopt; }
+    return *next / *own - 1.0;
+}
+
 // Every configuration `tune` measured, priced by `prices`. `head_rows`: the proposal head of the
 // artifact that runs (nullptr: none known, the tune's own for a "+head" configuration and the full
 // head for any other, as spec-tune drafts).
@@ -321,6 +337,11 @@ StepSeconds priced_steps(const Profile& tune, const StepPrices& prices,
             out.round[label] = *round;
             if (auto sides = side_prices(prices, config, rows, 1); !sides.empty()) {
                 out.sides[label] = std::move(sides);
+            }
+            if (config.mode != Mode::Mtp) { continue; }
+            if (const auto next = next_price(prices, config, rows, 1)) { out.next[label] = *next; }
+            if (auto stopped = stopped_prices(prices, config, rows); !stopped.empty()) {
+                out.stopped[label] = std::move(stopped);
             }
         }
     }
@@ -367,6 +388,9 @@ void set_steps(Profile& p, const StepSeconds& steps) {
     });
     p.side_price.clear();
     for (const auto& [label, over] : steps.sides) { p.side_price[label][1] = over; }
+    p.next_draft.clear();
+    for (const auto& [label, over] : steps.next) { p.next_draft[label][1] = over; }
+    p.stopped_price = steps.stopped;
     for (auto& m : p.measurements) {
         if (!m.config.enabled()) {
             m.seconds = double(m.tokens) * steps.plain;
@@ -405,6 +429,7 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
     p.joint_scale.clear();
     p.round_price_one.clear();
     p.side_price.clear();
+    p.copy_price.clear();
     p.next_draft.clear();
     p.stopped_price.clear();
     p.plain_step_scale.clear();
@@ -444,6 +469,16 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
                     p.side_price[label][streams] = std::move(over);
                 }
             }
+            if (config.mode == Mode::Mtp) {
+                for (std::int32_t streams = 1; streams <= kPricedStreams; ++streams) {
+                    if (const auto next = next_price(prices, config, rows, streams)) {
+                        p.next_draft[label][streams] = *next;
+                    }
+                }
+                if (auto stopped = stopped_prices(prices, config, rows); !stopped.empty()) {
+                    p.stopped_price[label] = std::move(stopped);
+                }
+            }
             const auto cost = [&](std::int32_t streams) -> std::optional<double> {
                 const auto chains = prices.round_cost(config, rows, streams);
                 if (!chains) { return std::nullopt; }
@@ -458,21 +493,11 @@ void price_joint(Profile& p, const StepPrices& prices, const ProposalRows* head_
             }
             if (by_streams.empty()) {
                 p.side_price.erase(label);
+                p.next_draft.erase(label);
+                p.stopped_price.erase(label);
                 continue;
             }
             p.joint_scale[label]     = std::move(by_streams);
-            if (config.mode == Mode::Mtp) {
-                SpecConfig longer = config;
-                ++longer.k;
-                for (std::int32_t streams = 1; streams <= kPricedStreams; ++streams) {
-                    const auto own  = prices.round(config, rows, streams);
-                    const auto next = prices.round(longer, rows, streams);
-                    if (own && next) { p.next_draft[label][streams] = *next / *own - 1.0; }
-                }
-                if (auto stopped = stopped_prices(prices, config, rows); !stopped.empty()) {
-                    p.stopped_price[label] = std::move(stopped);
-                }
-            }
             p.round_price_one[label] = *one;
         }
     }
@@ -492,11 +517,13 @@ bool chooses_columns(const EngineSupport* support, ActivationMode activations) {
     return support != nullptr && support->draft_columns && activations != ActivationMode::Exact;
 }
 
-// select() over `pair`'s tokens a round at `steps`; `draft_columns` Profile's.
+// select() over `pair`'s tokens a round at `steps`; `draft_columns` and `stops_chains` Profile's.
 Profile chosen_at(const MeasuredPair& pair, const StepSeconds& steps, const SelectOptions& options,
-                  bool draft_columns = false) {
+                  bool draft_columns = false, bool stops_chains = false) {
     Profile p       = pair.tune;
     p.draft_columns = draft_columns;
+    p.stops_chains  = stops_chains;
+    if (options.thinking_share) { p.thinking_share = *options.thinking_share; }
     set_steps(p, steps);
     p.served.reset();
     p.portable.reset();
@@ -586,11 +613,11 @@ std::map<std::string, double> round_costs(const Profile& tune) {
 } // namespace
 
 std::map<std::string, double> profile_round_costs(const Profile& profile) {
-    auto costs = round_costs(profile);
-    for (auto& [label, cost] : costs) {
-        cost /= columns_served(profile, SpecConfig::parse(label), 1).over;
+    Profile whole = profile;
+    for (Measurement& m : whole.measurements) {
+        if (m.config.enabled()) { m.seconds /= columns_served(profile, m.config, 1, &m).over; }
     }
-    return costs;
+    return round_costs(whole);
 }
 
 namespace {
@@ -675,6 +702,7 @@ MeasuredPair pooled(const std::vector<const MeasuredPair*>& pairs) {
         const Profile& tune = pairs[i]->tune;
         out.tune.measurements.insert(out.tune.measurements.end(), tune.measurements.begin(),
                                      tune.measurements.end());
+        for (const auto& [family, cuts] : tune.chains) { add_cuts(out.tune.chains[family], cuts); }
         for (const auto& d : tune.drafters) {
             const auto known =
                 std::find_if(out.tune.drafters.begin(), out.tune.drafters.end(),
@@ -909,6 +937,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
         profile.joint_scale.clear();
         profile.round_price_one.clear();
         profile.side_price.clear();
+        profile.copy_price.clear();
         profile.next_draft.clear();
         profile.stopped_price.clear();
         profile.plain_step_scale.clear();
@@ -920,6 +949,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
     profile.joint_scale      = std::move(runnable.joint_scale);
     profile.round_price_one  = std::move(runnable.round_price_one);
     profile.side_price       = std::move(runnable.side_price);
+    profile.copy_price       = std::move(runnable.copy_price);
     profile.next_draft       = std::move(runnable.next_draft);
     profile.stopped_price    = std::move(runnable.stopped_price);
     profile.plain_step_scale = std::move(runnable.plain_step_scale);
@@ -949,7 +979,9 @@ Profile profile_for_target(const std::vector<const MeasuredPair*>& measured,
     if (facts && card.known()) {
         const StepPrices prices(*facts, card);
         if (const StepSeconds steps = priced_steps(all.tune, prices, rows); steps.known()) {
-            Profile p = chosen_at(all, steps, options, columns);
+            Profile p =
+                chosen_at(all, steps, options, columns,
+                          options.served && options.served->stops_chains && gpu->stop_chains);
             price_joint(p, prices, rows, all.tune.proposal_rows);
             p.load       = facts_load(p);
             p.load_basis = "facts";
@@ -1062,11 +1094,11 @@ struct LabelGain {
 std::optional<LabelGain> label_gain(const std::vector<GroupMember>& members,
                                     const std::string& label,
                                     const std::vector<std::string>& families,
-                                    std::size_t least_cards) {
+                                    std::size_t least_cards, double thinking) {
     LabelGain out;
     std::vector<const MeasuredPair*> measured;
     for (const auto& m : members) {
-        if (const auto o = over(m.table, label, families)) {
+        if (const auto o = over(m.table, label, families, thinking)) {
             out.each.push_back(*o);
             out.gain += o->fine_tune_speed;
             measured.push_back(m.pair);
@@ -1081,7 +1113,8 @@ std::optional<LabelGain> label_gain(const std::vector<GroupMember>& members,
 
 std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>& group,
                                          std::string_view kind, const EngineSupport* support,
-                                         const StepPrices* prices, const ProposalRows* head_rows) {
+                                         const StepPrices* prices, const ProposalRows* head_rows,
+                                         double thinking) {
     if (group.empty()) { return std::nullopt; }
     const Mode mode    = mode_of_kind(kind);
     const bool columns = prices != nullptr && chooses_columns(support, prices->activations());
@@ -1093,6 +1126,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
         MeasuredPair at = *pair;
         drafted_through(at.tune, head_rows);
         at.tune.draft_columns = columns;
+        at.tune.thinking_share = thinking;
         if (prices != nullptr) { set_steps(at.tune, priced_steps(at.tune, *prices, head_rows)); }
         members.push_back({pair, sums(at)});
     }
@@ -1100,6 +1134,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
     Profile out;
     out.key.engine    = kSpecEngineVersion;
     out.draft_columns = columns;
+    out.thinking_share = thinking;
     for (const auto* pair : group) {
         for (const auto& d : pair->tune.drafters) {
             if (d.kind == kind && out.drafters.empty()) {
@@ -1134,7 +1169,7 @@ std::optional<Profile> profile_for_group(const std::vector<const MeasuredPair*>&
         std::string chosen;
         LabelGain best;
         for (const auto& label : labels) {
-            if (auto g = label_gain(members, label, d.families, least_cards);
+            if (auto g = label_gain(members, label, d.families, least_cards, thinking);
                 g && g->gain > best.gain) {
                 chosen = label;
                 best   = std::move(*g);
@@ -1391,8 +1426,22 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
         served.served = engine_family_support(engine);
     }
     const EngineSupport* support = served.served ? &*served.served : nullptr;
+    // How much of the start's chats is thinking weighs the sections of the mix (DECISIONS 346).
+    std::string weighed;
+    const ThinkingShare* share = thinking_share_of(options.model_type, engine);
+    if (gpu != nullptr && !gpu->thinks) {
+        served.thinking_share = 0;
+        weighed = "chats do not think here, so the thinking section counts for nothing";
+    } else if (gpu != nullptr && share != nullptr) {
+        served.thinking_share = share->share;
+        weighed = "chats taken to be " + std::to_string(std::lround(100 * share->share)) +
+                  " % thinking (measured on " + std::string(share->measured_on) +
+                  (share->own ? ")" : ", the nearest model measured)");
+    }
 
-    const auto priced = [](const std::string& note) { return note.empty() ? note : "; " + note; };
+    const auto priced = [&](const std::string& note) {
+        return (note.empty() ? note : "; " + note) + (weighed.empty() ? weighed : "; " + weighed);
+    };
     // 1. Its own measurements.
     if (const auto own = own_cards(pairs, query); !own.empty()) {
         std::string note;
@@ -1443,14 +1492,15 @@ std::optional<PairChoice> pair_choice(const std::vector<MeasuredPair>& pairs,
             facts = group_facts(group, kind, query, repo, options);
         }
         auto profile = profile_for_group(group, kind, support, prices ? &*prices : nullptr,
-                                         options.proposal_rows ? &*options.proposal_rows : nullptr);
+                                         options.proposal_rows ? &*options.proposal_rows : nullptr,
+                                         served.thinking_share.value_or(kCorpusThinking));
         if (!profile) { continue; }
         if (!best || profile->overall.speedup() > best->profile.overall.speedup()) {
             best = PairChoice{.profile = std::move(*profile),
                               .basis   = "preliminary",
                               .source  = "registry group " + std::string(engine) + " + " + kind +
                                         " (" + std::to_string(group.size()) +
-                                        " measured pairs; this one not measured)",
+                                        " measured pairs; this one not measured)" + priced({}),
                               .step  = PairStep::Group,
                               .facts = std::move(facts)};
         }

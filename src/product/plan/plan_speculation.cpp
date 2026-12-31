@@ -77,30 +77,39 @@ std::int32_t depth_at(const SpeculativeOptions& engine, std::uint32_t lanes) {
     return depth;
 }
 
-// Whole contexts an automatic pool holds at an explicit context (GenerationService's
-// pool_contexts: 0 when the pool or the context is automatic in the other sense).
-std::uint32_t pool_contexts_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
+// The whole contexts of an automatic pool (GenerationService's whole_contexts; 0: it is explicit).
+std::uint32_t whole_contexts_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
     const runtime::DryRunRung* chosen = plan.chosen();
     if (chosen == nullptr || options.kv_capacity.mode != KvCapacityMode::Automatic ||
-        options.max_context_automatic || chosen->rung.max_context == 0) {
+        chosen->rung.max_context == 0) {
         return 0;
     }
     return static_cast<std::uint32_t>(static_cast<std::uint64_t>(chosen->rung.kv_pages) *
                                       runtime::kAutomaticContextGrain / chosen->rung.max_context);
 }
 
-// The pool as the pool rule reads it: its whole contexts (pool_contexts_of), its KV tokens, pages
-// of one grain each, the asked context, whether the rung is a survival one and its prefill chunk,
-// as the server's pool_size reads it (none where pool_contexts_of has none).
+// Those the pool rule weighs a drafter's pool by (GenerationService's pool_contexts): 0 where an
+// automatic context was sized with the pool, but for one on a survival rung.
+std::uint32_t pool_contexts_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
+    const runtime::DryRunRung* chosen = plan.chosen();
+    if (options.max_context_automatic && chosen != nullptr && !chosen->rung.survival) { return 0; }
+    return whole_contexts_of(plan, options);
+}
+
+// The pool as the pool rule reads it: its whole contexts, its KV tokens, pages of one grain each,
+// the asked context, whether the rung is a survival one, its prefill chunk and whether an automatic
+// context is below the plan's floor, as the server's pool_size reads it.
 PoolSize pool_size_of(const runtime::DryRunPlan& plan, const EngineOptions& options) {
-    const std::uint32_t contexts = pool_contexts_of(plan, options);
+    const std::uint32_t contexts = whole_contexts_of(plan, options);
     if (contexts == 0) { return {}; }
     return {.contexts = contexts,
             .tokens   = static_cast<std::uint64_t>(plan.chosen()->rung.kv_pages) *
                       runtime::kAutomaticContextGrain,
-            .context  = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
-            .survival = plan.chosen()->rung.survival,
-            .chunk    = plan.chosen()->rung.prefill_chunk};
+            .context     = static_cast<std::uint32_t>(plan.chosen()->rung.max_context),
+            .survival    = plan.chosen()->rung.survival,
+            .chunk       = plan.chosen()->rung.prefill_chunk,
+            .below_floor = options.max_context_automatic && plan.chosen()->rung.survival &&
+                           plan.chosen()->rung.max_context < runtime::kPlanContextFloor};
 }
 
 std::string label_of(const SpeculativeOptions& speculative) {
@@ -148,7 +157,8 @@ convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     t.gguf_source = target.gguf;
     // A conversion by this build records its mapping's version (never a stale target).
     t.gguf_mapper = target.gguf ? "planned" : "";
-    t.fingerprint = target.vocab_fingerprint;
+    t.fingerprint   = target.vocab_fingerprint;
+    t.pruned_tokens = target.pruned_tokens;
     return t;
 }
 
@@ -252,8 +262,10 @@ std::optional<spec::ProposalRows> planned_rows(const PlanSourceFacts& facts,
 
 } // namespace
 
-SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& gpu) {
+SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuKey& start) {
     const PlanSourceFacts& facts = target.facts;
+    spec::GpuKey gpu             = start;
+    gpu.thinks                   = start.thinks && facts.shape.thinks;
     SpeculationSubject out;
     out.components = own_components(facts);
     out.support    = spec::engine_support(facts.model.model_type);
@@ -294,7 +306,7 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
             target.repo.empty() || target.commit.empty()
                 ? std::string()
                 : HubRevision{target.repo, target.commit}.id(),
-            planned_rows(facts, out), facts.round_facts);
+            planned_rows(facts, out), facts.round_facts, facts.model.model_type);
         // The drafters the conversion will give the short head, as proposal_head_drafters reads
         // them from an artifact; none without the ranking, which leaves no rows planned.
         if (out.resolved->planned_rows) {
@@ -306,10 +318,14 @@ SpeculationSubject planned_subject(const PlannedTarget& target, const spec::GpuK
         out.resolved = spec::ResolvedSpeculation{};
         out.resolved->notes.push_back(std::string("drafters not planned: ") + error.what());
     }
+    // The drafters it carries, or the one its profile serves: a GGUF's DFlash drafter is a file of
+    // its own, no component of the target.
+    const bool serves_drafter = out.resolved && out.resolved->profile.overall.config.enabled();
     if (out.support.proposal_head &&
-        std::any_of(out.components.begin(), out.components.end(), [](const std::string& name) {
-            return name == "mtp" || name == "dflash" || name == "dflash2";
-        })) {
+        (serves_drafter ||
+         std::any_of(out.components.begin(), out.components.end(), [](const std::string& name) {
+             return name == "mtp" || name == "dflash" || name == "dflash2";
+         }))) {
         out.ranking_found = convert::resolve_ranking(convert::kDefaultProposalRanking,
                                                      std::filesystem::current_path())
                                 .has_value();

@@ -15,6 +15,7 @@
 
 #include "models/nemotron_h/pass.h"
 #include "models/nemotron_h/pass_nemochonk.h"
+#include "models/common/expert_cache.h"
 
 #include "ninferno/ops/embedding.h"
 #include "ninferno/ops/gated_delta_net.h"
@@ -513,6 +514,7 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
             }
             projection(layer.gdp->out_proj);
         }
+        if (layer.attention) { projection(layer.attention->output); }
         if (layer.mlp) {
             projection(layer.mlp->up);
             projection(layer.mlp->down);
@@ -734,18 +736,12 @@ void shortcut_routed(DeviceArena& work, const Config& c, const ShortcutMoe& m,
     const std::int32_t lat = c.moe.latent;
     const std::int32_t e   = c.moe.experts;
     auto scope             = work.scope();
-    // The router logits in the first E rows of a latent-wide column (the identity router reads
-    // them).
-    Tensor router_in = work.alloc(DType::BF16, {lat, t});
-    cudaMemsetAsync(router_in.data, 0, static_cast<std::size_t>(lat) * t * 2, s);
+    // The gate already produces the exact BF16 scores selected by the MoE.
     Tensor logits = work.alloc(DType::BF16, {e, t});
     {
         auto ls = work.scope();
         ops::linear(routed_in, m.gate.weight, logits, m.gate.policy, work, s);
     }
-    cudaMemcpy2DAsync(router_in.data, static_cast<std::size_t>(lat) * 2, logits.data,
-                      static_cast<std::size_t>(e) * 2, static_cast<std::size_t>(e) * 2, t,
-                      cudaMemcpyDeviceToDevice, s);
     Tensor latent = work.alloc(DType::BF16, {lat, t});
     {
         auto ls = work.scope();
@@ -758,7 +754,8 @@ void shortcut_routed(DeviceArena& work, const Config& c, const ShortcutMoe& m,
             std::max<std::size_t>(ops::moe_workspace_bytes(m.moe, c.moe.op, t, t), 256)));
         ops::MoeConfig op = c.moe.op;
         op.pdl            = pdl;
-        ops::moe(latent, m.moe, op, ops::MoeEpilogue::Store, routed, scratch, s, &router_in);
+        op.router_input_logits = true;
+        ops::moe(latent, m.moe, op, ops::MoeEpilogue::Store, routed, scratch, s, &logits);
     }
     Tensor routed_n = work.alloc(DType::BF16, {lat, t});
     ops::rmsnorm(routed, m.latent_norm, c.rms_norm_eps, false, routed_n, s);
@@ -808,7 +805,7 @@ std::size_t shortcut_routed_bytes(const Config& c, const ShortcutMoe& m, std::in
     op = std::max(op, ops::linear_workspace_capacity_bytes(m.gate, 1, tokens));
     op = std::max(op, ops::linear_workspace_capacity_bytes(m.latent_down, 1, tokens));
     op = std::max(op, ops::linear_workspace_capacity_bytes(m.latent_up, 1, tokens));
-    return (4 * lat + e) * t * 2 + op + 8 * 256;
+    return (3 * lat + e) * t * 2 + op + 8 * 256;
 }
 
 Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work, const Tensor& ids,
@@ -839,7 +836,9 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
     // routed half. A buffer is read again only after the router two prefetches back has read it
     // (the prefetch stream never holds this stream back on its copies).
     constexpr std::int32_t prefetch_k = kPrefetchDefaultK;
-    const bool prefetch               = overlap && model.expert_cache() != nullptr;
+    // Where every expert is held there is nothing to fetch.
+    const bool prefetch =
+        overlap && model.expert_cache() != nullptr && model.expert_cache()->missed_bytes() > 0;
     Tensor pf_in[2], pf_logits;
     int* pf_ids = nullptr;
     std::optional<DeviceArena> pf_work;
@@ -947,11 +946,10 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
             if (layer.kind == Block::Gdp) {
                 gdp_block(work, c, layer, in, state, u, device);
             } else {
-                cudaMemsetAsync(u.data, 0, static_cast<std::size_t>(h) * t * 2, s);
                 attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
                                 state.batch, envelope, u, s,
                                 layer.indexer ? &*layer.indexer : nullptr,
-                                state.index.empty() ? nullptr : &state.index[layer.index]);
+                                state.index.empty() ? nullptr : &state.index[layer.index], true);
             }
             pending   = &layer.mixer_port;
             pending_u = &u;

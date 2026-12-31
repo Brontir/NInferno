@@ -136,8 +136,10 @@ Json candidate_json(const choice::Candidate& c) {
 
 } // namespace
 
-DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
-                         std::uint32_t concurrency) {
+DrafterAxis
+drafter_axis(const SpeculationSubject& subject, const SpeculationAsk& ask,
+             std::uint32_t concurrency,
+             const std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>& offload) {
     DrafterAxis out;
     if (!subject.resolved || subject.resolved->profile.disabled) { return out; }
     const auto base = served_speculation(subject, ask.thinking, per_request_of(ask, &subject));
@@ -163,8 +165,15 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         modes.insert(drafts.begin(), drafts.end());
     }
     for (const spec::Mode mode : modes) {
-        const SpeculationSubject one = subject_of_mode(subject, mode);
-        const spec::Profile& p       = one.resolved->profile;
+        SpeculationSubject one = subject_of_mode(subject, mode);
+        if (offload) {
+            // One plain step for all of them: that of a start without a drafter.
+            spec::OffloadPrice price = offload->first;
+            if (price.plain_fraction > 0) { price.cache_fraction = price.plain_fraction; }
+            price.plain_fraction = 0;
+            price_offload(one, price, offload->second);
+        }
+        const spec::Profile& p = one.resolved->profile;
         // Per request or not as the server of this mode decides it (its own profile's
         // per_request_pays), which may differ from the root subject's.
         const bool per_request = per_request_of(ask, &one);
@@ -261,6 +270,11 @@ DrafterAxis drafter_axis(const SpeculationSubject& subject, const SpeculationAsk
         if (base && base->engine.backend != SpeculativeBackend::None && base->menu.mode == mode) {
             out.default_drafter = out.options.size();
         }
+    }
+    // The profile's own drafter no longer pays under the offload: another one that does stands in.
+    if (offload && out.default_drafter == 0 && !out.options.empty() && base &&
+        base->engine.backend != SpeculativeBackend::None) {
+        out.default_drafter = 1;
     }
     out.profile_drafter = out.default_drafter;
     // A server of several streams runs every load up to them: the drafter it gains most with over
@@ -647,6 +661,45 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
     return quant;
 }
 
+// The expert offload's price for the drafters of a start planned by `inputs`; nullopt without the
+// offload or where nothing prices it.
+std::optional<std::pair<spec::OffloadPrice, spec::GpuKey>>
+offload_price_of(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
+    const EngineOptions& options = inputs.options;
+    if (options.expert_offload == ExpertOffload::Off || inputs.subject == nullptr ||
+        !inputs.ask.automatic) {
+        return std::nullopt;
+    }
+    OffloadStart start;
+    start.speculation = [&](const SpeculationSubject& drafting) {
+        const auto served = served_speculation(drafting, inputs.ask.thinking,
+                                               per_request_of(inputs.ask, &drafting));
+        return served ? with_given_settings(served->engine, inputs.ask.given) : inputs.ask.given;
+    };
+    start.cache_mib = [&](const SpeculativeOptions& speculative) {
+        if (options.expert_offload != ExpertOffload::Auto) { return options.expert_cache_mib; }
+        EngineOptions planned = options;
+        planned.speculative   = speculative;
+        const auto plan       = runtime::dry_run_plan(facts.model, inputs.device, planned);
+        if (!plan.expert_cache_mib) { throw std::runtime_error("no routed experts to offload"); }
+        return *plan.expert_cache_mib;
+    };
+    start.other_drafters = true;
+    start.model_type     = facts.model.model_type;
+    // A board that is not in this machine: its link at all sixteen lanes.
+    const PcieLink link =
+        inputs.device.cuda_device >= 0
+            ? query_pcie_link(inputs.device.cuda_device)
+            : PcieLink{
+                  static_cast<unsigned>(runtime::plan_device_class(inputs.device).facts.pcie_gen),
+                  16};
+    start.link_bytes_per_s = pcie_copy_bytes_per_s(link);
+    start.streams = static_cast<std::int32_t>(std::max<std::uint32_t>(options.max_concurrency, 1));
+    const auto price = offload_price(*inputs.subject, start);
+    if (!price) { return std::nullopt; }
+    return std::pair{*price, inputs.gpu};
+}
+
 std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
                                               const DryRunInputs& inputs, const ChoicePins& pins,
                                               const std::string& label, OwnContext memory,
@@ -679,7 +732,8 @@ std::optional<ServedChoice> choose_at_weights(const PlanSourceFacts& facts,
     DrafterAxis axis;
     if (inputs.subject != nullptr) {
         axis = drafter_axis(*inputs.subject, inputs.ask,
-                            std::max<std::uint32_t>(inputs.options.max_concurrency, 1));
+                            std::max<std::uint32_t>(inputs.options.max_concurrency, 1),
+                            offload_price_of(facts, idle));
     }
     if (!axis.options.empty() && !inputs.ask.automatic) {
         std::optional<std::size_t> pinned;
@@ -943,12 +997,11 @@ std::vector<KvOption> kv_options(const PlanSourceFacts& facts, int compute_capab
         o.codec        = kv;
         // The Gemma 4 / dense one-byte rows hold int8 codes on the cards whose release engine
         // writes them so (ops/softmax_attention/gemma4/row_codec.h gemma4_rows_int8_on, #619
-        // steps 9-10): widened natively, not slow. From sm_80 on Gemma 4 takes them by default
-        // (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX 3090:
-        // gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %; RTX 2080
-        // Ti Gemma 4 decode -1.7..-4.5 %, prefill -3.5..-6.8 %), an option, not the automatic KV.
-        // The Qwen paged pool's E4M3 rows are another kernel (causal_softmax_attention) and stay
-        // software E4M3 below sm_89.
+        // steps 9-10): widened natively, not slow. Gemma 4 multiplies them as they lie and takes
+        // them by default (kv_storage_on). Elsewhere they trade prefill for half the KV bytes (RTX
+        // 3090: gpt-oss-20b decode +6.5 / +12.6 / +16.1 % at 32K / 65K / 88K, prefill -1..-2 %), an
+        // option, not the automatic KV. The Qwen paged pool's E4M3 rows are another kernel
+        // (causal_softmax_attention) and stay software E4M3 below sm_89.
         const bool int8_rows = !paged && ops::gemma4_rows_int8_on(compute_capability);
         o.slow_on_card       = !e4m3 && ((kv == KvCacheStorage::Fp8E4M3Row256 && !int8_rows) ||
                                    kv == KvCacheStorage::Fp8KeyNvfp4Value);
@@ -1138,6 +1191,8 @@ ArtifactPlan plan_artifact(const std::filesystem::path& artifact, DryRunInputs i
                            const std::filesystem::path& spec_profile) {
     ArtifactPlan out;
     out.facts         = plan_facts_of_artifact(artifact);
+    inputs.ask.thinking = inputs.ask.thinking && out.facts.shape.thinks;
+    inputs.gpu.thinks   = inputs.ask.thinking;
     out.subject       = std::make_unique<SpeculationSubject>(
         speculation_subject(artifact, inputs.gpu, spec_profile));
     inputs.subject    = out.subject.get();
@@ -1220,10 +1275,15 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // the choice found its own fits: planned again at it).
     const choice::Scored& chosen_scored = served.choice.scored[*served.choice.chosen];
     const std::size_t option    = chosen_scored.candidate.drafter;
-    const bool same_config =
-        option == 0 || option > served.drafters.size() ||
-        (served.drafters[option - 1].engine.backend == backend &&
-         served.drafters[option - 1].engine.draft_tokens == planned.speculation.engine.draft_tokens);
+    // The head that stands in for a separate drafter runs that one's profile: one depth, not those
+    // its own profile has for requests with and without thinking.
+    const bool stands_in = std::any_of(
+        planned.speculation.fallbacks.begin(), planned.speculation.fallbacks.end(),
+        [](const auto& at) { return at.served && (at.step == "pool_head" || at.step == "head"); });
+    const bool same_config = option == 0 || option > served.drafters.size() ||
+                             (!stands_in && served.drafters[option - 1].engine.backend == backend &&
+                              served.drafters[option - 1].engine.draft_tokens ==
+                                  planned.speculation.engine.draft_tokens);
     if (!drafter) { return storages_differ ? plan_model(facts, inputs) : planned; }
     if (*drafter == serving && same_config && !storages_differ) { return planned; }
     // Planned again at the choice's drafter (its mode pinned: the profile's own pick at other
@@ -1305,9 +1365,12 @@ choose_for_artifact(const std::filesystem::path& artifact, int device, const Eng
         inputs.gpu         = spec::gpu_identity(device).key;
         inputs.gpu.streams = options.max_concurrency;
         inputs.gpu.activations            = options.activations;
+        inputs.gpu.stop_chains            = options.speculative.stop_chains;
         inputs.options     = options;
         inputs.ask     = ask;
         const PlanSourceFacts facts       = plan_facts_of_artifact(artifact);
+        inputs.ask.thinking               = ask.thinking && facts.shape.thinks;
+        inputs.gpu.thinks                 = inputs.ask.thinking;
         const SpeculationSubject subject = speculation_subject(artifact, inputs.gpu, spec_profile);
         inputs.subject                    = &subject;
         return choose_at_weights(facts, inputs, pins);

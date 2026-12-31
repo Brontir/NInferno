@@ -854,7 +854,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(header["arch"], "89")
         self.assertEqual(rows, self.rows())
         self.assertIn("columns " + kernel_facts.COLUMNS, text)
-        self.assertIn("schema 5", text)
+        self.assertIn("schema 6", text)
         self.assertEqual(sum(1 for l in text.splitlines() if not l.startswith("#")), 6 + 1)
         # Rows of a schema 4 file (an --update of another family keeps them) render as schema 4
         # and read back; rows of both schemas in one file are refused (#1196).
@@ -865,6 +865,16 @@ class Snapshot(unittest.TestCase):
         mixed = {**self.rows(False), self.KEY[:-1] + (1,): self.rows()[self.KEY]}
         with self.assertRaises(SystemExit):
             kernel_facts.render("89", mixed, "13.4.92", "-O3", "abc")
+        # Schema 5's rows end before the chain (#1310): they too render as they were read.
+        five = self.rows()
+        five[self.KEY][4].chained = False
+        old = kernel_facts.render("89", five, "13.4.92", "-O3", "abc")
+        self.assertIn("schema 5", old)
+        self.assertNotIn("wldg_chain", old)
+        self.assertEqual(kernel_facts.parse_snapshot(old)[1], five)
+        with self.assertRaises(SystemExit):
+            kernel_facts.render("89", {**five, self.KEY[:-1] + (1,): self.rows()[self.KEY]},
+                                "13.4.92", "-O3", "abc")
 
     def test_weight_loads_in_flight_are_the_streamed_ones(self):
         # The register-MMA rows count the streamed (.EF, ld.global.cs) loads in flight only: the
@@ -882,10 +892,39 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(sc.peak_loads_in_flight(body, None, iteration, 2, every), (3, 48))
         c = sc.loop_counts(body_of(KERNEL), tiles=1).with_streamed()
         c.wldg_peak, c.wldg_peak_bytes, c.wglb_waits, c.wglb_gap = 2, 32, 1, 40
-        self.assertEqual(c.columns()[-4:], sc.STREAM_FIELDS)
+        c.wldg_chain = 210
+        self.assertEqual(c.columns()[-5:], sc.STREAM_FIELDS)
         self.assertEqual(sc.LoopCounts.from_row(c.row()), c)
         with self.assertRaises(AssertionError):
             sc.LoopCounts().with_pipes().with_streamed()  # a section row carries no weight loads
+
+    def test_a_lone_warps_chain(self):
+        # The latencies waited for one after another (weight_chain, #1310): two loads of one line
+        # cost one, a load of the next line that is asked for only once the first is back a second,
+        # and an activation, an MMA's operand as it is, none.
+        def control(wait_mask, write_barrier=sc.NO_BARRIER):
+            code = 1 | write_barrier << 5 | sc.NO_BARRIER << 8 | wait_mask << 11
+            return sc.Control(code << 41)
+
+        def chain(lines, controls):
+            return sc.weight_chain(body_of(lines), controls, list(range(len(lines))))
+
+        def lines(offset):
+            return [(0x00, "LDG.E R8, desc[UR4][R2.64] ;"),
+                    (0x10, "LOP3.LUT R9, R8, 0xf, RZ, 0xc0, !PT ;"),
+                    (0x20, f"LDG.E R10, desc[UR4][R2.64+{offset}] ;"),
+                    (0x30, "LOP3.LUT R11, R10, 0xf, RZ, 0xc0, !PT ;"),
+                    (0x40, "LDG.E.64 R12, desc[UR4][R4.64] ;"),
+                    (0x50, "HMMA.16816.F32.BF16 R16, R8, R12, R16 ;"),
+                    (0x60, "IADD3 R2, R2, 0x400, RZ ;")]
+        waits = [control(0, 0), control(1), control(0, 1), control(2), control(0, 2), control(4),
+                 control(0)]
+        one, two = chain(lines("0x10"), waits), chain(lines("0x80"), waits)
+        self.assertTrue(100 <= one < 120, one)
+        self.assertTrue(200 <= two < 220, two)
+        # Asked for together, the two lines cost one.
+        together = [waits[0], control(0), waits[2], control(3)] + waits[4:]
+        self.assertTrue(100 <= chain(lines("0x80"), together) < 120)
 
     def test_replica_l1_latency_per_arch(self):
         # The replica prices a spill at the arch's isa_probe L1 hit latency, as the engine's

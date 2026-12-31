@@ -44,11 +44,15 @@ struct Gemma4PromptShape {
     // Heads of 512 are a full layer's (gemma4_prompt_takes): a row sees every key before it, cut
     // into blocks. Those of 256 may have a window, a ring of keys and a call's own beside it.
     static constexpr bool Cuts = D == kGemma4PromptCutHeadDim;
+    // NINFERNO-SPECIAL(arch:sm75): Turing copies nothing to shared memory by itself, and an SM has
+    // 64 KiB of it. A CTA has one tile of each there. Its threads load the next one between two
+    // barriers, from the L2, which they asked for it a step before.
+    static constexpr bool Held = kGemma4BuildArch < 80;
     // Tiles in shared memory: the one in hand and the one on its way. The steps of a line are
     // shorter than a read of memory: it sends for its keys two of them ahead, and for its values
     // where there is room for a third tile of those, too.
-    static constexpr int KeyTiles   = Line ? 3 : 2;
-    static constexpr int ValueTiles = Line && D == 256 ? 3 : 2;
+    static constexpr int KeyTiles   = Held ? 1 : Line ? 3 : 2;
+    static constexpr int ValueTiles = Held ? 1 : Line && D == 256 ? 3 : 2;
     static constexpr int KeysAt     = 0;
     static constexpr int ValuesAt   = KeyTiles * Codes;
     static constexpr int Staged     = ValuesAt + ValueTiles * Codes;
@@ -69,7 +73,18 @@ __device__ __forceinline__ void gemma4_copy16(unsigned to, const void* from, int
     asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16, %2;\n"
                  :
                  : "r"(to), "l"(from), "r"(bytes));
+#else
+    const uint4 x = bytes != 0 ? __ldg(static_cast<const uint4*>(from)) : make_uint4(0, 0, 0, 0);
+    asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};\n"
+                 :
+                 : "r"(to), "r"(x.x), "r"(x.y), "r"(x.z), "r"(x.w)
+                 : "memory");
 #endif
+}
+
+// Asks the L2 for the 32 bytes at an address.
+__device__ __forceinline__ void gemma4_ask(const void* from) {
+    asm volatile("prefetch.global.L2 [%0];\n" : : "l"(from));
 }
 
 __device__ __forceinline__ void gemma4_copy4(unsigned to, const void* from, int bytes) {
@@ -77,6 +92,9 @@ __device__ __forceinline__ void gemma4_copy4(unsigned to, const void* from, int 
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;\n"
                  :
                  : "r"(to), "l"(from), "r"(bytes));
+#else
+    const unsigned x = bytes != 0 ? __ldg(static_cast<const unsigned*>(from)) : 0u;
+    asm volatile("st.shared.b32 [%0], %1;\n" : : "r"(to), "r"(x) : "memory");
 #endif
 }
 
@@ -390,6 +408,15 @@ struct Gemma4PromptWalk {
         }
     }
 
+    // Asks the L2 for the chunks that copy_codes will load.
+    __device__ __forceinline__ void ask_codes(const std::uint8_t* from, bool seen) const {
+        if (!copies || !seen || (my_chunk & 1) != 0) { return; }
+#pragma unroll
+        for (int i = 0; i < Shape::KeyCopies; ++i) {
+            gemma4_ask(from + i * Shape::KeyThreads * 16);
+        }
+    }
+
     __device__ __forceinline__ void stage_keys(const Gemma4PromptRow& row, int tile) const {
         copy_codes(my_place + Shape::KeysAt + tile % Shape::KeyTiles * Shape::Codes,
                    codes_of(row, args.cache_k, args.call_k), row.seen ? 16 : 0);
@@ -506,6 +533,10 @@ struct Gemma4PromptFeed {
     template <typename Work>
     __device__ __forceinline__ void run(const Work& work_on) {
         const int tile0 = at.walk.tile0, tiles = at.walk.tiles;
+        if constexpr (Copies::Tile::Held) {
+            hold(work_on, tile0, tiles);
+            return;
+        }
 #pragma unroll 1
         for (int tile = tile0; tile < tiles + 2; ++tile) {
             cp_wait<1>();
@@ -525,9 +556,46 @@ struct Gemma4PromptFeed {
     }
 
 private:
+    // The same with a tile of each (Held): what the step reads comes in place of what the last one
+    // did, once all have met.
+    template <typename Work>
+    __device__ __forceinline__ void hold(const Work& work_on, int tile0, int tiles) {
+        const Gemma4AttentionArgs& args = at.walk.args;
+        Gemma4PromptRow folded{}; // the row of the tile before `before`
+#pragma unroll 1
+        for (int tile = tile0; tile < tiles + 2; ++tile) {
+            gemma4_meet();
+            if (at.walk.copies) {
+                if (tile < tiles) { land_keys(now, tile); }
+                if (tile >= tile0 + 2) { send_values(folded, tile - 2); }
+            }
+            gemma4_meet();
+            if (at.walk.copies) {
+                if (tile + 1 < tiles) {
+                    at.walk.ask_codes(at.walk.codes_of(next, args.cache_k, args.call_k), next.seen);
+                }
+                if (tile > tile0) {
+                    at.walk.ask_codes(at.walk.codes_of(before, args.cache_v, args.call_v),
+                                      before.seen);
+                }
+                folded = before;
+                before = now;
+                now    = next;
+                if (tile + 2 < tiles) { next = at.walk.find(tile + 2); }
+            }
+            work_on(tile);
+        }
+    }
+
+    __device__ __forceinline__ void land_keys(const Gemma4PromptRow& row, int tile) const {
+        at.send_keys(row, tile);
+        at.send_scale(Copies::Tile::ValueScalesAt, at.walk.value_scale(row), row.seen, tile);
+    }
+
     __device__ __forceinline__ Gemma4PromptRow send_keys(int tile) const {
         if (!at.walk.copies) { return {}; }
         const Gemma4PromptRow row = at.walk.find(tile);
+        if constexpr (Copies::Tile::Held) { return row; }
         at.send_keys(row, tile);
         at.send_scale(Copies::Tile::ValueScalesAt, at.walk.value_scale(row), row.seen, tile);
         return row;

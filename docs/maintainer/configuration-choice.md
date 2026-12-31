@@ -305,7 +305,8 @@ count and its scale, or says the gain is a ceiling. Reach, stated plainly: a cou
 C = 2..`spec::kPricedStreams` (8) streams where `streams x (depth + 1) <= spec::kMostPricedRows`
 (64), so any depth up to 7 at 8 streams. The price is the law of a step (`spec/round_cost.h`,
 DECISIONS 193): the matrices of every pass at the route analyzer's price over the rows it decodes,
-the experts its rows read, and a few constants that are the same for every card and model. It is
+the experts its rows read, a shared expert beside them and not after them (DECISIONS 327), and a few
+constants that are the same for every card and model. It is
 taken on the asking card's rates and the target's own facts, whatever card and quantization the
 profile was measured on, so a profile selected on another card's record carries it too. A card whose
 rates are not known, or one without tensor cores (the GTX 16 boards), has no price, and there the
@@ -324,7 +325,9 @@ being weighed). A faster drafter the asked context leaves out is listed with its
 the axis. The axis's default (what stands where the worth does not decide it) is the drafter whose price
 over the server's loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ...
 and C streams with every request held, each option at its own served table, over the whole mix;
-DECISIONS 117, 334, #1412), where every option is priced at every load. Where the worth decides the axis, it decides plain decode against
+DECISIONS 117, 334, #1412), where every option is priced at every load. Under `--expert-offload` each
+option's price has the misses of the expert cache a start with that drafter has (`product::offload_price`,
+DECISIONS 341). Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
 decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is
 weighed too ("The price of context" below). The profile's own stays where an option is
@@ -337,7 +340,9 @@ model's own MTP head, else plain decode; with an automatic KV pool, `product::po
 drafter while it leaves as many whole contexts as the streams asked or its own pool prices at
 least plain decode's over the benchmark's mix at every load the server runs (DECISIONS 80, 114),
 else the MTP head where its pool does, or, where the facts do not price it, where it holds four
-fifths of plain decode's contexts (DECISIONS 80), else plain decode.
+fifths of plain decode's contexts (DECISIONS 80), else plain decode. A drafter that leaves an
+automatic context below 8,192 tokens gives way wherever the head or plain decode holds that much,
+whatever its price (DECISIONS 353).
 The plan is drawn again at the
 choice's drafter (`product::plan_at_choice`), so the plan, the CLI and the server start the same
 configuration. The server thinks by default; each request runs its own thinking flag's

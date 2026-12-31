@@ -462,8 +462,9 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "266 calls of Gemma 4's prompt kernels over one-byte rows: 38 sets of layer, tokens and "
          "prefix on the RTX 3060, 3090, 4060 Ti, 4070 Ti SUPER, 4090, 5070 Ti and 5090, a "
          "generation's boards together",
-         "each board by the fit of its generation's others", "relative error of a call's time",
-         "6.9 % rms, -16 .. +22 %", "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 144, 170)")},
+         "each board by the fit of its generation's others (Turing's one board has none)",
+         "relative error of a call's time", "6.9 % rms, -16 .. +22 %",
+         "tools/fits/prefill/fit_gemma_prompt.py (DECISIONS 144, 170, 360)")},
     {kChoice, "kGemmaPromptLaunchSeconds",
      Holdout::none("the same calls: 0, 3, 5, 7 and 9 us tried, the costs fitted anew with each",
                    "3 and 5 give the smallest error of both generations together; none left out",
@@ -592,10 +593,9 @@ inline constexpr FittedHoldout kGenerationHoldouts[] = {
 // and drafter, fitted together and scored together.
 inline constexpr Holdout h_step = Holdout::checked(
     "the steps of one to eight requests on nine boards of four generations: the registry's tunes "
-    "since 2026-12-24, servers under a steady load, the rounds a start times "
-    "(tests/fixtures/round_cost)",
+    "since 2026-12-24, tunes and servers under a steady load (tests/fixtures/round_cost)",
     "each board in turn left out of the fit",
-    "measured / priced, rms inside a board's configurations of one model", "3.4 %",
+    "measured / priced, rms inside a board's configurations of one model", "2.9 %",
     "tests/test_spec_step_exam.cpp");
 
 // The small kernels beside a step's matrices, off profiles of plain steps.
@@ -630,6 +630,14 @@ inline constexpr Holdout h_offload_misses = Holdout::checked(
     "three, 17 to 90 % of the experts held (tests/fixtures/round_cost/expert_misses.json)",
     "each start of a server in turn left out of the fit",
     "the price of a step by the misses counted / by the law's, rms over the starts' cells", "9.5 %",
+    "tests/test_spec_step_exam.cpp");
+
+// What a copy round's rows miss of the experts they add: a share and a power for each model type.
+inline constexpr Holdout h_offload_copies = Holdout::checked(
+    "copy rounds of servers with their experts offloaded, one and two requests, three models at "
+    "21 to 72 % of the experts held (tests/fixtures/round_cost/expert_copies.json)",
+    "each cache size of a model in turn left out of the fit",
+    "misses counted / the law's, rms over the cells, small shares weighed less", "24.8 %",
     "tests/test_spec_step_exam.cpp");
 
 inline constexpr FittedHoldout kSpecHoldouts[] = {

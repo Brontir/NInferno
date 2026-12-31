@@ -1568,9 +1568,9 @@ double gemma_prompt_call_seconds(const GemmaPromptCost& cost, const CardFacts& c
         for (int item = 0; item < plan.items; ++item) {
             ctas.push_back(start + key * keys_of(item));
         }
-        // Two CTAs of 64 rows of heads of 256 share an SM; one alone takes `lone` times the share
-        // of two.
-        const double lone = layer.sliding && !narrow ? cost.sliding_lone : 1.0;
+        // Two CTAs of 64 rows of heads of 256 share an SM (`pairs`: two of 16 as well); one alone
+        // takes `lone` times the share of two.
+        const double lone = layer.sliding && (!narrow || cost.pairs) ? cost.sliding_lone : 1.0;
         return call_seconds(
             std::max(deal(ctas, card.sms), lone * *std::max_element(ctas.begin(), ctas.end())));
     }
@@ -3097,9 +3097,11 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
     // take a drafter from the model (DECISIONS 188). The walk goes on to the first shorter step a
     // drafter holds with room for a long request (runtime::drafter_keeps), and it is served from
     // there where it beats plain decode there; else plain decode has the longest step it holds.
-    // Where no drafter has room on any step, the walk is taken once more with the drafters at
-    // narrower prefill chunks, whose working memory is smaller: the worth prices their prompts. An
-    // asked context has one step. The quantization rule reads a row's first step whatever holds it
+    // Where plain decode is served over the model's drafters, the walk is taken once more with the
+    // drafters at narrower prefill chunks, whose working memory is smaller: the worth prices their
+    // prompts. Not only where none has room: one that just fits, at a short context, and is not
+    // worth it hid the narrower ones from a start with more memory (#2343). An asked context has
+    // one step. The quantization rule reads a row's first step whatever holds it
     // (Task::first_step).
     std::uint32_t plain_reach = 0; // the longest request plain decode takes, where it is weighed so
     const auto settle         = [&] {
@@ -3135,7 +3137,8 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
         out.drafterless = walk();
         if (narrowed || pins.chunk) { return; }
         for (const bool last : {false, true}) {
-            if (!out.drafterless || (last && !model.moe())) { return; }
+            const bool bare = waits && chosen && out.scored[*chosen].candidate.drafter == 0;
+            if (last ? !out.drafterless || !model.moe() : !bare) { return; }
             add_narrow([&](const Scored& s) { return s.candidate.drafter != 0 && eligible(s); },
                        last);
             out.drafterless = walk();

@@ -12,6 +12,7 @@ configure_file(embedded_data.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/spec/emb
 
 add_library(ninferno_spec STATIC
   artifact_round_facts.cpp
+  chain_cuts.cpp
   config.cpp
   draft_head.cpp
   dspine.cpp

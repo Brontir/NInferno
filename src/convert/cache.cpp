@@ -414,6 +414,30 @@ bool gemma4_suppressed_left_out(const std::filesystem::path& artifact, int revis
     } catch (const std::exception&) { return false; }
 }
 
+// Revision 17: a Gemma 4 text artifact whose BF16 embedding has the scale folded in and so stands
+// beside the output head's own copy.
+bool gemma4_embedding_twice(const std::filesystem::path& artifact, int revision) {
+    if (revision >= 17) { return false; }
+    std::ifstream stream(artifact.string() + ".conversion.json");
+    if (!stream) { return false; }
+    try {
+        const OJson report = OJson::parse(stream);
+        const OJson& text  = report.at("components").at("text").at("config");
+        if (text.value("model_type", std::string()) != "gemma4_text" ||
+            text.contains("head_rows") || text.value("embedding_scale_at_run_time", false)) {
+            return false;
+        }
+        for (const auto& method : report.at("methods")) {
+            if (method.value("format", std::string()) != "bf16") { continue; }
+            const auto& names = method.at("parameters");
+            if (std::find(names.begin(), names.end(), "text/token_embedding") != names.end()) {
+                return true;
+            }
+        }
+    } catch (const std::exception&) { return false; }
+    return false;
+}
+
 // How a cached artifact stands to this converter's rules.
 struct Standing {
     int revision   = 1;
@@ -432,7 +456,8 @@ Standing standing_of(const std::filesystem::path& artifact) {
                qwen4_mtp_block_outdated(artifact, stamp.revision) ||
                inkling2_scales_left_out(artifact, stamp.revision) ||
                experts_apart(artifact, stamp.revision) ||
-               gemma4_suppressed_left_out(artifact, stamp.revision)) {
+               gemma4_suppressed_left_out(artifact, stamp.revision) ||
+               gemma4_embedding_twice(artifact, stamp.revision)) {
         return out;
     } else {
         out.head = draft_head_at(artifact, stamp.revision);

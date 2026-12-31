@@ -1,5 +1,6 @@
 // The price of the expert offload's misses in a speculation profile (spec/offload_price.h, #1570):
 // the depth and the load bounds of a MoE whose routed experts are partly on the host. No GPU.
+#include "spec/moe_spread.h"
 #include "spec/offload_price.h"
 #include "spec/pairs.h"
 #include "spec/profile.h"
@@ -70,6 +71,34 @@ int main() {
         expect(offload_round_seconds(facts, SpecConfig::parse("mtp:3"), OffloadPrice{1.0, 25e9}) ==
                    0,
                "a cache holding every expert adds nothing");
+        // Each drafter's rounds miss what the cache of a start with it misses: a DFlash drafter has
+        // no experts in the cache, so it holds more of the target's than beside an MTP block.
+        {
+            RoundFacts both = facts;
+            DraftFacts dflash;
+            dflash.pass             = PassFacts{0.4e9, 0.2e9, 0, 0, 0, 0, {}};
+            dflash.rows             = 0;
+            both.drafters["dflash"] = dflash;
+            OffloadPrice own        = price;
+            own.drafter_fraction    = {{"mtp", 0.416}, {"dflash", 0.45}};
+            OffloadPrice at         = price;
+            at.cache_fraction       = 0.45;
+            const auto of           = [&](const char* config, const OffloadPrice& p) {
+                return offload_round_seconds(both, SpecConfig::parse(config), p);
+            };
+            expect(of("dflash:3", own) == of("dflash:3", at) &&
+                       of("dflash:3", own) < of("dflash:3", price) &&
+                       of("mtp:3", own) == of("mtp:3", price) &&
+                       offload_round_seconds(both, SpecConfig{}, own) == seconds(0),
+                   "a drafter's rounds are priced with the cache its own start has");
+            // Room for every expert, but not for the MTP block's beside them.
+            OffloadPrice full     = price;
+            full.cache_fraction   = 1;
+            full.drafter_fraction = {{"mtp", 0.97}, {"dflash", 1}};
+            expect(offload_round_seconds(both, SpecConfig{}, full) == 0 &&
+                       of("dflash:3", full) == 0 && of("mtp:3", full) > 0,
+                   "a start that holds every expert misses none, one that does not still does");
+        }
         const auto profile_of = [] {
             Profile p;
             const auto add = [&](const std::string& label, double e, double r) {
@@ -158,6 +187,65 @@ int main() {
                             joint.joint_scale.at(label).at(4)) < 1e-9;
             }
             expect(same, "a round's misses are over what its columns yield, as its price is");
+            // A side draft reads experts the cache holds least: its rows' misses are in its price
+            // too, and a server gives its rounds fewer of them, or none (#2341, RTX 4060 Ti, Qwen4
+            // UD-IQ2_XXS, two requests: a draft a row and a side draft beside each).
+            Profile sides          = profile_of();
+            sides.draft_columns    = true;
+            sides.joint_scale      = before;
+            sides.plain_step_scale = joint.plain_step_scale;
+            sides.round_price_one  = joint.round_price_one;
+            const std::vector<double> held{1.02, 1.05, 1.09};
+            for (const char* label : {"mtp:1", "mtp:2", "mtp:3"}) {
+                for (const std::int32_t streams : {1, 2, 4}) {
+                    sides.side_price[label][streams] = held;
+                }
+            }
+            const SpecConfig d1   = SpecConfig::parse("mtp:1");
+            const auto columns_at = [&](std::int32_t streams) {
+                return columns_served(sides, d1, streams);
+            };
+            const ColumnsServed was = columns_at(2);
+            const double chain      = sides.round_price_one.at("mtp:1") /
+                                 sides.joint_scale.at("mtp:1").at(2) * 1.2 * 3.7e-3 * was.yield /
+                                 was.over;
+            const std::int32_t free = priced_side_drafts(sides, d1, 2);
+            (void)price_expert_offload(sides, facts, card, price);
+            const auto missed = [&](std::int32_t m) {
+                return offload_round_seconds(facts, d1, price, 2, moe_chain_rows(1.0 + m, m));
+            };
+            bool priced = free > 0 && priced_side_drafts(sides, d1, 2) < free;
+            for (std::int32_t m = 1; m <= 3; ++m) {
+                const auto i = static_cast<std::size_t>(m - 1);
+                priced =
+                    priced && std::abs(sides.side_price.at("mtp:1").at(2)[i] -
+                                       (held[i] * chain + missed(m)) / (chain + missed(0))) < 1e-9;
+            }
+            expect(priced, "a side draft's misses are in its price: " + std::to_string(free) +
+                               " of them without, " +
+                               std::to_string(priced_side_drafts(sides, d1, 2)) + " with");
+            // A copy round's rows miss more of the experts they add than side drafts do: its copies
+            // have to promise more tokens than the round of as many side drafts would ask for.
+            const SpecConfig d3     = SpecConfig::parse("mtp:3");
+            Profile copies          = profile_of();
+            copies.draft_columns    = true;
+            copies.joint_scale      = before;
+            copies.plain_step_scale = joint.plain_step_scale;
+            copies.round_price_one  = {{"mtp:1", 1.15}, {"mtp:2", 1.25}, {"mtp:3", 1.35}};
+            for (std::int32_t m = 1; m <= kCopyRoundDrafts - d3.k; ++m) {
+                copies.side_price["mtp:3"][1].push_back(1 + 0.03 * m);
+            }
+            const auto held_copies = priced_copy_tokens(copies, d3, 1);
+            (void)price_expert_offload(copies, facts, card, price);
+            const auto copied   = priced_copy_tokens(copies, d3, 1);
+            Profile as_sides    = copies;
+            as_sides.copy_price = {};
+            const auto drafted  = priced_copy_tokens(as_sides, d3, 1);
+            expect(held_copies && drafted && copied && *held_copies < *drafted &&
+                       *drafted < *copied,
+                   "the tokens a copy has to promise: " + std::to_string(held_copies.value_or(-1)) +
+                       " with every expert held, " + std::to_string(copied.value_or(-1)) +
+                       " with misses");
         }
         // A drafter whose weights and experts take the cache's room (OffloadPrice::plain_fraction):
         // chosen where a start without it would cache no more, plain decode where the room it

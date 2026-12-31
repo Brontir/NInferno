@@ -75,6 +75,11 @@ stops the release without it ("the sm_120a kernels differ from their snapshot").
    them. The read-only cache test is one of those. As root it runs the start as `nobody` against a model directory made unwritable, and checks
    that the conversion lands in NInferno's own cache and that a second start reuses it (#975,
    #1047). The Windows path (`%LOCALAPPDATA%\NInferno\converted`) has no such test yet.
+   - **The price of a decode step is judged on today's engine.**
+     `tools/audit/cells_due.py --sample <VERSION> --driver <the stands' driver>` names the step
+     exam's old cells and draws six rows, each on another board, with the commands that time them.
+     If more than one of the six is off by more than 5 %, time all old rows of those boards again
+     and refit (`ninferno_spec_step_exam_test --fit`) before going on.
 2. **Release notes.** Write `docs/release-notes/v<VERSION>.md` and merge it.
 3. **Tag.** Push the tag: `git tag -a v<VERSION> -m "NInferno <VERSION>" && git push origin v<VERSION>`.
    Everything below is built from a checkout of that tag. Branches, version labels and nightly
