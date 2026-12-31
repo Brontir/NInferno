@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The costs of Gemma 4's prompt kernels (src/product/choice/choice_constants.h: kGemmaPromptCost) from
 tools/fits/data/prefill/gemma_prompt.json: the time of one layer's attention call over one-byte rows (int8 codes on
-RTX 30, E4M3 from sm_89 on), by card, layer geometry, tokens of the call and tokens before it.
+RTX 20 and 30, E4M3 from sm_89 on), by card, layer geometry, tokens of the call and tokens before it.
 
     python tools/fits/prefill/fit_gemma_prompt.py [--holdout]
 
@@ -9,7 +9,8 @@ An SM of full work gives `start` SM-clocks at the board's reference clock and `k
 dealt as the launch deals them (src/ops/softmax_attention/gemma4/prompt_cut.h), and the call takes 5 us besides. A
 CTA of heads of 256 fills half of an SM and takes `lone` times that where nothing runs beside it: no call is
 shorter than its longest one so. In a full layer a sweep takes `turn` more for every key block after its first. A
-CTA of 16 rows has an SM to itself and takes `narrow` times the clocks of one of 64. And no call is shorter than the
+CTA of 16 rows has an SM to itself (Turing's of heads of 256 half of one, as the wide) and takes `narrow` times the
+clocks of one of 64. And no call is shorter than the
 reads of its keys and values, once each at nine tenths of the DRAM's rate.
 choice.cpp gemma_prompt_call_seconds repeats this, and ninferno_choice_test holds the constants to the same rows.
 A generation's cards are fitted together, least squares of the relative error. --holdout predicts each card by
@@ -29,6 +30,7 @@ LAUNCH_US = 5  # kGemmaPromptLaunchSeconds
 DRAM_SHARE = 0.9  # kGemmaPromptDramShare
 NAMES = {256: ("start", "key", "lone", "narrow"), 512: ("start", "key", "turn", "narrow")}
 FROM = {256: [15000.0, 100.0, 1.5, 0.4], 512: [15000.0, 130.0, 10000.0, 0.4]}
+FROM_TURING = {256: [20000.0, 80.0, 1.5, 0.6], 512: [20000.0, 160.0, 10000.0, 0.7]}  # from FROM the search ends at no start
 
 
 def deal(ctas, sms):
@@ -89,7 +91,7 @@ def clocks(row, sms, x):
     share = x[3] if row["narrow"] else 1.0
     if row["head"] == 256:
         ctas = [share * (x[0] + x[1] * k) for k, _ in row["launches"][0]]
-        return max(deal(ctas, sms), (1.0 if row["narrow"] else x[2]) * max(ctas))
+        return max(deal(ctas, sms), (1.0 if row["narrow"] and not row["pairs"] else x[2]) * max(ctas))
     return sum(deal([share * (x[0] + x[1] * c[0]) + x[2] * c[1] if c else 0.0 for c in launch], sms)
                for launch in row["launches"])
 
@@ -108,12 +110,12 @@ def seconds(row, cards, x):
     return LAUNCH_US + max(clocks(row, card["sms"], x) / card["boost_mhz"], row["read_us"])
 
 
-def fit(rows, cards, head):
+def fit(rows, cards, head, x):
     """The figures of NAMES, least squares of the relative error by a shrinking pattern search."""
     def error(x):
         return sum((seconds(r, cards, x) / r["us"] - 1) ** 2 for r in rows)
 
-    x, step = FROM[head], 0.5
+    step = 0.5
     best = error(x)
     while step > 1e-3:
         moves = [[v * (1 + s) ** d if i == j else v for i, v in enumerate(x)]
@@ -136,7 +138,7 @@ def main():
             geometry = data["layers"][layer]
             narrow, ctas = launches(geometry, tokens, prefix, cards[card]["sms"], cards[card]["cc"] < 89)
             rows.append({"card": card, "layer": layer, "tokens": tokens, "prefix": prefix, "us": us,
-                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas,
+                         "head": geometry["head_dim"], "narrow": narrow, "launches": ctas, "pairs": cards[card]["cc"] < 80,
                          "read_us": read_us(geometry, tokens, prefix, cards[card])})
     left_out = []
     for generation, names in data["generations"].items():
@@ -145,7 +147,7 @@ def main():
             sets = [(n, [r for r in mine if r["card"] != n], [r for r in mine if r["card"] == n])
                     for n in names] if "--holdout" in sys.argv else [("all", mine, mine)]
             for name, train, test in sets:
-                x = fit(train, cards, head)
+                x = fit(train, cards, head, (FROM_TURING if generation == "turing" else FROM)[head])
                 errors = sorted(((seconds(r, cards, x) / r["us"] - 1) * 100, r["card"], r["layer"], r["tokens"],
                                  r["prefix"]) for r in test)
                 left_out += [e[0] for e in errors]
