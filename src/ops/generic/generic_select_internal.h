@@ -231,6 +231,9 @@ std::optional<Route> nvfp4_tiled_route(const Problem& problem, const Weight& wei
 // elsewhere. `speed`: the call's profile.
 std::optional<Route> volta_hmma_route(const Problem& problem, const Weight& weight,
                                       std::int32_t tokens, bool speed = volta_speed_profile());
+// Volta's register-MMA route of a BF16 verify of 17..kVoltaBf16MaxTokens tokens; nullopt elsewhere.
+std::optional<Route> volta_bf16_route(const Problem& problem, const Weight& weight,
+                                      std::int32_t tokens, bool speed);
 // The maintainer's route pin for the call's band (ops/route_pins.h), where its family can compute
 // the call; notes the pin ledger. nullopt: no pin, or the band's pin cannot compute it.
 std::optional<Route> pinned_route(const Problem& problem, const Weight& weight, std::int32_t tokens,
