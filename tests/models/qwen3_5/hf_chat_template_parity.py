@@ -113,9 +113,13 @@ CONTINUATIONS = {
 
 def hf_messages(messages):
     """The messages a transformers-based server renders: tool-call arguments decoded to objects;
-    list content kept as parts (text parts carry "text", image parts become {"type": "image"})."""
+    list content kept as parts (text parts carry "text", image parts become {"type": "image"}). A
+    developer message is a system message, as documented in docs/reference/serving.md, line 1097:
+    the official templates refuse the role."""
     out = copy.deepcopy(messages)
     for message in out:
+        if message["role"] == "developer":
+            message["role"] = "system"
         for call in message.get("tool_calls") or []:
             arguments = call["function"]["arguments"]
             if isinstance(arguments, str):
@@ -129,6 +133,16 @@ def hf_messages(messages):
                     parts.append(part)
             message["content"] = parts
     return out
+
+
+def served_options(kwargs, messages):
+    """The template variables as NInferno sets them: with thinking off, preservation unset and no
+    reasoning in the history, preserve_thinking is on. Documented:
+    docs/reference/serving.md, line 1245, "Preserve"."""
+    if (kwargs.get("enable_thinking") is False and "preserve_thinking" not in kwargs
+            and not any(message.get("reasoning_content") for message in messages)):
+        return {**kwargs, "preserve_thinking": True}
+    return kwargs
 
 
 def main():
@@ -147,6 +161,7 @@ def main():
     cases = []
 
     def add(case_id, request, messages, add_generation_prompt, continue_final, kwargs, tools):
+        kwargs = served_options(kwargs, messages)
         try:
             text = auto.apply_chat_template(
                 hf_messages(messages), tools=tools, add_generation_prompt=add_generation_prompt,

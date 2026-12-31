@@ -59,15 +59,16 @@ void draft_choices(const Tensor& logits, std::int32_t rows, const std::int32_t* 
 }
 
 void draft_chain_continue(const Tensor& probabilities, std::int32_t done, float floor,
-                          float row_floor, const Tensor& run_all, Tensor& held, Tensor& extents,
-                          cudaGraphConditionalHandle next, cudaStream_t stream) {
+                          float row_floor, const Tensor& caps, const Tensor& run_all, Tensor& held,
+                          Tensor& extents, cudaGraphConditionalHandle next, cudaStream_t stream) {
     const std::int32_t batch = probabilities.ne[1];
     if (batch < 1 || done < 1) { fail("a chain goes on after a step of at least one row"); }
     require(probabilities, DType::FP32, kDraftChoices, batch, "probabilities");
     require(held, DType::FP32, batch, 1, "held");
     require(extents, DType::I32, batch, 1, "extents");
+    require(caps, DType::I32, batch, 1, "caps");
     require(run_all, DType::I32, 1, 1, "run_all");
-    detail::draft_chain_continue_launch(probabilities, done, floor, row_floor, run_all, held,
+    detail::draft_chain_continue_launch(probabilities, done, floor, row_floor, caps, run_all, held,
                                         extents, next, stream);
 }
 

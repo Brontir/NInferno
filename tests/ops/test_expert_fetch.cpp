@@ -1,7 +1,7 @@
 // The expert offload's file readers (#1574, models/common/expert_fetch.h): a call's experts land
 // in the bounce slot of their copy index, at the layer's own slot stride and plane offsets, read
 // from the right place in the file. Two layers of different slot sizes: the copy kernel strides
-// the bounce by the call's slot (ops::moe_expert_slot_bytes), so a reader striding by the largest
+// the bounce by the call's slot (ops::moe_expert_slot), so a reader striding by the largest
 // layer's put a smaller layer's experts where the kernel did not read them (Qwen4 UD-Q4_K_M, its
 // banks in mixed formats: every file-resident start computed NaN). Reads cross continuation parts
 // (codex on #1586: an artifact may split an object between its files).

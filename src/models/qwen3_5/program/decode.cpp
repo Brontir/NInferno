@@ -67,6 +67,7 @@ void poison_ingress_tail(MtpDecodeIngress& in, std::size_t rows, std::size_t dra
     poison_tail(in.anchors, rows, *byte);
     poison_tail(in.base_frontiers, rows, *byte);
     poison_tail(in.remaining_budgets, rows, *byte);
+    poison_tail(in.draft_caps, rows, *byte);
     poison_tail(in.current_extents, rows, *byte);
     poison_tail(in.verify_extents, rows, *byte);
     poison_tail(in.target_valid_columns, rows, *byte);
@@ -819,7 +820,7 @@ std::size_t ProgramImpl::launch_window_for(std::uint32_t drafts, std::uint32_t b
 // text copies from (CopyFinder) is a second drafter of its tree (choose_draft_columns). None for a
 // row whose drafting stopped, or whose depth caps its drafts (a depth the client named), nor for a
 // constrained DFlash row, whose masks follow its drafter's chain. The launch takes the copy window
-// where the copies promise enough tokens past its own window's drafts (copy_window_pays), and one
+// where the copies promise enough tokens past its own window's drafts (copy_window_cost), and one
 // row's copy goes alone where that brings more a second (copy_alone_pays; no row with a token
 // mask, whose verify columns are staged up to draft_window). One row keeps to its step's load
 // bound, as rows that decode plainly wait for it.
@@ -858,7 +859,8 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
                 copy_tokens(request.copy_drafts(), launch_windows[window].drafts);
     }
     if (part.size == 1 && bound < copy_window_drafts) { return window; }
-    const std::size_t taken = copy_window_pays(gain, part.size) ? tree : window;
+    const float cost        = copy_window_cost(copy_costs, launch_windows[window].depth, part.size);
+    const std::size_t taken = gain > 0.0F && gain >= cost ? tree : window;
     return alone != window && !masks.active(part.rows[0]) &&
                    copy_alone_pays(requests[part.lanes[0]].copy_drafts(),
                                    launch_windows[taken].drafts, launch_windows[alone].drafts)
@@ -1220,8 +1222,10 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
                                                  capacity - sequence.execution_frontier - 1});
         mtp_host_ingress->anchors[row]        = sequence.ledger.back();
         mtp_host_ingress->base_frontiers[row] = checked_i32(frontier, "MTP batch frontier");
-        mtp_host_ingress->remaining_budgets[row] =
-            checked_i32(part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
+        mtp_host_ingress->remaining_budgets[row] = checked_i32(
+            part.budgets[row].generated_tokens_remaining, "MTP batch remaining budget");
+        mtp_host_ingress->draft_caps[row] = static_cast<std::int32_t>(
+            request.caps_drafts ? request.draft_depth : kMtpDecodeMaximumDrafts);
         // The row's columns go to the likeliest places of its drafter's chain, its copy's and
         // beside them (choose_draft_columns). A row with a token mask (the mask rows follow its
         // chain) or a drafter that weighs no other tokens verifies a chain alone, the drafter's

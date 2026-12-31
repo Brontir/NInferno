@@ -523,9 +523,6 @@ std::string offload_refusal(const PlanSourceFacts& facts, const EngineOptions& o
     const std::string& type = facts.model.model_type;
     if (options.expert_offload == ExpertOffload::Off || type.empty()) { return ""; }
     if (!runtime::expert_offload_family(type)) { return runtime::expert_offload_refusal(type); }
-    if (runtime::experts_of_two_formats(facts.model)) {
-        return std::string(runtime::kExpertsOfTwoFormats);
-    }
     const bool dense = facts.model.known() && facts.model.experts == 0 && facts.shape.experts == 0;
     return std::string(dense ? runtime::kNoRoutedExperts : "");
 }

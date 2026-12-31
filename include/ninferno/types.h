@@ -217,6 +217,17 @@ struct SideDrafts {
     friend bool operator==(const SideDrafts&, const SideDrafts&) = default;
 };
 
+// What a copy must promise (SpeculativeOptions::copy_costs): a launch of `rows` rows whose chains
+// are `draft_tokens` deep gives way to the copy window where the copies of its rows promise
+// `tokens` more than it can verify of them.
+struct CopyCosts {
+    std::uint32_t draft_tokens = 0;
+    std::uint32_t rows         = 0;
+    float tokens               = 0.0F;
+
+    friend bool operator==(const CopyCosts&, const CopyCosts&) = default;
+};
+
 // How far the chains of a launch go (SpeculativeOptions::sure_chains): in a launch of `rows` rows a
 // chain drafts on, to `most` drafts, while the chance that it holds so far is at least `floor`. One
 // that ended after k drafts verifies sides[k - 1] side drafts beside them where their number is
@@ -258,6 +269,9 @@ struct SpeculativeOptions {
     static constexpr std::uint32_t kCopyWindowAuto = 0xffffffffU;
     std::uint32_t ngram_draft_tokens = kCopyWindowAuto;
     std::uint32_t ngram_min_match                  = 3;
+    // The tokens that pay for the window of up to 15 drafts, by the launch it replaces (the
+    // products fill them from the round's price; nothing said of a launch: a fixed rule).
+    std::vector<CopyCosts> copy_costs;
     // Side drafts (MTP and DFlash2, on a family whose verify runs them: Qwen 3.5/3.6/3.8, Gemma 4
     // and the dense decoders): columns of a verify past a row's chain that hold the drafter's next
     // best tokens for places of that chain. Where the chain breaks at such a place and the target's

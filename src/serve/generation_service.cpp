@@ -509,7 +509,7 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     double routed = facts.target.expert_bytes;
     for (const auto& [mode, drafter] : facts.drafters) { routed += drafter.pass.expert_bytes; }
     if (routed <= 0) { return; }
-    std::uint32_t mib = options_.expert_cache_mib;
+    std::uint32_t mib = options_.expert_cache_mib, plain_mib = mib;
     if (options_.expert_offload == ninferno::ExpertOffload::Auto) {
         try {
             ninferno::EngineOptions sized = engine_options_of(options_);
@@ -526,6 +526,12 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
             }
             sized.host_table = product::plan_host_table(sized);
             mib              = product::plan_expert_cache(sized);
+            plain_mib        = mib;
+            if (options_.speculation_from_profile) { // what a start without the drafter gives it
+                sized.speculative = {};
+                sized.host_table  = product::plan_host_table(sized);
+                plain_mib         = product::plan_expert_cache(sized);
+            }
         } catch (const std::exception&) {
             return; // the start sizes it and says why; the profile stays unpriced
         }
@@ -533,6 +539,13 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     const int device = ninferno::resolve_device(options_.device);
     spec::OffloadPrice price;
     price.cache_fraction = std::min(1.0, double(std::uint64_t{mib} << 20) / routed);
+    if (options_.speculation_from_profile) {
+        price.plain_fraction =
+            std::min(1.0, double(std::uint64_t{plain_mib} << 20) / facts.target.expert_bytes);
+    }
+    price.streams = static_cast<std::int32_t>(options_.max_concurrency);
+    price.misses  = spec::offload_misses(
+        product::plan_facts_of_artifact(options_.artifact_path).model.model_type);
     // The link's rate from its facts (generation and width), never a timing on this machine: the
     // staging copy reads idle Gen4 x16 hosts at 21-23 GB/s against 23.6 priced, Gen3 x16 at
     // 12.3-13.1 against 11.8 (DECISIONS 121).
@@ -582,11 +595,9 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
         "expert offload: misses priced at %.1f GB/s (cache %.0f %% of the routed experts, "
         "%.0f %% of a plain call's experts missed): %s -> %s; load bounds %s; gains %s -> %s",
         price.link_bytes_per_s / 1e9, 100 * price.cache_fraction,
-        100 * spec::offload_miss_share(price.cache_fraction,
-                                       double(facts.target.experts_used) /
-                                           std::max(1.0, double(facts.target.experts))),
-        before.c_str(), choices().c_str(), bounds.empty() ? "none" : bounds.c_str(),
-        gains_before.c_str(), gains().c_str());
+        100 * spec::offload_miss_share(price.cache_fraction, price.misses), before.c_str(),
+        choices().c_str(), bounds.empty() ? "none" : bounds.c_str(), gains_before.c_str(),
+        gains().c_str());
     subject.resolved->notes.push_back(note);
     std::fprintf(stderr, "speculation | %s\n", note);
     // The joint verify's priced gains a step (one-request gain times R_1 / R_C) at each stream
@@ -603,6 +614,12 @@ void GenerationService::price_offload(product::SpeculationSubject& subject) {
     }
     if (!joint.empty()) {
         std::fprintf(stderr, "speculation | expert offload: joint gains %s\n", joint.c_str());
+    }
+    if (profile.drafter_start > 0) {
+        std::fprintf(stderr,
+                     "speculation | expert offload: a start with the drafter serves %.2f of one "
+                     "without it, whose cache holds %.0f %% of the experts\n",
+                     profile.drafter_start, 100 * price.plain_fraction);
     }
 }
 
@@ -660,6 +677,11 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
         engine_options.speculative.sure_chains =
             product::priced_sure_chains(engine_options.speculative, speculation_subject());
         options_.speculative.sure_chains = engine_options.speculative.sure_chains;
+    }
+    if (engine_options.speculative.backend != SpeculativeBackend::None) {
+        engine_options.speculative.copy_costs =
+            product::priced_copy_costs(engine_options.speculative, speculation_subject());
+        options_.speculative.copy_costs = engine_options.speculative.copy_costs;
     }
     // An explicit --spec mtp or dflash2 takes its side drafts by the price of the model's own
     // rounds, as the served choice does (product::served_speculation).

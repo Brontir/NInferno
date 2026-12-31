@@ -113,6 +113,33 @@ int main() {
                    "a choice with another head says nothing of it");
         }
     }
+    // What copies must promise: C x E x (the round of 15 drafts a row / the own round - 1).
+    {
+        sp::Profile p;
+        p.overall.config           = sp::SpecConfig::parse("mtp:13");
+        p.overall.tokens_per_round = 2.5;
+        p.side_price               = {{"mtp:13", {{1, {1.1, 1.4}}, {2, {1.5, 2.0}}, {3, {1.2}}}}};
+        const auto tokens          = [&](const char* config, std::int32_t streams) {
+            return sp::priced_copy_tokens(p, sp::SpecConfig::parse(config), streams);
+        };
+        expect(tokens("mtp:13", 1) && near(*tokens("mtp:13", 1), 1.0, 1e-9) &&
+                   near(*tokens("mtp:13", 2), 5.0, 1e-9),
+               "copies pay for the time of the wider round");
+        expect(tokens("mtp:13+head", 2).has_value(), "a head nobody priced reads the other one's");
+        expect(!tokens("mtp:13", 3) && !tokens("mtp:13", 4) && !tokens("mtp:5", 1),
+               "none where the round of 15 drafts has no price");
+        p.side_price["mtp:13"][1] = {0.9, 0.95};
+        expect(tokens("mtp:13", 1) == 0.0, "a wider round that costs no more asks none");
+        // Beside a round with side drafts of its own: over that round's price and tokens.
+        p.draft_columns           = true;
+        p.side_price["mtp:13"][1] = {1.001, 1.4};
+        const auto own            = sp::columns_served(p, sp::SpecConfig::parse("mtp:13"), 1);
+        expect(own.over == 1.001 && own.yield > 1.0 &&
+                   near(*tokens("mtp:13", 1), 2.5 * own.yield * (1.4 / 1.001 - 1.0), 1e-9),
+               "a round's own side drafts count");
+        p.overall = {};
+        expect(!tokens("mtp:13", 1), "none where the rounds' tokens are not known");
+    }
     // The floor of a chain that stops itself: (c x E / 0.7)^0.4 of the next draft's price c and the
     // chain's tokens E.
     {

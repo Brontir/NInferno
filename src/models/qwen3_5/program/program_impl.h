@@ -857,6 +857,7 @@ public:
     // suffix a copy proposal matches.
     const std::uint32_t copy_window_drafts;
     const std::uint32_t copy_min_match;
+    const std::vector<CopyCosts> copy_costs; // SpeculativeOptions::copy_costs
     const bool side_drafts; // rounds give their columns to side drafts too (choose_draft_columns)
     const std::vector<SureChains> sure_chains;            // SpeculativeOptions::sure_chains
     const bool keep_chains;                               // SpeculativeOptions::keep_chains

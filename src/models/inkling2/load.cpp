@@ -65,17 +65,19 @@ std::uint64_t Model::host_to_device_bytes() const noexcept {
     return backing_ ? backing_->materialized.stats().h2d_bytes : 0;
 }
 
-std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device) {
+std::unique_ptr<Model> Model::load(const std::filesystem::path& path, DeviceContext& device,
+                                   const ExpertOffloadLoad& offload) {
     const artifact::Reader reader(path);
-    return build(reader, &device);
+    return build(reader, &device, offload);
 }
 
 std::unique_ptr<Model> Model::describe(const artifact::Directory& directory) {
     const auto reader = artifact::Reader::detached(directory);
-    return build(reader, nullptr);
+    return build(reader, nullptr, {});
 }
 
-std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContext* device) {
+std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContext* device,
+                                    const ExpertOffloadLoad& offload) {
     const auto& text = loading::open_text_component(reader, "inkling2");
     auto model       = std::unique_ptr<Model>(new Model());
     model->config_   = parse_config(text);
@@ -130,10 +132,13 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         l.ffn_norm       = demands.direct(p + "ffn_norm", {h}, QType::BF16);
         l.router         = demands.matrix(p + "moe/router", {e, h}, p + "moe/router_input");
         l.selection_bias = demands.direct(p + "moe/selection_bias", {e}, QType::FP32);
+        const auto at =
+            offload.residency(static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(c.layers));
         for (U x = 0; x < e; ++x) {
             const auto ep = p + "moe/experts/" + std::to_string(x) + "/";
-            l.gate_up.push_back(demands.matrix(ep + "gate_up", {2 * f, h}, p + "moe/expert_input"));
-            l.down.push_back(demands.matrix(ep + "down", {h, f}, ep + "product"));
+            l.gate_up.push_back(
+                demands.matrix(ep + "gate_up", {2 * f, h}, p + "moe/expert_input", at));
+            l.down.push_back(demands.matrix(ep + "down", {h, f}, ep + "product", at));
         }
         l.looped = c.looped() && i >= c.core_start && i < c.core_end;
         if (l.looped) {
@@ -232,6 +237,14 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                 }
             }
         }
+    }
+    model->offload_ = offload;
+    if (device != nullptr) {
+        std::vector<ops::MoeWeights*> offloaded;
+        for (auto& layer : model->weights_.layers) { offloaded.push_back(&layer.moe); }
+        model->expert_cache_ =
+            make_expert_cache(std::move(offloaded), offload, model->backing_->materialized,
+                              {.absent = "Inkling 2's Situ"});
     }
     return model;
 }

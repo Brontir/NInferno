@@ -197,7 +197,8 @@ ninferno::chat::ChatConventions run_model(const std::filesystem::path& dir, Tota
 int main() {
     const char* root_text = std::getenv("NINFERNO_CHAT_TEMPLATE_PARITY_ROOT");
     if (root_text == nullptr || *root_text == '\0') {
-        std::cout << "chat template parity: NINFERNO_CHAT_TEMPLATE_PARITY_ROOT not set, skipped\n";
+        std::cout << "NOT PREPARED: no NINFERNO_CHAT_TEMPLATE_PARITY_ROOT "
+                     "(tests/prepare_references.py)\n";
         return 77;
     }
     try {

@@ -627,7 +627,8 @@ std::vector<BenchRow> run_prefill(const Options& options, std::int32_t tokens,
                                                          prep_io.intermediate + rec_io.intermediate}
                                           : TrafficBytes{running_logical_bytes(problem), 0};
     auto prepare                = [&](cudaStream_t stream) {
-        chunked_detail::launch_prepare(args, qk, control, normalize, stream);
+        chunked_detail::launch_prepare(args, qk, control, normalize,
+                                                      {stream, execution.multiprocessor_count});
     };
     auto recurrence = [&](cudaStream_t stream) {
         chunked_detail::launch_recurrence(args, qk, control,

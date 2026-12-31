@@ -64,7 +64,8 @@ try:
     import torch
     import transformers  # noqa: F401
     from safetensors.torch import save_file
-except ImportError:
+except ImportError as missing:
+    print(f"NOT PREPARED: {missing} (tests/convert_native/requirements.txt)")
     sys.exit(77)
 
 REPOSITORY = Path(__file__).resolve().parents[2]

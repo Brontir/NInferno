@@ -132,7 +132,8 @@ std::string read_file(const std::string& path) {
 int main() {
     const char* path = std::getenv("NINFERNO_GRAMMAR_TOKENIZER");
     if (path == nullptr || *path == '\0') {
-        std::cout << "tool grammar budget: NINFERNO_GRAMMAR_TOKENIZER not set, skipped\n";
+        std::cout << "NOT PREPARED: no NINFERNO_GRAMMAR_TOKENIZER "
+                     "(tests/prepare_references.py)\n";
         return 77;
     }
     const ninferno::text::HfTokenCodec codec(read_file(path), "{}", "{}");
