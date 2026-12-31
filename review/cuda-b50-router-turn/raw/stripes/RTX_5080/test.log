@@ -1,0 +1,130 @@
+q0.bin 9a514886bc9011dc84d00c5378012b072e056c570e68480de21e915f8ded1200
+q1.bin 48a0737f36716cb016c6edd155254307cf21c4be5d8c97f93a05cafdeb3a4274
+i0.bin 5818f7649025aa6960ca1ca966901a0afb14aa2e916964ac1990095c4bead673
+i0b.bin e9ca3f3938ca131425d7ee0c03c681a640aedd41d2f16f533f746c15ba250814
+i1.bin 24eaf020a2c51f83a34cef6a1211166bdfac0cdc17f2347bbff69b46e58c62da
+i1b.bin 319812e88ae24e420727ea6f62e5ed54e36c17ec79eedec656f30b30cf2b13c1
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 92 registers, used 1 barriers
+ptxas info    : Compile time = 193.161 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 177.351 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 100 registers, used 1 barriers
+ptxas info    : Compile time = 187.605 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    16 bytes stack frame, 16 bytes spill stores, 16 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 16 bytes cumulative stack size
+ptxas info    : Compile time = 188.799 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 191.640 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers
+ptxas info    : Compile time = 179.741 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 89 registers, used 1 barriers
+ptxas info    : Compile time = 166.917 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 94 registers, used 1 barriers
+ptxas info    : Compile time = 170.335 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 98 registers, used 1 barriers
+ptxas info    : Compile time = 168.248 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers
+ptxas info    : Compile time = 158.326 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 90 registers, used 1 barriers
+ptxas info    : Compile time = 168.427 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 108 registers, used 1 barriers
+ptxas info    : Compile time = 167.898 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 198.677 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 201.030 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 122 registers, used 1 barriers
+ptxas info    : Compile time = 200.295 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 187.709 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 200.706 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi4ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers
+ptxas info    : Compile time = 202.986 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 185.462 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 195.575 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers
+ptxas info    : Compile time = 190.665 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 173.227 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 185.690 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe39_GLOBAL__N__f47a6d04_7_main_cu_e08224ca18router_simt_kernelILi3ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 110 registers, used 1 barriers
+ptxas info    : Compile time = 191.656 ms
+device=NVIDIA GeForce RTX 5080 sm120 l2=67108864 pdl=1
+PASS 1280 byte comparisons, stable CPU slots and exact ties
+PASS rt32 120a 16 920911

@@ -1,0 +1,4 @@
+router route H512: 5760 cases, 0 failures
+router route H2048: 768 cases, 0 failures
+router route H2304: 768 cases, 0 failures
+PASS standalone and FP64 oracle

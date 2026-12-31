@@ -1,0 +1,130 @@
+q0.bin 9a514886bc9011dc84d00c5378012b072e056c570e68480de21e915f8ded1200
+q1.bin 48a0737f36716cb016c6edd155254307cf21c4be5d8c97f93a05cafdeb3a4274
+i0.bin 5818f7649025aa6960ca1ca966901a0afb14aa2e916964ac1990095c4bead673
+i0b.bin e9ca3f3938ca131425d7ee0c03c681a640aedd41d2f16f533f746c15ba250814
+i1.bin 24eaf020a2c51f83a34cef6a1211166bdfac0cdc17f2347bbff69b46e58c62da
+i1b.bin 319812e88ae24e420727ea6f62e5ed54e36c17ec79eedec656f30b30cf2b13c1
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 100 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 158.945 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 106 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 150.417 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 153.742 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 146.696 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 157.940 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 149.695 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 99 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 151.442 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 146.574 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 123 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 135.259 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 102 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 129.762 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 102 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 139.976 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi4ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 114 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 135.085 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 99 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 179.929 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 168.189 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 122 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 166.377 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 156.701 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 95 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 170.731 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi4ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 130 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 167.304 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc87EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 98 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 162.661 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc81EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 165.370 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb0ELc80EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 153.528 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc83EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 154.894 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc75EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 100 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 166.147 ms
+ptxas info    : Compiling entry function '__nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE' for 'sm_89'
+ptxas info    : Function properties for __nv_static_32__ef129183_7_main_cu_dcd523a1_605__ZN8ninferno3ops6detail3moe43_GLOBAL__N__ef129183_7_main_cu_dcd523a1_60518router_simt_kernelILi3ELi8ELb1ELc65EEEvNS3_10RouterRowsENS3_14RouterQuantizeENS2_10SelectArgsENS2_8PlanArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 119 registers, used 1 barriers, 616 bytes cmem[0]
+ptxas info    : Compile time = 160.111 ms
+device=NVIDIA GeForce RTX 4090 sm89 l2=75497472 pdl=0
+PASS 1280 byte comparisons, stable CPU slots and exact ties
+PASS rt32 89 16 920911
