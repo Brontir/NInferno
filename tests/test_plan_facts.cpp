@@ -217,13 +217,13 @@ int gguf_qwen35() {
     parts.metadata["qwen35.expert_count"]      = 64;
     parts.metadata["qwen35.expert_used_count"] = 8;
     const auto known                           = pr::plan_facts_of_gguf(parts, 999999).round_facts;
-    const auto rows                            = [&](ninferno::spec::MoePart part) {
+    const auto rows_of                         = [&](ninferno::spec::MoePart part) {
         std::int64_t n = 0;
         for (const auto& g : known->target.linears) { n += g.moe == part ? g.n * g.count : 0; }
         return n;
     };
-    failures += check(known && rows(ninferno::spec::MoePart::Router) == 64 &&
-                          rows(ninferno::spec::MoePart::Shared) == 512,
+    failures += check(known && rows_of(ninferno::spec::MoePart::Router) == 64 &&
+                          rows_of(ninferno::spec::MoePart::Shared) == 512,
                       "a layer's router and shared expert among its matrices");
     // Their prefill GEMM (ops/moe w4a8_bank_refusal, bank by bank): Q4_K banks (fragment order) on
     // the grouped W4A8; IQ3_XXS and IQ3_S banks in fragment order the W4A8 does not read, so the
