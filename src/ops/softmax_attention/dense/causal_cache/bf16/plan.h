@@ -8,7 +8,11 @@
 namespace ninferno::ops::detail {
 
 // The widest call of the grouped tiles.
-inline constexpr int kBf16KvGroupedMaxWidth = 256;
+// The widest call of `batch` rows that the grouped kernels take; the tiles past it have one row.
+// Volta's grouped kernels have no tensor core: its tile (tiled_volta.cuh) is faster from there on.
+[[nodiscard]] constexpr int bf16_kv_grouped_max_width(int batch) {
+    return NINFERNO_BUILD_ARCH < 75 && batch == 1 ? 16 : 256;
+}
 
 // The plan of a call that the prompt kernel does not take (prompt/schedule.h causal_prompt_takes).
 struct Bf16KvCausalPlan {
