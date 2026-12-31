@@ -132,6 +132,15 @@ int gguf_qwen35() {
     const auto f = pr::plan_facts_of_gguf(file, 999999);
     failures += qwen35_dense_facts(f, "qwen35 gguf");
     failures += same(f.model.weight_bytes, 2520, "qwen35 gguf tensor bytes");
+    // A matrix in F32 is written in BF16 and counts half (#2316); a vector counts as it is, a row
+    // of one column too.
+    GgufFile floats = file;
+    floats.tensors.push_back(tensor("blk.0.ffn_gate_inp.weight", {5120, 256},
+                                    ninferno::convert::ggml::F32, 5120ULL * 256 * 4));
+    floats.tensors.push_back(tensor("blk.0.ffn_gate_inp_shexp.weight", {5120, 1},
+                                    ninferno::convert::ggml::F32, 5120ULL * 4));
+    failures += same(pr::plan_facts_of_gguf(floats, 0).model.weight_bytes,
+                     2520ULL + 5120 * 256 * 2 + 5120 * 4, "a router in F32 is stored in BF16");
     failures += check(f.model.weight_basis == rt::WeightBasis::GgufTensors, "qwen35 gguf basis");
     failures += same(f.model.vocab, 248320, "qwen35 gguf vocab from token_embd");
     failures += check(has(f.shape.weight_formats, "ggml_q4_k") &&
