@@ -1,0 +1,124 @@
+device=NVIDIA GeForce RTX 3090 sms=82 pairs=7 seed=82901
+Q4_K A T=1 regs=64 local=0 sh=8960
+Q4_K B T=1 regs=64 local=8 sh=8960
+Q4_K C T=1 regs=103 local=0 sh=8960
+Q4_K D T=1 regs=112 local=0 sh=8960
+PASS Q4_K T=1 arms=4 depth=32
+Q6_K A T=1 regs=64 local=72 sh=8704
+Q6_K B T=1 regs=64 local=8 sh=8704
+Q6_K C T=1 regs=143 local=0 sh=8704
+Q6_K D T=1 regs=116 local=0 sh=8704
+PASS Q6_K T=1 arms=4 depth=32
+Q5_K A T=1 regs=64 local=16 sh=8960
+Q5_K B T=1 regs=64 local=16 sh=8960
+Q5_K C T=1 regs=162 local=0 sh=8960
+Q5_K D T=1 regs=111 local=0 sh=8960
+PASS Q5_K T=1 arms=4 depth=32
+Q4_K A T=4 regs=64 local=0 sh=8960
+Q4_K B T=4 regs=64 local=16 sh=8960
+Q4_K C T=4 regs=103 local=0 sh=8960
+Q4_K D T=4 regs=112 local=0 sh=8960
+Q4_K E T=4 regs=105 local=0 sh=8960
+Q4_K F T=4 regs=113 local=0 sh=8960
+PASS Q4_K T=4 arms=6 depth=32
+Q6_K A T=4 regs=64 local=8 sh=8704
+Q6_K B T=4 regs=64 local=8 sh=8704
+Q6_K C T=4 regs=143 local=0 sh=8704
+Q6_K D T=4 regs=116 local=0 sh=8704
+Q6_K E T=4 regs=143 local=0 sh=8704
+Q6_K F T=4 regs=116 local=0 sh=8704
+PASS Q6_K T=4 arms=6 depth=32
+Q5_K A T=4 regs=64 local=16 sh=8960
+Q5_K B T=4 regs=64 local=16 sh=8960
+Q5_K C T=4 regs=162 local=0 sh=8960
+Q5_K D T=4 regs=111 local=0 sh=8960
+Q5_K E T=4 regs=162 local=0 sh=8960
+Q5_K F T=4 regs=113 local=0 sh=8960
+PASS Q5_K T=4 arms=6 depth=32
+Q4_K A T=8 regs=64 local=8 sh=8960
+Q4_K B T=8 regs=64 local=16 sh=8960
+Q4_K C T=8 regs=104 local=0 sh=8960
+Q4_K D T=8 regs=111 local=0 sh=8960
+Q4_K E T=8 regs=105 local=0 sh=8960
+Q4_K F T=8 regs=113 local=0 sh=8960
+PASS Q4_K T=8 arms=6 depth=32
+Q6_K A T=8 regs=64 local=16 sh=8704
+Q6_K B T=8 regs=64 local=128 sh=8704
+Q6_K C T=8 regs=143 local=0 sh=8704
+Q6_K D T=8 regs=116 local=0 sh=8704
+Q6_K E T=8 regs=143 local=0 sh=8704
+Q6_K F T=8 regs=116 local=0 sh=8704
+PASS Q6_K T=8 arms=6 depth=32
+Q5_K A T=8 regs=64 local=128 sh=8960
+Q5_K B T=8 regs=64 local=16 sh=8960
+Q5_K C T=8 regs=160 local=0 sh=8960
+Q5_K D T=8 regs=111 local=0 sh=8960
+Q5_K E T=8 regs=162 local=0 sh=8960
+Q5_K F T=8 regs=113 local=0 sh=8960
+PASS Q5_K T=8 arms=6 depth=32
+Q4_K A T=16 regs=128 local=0 sh=17920
+Q4_K B T=16 regs=147 local=0 sh=17920
+Q4_K E T=16 regs=127 local=0 sh=17920
+Q4_K F T=16 regs=147 local=0 sh=17920
+PASS Q4_K T=16 arms=4 depth=32
+Q6_K A T=16 regs=171 local=0 sh=17408
+Q6_K B T=16 regs=152 local=0 sh=17408
+Q6_K E T=16 regs=171 local=0 sh=17408
+Q6_K F T=16 regs=130 local=0 sh=17408
+PASS Q6_K T=16 arms=4 depth=32
+Q5_K A T=16 regs=171 local=0 sh=17920
+Q5_K B T=16 regs=145 local=0 sh=17920
+Q5_K E T=16 regs=171 local=0 sh=17920
+Q5_K F T=16 regs=143 local=0 sh=17920
+PASS Q5_K T=16 arms=4 depth=32
+Q4_K A T=6 regs=64 local=8 sh=8960
+Q4_K B T=6 regs=64 local=16 sh=8960
+Q4_K C T=6 regs=104 local=0 sh=8960
+Q4_K D T=6 regs=111 local=0 sh=8960
+Q4_K E T=6 regs=105 local=0 sh=8960
+Q4_K F T=6 regs=113 local=0 sh=8960
+PASS Q4_K T=6 arms=6 depth=32
+Q6_K A T=6 regs=64 local=16 sh=8704
+Q6_K B T=6 regs=64 local=128 sh=8704
+Q6_K C T=6 regs=143 local=0 sh=8704
+Q6_K D T=6 regs=116 local=0 sh=8704
+Q6_K E T=6 regs=143 local=0 sh=8704
+Q6_K F T=6 regs=116 local=0 sh=8704
+PASS Q6_K T=6 arms=6 depth=32
+Q5_K A T=6 regs=64 local=128 sh=8960
+Q5_K B T=6 regs=64 local=16 sh=8960
+Q5_K C T=6 regs=160 local=0 sh=8960
+Q5_K D T=6 regs=111 local=0 sh=8960
+Q5_K E T=6 regs=162 local=0 sh=8960
+Q5_K F T=6 regs=113 local=0 sh=8960
+PASS Q5_K T=6 arms=6 depth=32
+Q4_K A T=2 regs=64 local=0 sh=8960
+Q4_K B T=2 regs=64 local=8 sh=8960
+Q4_K C T=2 regs=104 local=0 sh=8960
+Q4_K D T=2 regs=111 local=0 sh=8960
+PASS Q4_K T=2 arms=4 depth=32
+Q6_K A T=2 regs=64 local=72 sh=8704
+Q6_K B T=2 regs=64 local=0 sh=8704
+Q6_K C T=2 regs=143 local=0 sh=8704
+Q6_K D T=2 regs=116 local=0 sh=8704
+PASS Q6_K T=2 arms=4 depth=32
+Q5_K A T=2 regs=64 local=16 sh=8960
+Q5_K B T=2 regs=64 local=16 sh=8960
+Q5_K C T=2 regs=162 local=0 sh=8960
+Q5_K D T=2 regs=111 local=0 sh=8960
+PASS Q5_K T=2 arms=4 depth=32
+Q4_K A T=12 regs=128 local=0 sh=17920
+Q4_K B T=12 regs=147 local=0 sh=17920
+Q4_K E T=12 regs=127 local=0 sh=17920
+Q4_K F T=12 regs=147 local=0 sh=17920
+PASS Q4_K T=12 arms=4 depth=32
+Q6_K A T=12 regs=171 local=0 sh=17408
+Q6_K B T=12 regs=152 local=0 sh=17408
+Q6_K E T=12 regs=171 local=0 sh=17408
+Q6_K F T=12 regs=130 local=0 sh=17408
+PASS Q6_K T=12 arms=4 depth=32
+Q5_K A T=12 regs=171 local=0 sh=17920
+Q5_K B T=12 regs=145 local=0 sh=17920
+Q5_K E T=12 regs=171 local=0 sh=17920
+Q5_K F T=12 regs=143 local=0 sh=17920
+PASS Q5_K T=12 arms=4 depth=32

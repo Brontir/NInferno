@@ -1,0 +1,43 @@
+verified q6dn.bin 4591616 6f55da44fce78e5c267e12257506f55f9a0a9a20da8531cfff835e31f809ac66
+verified q6up.bin 3440640 1431bace85bee013ff9526fbf462893a05e50d01f6636cda022f5143af564e7a
+device=NVIDIA GeForce RTX 5080 sms=84 pairs=9 seed=83077 pdl=1
+PASS codes=67108864
+A T=1 regs=157 local=0 sh=8704 cy=0
+B T=1 regs=129 local=0 sh=8704 cy=0
+PASS mix T=1 arms=2 depth=32
+PASS up T=1 arms=2 depth=32
+A T=4 regs=167 local=0 sh=8704 cy=0
+B T=4 regs=129 local=0 sh=8704 cy=0
+E T=4 regs=165 local=0 sh=8704 cy=0
+PASS mix T=4 arms=3 depth=32
+PASS up T=4 arms=3 depth=32
+A T=8 regs=178 local=0 sh=8704 cy=0
+B T=8 regs=129 local=0 sh=8704 cy=0
+E T=8 regs=167 local=0 sh=8704 cy=0
+PASS mix T=8 arms=3 depth=32
+PASS up T=8 arms=3 depth=32
+A T=7 regs=178 local=0 sh=8704 cy=0
+B T=7 regs=129 local=0 sh=8704 cy=0
+E T=7 regs=167 local=0 sh=8704 cy=0
+PASS mix T=7 arms=3 depth=32
+PASS up T=7 arms=3 depth=32
+A T=5 regs=178 local=0 sh=8704 cy=0
+B T=5 regs=129 local=0 sh=8704 cy=0
+E T=5 regs=167 local=0 sh=8704 cy=0
+PASS mix T=5 arms=3 depth=32
+PASS up T=5 arms=3 depth=32
+A T=2 regs=163 local=0 sh=8704 cy=0
+B T=2 regs=129 local=0 sh=8704 cy=0
+E T=2 regs=158 local=0 sh=8704 cy=0
+PASS mix T=2 arms=3 depth=32
+PASS up T=2 arms=3 depth=32
+A T=3 regs=167 local=0 sh=8704 cy=0
+B T=3 regs=129 local=0 sh=8704 cy=0
+E T=3 regs=165 local=0 sh=8704 cy=0
+PASS mix T=3 arms=3 depth=32
+PASS up T=3 arms=3 depth=32
+A T=6 regs=178 local=0 sh=8704 cy=0
+B T=6 regs=129 local=0 sh=8704 cy=0
+E T=6 regs=167 local=0 sh=8704 cy=0
+PASS mix T=6 arms=3 depth=32
+PASS up T=6 arms=3 depth=32

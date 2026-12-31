@@ -1,0 +1,51 @@
+verified q6dn.bin 4591616 6f55da44fce78e5c267e12257506f55f9a0a9a20da8531cfff835e31f809ac66
+verified q6up.bin 3440640 1431bace85bee013ff9526fbf462893a05e50d01f6636cda022f5143af564e7a
+device=NVIDIA GeForce RTX 3090 sms=82 pairs=9 seed=83077 pdl=0
+PASS codes=67108864
+A T=1 regs=64 local=72 sh=8704 cy=0
+B T=1 regs=116 local=0 sh=8704 cy=0
+C T=1 regs=143 local=0 sh=8704 cy=0
+PASS mix T=1 arms=3 depth=32
+PASS up T=1 arms=3 depth=32
+A T=4 regs=64 local=8 sh=8704 cy=0
+B T=4 regs=116 local=0 sh=8704 cy=0
+C T=4 regs=143 local=0 sh=8704 cy=0
+E T=4 regs=143 local=0 sh=8704 cy=0
+PASS mix T=4 arms=4 depth=32
+PASS up T=4 arms=4 depth=32
+A T=8 regs=64 local=16 sh=8704 cy=0
+B T=8 regs=116 local=0 sh=8704 cy=0
+C T=8 regs=143 local=0 sh=8704 cy=0
+E T=8 regs=143 local=0 sh=8704 cy=0
+PASS mix T=8 arms=4 depth=32
+PASS up T=8 arms=4 depth=32
+A T=7 regs=64 local=16 sh=8704 cy=0
+B T=7 regs=116 local=0 sh=8704 cy=0
+C T=7 regs=143 local=0 sh=8704 cy=0
+E T=7 regs=143 local=0 sh=8704 cy=0
+PASS mix T=7 arms=4 depth=32
+PASS up T=7 arms=4 depth=32
+A T=5 regs=64 local=16 sh=8704 cy=0
+B T=5 regs=116 local=0 sh=8704 cy=0
+C T=5 regs=143 local=0 sh=8704 cy=0
+E T=5 regs=143 local=0 sh=8704 cy=0
+PASS mix T=5 arms=4 depth=32
+PASS up T=5 arms=4 depth=32
+A T=2 regs=64 local=72 sh=8704 cy=0
+B T=2 regs=116 local=0 sh=8704 cy=0
+C T=2 regs=143 local=0 sh=8704 cy=0
+E T=2 regs=143 local=0 sh=8704 cy=0
+PASS mix T=2 arms=4 depth=32
+PASS up T=2 arms=4 depth=32
+A T=3 regs=64 local=8 sh=8704 cy=0
+B T=3 regs=116 local=0 sh=8704 cy=0
+C T=3 regs=143 local=0 sh=8704 cy=0
+E T=3 regs=143 local=0 sh=8704 cy=0
+PASS mix T=3 arms=4 depth=32
+PASS up T=3 arms=4 depth=32
+A T=6 regs=64 local=16 sh=8704 cy=0
+B T=6 regs=116 local=0 sh=8704 cy=0
+C T=6 regs=143 local=0 sh=8704 cy=0
+E T=6 regs=143 local=0 sh=8704 cy=0
+PASS mix T=6 arms=4 depth=32
+PASS up T=6 arms=4 depth=32
