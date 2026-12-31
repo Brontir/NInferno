@@ -419,11 +419,20 @@ void test_head_resolution() {
               std::string(board) + ": a DFlash2 server takes the MTP head's measurements from the "
                                    "model's sibling pair, priced on the card's facts where it has "
                                    "them");
-        // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570).
-        check(!priced.round_price_one.empty() &&
-                  std::all_of(priced.round_price_one.begin(), priced.round_price_one.end(),
-                              [](const auto& kv) { return kv.second > 1.0 && kv.second < 3.0; }),
-              std::string(board) + ": a one-request round's price is a round in plain steps");
+        // R_1 is one round in plain steps, whatever the sections it is averaged over (#1570), for
+        // the tokens a chain of its depth yields. One request's chain that stops itself goes on
+        // past a shallow depth, and brings more tokens for little more time (DECISIONS 354).
+        check(!priced.round_price_one.empty(), std::string(board) + ": rounds priced");
+        for (const auto& [label, price] : priced.round_price_one) {
+            const bool longer = !priced.chains.empty() && spec::SpecConfig::parse(label).k < 5;
+            check(price > (longer ? 0.5 : 1.0) && price < 3.0,
+                  std::string(board) + ": a one-request round of " + label + " takes " +
+                      std::to_string(price) + " plain steps");
+            if (price <= 1.0) {
+                std::cout << board << " " << label << ": " << price
+                          << " plain steps for a chain's own tokens\n";
+            }
+        }
         check(&pr::head_priced_profile(subject) == &subject.resolved->profile,
               std::string(board) + ": a subject that measured MTP prices the head from its own");
 
@@ -716,10 +725,11 @@ void test_one_configuration_tables() {
 
 // #1412, DECISIONS 117 and 193: the drafter axis's default is the drafter a server of C streams
 // gains most with over the loads it runs (load_price at 1, 2, 4, ... and C). Qwen3.5-9B-MTP Q4_K_M
-// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. The
-// profile's choice for a server that thinks is DFlash, by the thinking section alone. Over the
-// whole mix MTP prices above it at one stream (DECISIONS 334) and over the loads of eight, on an
-// RTX 3090 as on an RTX 2070, whose rounds past 16 columns cost twice as much, and is the default.
+// drafts with DFlash or its own MTP, the shipped registry's pairs priced on the board's rates. MTP,
+// whose chains stop themselves (DECISIONS 354), prices above DFlash on both boards: by the thinking
+// section alone, the profile's choice for a server that thinks (read from whole thoughts, DECISIONS
+// 346; from their openings it was DFlash on the RTX 3090), and over the whole mix, at one stream
+// (DECISIONS 334) and over the loads of eight.
 void test_drafter_kind_over_loads() {
     pr::PlanSourceFacts dense;
     dense.model.model_type        = "qwen3_5_text";
@@ -753,7 +763,7 @@ void test_drafter_kind_over_loads() {
         const pr::DrafterAxis many = pr::drafter_axis(subject, ask, 8);
         check(one.options.size() == 2 && many.options.size() == 2,
               name + ": the axis offers DFlash and MTP");
-        check(label_of(one, one.profile_drafter).rfind("dflash:", 0) == 0 &&
+        check(label_of(one, one.profile_drafter).rfind("mtp:", 0) == 0 &&
                   label_of(one, one.default_drafter).rfind("mtp:", 0) == 0,
               name + " at one stream: " + label_of(one, one.default_drafter) +
                   " for the profile's " + label_of(one, one.profile_drafter));
@@ -767,7 +777,7 @@ void test_drafter_kind_over_loads() {
                      other  = *many.load_price[2 - many.default_drafter];
         std::cout << name << " over the loads of 8: " << label_of(many, many.default_drafter)
                   << " x" << chosen << ", the other drafter x" << other << '\n';
-        check(label_of(many, many.profile_drafter).rfind("dflash:", 0) == 0 &&
+        check(label_of(many, many.profile_drafter).rfind("mtp:", 0) == 0 &&
                   label_of(many, many.default_drafter).rfind("mtp:", 0) == 0,
               name + " at C8: the default is " + label_of(many, many.default_drafter));
         check(chosen > other, name + " at C8: the default prices above the other over the loads");
@@ -1357,6 +1367,33 @@ void test_a_missing_ranking_is_said() {
     pr::SpeculationSubject none = qwen27b_on("RTX 4090");
     none.ranking_found.reset();
     check(planned(none).at("ranking_found").is_null(), "nothing where no conversion asks for it");
+    // A GGUF without MTP layers serves its DFlash drafter from a file of its own, no component of
+    // the target: that drafter reads the ranking too.
+    pr::PlanSourceFacts moe;
+    moe.model.model_type        = "qwen3_5_moe_text";
+    moe.model.architecture      = "qwen35moe";
+    moe.model.hidden            = 2048;
+    moe.shape.hidden_size       = 2048;
+    moe.shape.num_hidden_layers = 40;
+    moe.shape.vocab_size        = 248320;
+    moe.shape.experts           = 256;
+    moe.shape.experts_per_token = 8;
+    moe.shape.base_models       = {"Qwen/Qwen3.6-35B-A3B"};
+    for (const bool with_drafters : {true, false}) {
+        const pr::SpeculationSubject separate = pr::planned_subject(
+            pr::PlannedTarget{.repo          = "unsloth/Qwen3.6-35B-A3B-GGUF",
+                              .facts         = moe,
+                              .gguf          = true,
+                              .with_drafters = with_drafters,
+                              .quant         = "UD-IQ2_XXS",
+                              .commit        = "a483e9e6cbd595906af30beda3187c2663a1118c"},
+            pr::gpu_key_of(*device));
+        const bool serves =
+            separate.resolved && separate.resolved->profile.overall.config.enabled();
+        check((serves || !with_drafters) && separate.ranking_found.has_value() == serves,
+              std::string("a separate DFlash drafter's plan says whether it found the ranking") +
+                  (with_drafters ? "" : ", without --with-drafters too"));
+    }
 }
 
 int main() {

@@ -367,7 +367,8 @@ runtime::QuantAsk quant_ask_of(const DryRunInputs& inputs, std::uint32_t native_
     return runtime::QuantAsk{.automatic   = automatic,
                              .context     = automatic ? 0U : inputs.options.max_context,
                              .concurrency = std::max(1U, inputs.options.max_concurrency),
-                             .native      = native};
+                             .native      = native,
+                             .exact       = inputs.options.activations == ActivationMode::Exact};
 }
 
 std::uint32_t card_gb(const runtime::PlanDeviceFacts& device) noexcept {
@@ -642,6 +643,20 @@ attached_drafter_memory(const SpeculationSubject& subject, const std::vector<Qua
                 } catch (const std::exception&) {}
             }
             if (fetch != nullptr) { bytes = gguf_restricted_bytes(d, bytes, *fetch); }
+            // Its state by the file's header, as another drafter's by its config.json. Estimated
+            // instead, Glimmer 1.5's gave eight requests on 16 GB twice the context a start has.
+            if (!out.state && fetch != nullptr && !d.repo.empty() &&
+                (d.kind == "dflash" || d.kind == "dflash2")) {
+                try {
+                    auto ask = *fetch;
+                    ask.include.clear();
+                    ask.quant       = d.gguf;
+                    ask.revision    = d.revision;
+                    const auto head = convert::fetch_gguf_header(d.repo, ask);
+                    out.state       = plan_drafter_state_of_config(
+                        convert::gguf_drafter_config(head.file, head.path), target_hidden);
+                } catch (const std::exception&) {} // the estimate stands
+            }
         } else if (!d.repo.empty() && fetch != nullptr) {
             const std::string spec = d.repo + (d.revision.empty() ? "" : "@" + d.revision);
             const bool dflash      = d.kind == "dflash" || d.kind == "dflash2";
@@ -2080,6 +2095,15 @@ std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row) 
     if (!has_host_table(m)) { return 0; }
     if (row.listing.table && row.listing.table->host_table_bytes) {
         return *row.listing.table->host_table_bytes;
+    }
+    // Gemma 4 E2B and E4B come in one piece, their table about as wide as the file's other
+    // matrices: its share of the elements. At the smallest file's own bytes the larger ones' layers
+    // seemed wider than they are (E4B's BF16 23 bits a weight, its UD-Q5_K_XL more than its Q6_K).
+    if (m.model_type == "gemma4_text" && m.weight_elements > 0 &&
+        row.weight_bytes != m.weight_bytes) {
+        const double table = static_cast<double>(m.ple_width) * m.layers * m.vocab;
+        return static_cast<std::uint64_t>(static_cast<double>(row.weight_bytes) * table /
+                                          (table + m.weight_elements));
     }
     // A split file keeps it alone in its last part. Where the last part is smaller than the table
     // of the smallest file, whose header the shape is, it holds the last layers of a file cut by

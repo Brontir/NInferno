@@ -277,6 +277,39 @@ int main() {
                    beside->experts > prices.terms(config("mtp:3"))->experts &&
                    beside->experts < deep->experts,
                "a side draft decodes as a draft more does and reads fewer experts");
+        // A shared expert runs beside the router and the experts (ops/moe/moe.cpp): the longer of
+        // the two chains is the layer's, and of the work of both nothing overlaps.
+        {
+            expect(sp::joint_seconds(5, 2, 3, 1) == 5 && sp::joint_seconds(3, 1, 5, 2) == 5 &&
+                       sp::joint_seconds(5, 4, 3, 2) == 6,
+                   "two chains beside each other: the longer, or the work of both");
+            // A launch of 20 us and a rate past it.
+            sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g,
+                                    std::int32_t rows) { return 20000 + toy_ns(g, rows); });
+            const auto with = [&](std::int64_t rows, sp::MoePart as) {
+                sp::RoundFacts more = moe;
+                more.target.linears.push_back({.format = "gguf:Q4_K",
+                                               .n      = 16,
+                                               .k      = 64,
+                                               .count  = 1,
+                                               .moe    = sp::MoePart::Router});
+                more.target.linears.push_back(
+                    {.format = "gguf:Q4_K", .n = rows, .k = 64, .count = 2, .moe = as});
+                return *sp::StepPrices(more, card).terms(config("mtp:3"));
+            };
+            const auto apart = with(32, sp::MoePart::None), few = with(32, sp::MoePart::Shared),
+                       many = with(4096, sp::MoePart::Shared), far = with(4096, sp::MoePart::None);
+            const auto time = [&](std::int64_t rows, std::int32_t of) {
+                return (20000 + toy_ns({.n = rows, .k = 64}, of)) * 1e-9;
+            };
+            expect(apart.beside == 0 && near(few.beside, 2 * time(32, 4)) &&
+                       near(few.matrices, apart.matrices - few.beside),
+                   "a short shared expert takes no time of the step beside its experts");
+            const double chain = time(16, 4) + many.experts;
+            expect(near(many.beside, far.matrices - many.matrices) && many.beside > 0 &&
+                       many.beside < std::min(chain, 2 * time(4096, 4)),
+                   "a long one takes what is left of its work");
+        }
         sp::set_linear_price([](const sp::CardRates&, const sp::LinearGroup& g, std::int32_t rows) {
             return g.expert ? 0.0 : toy_ns(g, rows);
         });
@@ -543,7 +576,9 @@ int main() {
                                                         tensor("attention", {12, 24}, "ggml_q3_k", 144),
                                                         tensor("swiglu", {12, 16}, "ggml_iq4_xs", 96),
                                                         tensor("rates", {8, 24}, "ggml_iq3_s", 72),
-                                                        tensor("shared_score", {1, 24}, "bf16", 48)};
+                                                        tensor("shared_score", {1, 24}, "bf16", 48),
+                                                        tensor("shared", {12, 16}, "ggml_q8_0", 204),
+                                                        tensor("router", {4, 24}, "bf16", 192)};
         dir.bindings["text/layers/0/attn/q"]         = whole(0);
         dir.uses[{"text/layers/0/attn/q", "text/x"}] = {.parameter = "text/layers/0/attn/q",
                                                         .input     = "text/x"};
@@ -587,6 +622,8 @@ int main() {
         sliced(7, 96, {"text/layers/0/mlp/gate", "text/layers/0/mlp/up"});
         sliced(8, 96, {"text/layers/1/gdn/a_projection", "text/layers/1/gdn/b_projection"});
         sliced(9, 24, {"text/layers/0/moe/shared_score"});
+        sliced(10, 96, {"text/layers/0/moe/shared/gate", "text/layers/0/moe/shared/up"});
+        sliced(11, 96, {"text/layers/0/moe/router"});
         dir.bindings["mtp/layers/0/q"]               = whole(3);
         dir.uses[{"mtp/layers/0/q", "mtp/x"}] = {.parameter = "mtp/layers/0/q", .input = "mtp/x"};
 
@@ -612,7 +649,7 @@ int main() {
         expect(facts.has_value(), "an artifact's round facts read");
         if (facts) {
             const sp::PassFacts& t = facts->target;
-            expect(t.bytes == 984 && t.params == 1720 && t.recurrent == 24 &&
+            expect(t.bytes == 1380 && t.params == 2008 && t.recurrent == 24 &&
                        t.expert_bytes == 512 && t.expert_params == 512 && t.experts == 4 &&
                        t.experts_used == 2,
                    "the target: its matrices once, the head in, a recurrent layer's columns, the "
@@ -634,7 +671,15 @@ int main() {
                    "a gated attention's queries and gates are one matrix, its keys another");
             expect(held(t, "gguf:IQ4_XS") == Rows{{6, 2}}, "a SwiGLU's two matrices are two");
             expect(held(t, "gguf:IQ3_S") == Rows{{4, 2}}, "a delta net's two rates are two");
-            expect(held(t, "bf16").empty(), "the one row that scores a shared expert is a vector");
+            expect(held(t, "bf16") == Rows{{4, 1}},
+                   "the one row that scores a shared expert is a vector");
+            const auto parts = [](const sp::PassFacts& pass, sp::MoePart part) {
+                std::int64_t rows = 0;
+                for (const auto& g : pass.linears) { rows += g.moe == part ? g.n * g.count : 0; }
+                return rows;
+            };
+            expect(parts(t, sp::MoePart::Router) == 4 && parts(t, sp::MoePart::Shared) == 12,
+                   "a layer's router and its shared expert are known by their names");
             auto other                                    = dir;
             other.components["text"].config["model_type"] = "qwen4_moe_text";
             const auto qwen4 = sp::artifact_round_facts(other, separate);

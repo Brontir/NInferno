@@ -5,6 +5,8 @@ follows rules derived from chip facts; measurements check those rules rather tha
 needed a judgement call, or a measurement disagreed with the model, the reasoning is recorded here under
 a stable number. Source comments cite these entries as `DECISIONS <n>`.
 
+**New entries are files of their own in [decisions/](decisions/README.md)**, not lines at the end of this log.
+
 Entries 29-53 are summaries; 54 onwards are kept as written at the time, including the open questions.
 Dates are 2026. Card names refer to the lab's own GPUs (see [docs/performance](../performance/README.md)).
 The fit scripts these entries mention live in [`tools/fits`](../../tools/fits/). Measurement scripts named
@@ -6141,7 +6143,7 @@ RTX 40 and 50 multiply E4M3 codes as they lie since DECISIONS 139. Can RTX 30 do
    every score stays what it is, and the codes are two to three times closer to the rows. Every reader of the rows gets Q in the same basis.
 4. *The default.* One-byte rows are the default of the family, E2B and E4B among it, on every board whose engine has a kernel that multiplies
    their codes as they lie, that is from sm_80 on. "BF16 where the hardware has no FP8" was an exception to that, and it goes. `--activations exact` keeps BF16 on
-   RTX 30, and so does Turing, which has no such kernel. The common rule of choice does not weigh Gemma 4 on any board: it has no accuracy
+   RTX 30, and so did Turing, which had no such kernel, until DECISIONS 360. The common rule of choice does not weigh Gemma 4 on any board: it has no accuracy
    terms for the family, so `--plan` names the family's defaults on an RTX 4090 and 5090 too. #1700 is to measure them.
 
 **The width rule** of a prompt's call is DECISIONS 170's but for a full layer, where a wave of items of 16 rows takes three fifths of the time of
@@ -14242,7 +14244,7 @@ The rule asks for about 9 extra tokens on the first and 5 on the second, where 2
 | Qwen3.8 27B UD-IQ2_XXS, RTX 5090 and 3090 | DFlash2, 14 % | DFlash2 | DFlash2 |
 | Qwen4 35B UD-IQ3_XXS, RTX 5090 and 3090 | level | MTP | MTP |
 
-The mix finds the faster one in all eight that have one, the thinking section in four. With decision 320's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
+The mix finds the faster one in all eight that have one, the thinking section in four. With decision 354's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
 
 **The moved starts themselves,** six drawn before any was served: master against this rule, one request always in flight, 24 prompts of six kinds, thinking on, answers of 256 tokens, two servers a side in the order A B B A:
 
@@ -14263,7 +14265,7 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 
 **The plans.** 28 ways to ask for a model, ten boards, one, two, four and eight requests: 29 of 1,120 move, all at one request, all from DFlash or DFlash2 to MTP: Qwen3.5 4B and 9B on most boards, 35B MTP on two, its NVFP4 on the RTX 5090, and Qwen3.8 27B's own pick of a file on the RTX 4090.
 
-**With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
+**With 354 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 354 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
 
@@ -14789,7 +14791,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 | no flag, all weights on the board | 3.295, 3.301, 3.301 | 3.134, 3.133 | -5.0 % |
 | `--expert-offload auto`, every expert held | 3.463, 3.401, 3.405 | 3.294, 3.312, 3.234 | -4.2 % |
 
-**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart.
+**Where it comes from.** In a trace the two nodes take 1 us each, 56 of them a token. That was the forecast, 2.5 %. The time saved was 4 us a node: between two kernels a copy or a `memset` keeps the next kernel from being launched early (PDL), so the gate, the projection of the latent and the selection each waited for the one before to end. This was read from the timeline of a layer, not tested apart. The 4 us belong to that chain and are no general price: the zeroes under the attention layers, taken away later (below), gave 1 us each.
 
 **No other model has it.** Nano alone brings its scores; the others route inside the Op, whose way did not change: the router's 76 other kernels in two object files are the same to the byte. Nor are there other places like it in the most used models. Memory nodes in the graph of a plain round on the RTX 4090: Qwen3.6 35B 1, Qwen4 35B 3, Gemma 4 26B 2, gpt-oss 20B 2.
 
@@ -14797,7 +14799,7 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 
 **Checked.** `ninferno_moe_projected_test`: 1 to 4,097 tokens, ties, the refusals of a missing input, a wrong shape and a router with a bias.
 
-**What is left.** Eight layers with attention still zero their output before they add to it.
+**What was left, and is done.** Eight layers with attention zeroed their output and then added to it. The output projection writes every row, so it stores now. RTX 5090, three servers a form in turned order: 3.131 to 3.123 ms a token, -0.25 %, the same texts.
 
 **What would reverse it.** Nothing foreseen: it is work left out.
 
@@ -14862,3 +14864,105 @@ half of plain decode's context. Without the flag none of 256 starts changes, eig
 **What it costs.** It turns back one measured case that was kept on purpose: Qwen3.8 27B UD-IQ4_XS on an RTX 5070 Ti at eight requests, 463 tokens a second in 5,760 tokens for all of them, 279 in 60,096. A chat ends there at 5,760 tokens; `--spec mtp` keeps the drafter.
 
 **What would reverse it.** A way to answer a prompt longer than the context the drafter leaves, for example by giving the drafter's memory back while such a request runs.
+
+## 360. Turing multiplies Gemma 4's one-byte rows as they lie too, and keeps them by default (31.12, calls and requests on the RTX 2080 Ti, against llama.cpp)
+
+**Question.** DECISIONS 144 gave RTX 30 kernels that multiply Gemma 4's int8 rows as they lie, and left RTX 20 with BF16 rows because "it has
+no such kernel". There Gemma 4 12B read a prompt of 36K tokens at 991 tokens a second, llama.cpp at 1,185 to 1,200 (#1494, #1498). Does
+Turing need a kernel of its own?
+
+**Decision.** No, the same ones, with two changes.
+
+1. *The product.* Turing's tensor cores take int8 at m8n8k16, a half in rows and a half in depth of the m16n8k32 that the kernels are written in: four of
+   them give the same integers. The scores and a tile's sums are exact, so the bytes are those of RTX 30: `ninferno_gemma4_attention_fp8_test` hashes the
+   outputs of 20 calls, `0x4a2a8255079936a7` on the RTX 2080 Ti and on the RTX 3060. DECISIONS 144's measure of the quality holds as it is.
+2. *The tiles.* Turing copies nothing to shared memory by itself, and an SM has 64 KiB of it, not 100. A CTA holds one tile of keys and one of
+   values (`Gemma4PromptShape::Held`): 50 KB for 64 rows at 512 values a head. All meet, the threads load the next tile in place of the last, and all meet
+   again. The L2 is asked for it a step before.
+
+**The splits of an answer's call.** DECISIONS 144 stops a full layer's at 9/20 of the SMs, from where on its items read at the DRAM's rate. They
+do so because an item loads a tile while it works on another. Turing's do not, and every SM adds to the rate. The sweep, one token, us:
+
+| Layer after | 9/20 of the SMs | every SM |
+|---|---:|---:|
+| 12B, 8K / 32K | 35.9 / 101.1 | 33.0 / 82.6 |
+| 26B-A4B, 8K / 32K | 53.3 / 178.9 | 45.4 / 142.5 |
+| 31B, 8K / 32K | 95.3 / 347.1 | 77.9 / 270.3 |
+
+With 4 tokens the rule was at the best count already.
+
+**Measured, a call** on the RTX 2080 Ti, us, BF16 rows with the kernels before → one-byte rows with these:
+
+| Layer, tokens after | us |
+|---|---:|
+| sliding, 1,024 after 4,096 | 1,101 → 294 |
+| sliding, 64 after 4,096 | 286 → 66.6 |
+| full, 1,024 at the start | 1,273 → 293 |
+| full, 1,024 after 4,096 | 12,629 → 2,156 |
+| full, 1,024 after 30,720 | 86,302 → 13,833 |
+| full, 256 after 30,720 | 20,940 → 3,492 |
+| full, 64 after 30,720 | 10,193 → 975 |
+| *an answer's:* sliding, 1 after 1,024 | 34.2 → 18.0 |
+| sliding, 4 after 1,024 | 59.6 → 18.6 |
+| full, 1 after 8,192 | 79.6 → 33.0 |
+| full, 1 after 32,768 | 256 → 82.6 |
+| full, 4 after 32,768 | 364 → 152 |
+
+**Measured, a request.** Gemma 4 12B Q4_K_M on the RTX 2080 Ti, one stream, tokens of the prompt a second, two servers each:
+
+| Tokens | before | now | llama.cpp |
+|---:|---:|---:|---:|
+| 5,085 | 1,533, 1,512 | 1,713, 1,699 | 1,515, 1,513 |
+| 36,514 | 996, 981 | 1,543, 1,537 | 1,186, 1,184 |
+
+**Measured, the answer.** Gemma 4 12B Q4_K_M, a server for eight with its own settings (`mtp:5`), a constant number of chats, tokens a second over
+all, two servers each. For eight requests the start takes one-byte rows before as well, for the room, so this is the kernels alone:
+
+| Requests | before | now |
+|---:|---:|---:|
+| 1 | 154.0, 155.0 | 161.1, 161.5 |
+| 2 | 245.1, 244.8 | 256.2, 257.5 |
+| 4 | 322.0, 327.4 | 337.0, 343.7 |
+| 8 | 467.2, 468.3 | 512.2, 514.9 |
+
+Two more on the same board, the mean of two servers each, at 1 / 2 / 4 / 8 requests: Gemma 4 26B-A4B UD-IQ2_XXS (`mtp:4`) 240 / 342 / 436 / 535 → 251 / 351 / 460 / 567,
+E4B Q4_K_M (`mtp:5`, BF16 rows before) 232 / 385 / 590 / 753 → 242 / 407 / 628 / 822.
+
+RTX 30 runs what it ran: its nine kernels in `prompt.cu` are the same machine code, command by command. A first version was not (the address of a tile
+taken by a remainder, not by a bit) and took 0.3 to 1.1 % longer over a full layer on the RTX 3060.
+
+**The estimate.** `kGemmaPromptCost` has a turing row, fitted to 38 calls: 5.6 % off in the root mean square for the sliding layers and 5.0 % for the
+full ones, the furthest by 17 % (32 tokens after 8K, which 40 of the 68 SMs serve). With one card the row has no holdout: another TU10x is priced by it unchecked. Two CTAs of 16 rows of a sliding layer share an SM there (`pairs`). `kKvSmRate`: 4.84
+bytes an SM-clock, 509 GB/s; `--activations exact` keeps the kernel that widens the codes, and with it BF16 rows.
+
+**Tried and dropped.** The 9/20 of RTX 30 for the splits: above.
+
+**What is left.** An SM of Turing takes 1.6 times the clocks of one of RTX 30 for the same tile, and both have the same int8 rate. The rest is the copy between two
+barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
+
+**What would reverse it.** What would reverse DECISIONS 144.
+
+## 365. Gemma 4 keeps a BF16 embedding once: 2.0 GB less on the board for 12B NVFP4 (31.12, #2388)
+
+**What it was.** Gemma 4 multiplies an embedding row by `sqrt(H)` and reads the same matrix unscaled as its output head. The converter folded the factor into the table, so a BF16 checkpoint got two matrices, one scaled and one not: 2,013 MB twice in 12B, 1,476 MB twice in 26B. A quantized table (a GGUF's) was kept once already, with its rows scaled as they are read.
+
+**Decision.** `gemma4_published` keeps a BF16 table once too. The rows are scaled at run time by the kernels that the quantized tables use. The fold rounded the product to BF16, and so do they: the rows are the same bits. Two matrices stay where the checkpoint holds the table wider than BF16 (the fold rounds once, a table stored in BF16 and then scaled twice) and in the official recipes, whose table and head have formats of their own.
+
+**Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
+
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
+
+| requests | | weights | KV pool, tokens | a request's even share | tokens/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | before | 9.60 GiB | 162,752 | 162,752 | 69.5 |
+| | after | 7.72 | 262,144 | 262,144 | 69.5 |
+| 4 | before | 9.60 | 92,672 | 23,168 | 134.9 |
+| | after | 7.72 | 262,144 | 65,536 | 138.0 |
+| 8 | before | 9.60 | 32,768 | 4,096 | 224.9 |
+| | after | 7.72 | 240,384 | 30,048 | 230.3 |
+
+26B NVFP4 did not start on an RTX 4060 Ti 16 GB (15.60 GiB of weights); it starts now: 14.22 GiB, 37,312 tokens for one request, 79.5 tokens/s.
+
+**Other families.** Every converted file on the ten boards was read for tied heads held twice and for equal tensors: these two models only.
+
+**What would reverse it.** Nothing known: the scale costs no measured time.

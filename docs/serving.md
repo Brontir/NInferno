@@ -471,6 +471,9 @@ Notes that often matter:
   with the context it leaves your requests. The `choice | ...` line in the log names the one it did
   not take: `weighed against mtp:3+head over KV k8v4, 149248 tokens in all, x0.89 as fast`. An
   explicit `--spec` or `--max-context` is held as asked.
+- The start chooses for chats that think as much as the model's do. If all your clients switch
+  thinking off in their requests, start with `--no-thinking`: the best drafter for answers alone is
+  sometimes another one ([details](reference/serving.md#--spec-auto-the-default)).
 - Force a backend with `--spec mtp`, `--spec dflash` or `--spec dflash2`, and a depth with
   `--draft-tokens N`. Add `--lm-head-draft` for the optimized proposal head. An explicit `--spec`
   drafts at that depth at every load unless `--spec-load` bounds it (below).

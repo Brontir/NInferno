@@ -32,6 +32,7 @@
 // Pure but for plan_device_of_cuda (the CUDA runtime) and plan_facts_of_artifact (the file).
 
 #include "runtime/engine/plan_dry_run.h"
+#include "runtime/engine/prompt_shape.h"
 
 #include <nlohmann/json.hpp>
 
@@ -88,10 +89,13 @@ struct PlanTargetShape {
     double added_weight_kernels = 0; // weight-reading kernels a step adds (its own linears)
     double added_small_kernels  = 0; // small kernels a step adds (its own gathers, prepares)
     // The whole-model calls a prefill runs after a prompt's own chunks (the generation prompt's
-    // execution boundaries, read from the artifact's frontend: set_prompt_tail_calls_source); each
+    // execution boundaries, read from the artifact's frontend: set_prompt_shape_source); each
     // costs a decode step. 0 where no frontend read it (a GGUF or checkpoint not yet converted) and
     // for a family whose calls run over those boundaries (models::family_joins_prefill).
     std::uint32_t prompt_tail_calls = 0;
+    // Whether a chat that does not say so thinks (runtime::PromptShape::thinks); true where no
+    // frontend read it.
+    bool thinks = true;
     // The quantized weight formats, as artifact::format_name spells them where known
     // ("ggml_q4_k", "mxfp4", "nvfp4", "bf16"); empty when unknown.
     std::vector<std::string> weight_formats;
@@ -147,6 +151,20 @@ struct PlanSourceFacts {
 [[nodiscard]] PlanSourceFacts plan_facts_of_config(const nlohmann::json& config,
                                                    std::uint64_t weight_bytes,
                                                    runtime::WeightBasis basis);
+
+// A checkpoint's bytes by what its conversion does with them, from the names its files' headers
+// list. The files' size counted all three for the text model (#2385).
+struct CheckpointBytes {
+    std::uint64_t text   = 0;
+    std::uint64_t head   = 0; // the output head: a copy of the embedding where the two are tied
+    std::uint64_t mtp    = 0; // its own MTP layers
+    std::uint64_t towers = 0; // the vision and audio encoders: converted under --vision alone
+
+    void add(const std::string& name, std::uint64_t bytes);
+};
+
+[[nodiscard]] PlanSourceFacts plan_facts_of_config(const nlohmann::json& config,
+                                                   const CheckpointBytes& bytes);
 // From a .ninferno artifact: its text config and its tensors (Artifact). Throws
 // std::runtime_error when the file is no artifact.
 [[nodiscard]] PlanSourceFacts plan_facts_of_artifact(const std::filesystem::path& artifact);
@@ -191,17 +209,25 @@ struct PlanSourceFacts {
 
 // Where plan_facts_of_artifact reads an artifact's prompt tail calls (PlanTargetShape): the
 // model's frontend lives above this library, so a program that links it registers its reader
-// (runtime::prompt_tail_calls) once at start; unset, the count stays 0.
-using PromptTailCallsSource = std::function<std::optional<std::uint32_t>(const std::filesystem::path&)>;
-void set_prompt_tail_calls_source(PromptTailCallsSource source);
+// (runtime::prompt_shape) once at start; unset, the count stays 0 and a chat thinks.
+using PromptShapeSource =
+    std::function<std::optional<runtime::PromptShape>(const std::filesystem::path&)>;
+void set_prompt_shape_source(PromptShapeSource source);
+// Whether a chat thinks at a start of `artifact`: the server's switch (--no-thinking) where it is
+// given, else the artifact's own template (true where nothing reads it). spec::GpuKey::thinks.
+[[nodiscard]] bool chats_think(const std::filesystem::path& artifact,
+                               std::optional<bool> enable_thinking);
+
 // The same for a GGUF, which plan_facts_of_gguf reads before any conversion: its frontend's files
 // rebuilt from the GGUF's metadata (convert::gguf_frontend_resources, what the conversion writes),
-// counted by the registered reader (runtime::prompt_tail_calls_of_files); unset, the count stays 0.
+// counted by the registered reader (runtime::prompt_shape_of_files); unset, the count stays 0.
 struct PromptFrontendFiles {
     std::string tokenizer_json, tokenizer_config_json, chat_template_jinja, generation_config_json;
 };
-using PromptTailCallsFilesSource = std::function<std::optional<std::uint32_t>(const PromptFrontendFiles&)>;
-void set_prompt_tail_calls_files_source(PromptTailCallsFilesSource source);
+
+using PromptShapeFilesSource =
+    std::function<std::optional<runtime::PromptShape>(const PromptFrontendFiles&)>;
+void set_prompt_shape_files_source(PromptShapeFilesSource source);
 
 // A DFlash drafter's state from its config.json (a Qwen artifact's dflash / dflash2 component, or a
 // separate drafter's: z-lab's DFlash and DFlash2 checkpoints, a converted gemma4_dflash / dflash
@@ -218,7 +244,7 @@ plan_drafter_state_of_config(const nlohmann::json& config, std::uint32_t target_
                                            runtime::WeightBasis basis);
 
 // Whether the model keeps a table a start places in host memory (PlanModelFacts::
-// host_table_bytes): Qwen4's engram.
+// host_table_bytes): Qwen4's engram, the per-layer token table of Gemma 4 E2B and E4B.
 [[nodiscard]] bool has_host_table(const runtime::PlanModelFacts& model);
 
 // Whether this host shares its GPUs through WDDM (native Windows; WSL 2, /dev/dxg).

@@ -8,6 +8,7 @@
 #include "convert/gguf_headers.h"
 #include "convert/gguf_model.h"
 #include "convert/mtp_sidecar.h"
+#include "convert/safetensors.h"
 #include "convert/support.h"
 #include "core/quant_label.h"
 #include "product/plan/plan_cached.h"
@@ -98,6 +99,21 @@ std::uint64_t safetensors_bytes(const fs::path& dir) {
         }
     }
     return total;
+}
+
+// The facts of a checkpoint directory's or a hub repository's safetensors weights: from the tensors
+// their headers list (`visit` calls its argument with each), else, where one cannot be read, from
+// the files' size.
+template <class Visit>
+product::PlanSourceFacts checkpoint_facts(const Json& config, std::uint64_t file_bytes,
+                                          const Visit& visit) {
+    product::CheckpointBytes bytes;
+    try {
+        visit([&](const std::string& name, std::uint64_t size) { bytes.add(name, size); });
+    } catch (const std::exception&) { bytes = {}; }
+    return bytes.text > 0
+               ? product::plan_facts_of_config(config, bytes)
+               : product::plan_facts_of_config(config, file_bytes, runtime::WeightBasis::FileSize);
 }
 
 convert::FetchOptions fetch_options() {
@@ -334,8 +350,15 @@ ModelRead read_hub(const std::string& spec, const std::string& quant, bool visio
     }
     if (weights != nullptr) {
         const Json config = convert::fetch_config(spec, fetch);
-        out.facts         = product::plan_facts_of_config(config, weights->bytes,
-                                                          runtime::WeightBasis::FileSize);
+        out.facts         = checkpoint_facts(config, weights->bytes, [&](const auto& add) {
+            convert::FetchPlan files;
+            files.repo   = out.repo;
+            files.commit = out.commit;
+            files.files  = weights->paths();
+            convert::visit_safetensors(files, fetch,
+                                               [&](const std::string& name, const std::string&,
+                                           std::uint64_t bytes) { add(name, bytes); });
+        });
         // The files' MTP bytes, unless the facts price a converted MTP block (Qwen4's checkpoint
         // runs as its default recipe converts it).
         if (out.facts.model.mtp_bytes == 0) { out.facts.model.mtp_bytes = weights->mtp_bytes; }
@@ -386,8 +409,10 @@ ModelRead read_model(const ServeOptions& options) {
             std::ifstream in(path / "config.json");
             const Json config = Json::parse(in);
             out.kind          = "checkpoint";
-            out.facts         = product::plan_facts_of_config(config, safetensors_bytes(path),
-                                                              runtime::WeightBasis::FileSize);
+            out.facts = checkpoint_facts(config, safetensors_bytes(path), [&](const auto& add) {
+                const convert::Checkpoint files(path);
+                for (const auto& [name, tensor] : files.tensors()) { add(name, tensor.bytes); }
+            });
             // What the converter finds (convert::checkpoint_mtp): the weights' own MTP part, the
             // index, or the one weight file's header; else the declaration.
             out.facts.shape.builtin_mtp = convert::checkpoint_mtp(path, config);
@@ -440,13 +465,14 @@ std::optional<convert::PlannedDrafter> named_check(const ServeOptions& options,
     const convert::FetchOptions fetch = fetch_options();
     // The tokenizer the conversion will carry: a drafter of the same vocabulary size and other
     // tokens is refused here, before any download.
-    const product::PlannedTarget target{
-        .repo              = model.repo,
-        .facts             = model.facts,
-        .gguf              = model.gguf,
-        .commit            = model.commit,
-        .vocab_fingerprint = convert::hub_vocab_fingerprint(
-            pinned_spec(model), model.quant, model.gguf, model.facts.shape.base_models, fetch)};
+    const auto vocabulary = convert::hub_vocab_fingerprint(
+        pinned_spec(model), model.quant, model.gguf, model.facts.shape.base_models, fetch);
+    const product::PlannedTarget target{.repo              = model.repo,
+                                        .facts             = model.facts,
+                                        .gguf              = model.gguf,
+                                        .commit            = model.commit,
+                                        .vocab_fingerprint = vocabulary.value,
+                                        .pruned_tokens     = vocabulary.pruned};
     return convert::check_named_drafter(product::drafter_target_of(target), *named, fetch);
 }
 
@@ -525,8 +551,12 @@ Planning planning_of(const ServeOptions& options, const ModelRead& model,
                                                      options.speculation_from_profile &&
                                                      !options.per_request_given,
                                                  .depth_from_profile = options.draft_tokens_from_model};
+    // A chat thinks where the model's template does and the server does not switch it off.
+    out.inputs.ask.thinking = out.inputs.ask.thinking && model.facts.shape.thinks;
+    out.inputs.gpu.thinks   = out.inputs.ask.thinking;
     if (!model.artifact.empty()) {
-        out.subject = product::speculation_subject(model.artifact, gpu, options.spec_profile);
+        out.subject =
+            product::speculation_subject(model.artifact, out.inputs.gpu, options.spec_profile);
         // A drafter in a file of its own is uploaded beside the artifact: the one given
         // (--drafter), or the model's, which an explicit --spec takes as the start does.
         SpeculativeOptions& given = out.inputs.ask.given;
@@ -710,6 +740,8 @@ OfflinePlan plan_without_load(const ServeOptions& options, std::optional<std::ui
     }
     gpu.streams     = options.max_concurrency; // the start's streams (spec::GpuKey::streams)
     gpu.activations = options.activations;
+    gpu.stop_chains = options.speculative.stop_chains;
+    gpu.thinks      = options.enable_thinking.value_or(true);
     ModelRead model = read_model(options);
     if (weight_bytes && !model.gguf) {
         model.facts = product::with_weights(model.facts, *weight_bytes, runtime::WeightBasis::FileSize);
@@ -1064,6 +1096,7 @@ largest_fitting_hub_quant(const ServeOptions& options,
         gpu    = spec::gpu_identity(options.device).key;
         gpu->streams     = options.max_concurrency;
         gpu->activations = options.activations;
+        gpu->stop_chains = options.speculative.stop_chains;
     } catch (const std::exception& e) { no_gpu = e.what(); }
 
     ModelRead model;
@@ -1249,6 +1282,8 @@ bool hub_start_attaches_drafters(const ServeOptions& options,
         spec::GpuKey gpu                      = spec::gpu_identity(options.device).key;
         gpu.streams                           = options.max_concurrency;
         gpu.activations                       = options.activations;
+        gpu.stop_chains                       = options.speculative.stop_chains;
+        gpu.thinks                            = options.enable_thinking.value_or(true);
         const ModelRead model                 = read_model(options);
         if (!model.gguf || !model.facts.model.known()) { return false; }
         Planning planning       = planning_of(options, model, device, gpu);
@@ -1284,6 +1319,8 @@ choose_served_axes(const ServeOptions& options, const std::function<void(const s
         gpu         = spec::gpu_identity(options.device).key;
         gpu.streams = options.max_concurrency;
         gpu.activations = options.activations;
+        gpu.stop_chains = options.speculative.stop_chains;
+        gpu.thinks      = options.enable_thinking.value_or(true);
     } catch (const std::exception& e) {
         if (log) { log(std::string("not planned (no GPU facts: ") + e.what() + ")"); }
         return std::nullopt;

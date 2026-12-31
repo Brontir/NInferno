@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -626,20 +627,24 @@ constexpr double kRowMerge   = 1.35; // a row's other pieces read at one opening
 constexpr double kRowPageBytes = 8192.0; // the consecutive bytes that lie in one open DRAM row
 constexpr double kL2Held       = 0.7;    // of the L2, what a call's weight or its spills may fill
 
-// Whether the law was scored on the call's weights (the drafters' own formats; a target's GGUF
-// matrices run the ring and ggml's kernels) and on its kernel (sm_70 has other ones).
+// Whether the law was scored on the call's weights (the engine's own formats, and ggml's blocks
+// where the snapshot has their chain: 560,000 raced calls and the exact experts of a mixture,
+// DECISIONS 317) and on its kernel (sm_70 has other ones).
 bool queue_scored(const Card& c, QType q, const KernelFacts& r) {
-    const bool format = q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 ||
-                        q == QType::Q6_G64_FP16 || q == QType::BF16;
-    return format && c.cc >= 75 && r.loop && r.loop->stream && !emulated(r);
+    if (c.cc < 75 || !r.loop || !r.loop->stream || emulated(r)) return false;
+    return q == QType::Q4_G64_FP16 || q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16 ||
+           q == QType::BF16 || (is_ggml_block(q) && r.loop->stream->chain);
 }
 
 // The loads of a K trip that wait for the DRAM one after another: a lone warp's trip beside its
 // stall clocks, in unloaded latencies (512 rows at K 4096 and 12288, T 8, w4x1). Two, a wait for
 // each half trip, whatever waits the loop has beside them (RTX 4070 Ti SUPER 2.0-2.1; the RTX 5070
 // Ti's Q4 2.4 at six waits); BF16 has a third on sm_120a (3.0). There Q5 and Q6 load their planes
-// in turn, too: 5.4.
-double loads_in_line(const Card& c, QType q, double waits) {
+// in turn, too: 5.4. The kernels of ggml's blocks read more planes, in as many ways as there are
+// blocks and generations: theirs is read off their code (kernel_facts weight_chain).
+double loads_in_line(const Card& c, QType q, const kf::StreamCounts& stream) {
+    const double waits = stream.waits;
+    if (is_ggml_block(q) && stream.chain) return *stream.chain / 100.0;
     if (q == QType::BF16) return std::min(waits, 3.0);
     if (c.cc >= 120 && (q == QType::Q5_G64_FP16 || q == QType::Q6_G64_FP16)) return 5.0;
     return std::min(waits, 2.0);
@@ -695,7 +700,7 @@ double price_rmma_queue(const Card& c, const Settings& s, const KernelFacts& r, 
     const double loads = q == QType::BF16 ? 1.0 : 2.0;
     const double piece = kiter / loads * (pitch / sets / k);
     const double chain = sched(r, &StaticSchedule::stall_sum) / clk - tensor - port;
-    const double waits = loads_in_line(c, q, r.loop->stream->waits);
+    const double waits = loads_in_line(c, q, *r.loop->stream);
     const double out   = (sched(r, &StaticSchedule::outside_stall) +
                         c.shfl * sched(r, &StaticSchedule::outside_waits)) /
                            clk +
@@ -791,6 +796,55 @@ double price_rmma_queue(const Card& c, const Settings& s, const KernelFacts& r, 
     return ns + (tail > 0 ? out : 0.0);
 }
 
+// The wavefronts of a warp's lookup in a table of `entries` in shared memory. A pass reads as many
+// lanes as 128 bytes hold, from 32 banks of 4 bytes; the lanes' entries have nothing to do with
+// each other, so several fall into one bank and each row of it takes a wavefront. The mean of 512
+// draws of a fixed generator (xorshift64). Counters of an RTX 2080 Ti: 5.84 a lookup of IQ2_XXS
+// (here 5.8), 3.15 of IQ3_XXS (3.1).
+double lookup_wavefronts(int entries, int bytes) {
+    constexpr int kDraws = 512, kBank = 4, kBanks = 32;
+    const int lanes = std::min(32, kBank * kBanks / bytes);
+    std::uint64_t x = 88172645463325252ULL;
+    int sum         = 0;
+    for (int draw = 0; draw < kDraws; ++draw) {
+        std::array<std::uint64_t, kBanks> rows{}; // of 8 KiB, the widest table
+        for (int lane = 0; lane < lanes; ++lane) {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            const auto entry = static_cast<int>((x >> 20) % static_cast<unsigned>(entries));
+            for (int word = entry * bytes / kBank; word < (entry + 1) * bytes / kBank; ++word)
+                rows[static_cast<std::size_t>(word % kBanks)] |= 1ULL << (word / kBanks);
+        }
+        int most = 0;
+        for (const std::uint64_t bank : rows) most = std::max(most, std::popcount(bank));
+        sum += most;
+    }
+    return static_cast<double>(sum) / kDraws * (32 / lanes);
+}
+
+// A codebook block's table (IQ1 to IQ3); no bytes where the block has none.
+struct Codebook {
+    int bytes         = 0;
+    int weights       = 0; // one lookup decodes
+    double wavefronts = 0; // of a warp's lookup
+};
+
+Codebook codebook_of(QType q) {
+    static const std::map<QType, Codebook> table = [] {
+        const auto book = [](int entries, int bytes, int weights) {
+            return Codebook{entries * bytes, weights, lookup_wavefronts(entries, bytes)};
+        };
+        return std::map<QType, Codebook>{
+            {QType::GGML_IQ1_S, book(2048, 4, 8)},  {QType::GGML_IQ1_M, book(2048, 4, 8)},
+            {QType::GGML_IQ2_XXS, book(256, 8, 8)}, {QType::GGML_IQ2_XS, book(512, 8, 8)},
+            {QType::GGML_IQ2_S, book(1024, 8, 8)},  {QType::GGML_IQ3_XXS, book(256, 4, 4)},
+            {QType::GGML_IQ3_S, book(512, 4, 4)}};
+    }();
+    const auto it = table.find(q);
+    return it == table.end() ? Codebook{} : it->second;
+}
+
 int mmq_j(double T) { return T <= 16 ? 16 : T <= 32 ? 32 : T <= 64 ? 64 : 128; }
 
 bool mmq_takes(const Call& call) {
@@ -862,9 +916,18 @@ double price_mmq(const Card& c, const Settings& s, const KernelFacts& r, double 
            sets * (launch_ns(c, s, ctas) + fix + std::ceil(ctas / sms) * (unit / sets + out)) + epi;
 }
 
+// The board as r8 and vec price it: a step's time at the clock its SMs run at, as the register
+// MMA's queues have it; an order at the boost clock the ranking was fitted on
+// (Settings::queue_law).
+Card clocked(const Card& c, const Settings& s) {
+    Card at = c;
+    if (s.queue_law) at.clk = c.run_clk;
+    return at;
+}
+
 double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n, double k,
                 double T, double bits, double sets, int Wp, int R, double act, double smem,
-                bool finite_launch) {
+                bool finite_launch, const Codebook& book) {
     const double sms = c.sms, clk = c.clk, pitch = sets * k * bits / 8.0;
     const double bus = c.bus * std::min(1.0, c.ceil / kGddrCeiling);
     const auto quant = [&](double ctas, double out_per_value) {
@@ -887,11 +950,16 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
     }
     const double rounds = std::ceil(ctas / slots);
     const double last   = ctas - (rounds - 1) * slots;
-    // A round's weights at the bus and its warps' activation L1 requests, one wavefront each on the
-    // SMs the round fills.
+    // A round's weights at the bus and its warps' L1 requests on the SMs the round fills: the
+    // activation's, one wavefront each, and in a step's price the codebook's lookups
+    // (Settings::queue_law; the stored ranking was fitted on the price without them).
+    const double lookups =
+        s.queue_law && book.bytes > 0
+            ? R * sets * loop_i(r, &LoopCounts::k_iter) / (32.0 * book.weights) * book.wavefronts
+            : 0.0;
     const auto dram = [&](double nc) { return nc * Wp * R * pitch / bus; };
     const auto l1   = [&](double nc) {
-        return nc * Wp * trips * act * c.nr_wf / (std::min(nc, sms) * clk);
+        return nc * Wp * trips * (act + lookups) * c.nr_wf / (std::min(nc, sms) * clk);
     };
     // The code outside the loop once a CTA, but with several CTAs an SM one CTA's epilogue runs
     // under the others' loops: a round's chain carries out / (the CTAs the round puts on an SM, at
@@ -915,7 +983,7 @@ double price_r8(const Card& c, const Settings& s, const KernelFacts& r, double n
         note("code outside the loop", out);
         note("chain bound (rounds of hypot(chain, DRAM))", lat);
         note("load path: DRAM", (rounds - 1) * dram(slots) + dram(last));
-        note("load path: activation L1", (rounds - 1) * l1(slots) + l1(last));
+        note("load path: activation and codebook L1", (rounds - 1) * l1(slots) + l1(last));
         note("load-path bound (hypot)", mem);
     }
     const double ns = launch_ns(c, s, ctas) + (T <= 1 ? 0.0 : pre) + std::max(lat, mem);
@@ -1226,8 +1294,11 @@ std::optional<double> price_vec(const Card& c, const Settings& s, QType q, Epilo
     if (!lu) {
         ld = trips * nld * c.l1cyc;
     } else {
-        ld = slices * (2.0 * lu->first + T * lu->second) +
-             trips * loop_i(r, &LoopCounts::lds) * c.nr_cap;
+        // The loop's shared loads are its codebook's lookups; as r8's, theirs is a step's price.
+        const Codebook book = codebook_of(q);
+        const double lookup = s.queue_law && book.bytes > 0 ? book.wavefronts * c.nr_wf : c.nr_cap;
+        ld                  = slices * (2.0 * lu->first + T * lu->second) +
+             trips * loop_i(r, &LoopCounts::lds) * lookup;
     }
     const double bw = bg / kVecWarps / (k / 1024.0);
     // The round's bytes at the die's read ceiling (#1219): no kernel streams faster, and vec's SM
@@ -1345,6 +1416,17 @@ std::optional<int> ring_schedule_of(std::string_view route) {
 // rounds. An RTX 30's do as well, and take the more for the tile's work.
 constexpr double kRingClock = 1.1;
 
+// What a round's time adds to that (Settings::queue_law). An SM that runs one CTA of four warps has
+// a warp alone on each partition: nothing hides what it waits for, so its codec's instructions
+// count twice and its MMAs hold the partition in full, as the launch counts its CTAs by
+// (ring_lone_clocks). Such are the 16-bit tiles of 56 and 64 columns on an RTX 40 and 50, calls of
+// 25 to 32 tokens. And beside another warp an MMA of an RTX 50 adds the 11.9 clocks above, not its
+// 16. Q4_K in exact rounds' races on an RTX 5070 Ti, measured over priced, at 24, 28, 32, 36 and 40
+// tokens: 0, +8, +12, -10 and -11 % without the two (2026-12-31). The 10.4 clocks of an RTX 30 and
+// 40 are not taken: with them the exact rounds of the step exam are priced 12.6 % off in their
+// level, for 9.4.
+constexpr double kRingBesideMma = 11.9;
+
 double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, double rows, int k,
                        int T, double bytes, int schedule) {
     namespace g              = detail::generic;
@@ -1360,6 +1442,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double narrow    = std::min(*c.imma_n, *c.imma_w / 2);
     const double mma =
         eights * (products * (work.group == 32 ? *c.imma_w : narrow) + shape.mins / 8.0 * c.hmma);
+    const double beside    = s.queue_law && c.cc >= 100 ? kRingBesideMma / *c.imma_w : 1.0;
     const double share     = std::ceil(static_cast<double>(grid.tiles) * grid.steps / grid.ctas);
     const g::RingLoad load = g::ring_load(grid, grid.ctas, static_cast<int>(c.sms));
     const bool direct      = g::ring_direct(tile, c.cc) &&
@@ -1367,8 +1450,9 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double instructions =
         g::ring_warp_instructions(work, tile) + (direct ? g::kRingQuantizeInstructions : 0);
     const double clock = c.cc >= 89 ? kRingClock * c.clk : c.clk;
-    const double sm =
-        load.units * (tile.threads() / 32.0) / kPartitions * (instructions + mma) / clock;
+    const double fed   = (tile.threads() / 32.0) / kPartitions * (instructions + mma * beside);
+    const double alone = s.queue_law ? (instructions + work.decode + mma) / load.on_an_sm : 0.0;
+    const double sm    = load.units * std::max(fed, alone) / clock;
     const double read = bytes / (c.bus * c.ceil);
     const int parts   = grid.ctas * tile.columns * tile.rows / 4;
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
@@ -1761,17 +1845,12 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
         const bool sums = codec == "W4a8Q45K<4>" || codec == "W4a8Q45K<5>" ||
                           codec == "W4a8Ggml32<1>" || codec == "W4a8Ggml32<3>";
         double smem = T <= 1 ? std::ceil(k / 32.0 * (sums ? 40.0 : 36.0) / 8.0) * 8.0 : 0.0;
-        if (c.cc < 80) {
-            const std::string base                        = codec.substr(0, codec.find('<'));
-            const std::pair<std::string_view, int> grid[] = {
-                {"W4a8Iq3Xxs", 256}, {"W4a8Iq3S", 512},   {"W4a8Iq1S", 2048}, {"W4a8Iq1M", 2048},
-                {"W4a8Iq2Xxs", 512}, {"W4a8Iq2Xs", 1024}, {"W4a8Iq2S", 2048}};
-            for (const auto& [name, words] : grid)
-                if (name == base) smem += 4.0 * words + 4.0;
-        }
+        const Codebook book = codebook_of(call.qtype);
+        if (c.cc < 80 && book.bytes > 0) smem += book.bytes + 4.0;
         if (T <= 1 && smem > kR8StaticSmem) return std::nullopt;
         if (!r) return std::nullopt;
-        return price_r8(c, s, *r, n, k, T, bits, sets, Wp, R, act, smem, finite_launch);
+        return price_r8(clocked(c, s), s, *r, n, k, T, bits, sets, Wp, R, act, smem, finite_launch,
+                        book);
     }
     if (route == "ggml_mmq") {
         const FormatFacts& ff = format_facts(call.qtype);
@@ -1787,7 +1866,8 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
     }
     if (route == "ggml_vec.mma") {
         if (c.nr_bank == 0) return std::nullopt;
-        return T <= 8 ? price_vec_mma(c, s, call.qtype, ep, n, k, iT, bits, sets) : std::nullopt;
+        return T <= 8 ? price_vec_mma(clocked(c, s), s, call.qtype, ep, n, k, iT, bits, sets)
+                      : std::nullopt;
     }
     if (route == "ggml_vec" || route == "ggml_vec.ks" || route == "ggml_vec.loop") {
         if (c.nr_bank == 0) return std::nullopt;
@@ -1796,7 +1876,7 @@ std::optional<double> price(const Card& c, const Call& call, std::string_view ro
                                                                : "";
         if (!vec_row(c, call.qtype, ep, ik, iT, false, inst)) return std::nullopt;
         if (inst == "ks" && vec_ks(ep, ik, inst) == 0) return std::nullopt;
-        return price_vec(c, s, call.qtype, ep, n, ik, iT, bits, sets, inst);
+        return price_vec(clocked(c, s), s, call.qtype, ep, n, ik, iT, bits, sets, inst);
     }
     return std::nullopt;
 }

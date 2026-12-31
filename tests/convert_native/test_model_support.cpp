@@ -2,9 +2,9 @@
 // (convert/support.h): each rule on the facts that trigger it, and the facts of real hub
 // repositories that the plan without weights accepted before (2026-10-25).
 
+#include "convert/drafters.h"
 #include "convert/fetch.h"
 #include "convert/gemma4.h"
-#include "convert/gguf_model.h"
 #include "convert/ggml_quants.h"
 #include "convert/support.h"
 #include "gguf_writer.h"
@@ -309,22 +309,9 @@ int main(int argc, char** argv) {
         // through to a whole download otherwise).
         const auto file = cv::parse_gguf_head(reinterpret_cast<const std::byte*>(bytes.data()),
                                               bytes.size(), bytes.size(), "dspine.gguf");
-        std::map<std::string, cv::TensorInfo> stored;
-        for (const auto& tensor : file.tensors) {
-            cv::TensorInfo info;
-            info.name  = tensor.name;
-            info.shape = tensor.shape();
-            stored.emplace(tensor.name, std::move(info));
-        }
         bool refused = false;
         try {
-            (void)cv::map_gguf_model(
-                file,
-                [&](const std::string& name) -> const cv::TensorInfo* {
-                    const auto it = stored.find(name);
-                    return it == stored.end() ? nullptr : &it->second;
-                },
-                [](const cv::TensorInfo&, std::uint64_t, std::uint64_t, void*) {}, "dspine.gguf");
+            (void)cv::gguf_drafter_config(file, "dspine.gguf");
         } catch (const std::exception& error) {
             refused = std::string(error.what()).find("DSpine") != std::string::npos;
         }

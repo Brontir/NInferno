@@ -8,6 +8,8 @@
 #include "artifact/formats.h"
 #include "convert/cache.h"
 #include "convert/drafters.h"
+#include "convert/ggml_quants.h"
+#include "convert_native/gguf_writer.h"
 #include "core/device_class.h"
 #include "core/weight_view.h"
 #include "product/choice/choice_constants.h"
@@ -642,7 +644,7 @@ void test_choice_chunk() {
 
 // Every family the Engine serves (family_registry.cpp) has its storages in the one table the dry
 // run reads, and FP8 rows stand where the chip has E4M3 instructions (sm_89 on), Gemma 4's from
-// sm_80 on but in the exact mode.
+// sm_75 on but in the exact mode.
 void test_family_table() {
     for (const auto& family : rt::families()) {
         for (const int cc : {0, 70, 72, 75, 80, 86, 87, 89, 90, 100, 110, 120, 121, 130}) {
@@ -653,7 +655,7 @@ void test_family_table() {
             const auto own = rt::family_storage(family.model_type);
             if (!own) { continue; }
             const bool fp8 = own->kv == KvCacheStorage::Fp8E4M3Row256;
-            const int from = family.model_type == "gemma4_text" ? 80 : 89;
+            const int from = family.model_type == "gemma4_text" ? 75 : 89;
             check(storage->kv == (fp8 && cc < from ? KvCacheStorage::BFloat16 : own->kv),
                   std::string(family.model_type) + " FP8 rows from sm_" + std::to_string(from) +
                       " at cc " + std::to_string(cc));
@@ -1175,6 +1177,19 @@ void test_rule() {
         {stored(32768, 0.0100, 0.004), stored(32768, 0.0110, 0.006), stored(32768, 0.0126, 0.010)},
         auto1);
     check(down && eight[down->index].label == "Q5_K_M", "and so on down");
+    // At the same error the smaller file, whatever its bits (DECISIONS 364: Gemma 4 E4B, four on an
+    // RTX 2080 Ti: UD-Q8_K_XL, 0.0039, 11 % slower than Q8_0, 0.0039); an unknown error is none.
+    const auto same = [&](double q6, double q8, bool exact = false) {
+        auto ask     = auto1;
+        ask.exact    = exact;
+        const auto p = rt::largest_fitting_quant(
+            eight, {none, stored(65536, q6, 0.0039), stored(65536, q8, 0.0039)}, ask);
+        return p ? eight[p->index].label : std::string("none");
+    };
+    check(same(0.0039, 0.0039) == "Q6_K" && same(0.0040, 0.0039) == "Q8_0" &&
+              same(0, 0) == "Q8_0" && same(0.0039, 0) == "Q8_0",
+          "of two with the same known error the smaller file");
+    check(same(0.0039, 0.0039, true) == "Q8_0", "under exact the one with more bits");
     // Nor does one there by a narrower prompt chunk or a KV codec the choice does not weigh outrank
     // for the floor's sake at a shorter step: Qwen3.8 27B on an RTX 3060, UD-IQ3_S with 9,280
     // tokens over NVFP4 at a chunk of 128 against UD-IQ3_XXS with 34,176 over INT8.
@@ -2937,6 +2952,78 @@ void test_speculation_order() {
         const auto memory = pr::attached_drafter_memory(attached, listing, "qwen3_5_text", 5120, nullptr);
         check(memory.bytes == 600ULL << 20 && !memory.state,
               "the GGUF drafter file's size; the repository's not read offline");
+        // A GGUF drafter of another repository: its state by the file's header, not estimated.
+        {
+            namespace gg = ninferno::convert::ggml;
+            ninferno::convert::testing::GgufWriter w;
+            w.kv_str("general.architecture", "dflash");
+            for (const auto& [key, value] : std::initializer_list<std::pair<const char*, unsigned>>{
+                     {"embedding_length", 8},
+                     {"block_count", 2},
+                     {"attention.head_count", 2},
+                     {"attention.head_count_kv", 1},
+                     {"attention.key_length", 4},
+                     {"feed_forward_length", 8},
+                     {"context_length", 4096},
+                     {"attention.sliding_window", 512},
+                     {"block_size", 8}}) {
+                w.kv_u32(std::string("dflash.") + key, value);
+            }
+            w.kv_f32("dflash.attention.layer_norm_rms_epsilon", 1e-6F);
+            w.kv_arr_bool("dflash.attention.sliding_window_pattern", {true, false});
+            w.kv_arr_i32("dflash.target_layers", {1, 3, 5});
+            w.kv_u32("tokenizer.ggml.mask_token_id", 3);
+            w.kv_arr_str("tokenizer.ggml.tokens", {"a", "b", "c", "d"});
+            const auto tensor = [&](const std::string& name, std::uint64_t columns,
+                                    std::uint64_t rows) {
+                w.tensor(name + ".weight",
+                         rows == 1 ? std::vector<std::uint64_t>{columns}
+                                   : std::vector<std::uint64_t>{columns, rows},
+                         gg::F32, std::vector<std::uint8_t>(columns * rows * 4, 0));
+            };
+            tensor("fc", 24, 8);
+            tensor("enc.output_norm", 8, 1);
+            tensor("output_norm", 8, 1);
+            for (const std::string layer : {"blk.0.", "blk.1."}) {
+                for (const char* norm : {"attn_norm", "ffn_norm"}) { tensor(layer + norm, 8, 1); }
+                for (const char* norm : {"attn_q_norm", "attn_k_norm"}) {
+                    tensor(layer + norm, 4, 1);
+                }
+                for (const char* matrix :
+                     {"attn_q", "attn_output", "ffn_gate", "ffn_up", "ffn_down"}) {
+                    tensor(layer + matrix, 8, 8);
+                }
+                for (const char* matrix : {"attn_k", "attn_v"}) { tensor(layer + matrix, 8, 4); }
+            }
+            const auto bytes = w.finish();
+            const auto cache =
+                std::filesystem::temp_directory_path() / "ninferno_plan_gguf_drafter";
+            const auto commit = std::string(40, 'a');
+            const auto files  = cache / "models--maker--Drafts-GGUF" / "snapshots" / commit;
+            std::filesystem::remove_all(cache);
+            std::filesystem::create_directories(files);
+            std::ofstream(files / "dflash-Model-Q4_K.gguf", std::ios::binary)
+                .write(reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<std::streamsize>(bytes.size()));
+            pr::SpeculationSubject apart;
+            ninferno::spec::DrafterDecl file;
+            file.name               = "dflash";
+            file.kind               = "dflash";
+            file.repo               = "maker/Drafts-GGUF";
+            file.revision           = commit;
+            file.gguf               = "dflash-Model-Q4_K";
+            apart.attached_drafters = {file};
+            ninferno::convert::FetchOptions fetch;
+            fetch.cache      = cache;
+            fetch.cache_only = true;
+            const auto state =
+                pr::attached_drafter_memory(apart, {}, "dense_decoder", 8, &fetch).state;
+            check(state && state->local_layers == 1 && state->full_layers == 1 &&
+                      state->window == 512 && state->kv_heads == 1 && state->head_dim == 4 &&
+                      state->feature_rows == 24 && !state->dflash2,
+                  "a GGUF drafter's state is read from its header");
+            std::filesystem::remove_all(cache);
+        }
         // Converted here: counted from the file the subject's speculation names (its three
         // tensors), whatever the registry declares.
         const ninferno::test::artifact_fixture::Fixture converted;

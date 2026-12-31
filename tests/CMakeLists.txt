@@ -69,9 +69,9 @@ ninferno_add_test(ninferno_spec_offload_price_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_offload_price.cpp"
   LIBRARIES ninferno_spec)
 
-# The price of a decode step against the stands (DECISIONS 193): the registry's tunes, served chats
-# and the rounds a start timed (tests/fixtures/round_cost), the matrices at the route analyzer's
-# price: the analyzer's library with the device seams' stubs (ninferno_decisions, which names
+# The price of a decode step against the stands (DECISIONS 193): the registry's tunes, further
+# tunes and served chats (tests/fixtures/round_cost), the matrices at the route analyzer's price:
+# the analyzer's library with the device seams' stubs (ninferno_decisions, which names
 # ninferno_core_host in the shared test tree too: STATIC_LINK). No GPU.
 ninferno_add_test(ninferno_spec_step_exam_test LABELS host NEEDS_SOURCE_DIR STATIC_LINK
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/test_spec_step_exam.cpp"
@@ -92,6 +92,11 @@ ninferno_add_test(ninferno_spec_dspine_test LABELS host NEEDS_SOURCE_DIR
 add_test(NAME ninferno_registry_add_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_registry_add.py)
 ninferno_label_tests(ninferno_registry_add_test LABELS host)
+
+# tools/spec/registry_thinking.py: a record's thinking section over new texts, no GPU.
+add_test(NAME ninferno_registry_thinking_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_registry_thinking.py)
+ninferno_label_tests(ninferno_registry_thinking_test LABELS host)
 
 # tools/bench/steady_rounds.py: the steps a server's answer reports, no GPU.
 add_test(NAME ninferno_steady_rounds_test
@@ -264,6 +269,16 @@ set_tests_properties(ninferno_regret_report_test PROPERTIES LABELS host)
 add_test(NAME ninferno_regret_due_test
   COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_regret_due.py)
 set_tests_properties(ninferno_regret_due_test PROPERTIES LABELS host)
+
+# tools/audit/cells_due.py: which measured cells of the step exam are old, and a release's sample of
+# them; no GPU.
+add_test(NAME ninferno_cells_due_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_cells_due.py)
+set_tests_properties(ninferno_cells_due_test PROPERTIES LABELS host)
+# tools/bench/same_start.py: whether two servers of a comparison started alike, from log lines.
+add_test(NAME ninferno_same_start_test
+  COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/test_same_start.py)
+set_tests_properties(ninferno_same_start_test PROPERTIES LABELS host)
 
 # tools/bench/r8_decode_table.py and r8_sweep_summary.py: the R8 schedule bench's output as it
 # prints it, the table's entries and #850's sweep verdicts, synthetic sweeps, no GPU.
