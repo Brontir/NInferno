@@ -14939,3 +14939,26 @@ bytes an SM-clock, 509 GB/s; `--activations exact` keeps the kernel that widens 
 barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
 **What would reverse it.** What would reverse DECISIONS 144.
+
+## 366. The expert cache's planner places its misses in parallel and ranks its slots in tiles: Mistral 5 Nano 1.2 % more at four chats on the RTX 3090 (31.12, #2375, #2379)
+
+**What it is.** Under `--expert-offload` a small kernel plans each call: which experts miss, which cold slots they take, what is copied. One thread sorted the misses, and every slot was compared with every other by heat and by number. Now a lane ranks each miss by itself (#2375). The slots are compared in tiles of sixteen, where only a slot's own tile needs the second test (#2379). The order is the same: by count, then by expert; by heat, then by slot. So are decision 344's heat counts and the rule that a layer whose slots are lent takes nothing in (#2364). With `--expert-cpu` the serial way stays.
+
+**Served**, three servers a form in turned order, steady chats, tok/s (means). All texts are the same to the byte:
+
+| | slots a layer | 1 chat | | 4 chats | |
+|---|---:|---|---:|---|---:|
+| Mistral 5 Nano, RTX 3090, `auto` | 372 | 148.4 → 149.0 | +0.4 % | 321.8 → 325.7 | +1.2 % |
+| Mistral 5 Nano, RTX 5090, 14,000 MiB | 322 | 243.9 → 245.3 | +0.6 %, overlap | 442.6 → 444.5 | +0.4 %, overlap |
+| Mistral 5 Nano, RTX 4070 Ti, `auto` | 92 | 85.3 → 85.5 | +0.2 % | 105.7 → 106.0 | +0.3 % |
+| Qwen4 35B IQ2_XXS, RTX 3090, 5,000 MiB | 131 | 243.3 → 244.9 | +0.6 % | 344.4 → 344.0 | 0 |
+| Qwen4 35B IQ2_XXS, RTX 4070 Ti, 5,000 MiB | 131 | 206.0 → 205.9 | 0 | 314.4 → 316.1 | +0.5 %, overlap |
+| Nemotron 3.5 30B NVFP4, RTX 4070 Ti, `auto` | 55 | 74.7 → 74.8 | 0 | 92.7 → 92.8 | 0 |
+
+**Why so little for a planner 1.7 times as fast.** In traces it takes 0.5 to 2 % of the time with Qwen4 and Nemotron and 5 % with Nano. The copies of the experts take 13 to 76 %, and Nano's early fetch plans on a stream beside the round. The large gain of the slot tiles starts at 256 slots in one layer, and of these models only Nano has more than 256 experts a layer. The forecast for the RTX 3090 was +3 and +1.5 %: too high.
+
+**Small caches.** The draft's bench has a loss of 0.2 us a pass on the RTX 5090 at 17 slots. No start here holds so few, and at 55 and 92 slots nothing is lost, so the planner has no bound.
+
+**The other kernels** of the file are the same to the byte on sm_70, 75, 86, 89 and 120a.
+
+**What would reverse it.** A served round under the offload that is slower with it.
