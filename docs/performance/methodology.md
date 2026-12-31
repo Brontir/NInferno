@@ -60,7 +60,11 @@ answered with up to 512 tokens. C client workers send them concurrently, worker 
 
 - Prefill and decode are never mixed in one number.
 - Decode includes speculative decoding when the setting uses it (MTP, DFlash, DFlash2): tokens
-  counted are committed output tokens, so speculation shows up as more tokens per second.
+  counted are decoded output tokens, so speculation shows up as more tokens per second. The text
+  that closes the thinking at its budget is committed without a decode and is not counted. (Rows
+  before 2026-12-31 count it, 25 tokens an answer on Qwen: where every answer of 512 tokens reached
+  the budget, they are 4.9 % too high. The engine comparisons run with thinking off and never had
+  it.)
 - A matrix cell shows one stream / all streams, each at its own best setting. The GPU and model
   pages give one row per pair (weights, one stream, all streams with its concurrency, prefill and
   decode after 24K tokens), every column at its own best setting. The pair's page lists every
