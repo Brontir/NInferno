@@ -2624,6 +2624,34 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
             ++failures;
         }
     }
+    // A prompt call past kMoeOffloadTile of offloaded experts (MoeWeights::offloaded): one routing
+    // and one staging, the experts tile by tile. The bytes of the whole call, in less workspace.
+    const std::int32_t many = ops::kMoeOffloadTile + 901;
+    const auto x_many =
+        random_bf16(static_cast<std::size_t>(many) * c.hidden, seed + 43, -1.0, 1.0);
+    const auto residual_many = random_bf16(x_many.size(), seed + 44, -2.0, 2.0);
+    std::vector<std::uint16_t> whole;
+    const auto tiled = [&](Layer& layer, const char* what) {
+        const ops::ScopedPrefillRoutes profile(true);
+        std::size_t capacity = 0;
+        if (whole.empty()) {
+            const Run run = run_op(c, layer, x_many, 0, many, residual_many);
+            whole         = run.out;
+            capacity      = run.capacity;
+        }
+        layer.weights.offloaded = true;
+        const Run run           = run_op(c, layer, x_many, 0, many, residual_many);
+        layer.weights.offloaded = false;
+        if (run.out != whole || run.peak > run.capacity ||
+            (capacity != 0 && run.capacity >= capacity)) {
+            std::cerr << c.label << " tiled T=" << many << " (" << what << "): "
+                      << (run.out != whole ? "bytes differ from the whole call's"
+                                           : "its workspace is not a tile's")
+                      << ", " << run.peak << " of " << run.capacity << " bytes\n";
+            ++failures;
+        }
+    };
+    tiled(l, "staged");
     // The device-side cache (MoeDeviceCache, CLOCK with fetch admission): banks contiguous in
     // mapped host memory, 12 slots; every call twice, the second finding experts the first
     // admitted. The slots and the tables must agree afterwards.
@@ -2766,6 +2794,12 @@ int check_relocation(const Case& base, std::uint32_t seed, const std::vector<std
                                      : ": the first layer queued no copies\n");
                 ++failures;
             }
+            tiled(l, "starts the next layer's copies");
+            if (pre.pending != &second.weights) {
+                std::cerr << c.label << " tiled: the first layer queued no copies\n";
+                ++failures;
+            }
+            tiled(second, "prestaged");
             l.weights.prestage      = nullptr;
             l.weights.prestage_next = nullptr;
             check(cudaStreamSynchronize(pre.stream), "copy stream");

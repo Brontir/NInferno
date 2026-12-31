@@ -206,6 +206,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
                                         {l.router, l.selection_bias, l.shared_up, l.shared_down,
                                          l.up, l.down},
                                         "mlp/experts");
+                layer.moe->offloaded = offload.mapped;
                 break;
             }
             }

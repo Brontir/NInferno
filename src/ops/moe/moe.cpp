@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -910,6 +911,17 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
     if (min_tokens < 1 || max_tokens < min_tokens) {
         throw std::invalid_argument("moe workspace: invalid token interval");
     }
+    if (weights.offloaded && max_tokens > kMoeOffloadTile) {
+        // run_tiles: the routing of every token beside the logits, then the buffers, of a tile.
+        WorkspaceLayoutBuilder layout;
+        (void)layout.alloc(DType::I32, {config.top_k, max_tokens});
+        (void)layout.alloc(DType::FP32, {config.top_k, max_tokens});
+        const std::size_t tile = moe_workspace_bytes(weights, config, 1, kMoeOffloadTile);
+        (void)layout.alloc_bytes(
+            std::max(tile, sizeof(float) * static_cast<std::size_t>(g.experts) * kMoeOffloadTile),
+            256);
+        return layout.peak_bytes(256);
+    }
     // Every buffer grows with T; the job list also grows as the job width narrows, and the route
     // table may give any band or the prefill plan any width. The largest T at the narrowest width
     // any plan can have (one CTA's columns) bounds every plan the Op may select.
@@ -1502,12 +1514,175 @@ CombineArgs combine_args(const Workspace& ws, const Geometry& g, const MoeConfig
 }
 
 // The launch sequence.
+// The router of a call too wide for the SIMT one.
+void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geometry& g,
+                        const MoePlan& p, std::int32_t t, const GemmArgs& args,
+                        cudaStream_t stream) {
+    if (router == MoeRouterKernel::VoltaHmma) {
+        launch_moe_volta_hmma(generic::WeightCodec::Bf16, false, Stage::Router, args,
+                              dim3(blocks(g.experts, kVoltaHmmaRows), blocks(t, kVoltaHmmaSlots)),
+                              stream);
+        return;
+    }
+    const auto schedule = schedule_info(p.router_schedule);
+    launch_gemm(
+        generic::codec_of(w.router), false, Stage::Router, p.router_schedule, args,
+        dim3(blocks(g.experts, schedule.rows_per_cta()), blocks(t, schedule.tokens_per_cta())),
+        stream);
+}
+
+GemmArgs router_args(const MoeWeights& w, const Geometry& g, const void* x, std::int32_t t,
+                     float* logits, bool pdl) {
+    GemmArgs args;
+    args.pdl         = pdl;
+    args.w           = weight_args(w.router);
+    args.x           = x;
+    args.ldx         = g.hidden;
+    args.tokens      = t;
+    args.rows        = g.experts;
+    args.expert_rows = 0;
+    args.bias        = w.router_bias.data;
+    args.bias_bf16   = w.router_bias.dtype == DType::BF16;
+    args.out_f32     = logits;
+    return args;
+}
+
+SelectArgs select_args(const MoeWeights& w, const MoeConfig& c, const Geometry& g, std::int32_t t,
+                       const float* logits, int* ids, float* weights) {
+    SelectArgs args;
+    args.logits         = logits;
+    args.selection_bias = static_cast<const float*>(w.selection_bias.data);
+    args.expert_scale   = static_cast<const float*>(w.expert_scale.data);
+    args.experts        = g.experts;
+    args.top_k          = c.top_k;
+    args.tokens         = t;
+    args.sigmoid        = c.scoring == MoeScoring::Sigmoid;
+    args.renormalize    = c.renormalize;
+    args.routed_scale   = c.routed_scale;
+    args.ids            = ids;
+    args.weights        = weights;
+    return args;
+}
+
+// Where a call reads its experts, and what is left to do for them at its end.
+struct StagedCall {
+    const std::uint8_t* const* gate_up = nullptr;
+    const std::uint8_t* const* down    = nullptr;
+    const std::uint8_t* const* up      = nullptr;
+    bool cpu_merge                     = false;
+    const MoeWeights* prestage_next    = nullptr; // #1578: started at the call's end
+};
+
+// The expert offload's miss staging (moe_stage.cu) for the `t` tokens routed to `ids`: their missed
+// experts into VRAM, and the call's own tables of them.
+StagedCall stage_call(const MoeWeights& w, const MoeConfig& c, const Geometry& g, const Tensor& x,
+                      const Tensor& ids, const Tensor& weights, std::int32_t t, bool pdl,
+                      cudaStream_t stream) {
+    StagedCall call{w.gate_up_experts, w.down_experts, w.up_experts};
+    if (w.gate_up_experts == nullptr || w.staging == nullptr || w.call_tables == nullptr ||
+        w.stage_plan == nullptr) {
+        return call;
+    }
+    const std::int32_t a = t * c.top_k;
+    StageArgs s;
+    const bool whole = stage_layer(s, w, g.experts);
+    if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
+        // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
+        // previous layer started for it (and starts the next layer's at its end).
+        if (MoePrestage* pre = w.prestage; pre != nullptr) {
+            cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+            CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
+            // The kernel warm-up records an eager call: its kernels are that call's.
+            const bool recording = KernelRecording::on(stream);
+            const bool wide      = (capture == cudaStreamCaptureStatusNone || recording) &&
+                              a >= pre->min_assignments_per_expert * g.experts;
+            if (pre->pending != nullptr) {
+                // Copies into the bank (this call's or, never taken, another layer's): no
+                // staging writes it before they have landed.
+                if (!pre->recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0)); }
+                if (wide && pre->pending == &w && pre->recorded == recording) {
+                    s.prestage         = pre->bank;
+                    s.prestage_slot_of = pre->slot_of;
+                }
+                pre->pending = nullptr;
+            }
+            if (wide && w.prestage_next != nullptr && w.prestage_next->fetch_box == nullptr) {
+                call.prestage_next = w.prestage_next;
+            }
+        }
+        s.ids         = static_cast<const int*>(ids.data);
+        s.assignments = a;
+        for (int bank = 0; bank < s.planes / 3; ++bank) {
+            s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
+        }
+        s.staging = w.staging;
+        s.stats   = w.stage_stats;
+        s.plan    = w.stage_plan;
+        // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
+        // filling for the next layer).
+        s.staging_slots =
+            s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
+        if (w.fetch_box != nullptr) {
+            s.fetch        = w.fetch_box;
+            s.fetch_bounce = w.fetch_bounce;
+            s.fetch_state  = w.fetch_state;
+            s.layer        = w.cpu_layer; // the readers' layer id, as the CPU pool's
+        } else if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
+            s.mailbox        = w.cpu_mailbox;
+            s.x_offset       = w.cpu_x_offset;
+            s.state          = w.cpu_state;
+            s.zero           = w.zero_expert;
+            s.pcie_share256  = w.pcie_share256;
+            s.cpu_min_misses = w.cpu_min_misses;
+            s.layer          = w.cpu_layer;
+            s.top_k          = c.top_k;
+            s.tokens         = t;
+            s.hidden         = g.hidden;
+            s.weights        = static_cast<const float*>(weights.data);
+            s.x              = static_cast<const std::uint16_t*>(x.data);
+            call.cpu_merge   = true;
+        }
+        launch_stage(s, device_class().sms, pdl, stream);
+        call.gate_up = s.out[0];
+        call.down    = s.out[1];
+        call.up      = s.out[2];
+    }
+    return call;
+}
+
+// Prestaging (#1578): `next`'s misses into the bank, now free (the call's expert stages are done or
+// before the fork on the stream), on the copy stream beside its attention.
+void start_prestage(const MoeWeights& w, const MoeWeights& next, const Geometry& g,
+                    cudaStream_t stream) {
+    MoePrestage& pre = *w.prestage;
+    StageArgs p;
+    (void)stage_layer(p, next, g.experts);
+    p.staging       = pre.bank;
+    p.plan          = pre.plan;
+    p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
+    CUDA_CHECK(cudaEventRecord(pre.fork, stream));
+    CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
+    launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
+    CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
+    pre.pending  = &next;
+    pre.recorded = KernelRecording::on(stream);
+    // A recording ends only with the copy stream joined, and a prompt's chunk may end before
+    // the next layer's call.
+    if (pre.recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre.join, 0)); }
+}
+
+// A call's routing done before it, for the tokens it computes (run_tiles).
+struct RoutedTokens {
+    Tensor ids, weights;
+    const StagedCall* staged = nullptr;
+};
+
 // FUSION-SITE: moe_select_plan
 // FUSION-SITE: moe_router_select_plan
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
-         const Tensor* router_input = nullptr) {
+         const Tensor* router_input = nullptr, const RoutedTokens* routed = nullptr) {
     namespace generic = detail::generic;
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
@@ -1569,7 +1744,12 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         fail("router_input must be contiguous BF16 [H, T] like x");
     }
     auto scope       = workspace.scope();
-    const Workspace ws = allocate(workspace, g, c, t, p);
+    Workspace ws     = allocate(workspace, g, c, t, p);
+    if (routed != nullptr) {
+        if (router_quantizes_x(p)) { fail("a routed tile reads no rows of the router's"); }
+        ws.ids     = routed->ids;
+        ws.weights = routed->weights;
+    }
     const std::int32_t a = t * c.top_k;
     const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
 
@@ -1664,21 +1844,8 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
                                      : static_cast<float*>(ws.logits.data);
 
     // 2. Selection and 3. plan: one launch for a call of at most kPlanWarps tokens.
-    SelectArgs select;
-    {
-        SelectArgs& args    = select;
-        args.logits         = logits;
-        args.selection_bias = static_cast<const float*>(w.selection_bias.data);
-        args.expert_scale   = static_cast<const float*>(w.expert_scale.data);
-        args.experts        = g.experts;
-        args.top_k          = c.top_k;
-        args.tokens         = t;
-        args.sigmoid        = c.scoring == MoeScoring::Sigmoid;
-        args.renormalize    = c.renormalize;
-        args.routed_scale   = c.routed_scale;
-        args.ids            = static_cast<int*>(ws.ids.data);
-        args.weights        = static_cast<float*>(ws.weights.data);
-    }
+    const SelectArgs select = select_args(w, c, g, t, logits, static_cast<int*>(ws.ids.data),
+                                          static_cast<float*>(ws.weights.data));
     PlanArgs plan;
     {
         plan.ids          = static_cast<const int*>(ws.ids.data);
@@ -1699,18 +1866,9 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // before its first load; a copy or a quantizer between two stages keeps the plain launch.
     const bool pdl = device_class().features.pdl && c.pdl;
     // 1. Router logits.
-    {
-        GemmArgs args;
-        args.pdl         = pdl;
-        args.w           = weight_args(w.router);
-        args.x           = router_input != nullptr ? router_input->data : x.data;
-        args.ldx         = g.hidden;
-        args.tokens      = t;
-        args.rows        = g.experts;
-        args.expert_rows = 0;
-        args.bias        = w.router_bias.data;
-        args.bias_bf16   = w.router_bias.dtype == DType::BF16;
-        args.out_f32     = logits;
+    if (routed == nullptr) {
+        GemmArgs args = router_args(w, g, router_input != nullptr ? router_input->data : x.data, t,
+                                    logits, pdl);
         if (router_quantizes_x(p)) {
             args.xq        = x.data;
             args.xq_ldx    = g.hidden;
@@ -1722,26 +1880,20 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.xq_lanes  = r8_lanes(w.gate_up);
             args.xq_group  = r8_x_group(w.gate_up);
         }
-        const bool router_hmma = router == MoeRouterKernel::VoltaHmma;
         if (router_simt) {
             if (route_in_router && page == nullptr) {
                 CUDA_CHECK(cudaMemsetAsync(
                     logits, 0, sizeof(float) * static_cast<std::size_t>(t) * g.experts, stream));
             }
             launch_router_simt(args, stream, route_in_router ? &select : nullptr, &plan);
-        } else if (router_hmma) {
-            launch_moe_volta_hmma(generic::WeightCodec::Bf16, false, Stage::Router, args,
-                                  dim3(blocks(g.experts, kVoltaHmmaRows), blocks(t, kVoltaHmmaSlots)),
-                                  stream);
         } else {
-            const auto s = schedule_info(p.router_schedule);
-            launch_gemm(generic::codec_of(w.router), false, Stage::Router, p.router_schedule, args,
-                        dim3(blocks(g.experts, s.rows_per_cta()), blocks(t, s.tokens_per_cta())),
-                        stream);
+            launch_wide_router(router, w, g, p, t, args, stream);
         }
     }
     // 3. Plan (with 2. selection in the same launch when it is short enough).
-    if (route_in_router) {
+    if (routed != nullptr) {
+        launch_plan(plan, stream);
+    } else if (route_in_router) {
         // Done by a CTA of the router's.
     } else if (t <= kPlanWarps) {
         launch_select_plan(select, plan, stream, pdl && router_simt);
@@ -1749,78 +1901,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_select(select, stream);
         launch_plan(plan, stream);
     }
-    // The expert offload's miss staging (moe_stage.cu): a short call's missed experts into VRAM.
-    bool cpu_merge                           = false;
-    const MoeWeights* prestage_next          = nullptr; // #1578: started at the call's end
-    const std::uint8_t* const* gate_up_table = w.gate_up_experts;
-    const std::uint8_t* const* down_table    = w.down_experts;
-    const std::uint8_t* const* up_table      = w.up_experts;
-    if (w.gate_up_experts != nullptr && w.staging != nullptr && w.call_tables != nullptr &&
-        w.stage_plan != nullptr) {
-        StageArgs s;
-        const bool whole = stage_layer(s, w, g.experts);
-        if (whole && w.staging_bytes >= s.slot_bytes && g.experts <= kStageMaxExperts) {
-            // Prestaging (#1578): a prefill-width call, outside a capture, takes the copies the
-            // previous layer started for it (and starts the next layer's at its end).
-            if (MoePrestage* pre = w.prestage; pre != nullptr) {
-                cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
-                CUDA_CHECK(cudaStreamIsCapturing(stream, &capture));
-                // The kernel warm-up records an eager call: its kernels are that call's.
-                const bool recording = KernelRecording::on(stream);
-                const bool wide      = (capture == cudaStreamCaptureStatusNone || recording) &&
-                                  a >= pre->min_assignments_per_expert * g.experts;
-                if (pre->pending != nullptr) {
-                    // Copies into the bank (this call's or, never taken, another layer's): no
-                    // staging writes it before they have landed.
-                    if (!pre->recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre->join, 0)); }
-                    if (wide && pre->pending == &w && pre->recorded == recording) {
-                        s.prestage         = pre->bank;
-                        s.prestage_slot_of = pre->slot_of;
-                    }
-                    pre->pending = nullptr;
-                }
-                if (wide && w.prestage_next != nullptr && w.prestage_next->fetch_box == nullptr) {
-                    prestage_next = w.prestage_next;
-                }
-            }
-            s.ids           = static_cast<const int*>(ws.ids.data);
-            s.assignments   = a;
-            for (int bank = 0; bank < s.planes / 3; ++bank) {
-                s.out[bank] = w.call_tables + static_cast<std::size_t>(3 * bank) * g.experts;
-            }
-            s.staging       = w.staging;
-            s.stats         = w.stage_stats;
-            s.plan          = w.stage_plan;
-            // Prestaged: a miss the bank lacks is read in place (bank 0, the staging, may be
-            // filling for the next layer).
-            s.staging_slots =
-                s.prestage != nullptr ? 0 : static_cast<int>(w.staging_bytes / s.slot_bytes);
-            if (w.fetch_box != nullptr) {
-                s.fetch        = w.fetch_box;
-                s.fetch_bounce = w.fetch_bounce;
-                s.fetch_state  = w.fetch_state;
-                s.layer        = w.cpu_layer; // the readers' layer id, as the CPU pool's
-            } else if (w.cpu_mailbox != nullptr && t <= host_moe::kMaxTokens) {
-                s.mailbox        = w.cpu_mailbox;
-                s.x_offset       = w.cpu_x_offset;
-                s.state          = w.cpu_state;
-                s.zero           = w.zero_expert;
-                s.pcie_share256  = w.pcie_share256;
-                s.cpu_min_misses = w.cpu_min_misses;
-                s.layer          = w.cpu_layer;
-                s.top_k          = c.top_k;
-                s.tokens         = t;
-                s.hidden         = g.hidden;
-                s.weights        = static_cast<const float*>(ws.weights.data);
-                s.x              = static_cast<const std::uint16_t*>(x.data);
-                cpu_merge        = true;
-            }
-            launch_stage(s, device_class().sms, pdl, stream);
-            gate_up_table = s.out[0];
-            down_table    = s.out[1];
-            up_table      = s.out[2];
-        }
-    }
+    // The experts of the call: staged with all of a tiled call's, or now.
+    const StagedCall staged = routed != nullptr
+                                  ? *routed->staged
+                                  : stage_call(w, c, g, x, ws.ids, ws.weights, t, pdl, stream);
     run_shared_late();
     // Reserve NT=1 for a one-token call. Its gate/up uses token zero
     // and its down projection has one slot per selected expert. Even a
@@ -1852,7 +1936,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         const bool second      = half == &w.up;
         GemmArgs args     = grouped;
         args.w                 = weight_args(bank);
-        args.expert_codes      = second ? up_table : gate_up_table;
+        args.expert_codes      = second ? staged.up : staged.gate_up;
         args.table_experts     = g.experts;
         args.x                 = gate_up_x;
         args.ldx               = g.input;
@@ -1930,7 +2014,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     {
         GemmArgs args      = grouped;
         args.w             = weight_args(w.down);
-        args.expert_codes  = down_table;
+        args.expert_codes  = staged.down;
         args.table_experts = g.experts;
         args.x             = ws.mid.data;
         args.ldx         = g.inter;
@@ -2004,30 +2088,53 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         launch_combine(combine_args(ws, g, c, epilogue, out, t, pdl && branch == nullptr), stream);
     }
     // 7. The CPU experts' sums (ops/host_moe), once the pool has answered.
-    if (cpu_merge) {
+    if (staged.cpu_merge) {
         launch_cpu_merge(w.cpu_mailbox, w.cpu_y_offset, w.cpu_state,
                          static_cast<std::uint16_t*>(out.data), t, g.hidden, stream);
     }
-    // 8. Prestaging (#1578): the next layer's misses into the bank, now free (this call's expert
-    // stages are before the fork on the stream), on the copy stream beside its attention.
-    if (prestage_next != nullptr) {
-        MoePrestage& pre    = *w.prestage;
-        const MoeWeights& n = *prestage_next;
-        StageArgs p;
-        (void)stage_layer(p, n, g.experts);
-        p.staging       = pre.bank;
-        p.plan          = pre.plan;
-        p.staging_slots = static_cast<int>(pre.slot_bytes * pre.slots / p.slot_bytes);
-        CUDA_CHECK(cudaEventRecord(pre.fork, stream));
-        CUDA_CHECK(cudaStreamWaitEvent(pre.stream, pre.fork, 0));
-        launch_prestage(p, pre.slot_of, std::max(4, device_class().sms / 8), pre.stream);
-        CUDA_CHECK(cudaEventRecord(pre.join, pre.stream));
-        pre.pending  = &n;
-        pre.recorded = KernelRecording::on(stream);
-        // A recording ends only with the copy stream joined, and a prompt's chunk may end before
-        // the next layer's call.
-        if (pre.recorded) { CUDA_CHECK(cudaStreamWaitEvent(stream, pre.join, 0)); }
+    // 8. A tiled call's next layer waits for its last tile.
+    if (routed == nullptr && staged.prestage_next != nullptr) {
+        start_prestage(w, *staged.prestage_next, g, stream);
     }
+}
+
+// A wide call of offloaded experts (kMoeOffloadTile): every token routed, all their missed experts
+// copied once, and the experts computed over tiles of the tokens, whose workspace is a tile's.
+void run_tiles(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
+               Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
+               const Tensor* router_input, const std::function<MoePlan(std::int32_t)>& plan_of) {
+    const Geometry g        = validate(w, c);
+    const std::int32_t t    = x.ne[1];
+    const bool pdl          = device_class().features.pdl && c.pdl;
+    auto scope              = workspace.scope();
+    Tensor ids              = workspace.alloc(DType::I32, {c.top_k, t});
+    Tensor weights          = workspace.alloc(DType::FP32, {c.top_k, t});
+    const std::int32_t tile = moe_offload_tile(t);
+    {
+        auto routing  = workspace.scope();
+        Tensor logits = workspace.alloc(DType::FP32, {g.experts, tile});
+        for (std::int32_t at = 0; at < t; at += tile) {
+            const std::int32_t n = std::min(tile, t - at);
+            const MoePlan p      = plan_of(n);
+            const Tensor seen    = (router_input != nullptr ? *router_input : x).slice(1, at, n);
+            auto* const values   = static_cast<float*>(logits.data);
+            launch_wide_router(router_kernel(w, g, p, n), w, g, p, n,
+                               router_args(w, g, seen.data, n, values, pdl), stream);
+            launch_select(select_args(w, c, g, n, values,
+                                      static_cast<int*>(ids.slice(1, at, n).data),
+                                      static_cast<float*>(weights.slice(1, at, n).data)),
+                          stream);
+        }
+    }
+    const StagedCall staged = stage_call(w, c, g, x, ids, weights, t, pdl, stream);
+    for (std::int32_t at = 0; at < t; at += tile) {
+        const std::int32_t n = std::min(tile, t - at);
+        const RoutedTokens routed{ids.slice(1, at, n), weights.slice(1, at, n), &staged};
+        Tensor part = out.slice(1, at, n);
+        run(x.slice(1, at, n), w, c, epilogue, part, workspace, stream, plan_of(n), nullptr,
+            &routed);
+    }
+    if (staged.prestage_next != nullptr) { start_prestage(w, *staged.prestage_next, g, stream); }
 }
 
 } // namespace
@@ -2149,6 +2256,15 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
          const Tensor* router_input) {
     const std::int32_t t = x.ne[1];
+    if (w.offloaded && t > kMoeOffloadTile) {
+        detail::moe::run_tiles(
+            x, w, c, epilogue, out, workspace, stream, router_input, [&](std::int32_t n) {
+                detail::moe::record_plan(w, c, n, prefill_routes_active());
+                return detail::moe::select_plan(w, c, n, prefill_routes_active());
+            });
+        WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
+        return;
+    }
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
     detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);

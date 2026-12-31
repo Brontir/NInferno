@@ -173,6 +173,13 @@ struct PlanSourceFacts {
 // options.artifact_path on options.device at its free memory now, with options.host_table as
 // placed. Throws std::runtime_error where Auto cannot be sized (no artifact, no card facts).
 [[nodiscard]] std::uint32_t plan_expert_cache(const EngineOptions& options);
+// Under expert offload with a cache of a given size (ExpertOffload::Fixed, as Auto is once it is
+// sized), the prefill chunk a start of one request reads prompts at (DECISIONS 339): each prefill
+// call copies the experts the cache lacks once, whatever its width. options.prefill_chunk, or the
+// widest doubling of it, to kPlanWidestOffloadChunk or the whole context in one call, that costs
+// the start nothing else (runtime::plan_width_holds). An explicit chunk stays, and so does that of
+// a server for several requests, whose decode a wider call would hold up (#1483).
+[[nodiscard]] std::uint32_t plan_expert_chunk(const EngineOptions& options);
 // Under expert offload, the routed layers the host cannot pin (DryRunPlan::expert_file_layers,
 // #1574): 0 without offload, without the artifact's facts or where every bank pins.
 [[nodiscard]] std::uint32_t plan_expert_file_layers(const EngineOptions& options);
