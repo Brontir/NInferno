@@ -1548,6 +1548,11 @@ void launch_wide_router(MoeRouterKernel router, const MoeWeights& w, const Geome
                               stream);
         return;
     }
+    if (p.router_schedule == kPrefillSchedule &&
+        generic::codec_of(w.router) == generic::WeightCodec::Bf16 &&
+        launch_router_staged(args, stream)) {
+        return;
+    }
     const int tile      = router_tile(g, p.router_schedule, t);
     const auto schedule = schedule_info(tile);
     launch_gemm(

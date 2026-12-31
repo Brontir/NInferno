@@ -913,6 +913,10 @@ static_assert(arena_tickets::kMoeCombine + kCombineTickets <= arena_tickets::kMo
 void launch_router_simt(const GemmArgs& args, cudaStream_t stream,
                         const SelectArgs* select = nullptr, const PlanArgs* plan = nullptr);
 
+// The BF16 router of a wide call whose plan sums K in one order (kPrefillSchedule): the register
+// MMA's bytes with x staged in shared memory. False: not a call for it, nothing launched.
+[[nodiscard]] bool launch_router_staged(const GemmArgs& args, cudaStream_t stream);
+
 // The caller's BF16 [E, T] logits as FP32 (MoeConfig::router_input_logits), and the R8 activations
 // the router quantizes beside its own work where the gate/up needs them.
 void launch_projected_router(const GemmArgs& args, cudaStream_t stream);
