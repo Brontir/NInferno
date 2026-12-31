@@ -361,6 +361,30 @@ int main() {
                     sp::profile_for_target({&two}, qwen, &gpu).overall.config.mode == sp::Mode::Mtp,
                 "the choice between drafters counts the side drafts");
 
+            // A drafter that is the better one in thinking alone drafts where the chats think (as
+            // much as its family's do), the other where they do not (DECISIONS 346).
+            auto split = two;
+            for (auto& m : split.tune.measurements) {
+                if (m.config.mode != sp::Mode::DFlash) { continue; }
+                const double scale = m.family == "thinking" ? 1.2 : 0.9;
+                m.tokens           = std::llround(double(m.tokens) * scale);
+                m.accepted         = m.tokens - m.rounds;
+            }
+            const auto at_share = [&](bool thinks) {
+                sp::GpuKey card = exact;
+                card.thinks     = thinks;
+                return sp::pair_choice({split}, split.target, "qwen3_5", {"mtp", "dflash"},
+                                       split.target_bits, {}, {}, "", &card);
+            };
+            const auto thinking = at_share(true), quiet = at_share(false);
+            expect(thinking && quiet &&
+                       thinking->profile.overall.config.mode == sp::Mode::DFlash &&
+                       quiet->profile.overall.config.mode == sp::Mode::Mtp,
+                   "a start's drafter follows how much of its chats is thinking");
+            expect(thinking->source.find(" % thinking (measured on ") != std::string::npos &&
+                       quiet->source.find("chats do not think here") != std::string::npos,
+                   "a start's line says the share: " + thinking->source + " / " + quiet->source);
+
             // A model nobody measured: one card's records are its group where its own rounds are
             // priced, two cards' or more where they are not.
             const std::vector<sp::MeasuredPair> one = {mtp};
@@ -391,6 +415,19 @@ int main() {
                    none.find("no price of its matrices on this card") != std::string::npos,
                "no price of the matrices: the lab card's rounds: " + none);
         sp::set_linear_price({});
+    }
+    // The thinking section weighs its part of the tokens, the others keep their proportions.
+    {
+        const double rest =
+            sp::section_weight("code") + sp::section_weight("math") + sp::section_weight("prose");
+        for (const double share : {sp::kCorpusThinking, 0.5, 0.65}) {
+            const double thinking = sp::section_weight("thinking", share);
+            expect(std::abs(thinking / (thinking + rest) - share) < 1e-9,
+                   "the thinking section weighs its share of the tokens");
+        }
+        expect(sp::section_weight("code", 0.65) == sp::section_weight("code") &&
+                   sp::section_weight("thinking", 0) < 1e-6,
+               "the other sections keep their weights");
     }
     // The identity of weights: sorted digests, so the listing's order does not matter.
     expect(sp::weights_identity({"bb", "aa"}) == "aa,bb", "weights identity is order-free");
