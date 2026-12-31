@@ -14375,19 +14375,19 @@ These rates count the tokens a server inserts where the thinking reaches its lim
 
 **What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
 
-## 338. The step exam's cells are timed again with one build, each says its age, and the step's price is fitted to them (31.12, 1,144 cells on nine boards, 4,320 raced calls)
+## 338. The step exam's cells are timed again with one build, each says its age, and the step's price is fitted to them (31.12, 1,189 cells on nine boards, 4,320 raced calls)
 
 **Question.** The price of a decode step is fitted and judged on measured cells (193). They were of 24 and 25 December, and the kernels, the output head and the passes changed on the days after. Does the law still answer for the engine that is served?
 
 **A sample first.** Twelve rows on six boards, a mixture and a dense model each, drawn before any was timed. 8 of 36 cells were off by more than 5 %, all of them faster, by up to 15 %. And unevenly: Gemma 4 26B's rounds on an RTX 4090 took 9 to 10 % less, its plain step the same. That difference is what a choice between drafts and plain decode reads.
 
 **The cells.**
-- The rows of `tunes.json` and `steady.json` are timed again with one build, a5df14ed1, the way they were made. Two rows keep their old cells and say so: Muse Glimmer 1.5 Q4_K on the RTX 5090, whose weights are on another board, and UD-IQ3_XXS on the RTX 4070 Ti SUPER. Two rows more, Gemma 4 12B on the RTX 4070 Ti SUPER, are being timed.
+- The rows of `tunes.json` and `steady.json` are timed again with one build, a5df14ed1, the way they were made. One row keeps its old cells and says so: Muse Glimmer 1.5 Q4_K on the RTX 5090, whose weights are on another board.
 - `start_rounds.json` is gone, with its bounds. A start no longer times rounds, so those 20 rows could not be taken again. Steady cells of the same models, boards and modes stand in their place, under the bounds the steady cells have.
 - Every row says its `build`, `date` and `driver`. The exam refuses one that does not, and prints the oldest.
 - `tools/audit/cells_due.py` names the rows with commits to a kernel or the decode step since, or timed under another driver, and draws six for a release by its version's name (release.md, step 1).
 
-864 of the cells were there before. Nothing got slower: they moved by -20 to +1 %, -2.7 % in the median, 198 of them by more than 5 %. Qwen4 35B moved most (-9.2 % in the median), Qwen3.6 35B by 5, Qwen3.8 27B by 3.4, gpt-oss by 1.2.
+869 of the cells were there before. Nothing got slower: they moved by -20 to +1 %, -2.7 % in the median, 198 of them by more than 5 %. Qwen4 35B moved most (-9.2 % in the median), Qwen3.6 35B by 5, Qwen3.8 27B by 3.4, gpt-oss by 1.2.
 
 **What they say of the law.** Bounds untouched:
 
