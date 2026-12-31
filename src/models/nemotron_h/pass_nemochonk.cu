@@ -514,6 +514,7 @@ std::size_t nemochonk_workspace_bytes(const Model& model, std::int32_t tokens) {
             }
             projection(layer.gdp->out_proj);
         }
+        if (layer.attention) { projection(layer.attention->output); }
         if (layer.mlp) {
             projection(layer.mlp->up);
             projection(layer.mlp->down);
@@ -945,11 +946,10 @@ Tensor forward_nemochonk(const Pass& pass, const Model& model, DeviceArena& work
             if (layer.kind == Block::Gdp) {
                 gdp_block(work, c, layer, in, state, u, device);
             } else {
-                cudaMemsetAsync(u.data, 0, static_cast<std::size_t>(h) * t * 2, s);
                 attention_block(work, c, *layer.attention, in, pos, state.attention[layer.index],
                                 state.batch, envelope, u, s,
                                 layer.indexer ? &*layer.indexer : nullptr,
-                                state.index.empty() ? nullptr : &state.index[layer.index]);
+                                state.index.empty() ? nullptr : &state.index[layer.index], true);
             }
             pending   = &layer.mixer_port;
             pending_u = &u;

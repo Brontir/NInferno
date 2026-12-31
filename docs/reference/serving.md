@@ -347,8 +347,15 @@ external entry replaced entirely is not).
 - A GPU class nobody tuned runs the `*` profile, taken from one tuned class. Its portable choices
   are the shallowest configuration within 2% of the best over the tuning corpus (a deep draft's win
   depends most on the GPU's cost of verifying it).
-- Every choice is judged over the whole corpus mix with equal weight per section, never per prompt
-  type.
+- Every choice is judged over the whole corpus mix, never per prompt type: code, mathematics and
+  prose keep their proportions, and thinking counts for as much of the tokens as it takes in the
+  model's chats, 37 % for gpt-oss and 62 to 78 % for the other models that think by default
+  (DECISIONS 346). It counts for nothing where the model's template does not think by default
+  (Gemma 4) or the server runs with `--no-thinking`. The startup log and `--plan` name the share:
+  `chats taken to be 65 % thinking (measured on ...)`.
+- The server cannot know at its start that every client will switch thinking off in its requests.
+  If yours do, start it with `--no-thinking`: the drafter and its depth are then chosen for answers
+  alone. A request may still ask for thinking.
 - The server loads the drafter of the profile's default for its thinking default, with that
   choice's proposal head. It captures CUDA graphs for every depth the profile's choices use with
   that drafter.
