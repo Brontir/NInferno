@@ -676,7 +676,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // stood for a third of a prompt's call on the reads of the next tile. So they ask for its
     // chunks before they work on the tile in hand (stage: into `ahead`), and store them once every
     // warp is done with the plane (land). A plane at a time: 32 registers a thread.
-    constexpr bool Ahead = Volta && !Partial && !Fp8;
+    constexpr bool Ahead = (Volta || kStagedF16) && !Partial && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
     // Where the four values of a row lie that begin at a dim: the fours of a row change places by
     // the row, so that the 16 rows a warp reads of the keys, and the four rows by four fours it
@@ -707,9 +707,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 const uint4 v   = ahead[i];
                 const uint2 a   = make_uint2(f16_of(v.x), f16_of(v.y));
                 const uint2 b   = make_uint2(f16_of(v.z), f16_of(v.w));
-                const int swap  = four_of(row) & 1; // four_of(row) ^ (2 * col), its pair in order
-                store_vec(dst + row * D + ((((2 * col) ^ four_of(row)) & ~1) << 2),
-                          swap ? make_uint4(b.x, b.y, a.x, a.y) : make_uint4(a.x, a.y, b.x, b.y));
+                if constexpr (Volta) {
+                    const int swap  = four_of(row) & 1; // four_of(row) ^ (2 * col), its pair in order
+                    store_vec(dst + row * D + ((((2 * col) ^ four_of(row)) & ~1) << 2),
+                              swap ? make_uint4(b.x, b.y, a.x, a.y) : make_uint4(a.x, a.y, b.x, b.y));
+                } else {
+                    store_vec(dst + row * D + ((col ^ (row & 7)) << 3), make_uint4(a.x, a.y, b.x, b.y));
+                }
             }
         }
     };
