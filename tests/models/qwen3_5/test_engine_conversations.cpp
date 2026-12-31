@@ -128,8 +128,8 @@ ninferno::EngineOptions small_server(std::uint32_t lanes, std::uint32_t states,
 class Server {
 public:
     explicit Server(std::string name, ninferno::EngineOptions options,
-                    std::uint32_t answer = kAnswer)
-        : name_(std::move(name)), answer_(answer), engine_(std::move(options)) {}
+                    std::uint32_t answer = kAnswer, std::int32_t state_dim = 8)
+        : name_(std::move(name)), answer_(answer), engine_(std::move(options), state_dim) {}
 
     // Asks the chat's last question; `known` tokens of its prompt at least need no computing.
     void ask(Chat& chat, std::uint32_t known, const char* what) {
@@ -202,8 +202,8 @@ private:
 constexpr std::initializer_list<std::uint32_t> kQuestions = {400, 120, 40,  300, 60,  900,
                                                              45,  80,  200, 35,  150, 60};
 
-std::string with(const char* name, bool keyed) {
-    return std::string(name) + (keyed ? " with a session key" : " without a session key");
+std::string with(const std::string& name, bool keyed) {
+    return name + (keyed ? " with a session key" : " without a session key");
 }
 
 // Twelve turns, some asked again and some edited: each goes on from the nearest point there was.
@@ -419,6 +419,114 @@ void test_copied_while_idle(bool keyed) {
                                  std::to_string(stats.state_d2h_count) +
                                  " states copied to Host were waited for");
     }
+}
+
+// One person whose chat outgrows what a server keeps, its states or its places for shared prefixes.
+// A turn gives up one end of a turn, not every one there is (#2307) and not the newest, and those
+// that are left lie further apart the older they are. So the question `back` turns ago can be put
+// in other words, and what is read again is a share of the turns after it.
+void long_chat(bool keyed, std::uint32_t lanes, std::uint32_t states, std::uint32_t prefixes,
+               std::uint32_t back) {
+    constexpr std::uint32_t kTurns = 45, kTurn = 300;
+    ninferno::EngineOptions options           = small_server(lanes, 2, states - 2);
+    options.context_cache.max_shared_prefixes = prefixes;
+    Server server(with("a long chat", keyed), options, 8);
+    Chat chat{.id = 1, .keyed = keyed};
+    std::uint32_t kept = 0;
+    for (std::uint32_t turn = 1; turn <= kTurns; ++turn) {
+        chat.question_of(100 + turn);
+        (void)server.computed(chat, "a turn");
+        const ninferno::RuntimeStats stats = server.stats();
+        const std::uint32_t now =
+            stats.device_state_occupied_slots + stats.host_state_occupied_slots;
+        if (now + 2U < kept) {
+            throw std::runtime_error(with("a long chat", keyed) + ": turn " + std::to_string(turn) +
+                                     " leaves " + std::to_string(now) + " states of " +
+                                     std::to_string(kept));
+        }
+        kept = std::max(kept, now);
+    }
+    chat.texts.resize(chat.texts.size() - 2U * back);
+    chat.other_question_of(80);
+    const std::uint32_t computed = server.computed(chat, "an earlier question in other words");
+    if (computed > kTurn * (1U + back / 3U)) {
+        throw std::runtime_error(with("a long chat", keyed) + ": the question " +
+                                 std::to_string(back) + " turns back computes " +
+                                 std::to_string(computed) + " of " + std::to_string(chat.prompt) +
+                                 " tokens");
+    }
+}
+
+void test_long_chat(bool keyed) {
+    for (const std::uint32_t back : {6U, 30U}) {
+        long_chat(keyed, 1, 10, 20, back);
+        long_chat(keyed, 1, 20, 20, back);
+        long_chat(keyed, 4, 26, 32, back);
+        long_chat(keyed, 4, 10, 9, back);
+    }
+}
+
+// The same person goes back three questions every five turns, and on from there or on from where
+// they were: at most two turns are read again. A named session keeps the branches it has left, as
+// conversations that may come back, and those fill the server.
+void edits_in_a_long_chat(bool goes_on) {
+    constexpr std::uint32_t kTurn             = 300;
+    ninferno::EngineOptions options           = small_server(1, 2, goes_on ? 8 : 18);
+    options.context_cache.max_shared_prefixes = 20;
+    const std::string name = goes_on ? "edits in a long chat" : "questions aside in a long chat";
+    Server server(name, options, 8);
+    Chat chat{.id = 1};
+    const auto at_most = [&](Chat& asked, std::uint32_t most, std::uint32_t turn) {
+        const std::uint32_t computed = server.computed(asked, "a turn");
+        if (turn > 1 && computed > most) {
+            throw std::runtime_error(name + ": at turn " + std::to_string(turn) + " one computes " +
+                                     std::to_string(computed) + " of " +
+                                     std::to_string(asked.prompt) + " tokens");
+        }
+    };
+    for (std::uint32_t turn = 1; turn <= 60; ++turn) {
+        chat.question_of(100 + turn);
+        at_most(chat, kTurn, turn);
+        if (turn < 10 || turn % 5 != 0) { continue; }
+        Chat edited = chat;
+        edited.texts.resize(edited.texts.size() - 6U);
+        edited.other_question_of(80);
+        at_most(edited, 2U * kTurn, turn);
+        if (goes_on) { chat = edited; }
+    }
+}
+
+void test_edits_in_a_long_chat(bool keyed) {
+    if (keyed) { return; }
+    edits_in_a_long_chat(true);
+    edits_in_a_long_chat(false);
+}
+
+// One person is silent while another asks a last question again and again in other words, for so
+// long that what the silent one's state is expected to save has fallen below a copy of it. It is
+// the oldest state there is, and is still kept before the ends that nobody asks for, which take
+// every place many times over.
+void test_silent_beside_another(bool keyed) {
+    if (keyed) { return; } // as above: a branch that a named session has left may come back
+    ninferno::EngineOptions options           = small_server(1, 2, 8);
+    options.context_cache.max_shared_prefixes = 20;
+    Server server("silent beside another", options, 8, 4096);
+    Chat silent{.id = 1}, busy{.id = 2};
+    for (const std::uint32_t tokens : {90U, 60U}) {
+        silent.question_of(tokens);
+        (void)server.computed(silent, "a turn of the silent one");
+    }
+    const std::uint32_t known = silent.question;
+    for (std::uint32_t turn = 0; turn < 1500; ++turn) {
+        if (busy.texts.size() < 5U) {
+            busy.question_of(100);
+        } else {
+            busy.other_question_of(100);
+        }
+        (void)server.computed(busy, "a question of the busy one");
+    }
+    silent.question_of(70);
+    server.ask(silent, known, "the silent one's next turn");
 }
 
 // The same with states of 256 MiB, no pause and texts that go on from their answers: a request
@@ -651,6 +759,9 @@ int main() {
     test(test_page_on_the_host);
     test(test_copied_ahead);
     test(test_copied_while_idle);
+    test(test_long_chat);
+    test(test_edits_in_a_long_chat);
+    test(test_silent_beside_another);
     test(test_displaced_while_it_copies);
     test(test_mark_on_the_anchor);
     test(test_closed_in_a_capture);

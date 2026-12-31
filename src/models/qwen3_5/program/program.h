@@ -1066,6 +1066,8 @@ public:
     [[nodiscard]] bool isolated_request_feasible(const RequestBasePlan& base) const noexcept;
     [[nodiscard]] runtime::ProgramResourceRevision resource_revision() const noexcept;
     [[nodiscard]] PhysicalUsageSnapshot physical_usage() const noexcept;
+    // The copy of one StateImage between the Device and Host.
+    [[nodiscard]] TransferWork state_copy_work() const noexcept;
     // The model's expert offload cache counters into `out` (RuntimeStats::expert_cache_*).
     void report_expert_cache(RuntimeStats& out) const noexcept;
     // The companions that gave up into `out` (RuntimeStats::weight_walk_*).

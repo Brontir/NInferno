@@ -14006,6 +14006,80 @@ some 8 % here: the RTX 4090's 165 against 151 at 4,000 MiB came out as 136 again
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
 
+## 331. The end of an old turn costs at least a copy to give up, except the one that is missed least (31.12, #2307)
+
+**Question.** One person, a long chat, all places for states taken. On a server of one lane a turn then gave up every earlier checkpoint of the chat at once, eight or nine of them. With four lanes one went at a time, the newest. Either way a question edited a few turns back was read from far below it, or from the first token.
+
+**Cause.** Nobody is expected to ask for the end of an old turn, so the planner priced it at 0. Three things followed:
+
+- The oldest ends are on Host by then and the newest is still on the card. Giving up the newest frees an image at once, giving up the oldest costs a copy as well. Between two losses of 0 the copy decided, for the newest, or for all of them.
+- A capture's search begins with the plan that gives everything up and may spend a twentieth of that plan's price on looking for a better one. A capture has no prompt left to read, so the price was 0, and so was the budget.
+- The end of a prompt that the engine itself proposes may only use spare states. A full server therefore kept no new end at all, until a turn gave up nine and made room.
+
+**Answer.**
+
+- To give up an owner's state costs, beside the requests expected to ask for it, nothing for the one that is missed least and between one and two copies of a state for the others, the one missed most the most (`giving_up`). So one goes and one moves to Host, as at every turn before the places were full.
+- How much the end of a turn is missed: the tokens that are read again without it, down to the state below it, times the share of the edits that fall between it and the state above, times the turns the chat is expected to have among the next 32 requests. An edit twice as far back is taken to be half as likely. So the states a chat keeps lie further apart the older they are. What several chats begin with is missed by the sum over the chats above it: their edits before the first state of their own, times its whole length.
+- What a chat has left (no beginning of its last prompt) goes first, except the turn just before that prompt: after a question aside the chat goes on from there. The state of a conversation that may come back and a prefix that several have asked for go last.
+- A chat that is asked something aside and then goes on leaves that side branch too. Only the branch it was edited away from was counted as left; the others stood as conversations of their own and filled the places.
+- While a search has only the last resort, it gets the window of 5 000 units an unknown forecast gets, within the boundary's allowance.
+- An end the engine proposes may take the state of an earlier one that never served anybody and is worth nothing, as it could take its slot (#462), or that of a branch its chat has left.
+
+Prompt tokens computed by the engine over a model that is nothing but its state, before and now, without session keys. One edit: at the end of a chat of 17 to 45 turns, the mean of five. Edits: 60 turns, three questions back every five turns; beside the chat the count holds its turns as well. Four people: three streams of 130 requests in no order, some of them edits:
+
+| lanes, states on the card + Host | one edit, 3 back | one edit, 6 back | edits, and on from there | edits beside the chat | four people |
+|---|---:|---:|---:|---:|---:|
+| 1, 2 + 8 | 691 → **362** | 4,462 → **364** | 35,614 → **2,432** | 22,536 → **17,222** | 119,471 → 119,285 |
+| 1, 2 + 18 | 1,615 → **183** | 2,156 → **183** | 17,283 → **2,013** | 19,679 → **15,087** | 115,023 → 115,254 |
+| 4, 2 + 24 | 1,297 → **183** | 1,164 → **183** | 11,176 → **2,013** | 22,177 → **15,087** | 111,916 → 110,033 |
+| 4, 8 + 8 | 1,615 → **183** | 2,156 → **183** | 17,283 → **2,013** | 23,362 → **15,510** | 115,412 → 114,690 |
+
+The copy is the constant because a copy is what the wrong choice saves: the newest state needs none, so it stays only while it costs one more than those before it. The planner has its time already, from the machine's transfer rate and the size of the model's state. The slope from the state missed least to the one missed most is one more copy. With an eighth of that, 2 + 8 places read 10,897 tokens where the table has 2,432. With eight times as much the small server gains a little (2,013) and eight people on four lanes read 2 % more.
+
+Without states on Host nothing changes, and eight and sixteen people read the same tokens to 0.3 %.
+
+Served, one person, 60 turns, every five turns a question three back asked in other words; the time to that answer's first token, mean and worst of eleven:
+
+| | places on Host | goes on from the edit, before | now | goes on where the chat was, before | now |
+|---|---|---:|---:|---:|---:|
+| Qwen3.5 9B Q4_K_M, RTX 2080 Ti, one lane | 8 | 1,429 / 2,163 ms | **82 / 201 ms** | | |
+| | the server's own choice | 693 / 2,027 ms | **71 / 74 ms** | 377 / 743 ms | **78 / 87 ms** |
+| the same, four lanes | the server's own choice | 161 / 1,114 ms | **76 / 161 ms** | 432 / 723 ms | **128 / 678 ms** |
+| Qwen3.8 27B UD-Q4_K_XL, RTX 4090, one lane | 8 | 98 / 137 ms | **59 / 62 ms** | | |
+| | the server's own choice (18) | 72 / 138 ms | **59 / 63 ms** | 309 / 414 ms | **66 / 118 ms** |
+| the same, four lanes | the server's own choice (24) | 68 / 126 ms | **58 / 59 ms** | 290 / 435 ms | **73 / 78 ms** |
+
+The turns between the edits take as long as before.
+
+Eight people on four lanes of the RTX 4090, Qwen3.8 27B UD-Q4_K_XL, the server's own choice of places (2 + 24), a system prompt of 900 tokens, turns of 250, one in four followed by an edit. Four requests at a time, the next four when all have their answers: with that every start of one binary computes the same number of tokens. Left alone, starts of one binary differ by up to 20 %.
+
+| turns, edits | prompt tokens computed | the mean first token |
+|---|---:|---:|
+| 10, one question back | 26,275 → **20,225** | 314 → **273 ms** |
+| the same, other edits | 27,627 → **23,373** | 322 → **296 ms** |
+| 10, two back | 22,978 → **21,814** | 296 → **287 ms** |
+| the same, other edits | 28,755 → **24,496** | 329 → **305 ms** |
+| 10, one to three back | 24,121 → **21,407** | 308 → **282 ms** |
+| the same, other edits | 28,556 → **23,406** | 333 → **300 ms** |
+| 24, two back | 69,051 → 69,026 | 336 → 332 ms |
+| the same, other edits | 76,242 → **71,286** | 353 → **341 ms** |
+| the same, others again | 64,529 → **60,333** | 313 → **305 ms** |
+| 24, one to three back | 77,780 → **75,005** | 358 → **347 ms** |
+| 40 chats of three turns, no edits | 26,360 → 26,360 | 249 → 251 ms |
+
+**Not taken.**
+
+- The share of edits, one in sixteen for each question back, as the price: from the third question on it is below a copy, and the newest would go as before.
+- A last resort that any other plan replaces, and victims offered oldest first, without a price: the copy still decided.
+- The oldest first, by the request that left it. One person's edits were as good, but eight people on 28 places kept two ends each, and an edit two questions back read everything behind the system prompt in 12 of 14 cases, where the old engine did in 9 or 10.
+- The price for shared prefixes alone: they then outlived the branch a chat had just left, and a turn that came back to it read 1,200 tokens (389 ms on an RTX 4090). The price of the newest for every private state: branches left long ago outlived the ends of the chat (33,029 tokens where it is 2,013 now).
+
+**What else spends a share of a price.** Nothing else in `src/`. The two other uses of `economic_planning_units` are right at 0: an admission that fits as it is gives nothing up, and a search under way has had its window.
+
+**Left.** A named session keeps the branches it has left as conversations that may come back. After some edits they fill a small server, and an edit reads the chat from its beginning, as it did. In `ninferno-serve` only a router's hold names a session.
+
+**What would reverse it.** A load where the copies hold the lanes, or a count of edits that shows nobody goes back further than one question.
+
 ## 332. A copy round pays by its price: the tokens its copies promise against the time of the wider round (#2314, 31.12, servers on four boards)
 
 **Question.** A round whose rows copy from their context verifies 15 drafts a row in place of two to five. Gemma 4 26B UD-IQ2_XXS on an RTX 3060, two requests, served 141.1 tokens a second a request without copies and 133.0 with them. When does the wider round pay?
@@ -14049,3 +14123,46 @@ The rule asks for about 9 extra tokens on the first and 5 on the second, where 2
 **Not touched.** The rule for one request's copy alone, up to 63 drafts (`copy_alone_pays`), has a fixed factor too. A rule by the price was worth under 0.5 % there when it was fitted.
 
 **What would reverse it.** A board where a copy round takes another multiple of the own round than its price says, by more than a third.
+
+## 334. One request's drafter is the one of least time over the mix of the sections, not over its thinking alone (31.12, ten served cells, 1,120 plans)
+
+**Question.** Where a model has two drafters, a start for one request took the one that is fastest over the corpus's thinking section, for a default start thinks (#2269). That section is a few hundred tokens of one text. Several requests are ranked over the whole mix (117). Which of the two finds the drafter that serves chats faster?
+
+**Decision.** The whole mix, at one request as at several: `product::load_price`, each section with its weight (`section_weight`). A default still has to gain in every section. The depths of several requests follow the same mix (330). The weights stay as they are.
+
+**Ten cells served,** one request, thinking on, sampled chats of 384 tokens, two or more servers a side:
+
+| | faster by | the thinking section picks | the mix picks |
+|---|---|---|---|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | MTP, 10 % | **DFlash** | MTP |
+| the same, RTX 4090 | MTP, 4 % | **DFlash** | MTP |
+| the same, RTX 5090 and 3090 | MTP, 12 and 11 % | MTP | MTP |
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti | MTP, 5 % | **DFlash** | MTP |
+| Qwen3.5 4B Q4_K_M, RTX 3060 | MTP, 3 % | **DFlash** | MTP |
+| Qwen3.8 27B UD-IQ2_XXS, RTX 5090 and 3090 | DFlash2, 14 % | DFlash2 | DFlash2 |
+| Qwen4 35B UD-IQ3_XXS, RTX 5090 and 3090 | level | MTP | MTP |
+
+The mix finds the faster one in all eight that have one, the thinking section in four. With decision 320's price the thinking section turns Qwen4 on the RTX 5090 to DFlash2 with seven drafts too, which loses 2.6 %.
+
+**The moved starts themselves,** six drawn before any was served: master against this rule, one request always in flight, 24 prompts of six kinds, thinking on, answers of 256 tokens, two servers a side in the order A B B A:
+
+| | sampled | greedy |
+|---|---:|---:|
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4070 Ti SUPER | 421.8 → 468.4 tok/s, +11.0 % | 443.7 → 483.8, +9.0 % |
+| Qwen3.5 4B Q4_K_M, RTX 5070 Ti | 632.0 → 678.6, +7.4 % | 718.0 → 699.2, -2.6 % |
+| Qwen3.5 9B Q4_K_M, RTX 3090 | 367.3 → 381.1, +3.8 % | 421.8 → 396.0, -6.1 % |
+| Qwen3.5 4B Q4_K_M, RTX 3060 | 261.3 → 270.8, +3.6 % | 291.0 → 280.3, -3.7 % |
+| Qwen3.5 9B Q4_K_M, RTX 4070 Ti | 242.3 → 248.2, +2.4 % | 276.1 → 259.8, -5.9 % |
+| Qwen3.6 35B UD-IQ3_XXS, RTX 4090 | 599.9 → 661.1, +10.2 % | 645.1 → 678.5, +5.2 % |
+
+These rates count the tokens a server inserts where the thinking reaches its limit, 25 an answer, which nobody decodes (#2329). They are in 87 to 100 % of the answers of both sides, so they lift both. Without them the 9B's gain on the RTX 3090 is 3.2 %; the other five move by 0.3 points at most.
+
+**What it costs.** At temperature 0 DFlash is the faster drafter for 9B and 4B: the moved starts lose 3 to 6 % there. On twelve other questions with longer answers the loss was larger, 12 % (9B, RTX 4070 Ti) and 11 % (4B, RTX 3060). The mix has no greedy share, because a request that names no temperature samples with all our main models, and chat clients rarely send 0. Benchmarks and some coding agents do: for them `--spec dflash` is the better start of these two models. How many requests are greedy has not been counted (#2269).
+
+**Why 117 had it the other way.** It left one request to the thinking section because DFlash served 9B faster on the RTX 3090, 330 tok/s against 312. Those chats were greedy.
+
+**The plans.** 28 ways to ask for a model, ten boards, one, two, four and eight requests: 29 of 1,120 move, all at one request, all from DFlash or DFlash2 to MTP: Qwen3.5 4B and 9B on most boards, 35B MTP on two, its NVFP4 on the RTX 5090, and Qwen3.8 27B's own pick of a file on the RTX 4090.
+
+**With 320 beside it,** Qwen4 35B UD-IQ3_XXS on the RTX 5090 at one request, the start that 320 alone turned to DFlash2 and made 2.6 % slower: MTP by the mix, 637.2 and 637.3 tok/s for DFlash2's 631.8 and 632.5. Against master a small loss is likely: 660.9 for 665.3 tok/s on 24 other prompts, chat by chat -0.8 ± 0.6 %, sampled and greedy alike. It comes from the depth, four drafts for three: pinned, on one build, -0.8 ± 1.1 % sampled and -1.1 ± 1.6 % greedy. The build is not slower: without n-gram copies, at the same depth, both make 639.3 tok/s sampled, and 676.7 and 676.5 greedy.
+
+**What would reverse it.** A count of real requests: how many sample, and how many of their tokens think (#2269).
