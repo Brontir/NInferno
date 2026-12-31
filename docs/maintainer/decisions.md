@@ -14738,11 +14738,16 @@ so it takes INT8, its default, and asks others only where INT8 lacks room. The s
 
 **Cause.** Mostly the plan. The server's pool rule turns such a drafter back since #1597 where its pool holds one request at a time; the plan did not enter the rule with an automatic context, and left out that the context is below the floor. The server kept the drafter in two cases: where every request asked for had a whole context, however short, and where the pool held several short requests, which speed then decided. Speed does not see a prompt refused with HTTP 400.
 
-**Decision.** A drafter that cuts an automatic context below the plan's floor, 8,192 tokens, gives way at any number of requests where the server can hold the floor without it: to the model's MTP head where that one holds the floor and pays, else to plain decode. Above the floor speed decides as before. An explicit `--spec` or `--max-context` is kept. Plan and server read one rule (`product::pool_rule`).
+**Decision.** A drafter that cuts an automatic context below the plan's floor, 8,192 tokens, gives way at any number of requests where the server can hold the floor without it: to the model's MTP head where that one holds the floor and pays, else to plain decode. Above the floor speed decides as before. An explicit `--spec` or `--max-context` is kept, and under `--max-context-cap` the cap is the floor where it is lower. Plan and server read
+one rule (`product::pool_rule`).
+
+The choice itself counts what `--kv-auto-headroom-mib` keeps free. The probe that asks how much context each request can have of its own
+(`at_context`) planned with the default reserve, so a start with the flag chose its file, drafter and KV format for memory it was told not to
+use. That flag is the user's word and does not follow the moment; memory that another program holds is still seen by the start alone.
 
 And the drafters at narrow prompt chunks (256, 512) are weighed wherever plain decode would be served over the model's drafter, not only where no drafter has room at the default chunk: one that just fitted, on a short context, hid them.
 
-**The same plans now.** 0 of 722 below 8,192 tokens, 11 changed:
+**The same plans now.** The memory was taken away after the choice, as another program does it. 0 of 722 below 8,192 tokens, 11 changed:
 
 | | requests | kept free, MiB | before | now |
 |---|---:|---:|---|---|
@@ -14753,7 +14758,11 @@ And the drafters at narrow prompt chunks (256, 512) are weighed wherever plain d
 | | 4 | 1,152 | DFlash 6, 1,024 | plain, 105,536 |
 | the same, RTX 3060 | 2 | 1,152, 1,280 | DFlash 7, 4,864 and 1,024 | plain, 74,624 and 68,416 |
 
-The other two keep what they serve and hold more tokens.
+The other two keep what they serve and hold more tokens. A part of the long contexts comes from the KV format, NVFP4 or K8V4, which was
+chosen for the drafter and which plain decode keeps when it takes over.
+
+With the flag, the choice included: 8 of the 722 starts below 8,192 tokens before, none now, and 22 instead of 60 with a drafter on less than
+half of plain decode's context. Without the flag none of 256 starts changes, eight files on eight boards at 1, 2, 4 and 8 requests.
 
 **On a board.** Real starts of Qwen3.6 35B UD-IQ2_XXS on an RTX 4070 Ti at two requests, 704 to 1,088 MiB kept free in seven steps. The old server drafted at 704 and 768 on 8,192 tokens and decoded plainly from 832 on; the new one drafts at 704. Where both decode plainly the context is as long as before from 960 on, and 62,720 and 55,104 tokens instead of 28,736 and 22,144 at 832 and 896; at 768 it is 71,424 without the drafter. Where the drafter has room nothing moves: with 640 MiB kept free 387.6 and 587.2 tokens a second at one and two chats before, 387.7 and 587.6 now.
 
