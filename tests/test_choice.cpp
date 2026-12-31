@@ -2899,6 +2899,20 @@ void weighs_the_drafters(const json& fixture) {
             }
         }
         check(said, "DFlash explained: lower over the loads");
+        // MTP gains more over the loads and is slower at the streams asked for: DFlash (352).
+        Bench slower                     = loads;
+        slower.model.drafter_asked_price = {1.4, 1.5};
+        const ch::Choice as_asked = ch::choose(slower.model, slower.card, slower.quants[0], allowed,
+                                               {}, task, oracle_with(40e9), open);
+        check(as_asked.chosen && chosen(as_asked).candidate.drafter == 2 &&
+                  as_asked.drafter_by_asked_out == std::vector<std::size_t>{1} &&
+                  as_asked.drafter_by_load_out.empty(),
+              "slower at the streams asked for: out");
+        said = false;
+        for (const ch::Alternative& a : ch::explain(as_asked)) {
+            said = said || (a.axis == ch::Axis::Drafter && a.why_code == "slower_as_asked");
+        }
+        check(said, "MTP explained: slower as asked");
         ch::Task pair_task       = task;
         pair_task.concurrency    = 2;
         const ch::Choice drafts  = ch::choose(loads.model, loads.card, loads.quants[0], allowed, {},
