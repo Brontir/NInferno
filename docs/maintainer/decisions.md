@@ -14948,7 +14948,7 @@ barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
 
 **Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
 
-**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. The default start:
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
 
 | requests | | weights | KV pool, tokens | a request's even share | tokens/s |
 |---:|---|---:|---:|---:|---:|
