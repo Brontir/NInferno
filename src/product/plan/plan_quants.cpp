@@ -367,7 +367,8 @@ runtime::QuantAsk quant_ask_of(const DryRunInputs& inputs, std::uint32_t native_
     return runtime::QuantAsk{.automatic   = automatic,
                              .context     = automatic ? 0U : inputs.options.max_context,
                              .concurrency = std::max(1U, inputs.options.max_concurrency),
-                             .native      = native};
+                             .native      = native,
+                             .exact       = inputs.options.activations == ActivationMode::Exact};
 }
 
 std::uint32_t card_gb(const runtime::PlanDeviceFacts& device) noexcept {

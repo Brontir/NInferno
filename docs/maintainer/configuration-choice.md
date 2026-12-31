@@ -262,7 +262,8 @@ which was the largest (`rule_code` `best_worth`). Only where every supported row
 a row of unknown bits has no place on the curve and would look exact. With the gate open, on the RTX 4090 and 4070 Ti
 Qwen3.5-9B takes UD-Q5_K_XL where the largest that fits is UD-Q8_K_XL or Q8_0: Q8_0 costs about
 26 % more time per request than Q6_K for 0.003 KLD, and Q4_K_M saves 20 % for 0.012 more. Elsewhere
-the rule's largest stands.
+the rule's largest stands, but of two files with the same estimate, UD-Q8_K_XL and Q8_0 on every
+curve, `fast` takes the smaller (DECISIONS 364).
 
 The ring and the recurrent state follow the KV codec and the activations (`coupled_storages`, the
 owner's rule): the sliding rings in the KV cache's kind (FP8 under any narrower KV codec where the
