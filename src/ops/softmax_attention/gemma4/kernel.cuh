@@ -195,9 +195,10 @@ struct Gemma4Tile {
     static constexpr bool CodesOnly =
         Fp8 && ArchFacts.fp8_hardware && (Geo::D >= 512 || (Compact && WR == 1 && Geo::D == 256));
     // Volta's rows lie a little further apart than they are long (at_key, at_value in the kernel).
-    static constexpr int SkewBytes  = ArchFacts.volta_hmma ? Bc * 32 : 0;
-    static constexpr int PlaneBytes = Bc * Geo::D * (CodesOnly ? 1 : 2) + SkewBytes; // one K or V tile
-    static constexpr int CodeOffset = CodesOnly ? 0 : Bc * Geo::D;    // FP8 codes in a plane
+    static constexpr int SkewBytes = ArchFacts.volta_hmma ? Bc * 32 : 0;
+    static constexpr int PlaneBytes =
+        Bc * Geo::D * (CodesOnly ? 1 : 2) + SkewBytes;             // one K or V tile
+    static constexpr int CodeOffset = CodesOnly ? 0 : Bc * Geo::D; // FP8 codes in a plane
     // Slice-partial score exchange; a 128-wide head (one warp column) needs none.
     static constexpr int RedBytes   = Geo::Parts > 1 ? WR * Geo::Parts * (Bc / 8) * 32 * 16 : 0;
     static constexpr int ScaleBytes = Fp8 ? 2 * Bc * 4 : 0; // FP32 row scales of K and V
@@ -681,8 +682,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // time: 32 registers a thread.
     constexpr bool Ahead = (Volta || kStagedF16) && !Partial && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
-    // Where the four values of a row lie that begin at a dim. Volta: the rows of a plane begin 8 (K)
-    // or 32 bytes (V) further apart than they are long, so that the 16 rows a warp reads of the
+    // Where the four values of a row lie that begin at a dim. Volta: the rows of a plane begin 8
+    // (K) or 32 bytes (V) further apart than they are long, so that the 16 rows a warp reads of the
     // keys, and the four rows by four fours it reads of the values, lie in banks of their own, and
     // each read's address is the lane's own plus a constant. The other tiles: DECISIONS 144's XOR.
     [[maybe_unused]] constexpr int KeyRow   = D + (Ahead && Volta ? 4 : 0);
@@ -960,11 +961,11 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                         }
                     }
                 }
-#pragma unroll
+#    pragma unroll
                 for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
                     const float (&c)[8] = sums[nt2];
                     const int nt = 2 * nt2 + (vq >> 1);
-#pragma unroll
+#    pragma unroll
                     for (int i = 0; i < 8; ++i) {
                         const int r  = 8 * (vq & 1) + (lane & 1) + (i & 2) + 4 * (lane >> 4);
                         const int cc = (i & 4) + (lane & 2) + (i & 1);
@@ -1203,7 +1204,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
                 for (int kk = 0; kk < 4; ++kk) {
                     const int key = pk * 16 + kk * 4 + (lane & 3);
-#pragma unroll
+#    pragma unroll
                     for (int n2 = 0; n2 < PVN / 2; ++n2) {
                         const int dim = wc * Geo::Slice + n2 * 16 + 8 * (vq >> 1) + 4 * (lane >> 4);
                         const uint2 b = *reinterpret_cast<const uint2*>(vt + at_value(key, dim));
@@ -1211,9 +1212,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                     }
                 }
             }
-#pragma unroll
+#    pragma unroll
             for (int n2 = 0; n2 < PVN / 2; ++n2) {
-#pragma unroll
+#    pragma unroll
                 for (int i = 0; i < 8; ++i) { acc[2 * n2 + (i >> 2)][i & 3] = sums[n2][i]; }
             }
             return;
