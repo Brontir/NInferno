@@ -1138,11 +1138,11 @@ int main() {
                 if (served) {
                     const auto g1 = pr::pool_head_gain(p, *served, 1);
                     const auto g2 = pr::pool_head_gain(p, *served, 2);
-                    const auto c1 = pr::load_price(p, *served, 1);
-                    const auto c2 = pr::load_price(p, *served, 2);
+                    const auto c1 = pr::load_price(p, *served, 1).over_plain;
+                    const auto c2 = pr::load_price(p, *served, 2).over_plain;
                     failures += check(g1 && g2 && c1 && c2 && std::abs(*c1 - *g1) < 1e-12 &&
                                           std::abs(*c2 - std::sqrt(*g1 * *g2)) < 1e-12 &&
-                                          !pr::load_price(p, stand_in, 2).has_value(),
+                                          !pr::load_price(p, stand_in, 2).over_plain,
                                       "the price over loads 1 and 2: sqrt(g1 x g2)");
                 }
             }
