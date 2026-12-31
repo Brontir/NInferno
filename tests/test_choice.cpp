@@ -1190,6 +1190,35 @@ void chooses(const json& fixture) {
                   bare.why);
     }
     {
+        // A file's row is read at the first step that holds it, whatever holds it there; its start
+        // takes the drafter on a shorter one (#2326). RTX 3060, Qwen3.8 27B UD-IQ3_XXS, one
+        // request: plain decode has the 32K step, MTP half of the longest request in NVFP4 alone.
+        Bench b                    = nine_b(fixture, "RTX 3060");
+        b.model.drafters           = {ch::DrafterOption{"mtp:3", "mtp", 2.1, 1, "measured"}};
+        b.model.default_drafter    = 1;
+        ch::Task one               = task;
+        one.contexts               = {32768, 16384, 8192};
+        one.concurrency            = 1;
+        const ch::OwnContextFn own = [&](const ch::Candidate& c) -> ch::OwnContext {
+            if (c.activations != ActivationMode::Fast) { return 0; }
+            if (c.kv == KvCacheStorage::Int8Group64) {
+                return c.drafter != 0 ? 0 : c.chunk >= 1024 ? 28736 : 34176;
+            }
+            if (c.kv != KvCacheStorage::Nvfp4Group16) { return 0; }
+            return c.drafter == 0 ? 40640 : c.chunk == 256 ? 20352 : 0;
+        };
+        for (const bool row : {true, false}) {
+            one.first_step = row;
+            const ch::Choice c =
+                ch::choose(b.model, b.card, b.quants[0],
+                           ch::allowed_axes(b.model, KvCacheStorage::Int8Group64), {}, one, own);
+            check(c.chosen && (chosen(c).candidate.drafter == 0) == row &&
+                      c.context == (row ? 32768U : 16384U),
+                  std::string(row ? "the row: plain decode's step: " : "the start: the drafter: ") +
+                      c.why);
+        }
+    }
+    {
         // Half of plain decode's request is the ladder's rung for it, not the token count (#2324):
         // an Ampere board at four requests, a drafter with room at a chunk of 256 alone. INT8
         // leaves 62,720 tokens of 125,504, FP8 a rung more: INT8 is the sooner and the more exact.
