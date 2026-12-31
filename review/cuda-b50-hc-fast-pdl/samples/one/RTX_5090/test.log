@@ -1,0 +1,126 @@
+NVIDIA GeForce RTX 5090 sms=170 seed=472103 turns=24 depth=83
+occupancy T=1 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=two16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=1 name=two16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=1 name=two0_pre W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+occupancy T=1 name=two0_alt W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+occupancy T=1 name=one16_pre W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=1 name=one16_alt W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=1 name=one0_pre W=16 grid=32 resident=1 regs=128 smem=22752 local=0
+occupancy T=1 name=one0_alt W=16 grid=32 resident=1 regs=128 smem=22752 local=0
+occupancy T=1 name=one8_pre W=8 grid=64 resident=1 regs=134 smem=13536 local=0
+occupancy T=1 name=one8_alt W=8 grid=64 resident=1 regs=134 smem=13536 local=0
+occupancy T=1 name=two4_pre W=4 grid=128 resident=3 regs=130 smem=13536 local=0
+occupancy T=1 name=two4_alt W=4 grid=128 resident=3 regs=130 smem=13536 local=0
+PDL T=1 mode=up arm=route edges=165
+PDL T=1 mode=up arm=direct edges=165
+PDL T=1 mode=up arm=alt edges=165
+PDL T=1 mode=up arm=two16_pre edges=82
+PDL T=1 mode=up arm=two16_alt edges=82
+PDL T=1 mode=up arm=two0_pre edges=82
+PDL T=1 mode=up arm=two0_alt edges=82
+PDL T=1 mode=up arm=one16_pre edges=82
+PDL T=1 mode=up arm=one16_alt edges=82
+PDL T=1 mode=up arm=one0_pre edges=82
+PDL T=1 mode=up arm=one0_alt edges=82
+PDL T=1 mode=up arm=one8_pre edges=82
+PDL T=1 mode=up arm=one8_alt edges=82
+PDL T=1 mode=up arm=two4_pre edges=82
+PDL T=1 mode=up arm=two4_alt edges=82
+PDL T=1 mode=chain arm=route edges=248
+PDL T=1 mode=chain arm=direct edges=248
+PDL T=1 mode=chain arm=alt edges=248
+PDL T=1 mode=chain arm=two16_pre edges=165
+PDL T=1 mode=chain arm=two16_alt edges=165
+PDL T=1 mode=chain arm=two0_pre edges=165
+PDL T=1 mode=chain arm=two0_alt edges=165
+PDL T=1 mode=chain arm=one16_pre edges=165
+PDL T=1 mode=chain arm=one16_alt edges=165
+PDL T=1 mode=chain arm=one0_pre edges=165
+PDL T=1 mode=chain arm=one0_alt edges=165
+PDL T=1 mode=chain arm=one8_pre edges=165
+PDL T=1 mode=chain arm=one8_alt edges=165
+PDL T=1 mode=chain arm=two4_pre edges=165
+PDL T=1 mode=chain arm=two4_alt edges=165
+T=1 oracle_abs=5.96046e-08 PASS 15 arms NT=1 bands=4 W=4
+occupancy T=2 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=two16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=2 name=two16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=2 name=two0_pre W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+occupancy T=2 name=two0_alt W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+occupancy T=2 name=one16_pre W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=2 name=one16_alt W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=2 name=one0_pre W=16 grid=32 resident=1 regs=128 smem=22752 local=0
+occupancy T=2 name=one0_alt W=16 grid=32 resident=1 regs=128 smem=22752 local=0
+PDL T=2 mode=up arm=route edges=165
+PDL T=2 mode=up arm=direct edges=165
+PDL T=2 mode=up arm=alt edges=165
+PDL T=2 mode=up arm=two16_pre edges=82
+PDL T=2 mode=up arm=two16_alt edges=82
+PDL T=2 mode=up arm=two0_pre edges=82
+PDL T=2 mode=up arm=two0_alt edges=82
+PDL T=2 mode=up arm=one16_pre edges=82
+PDL T=2 mode=up arm=one16_alt edges=82
+PDL T=2 mode=up arm=one0_pre edges=82
+PDL T=2 mode=up arm=one0_alt edges=82
+PDL T=2 mode=chain arm=route edges=248
+PDL T=2 mode=chain arm=direct edges=248
+PDL T=2 mode=chain arm=alt edges=248
+PDL T=2 mode=chain arm=two16_pre edges=165
+PDL T=2 mode=chain arm=two16_alt edges=165
+PDL T=2 mode=chain arm=two0_pre edges=165
+PDL T=2 mode=chain arm=two0_alt edges=165
+PDL T=2 mode=chain arm=one16_pre edges=165
+PDL T=2 mode=chain arm=one16_alt edges=165
+PDL T=2 mode=chain arm=one0_pre edges=165
+PDL T=2 mode=chain arm=one0_alt edges=165
+T=2 oracle_abs=3.8147e-06 PASS 11 arms NT=1 bands=4 W=16
+occupancy T=3 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=two16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=3 name=two16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=3 name=two0_pre W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+occupancy T=3 name=two0_alt W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+PDL T=3 mode=up arm=route edges=165
+PDL T=3 mode=up arm=direct edges=165
+PDL T=3 mode=up arm=alt edges=165
+PDL T=3 mode=up arm=two16_pre edges=82
+PDL T=3 mode=up arm=two16_alt edges=82
+PDL T=3 mode=up arm=two0_pre edges=82
+PDL T=3 mode=up arm=two0_alt edges=82
+PDL T=3 mode=chain arm=route edges=248
+PDL T=3 mode=chain arm=direct edges=248
+PDL T=3 mode=chain arm=alt edges=248
+PDL T=3 mode=chain arm=two16_pre edges=165
+PDL T=3 mode=chain arm=two16_alt edges=165
+PDL T=3 mode=chain arm=two0_pre edges=165
+PDL T=3 mode=chain arm=two0_alt edges=165
+T=3 oracle_abs=1.49012e-08 PASS 7 arms NT=1 bands=4 W=16
+occupancy T=4 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=two16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=4 name=two16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=4 name=two0_pre W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+occupancy T=4 name=two0_alt W=16 grid=32 resident=1 regs=126 smem=22752 local=0
+PDL T=4 mode=up arm=route edges=165
+PDL T=4 mode=up arm=direct edges=165
+PDL T=4 mode=up arm=alt edges=165
+PDL T=4 mode=up arm=two16_pre edges=82
+PDL T=4 mode=up arm=two16_alt edges=82
+PDL T=4 mode=up arm=two0_pre edges=82
+PDL T=4 mode=up arm=two0_alt edges=82
+PDL T=4 mode=chain arm=route edges=248
+PDL T=4 mode=chain arm=direct edges=248
+PDL T=4 mode=chain arm=alt edges=248
+PDL T=4 mode=chain arm=two16_pre edges=165
+PDL T=4 mode=chain arm=two16_alt edges=165
+PDL T=4 mode=chain arm=two0_pre edges=165
+PDL T=4 mode=chain arm=two0_alt edges=165
+T=4 oracle_abs=0.00390625 PASS 7 arms NT=1 bands=4 W=16
+PASS all 4 widths

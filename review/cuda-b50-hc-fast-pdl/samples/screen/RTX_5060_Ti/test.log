@@ -1,0 +1,454 @@
+NVIDIA GeForce RTX 5060 Ti sms=36 seed=123653 turns=20 depth=83
+occupancy T=1 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=1 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=1 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=1 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=1 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=1 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=1 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=1 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=1 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=1 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=1 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=1 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=1 name=f16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=1 name=f16_wait W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=1 name=f16_stage W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=1 name=f16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=1 name=f8_pre W=8 grid=64 resident=2 regs=128 smem=13536 local=0
+occupancy T=1 name=f8_wait W=8 grid=64 resident=2 regs=128 smem=13536 local=0
+occupancy T=1 name=f8_stage W=8 grid=64 resident=1 regs=141 smem=13536 local=0
+occupancy T=1 name=f8_alt W=8 grid=64 resident=2 regs=128 smem=13536 local=0
+occupancy T=1 name=f4_pre W=4 grid=128 resident=3 regs=130 smem=13536 local=0
+occupancy T=1 name=f4_wait W=4 grid=128 resident=3 regs=130 smem=13536 local=0
+occupancy T=1 name=f4_stage W=4 grid=128 resident=4 regs=128 smem=13536 local=0
+occupancy T=1 name=f4_alt W=4 grid=128 resident=3 regs=130 smem=13536 local=0
+PDL T=1 mode=up arm=route edges=165
+PDL T=1 mode=up arm=direct edges=165
+PDL T=1 mode=up arm=alt edges=165
+PDL T=1 mode=up arm=s4_pre edges=165
+PDL T=1 mode=up arm=s4_wait edges=165
+PDL T=1 mode=up arm=s4_stage edges=165
+PDL T=1 mode=up arm=s4_alt edges=165
+PDL T=1 mode=up arm=s8_pre edges=165
+PDL T=1 mode=up arm=s8_wait edges=165
+PDL T=1 mode=up arm=s8_stage edges=165
+PDL T=1 mode=up arm=s8_alt edges=165
+PDL T=1 mode=up arm=s16_pre edges=165
+PDL T=1 mode=up arm=s16_wait edges=165
+PDL T=1 mode=up arm=s16_stage edges=165
+PDL T=1 mode=up arm=s16_alt edges=165
+PDL T=1 mode=up arm=f16_pre edges=82
+PDL T=1 mode=up arm=f16_wait edges=82
+PDL T=1 mode=up arm=f16_stage edges=82
+PDL T=1 mode=up arm=f16_alt edges=82
+PDL T=1 mode=up arm=f8_pre edges=82
+PDL T=1 mode=up arm=f8_wait edges=82
+PDL T=1 mode=up arm=f8_stage edges=82
+PDL T=1 mode=up arm=f8_alt edges=82
+PDL T=1 mode=up arm=f4_pre edges=82
+PDL T=1 mode=up arm=f4_wait edges=82
+PDL T=1 mode=up arm=f4_stage edges=82
+PDL T=1 mode=up arm=f4_alt edges=82
+PDL T=1 mode=chain arm=route edges=248
+PDL T=1 mode=chain arm=direct edges=248
+PDL T=1 mode=chain arm=alt edges=248
+PDL T=1 mode=chain arm=s4_pre edges=248
+PDL T=1 mode=chain arm=s4_wait edges=248
+PDL T=1 mode=chain arm=s4_stage edges=248
+PDL T=1 mode=chain arm=s4_alt edges=248
+PDL T=1 mode=chain arm=s8_pre edges=248
+PDL T=1 mode=chain arm=s8_wait edges=248
+PDL T=1 mode=chain arm=s8_stage edges=248
+PDL T=1 mode=chain arm=s8_alt edges=248
+PDL T=1 mode=chain arm=s16_pre edges=248
+PDL T=1 mode=chain arm=s16_wait edges=248
+PDL T=1 mode=chain arm=s16_stage edges=248
+PDL T=1 mode=chain arm=s16_alt edges=248
+PDL T=1 mode=chain arm=f16_pre edges=165
+PDL T=1 mode=chain arm=f16_wait edges=165
+PDL T=1 mode=chain arm=f16_stage edges=165
+PDL T=1 mode=chain arm=f16_alt edges=165
+PDL T=1 mode=chain arm=f8_pre edges=165
+PDL T=1 mode=chain arm=f8_wait edges=165
+PDL T=1 mode=chain arm=f8_stage edges=165
+PDL T=1 mode=chain arm=f8_alt edges=165
+PDL T=1 mode=chain arm=f4_pre edges=165
+PDL T=1 mode=chain arm=f4_wait edges=165
+PDL T=1 mode=chain arm=f4_stage edges=165
+PDL T=1 mode=chain arm=f4_alt edges=165
+T=1 oracle_abs=0 PASS 27 arms NT=1 bands=2 W=4
+occupancy T=2 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=2 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=2 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=2 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=2 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=2 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=2 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=2 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=2 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=2 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=2 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=2 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=2 name=f16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=2 name=f16_wait W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=2 name=f16_stage W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=2 name=f16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=2 name=f8_pre W=8 grid=64 resident=2 regs=128 smem=13536 local=0
+occupancy T=2 name=f8_wait W=8 grid=64 resident=2 regs=128 smem=13536 local=0
+occupancy T=2 name=f8_stage W=8 grid=64 resident=1 regs=141 smem=13536 local=0
+occupancy T=2 name=f8_alt W=8 grid=64 resident=2 regs=128 smem=13536 local=0
+PDL T=2 mode=up arm=route edges=165
+PDL T=2 mode=up arm=direct edges=165
+PDL T=2 mode=up arm=alt edges=165
+PDL T=2 mode=up arm=s4_pre edges=165
+PDL T=2 mode=up arm=s4_wait edges=165
+PDL T=2 mode=up arm=s4_stage edges=165
+PDL T=2 mode=up arm=s4_alt edges=165
+PDL T=2 mode=up arm=s8_pre edges=165
+PDL T=2 mode=up arm=s8_wait edges=165
+PDL T=2 mode=up arm=s8_stage edges=165
+PDL T=2 mode=up arm=s8_alt edges=165
+PDL T=2 mode=up arm=s16_pre edges=165
+PDL T=2 mode=up arm=s16_wait edges=165
+PDL T=2 mode=up arm=s16_stage edges=165
+PDL T=2 mode=up arm=s16_alt edges=165
+PDL T=2 mode=up arm=f16_pre edges=82
+PDL T=2 mode=up arm=f16_wait edges=82
+PDL T=2 mode=up arm=f16_stage edges=82
+PDL T=2 mode=up arm=f16_alt edges=82
+PDL T=2 mode=up arm=f8_pre edges=82
+PDL T=2 mode=up arm=f8_wait edges=82
+PDL T=2 mode=up arm=f8_stage edges=82
+PDL T=2 mode=up arm=f8_alt edges=82
+PDL T=2 mode=chain arm=route edges=248
+PDL T=2 mode=chain arm=direct edges=248
+PDL T=2 mode=chain arm=alt edges=248
+PDL T=2 mode=chain arm=s4_pre edges=248
+PDL T=2 mode=chain arm=s4_wait edges=248
+PDL T=2 mode=chain arm=s4_stage edges=248
+PDL T=2 mode=chain arm=s4_alt edges=248
+PDL T=2 mode=chain arm=s8_pre edges=248
+PDL T=2 mode=chain arm=s8_wait edges=248
+PDL T=2 mode=chain arm=s8_stage edges=248
+PDL T=2 mode=chain arm=s8_alt edges=248
+PDL T=2 mode=chain arm=s16_pre edges=248
+PDL T=2 mode=chain arm=s16_wait edges=248
+PDL T=2 mode=chain arm=s16_stage edges=248
+PDL T=2 mode=chain arm=s16_alt edges=248
+PDL T=2 mode=chain arm=f16_pre edges=165
+PDL T=2 mode=chain arm=f16_wait edges=165
+PDL T=2 mode=chain arm=f16_stage edges=165
+PDL T=2 mode=chain arm=f16_alt edges=165
+PDL T=2 mode=chain arm=f8_pre edges=165
+PDL T=2 mode=chain arm=f8_wait edges=165
+PDL T=2 mode=chain arm=f8_stage edges=165
+PDL T=2 mode=chain arm=f8_alt edges=165
+T=2 oracle_abs=5.96046e-08 PASS 23 arms NT=1 bands=2 W=8
+occupancy T=3 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=3 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=3 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=3 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=3 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=3 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=3 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=3 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=3 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=3 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=3 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=3 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=3 name=f16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=3 name=f16_wait W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=3 name=f16_stage W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=3 name=f16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+PDL T=3 mode=up arm=route edges=165
+PDL T=3 mode=up arm=direct edges=165
+PDL T=3 mode=up arm=alt edges=165
+PDL T=3 mode=up arm=s4_pre edges=165
+PDL T=3 mode=up arm=s4_wait edges=165
+PDL T=3 mode=up arm=s4_stage edges=165
+PDL T=3 mode=up arm=s4_alt edges=165
+PDL T=3 mode=up arm=s8_pre edges=165
+PDL T=3 mode=up arm=s8_wait edges=165
+PDL T=3 mode=up arm=s8_stage edges=165
+PDL T=3 mode=up arm=s8_alt edges=165
+PDL T=3 mode=up arm=s16_pre edges=165
+PDL T=3 mode=up arm=s16_wait edges=165
+PDL T=3 mode=up arm=s16_stage edges=165
+PDL T=3 mode=up arm=s16_alt edges=165
+PDL T=3 mode=up arm=f16_pre edges=82
+PDL T=3 mode=up arm=f16_wait edges=82
+PDL T=3 mode=up arm=f16_stage edges=82
+PDL T=3 mode=up arm=f16_alt edges=82
+PDL T=3 mode=chain arm=route edges=248
+PDL T=3 mode=chain arm=direct edges=248
+PDL T=3 mode=chain arm=alt edges=248
+PDL T=3 mode=chain arm=s4_pre edges=248
+PDL T=3 mode=chain arm=s4_wait edges=248
+PDL T=3 mode=chain arm=s4_stage edges=248
+PDL T=3 mode=chain arm=s4_alt edges=248
+PDL T=3 mode=chain arm=s8_pre edges=248
+PDL T=3 mode=chain arm=s8_wait edges=248
+PDL T=3 mode=chain arm=s8_stage edges=248
+PDL T=3 mode=chain arm=s8_alt edges=248
+PDL T=3 mode=chain arm=s16_pre edges=248
+PDL T=3 mode=chain arm=s16_wait edges=248
+PDL T=3 mode=chain arm=s16_stage edges=248
+PDL T=3 mode=chain arm=s16_alt edges=248
+PDL T=3 mode=chain arm=f16_pre edges=165
+PDL T=3 mode=chain arm=f16_wait edges=165
+PDL T=3 mode=chain arm=f16_stage edges=165
+PDL T=3 mode=chain arm=f16_alt edges=165
+T=3 oracle_abs=1.90735e-06 PASS 19 arms NT=1 bands=2 W=16
+occupancy T=4 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=4 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=4 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=4 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=4 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=4 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=4 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=4 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=4 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=4 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=4 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=4 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=4 name=f16_pre W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=4 name=f16_wait W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+occupancy T=4 name=f16_stage W=16 grid=32 resident=1 regs=128 smem=13536 local=0
+occupancy T=4 name=f16_alt W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+PDL T=4 mode=up arm=route edges=165
+PDL T=4 mode=up arm=direct edges=165
+PDL T=4 mode=up arm=alt edges=165
+PDL T=4 mode=up arm=s4_pre edges=165
+PDL T=4 mode=up arm=s4_wait edges=165
+PDL T=4 mode=up arm=s4_stage edges=165
+PDL T=4 mode=up arm=s4_alt edges=165
+PDL T=4 mode=up arm=s8_pre edges=165
+PDL T=4 mode=up arm=s8_wait edges=165
+PDL T=4 mode=up arm=s8_stage edges=165
+PDL T=4 mode=up arm=s8_alt edges=165
+PDL T=4 mode=up arm=s16_pre edges=165
+PDL T=4 mode=up arm=s16_wait edges=165
+PDL T=4 mode=up arm=s16_stage edges=165
+PDL T=4 mode=up arm=s16_alt edges=165
+PDL T=4 mode=up arm=f16_pre edges=82
+PDL T=4 mode=up arm=f16_wait edges=82
+PDL T=4 mode=up arm=f16_stage edges=82
+PDL T=4 mode=up arm=f16_alt edges=82
+PDL T=4 mode=chain arm=route edges=248
+PDL T=4 mode=chain arm=direct edges=248
+PDL T=4 mode=chain arm=alt edges=248
+PDL T=4 mode=chain arm=s4_pre edges=248
+PDL T=4 mode=chain arm=s4_wait edges=248
+PDL T=4 mode=chain arm=s4_stage edges=248
+PDL T=4 mode=chain arm=s4_alt edges=248
+PDL T=4 mode=chain arm=s8_pre edges=248
+PDL T=4 mode=chain arm=s8_wait edges=248
+PDL T=4 mode=chain arm=s8_stage edges=248
+PDL T=4 mode=chain arm=s8_alt edges=248
+PDL T=4 mode=chain arm=s16_pre edges=248
+PDL T=4 mode=chain arm=s16_wait edges=248
+PDL T=4 mode=chain arm=s16_stage edges=248
+PDL T=4 mode=chain arm=s16_alt edges=248
+PDL T=4 mode=chain arm=f16_pre edges=165
+PDL T=4 mode=chain arm=f16_wait edges=165
+PDL T=4 mode=chain arm=f16_stage edges=165
+PDL T=4 mode=chain arm=f16_alt edges=165
+T=4 oracle_abs=0 PASS 19 arms NT=1 bands=2 W=16
+occupancy T=5 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=5 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=5 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=5 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=5 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=5 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=5 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=5 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=5 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=5 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=5 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=5 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=5 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=5 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=5 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+PDL T=5 mode=up arm=route edges=165
+PDL T=5 mode=up arm=direct edges=165
+PDL T=5 mode=up arm=alt edges=165
+PDL T=5 mode=up arm=s4_pre edges=165
+PDL T=5 mode=up arm=s4_wait edges=165
+PDL T=5 mode=up arm=s4_stage edges=165
+PDL T=5 mode=up arm=s4_alt edges=165
+PDL T=5 mode=up arm=s8_pre edges=165
+PDL T=5 mode=up arm=s8_wait edges=165
+PDL T=5 mode=up arm=s8_stage edges=165
+PDL T=5 mode=up arm=s8_alt edges=165
+PDL T=5 mode=up arm=s16_pre edges=165
+PDL T=5 mode=up arm=s16_wait edges=165
+PDL T=5 mode=up arm=s16_stage edges=165
+PDL T=5 mode=up arm=s16_alt edges=165
+PDL T=5 mode=chain arm=route edges=248
+PDL T=5 mode=chain arm=direct edges=248
+PDL T=5 mode=chain arm=alt edges=248
+PDL T=5 mode=chain arm=s4_pre edges=248
+PDL T=5 mode=chain arm=s4_wait edges=248
+PDL T=5 mode=chain arm=s4_stage edges=248
+PDL T=5 mode=chain arm=s4_alt edges=248
+PDL T=5 mode=chain arm=s8_pre edges=248
+PDL T=5 mode=chain arm=s8_wait edges=248
+PDL T=5 mode=chain arm=s8_stage edges=248
+PDL T=5 mode=chain arm=s8_alt edges=248
+PDL T=5 mode=chain arm=s16_pre edges=248
+PDL T=5 mode=chain arm=s16_wait edges=248
+PDL T=5 mode=chain arm=s16_stage edges=248
+PDL T=5 mode=chain arm=s16_alt edges=248
+T=5 oracle_abs=0.000976562 PASS 15 arms NT=1 bands=2 W=16
+occupancy T=6 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=6 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=6 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=6 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=6 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=6 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=6 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=6 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=6 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=6 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=6 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=6 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=6 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=6 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=6 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+PDL T=6 mode=up arm=route edges=165
+PDL T=6 mode=up arm=direct edges=165
+PDL T=6 mode=up arm=alt edges=165
+PDL T=6 mode=up arm=s4_pre edges=165
+PDL T=6 mode=up arm=s4_wait edges=165
+PDL T=6 mode=up arm=s4_stage edges=165
+PDL T=6 mode=up arm=s4_alt edges=165
+PDL T=6 mode=up arm=s8_pre edges=165
+PDL T=6 mode=up arm=s8_wait edges=165
+PDL T=6 mode=up arm=s8_stage edges=165
+PDL T=6 mode=up arm=s8_alt edges=165
+PDL T=6 mode=up arm=s16_pre edges=165
+PDL T=6 mode=up arm=s16_wait edges=165
+PDL T=6 mode=up arm=s16_stage edges=165
+PDL T=6 mode=up arm=s16_alt edges=165
+PDL T=6 mode=chain arm=route edges=248
+PDL T=6 mode=chain arm=direct edges=248
+PDL T=6 mode=chain arm=alt edges=248
+PDL T=6 mode=chain arm=s4_pre edges=248
+PDL T=6 mode=chain arm=s4_wait edges=248
+PDL T=6 mode=chain arm=s4_stage edges=248
+PDL T=6 mode=chain arm=s4_alt edges=248
+PDL T=6 mode=chain arm=s8_pre edges=248
+PDL T=6 mode=chain arm=s8_wait edges=248
+PDL T=6 mode=chain arm=s8_stage edges=248
+PDL T=6 mode=chain arm=s8_alt edges=248
+PDL T=6 mode=chain arm=s16_pre edges=248
+PDL T=6 mode=chain arm=s16_wait edges=248
+PDL T=6 mode=chain arm=s16_stage edges=248
+PDL T=6 mode=chain arm=s16_alt edges=248
+T=6 oracle_abs=0.000244141 PASS 15 arms NT=1 bands=2 W=16
+occupancy T=7 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=7 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=7 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=7 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=7 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=7 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=7 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=7 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=7 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=7 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=7 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=7 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=7 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=7 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=7 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+PDL T=7 mode=up arm=route edges=165
+PDL T=7 mode=up arm=direct edges=165
+PDL T=7 mode=up arm=alt edges=165
+PDL T=7 mode=up arm=s4_pre edges=165
+PDL T=7 mode=up arm=s4_wait edges=165
+PDL T=7 mode=up arm=s4_stage edges=165
+PDL T=7 mode=up arm=s4_alt edges=165
+PDL T=7 mode=up arm=s8_pre edges=165
+PDL T=7 mode=up arm=s8_wait edges=165
+PDL T=7 mode=up arm=s8_stage edges=165
+PDL T=7 mode=up arm=s8_alt edges=165
+PDL T=7 mode=up arm=s16_pre edges=165
+PDL T=7 mode=up arm=s16_wait edges=165
+PDL T=7 mode=up arm=s16_stage edges=165
+PDL T=7 mode=up arm=s16_alt edges=165
+PDL T=7 mode=chain arm=route edges=248
+PDL T=7 mode=chain arm=direct edges=248
+PDL T=7 mode=chain arm=alt edges=248
+PDL T=7 mode=chain arm=s4_pre edges=248
+PDL T=7 mode=chain arm=s4_wait edges=248
+PDL T=7 mode=chain arm=s4_stage edges=248
+PDL T=7 mode=chain arm=s4_alt edges=248
+PDL T=7 mode=chain arm=s8_pre edges=248
+PDL T=7 mode=chain arm=s8_wait edges=248
+PDL T=7 mode=chain arm=s8_stage edges=248
+PDL T=7 mode=chain arm=s8_alt edges=248
+PDL T=7 mode=chain arm=s16_pre edges=248
+PDL T=7 mode=chain arm=s16_wait edges=248
+PDL T=7 mode=chain arm=s16_stage edges=248
+PDL T=7 mode=chain arm=s16_alt edges=248
+T=7 oracle_abs=0.00195312 PASS 15 arms NT=1 bands=2 W=16
+occupancy T=8 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=8 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=8 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=8 name=s4_pre W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=8 name=s4_wait W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=8 name=s4_stage W=4 grid=128 resident=5 regs=96 smem=13488 local=0
+occupancy T=8 name=s4_alt W=4 grid=128 resident=4 regs=105 smem=13488 local=0
+occupancy T=8 name=s8_pre W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=8 name=s8_wait W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=8 name=s8_stage W=8 grid=64 resident=2 regs=101 smem=13488 local=0
+occupancy T=8 name=s8_alt W=8 grid=64 resident=2 regs=108 smem=13488 local=0
+occupancy T=8 name=s16_pre W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=8 name=s16_wait W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+occupancy T=8 name=s16_stage W=16 grid=32 resident=1 regs=96 smem=13488 local=0
+occupancy T=8 name=s16_alt W=16 grid=32 resident=1 regs=107 smem=13488 local=0
+PDL T=8 mode=up arm=route edges=165
+PDL T=8 mode=up arm=direct edges=165
+PDL T=8 mode=up arm=alt edges=165
+PDL T=8 mode=up arm=s4_pre edges=165
+PDL T=8 mode=up arm=s4_wait edges=165
+PDL T=8 mode=up arm=s4_stage edges=165
+PDL T=8 mode=up arm=s4_alt edges=165
+PDL T=8 mode=up arm=s8_pre edges=165
+PDL T=8 mode=up arm=s8_wait edges=165
+PDL T=8 mode=up arm=s8_stage edges=165
+PDL T=8 mode=up arm=s8_alt edges=165
+PDL T=8 mode=up arm=s16_pre edges=165
+PDL T=8 mode=up arm=s16_wait edges=165
+PDL T=8 mode=up arm=s16_stage edges=165
+PDL T=8 mode=up arm=s16_alt edges=165
+PDL T=8 mode=chain arm=route edges=248
+PDL T=8 mode=chain arm=direct edges=248
+PDL T=8 mode=chain arm=alt edges=248
+PDL T=8 mode=chain arm=s4_pre edges=248
+PDL T=8 mode=chain arm=s4_wait edges=248
+PDL T=8 mode=chain arm=s4_stage edges=248
+PDL T=8 mode=chain arm=s4_alt edges=248
+PDL T=8 mode=chain arm=s8_pre edges=248
+PDL T=8 mode=chain arm=s8_wait edges=248
+PDL T=8 mode=chain arm=s8_stage edges=248
+PDL T=8 mode=chain arm=s8_alt edges=248
+PDL T=8 mode=chain arm=s16_pre edges=248
+PDL T=8 mode=chain arm=s16_wait edges=248
+PDL T=8 mode=chain arm=s16_stage edges=248
+PDL T=8 mode=chain arm=s16_alt edges=248
+T=8 oracle_abs=0 PASS 15 arms NT=1 bands=2 W=16
+PASS all 8 widths

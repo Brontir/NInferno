@@ -1,0 +1,106 @@
+NVIDIA GeForce RTX 5080 sms=84 seed=758761 turns=36 depth=83
+occupancy T=1 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=1 name=wave W=16 grid=32 resident=1 regs=124 smem=13536 local=0
+PDL T=1 mode=up arm=route edges=165
+PDL T=1 mode=up arm=direct edges=165
+PDL T=1 mode=up arm=alt edges=165
+PDL T=1 mode=up arm=wave edges=82
+PDL T=1 mode=chain arm=route edges=248
+PDL T=1 mode=chain arm=direct edges=248
+PDL T=1 mode=chain arm=alt edges=248
+PDL T=1 mode=chain arm=wave edges=165
+T=1 oracle_abs=0 PASS 4 arms NT=1 bands=4 W=16
+occupancy T=2 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=2 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=2 mode=up arm=route edges=165
+PDL T=2 mode=up arm=direct edges=165
+PDL T=2 mode=up arm=alt edges=165
+PDL T=2 mode=up arm=wave edges=165
+PDL T=2 mode=chain arm=route edges=248
+PDL T=2 mode=chain arm=direct edges=248
+PDL T=2 mode=chain arm=alt edges=248
+PDL T=2 mode=chain arm=wave edges=248
+T=2 oracle_abs=0 PASS 4 arms NT=1 bands=4 W=16
+occupancy T=3 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=3 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=3 mode=up arm=route edges=165
+PDL T=3 mode=up arm=direct edges=165
+PDL T=3 mode=up arm=alt edges=165
+PDL T=3 mode=up arm=wave edges=165
+PDL T=3 mode=chain arm=route edges=248
+PDL T=3 mode=chain arm=direct edges=248
+PDL T=3 mode=chain arm=alt edges=248
+PDL T=3 mode=chain arm=wave edges=248
+T=3 oracle_abs=0 PASS 4 arms NT=1 bands=4 W=16
+occupancy T=4 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=4 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=4 mode=up arm=route edges=165
+PDL T=4 mode=up arm=direct edges=165
+PDL T=4 mode=up arm=alt edges=165
+PDL T=4 mode=up arm=wave edges=165
+PDL T=4 mode=chain arm=route edges=248
+PDL T=4 mode=chain arm=direct edges=248
+PDL T=4 mode=chain arm=alt edges=248
+PDL T=4 mode=chain arm=wave edges=248
+T=4 oracle_abs=0 PASS 4 arms NT=1 bands=4 W=16
+occupancy T=5 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=5 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=5 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=5 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=5 mode=up arm=route edges=165
+PDL T=5 mode=up arm=direct edges=165
+PDL T=5 mode=up arm=alt edges=165
+PDL T=5 mode=up arm=wave edges=165
+PDL T=5 mode=chain arm=route edges=248
+PDL T=5 mode=chain arm=direct edges=248
+PDL T=5 mode=chain arm=alt edges=248
+PDL T=5 mode=chain arm=wave edges=248
+T=5 oracle_abs=0.00012207 PASS 4 arms NT=1 bands=2 W=16
+occupancy T=6 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=6 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=6 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=6 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=6 mode=up arm=route edges=165
+PDL T=6 mode=up arm=direct edges=165
+PDL T=6 mode=up arm=alt edges=165
+PDL T=6 mode=up arm=wave edges=165
+PDL T=6 mode=chain arm=route edges=248
+PDL T=6 mode=chain arm=direct edges=248
+PDL T=6 mode=chain arm=alt edges=248
+PDL T=6 mode=chain arm=wave edges=248
+T=6 oracle_abs=0.000488281 PASS 4 arms NT=1 bands=2 W=16
+occupancy T=7 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=7 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=7 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=7 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=7 mode=up arm=route edges=165
+PDL T=7 mode=up arm=direct edges=165
+PDL T=7 mode=up arm=alt edges=165
+PDL T=7 mode=up arm=wave edges=165
+PDL T=7 mode=chain arm=route edges=248
+PDL T=7 mode=chain arm=direct edges=248
+PDL T=7 mode=chain arm=alt edges=248
+PDL T=7 mode=chain arm=wave edges=248
+T=7 oracle_abs=0 PASS 4 arms NT=1 bands=2 W=16
+occupancy T=8 name=route W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=8 name=direct W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=8 name=alt W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+occupancy T=8 name=wave W=16 grid=32 resident=1 regs=128 smem=22704 local=0
+PDL T=8 mode=up arm=route edges=165
+PDL T=8 mode=up arm=direct edges=165
+PDL T=8 mode=up arm=alt edges=165
+PDL T=8 mode=up arm=wave edges=165
+PDL T=8 mode=chain arm=route edges=248
+PDL T=8 mode=chain arm=direct edges=248
+PDL T=8 mode=chain arm=alt edges=248
+PDL T=8 mode=chain arm=wave edges=248
+T=8 oracle_abs=0 PASS 4 arms NT=1 bands=2 W=16
+PASS all 8 widths
