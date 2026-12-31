@@ -3,11 +3,27 @@
 
 namespace ninferno::ops::detail::moe {
 
+namespace {
+
+// The two-scale codecs have separate eight-slot kernels. Pair only
+// the short jobs for which every activation row is staged.
+template <class C>
+void launch_two_scale_iq2(Stage stage, int schedule, int slots, const GemmArgs& args, dim3 grid,
+                          cudaStream_t stream) {
+    if (slots <= kR8NearSlots) {
+        launch_paired_moe_r8<C>(stage, schedule, slots, args, grid, stream);
+    } else {
+        launch_moe_r8<C>(stage, schedule, slots, args, grid, stream);
+    }
+}
+
+} // namespace
+
 bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int schedule, int slots,
                         const GemmArgs& args, dim3 grid, cudaStream_t stream) {
     if (frag) {
         if (codec != generic::WeightCodec::GgmlIq2S) { return false; }
-        launch_moe_r8<W4a8Iq2SFrag>(stage, schedule, slots, args, grid, stream);
+        launch_two_scale_iq2<W4a8Iq2SFrag>(stage, schedule, slots, args, grid, stream);
         return true;
     }
     switch (codec) {
@@ -15,10 +31,10 @@ bool launch_r8_gemm_iq2(generic::WeightCodec codec, bool frag, Stage stage, int 
         launch_paired_moe_r8<W4a8Iq2XxsLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xs:
-        launch_moe_r8<W4a8Iq2XsLevels>(stage, schedule, slots, args, grid, stream);
+        launch_two_scale_iq2<W4a8Iq2XsLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2S:
-        launch_moe_r8<W4a8Iq2SLevels>(stage, schedule, slots, args, grid, stream);
+        launch_two_scale_iq2<W4a8Iq2SLevels>(stage, schedule, slots, args, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq1S:
         launch_moe_r8<generic::W4a8Iq1S>(stage, schedule, slots, args, grid, stream);

@@ -4307,6 +4307,25 @@ int main(int argc, char** argv) {
                 pair.epilogue      = ops::MoeEpilogue::Store;
                 failures += check_gate_pair(pair, bias ? 637U : 638U, false);
             }
+            for (int layout = 0; layout < 3; ++layout) {
+                Case pair{};
+                pair.label =
+                    std::string("IQ2 two-scale gate pair ") + (layout == 0   ? "XS"
+                                                               : layout == 1 ? "S"
+                                                                             : "S fragment");
+                pair.experts = pair.top_k = pair.config.top_k = 4;
+                pair.hidden                                   = layout == 0 ? 1792 : 2048;
+                pair.inter                                    = 512;
+                pair.gate_up               = layout == 0 ? QType::GGML_IQ2_XS : QType::GGML_IQ2_S;
+                pair.down                  = QType::GGML_IQ2_XS;
+                pair.config.gate_up_layout = layout == 1 ? ops::MoeGateUpLayout::Interleaved
+                                                         : ops::MoeGateUpLayout::Concatenated;
+                pair.expert_bias           = layout != 0;
+                pair.expert_policy         = ops::LinearPolicy::AllowA8;
+                pair.epilogue              = ops::MoeEpilogue::Store;
+                failures +=
+                    check_gate_pair(pair, 673U + static_cast<std::uint32_t>(layout), layout == 2);
+            }
             if (!ops::detail::kNativeNvfp4) {
                 for (bool split : {false, true}) {
                     Case pair{};
