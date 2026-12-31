@@ -4407,7 +4407,7 @@ The prompt's attention is left out: it grows with the prompt, not with the chunk
 
 **Measured.** The decode counters are split from prefill's (#1584) and read after each stream count of one server that takes C = 1, 2, 4, 8 in turn, as it serves; a fresh server per count put a deep verify's misses 15-30 % low. Data: 150 cells on six cards, Qwen4 and Gemma 4 26B-A4B, depths 0-3, cache fractions 0.21-0.45.
 - **The distinct routed experts a call reads.** Over experts_used this is g(C (1 + 0.649 (rows - 1))), with g(n) = (1 - (1 - v)^n) / v and v = min(0.99, 0.719 u^0.577), u = experts_used / experts. Routing is skewed: rows and requests share the popular experts. rms 4.1 %.
-- **The share of those a decode call misses.** This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
+- **The share of those a decode call misses** (fitted again by the model in 326). This is 0.377 (1 - c)^2.883 (32 u)^0.477 C^0.336 rows^0.148. It is 1.177x that when the drafter reads routed experts of its own (Qwen4's MTP layer takes slots of the same cache; Gemma 4's assistant is dense). Misses rms 6.7 %; a deep call's misses over a plain call's rms 7.7 %. One residual is reproducible run to run: at C 2 that ratio sits 10-20 % above the law on Qwen4.
 - **The link rate.** A miss copies at the link's rate from its facts, 0.75 of its generation's lane rate times its width (`pcie_copy_bytes_per_s`): 23.6 GB/s on PCIe 4 x16, 11.8 on PCIe 3 x16. Nothing is timed on the user's machine. The staging copy's own shape (one CTA an SM) reads idle hosts at 21-23 GB/s on PCIe 4 x16 (RTX 3090, 3060, 5070 Ti, 5090) and 12.3-13.1 on PCIe 3 x16 (Quadro GV100, RTX 4070 Ti SUPER). One host is below its link: the RTX 4090's reads 12 GB/s on PCIe 4 x16, so its misses are priced about 2x too cheap (a known gap).
 - **The time model holds once its misses are right.** Fed the measured misses, the joint verify's price gives the measured gain: RTX 5090, d1 at C 2, 1.906 against 1.90. At C 2 a step is about 80 % copies, so an 18 % miss error is a 19 % gain error. That is why the rules below hold a margin at load.
 
@@ -13937,6 +13937,41 @@ request of the rule's mix (or the asked context, where that is shorter). Here th
 | MTP, the same share | 239 | 273 |
 | plain | 217 | 349 |
 
-@@LAW@@
+*A drafter against a start without it.* In the table's last column the MTP server ran plain rounds at four requests, as its load bounds say, and was still slower than the plain one: the MTP block's weights and experts leave the cache 55 % of
+the experts where a start without them keeps 64 %, and every plain round pays for that. The price now sets the two starts side by side over one, two, four and eight requests, as far as the server takes them, and drops the drafter where the
+start without it is faster on their mean (`OffloadPrice::plain_fraction`). A drafter that the user names stays.
+
+*The misses, by the model.* DECISIONS 121 fitted the share of a call's experts that the cache misses to Qwen4 and Gemma 4 alone, at 21 to 45 % held. Six model types are counted now, 17 to 81 % held, one to eight chats, up to three drafts
+(`tests/fixtures/round_cost/expert_misses.json`, examined by `tests/test_spec_step_exam.cpp`). Two things were missing. Models differ in how much their layers have favourites, so each has a factor and a power of what the cache lacks; how
+many experts it picks from says nothing more once these are known. And the further rows of a request, its drafts, route to experts that the cache holds less often: they miss at a rate of their own, one for all models. The error of a step's
+price from its misses, percent:
+
+| | cells | before, mean | before, rms | now, rms | uncounted | factor, power |
+|---|---:|---:|---:|---:|---:|---:|
+| Gemma 4 26B | 50 | -6 | 10 | 8 | 8 | 0.544, 2.56 |
+| Inkling 2 Mini | 24 | -1 | 7 | 5 | 7 | 0.457, 2.46 |
+| gpt-oss 20B | 12 | -18 | 22 | 6 | 26 | 0.582, 1.86 |
+| Nemotron-H 30B | 32 | -54 | 58 | 7 | 35 | 0.509, 1.59 |
+| Qwen3.6 35B | 70 | -16 | 17 | 5 | 7 | 0.433, 2.44 |
+| Qwen4 35B | 41 | -8 | 14 | 8 | 15 | 0.302, 2.28 |
+
+All together 25.3 before and 6.8 now, 8.0 for a start left out of the fit. "Uncounted" is what the medians give a model that nobody counted: near for four of the six, far off for the two with few favourites, gpt-oss and Nemotron-H.
+
+**Served**, sampled chats of 192 tokens under a server of eight, tok/s at one, two, four and eight:
+
+| | before | now | plain |
+|---|---:|---:|---:|
+| Qwen3.6 35B NVFP4, RTX 5070 Ti, auto | 216, 224, 265, 285 | 199, 277, 320, 356 | 199, 277, 320, 355 |
+| the same, 7,000 MiB | 155, 173, 177, 182 | 150, 189, 196, 203 | 150, 189, 196, 204 |
+| Qwen4 35B UD-IQ3_XXS, RTX 4090, 4,000 MiB | 155, 183, 185, 184 | 146, 192, 190, 190 | 146, 191, 191, 192 |
+| the same, 6,000 MiB: a tie, the drafter stays | 208, 259, 283, 302 | as before | 178, 268, 296, 323 |
+| the same, 12,000 MiB | 404, 471, 733, 967 | 397, 472, 701, 952 | 243, 420, 638, 923 |
+| Gemma 4 26B NVFP4, RTX 4090, 3,000 MiB | 110, 81, 90, 107 | 107, 80, 91, 111 | 87, 80, 72, 75 |
+| the same, 8,000 MiB | 333, 353, 364, 367 | 331, 350, 355, 361 | 189, 271, 291, 306 |
+| the same, RTX 4060 Ti, auto | 116, 129, 141, 147 | 119, 131, 140, 150 | 68, 105, 131, 151 |
+
+By the price the start with the drafter serves 0.90, 0.94, 0.96 and 1.00 of the one without (the first four of the rows where the two are near, Qwen3.6 at 4,000 MiB among them); served, 0.88, 0.94, 0.94 and 1.00. Where the two columns' decisions are the same
+the difference is the chats' scatter, up to 5 %. A server for several requests gives up 4 to 8 % at one request for what it gains from two on; one for a single request, the default, weighs that one alone. Open: Qwen4 UD-IQ2_XXS, whose
+tokens a round are its sibling's record and too high (#2317).
 
 **What would reverse it.** A model whose layers ask for their experts very unevenly: then the shares would follow the counts.
