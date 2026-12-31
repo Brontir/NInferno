@@ -234,20 +234,35 @@ __global__ __maxnreg__(Schedule::kMaxRegisters) void mxfp8_kv_tiled_mma_kernel(
     };
     const auto step = [&]<bool FullTile>(int kb) {
         const int k0 = (first_owned_tile + kb) * Bc;
-        // A whole group of sixteen V shares one scale conversion.
-        constexpr int width_v = packed ? 16 : 8;
+        if constexpr (Values::kScaleItems == 1) {
+            // Conversion runs while all query warps retain their row state in registers.
 #pragma unroll 1
-        for (int chunk = tid; chunk < Bc * (D / width_v); chunk += Schedule::kThreads) {
-            const int row     = chunk / (D / width_v);
-            const int d       = (chunk % (D / width_v)) * width_v;
-            const auto* codes = v_codes + row * Values::kCodeBytes + d * Values::kCodeBytes / D;
-            const auto vs = v_scale_s[row * Values::kScaleItems + d / (D / Values::kScaleItems)];
-            if constexpr (packed) {
-                const auto pair = Values::expand_pair(codes, vs);
-                store_vec(&v_f16[row * D + causal_swizzle(row, d)], pair.lo);
-                store_vec(&v_f16[row * D + causal_swizzle(row, d + 8)], pair.hi);
-            } else {
-                store_vec(&v_f16[row * D + causal_swizzle(row, d)], Values::expand(codes, vs));
+            for (int chunk = tid; chunk < Bc * (D / 8); chunk += Schedule::kThreads) {
+                const int row = chunk / (D / 8);
+                const int d   = (chunk % (D / 8)) * 8;
+                store_vec(
+                    &v_f16[row * D + causal_swizzle(row, d)],
+                    Values::expand(
+                        v_codes + row * Values::kCodeBytes + d * Values::kCodeBytes / D,
+                        v_scale_s[row * Values::kScaleItems + d / (D / Values::kScaleItems)]));
+            }
+        } else {
+            // A whole group of sixteen V shares one scale conversion.
+            constexpr int width_v = packed ? 16 : 8;
+#pragma unroll 1
+            for (int chunk = tid; chunk < Bc * (D / width_v); chunk += Schedule::kThreads) {
+                const int row     = chunk / (D / width_v);
+                const int d       = (chunk % (D / width_v)) * width_v;
+                const auto* codes = v_codes + row * Values::kCodeBytes + d * Values::kCodeBytes / D;
+                const auto vs =
+                    v_scale_s[row * Values::kScaleItems + d / (D / Values::kScaleItems)];
+                if constexpr (packed) {
+                    const auto pair = Values::expand_pair(codes, vs);
+                    store_vec(&v_f16[row * D + causal_swizzle(row, d)], pair.lo);
+                    store_vec(&v_f16[row * D + causal_swizzle(row, d + 8)], pair.hi);
+                } else {
+                    store_vec(&v_f16[row * D + causal_swizzle(row, d)], Values::expand(codes, vs));
+                }
             }
         }
         // S = Q Kᵀ for this warp's 16 rows over all Bc keys, in registers.
