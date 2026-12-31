@@ -767,6 +767,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
         .side_drafts             = !shapes.empty() && speculative.side_draft_tokens != 0 &&
                        drafts_beside_chains(speculative.backend),
         .sure_chains             = speculative.sure_chains,
+        .keep_chains             = speculative.keep_chains,
         .kv_lease_window         = options.kv_lease_window,
         .prefill_chunk_automatic = options.prefill_chunk_automatic,
         .prompt_rate             = options.prompt_rate,
