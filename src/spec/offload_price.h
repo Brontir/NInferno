@@ -22,10 +22,13 @@ struct OffloadMisses {
     // what it goes on to write they are held like any other; where its copies break, they are
     // another text's.
     double copy_share = 0, copy_power = 0;
+    // A drafter's own block of experts (an MTP block): its calls miss this many times the target's
+    // first row. The draft it goes on from is wrong more often than the text.
+    double drafter = 1;
 };
 
 // Of a model that nobody counted: the medians of those counted, and the dearest copies.
-inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4, 1.17, 1.56};
+inline constexpr OffloadMisses kOffloadMisses{0.48, 2.4, 1.17, 1.56, 1.0};
 // The growth with the requests, and the further rows of a request: drafts, half of which are not
 // what the target answers, route to experts that the cache holds less often.
 inline constexpr double kOffloadMissStreams    = 0.331;

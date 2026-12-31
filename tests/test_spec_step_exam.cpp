@@ -874,6 +874,7 @@ struct MissCell {
     std::string type, start; // the model type; the server's start the cell is of
     double held = 0, missed = 0, added = 0;
     std::int32_t streams = 1;
+    bool drafter         = false; // calls of the drafter's own block
 
     [[nodiscard]] double weight() const { return missed / (missed + kEvenMiss); }
 };
@@ -886,7 +887,7 @@ struct MissLaw {
     [[nodiscard]] double off(const MissCell& c) const {
         const auto& own    = models.at(c.type);
         const double lacks = 1 - c.held;
-        const double share = std::pow(double(c.streams), streams) *
+        const double share = std::pow(double(c.streams), streams) * (c.drafter ? own.drafter : 1.0) *
                              ((1 - c.added) * own.share * std::pow(lacks, own.power) +
                               c.added * added * std::pow(lacks, added_power * own.power));
         return c.weight() * std::log(c.missed / std::min(1.0, share));
@@ -903,7 +904,11 @@ double rms(const std::vector<MissCell>& cells, const MissLaw& law) {
 MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
     constexpr double step = 1e-4;
     std::map<std::string, std::size_t> count;
-    for (const auto& c : cells) { ++count[c.type]; }
+    std::set<std::string> blocks;
+    for (const auto& c : cells) {
+        ++count[c.type];
+        if (c.drafter) { blocks.insert(c.type); }
+    }
     for (int round = 0; round < 12; ++round) {
         std::vector<double*> at{&law.streams, &law.added, &law.added_power};
         for (auto& [type, own] : law.models) {
@@ -911,6 +916,7 @@ MissLaw fit_misses(const std::vector<MissCell>& cells, MissLaw law) {
                 at.push_back(&own.share);
                 at.push_back(&own.power);
             }
+            if (blocks.contains(type)) { at.push_back(&own.drafter); }
         }
         const std::size_t n = at.size();
         std::vector<std::vector<double>> m(n, std::vector<double>(n + 1, 0));
@@ -957,13 +963,14 @@ void exam_misses(bool full) {
                    .start   = {},
                    .held    = row.at("held").get<double>(),
                    .missed  = row.at("missed").get<double>(),
-                   .streams = row.at("streams").get<std::int32_t>()};
+                   .streams = row.at("streams").get<std::int32_t>(),
+                   .drafter = row.at("part").get<std::string>() == "drafter"};
         const auto rows   = row.at("rows").get<std::int32_t>();
         const double pick = row.at("used").get<double>() / row.at("experts").get<double>();
         c.added           = 1 - sp::moe_call_spread(pick, 1, c.streams) /
                           sp::moe_call_spread(pick, rows, c.streams);
         c.start = row.at("model").get<std::string>() + " " + std::to_string(c.held) + " " +
-                  std::to_string(rows);
+                  row.at("depth").dump();
         starts.insert(c.start);
         shipped_law.models[c.type] = sp::offload_misses(c.type);
         cells.push_back(std::move(c));
@@ -995,10 +1002,10 @@ void exam_misses(bool full) {
         }
         if (full) {
             const auto& ours = shipped_law.models.at(type);
-            std::printf("  %-20s {%.3f, %.2f} at a refit, {%.3f, %.2f} shipped, %d cells %+.0f %% "
-                        "on the mean\n",
-                        type.c_str(), own.share, own.power, ours.share, ours.power, n,
-                        100 * sum / n);
+            std::printf("  %-20s {%.3f, %.2f}, drafter %.2f at a refit, {%.3f, %.2f}, %.2f shipped, "
+                        "%d cells %+.0f %% on the mean\n",
+                        type.c_str(), own.share, own.power, own.drafter, ours.share, ours.power,
+                        ours.drafter, n, 100 * sum / n);
         }
         expect(std::abs(sum / n) < 0.05, "the misses of " + type + " are not what the price takes");
     }

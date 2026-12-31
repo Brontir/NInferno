@@ -47,16 +47,18 @@ namespace {
 
 // The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
-// of a drafter's experts as of the target's: each layer has its part of the slots.
+// of a drafter's experts as of the target's, for each layer has its part of the slots; `misses`
+// says how much more often they are missed (OffloadMisses::drafter; 1: the target's).
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
-                          const OffloadPrice& price) {
+                          const OffloadPrice& price, double misses = 1) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
     const double read   = moe_call_spread(routed, rows, streams);
     const double added  = 1 - moe_call_spread(routed, 1, streams) / read;
     return pass.expert_bytes * routed * read *
-           offload_miss_share(price.cache_fraction, price.misses, streams, added);
+           std::min(1.0, misses * offload_miss_share(price.cache_fraction, price.misses, streams,
+                                                     added));
 }
 
 // The cache's share for a round of `config`.
@@ -77,7 +79,8 @@ double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, O
         offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams, price);
     if (d != facts.drafters.end()) {
         const int passes = d->second.per_draft ? config.k : 1;
-        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price);
+        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price,
+                                              price.misses.drafter);
     }
     return missed / price.link_bytes_per_s;
 }
