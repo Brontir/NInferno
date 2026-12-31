@@ -1274,10 +1274,10 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // the choice found its own fits: planned again at it).
     const choice::Scored& chosen_scored = served.choice.scored[*served.choice.chosen];
     const std::size_t option    = chosen_scored.candidate.drafter;
-    const bool same_config =
-        option == 0 || option > served.drafters.size() ||
-        (served.drafters[option - 1].engine.backend == backend &&
-         served.drafters[option - 1].engine.draft_tokens == planned.speculation.engine.draft_tokens);
+    const bool same_config              = option == 0 || option > served.drafters.size() ||
+                             (served.drafters[option - 1].engine.backend == backend &&
+                              served.drafters[option - 1].engine.draft_tokens ==
+                                  planned.speculation.engine.draft_tokens);
     if (!drafter) { return storages_differ ? plan_model(facts, inputs) : planned; }
     if (*drafter == serving && same_config && !storages_differ) { return planned; }
     // Planned again at the choice's drafter (its mode pinned: the profile's own pick at other

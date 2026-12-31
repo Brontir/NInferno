@@ -2076,9 +2076,9 @@ std::uint64_t row_host_table(const PlanSourceFacts& shape, const QuantRow& row) 
     if (row.listing.table && row.listing.table->host_table_bytes) {
         return *row.listing.table->host_table_bytes;
     }
-    // Gemma 4 E2B and E4B come in one piece, their table about as wide as the file's other matrices:
-    // its share of the elements. At the smallest file's own bytes the larger ones' layers seemed
-    // wider than they are (E4B's BF16 23 bits a weight, its UD-Q5_K_XL more than its Q6_K).
+    // Gemma 4 E2B and E4B come in one piece, their table about as wide as the file's other
+    // matrices: its share of the elements. At the smallest file's own bytes the larger ones' layers
+    // seemed wider than they are (E4B's BF16 23 bits a weight, its UD-Q5_K_XL more than its Q6_K).
     if (m.model_type == "gemma4_text" && m.weight_elements > 0 &&
         row.weight_bytes != m.weight_bytes) {
         const double table = static_cast<double>(m.ple_width) * m.layers * m.vocab;
