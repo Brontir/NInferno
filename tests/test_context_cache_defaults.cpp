@@ -104,7 +104,7 @@ int main() {
                               "a BF16-only family takes a non-BF16 automatic KV storage");
         }
         // Below sm_89 (no E4M3 conversion in hardware) FP8 rows fall back to BF16; INT8 does not.
-        // Gemma 4's stay from sm_80 on, int8 codes there, but in the exact mode.
+        // Gemma 4's stay from sm_75 on, int8 codes there, but in the exact mode.
         const auto on = [](std::string_view type, int cc,
                            ActivationMode activations = ActivationMode::Fast) {
             return automatic_kv_cache(type, cc, activations);
@@ -112,12 +112,14 @@ int main() {
         failures += check(on("dense_decoder", 86) == KvCacheStorage::BFloat16 &&
                               on("moe_decoder", 75) == KvCacheStorage::BFloat16 &&
                               on("moe_decoder", 70) == KvCacheStorage::BFloat16 &&
-                              on("gemma4_text", 75) == KvCacheStorage::BFloat16,
+                              on("gemma4_text", 70) == KvCacheStorage::BFloat16,
                           "FP8 rows are automatic on a GPU without FP8 conversion");
         failures +=
             check(on("gemma4_text", 86) == KvCacheStorage::Fp8E4M3Row256 &&
+                      on("gemma4_text", 75) == KvCacheStorage::Fp8E4M3Row256 &&
+                      on("gemma4_text", 75, ActivationMode::Exact) == KvCacheStorage::BFloat16 &&
                       on("gemma4_text", 86, ActivationMode::Exact) == KvCacheStorage::BFloat16,
-                  "Gemma 4 on RTX 30: one-byte rows by default, BF16 in the exact mode");
+                  "Gemma 4 on RTX 20 and 30: one-byte rows by default, BF16 in the exact mode");
         failures += check(on("dense_decoder", 89) == KvCacheStorage::Fp8E4M3Row256 &&
                               on("moe_decoder", 100) == KvCacheStorage::Fp8E4M3Row256 &&
                               on("dense_decoder", 120) == KvCacheStorage::Fp8E4M3Row256,

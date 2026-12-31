@@ -157,7 +157,8 @@ convert::DrafterTarget drafter_target_of(const PlannedTarget& target) {
     t.gguf_source = target.gguf;
     // A conversion by this build records its mapping's version (never a stale target).
     t.gguf_mapper = target.gguf ? "planned" : "";
-    t.fingerprint = target.vocab_fingerprint;
+    t.fingerprint   = target.vocab_fingerprint;
+    t.pruned_tokens = target.pruned_tokens;
     return t;
 }
 

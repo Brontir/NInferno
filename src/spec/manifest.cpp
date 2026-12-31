@@ -163,7 +163,10 @@ const ModelEntry* entry_by_shape(const std::filesystem::path& artifact,
                              json_unsigned(scope, "num_hidden_layers"),
                              json_unsigned(scope, "vocab_size")};
         std::string fingerprint;
-        if (const auto fp = artifact_vocab_fingerprint(artifact)) { fingerprint = fp->value; }
+        // With tokens taken back it is no entry's own (convert::DrafterTarget::pruned_tokens).
+        if (const auto fp = artifact_vocab_fingerprint(artifact); fp && fp->pruned.empty()) {
+            fingerprint = fp->value;
+        }
         // The engine by the architecture, else by the model type (a NemoChonk artifact's text
         // component records model_type "nemochonk" and no architectures, #1614), as the plan names
         // a family (engine_family_of).

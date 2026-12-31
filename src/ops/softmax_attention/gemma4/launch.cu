@@ -806,7 +806,7 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
             const Gemma4AttentionArgs row = gemma4_batch_row_args(args, b, Geo::D);
             // The SIMT kernel of D = 256 and 512 takes columns beside the chain
             // (gemma4_visible_keys); the tiled one of D <= 128 knows none.
-            const bool volta = (args.places == nullptr || Geo::D > 128) &&
+            const bool volta = !plan.line && (args.places == nullptr || Geo::D > 128) &&
                                gemma4_volta_decode_takes(Geo::D, plan.rows);
             if (plan.line) {
                 gemma4_step_launch(row, Geo::D, grid, stream);
@@ -821,9 +821,11 @@ void gemma4_attention_decode_launch(const Gemma4AttentionLaunch& launch,
             // The combine launches under the attention grid's tail (programmatic dependent): its
             // launch and prologue leave the chain.
             const CombineKernel combine =
-                volta
-                    ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits, args.tokens,
-                                                                args.window)
+                volta ? combine_kernel<Geo, kGemma4VoltaDecodeBc>(plan.splits, args.tokens,
+                                                                  args.window)
+                : plan.line
+                    ? combine_kernel<Geo, kGemma4PromptTileKeys>(plan.splits, args.tokens,
+                                                                 args.window)
                     : combine_kernel<Geo, kGeoDecodeBc<Geo>>(plan.splits, args.tokens, args.window);
             CUDA_CHECK(pdl::launch({combine_grid, dim3(combine.threads), 0, stream},
                                    device_class().features.pdl, false, combine.kernel, row));

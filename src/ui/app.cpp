@@ -1786,11 +1786,13 @@ Json App::drafter_check_json(const std::string& repo, const std::string& hub,
             break;
         }
     }
+    const auto vocabulary =
+        convert::hub_vocab_fingerprint(repo, quant, gguf, facts->shape.base_models, fetch);
     const product::PlannedTarget target{.repo              = repo,
                                         .facts             = *facts,
                                         .gguf              = gguf,
-                                        .vocab_fingerprint = convert::hub_vocab_fingerprint(
-                                            repo, quant, gguf, facts->shape.base_models, fetch)};
+                                        .vocab_fingerprint = vocabulary.value,
+                                        .pruned_tokens     = vocabulary.pruned};
     const convert::PlannedDrafter d =
         convert::check_named_drafter(product::drafter_target_of(target), named, fetch);
     Json out{{"drafter", drafter},

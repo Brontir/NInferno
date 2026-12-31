@@ -230,7 +230,7 @@ plan_drafter_state_of_config(const nlohmann::json& config, std::uint32_t target_
                                            runtime::WeightBasis basis);
 
 // Whether the model keeps a table a start places in host memory (PlanModelFacts::
-// host_table_bytes): Qwen4's engram.
+// host_table_bytes): Qwen4's engram, the per-layer token table of Gemma 4 E2B and E4B.
 [[nodiscard]] bool has_host_table(const runtime::PlanModelFacts& model);
 
 // Whether this host shares its GPUs through WDDM (native Windows; WSL 2, /dev/dxg).

@@ -1,6 +1,6 @@
 #pragma once
 
-// The prompt kernel of Gemma 4's int8 rows from sm_80 to sm_88 (which calls take it: prompt.h),
+// The prompt kernel of Gemma 4's int8 rows from sm_75 to sm_88 (which calls take it: prompt.h),
 // heads of 256 and 512. Integer products and sums alone:
 //
 //   scores   Q in int8 codes of its row's largest value, by K's codes: exact int32 sums.
@@ -79,7 +79,26 @@ namespace detail {
 template <bool UnsignedRows>
 __device__ __forceinline__ void gemma4_mma_int8(int (&c)[4], const int (&start)[4],
                                                 const unsigned (&a)[4], unsigned b0, unsigned b1) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if NINFERNO_SM75_MMA
+    // Rows g and g + 8, each by the two halves of the 32 values (ops/common/mma.cuh).
+    const auto half = [](int& c0, int& c1, int s0, int s1, unsigned x, unsigned y) {
+        if constexpr (UnsignedRows) {
+            asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.u8.s8.s32 {%0,%1}, {%2}, {%3}, "
+                         "{%4,%5};\n"
+                         : "=r"(c0), "=r"(c1)
+                         : "r"(x), "r"(y), "r"(s0), "r"(s1));
+        } else {
+            asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, "
+                         "{%4,%5};\n"
+                         : "=r"(c0), "=r"(c1)
+                         : "r"(x), "r"(y), "r"(s0), "r"(s1));
+        }
+    };
+    half(c[0], c[1], start[0], start[1], a[0], b0);
+    half(c[0], c[1], c[0], c[1], a[2], b1);
+    half(c[2], c[3], start[2], start[3], a[1], b0);
+    half(c[2], c[3], c[2], c[3], a[3], b1);
+#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     if constexpr (UnsignedRows) {
         asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, "
                      "{%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};\n"
@@ -483,14 +502,33 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
         }
     };
     // Sends for the values of a tile, whose row the thread has, and the keys of the next.
-    const auto stage = [&](detail::Gemma4PromptRow& row, int tile) {
+    const std::uint8_t* sent = nullptr; // Held: those values, which land with the keys
+    bool sent_seen           = false;
+    const auto stage         = [&](detail::Gemma4PromptRow& row, int tile) {
         const std::uint8_t* const values = walk.codes_of(row, args.cache_v, args.call_v);
         const bool seen                  = row.seen;
         row = walk.find(tile + 1); // past the last tile: a row nobody sees
-        walk.stage_values(values, seen, tile);
-        walk.stage_keys(row, tile + 1);
+        if constexpr (Tile::Held) {
+            sent      = values;
+            sent_seen = seen;
+            walk.ask_codes(values, seen);
+            walk.ask_codes(walk.codes_of(row, args.cache_k, args.call_k), row.seen);
+        } else {
+            walk.stage_values(values, seen, tile);
+            walk.stage_keys(row, tile + 1);
+        }
         fetch_scales(row);
         cp_commit();
+    };
+    // Meets the others where what was sent for is there.
+    const auto arrive = [&](const detail::Gemma4PromptRow& row) {
+        if constexpr (Tile::Held) {
+            detail::gemma4_meet();
+            if (sent != nullptr) { walk.stage_values(sent, sent_seen, 0); }
+            walk.stage_keys(row, 0);
+        }
+        cp_wait<0>();
+        detail::gemma4_meet();
     };
 
     const unsigned keys_at   = base + Tile::KeysAt + walk.keys_at();
@@ -506,7 +544,8 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
     };
     const auto weigh = [&](int tile) {
         int s[4][4];
-        detail::gemma4_int8_score<Walk>(query, keys_at + (tile & 1) * Tile::Codes, s);
+        detail::gemma4_int8_score<Walk>(query, keys_at + (Tile::Held ? 0 : tile & 1) * Tile::Codes,
+                                        s);
         if constexpr (Halves > 1) { // each half has sums for the rows of the other
 #pragma unroll
             for (int u = 0; u < 2; ++u) {
@@ -558,13 +597,13 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
         if (detail::gemma4_int8_grow(total, most, was, now)) { sums.change_unit(was, now); }
         const float down[2] = {detail::gemma4_int8_count(total, 0, of.x, of.z, now[0]),
                                detail::gemma4_int8_count(total, 1, of.y, of.w, now[1])};
-        sums.template add<Walk>(tile, values_at + (tile & 1) * Tile::Codes, start.of, weights,
-                                down);
+        sums.template add<Walk>(tile, values_at + (Tile::Held ? 0 : tile & 1) * Tile::Codes,
+                                start.of, weights, down);
     };
 
     const detail::Gemma4PromptBlocks<D, R, Sweep> blocks{work, part, walk};
     detail::Gemma4PromptRow row = walk.find(tile0);
-    walk.stage_keys(row, tile0);
+    if constexpr (!Tile::Held) { walk.stage_keys(row, tile0); }
     cp_commit();
     fetch_scales(row);
     settle_scales(tile0);
@@ -576,8 +615,7 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
     for (int tile = late ? tile0 - 1 : tile0;; ++tile) {
         if (!late) {
             if (tile > tile0) { settle_scales(tile); }
-            cp_wait<0>();
-            detail::gemma4_meet();
+            arrive(row);
         }
         if (tile >= tile0) {
             if (tile < tiles) { stage(row, tile); }
@@ -586,8 +624,7 @@ __launch_bounds__(Gemma4Int8PromptTile<D, kGemma4PromptItemRows>::Threads,
         }
         if (late) {
             if (tile >= tile0) { settle_scales(tile + 1); }
-            cp_wait<0>();
-            detail::gemma4_meet();
+            arrive(row);
         }
         // One half before a barrier, the other after it: one has work while the other waits for the
         // sums of the blocks before.

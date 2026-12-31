@@ -188,8 +188,8 @@ Gemma4DecodePlan gemma4_step_plan(std::int32_t q_heads, std::int32_t kv_heads, s
     plan.rows       = tokens * (q_heads / kv_heads);
     plan.warp_rows  = 1;
     plan.row_groups = div_up(plan.rows, kGemma4PromptNarrowRows);
-    plan.splits =
-        gemma4_step_splits(plan.row_groups, kv_heads * batch, window, tokens, prompt_slots());
+    plan.splits     = gemma4_step_splits(plan.row_groups, kv_heads * batch, window, tokens,
+                                         prompt_slots(), device_class().major >= 8);
     return plan;
 }
 

@@ -1619,12 +1619,23 @@ spec::MoePart moe_part_of(const std::string& name, const std::string& model_type
     return name.find("_shexp.") != std::string::npos ? spec::MoePart::Shared : spec::MoePart::None;
 }
 
-// What a tensor of a GGUF takes less in the converted file: the matrices a file keeps in F32 are
-// written in BF16. The routers of a mixture of experts are the most of them, 17 to 73 MB a model.
-// Of its vectors some stay in F32; they are a megabyte together and count as they are.
-std::uint64_t saved_in_store(const convert::GgufTensor& t) {
-    const auto wide = std::count_if(t.ne.begin(), t.ne.end(), [](auto n) { return n > 1; });
-    return t.type == convert::ggml::F32 && wide > 1 ? t.bytes / 2 : 0;
+// The bytes of a GGUF's tensor in the converted file. Two kinds take others than their own: what a
+// file keeps in F32 is written in BF16, matrices (the routers of a mixture of experts are the most
+// of them, 17 to 73 MB a model) and norms, but for Qwen4's norms and convolutions; and the rows of
+// a Q8_0 matrix are filled up to 128 values (weight_geometry, RowSplit: 116 MB of Nemotron 3.5's
+// UD-Q4_K_XL). Some of Inkling 2's small matrices stay in F32 too: 2 MB that this leaves out.
+std::uint64_t stored_bytes(const convert::GgufTensor& t, bool qwen4) {
+    const bool matrix = std::count_if(t.ne.begin(), t.ne.end(), [](auto n) { return n > 1; }) > 1;
+    const auto named  = [&](const char* part) { return t.name.find(part) != std::string::npos; };
+    if (t.type == convert::ggml::F32 &&
+        (qwen4 ? matrix && !named("_conv1d.") : matrix || named("_norm"))) {
+        return t.bytes / 2;
+    }
+    if (matrix && t.type == convert::ggml::Q8_0) {
+        const std::uint64_t k = t.ne.front();
+        return t.bytes * ((k + 127) / 128 * 128) / k;
+    }
+    return t.bytes;
 }
 
 // A tensor's weights in the pass that reads them (spec::PassFacts), its matrix among the linears of
@@ -1697,7 +1708,7 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // The NextN blocks after the trunk (blk.<b>.* for b at least the trunk's layers): the MTP
     // layers the converter moves to the mtp component, uploaded under MTP only.
     std::uint64_t mtp_bytes = 0;
-    std::uint64_t saved     = 0; // of the tensors this head lists (saved_in_store)
+    std::uint64_t stored    = 0; // of the tensors this head lists (stored_bytes)
     const auto block_of     = [](const std::string& name) -> std::optional<std::uint64_t> {
         if (!starts_with(name, "blk.")) { return std::nullopt; }
         const auto dot = name.find('.', 4);
@@ -1709,9 +1720,20 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
         }
         return block;
     };
+    // Gemma 4 E2B and E4B: the last layers read an earlier one's keys and values, and the converter
+    // leaves out the matrices the file has for them all the same.
+    const double shared_kv = number(head.metadata, "gemma4.attention.shared_kv_layers");
+    const bool qwen4       = g.model_type == "qwen4_moe_text";
+    const auto left_out    = [&](const std::string& name) {
+        const auto block = block_of(name);
+        return shared_kv > 0 && block && *block + shared_kv >= g.layers &&
+               (name.find(".attn_k.") != std::string::npos ||
+                name.find(".attn_v.") != std::string::npos ||
+                name.find(".attn_k_norm.") != std::string::npos);
+    };
     double elements = 0;
     std::uint64_t input_table_bytes = 0;
-    std::uint64_t host_table_bytes  = 0; // Qwen4's per-layer token table (the engram)
+    std::uint64_t host_table_bytes  = 0; // the per-layer token table (Qwen4, Gemma 4 E2B and E4B)
     std::uint64_t output_bytes = 0, embedding_bytes = 0, routed = 0, mtp_routed = 0;
     ExpertRoutes expert_routes;
     // The trunk's linears' formats by role, weighted by their elements (split_linears_by_format).
@@ -1727,29 +1749,31 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     spec::PassFacts layers_read, head_read, table_read, mtp_read; // what a round's passes read
     for (const auto& t : head.tensors) {
         tensor_bytes += t.bytes;
-        saved += saved_in_store(t);
-        if (starts_with(t.name, "per_layer_token_embd.") && g.model_type == "qwen4_moe_text") {
-            host_table_bytes += t.bytes;
+        if (left_out(t.name)) { continue; }
+        stored += stored_bytes(t, qwen4);
+        if (starts_with(t.name, "per_layer_token_embd.") &&
+            (qwen4 || g.model_type == "gemma4_text")) {
+            host_table_bytes += stored_bytes(t, qwen4);
             continue; // a table, not a layer's weights (PlanModelFacts::weight_elements)
         }
-        if (t.name == "output.weight") { output_bytes = t.bytes; }
-        if (t.name == "token_embd.weight") { embedding_bytes = t.bytes; }
+        if (t.name == "output.weight") { output_bytes = stored_bytes(t, qwen4); }
+        if (t.name == "token_embd.weight") { embedding_bytes = stored_bytes(t, qwen4); }
         elements += static_cast<double>(t.elements());
-        if (t.name == "token_embd.weight") { input_table_bytes = t.bytes; }
+        if (t.name == "token_embd.weight") { input_table_bytes = stored_bytes(t, qwen4); }
         const auto block = block_of(t.name);
         const bool mtp   = g.mtp && block && *block >= g.layers;
-        if (mtp) { mtp_bytes += t.bytes - saved_in_store(t); }
+        if (mtp) { mtp_bytes += stored_bytes(t, qwen4); }
         if (t.name == "output.weight") {
             add_weights(head_read, t, false, true);
         } else if (t.name == "token_embd.weight") {
             add_weights(table_read, t, false, true);
-        } else if (!starts_with(t.name, "per_layer_token_embd.")) {
+        } else {
             add_weights(mtp ? mtp_read : layers_read, t, t.name.find("_exps.") != std::string::npos,
                         false, moe_part_of(t.name, g.model_type));
         }
         // Routed expert banks (ffn_{gate,up,down}_exps; the shared expert is *_shexp).
         if (block && t.name.find("_exps.") != std::string::npos) {
-            (mtp ? mtp_routed : routed) += t.bytes;
+            (mtp ? mtp_routed : routed) += stored_bytes(t, qwen4);
             if (!mtp && !t.ne.empty()) {
                 // A gate or up bank reads x at the hidden width; a down bank its own K.
                 const bool down = t.name.find("ffn_down_exps.") != std::string::npos;
@@ -1807,9 +1831,10 @@ PlanSourceFacts plan_facts_of_gguf(const convert::GgufFile& head, std::uint64_t 
     // Tied embeddings only from a whole tensor table: a split part may hold output.weight in a
     // later file (unknown: the parameter count is left out, the label's bits rank it).
     g.tied                   = whole && !has_output;
-    // Of a split file's other parts nothing is known: their matrices count as they are.
-    const std::uint64_t listed = whole ? tensor_bytes : file_bytes + head.joined_bytes;
-    auto out                   = finish(g, listed - std::min(saved, listed),
+    // Of a split file's other parts nothing is known: their tensors count as they are.
+    const std::uint64_t all    = file_bytes + head.joined_bytes;
+    const std::uint64_t others = whole ? 0 : all - std::min(tensor_bytes, all);
+    auto out                   = finish(g, stored + others,
                       whole ? runtime::WeightBasis::GgufTensors : runtime::WeightBasis::FileSize);
     // A file without a layer is no model, whatever its header names: Qwen4's engram by itself has
     // the geometry of the model it was cut from.
@@ -1875,9 +1900,13 @@ PlanSourceFacts plan_facts_of_config(const json& config, std::uint64_t weight_by
                                      runtime::WeightBasis basis) {
     const Geometry g = geometry_of_config(config);
     auto out         = finish(g, weight_bytes, basis);
-    // A checkpoint's Qwen4 engram table as the converter stores it (q8_g32_fp16: 34 bytes a 32).
+    // A checkpoint's Qwen4 engram table as the converter stores it (q8_g32_fp16: 34 bytes a 32),
+    // Gemma 4's per-layer table as published (BF16).
     if (g.ple_table_elements > 0) {
         out.model.host_table_bytes = static_cast<std::uint64_t>(g.ple_table_elements * 34.0 / 32.0);
+    } else if (g.model_type == "gemma4_text" && g.ple_width > 0) {
+        out.model.host_table_bytes =
+            static_cast<std::uint64_t>(2.0 * g.ple_width * g.layers * g.vocab);
     }
     // The Hugging Face Qwen4 checkpoint runs as its default recipe converts it (convert/qwen4.cpp
     // qwen4_q4): the routed experts 4.25 bits a weight, the mixers 8.5, every other weight Q6
@@ -2574,7 +2603,8 @@ std::uint32_t plan_expert_file_layers(const EngineOptions& options) {
 }
 
 bool has_host_table(const runtime::PlanModelFacts& model) {
-    return model.model_type == "qwen4_moe_text" && model.state.ple_conv_rows > 1;
+    return (model.model_type == "qwen4_moe_text" && model.state.ple_conv_rows > 1) ||
+           (model.model_type == "gemma4_text" && model.ple_width != 0);
 }
 
 bool host_paravirtual() {
