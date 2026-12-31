@@ -4947,6 +4947,44 @@ ratios were 0.9999×, 1.0008×.
   exact sigmoid cases. It crosses the dispatch boundary in both T and H.
   The SM120a object passed the PDL pre-wait load audit.
 
+## IQ4_XS Down, paired superblock on the single 8-slot 4 × 1 warp tile
+
+- Regime. Fast short MoE rounds on BF16 tensor builds. Even with R8 GateUp the
+  heuristic leaves Down on register MMA. At K=512 the IQ4_XS tile has four steps.
+  Sixteen of 40 trunk Down tensors qualify by format and shape in Qwen4 35B-A3B
+  UD-IQ3_XXS at revision e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda.
+- Law. Two adjacent steps read halves of the same block. Pairing them saves four
+  explicit metadata reads per lane per block. A double-word load per lane and
+  exchange within lane pairs supply the old word order. One packed selector feeds
+  both nibbles. No change to MMA order, storage, scale or activation. The sm_89
+  unlinked production TU with CUDA 13.4.59 has 64 to 40 static LDG, 294 to 260
+  PRMT, and 16 HMMA in both. The sm_120a compiler unrolls the paired loop further.
+- Frozen predictions in the kits. Initially 1.05–1.18× stock, with 20 % of time
+  in code conversion and 40 % of that removable. The two shared tables hurt warm
+  jobs. The geometry screen found Ada losses with the paired reads. The selector
+  screen led to a new hypothesis, frozen before the holdout. Reuse the existing
+  4.5 DRAM bytes per SM cycle latency boundary for simultaneous loads. Expect
+  1.08–1.25× in T3–4 and rotating cells on admitted devices. Require identical
+  bytes, at least 1.05× for T3–4 on two devices and no overall loss on an admitted
+  device. This is a transfer of an empirical threshold. It is not a new physical limit.
+- A/B. The pinned layer 8 tensor, generated activations and routing, 11 alternating
+  graph trials per cell, Linux nvcc 12.8.93. Geometric mean of paired T3–4 ratios
+  on RTX 3060, 3080, 3090, 5060 Ti and 5070 Ti was 1.273, 1.122, 1.207, 1.071,
+  1.125×. Rotating spread and uniform gave 1.300, 1.170, 1.240, 1.060, 1.106×.
+  Across those rotating cases X divided by the best of original A and the two
+  exploratory ablations R and U was 1.018, 1.014, 1.023, 1.000, 0.992×. The
+  3060 exceeded the prediction and the 5060 Ti fell short. Forcing the launch on
+  nominally refused 4090 and 5080 gave 0.963 and 1.077× at T3–4. This leaves an
+  opportunity on the 5080. Clocks and stall attribution are unmeasured.
+- Decision. Keep the paired direct variant only on complete tiles of one to three
+  blocks, with the original 32-bit loads for relocated banks. Four-byte-offset
+  relocation and aligned replay passed with the shipped header. In the follow-up
+  T3–4 gained 26.2, 20.5, 10.9 % on 3060, 3090 and 5070 Ti respectively. Across
+  the two confirmations 239 of 260 nominally admitted cells reached five percent
+  over stock and none lost. These are isolated Down measurements. The bandwidth
+  input was forced to the threshold during timings and both sides of the guard
+  were checked. Production reads cached device facts at submission time.
+
 ## Stream Q4_K and Q5_K Store as one 128-bit nibble request per lane
 
 Qwen4 35B-A3B's RTX 4060 Ti single-stream verify graph spends
