@@ -1285,6 +1285,128 @@ __global__ void __launch_bounds__(32 * Warps, TB > 8 ? 1 : kUpMinBlocks)
     }
 }
 
+// Four adjacent values of an FP32 activation give the MMA lane two words of high BF16
+// and two of the rounded remainder. A single shared load gets both parts in their original
+// order. Exchange four-channel normalized residuals within the warp in token-pair order.
+__device__ __forceinline__ uint4 q8_activation_packet(float4 a) {
+    const auto hi0 = __floats2bfloat162_rn(a.x, a.y);
+    const auto hi1 = __floats2bfloat162_rn(a.z, a.w);
+    const float2 b = __bfloat1622float2(hi0);
+    const float2 c = __bfloat1622float2(hi1);
+    return make_uint4(*reinterpret_cast<const unsigned*>(&hi0),
+                      *reinterpret_cast<const unsigned*>(&hi1), bf16_pair(a.x - b.x, a.y - b.y),
+                      bf16_pair(a.z - c.x, a.w - c.y));
+}
+
+template <int NT, int kPacketWarps>
+__global__ void __launch_bounds__(32 * kPacketWarps, 1) up_q8_packet_kernel(UpParams p) {
+    constexpr int packets = L / 4, pitch = packets + 4;
+    constexpr int stride = 12; // Eight tokens, plus four to offset alternate streams by 16 banks.
+    static_assert(L == 256 && S == 4);
+    __shared__ uint4 sh[8 * NT][pitch];
+    __shared__ float4 co[NT][kPacketWarps][S][stride];
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
+    const int c0 = (int(blockIdx.x) * kPacketWarps + warp) * 4, c = c0 + (g & 3);
+    const int sa = g >> 2, sb = sa + 2, ra = sa * p.hidden + c, rb = sb * p.hidden + c;
+    pdl::trigger_dependents();
+    pdl::wait_for_dependencies();
+    // Exactly eight scales per row. All four lanes of a quad use the same vector.
+    const auto scales = [&](int row) {
+        return __ldg(reinterpret_cast<const uint4*>(p.w.scales + 16 * row));
+    };
+    const auto scaleA = scales(ra), scaleB = scales(rb);
+    const int stream_id = lane >> 3, ix = lane & 7;
+    const int row = stream_id * p.hidden + c0;
+    float4 residual[NT];
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t  = min(8 * nt + 2 * (ix & 3) + (ix >> 2), p.tokens - 1);
+        residual[nt] = __ldcg(reinterpret_cast<const float4*>(p.res + (t * S) * p.hidden + row));
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+        const int t    = min(8 * nt + 2 * (ix & 3) + (ix >> 2), p.tokens - 1);
+        const float rs = __ldcg(p.rstd + t * S + stream_id);
+        const auto ga  = __ldg(reinterpret_cast<const float4*>(p.gamma + row));
+        const auto r   = residual[nt];
+        co[nt][warp][stream_id][ix] =
+            make_float4(r.x * rs * ga.x, r.y * rs * ga.y, r.z * rs * ga.z, r.w * rs * ga.w);
+    }
+    // A duplicated final column only fills otherwise unused MMA lanes.
+    constexpr int rounds = 8 * NT * packets / (kPacketWarps * 32);
+    float4 lo[rounds];
+    const int j = (warp & 1) * 32 + lane;
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        const int t = min((warp >> 1) + i * (kPacketWarps / 2), p.tokens - 1);
+        lo[i]       = __ldcg(reinterpret_cast<const float4*>(p.lo) + t * packets + j);
+    }
+#pragma unroll
+    for (int i = 0; i < rounds; ++i) {
+        sh[(warp >> 1) + i * (kPacketWarps / 2)][j] = q8_activation_packet(lo[i]);
+    }
+    __syncthreads();
+
+    float acc[NT][4] = {};
+#pragma unroll
+    for (int i = 0; i < kUpChunks; ++i) {
+        const auto scale = [&](const uint4& v) {
+            return half_word(reinterpret_cast<const unsigned*>(&v)[i / 2] >> (16 * (i & 1)));
+        };
+        const float scA = scale(scaleA), scB = scale(scaleB);
+        unsigned frag[2][4];
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            const auto code = [&](int row) {
+                return __ldg(reinterpret_cast<const unsigned*>(p.w.codes) + row * (L / 4) + i * 8 +
+                             h * 4 + q);
+            };
+            // Interleave each byte with 0x43. The first mask gives 128 + (x & 127),
+            // the second 128 for a nonnegative byte and 256 for a negative one.
+            // Their BF16 difference is the exact signed integer, including -128.
+            const auto pair = [](unsigned x, int off) {
+                const unsigned v = __byte_perm(x, 0x43, off ? 0x4342 : 0x4140);
+                const unsigned a = v & 0xff7fff7fU;
+                const unsigned b = v & 0xff80ff80U;
+                unsigned z;
+                asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(z) : "r"(b), "r"(0xbf80bf80U), "r"(a));
+                return z;
+            };
+            const auto a = code(ra), b = code(rb);
+            frag[h][0] = pair(a, 0);
+            frag[h][1] = pair(b, 0);
+            frag[h][2] = pair(a, 1);
+            frag[h][3] = pair(b, 1);
+        }
+#pragma unroll
+        for (int nt = 0; nt < NT; ++nt) {
+            float dp[4] = {};
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const auto x  = sh[8 * nt + g][i * 8 + 4 * h + q];
+                const auto* a = frag[h];
+                mma_bf16_full_range(dp[0], dp[1], dp[2], dp[3], a[0], a[1], a[2], a[3], x.x, x.y);
+                mma_bf16_full_range(dp[0], dp[1], dp[2], dp[3], a[0], a[1], a[2], a[3], x.z, x.w);
+            }
+#pragma unroll
+            for (int t = 0; t < 4; ++t) acc[nt][t] = fmaf(t < 2 ? scA : scB, dp[t], acc[nt][t]);
+        }
+    }
+#pragma unroll
+    for (int nt = 0; nt < NT; ++nt) {
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+            const auto* a = reinterpret_cast<const float*>(&co[nt][warp][sa][q + 4 * r]);
+            const auto* b = reinterpret_cast<const float*>(&co[nt][warp][sb][q + 4 * r]);
+            float m       = a[g & 3] * sigmoidf_(acc[nt][r]) + b[g & 3] * sigmoidf_(acc[nt][2 + r]);
+            m += __shfl_xor_sync(0xffffffffU, m, 16);
+            const int t = nt * 8 + 2 * q + r;
+            if (lane < 16 && t < p.tokens)
+                p.out[t * p.hidden + c] = __float2bfloat16(m * (1.0F / S));
+        }
+    }
+}
+
 // The up projection of a wide call. A warp has the m16 tile of up_mma_kernel, four channels by four
 // streams, a CTA sixteen warps, and it keeps the weights of its 64 channels decoded in registers
 // while it takes units of sixteen columns one after another. What the next unit needs is loaded and
@@ -2230,6 +2352,26 @@ void fused_mix(DownParams d, Fmt fd, UpParams u, Fmt fu, WorkspaceArena& workspa
                 if (fd == Fmt::Q8) { fn = down_mma_kernel<Fmt::Q8, 16, false, Mma>; }
             }
             launch_decode(fn, dim3(mrgs, splits), dim3(kThreads), cl ? kMCluster : 0, stream, d);
+            // On the serial path each warp owns four adjacent channels. The 16-byte scale
+            // and activation reads require contiguous groups and aligned input planes.
+            // Through four columns up_mma_kernel has a tile of four and stages half as much.
+            const auto aligned = [](const void* q) {
+                return reinterpret_cast<std::uintptr_t>(q) % 16 == 0;
+            };
+            if (fu == Fmt::Q8 && !pdl::supported() && tokens > 4 && tokens <= 16 && hidden > 1024 &&
+                hidden % 32 == 0 && hidden / 32 <= device_class().sms && u.w.row_stride == L &&
+                u.w.blocks == kUpChunks && aligned(u.w.scales) && aligned(u.res) && aligned(u.lo) &&
+                aligned(u.gamma)) {
+                // Choose the smaller CTA that finishes in one wave.
+                const bool four_warps = hidden / 16 <= device_class().sms;
+                const int warps       = four_warps ? 4 : 8;
+                const UpFn packet =
+                    four_warps
+                        ? (tokens <= 8 ? up_q8_packet_kernel<1, 4> : up_q8_packet_kernel<2, 4>)
+                        : (tokens <= 8 ? up_q8_packet_kernel<1, 8> : up_q8_packet_kernel<2, 8>);
+                launch_decode(packet, dim3(hidden / (4 * warps)), dim3(32 * warps), 0, stream, u);
+                return;
+            }
             launch_decode(up_mma_for<Mma>(fu, tb),
                           dim3((hidden + 4 * kUpWarps - 1) / (4 * kUpWarps)), dim3(32 * kUpWarps),
                           0, stream, u);

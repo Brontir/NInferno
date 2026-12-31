@@ -765,24 +765,40 @@ __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
 
 // Reduction: -1 consumes the reduced columns, 0 handles arbitrary
 // partial counts in CTA, 4 specializes the common short stream.
-template <Fmt F, int NT, Qwen4HcEntry E, int Reduction>
-__global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
+template <Fmt F, int NT, Qwen4HcEntry E, int Reduction, int TileWarps = 0>
+__global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_kernel(Params a) {
     constexpr bool Reduces = Reduction >= 0;
+    constexpr bool Tile    = TileWarps != 0;
+    constexpr int Channels = Tile ? 4 * TileWarps : kChannels;
+    static_assert(!Tile || (F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine));
     using Stage      = UpStage<F, 8 * NT>;
     using Run        = Entry<E>;
-    constexpr int NB = 8 * NT, kPieces = S * kChannels / kPart; // a column's
-    static_assert(NB * kPieces <= 32 * kWarps && kPieces == L / kPart);
+    constexpr int NB = 8 * NT, kPieces = S * Channels / kPart; // a column's
+    static_assert(Channels % kPart == 0 && NB * (L / kPart) <= 32 * (Tile ? TileWarps : kWarps));
     extern __shared__ __align__(16) char shared[];
     auto& stage      = *reinterpret_cast<Stage*>(shared);
     const Int8Mix& m = a.mix;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, g = lane >> 2, q = lane & 3;
-    const int c0 = blockIdx.x * kChannels, in = 4 * warp + (g & 3), sa = g >> 2;
+    const int c0 = blockIdx.x * Channels, in = 4 * warp + (g & 3), sa = g >> 2;
     // The lane's two rows: a channel of streams sa and sa + 2.
     const int ra = sa * m.hidden + c0 + in, rb = ra + 2 * m.hidden;
+    // A single tile needs the row scales only once. Each row has
+    // eight half scales. Fetch them as a pair of vectors per lane.
+    uint4 u4{}, v4{};
+    if constexpr (Tile) {
+        const auto* scales = reinterpret_cast<const uint4*>(m.up.scales);
+        u4                 = __ldg(scales + ra);
+        v4                 = __ldg(scales + rb);
+    }
+    const unsigned sa4[] = {u4.x, u4.y, u4.z, u4.w}, sb4[] = {v4.x, v4.y, v4.z, v4.w};
     unsigned w[kRuns<F>][4];
 #pragma unroll
     for (int i = 0; i < kRuns<F>; ++i) {
-        if constexpr (kPlainBf16<F>) {
+        if constexpr (Tile) {
+            const auto* codes = reinterpret_cast<const uint2*>(m.up.codes) + 4 * i + q;
+            const uint2 u = __ldg(codes + (L / 8) * ra), v = __ldg(codes + (L / 8) * rb);
+            w[i][0] = u.x, w[i][1] = v.x, w[i][2] = u.y, w[i][3] = v.y;
+        } else if constexpr (kPlainBf16<F>) {
             // A load a word: two words of one load do not lie as the product wants them.
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
@@ -806,8 +822,8 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
     // The thread's part of a tile: sixteen channels of a stream, sixteen codes, a group's scale.
     const int t = tid / kPieces, piece = tid % kPieces;
     const int stream = piece / (kPieces / S), c = piece % (kPieces / S) * kPart;
-    int first     = blockIdx.y * a.tiles * NB;
-    const int end = min(m.tokens, first + a.tiles * NB);
+    int first     = Tile ? 0 : blockIdx.y * a.tiles * NB;
+    const int end = Tile ? m.tokens : min(m.tokens, first + a.tiles * NB);
     const float* residual =
         m.residual + (static_cast<long long>(first + t) * S + stream) * m.hidden + c0 + c;
     const __nv_bfloat16* block = Run::block(m, first + t, stream, c0 + c);
@@ -825,11 +841,13 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
             raw.load(residual, block);
             if constexpr (!Reduces) {
                 const Column& from = a.columns[first + t];
+                if constexpr (!Tile) {
 #pragma unroll
-                for (int p = 0; p < 2; ++p) {
-                    codes[p] = kPlainBf16<F>
-                                   ? reinterpret_cast<const uint4*>(from.lo)[2 * piece + p]
-                                   : reinterpret_cast<const uint4*>(from.lo[p])[piece];
+                    for (int p = 0; p < 2; ++p) {
+                        codes[p] = kPlainBf16<F>
+                                       ? reinterpret_cast<const uint4*>(from.lo)[2 * piece + p]
+                                       : reinterpret_cast<const uint4*>(from.lo[p])[piece];
+                    }
                 }
                 rs = from.rstd[stream];
             }
@@ -844,6 +862,18 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
         }
     };
     load();
+    if constexpr (Tile && !Reduces) {
+        // A shorter CTA still stages both complete 256-byte activation planes.
+        constexpr int pieces = L / kPart;
+        const int col = tid / pieces, slot = tid % pieces;
+        if (col < end) {
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                *reinterpret_cast<uint4*>(&stage.lo[i][col][kPart * slot]) =
+                    reinterpret_cast<const uint4*>(a.columns[col].lo[i])[slot];
+            }
+        }
+    }
     if constexpr (Reduces) {
         reduce_columns<F, Reduction>(a, stage);
         if (stages()) { rs = stage.rstd[t][stream]; }
@@ -861,7 +891,7 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
                 if constexpr (!Run::kPlain) { to[i] = v; }
                 x[i] = make_float4(v.x * rs, v.y * rs, v.z * rs, v.w * rs);
             }
-            if constexpr (!Reduces) {
+            if constexpr (!Reduces && !Tile) {
 #pragma unroll
                 for (int p = 0; p < 2; ++p) {
                     auto* lo = kPlainBf16<F> ? &stage.lo[0][t][2 * kPart * piece + 16 * p]
@@ -876,7 +906,7 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
         }
         const int here = first, columns = min(end - first, NB);
         first += NB;
-        if (first < end) {
+        if (!Tile && first < end) {
             residual += static_cast<long long>(NB) * S * m.hidden;
             block += static_cast<long long>(Run::kWiden ? NB * S : NB) * m.hidden;
             load();
@@ -892,23 +922,30 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
                 const std::int8_t* const lo[2] = {&stage.lo[0][g][32 * i + 8 * q],
                                                   &stage.lo[Stage::kPlanes - 1][g][32 * i + 8 * q]};
 #pragma unroll
-            for (int v = 0; v < Stage::kHalves; ++v) {
-                const unsigned on = Stage::kHalves == 1 || q / 2 == v ? ~0U : 0U;
-                add_chunk(w[i], stage.row_scale[Stage::kHalves * i + v][warp][g], on, lo,
-                          Stage::kPitch, &stage.scale[i][2 * q], acc);
-            }
-            if constexpr (kHasMin<F>) {
-                const float2 low = stage.row_low[i][warp][g];
-#pragma unroll
-                for (int nt = 0; nt < NT; ++nt) {
-                    const float2 s =
-                        *reinterpret_cast<const float2*>(&stage.sum[i][8 * nt + 2 * q]);
-                    acc[nt][0] = fmaf(-low.x, s.x, acc[nt][0]);
-                    acc[nt][1] = fmaf(-low.x, s.y, acc[nt][1]);
-                    acc[nt][2] = fmaf(-low.y, s.x, acc[nt][2]);
-                    acc[nt][3] = fmaf(-low.y, s.y, acc[nt][3]);
+                for (int v = 0; v < Stage::kHalves; ++v) {
+                    const unsigned on = Stage::kHalves == 1 || q / 2 == v ? ~0U : 0U;
+                    float2 rows;
+                    if constexpr (Tile) {
+                        const int shift = 16 * (i & 1);
+                        rows            = make_float2(half_word(sa4[i / 2] >> shift),
+                                                      half_word(sb4[i / 2] >> shift));
+                    } else {
+                        rows = stage.row_scale[Stage::kHalves * i + v][warp][g];
+                    }
+                    add_chunk(w[i], rows, on, lo, Stage::kPitch, &stage.scale[i][2 * q], acc);
                 }
-            }
+                if constexpr (kHasMin<F>) {
+                    const float2 low = stage.row_low[i][warp][g];
+#pragma unroll
+                    for (int nt = 0; nt < NT; ++nt) {
+                        const float2 s =
+                            *reinterpret_cast<const float2*>(&stage.sum[i][8 * nt + 2 * q]);
+                        acc[nt][0] = fmaf(-low.x, s.x, acc[nt][0]);
+                        acc[nt][1] = fmaf(-low.x, s.y, acc[nt][1]);
+                        acc[nt][2] = fmaf(-low.y, s.x, acc[nt][2]);
+                        acc[nt][3] = fmaf(-low.y, s.y, acc[nt][3]);
+                    }
+                }
             }
         }
         // Each lane leaves its two streams' part of the mean in the place of the first.
@@ -919,7 +956,7 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
                  v[2 * Stage::kStream] * (gb * sigmoid_approx(acc[e >> 1][2 + (e & 1)]));
         }
         __syncthreads();
-        if (const int at = tid / (kChannels / 4), four = tid % (kChannels / 4); at < columns) {
+        if (const int at = tid / (Channels / 4), four = tid % (Channels / 4); at < columns) {
             const float4 u = *reinterpret_cast<const float4*>(&stage.x[at][4 * four]);
             const float4 v =
                 *reinterpret_cast<const float4*>(&stage.x[at][Stage::kStream + 4 * four]);
@@ -929,7 +966,7 @@ __global__ void __launch_bounds__(32 * kWarps, 1) up_kernel(Params a) {
             *reinterpret_cast<uint2*>(m.mixed + static_cast<long long>(here + at) * m.hidden + c0 +
                                       4 * four) = *reinterpret_cast<const uint2*>(mean);
         }
-        if (first >= end) { break; }
+        if (Tile || first >= end) { break; }
         __syncthreads();
     }
 }
@@ -941,7 +978,7 @@ void launch(Params a, int bands, cudaStream_t stream) {
     const int groups = hidden / kChannels;
     using Down       = DownStage<D, 8 * NT>;
     using Up         = UpStage<F, 8 * NT>;
-    const auto down = [&](auto warps) {
+    const auto down  = [&](auto warps) {
         constexpr int W = decltype(warps)::value;
         static PerDevice<bool> raised;
         allow_dynamic_smem(raised, down_kernel<D, NT, E, W>, sizeof(Down));
@@ -956,6 +993,28 @@ void launch(Params a, int bands, cudaStream_t stream) {
     if (bands == 2) { down(std::integral_constant<int, kWarps / 2>{}); }
     if (bands == 1) { down(std::integral_constant<int, kWarps>{}); }
     const auto up = [&](auto reduces) {
+        constexpr int Reduction = decltype(reduces)::value;
+        if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
+                      Reduction != 0 && !kEarly && NINFERNO_BUILD_ARCH >= 80) {
+            // At most two small CTAs an SM. Splitting a wider call or a
+            // grid that overlaps down can delay the following kernel.
+            if (tokens <= 8 && hidden / 16 <= 2 * device_class().sms &&
+                a.mix.up.blocks == kChunks && a.mix.up.row_stride == L &&
+                reinterpret_cast<std::uintptr_t>(a.mix.up.scales) % 16 == 0) {
+                const auto narrow = [&](auto warps) {
+                    constexpr int W = decltype(warps)::value;
+                    CUDA_CHECK(pdl::launch_dependent(
+                        {dim3(hidden / (4 * W)), dim3(32 * W), offsetof(Up, row_scale), stream},
+                        up_kernel<F, NT, E, Reduction, W>, a));
+                };
+                // Staging needs 128 threads. Reducing needs 128 a column.
+                if constexpr (Reduction == 4) {
+                    if (tokens > 2) { return narrow(std::integral_constant<int, 16>{}); }
+                    if (tokens == 2) { return narrow(std::integral_constant<int, 8>{}); }
+                }
+                return narrow(std::integral_constant<int, 4>{});
+            }
+        }
         constexpr auto kernel = up_kernel<F, NT, E, decltype(reduces)::value>;
         static PerDevice<bool> raised;
         allow_dynamic_smem(raised, kernel, sizeof(Up));
