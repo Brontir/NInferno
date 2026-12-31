@@ -256,9 +256,10 @@ void check_response(DeviceContext& device, int count) {
 
 // 400 calls of a layer of 40 experts with 9 slots against the cache's rule on the host: a missed
 // expert takes the slot of the coldest one the call does not route. Every seventh is a prefetch,
-// which heats none, and the count of the assignments begins where the heats are soon scaled down.
+// which heats none. The count of the assignments begins where the heats are scaled down after 261
+// calls: 29 of the 40 then are of experts that call does not route.
 void check_heat(DeviceContext& device) {
-    constexpr int experts = 40, slots = 9, begin = 15000;
+    constexpr int experts = 40, slots = 9, begin = 4500;
     std::vector<Byte> planes(experts * 16);
     for (int e = 0; e < experts; ++e)
         std::fill_n(planes.begin() + 16 * e, 16, static_cast<Byte>(e));

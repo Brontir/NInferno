@@ -14426,7 +14426,7 @@ gives the server's own counts to 0.2 points (Gemma, 37 % held: 9.96 and 8.84 % f
 
 **Decision.** `MoeDeviceCache::heat`, a number an expert, and the count of assignments it is measured against. A call adds to its experts' heat; what it adds doubles every 192 assignments (24 tokens of eight experts), so nothing has to be scaled in
 each call. The time is counted in tokens, not in calls: by calls the best half was four times shorter at six tokens a call. The misses take the slots of the coldest experts the call does not route. A thread ranks a slot against all others, where the
-CLOCK's walk was one thread's. Calls that admit nothing (prompts) and prefetches change no heat.
+CLOCK's walk was one thread's. Calls that admit nothing (a prompt's, but for its last one where that has up to 256 assignments) and prefetches change no heat.
 
 **Under 32 KiB of shared memory.** The plan kernel's first form held two more arrays and had 38 KiB where it had 30. On an RTX 4070 Ti tokens then took 1 % longer with Qwen3.6 and 2 % with Gemma than with the same rule in 30 KiB, more than the
 rule saved; on an RTX 5070 Ti the two forms are alike. The new arrays now share the old ones' room.
