@@ -89,6 +89,18 @@ constexpr int kMaxRowGroups = 16;
 
 static_assert(kDownSteps * kThreads * 8 == kDownRows * kDownSlice, "whole lane-steps");
 
+// The CTAs of the two kernels an SM is to hold (__launch_bounds__), as many as their registers
+// allow without a spill: a launch of 208 or 256 CTAs then takes one wave of a board of 64 SMs or
+// more, or two, and not one or two more for a few registers.
+template <int TB>
+constexpr int kDownResident = TB <= 4 ? 3 : 2;
+template <Fmt F, int TB>
+constexpr int kUpResident = [] {
+    const bool unpacks = F == Fmt::Q4K || F == Fmt::Q5K;
+    if (TB <= 4) { return unpacks && TB == 4 ? 3 : 4; }
+    return unpacks && TB == 16 ? 1 : 2;
+}();
+
 struct DownParams {
     WRef w;
     int n = 0, hidden = 0, tokens = 0;
@@ -141,18 +153,25 @@ constexpr int kOwner = N == 1    ? 5
                        : N == 16 ? 1
                                  : 0;
 
+// One halving: C values become C / 2, over lanes 16 N / C apart. A function of constants, not a
+// pass of a loop: an inner loop whose length the outer one changes is unrolled too late for the
+// values to leave local memory.
+template <int C, int O, int N>
+__device__ __forceinline__ void reduce_halves(float (&v)[N], int lane) {
+    if constexpr (C > 1) {
+        const bool upper = (lane & O) != 0;
+#pragma unroll
+        for (int i = 0; i < C / 2; ++i) {
+            const float low = v[i], high = v[i + C / 2];
+            v[i] = (upper ? high : low) + __shfl_xor_sync(0xffffffffU, upper ? low : high, O);
+        }
+        reduce_halves<C / 2, O / 2>(v, lane);
+    }
+}
+
 template <int N>
 __device__ __forceinline__ float reduce_scatter(float (&v)[N], int lane) {
-#pragma unroll
-    for (int c = N, o = 16; c > 1; c >>= 1, o >>= 1) {
-        const bool upper = (lane & o) != 0;
-#pragma unroll
-        for (int i = 0; i < c / 2; ++i) {
-            const float send = upper ? v[i] : v[i + c / 2];
-            const float keep = upper ? v[i + c / 2] : v[i];
-            v[i]             = keep + __shfl_xor_sync(0xffffffffU, send, o);
-        }
-    }
+    reduce_halves<N, 16>(v, lane);
 #pragma unroll
     for (int o = 16 / N; o > 0; o >>= 1) { v[0] += __shfl_xor_sync(0xffffffffU, v[0], o); }
     return v[0];
@@ -195,7 +214,7 @@ __device__ __forceinline__ void stage_entry(const DownParams& p, int k, int stre
 }
 
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) down_kernel(DownParams call) {
+__global__ void __launch_bounds__(kThreads, kDownResident<TB>) down_kernel(DownParams call) {
     const DownParams p = call.pass<TB>(kDownRows);
     __shared__ __align__(16) float act[TB][kDownSlice];
     __shared__ float red[kDownRows][2][TB];
@@ -361,7 +380,7 @@ struct UpParams {
 // N = 4 TB values a lane ends up with (lane >> kOwner<NC>) + NC h, h < N / NC: the lanes' two upper
 // bits are the stream's, or with 16 columns the upper one and h.
 template <Fmt F, int TB>
-__global__ void __launch_bounds__(kThreads) up_kernel(UpParams call) {
+__global__ void __launch_bounds__(kThreads, kUpResident<F, TB>) up_kernel(UpParams call) {
     const UpParams p = call.pass<TB>();
     constexpr int N  = S * TB;
     constexpr int NC = N < 32 ? N : 32; // values a reduce_scatter chunk
