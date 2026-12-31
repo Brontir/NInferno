@@ -143,6 +143,31 @@ void experts_apart(const std::filesystem::path& dir) {
     check(cache_current(made("now", kCacheRevision, gate)), "and those of this revision");
 }
 
+// Revision 17: a Gemma 4 model with its BF16 embedding beside the output head's own copy.
+void gemma4_table_twice(const std::filesystem::path& dir) {
+    using ninferno::convert::cache_current;
+    using ninferno::convert::kCacheRevision;
+    const auto made = [&](const std::string& name, int revision, const std::string& format,
+                          const std::string& more) {
+        const auto path = dir / ("gemma-table-" + name + ".ninferno");
+        std::ofstream(path) << "x";
+        std::ofstream(path.string() + ".conversion.json")
+            << R"({"components": {"text": {"config": {"model_type": "gemma4_text")" << more
+            << R"(}}}, "methods": [{"parameters": ["text/token_embedding"], "format": ")" << format
+            << R"("}, {"parameters": ["text/output_head"], "format": ")" << format << R"("}]})";
+        std::ofstream(path.string() + ".revision") << revision << "\n";
+        return path;
+    };
+    check(!cache_current(made("two", 16, "bf16", "")),
+          "a BF16 embedding beside the head's at revision 16 is converted again");
+    check(cache_current(made("one", 16, "bf16", R"(, "embedding_scale_at_run_time": true)")),
+          "one kept once is current");
+    check(cache_current(made("q8", 16, "q8_g32_fp16", "")), "a quantized one too");
+    check(cache_current(made("short", 16, "bf16", R"(, "head_rows": 4096)")),
+          "a head of a few rows has its own");
+    check(cache_current(made("now", kCacheRevision, "bf16", "")), "and one this converter made");
+}
+
 // Revision 16: Gemma 4 12B from a GGUF, made without its suppress_tokens.
 void gemma4_suppressed(const std::filesystem::path& dir) {
     using ninferno::convert::cache_current;
@@ -357,6 +382,7 @@ int main() {
     inkling2_scales(dir);
     experts_apart(dir);
     gemma4_suppressed(dir);
+    gemma4_table_twice(dir);
     const auto text = artifact(dir, "text", 3, "text/output_head", "bf16");
     check(cache_current(text), "a text-only artifact at revision 3 is current");
     check(cached_revision(text) == kCacheRevision, "and is stamped the current revision");

@@ -14960,12 +14960,14 @@ The same banks by an XOR of the row, with three integer operations an address, t
 the reads were out of the way, did nothing (15,045 us).
 
 **All five geometries,** 16 to 1,024 tokens at the start of a prompt and after 4,096, the order master, new, new, master: less time in
-each of the 40 cells of either board, @GV@ on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
+each of the 40 cells of either board, 13 to 58 % on the GV100, 8 to 53 % on the RTX 2080 Ti (there `--activations exact`; `fast` holds
 one-byte rows since 360).
 
-**gpt-oss and the drafters** run through the same tile: 64- and 128-wide heads, 2 to 41 % less in each of 40 cells on the RTX 2080 Ti@OSSGV@.
+**gpt-oss and the drafters** run through the same tile: 64- and 128-wide heads, 2 to 41 % less in each of 40 cells on the RTX 2080 Ti, 3 to 45 % on the
+GV100. Decode calls of one to eight tokens keep their time there, -1.6 to +0.7 % over 100 cells.
 
-**Served.** @SERVED@
+**Served.** Gemma 4 12B Q4_K_M on the GV100, two servers each: a prompt of 5,085 tokens at 1,845 and 1,826 → 2,017 and 2,022 tokens a second
+(llama.cpp 1,862 and 1,866), a long one at 1,047 and 1,020 (36,514 tokens) → 1,354 twice (32,061); llama.cpp reads 32,064 at 1,365 and 1,340.
 
 **What differs.** Toward zero differs from to nearest only for magnitudes under 2^-14, which FP16 holds with fewer bits than BF16. The
 kernels of RTX 30 and newer are the same machine code.
@@ -14975,3 +14977,28 @@ October, of which these kernels change the seven of Gemma 4. At the length of th
 is 0.18 for the row's 0.10. It moves when those prompts are measured again. It rests on one board and decides no storage format.
 
 **Not done.** One-byte rows under `exact` on Turing still widen every tile between two barriers.
+
+## 365. Gemma 4 keeps a BF16 embedding once: 2.0 GB less on the board for 12B NVFP4 (31.12, #2388)
+
+**What it was.** Gemma 4 multiplies an embedding row by `sqrt(H)` and reads the same matrix unscaled as its output head. The converter folded the factor into the table, so a BF16 checkpoint got two matrices, one scaled and one not: 2,013 MB twice in 12B, 1,476 MB twice in 26B. A quantized table (a GGUF's) was kept once already, with its rows scaled as they are read.
+
+**Decision.** `gemma4_published` keeps a BF16 table once too. The rows are scaled at run time by the kernels that the quantized tables use. The fold rounded the product to BF16, and so do they: the rows are the same bits. Two matrices stay where the checkpoint holds the table wider than BF16 (the fold rounds once, a table stored in BF16 and then scaled twice) and in the official recipes, whose table and head have formats of their own.
+
+**Files converted before** are converted again at the next start by the model's name (revision 17); one passed by its path loads as before.
+
+**Checked**, 12B NVFP4 on an RTX 3060 12 GB, six prompts at one request and four at once, FP8 KV on both sides: the tokens and their log-probabilities are the same under `exact`, and the drafted text too. So they are for the 26B on an RTX 4090. The default start:
+
+| requests | | weights | KV pool, tokens | a request's even share | tokens/s |
+|---:|---|---:|---:|---:|---:|
+| 1 | before | 9.60 GiB | 162,752 | 162,752 | 69.5 |
+| | after | 7.72 | 262,144 | 262,144 | 69.5 |
+| 4 | before | 9.60 | 92,672 | 23,168 | 134.9 |
+| | after | 7.72 | 262,144 | 65,536 | 138.0 |
+| 8 | before | 9.60 | 32,768 | 4,096 | 224.9 |
+| | after | 7.72 | 240,384 | 30,048 | 230.3 |
+
+26B NVFP4 did not start on an RTX 4060 Ti 16 GB (15.60 GiB of weights); it starts now: 14.22 GiB, 37,312 tokens for one request, 79.5 tokens/s.
+
+**Other families.** Every converted file on the ten boards was read for tied heads held twice and for equal tensors: these two models only.
+
+**What would reverse it.** Nothing known: the scale costs no measured time.
