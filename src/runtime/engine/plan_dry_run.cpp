@@ -829,16 +829,18 @@ bool same_options(const std::vector<Bound>& a, const std::vector<Bound>& b) {
 
 bool same_options(const SpeculativeOptions& a, const SpeculativeOptions& b) {
     const auto& [backend, draft_tokens, request_draft_tokens, ngram_draft_tokens, ngram_min_match,
-                 side_draft_tokens, side_drafts, stop_chains, sure_chains, proposal_head,
-                 draft_width, drafter, acceptance_floor, step_down, load, context_limit,
-                 watchdog_window, watchdog_min_rounds, shared_trip_floor, decision_sources] = a;
+                 copy_costs, side_draft_tokens, side_drafts, stop_chains, sure_chains,
+                 proposal_head, draft_width, drafter, acceptance_floor, step_down, load,
+                 context_limit, watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                 decision_sources] = a;
     return std::tie(backend, draft_tokens, request_draft_tokens, ngram_draft_tokens,
-                    ngram_min_match, side_draft_tokens, side_drafts, stop_chains, sure_chains,
-                    proposal_head, draft_width, drafter, acceptance_floor, context_limit,
-                    watchdog_window, watchdog_min_rounds, shared_trip_floor, decision_sources) ==
+                    ngram_min_match, copy_costs, side_draft_tokens, side_drafts, stop_chains,
+                    sure_chains, proposal_head, draft_width, drafter, acceptance_floor,
+                    context_limit, watchdog_window, watchdog_min_rounds, shared_trip_floor,
+                    decision_sources) ==
                std::tie(b.backend, b.draft_tokens, b.request_draft_tokens, b.ngram_draft_tokens,
-                        b.ngram_min_match, b.side_draft_tokens, b.side_drafts, b.stop_chains,
-                        b.sure_chains, b.proposal_head, b.draft_width, b.drafter,
+                        b.ngram_min_match, b.copy_costs, b.side_draft_tokens, b.side_drafts,
+                        b.stop_chains, b.sure_chains, b.proposal_head, b.draft_width, b.drafter,
                         b.acceptance_floor, b.context_limit, b.watchdog_window,
                         b.watchdog_min_rounds, b.shared_trip_floor, b.decision_sources) &&
            same_options(step_down, b.step_down) && same_options(load, b.load);

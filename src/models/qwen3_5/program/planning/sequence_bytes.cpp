@@ -763,6 +763,7 @@ SequencePlanningInputs sequence_planning_inputs(const EngineOptions& options,
         .shared_trip_floor       = speculative.shared_trip_floor,
         .ngram_draft_tokens      = speculative.ngram_draft_tokens,
         .ngram_min_match         = speculative.ngram_min_match,
+        .copy_costs              = speculative.copy_costs,
         .side_drafts             = !shapes.empty() && speculative.side_draft_tokens != 0 &&
                        drafts_beside_chains(speculative.backend),
         .sure_chains          = speculative.sure_chains,
@@ -824,6 +825,7 @@ std::unique_ptr<SequencePlanImpl> sequence_plan_shell(const SequencePlanningInpu
     impl->shared_trip_floor       = inputs.shared_trip_floor;
     impl->ngram_draft_tokens      = inputs.ngram_draft_tokens;
     impl->ngram_min_match         = inputs.ngram_min_match;
+    impl->copy_costs              = inputs.copy_costs;
     impl->side_drafts             = inputs.side_drafts;
     impl->sure_chains             = inputs.sure_chains;
     impl->kv_lease_window         = inputs.kv_lease_window;

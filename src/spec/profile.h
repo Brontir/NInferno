@@ -435,6 +435,18 @@ struct ColumnsServed {
 [[nodiscard]] std::int32_t priced_side_drafts(const Profile& profile, const SpecConfig& config,
                                               std::int32_t streams);
 
+// The tokens that copies from the context must promise past a round of `config` at `streams`
+// requests before the round verifies kCopyRoundDrafts drafts a row instead. Both take the time of
+// their price (Profile::side_price, the round's own side drafts counted), and a round of C requests
+// brings C x E tokens, E as priced_side_drafts has it:
+//
+//     C x E x (the wide round's price / the round's own - 1).
+//
+// nullopt where the wide round is not priced, or nothing is known of the chain's rounds.
+inline constexpr std::int32_t kCopyRoundDrafts = 15;
+[[nodiscard]] std::optional<double>
+priced_copy_tokens(const Profile& profile, const SpecConfig& config, std::int32_t streams);
+
 // The drafts a chain that stops itself goes to at most (product::kDeepestSureChain).
 inline constexpr std::int32_t kMostStoppedDrafts = 9;
 
