@@ -1858,6 +1858,36 @@ void prices_the_request_mix(const json& fixture) {
     check(std::abs(ch::request_seconds(b.model, b.card, b.quants[0], c, asked) - expected) <
               1e-12 * expected,
           "the request mix is the weighted geometric mean of the short and the long request");
+    // Among four streams a request waits for the others' prompts, which are the mix's
+    // (DECISIONS 329): both kinds stay (4 P + a) / (P + a) times as long as alone, P the mix's
+    // prompt on the mean and a an answer.
+    ch::Task four    = asked;
+    four.concurrency = 4;
+    const auto parts = [&](std::uint32_t prompt) {
+        const double answered = four.answer / ch::speed_of(b.model, b.card, b.quants[0], c, 4,
+                                                           prompt + four.answer / 2.0, prompt)
+                                                  .decode_per_stream;
+        const double whole = ch::single_request_seconds(b.model, b.card, b.quants[0], c, four, prompt);
+        return std::pair{whole - answered, answered};
+    };
+    const auto [short_prompt, short_answer] = parts(four.prompt);
+    const auto [long_prompt, long_answer]   = parts(four.long_prompt());
+    const double requests = ch::kMixShortRequests + ch::kMixLongRequests;
+    const auto mean       = [&](double a, double z) {
+        return (ch::kMixShortRequests * a + ch::kMixLongRequests * z) / requests;
+    };
+    const double read = mean(short_prompt, long_prompt), said = mean(short_answer, long_answer);
+    const double among = std::exp(mean(std::log(short_prompt + short_answer),
+                                       std::log(long_prompt + long_answer))) *
+                         (4 * read + said) / (read + said);
+    check(std::abs(ch::request_seconds(b.model, b.card, b.quants[0], c, four) - among) <
+              1e-9 * among,
+          "four streams: a request waits for the prompts of the others");
+    check(std::abs(ch::alike_requests_seconds(b.model, b.card, b.quants[0], c, four) -
+                   (4 * short_prompt + short_answer)) < 1e-9 * among,
+          "four alike: four prompts and one answer");
+    check(ch::alike_requests_seconds(b.model, b.card, b.quants[0], c, asked) == shorter,
+          "one stream waits for nobody");
     check(big.why.find("request mix: 20 of 2048+512, 6 of 24576+512 tokens") != std::string::npos,
           "the reason names the mix");
     // Auto's steps: where only 8K fits, the long request is priced at 8192 less the answer, the

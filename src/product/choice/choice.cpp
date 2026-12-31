@@ -2194,15 +2194,24 @@ Resolution resolution_of(const CardFacts& board, SpeedBasis estimates) noexcept 
     return assumed; // ga100, thor: no row of either kind (hopper, gb100: lent rows, above)
 }
 
-double single_request_seconds(const ModelFacts& model, const CardFacts& card,
-                              const QuantOption& quant, const Candidate& candidate,
-                              const Task& task, std::uint32_t prompt, SpeedBasis* basis,
-                              PrefillRates* rates) {
+namespace {
+
+// What one request takes of the GPU's time: its prompt, and its answer at the rate of a stream
+// among task.concurrency.
+struct RequestParts {
+    double prompt = 0, answer = 0;
+
+    [[nodiscard]] double alone() const noexcept { return prompt + answer; }
+};
+
+RequestParts request_parts(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
+                           const Candidate& candidate, const Task& task, std::uint32_t prompt,
+                           SpeedBasis* basis, PrefillRates* rates) {
     const double middle = prompt + task.answer / 2.0;
     const Speed speed =
         speed_of(model, card, quant, candidate, task.concurrency, middle, prompt, rates);
     if (basis != nullptr) { *basis = widest(*basis, speed.basis); }
-    if (speed.prefill <= 0 || speed.decode_per_stream <= 0) { return INFINITY; }
+    if (speed.prefill <= 0 || speed.decode_per_stream <= 0) { return {INFINITY, INFINITY}; }
     // The prompt's linears run as whole chunks and a final partial one, each at its own rate (an
     // MoE's prefill depends on how full a chunk is); its attention runs over the whole prompt.
     const Route route         = route_of(quant, candidate.activations, card);
@@ -2228,21 +2237,52 @@ double single_request_seconds(const ModelFacts& model, const CardFacts& card,
                                                  candidate.activations, rates);
     }
     if (basis != nullptr && transferred) { *basis = widest(*basis, SpeedBasis::Transferred); }
-    return prefill_seconds + task.answer / speed.decode_per_stream;
+    return {prefill_seconds, task.answer / speed.decode_per_stream};
+}
+
+// How many times longer a request takes among `streams` than its own prompt and answer
+// (DECISIONS 329). Prompts take turns on the GPU, and no stream decodes meanwhile, so while each
+// of the streams has one request served the GPU reads that many prompts and decodes one answer's
+// rounds, in which all of them decode. A request waits for prompts by the time it stays: the
+// factor is the same for a short one and a long one. `mean`: a request's parts on the mean of
+// those served.
+double shared_gpu(const RequestParts& mean, std::uint32_t streams) noexcept {
+    if (streams <= 1 || !(mean.alone() > 0) || !std::isfinite(mean.alone())) { return 1; }
+    return (streams * mean.prompt + mean.answer) / mean.alone();
+}
+
+} // namespace
+
+double single_request_seconds(const ModelFacts& model, const CardFacts& card,
+                              const QuantOption& quant, const Candidate& candidate,
+                              const Task& task, std::uint32_t prompt, SpeedBasis* basis,
+                              PrefillRates* rates) {
+    return request_parts(model, card, quant, candidate, task, prompt, basis, rates).alone();
+}
+
+double alike_requests_seconds(const ModelFacts& model, const CardFacts& card,
+                              const QuantOption& quant, const Candidate& candidate,
+                              const Task& task, PrefillRates* rates) {
+    const RequestParts one =
+        request_parts(model, card, quant, candidate, task, task.prompt, nullptr, rates);
+    return one.alone() * shared_gpu(one, task.concurrency);
 }
 
 double request_seconds(const ModelFacts& model, const CardFacts& card, const QuantOption& quant,
                        const Candidate& candidate, const Task& task, SpeedBasis* basis,
                        PrefillRates* rates) {
     if (basis != nullptr) { *basis = SpeedBasis::Own; }
-    const double shorter =
-        single_request_seconds(model, card, quant, candidate, task, task.prompt, basis, rates);
+    const RequestParts shorter =
+        request_parts(model, card, quant, candidate, task, task.prompt, basis, rates);
     const std::uint32_t long_prompt = task.long_prompt();
-    if (long_prompt == 0) { return shorter; }
-    const double longer =
-        single_request_seconds(model, card, quant, candidate, task, long_prompt, basis, rates);
+    if (long_prompt == 0) { return shorter.alone() * shared_gpu(shorter, task.concurrency); }
+    const RequestParts longer =
+        request_parts(model, card, quant, candidate, task, long_prompt, basis, rates);
     const double weight = kMixLongRequests / (kMixShortRequests + kMixLongRequests);
-    return std::exp((1 - weight) * std::log(shorter) + weight * std::log(longer));
+    const RequestParts mean{(1 - weight) * shorter.prompt + weight * longer.prompt,
+                            (1 - weight) * shorter.answer + weight * longer.answer};
+    return std::exp((1 - weight) * std::log(shorter.alone()) + weight * std::log(longer.alone())) *
+           shared_gpu(mean, task.concurrency);
 }
 
 std::string request_mix_text(const Task& task) {
@@ -2997,8 +3037,7 @@ Choice choose_beside(const ModelFacts& model, const CardFacts& card, const Quant
     // than plain decode does at the default chunk.
     const auto add_narrow = [&](const auto& admits, bool last = false) {
         const auto seconds = [&](const Candidate& c) {
-            return single_request_seconds(model, card, quant, c, task, task.prompt, nullptr,
-                                          &rates);
+            return alike_requests_seconds(model, card, quant, c, task, &rates);
         };
         const std::size_t listed = out.scored.size();
         for (std::size_t i = 0; i < listed; ++i) {

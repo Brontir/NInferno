@@ -544,7 +544,8 @@ class PrefillRates;
                              PrefillRates* rates = nullptr);
 
 // One request of `prompt` tokens in and `answer` out on one stream of `concurrency`: the prompt at
-// the prefill rate, the answer at the decode rate at the middle of its window.
+// the prefill rate, the answer at the decode rate at the middle of its window. The prompts it waits
+// for are not in it (alike_requests_seconds, request_seconds).
 // `basis`, where given, is widened to the basis of every rate the request reads (its decode,
 // prefill, attention and tail calls).
 [[nodiscard]] double single_request_seconds(const ModelFacts& model, const CardFacts& card,
@@ -552,6 +553,12 @@ class PrefillRates;
                                             const Task& task, std::uint32_t prompt,
                                             SpeedBasis* basis   = nullptr,
                                             PrefillRates* rates = nullptr);
+
+// A request of task.prompt where every stream has one like it: it waits for their prompts too, so
+// task.concurrency prompts and one answer (DECISIONS 329).
+[[nodiscard]] double alike_requests_seconds(const ModelFacts& model, const CardFacts& card,
+                                            const QuantOption& quant, const Candidate& candidate,
+                                            const Task& task, PrefillRates* rates = nullptr);
 
 // The loads a server of `streams` streams is priced at: it runs every load up to them, and the
 // benchmark's runs measure the doubling ones (tools/bench/perf_matrix.py and the oracle sweeps: 1,
@@ -567,7 +574,8 @@ class PrefillRates;
 
 // The task's request mix (DECISIONS 73): the geometric mean of the short request (task.prompt) and
 // the long one (task.long_prompt()) weighted by kMixShortRequests and kMixLongRequests, so that
-// ln of it is the weighted mean of the two requests' ln(T), the time the worth prices. The short
+// ln of it is the weighted mean of the two requests' ln(T), the time the worth prices. T has the
+// prompts of the mix that a request waits for on the other streams (DECISIONS 329). The short
 // request alone where the task has no long one. `basis`, where given: the widest basis of both
 // requests' estimates.
 [[nodiscard]] double request_seconds(const ModelFacts& model, const CardFacts& card,
