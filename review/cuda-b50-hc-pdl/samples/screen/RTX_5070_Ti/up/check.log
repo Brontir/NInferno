@@ -1,0 +1,33 @@
+sms=70 name=NVIDIA GeForce RTX 5070 Ti
+HC seed=309571 turns=14 mode=1
+ stock max_scaled=0.00284048 simt max_scaled=0.00284048 wide max_scaled=0.00284048 w4 max_scaled=0.00284048 hidden=2048 T=13 stress=0 seed=311632 exact ok
+ stock max_scaled=0.00284013 simt max_scaled=0.00284013 wide max_scaled=0.00284013 w4 max_scaled=0.00284013 hidden=2048 T=14 stress=0 seed=311633 exact ok
+ stock max_scaled=0.00289069 simt max_scaled=0.00289069 wide max_scaled=0.00289069 w4 max_scaled=0.00289069 hidden=2048 T=15 stress=0 seed=311634 exact ok
+ stock max_scaled=0.00347986 simt max_scaled=0.00347986 wide max_scaled=0.00347986 w4 max_scaled=0.00347986 hidden=2048 T=11 stress=0 seed=311630 exact ok
+ stock max_scaled=0.00237216 simt max_scaled=0.00237216 wide max_scaled=0.00237216 w4 max_scaled=0.00237216 hidden=2048 T=12 stress=0 seed=311631 exact ok
+ stock max_scaled=0.00241563 simt max_scaled=0.00241563 wide max_scaled=0.00241563 w4 max_scaled=0.00241563 hidden=2048 T=8 stress=0 seed=311627 exact ok
+ stock max_scaled=0.00311506 simt max_scaled=0.00311506 wide max_scaled=0.00311506 w4 max_scaled=0.00311506 hidden=2048 T=10 stress=0 seed=311629 exact ok
+ stock max_scaled=0.00294888 simt max_scaled=0.00294888 wide max_scaled=0.00294888 w4 max_scaled=0.00294888 hidden=2048 T=7 stress=0 seed=311626 exact ok
+ stock max_scaled=0.00254945 simt max_scaled=0.00254945 wide max_scaled=0.00254945 w4 max_scaled=0.00254945 hidden=2048 T=6 stress=0 seed=311625 exact ok
+ stock max_scaled=0.00292792 simt max_scaled=0.00292792 wide max_scaled=0.00292792 w4 max_scaled=0.00292792 hidden=2048 T=16 stress=0 seed=311635 exact ok
+occupancy T=9 name=stock regs=152 local=0 shared=17408 resident=3 grid=128
+occupancy T=9 name=simt regs=126 local=0 shared=16384 resident=2 grid=256
+occupancy T=9 name=tile8 regs=135 local=0 shared=17408 resident=1 grid=64
+occupancy T=9 name=tile16 regs=128 local=32 shared=34816 resident=1 grid=32
+occupancy T=9 name=wide regs=128 local=8 shared=0 resident=1 grid=32
+occupancy T=9 name=w4 regs=110 local=0 shared=23552 resident=4 grid=128
+occupancy T=9 name=w8 regs=110 local=0 shared=29696 resident=2 grid=64
+occupancy T=9 name=p4 regs=110 local=0 shared=23552 resident=4 grid=128
+occupancy T=9 name=p8 regs=110 local=0 shared=29696 resident=2 grid=64
+ stock max_scaled=0.00300425 simt max_scaled=0.00300425 wide max_scaled=0.00300425 w4 max_scaled=0.00300425 hidden=2048 T=9 stress=0 seed=311628 exact ok
+occupancy T=5 name=stock regs=117 local=0 shared=8704 resident=4 grid=128
+occupancy T=5 name=simt regs=90 local=0 shared=8192 resident=2 grid=256
+occupancy T=5 name=tile8 regs=135 local=0 shared=17408 resident=1 grid=64
+occupancy T=5 name=tile16 regs=128 local=32 shared=34816 resident=1 grid=32
+occupancy T=5 name=wide regs=128 local=8 shared=0 resident=1 grid=32
+occupancy T=5 name=tile8same regs=113 local=0 shared=8704 resident=2 grid=64
+occupancy T=5 name=w4 regs=99 local=0 shared=11776 resident=4 grid=128
+occupancy T=5 name=w8 regs=99 local=0 shared=14848 resident=2 grid=64
+occupancy T=5 name=p4 regs=95 local=0 shared=11776 resident=5 grid=128
+occupancy T=5 name=p8 regs=95 local=0 shared=14848 resident=2 grid=64
+ stock max_scaled=0.00270483 simt max_scaled=0.00270483 wide max_scaled=0.00270483 w4 max_scaled=0.00270483 hidden=2048 T=5 stress=0 seed=311624 exact ok

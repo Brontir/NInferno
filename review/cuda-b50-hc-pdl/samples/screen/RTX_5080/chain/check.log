@@ -1,0 +1,13 @@
+name=NVIDIA GeForce RTX 5080 sms=84 depth=83 seed=309571
+ clusters=00 stock max_scaled=0.002992 w4 max_scaled=0.002992 w8 max_scaled=0.002992 p4 max_scaled=0.002992 p8 max_scaled=0.002992 exact ok T=14
+ clusters=00 stock max_scaled=0.00288412 w4 max_scaled=0.00288412 w8 max_scaled=0.00288412 p4 max_scaled=0.00288412 p8 max_scaled=0.00288412 exact ok T=11
+ clusters=00 stock max_scaled=0.00307047 w4 max_scaled=0.00307047 w8 max_scaled=0.00307047 p4 max_scaled=0.00307047 p8 max_scaled=0.00307047 exact ok T=16
+ clusters=00 stock max_scaled=0.00248137 w4 max_scaled=0.00248137 w8 max_scaled=0.00248137 p4 max_scaled=0.00248137 p8 max_scaled=0.00248137 exact ok T=7
+ clusters=00 stock max_scaled=0.002512 w4 max_scaled=0.002512 w8 max_scaled=0.002512 p4 max_scaled=0.002512 p8 max_scaled=0.002512 exact ok T=12
+ clusters=00 stock max_scaled=0.00347033 w4 max_scaled=0.00347033 w8 max_scaled=0.00347033 p4 max_scaled=0.00347033 p8 max_scaled=0.00347033 exact ok T=5
+ clusters=00 stock max_scaled=0.00315028 w4 max_scaled=0.00315028 w8 max_scaled=0.00315028 p4 max_scaled=0.00315028 p8 max_scaled=0.00315028 exact ok T=10
+ clusters=00 stock max_scaled=0.00298551 w4 max_scaled=0.00298551 w8 max_scaled=0.00298551 p4 max_scaled=0.00298551 p8 max_scaled=0.00298551 exact ok T=9
+ clusters=00 stock max_scaled=0.00260526 w4 max_scaled=0.00260526 w8 max_scaled=0.00260526 p4 max_scaled=0.00260526 p8 max_scaled=0.00260526 exact ok T=13
+ clusters=00 stock max_scaled=0.00258029 w4 max_scaled=0.00258029 w8 max_scaled=0.00258029 p4 max_scaled=0.00258029 p8 max_scaled=0.00258029 exact ok T=8
+ clusters=00 stock max_scaled=0.00267886 w4 max_scaled=0.00267886 w8 max_scaled=0.00267886 p4 max_scaled=0.00267886 p8 max_scaled=0.00267886 exact ok T=15
+ clusters=00 stock max_scaled=0.00257016 w4 max_scaled=0.00257016 w8 max_scaled=0.00257016 p4 max_scaled=0.00257016 p8 max_scaled=0.00257016 exact ok T=6

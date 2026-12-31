@@ -1,0 +1,13 @@
+name=NVIDIA GeForce RTX 5060 Ti sms=36 depth=83 seed=891401
+ clusters=00 stock max_scaled=0.00308226 w4 max_scaled=0.00308226 w8 max_scaled=0.00308226 p4 max_scaled=0.00308226 p8 max_scaled=0.00308226 mma8 max_scaled=0.00308226 exact ok T=14
+ clusters=00 stock max_scaled=0.00291562 w4 max_scaled=0.00291562 w8 max_scaled=0.00291562 p4 max_scaled=0.00291562 p8 max_scaled=0.00291562 mma8 max_scaled=0.00291562 exact ok T=11
+ clusters=00 stock max_scaled=0.00320617 w4 max_scaled=0.00320617 w8 max_scaled=0.00320617 p4 max_scaled=0.00320617 p8 max_scaled=0.00320617 mma8 max_scaled=0.00320617 exact ok T=16
+ clusters=00 stock max_scaled=0.00275418 w4 max_scaled=0.00275418 w8 max_scaled=0.00275418 p4 max_scaled=0.00275418 p8 max_scaled=0.00275418 mma8 max_scaled=0.00275418 exact ok T=7
+ clusters=00 stock max_scaled=0.00280166 w4 max_scaled=0.00280166 w8 max_scaled=0.00280166 p4 max_scaled=0.00280166 p8 max_scaled=0.00280166 mma8 max_scaled=0.00280166 exact ok T=12
+ clusters=00 stock max_scaled=0.00335205 w4 max_scaled=0.00335205 w8 max_scaled=0.00335205 p4 max_scaled=0.00335205 p8 max_scaled=0.00335205 mma8 max_scaled=0.00335205 exact ok T=5
+ clusters=00 stock max_scaled=0.00280701 w4 max_scaled=0.00280701 w8 max_scaled=0.00280701 p4 max_scaled=0.00280701 p8 max_scaled=0.00280701 mma8 max_scaled=0.00280701 exact ok T=10
+ clusters=00 stock max_scaled=0.00306624 w4 max_scaled=0.00306624 w8 max_scaled=0.00306624 p4 max_scaled=0.00306624 p8 max_scaled=0.00306624 mma8 max_scaled=0.00306624 exact ok T=9
+ clusters=00 stock max_scaled=0.00228396 w4 max_scaled=0.00228396 w8 max_scaled=0.00228396 p4 max_scaled=0.00228396 p8 max_scaled=0.00228396 mma8 max_scaled=0.00228396 exact ok T=13
+ clusters=00 stock max_scaled=0.00303148 w4 max_scaled=0.00303148 w8 max_scaled=0.00303148 p4 max_scaled=0.00303148 p8 max_scaled=0.00303148 mma8 max_scaled=0.00303148 exact ok T=8
+ clusters=00 stock max_scaled=0.00246358 w4 max_scaled=0.00246358 w8 max_scaled=0.00246358 p4 max_scaled=0.00246358 p8 max_scaled=0.00246358 mma8 max_scaled=0.00246358 exact ok T=15
+ clusters=00 stock max_scaled=0.00340914 w4 max_scaled=0.00340914 w8 max_scaled=0.00340914 p4 max_scaled=0.00340914 p8 max_scaled=0.00340914 mma8 max_scaled=0.00340914 exact ok T=6
