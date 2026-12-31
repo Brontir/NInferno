@@ -82,7 +82,7 @@ void expect(bool ok, const std::string& what) {
 // aside: the dispatch knows the calls of the boards it is built for best (route_query). Under
 // "steady exact" are the light formats at 16 bits, whose price is that much too low.
 constexpr double kRefitGain    = 0.1;                    // three times it of the level
-constexpr double kMissRefitGain = 0.3; // of the misses' error in a step's price
+constexpr double kMissRefitGain = 0.3;                    // of the misses' error in a step's price
 constexpr double kHoldoutDrift = 0.5;                    // of the score its record states
 constexpr double kBoardWithin = 5.7, kBoardLevel = 11.0; // of each board's cells
 
@@ -912,7 +912,7 @@ MissLaw fit_misses(const std::vector<MissCell>& cells) {
         x[2]                 = std::log(double(c.rows));
         x[column.at(c.type)] = std::log(1 - c.held);
         x[n]                 = std::log(c.missed);
-        const double weight = c.weight() * c.weight() / double(count[c.type]);
+        const double weight  = c.weight() * c.weight() / double(count[c.type]);
         for (std::size_t a = 0; a < n; ++a) {
             for (std::size_t b = 0; b <= n; ++b) { m[a][b] += weight * x[a] * x[b]; }
         }
@@ -964,7 +964,8 @@ void exam_misses(bool full) {
     }
     unseen = std::sqrt(unseen / double(cells.size()));
     std::printf(
-        "the experts a call misses, %zu cells of %zu starts: a step's price %.1f %% off, %.1f %% at a refit "
+        "the experts a call misses, %zu cells of %zu starts: a step's price %.1f %% off, %.1f %% "
+        "at a refit "
         "(kOffloadMiss %.3f, kOffloadMissStreams %.3f, kOffloadMissRows %.3f), %.1f %% for a "
         "start left out of it\n",
         cells.size(), starts.size(), shipped, refit, best.miss, best.streams, best.rows, unseen);
