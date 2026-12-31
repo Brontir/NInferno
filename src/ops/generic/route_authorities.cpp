@@ -402,7 +402,24 @@ std::optional<RouteAnswer> dense_tune_prefill_band(const Ask& ask, const Problem
     return std::nullopt;
 }
 
+// The FP8 tile of a prefill call (block scales: #1254, kernel-proposals entry V): the E4M3 MMA at
+// twice the BF16 rate, where the register MMA decodes each code to BF16 on the issue path (C1
+// long prefill +61 % on the RTX 4060 Ti, +63 % on the 5090, +99 % on the 4090). The speed profile
+// (a verify round) keeps the register MMA: its widths were not measured on the tile. Ahead of the
+// route table, whose bands for FP8 with a multiplier a row were measured among 16-bit routes.
+std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
+                                          const Weight& weight) {
+    if (!ask.prefill() ||
+        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
+        return std::nullopt;
+    const Route r{Family::Fp8BlockMma,
+                  static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
+    if (!route_admits(r, weight, problem.policy)) return std::nullopt;
+    return by_rule(r, "fp8-block-rule");
+}
+
 constexpr NamedAuthority kAutoAuthorities[] = {
+    {"fp8-block-rule", fp8_block_rule},
     {"nvfp4-half-l2", nvfp4_half_l2},
     {"route-table", route_table_entry},
     {"dense-tune", dense_tune_entry},
@@ -524,21 +541,6 @@ std::optional<RouteAnswer> mmq_prefill_gate(const Ask& ask, const Problem& probl
     return RouteAnswer{Route{Family::GgmlMmq, 0}, std::move(e)};
 }
 
-// The FP8 tile of a prefill call (block scales: #1254, kernel-proposals entry V): the E4M3 MMA at
-// twice the BF16 rate, where the register MMA decodes each code to BF16 on the issue path (C1
-// long prefill +61 % on the RTX 4060 Ti, +63 % on the 5090, +99 % on the 4090). The speed profile
-// (a verify round) keeps the register MMA: its widths were not measured on the tile.
-std::optional<RouteAnswer> fp8_block_rule(const Ask& ask, const Problem& problem,
-                                          const Weight& weight) {
-    if (!ask.prefill() ||
-        !fp8_block_a8_admits(problem.qtype, problem.policy, problem.k, ask.tokens))
-        return std::nullopt;
-    const Route r{Family::Fp8BlockMma,
-                  static_cast<std::uint8_t>(heuristic_fp8_block(problem, ask.tokens))};
-    if (!route_admits(r, weight, problem.policy)) return std::nullopt;
-    return by_rule(r, "fp8-block-rule");
-}
-
 // The I8 tile of a call from 17 tokens (i8_route: the cost rule over its tiles).
 std::optional<RouteAnswer> i8_rule(const Ask& ask, const Problem& problem, const Weight& weight) {
     if (ask.tokens < kPrefillBandMinTokens) return std::nullopt;
@@ -658,7 +660,6 @@ std::optional<RouteAnswer> scalar_fallback(const Ask&, const Problem&, const Wei
 }
 
 constexpr NamedAuthority kRuleAuthorities[] = {
-    {"fp8-block-rule", fp8_block_rule},
     {"w4a4-rule", w4a4_rule},
     {"vec-rule", vec_kernel_rule},
     {"cost-model", cost_model},
