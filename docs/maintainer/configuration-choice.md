@@ -41,7 +41,8 @@ their options as given.
   operations a SM-clock) and the exact route's its BF16 tensor path's. A prompt of n tokens takes `n 2 P / (eta_prefill share peak_route) + F_att(n) /
   (eta_attention peak_bf16)`: the linears at their route's rate (share: an MoE chunk's share of the
   saturated rate, below; 1 for a dense model), and attention over the prompt, F_att(n) its flops
-  (full layers over every earlier token, sliding ones over their window). A request of P prompt and G
+  (full layers over every earlier token, sliding ones over their window; Qwen 3.5, Gemma 4 and Qwen4
+  by their prompt kernels' own schedule and keys, `prefill_attention_tiled_seconds`). A request of P prompt and G
   answer tokens takes the prompt so (its linears as whole chunks and a final partial one, each at
   its own rate) plus `G / decode(P + G/2)`. Decode: fitted on 49 points over four cards and three
   models, 5.2 % rms (`tests/fixtures/choice/speed_measured.json`; the test holds the code to it).
@@ -323,7 +324,9 @@ being weighed). A faster drafter the asked context leaves out is listed with its
 the axis. The axis's default (what stands where the worth does not decide it) is the drafter whose price
 over the server's loads is highest (`product::load_price`: the pool rule's price at 1, 2, 4, ...
 and C streams with every request held, each option at its own served table, over the whole mix;
-DECISIONS 117, 334, #1412), where every option is priced at every load. Where the worth decides the axis, it decides plain decode against
+DECISIONS 117, 334, #1412), where every option is priced at every load. Under `--expert-offload` each
+option's price has the misses of the expert cache a start with that drafter has (`product::offload_price`,
+DECISIONS 341). Where the worth decides the axis, it decides plain decode against
 drafting (its memory priced), and among the drafters that beat plain decode by worth the load price
 decides (`why_code` `lower_over_loads` for the others). On Auto's steps the context each leaves is
 weighed too ("The price of context" below). The profile's own stays where an option is

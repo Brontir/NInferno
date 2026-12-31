@@ -2048,6 +2048,7 @@ std::optional<GgufTensorTable> gguf_tensor_table(const PlanSourceFacts& facts) {
     if (named) { table.linears = facts.model.linears; }
     table.expert_layers          = facts.model.expert_layers;
     table.routed_layer_bytes     = facts.model.routed_layer_bytes;
+    table.own_scale_bytes        = facts.model.own_scale_bytes;
     table.expert_prefill         = facts.model.expert_prefill;
     table.expert_prefill_int8    = facts.model.expert_prefill_int8;
     table.expert_prefill_assumed = facts.model.expert_prefill_assumed;
@@ -2112,6 +2113,7 @@ PlanSourceFacts row_facts(const PlanSourceFacts& shape, const QuantRow& row) {
                                                 : std::vector<runtime::PlanExpertLayers>{};
     out.model.routed_layer_bytes =
         row.listing.table ? row.listing.table->routed_layer_bytes : std::vector<std::uint64_t>{};
+    out.model.own_scale_bytes = row.listing.table ? row.listing.table->own_scale_bytes : 0;
     // Its banks' prefill route likewise (#775): the shape's is another file's formats and policy
     // even at equal bytes; without its table, Unknown (choice prefill_linears_seconds: the MoE
     // rows price the whole prefill).

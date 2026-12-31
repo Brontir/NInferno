@@ -1732,36 +1732,105 @@ double prefill_attention_tiled_seconds(const ModelFacts& model, const CardFacts&
 }
 
 namespace {
+const AttentionPromptCost* attention_prompt_cost(std::string_view generation,
+                                                 KvCacheStorage kv) noexcept {
+    for (const AttentionPromptCost& row : kAttentionPromptCost) {
+        if (row.generation == generation && row.kv == kv) { return &row; }
+    }
+    return nullptr;
+}
+
+// The SM-clocks of a row of a call of Qwen4's sparse attention, `width` rows that end at `keys`, on
+// a generation whose prompt kernel is priced (kQwen4PromptCost), or on Turing.
+double qwen4_prompt_row_clocks(std::string_view generation, KvCacheStorage kv, int width,
+                               double keys) noexcept {
+    namespace ops     = ::ninferno::ops;
+    const bool turing = generation == "turing";
+    // A query row's clocks a key in the prompt kernel over a format.
+    const auto key_clocks = [&](KvCacheStorage of) {
+        if (turing) { return kQwen4TuringKeyClocks; }
+        const AttentionPromptCost* cost = attention_prompt_cost(generation, of);
+        return cost == nullptr ? 0.0 : cost->cta / ops::causal_prompt_ctas(of).rows / 2048;
+    };
+    // The keys that `rows` neighbours choose between them.
+    const auto chosen_by = [&](int rows) {
+        return std::min(keys, ops::kQwen4QsaRowKeys * std::pow(rows, kQwen4UnionGrowth));
+    };
+    const Qwen4PromptCost* cost = nullptr;
+    for (const Qwen4PromptCost& row : kQwen4PromptCost) {
+        if (row.kv == kv) { cost = &row; }
+    }
+    if (cost == nullptr) { return 0; }
+    double row = 0;
+    if (keys <=
+        ops::kQwen4QsaDenseKeys) { // Turing's: elsewhere the prompt kernel's schedule has them
+        row = ops::qwen4_qsa_seen_keys(width, keys) * key_clocks(kv);
+    } else if (kv == KvCacheStorage::Int8Group64 && !turing) {
+        row = cost->own * chosen_by(1) * key_clocks(kv);
+    } else if (kv == KvCacheStorage::BFloat16 && !turing &&
+               ops::qwen4_qsa_bf16_pairs_take(width, keys)) {
+        row = cost->own * chosen_by(2) * key_clocks(kv);
+    } else if (kv != KvCacheStorage::BFloat16 &&
+               (turing || !ops::qwen4_qsa_fp8_masked_takes(width, keys))) {
+        row = kQwen4UnionKey * chosen_by(ops::kQwen4QsaUnionRows) *
+              key_clocks(KvCacheStorage::BFloat16);
+    } else {
+        row = (cost->seen * ops::qwen4_qsa_seen_keys(width, keys) + cost->chosen * chosen_by(1)) *
+              key_clocks(kv);
+    }
+    return kQwen4PromptHeads * row;
+}
+
 double prefill_attention_tiled_seconds_now(const ModelFacts& model, const CardFacts& card,
                                            KvCacheStorage kv, double prompt, std::uint32_t chunk,
                                            bool* transferred) {
+    const bool qwen4 = model.family == "qwen4_moe_text";
     if (prompt <= 0 || chunk == 0 || model.full_layers == 0 ||
         model.full_head_dim != kAttentionPromptHeadDim || model.sliding_attention_width > 0 ||
-        model.family.rfind("qwen3_5", 0) != 0 || card.sms <= 0 || card.clock_hz <= 0) {
+        (model.family.rfind("qwen3_5", 0) != 0 && !qwen4) || card.sms <= 0 || card.clock_hz <= 0) {
         return 0;
     }
-    const AttentionPromptCost* cost = nullptr;
-    for (const AttentionPromptCost& row : kAttentionPromptCost) {
-        if (row.generation == generation_of(card) && row.kv == kv) { cost = &row; }
-    }
-    const int heads = static_cast<int>(
+    const AttentionPromptCost* cost = attention_prompt_cost(generation_of(card), kv);
+    const int heads                 = static_cast<int>(
         std::round(model.full_attention_width / (model.full_layers * 2 * model.full_head_dim)));
-    if (cost == nullptr || heads < 1) { return 0; }
+    if (heads < 1 || (qwen4 && heads != kQwen4PromptHeads)) { return 0; }
+    if (qwen4 && generation_of(card) == "turing") {
+        if (transferred != nullptr) { *transferred = true; } // one board's
+        double clocks = 0;
+        for (double prefix = 0; prefix < prompt; prefix += chunk) {
+            const int width = static_cast<int>(std::min<double>(chunk, prompt - prefix));
+            clocks += width * qwen4_prompt_row_clocks("turing", kv, width, prefix + width);
+        }
+        return model.full_layers * clocks / card.sms / card.clock_hz;
+    }
+    if (cost == nullptr) { return 0; }
     if (transferred != nullptr && cost->cards < 2) { *transferred = true; }
     const int kv_heads = model.full_kv_heads > 0 ? static_cast<int>(std::round(model.full_kv_heads))
                                                  : std::min(heads, kAttentionPromptKvHeads);
     double sweeps      = 0; // in percent of a sweep's CTA over 2048 keys
+    double sparse      = 0; // SM-clocks of Qwen4's rows past the keys they select whole
     for (double prefix = 0; prefix < prompt; prefix += chunk) {
         const int width = static_cast<int>(std::min<double>(chunk, prompt - prefix));
         const int keys  = static_cast<int>(prefix) + width;
+        // The rows that the prompt kernel takes (TextContext::qwen4_dense_rows).
+        const int past  = qwen4 ? std::max(keys - ::ninferno::ops::kQwen4QsaDenseKeys, 0) : 0;
+        const int dense = past == 0                           ? width
+                          : kv == KvCacheStorage::Int8Group64 ? std::max(width - past, 0)
+                                                              : 0;
+        if (dense < width) {
+            sparse +=
+                (width - dense) * qwen4_prompt_row_clocks(generation_of(card), kv, width, keys);
+        }
+        if (dense == 0) { continue; }
+        const int seen = static_cast<int>(prefix) + dense;
         sweeps +=
             ::ninferno::ops::causal_prompt_schedule(::ninferno::ops::causal_prompt_ctas(kv), heads,
-                                                    kv_heads, width, keys, card.sms,
+                                                    kv_heads, dense, seen, card.sms,
                                                     ::ninferno::ops::causal_prompt_workspace_bytes(
-                                                        heads, kv_heads, width, keys, card.sms))
+                                                        heads, kv_heads, dense, seen, card.sms))
                 .cost;
     }
-    return model.full_layers * sweeps / 100 * cost->cta / card.clock_hz;
+    return model.full_layers * (sweeps / 100 * cost->cta + sparse / card.sms) / card.clock_hz;
 }
 } // namespace
 

@@ -53,6 +53,7 @@
 #include "core/cost_constants.h"
 #include "ninferno/types.h"
 #include "ops/generic/route_cost_constants.h"
+#include "ops/qwen4_qsa/prompt_paths.h"
 #include "ops/softmax_attention/dense/causal_cache/prompt/schedule.h"
 
 #include <cstdint>
@@ -797,6 +798,32 @@ inline constexpr AttentionPromptCost kAttentionPromptCost[] = {
     {"gb20x", KvCacheStorage::Fp8E4M3Row256, 304000, 2}};
 inline constexpr double kAttentionPromptHeadDim = 256;
 inline constexpr int kAttentionPromptKvHeads    = 4; // of a model whose KV heads are not known
+
+// Qwen4's sparse attention past the keys that a row selects whole (ops/qwen4_qsa/prompt_paths.h:
+// the kernel of a call and the keys that a row of it goes through; DECISIONS 348), in keys of the
+// prompt kernel above: a key that a row sees costs `seen` of them, one it chose `chosen`, the same
+// on every board and generation (tools/fits/prefill/fit_qwen4_prompt.py). `mask`: the prompt kernel
+// behind the selection's mask; `own`: a kernel that reads chosen keys alone, INT8's a row's own,
+// BF16's those of two rows. FP8's of eight rows multiplies in BF16 (kQwen4UnionKey of BF16's keys).
+struct Qwen4PromptCost {
+    KvCacheStorage kv;
+    double seen, chosen; // behind the mask
+    double own;
+};
+
+inline constexpr Qwen4PromptCost kQwen4PromptCost[] = {
+    {KvCacheStorage::BFloat16, 1.22, 0.61, 4.68},
+    {KvCacheStorage::Int8Group64, 0, 0, 3.37},
+    {KvCacheStorage::Fp8E4M3Row256, 1.09, 1.14, 0}};
+inline constexpr double kQwen4UnionKey = 2.02;
+// Six neighbouring rows of a text choose 2.3 to 2.8 times the keys of one (DECISIONS 142): n rows
+// n to this power, where rows that choose far apart, as the fit's do, share next to none.
+inline constexpr double kQwen4UnionGrowth = 0.52;
+// Turing has neither the prompt kernel nor INT8's row kernel: BF16 rows go through every key behind
+// the mask, INT8's and FP8's through those of eight rows. Its BF16 kernel's own SM-clocks a query
+// row and key without a mask (RTX 2080 Ti, the same bench), which the figures above then multiply.
+inline constexpr double kQwen4TuringKeyClocks = 4.0;
+inline constexpr int kQwen4PromptHeads = 16; // Qwen3.8-Flash-Next's 24 run other kernels, not read
 
 // Gemma 4's attention kernel (ops/softmax_attention/gemma4, BF16 or FP8 planes; DECISIONS 68). A CTA
 // is a row block of one KV head: 32 packed rows, 32 / group tokens (block_rows / G), the grid one
