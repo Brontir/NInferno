@@ -3006,7 +3006,7 @@ family gemma4
 # (core/kernel_occupancy.h), never the host's kernels.
 # The columns: the key, then the resources as above.
 family_nvcc 12.8.93
-family_kernels 246
+family_kernels 270
 family_columns family kernel D G slice rows Bc partial fp8 chain registers stack local shared
 gemma4 attention 64 0 128 1 32 1 0 0 209 0 0 0
 gemma4 attention 64 0 128 1 32 1 1 0 194 0 0 0
@@ -3020,6 +3020,8 @@ gemma4 attention 64 0 128 4 32 1 0 0 181 0 0 0
 gemma4 attention 64 0 128 4 32 1 1 0 183 0 0 0
 gemma4 attention 64 0 128 4 64 0 0 0 203 0 0 0
 gemma4 attention 64 0 128 4 64 0 1 0 198 0 0 0
+gemma4 attention 64 0 128 8 64 0 0 0 178 0 0 0
+gemma4 attention 64 0 128 8 64 0 1 0 177 0 0 0
 gemma4 attention 64 1 128 1 32 1 0 0 209 0 0 0
 gemma4 attention 64 1 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 1 128 2 32 1 0 0 184 0 0 0
@@ -3032,6 +3034,8 @@ gemma4 attention 64 1 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 1 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 1 128 4 64 0 0 0 199 0 0 0
 gemma4 attention 64 1 128 4 64 0 1 0 195 0 0 0
+gemma4 attention 64 1 128 8 64 0 0 0 178 0 0 0
+gemma4 attention 64 1 128 8 64 0 1 0 174 0 0 0
 gemma4 attention 64 2 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 2 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 2 128 2 32 1 0 0 184 0 0 0
@@ -3044,6 +3048,8 @@ gemma4 attention 64 2 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 2 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 2 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 2 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 2 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 2 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 64 4 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 4 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 4 128 2 32 1 0 0 184 0 0 0
@@ -3056,6 +3062,8 @@ gemma4 attention 64 4 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 4 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 4 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 4 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 4 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 4 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 64 8 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 8 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 8 128 2 32 1 0 0 184 0 0 0
@@ -3068,6 +3076,8 @@ gemma4 attention 64 8 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 8 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 8 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 8 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 8 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 8 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 64 16 128 1 32 1 0 0 208 0 0 0
 gemma4 attention 64 16 128 1 32 1 1 0 193 0 0 0
 gemma4 attention 64 16 128 2 32 1 0 0 184 0 0 0
@@ -3080,6 +3090,8 @@ gemma4 attention 64 16 128 4 32 1 0 0 180 0 0 0
 gemma4 attention 64 16 128 4 32 1 1 0 182 0 0 0
 gemma4 attention 64 16 128 4 64 0 0 0 200 0 0 0
 gemma4 attention 64 16 128 4 64 0 1 0 196 0 0 0
+gemma4 attention 64 16 128 8 64 0 0 0 181 0 0 0
+gemma4 attention 64 16 128 8 64 0 1 0 175 0 0 0
 gemma4 attention 128 0 128 1 32 1 0 0 255 16 0 0
 gemma4 attention 128 0 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 0 128 2 32 1 0 0 254 0 0 0
@@ -3090,6 +3102,8 @@ gemma4 attention 128 0 128 4 16 0 1 0 214 0 0 0
 gemma4 attention 128 0 128 4 16 0 1 1 232 0 0 16
 gemma4 attention 128 0 128 4 32 1 0 0 251 0 0 0
 gemma4 attention 128 0 128 4 32 1 1 0 249 0 0 0
+gemma4 attention 128 0 128 8 32 0 0 0 217 0 0 0
+gemma4 attention 128 0 128 8 32 0 1 0 231 0 0 0
 gemma4 attention 128 1 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 1 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 1 128 2 32 1 0 0 253 0 0 0
@@ -3100,6 +3114,8 @@ gemma4 attention 128 1 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 1 128 4 16 0 1 1 230 0 0 16
 gemma4 attention 128 1 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 1 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 1 128 8 32 0 0 0 217 0 0 0
+gemma4 attention 128 1 128 8 32 0 1 0 228 0 0 0
 gemma4 attention 128 2 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 2 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 2 128 2 32 1 0 0 253 0 0 0
@@ -3110,6 +3126,8 @@ gemma4 attention 128 2 128 4 16 0 1 0 214 0 0 0
 gemma4 attention 128 2 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 2 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 2 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 2 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 2 128 8 32 0 1 0 221 0 0 0
 gemma4 attention 128 4 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 4 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 4 128 2 32 1 0 0 253 0 0 0
@@ -3120,6 +3138,8 @@ gemma4 attention 128 4 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 4 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 4 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 4 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 4 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 4 128 8 32 0 1 0 220 0 0 0
 gemma4 attention 128 8 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 8 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 8 128 2 32 1 0 0 253 0 0 0
@@ -3130,6 +3150,8 @@ gemma4 attention 128 8 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 8 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 8 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 8 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 8 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 8 128 8 32 0 1 0 220 0 0 0
 gemma4 attention 128 16 128 1 32 1 0 0 255 8 0 0
 gemma4 attention 128 16 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 128 16 128 2 32 1 0 0 253 0 0 0
@@ -3140,6 +3162,8 @@ gemma4 attention 128 16 128 4 16 0 1 0 212 0 0 0
 gemma4 attention 128 16 128 4 16 0 1 1 228 0 0 16
 gemma4 attention 128 16 128 4 32 1 0 0 250 0 0 0
 gemma4 attention 128 16 128 4 32 1 1 0 248 0 0 0
+gemma4 attention 128 16 128 8 32 0 0 0 214 0 0 0
+gemma4 attention 128 16 128 8 32 0 1 0 220 0 0 0
 gemma4 attention 256 0 128 1 32 1 0 0 255 16 0 0
 gemma4 attention 256 0 128 1 32 1 1 0 255 0 0 0
 gemma4 attention 256 0 128 2 32 0 0 0 255 0 0 0
