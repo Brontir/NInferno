@@ -322,6 +322,7 @@ const std::vector<Spec>& specs() {
              "kNarrowChunks",
              "kMoeNarrowestChunk",
              // the kernels' own geometry and thresholds, read off their source
+             "kQwen4PromptHeads",
              "kW4a8KquantTokens",
              "kW4a8KquantRows",
              "kW4a8Q3kTile",
