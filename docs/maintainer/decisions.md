@@ -6141,7 +6141,7 @@ RTX 40 and 50 multiply E4M3 codes as they lie since DECISIONS 139. Can RTX 30 do
    every score stays what it is, and the codes are two to three times closer to the rows. Every reader of the rows gets Q in the same basis.
 4. *The default.* One-byte rows are the default of the family, E2B and E4B among it, on every board whose engine has a kernel that multiplies
    their codes as they lie, that is from sm_80 on. "BF16 where the hardware has no FP8" was an exception to that, and it goes. `--activations exact` keeps BF16 on
-   RTX 30, and so does Turing, which has no such kernel. The common rule of choice does not weigh Gemma 4 on any board: it has no accuracy
+   RTX 30, and so did Turing, which had no such kernel, until DECISIONS 360. The common rule of choice does not weigh Gemma 4 on any board: it has no accuracy
    terms for the family, so `--plan` names the family's defaults on an RTX 4090 and 5090 too. #1700 is to measure them.
 
 **The width rule** of a prompt's call is DECISIONS 170's but for a full layer, where a wave of items of 16 rows takes three fifths of the time of
@@ -14862,3 +14862,80 @@ half of plain decode's context. Without the flag none of 256 starts changes, eig
 **What it costs.** It turns back one measured case that was kept on purpose: Qwen3.8 27B UD-IQ4_XS on an RTX 5070 Ti at eight requests, 463 tokens a second in 5,760 tokens for all of them, 279 in 60,096. A chat ends there at 5,760 tokens; `--spec mtp` keeps the drafter.
 
 **What would reverse it.** A way to answer a prompt longer than the context the drafter leaves, for example by giving the drafter's memory back while such a request runs.
+
+## 360. Turing multiplies Gemma 4's one-byte rows as they lie too, and keeps them by default (31.12, calls and requests on the RTX 2080 Ti, against llama.cpp)
+
+**Question.** DECISIONS 144 gave RTX 30 kernels that multiply Gemma 4's int8 rows as they lie, and left RTX 20 with BF16 rows because "it has
+no such kernel". There Gemma 4 12B read a prompt of 36K tokens at 991 tokens a second, llama.cpp at 1,185 to 1,200 (#1494, #1498). Does
+Turing need a kernel of its own?
+
+**Decision.** No, the same ones, with two changes.
+
+1. *The product.* Turing's tensor cores take int8 at m8n8k16, a half in rows and a half in depth of the m16n8k32 that the kernels are written in: four of
+   them give the same integers. The scores and a tile's sums are exact, so the bytes are those of RTX 30: `ninferno_gemma4_attention_fp8_test` hashes the
+   outputs of 20 calls, `0x4a2a8255079936a7` on the RTX 2080 Ti and on the RTX 3060. DECISIONS 144's measure of the quality holds as it is.
+2. *The tiles.* Turing copies nothing to shared memory by itself, and an SM has 64 KiB of it, not 100. A CTA holds one tile of keys and one of
+   values (`Gemma4PromptShape::Held`): 50 KB for 64 rows at 512 values a head. All meet, the threads load the next tile in place of the last, and all meet
+   again. The L2 is asked for it a step before.
+
+**The splits of an answer's call.** DECISIONS 144 stops a full layer's at 9/20 of the SMs, from where on its items read at the DRAM's rate. They
+do so because an item loads a tile while it works on another. Turing's do not, and every SM adds to the rate. The sweep, one token, us:
+
+| Layer after | 9/20 of the SMs | every SM |
+|---|---:|---:|
+| 12B, 8K / 32K | 35.9 / 101.1 | 33.0 / 82.6 |
+| 26B-A4B, 8K / 32K | 53.3 / 178.9 | 45.4 / 142.5 |
+| 31B, 8K / 32K | 95.3 / 347.1 | 77.9 / 270.3 |
+
+With 4 tokens the rule was at the best count already.
+
+**Measured, a call** on the RTX 2080 Ti, us, BF16 rows with the kernels before → one-byte rows with these:
+
+| Layer, tokens after | us |
+|---|---:|
+| sliding, 1,024 after 4,096 | 1,101 → 294 |
+| sliding, 64 after 4,096 | 286 → 66.6 |
+| full, 1,024 at the start | 1,273 → 293 |
+| full, 1,024 after 4,096 | 12,629 → 2,156 |
+| full, 1,024 after 30,720 | 86,302 → 13,833 |
+| full, 256 after 30,720 | 20,940 → 3,492 |
+| full, 64 after 30,720 | 10,193 → 975 |
+| *an answer's:* sliding, 1 after 1,024 | 34.2 → 18.0 |
+| sliding, 4 after 1,024 | 59.6 → 18.6 |
+| full, 1 after 8,192 | 79.6 → 33.0 |
+| full, 1 after 32,768 | 256 → 82.6 |
+| full, 4 after 32,768 | 364 → 152 |
+
+**Measured, a request.** Gemma 4 12B Q4_K_M on the RTX 2080 Ti, one stream, tokens of the prompt a second, two servers each:
+
+| Tokens | before | now | llama.cpp |
+|---:|---:|---:|---:|
+| 5,085 | 1,533, 1,512 | 1,713, 1,699 | 1,515, 1,513 |
+| 36,514 | 996, 981 | 1,543, 1,537 | 1,186, 1,184 |
+
+**Measured, the answer.** Gemma 4 12B Q4_K_M, a server for eight with its own settings (`mtp:5`), a constant number of chats, tokens a second over
+all, two servers each. For eight requests the start takes one-byte rows before as well, for the room, so this is the kernels alone:
+
+| Requests | before | now |
+|---:|---:|---:|
+| 1 | 154.0, 155.0 | 161.1, 161.5 |
+| 2 | 245.1, 244.8 | 256.2, 257.5 |
+| 4 | 322.0, 327.4 | 337.0, 343.7 |
+| 8 | 467.2, 468.3 | 512.2, 514.9 |
+
+Two more on the same board, the mean of two servers each, at 1 / 2 / 4 / 8 requests: Gemma 4 26B-A4B UD-IQ2_XXS (`mtp:4`) 240 / 342 / 436 / 535 → 251 / 351 / 460 / 567,
+E4B Q4_K_M (`mtp:5`, BF16 rows before) 232 / 385 / 590 / 753 → 242 / 407 / 628 / 822.
+
+RTX 30 runs what it ran: its nine kernels in `prompt.cu` are the same machine code, command by command. A first version was not (the address of a tile
+taken by a remainder, not by a bit) and took 0.3 to 1.1 % longer over a full layer on the RTX 3060.
+
+**The estimate.** `kGemmaPromptCost` has a turing row, fitted to 38 calls: 5.6 % off in the root mean square for the sliding layers and 5.0 % for the
+full ones, the furthest by 17 % (32 tokens after 8K, which 40 of the 68 SMs serve). With one card the row has no holdout: another TU10x is priced by it unchecked. Two CTAs of 16 rows of a sliding layer share an SM there (`pairs`). `kKvSmRate`: 4.84
+bytes an SM-clock, 509 GB/s; `--activations exact` keeps the kernel that widens the codes, and with it BF16 rows.
+
+**Tried and dropped.** The 9/20 of RTX 30 for the splits: above.
+
+**What is left.** An SM of Turing takes 1.6 times the clocks of one of RTX 30 for the same tile, and both have the same int8 rate. The rest is the copy between two
+barriers. Volta has no int8 product; its loss to llama.cpp at 32K is #2382.
+
+**What would reverse it.** What would reverse DECISIONS 144.

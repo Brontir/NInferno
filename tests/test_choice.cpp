@@ -2777,7 +2777,7 @@ void prices_gemma_attention_tiles(const json& fixture) {
 }
 
 // Gemma 4's prompt kernel over FP8 rows by its CTAs (kGemmaPromptCost; DECISIONS 155): the calls
-// tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on five boards.
+// tools/fits/prefill/fit_gemma_prompt.py reads, one layer's each, on eight boards.
 void prices_gemma_prompt_kernel() {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) +
                      "/tools/fits/data/prefill/gemma_prompt.json");
@@ -2814,8 +2814,8 @@ void prices_gemma_prompt_kernel() {
     }
     std::cout << "Gemma prompt kernel, " << calls << " calls: rms " << std::sqrt(squares / calls)
               << ", worst " << worst << "\n";
-    check(calls == 266 && worst < 0.16 && std::sqrt(squares / calls) < 0.06,
-          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 16 %");
+    check(calls == 304 && worst < 0.18 && std::sqrt(squares / calls) < 0.06,
+          "Gemma 4's prompt kernel by its CTAs: 6 % in the root mean square, no call off by 18 %");
 }
 
 void contradictory_pins(const json& fixture) {
