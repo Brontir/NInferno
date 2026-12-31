@@ -1442,6 +1442,25 @@ int main(int argc, char** argv) {
             tail.seed         = 6537;
             cases.push_back(tail);
         }
+        // The same pool in a prompt's call, one sequence on every storage.
+        for (const auto storage : {KvCacheStorage::BFloat16, KvCacheStorage::Int8Group64,
+                                   KvCacheStorage::Fp8E4M3Row256}) {
+            for (const int context : {3001, 3002, 3003}) {
+                Case tail;
+                tail.name = std::string("tail_poison_") +
+                            (storage == KvCacheStorage::BFloat16      ? "bf16"
+                             : storage == KvCacheStorage::Int8Group64 ? "int8"
+                                                                      : "fp8") +
+                            "_T45_ctx" + std::to_string(context);
+                tail.width        = 45;
+                tail.contexts     = {context};
+                tail.storage      = storage;
+                tail.poison_pages = true;
+                tail.gate         = true;
+                tail.seed         = 6541;
+                cases.push_back(tail);
+            }
+        }
         // Quantized prefill through the masked op (16-row chunks): a partial last chunk, an inert
         // tail of the second sequence and the gate.
         for (const auto storage : {KvCacheStorage::Fp8E4M3Row256, KvCacheStorage::Int8Group64}) {
