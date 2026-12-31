@@ -4269,6 +4269,34 @@ int main(int argc, char** argv) {
                 failures +=
                     check_relocation(c, 761U, {1, 8, 17}, "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
             }
+            // Non-gated Up: compare with the generic two-subtile path and
+            // the FP64 oracle. The padded input has a partial eight-warp
+            // iteration. Only the activation's 128 added columns are zero.
+            for (const bool padded : {false, true}) {
+                Case c{};
+                c.label     = padded ? "IQ3_XXS Up padded" : "IQ3_XXS Up biased";
+                c.hidden    = padded ? 2688 : 2048;
+                c.input_pad = padded ? 128 : 0;
+                c.inter     = 256;
+                c.experts   = 4;
+                c.top_k = c.config.top_k = 2;
+                c.gate_up                = QType::GGML_IQ3_XXS;
+                c.down                   = QType::GGML_Q4_K;
+                c.frag_experts           = padded;
+                c.expert_bias            = !padded;
+                c.config.activation      = ops::MoeActivation::Relu2;
+                c.epilogue               = ops::MoeEpilogue::Store;
+                {
+                    const ops::ScopedInvariantRoutes invariant(true);
+                    failures += check_iq3_block(c, 4511U);
+                }
+                if (padded) {
+                    c.experts = 64;
+                    c.top_k = c.config.top_k = 4;
+                    failures += check_relocation(c, 4513U, {1, 8, 17},
+                                                 "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                }
+            }
             // IQ3_XXS down. The parity bit supplies the fourth sign
             // of each odd lane. Cover activation tails, jobs and expert bias.
             for (const int width : {256, 512, 768}) {
