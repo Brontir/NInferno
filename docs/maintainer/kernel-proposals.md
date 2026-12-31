@@ -2717,6 +2717,70 @@ repeated, mixed and disjoint expert choices. No model-specific approximation.
 - Acceptance: at least 1.05 times as fast at both 32 and 64 assignments on each of two GPUs by geometric mean of layer ratios, with identical owners, table and data bytes on valid inputs. Check the all-hit path and smaller calls separately. No end-to-end gain inferred from planner time.
 - A/B on RTX 4080 SUPER and RTX 4090, before any transfers. With 32 and 64 assignments the plan ran 1.263x and 1.516x as fast. All 48 graph pairs beat the prior plan by at least 5%. Eight assignments gave 1.065x. The smallest all-hit ratio was 0.9996x. A host sort checked placement and the GPU payloads matched.
 
+## Long Qwen4 QSA splits over INT8 keys
+
+Qwen4 35B uses ten QSA layers. On INT8 KV from sm_80 both fast
+and exact give a short verify call 17 split CTAs per KV head and
+row. The row can select 512 pools and a tail. For words >64
+(8192 keys and up), every split scans the full bitmap. The second
+pass currently walks even the bits in other, earlier splits. In
+a cluster of 32 set bits one thread does that serial loop for
+at least 16 other CTAs per head. Logical pool IDs and physical
+addresses reuse one array and require a barrier around table reads.
+
+Try pruning words by their rank range, using spare storage for
+the intermediate ID list, and loading Q during the bitmap scan.
+Try recording only the first rank per word. One warp can then
+broadcast the word to all its selected ranks and issue one FNS
+and a page-table read per output lane. Also test distributing
+the page lookup over the producing lanes directly. Avoid these
+changes for whole CTAs and the two existing small bitmap versions.
+Keep MMA and reduction order, mask semantics and split boundaries.
+
+Expect 1–7% from pruning, 2–9% from a spare array and early loads,
+5–20% from rank expansion for clustered masks but possibly a loss
+on uniform masks. Compare a native query magnitude reduction alone
+as another control. Use full producer plus merge timing, random
+and clustered selections and physical pages, ragged and padded
+rows. Require byte-identical partials and outputs. A candidate
+should clear 1.05× on two boards over the current route without
+systematic losses and save about 21 µs over ten layers at a useful
+verification width.
+
+### Holdout for split-local rank expansion
+
+The first 54-cell pilot on each of RTX 3090, 4080 Super and 5070 Ti
+gave 1.275, 1.271 and 1.302× for H, 1.109, 1.096 and 1.110× on the
+uniform subset. The concentrated-mask gains exceeded the forecast.
+Early Q or native maxima alone yielded at most 3.2%. Skipping old
+rank ranges alone reached 2.6–3.4%. A separate address list with
+early Q gained 14.9–17.0% overall but <5% on uniform masks.
+Choose one leader per intersecting word plus early Q and REDUX.
+Do not add another dispatch branch. Use the existing non-warp split
+path. This also covers one-word and some 33–64 word cases, so time
+those distinctly. Whole and the one/two-word-per-lane methods must
+remain unchanged.
+
+Use both real launched head pairs, full workspace, B up to 8, W up
+to 16, valid masks and ungated calls, all four sequence tails and
+loose envelopes. Exercise shuffled, correlated and partly clustered
+selections. Predict +5–12% on uniform selections, +8–25% clustered,
++5–12% correlated. Expect the 33–64-word route to benefit from the
+higher density. Watch one-word results and report any regressions.
+Keep the original byte, gain and round-value acceptance.
+
+- Measurement. CUDA 12.8 with nine pairs of ABBA and BAAB trials over populated pages, the
+  production launch and merge. At 8,192–262,144 keys RTX 3090, 5070 Ti and 5080 reached 1.1277,
+  1.1813 and 1.1710×. Uniform, clustered and correlated selections gave 1.0971, 1.2612 and
+  1.1275×. All 648 cells improved, 565 by at least 5%. At width 3, batch 1, 65,536 keys and
+  16/2 heads the paired savings over ten layers were 21.50, 35.84 and 14.76 µs, median across
+  masks. The 144 shorter affected cells also improved.
+- Checks. The original randomized 5080 run lost 10 of 264 affected cells, worst 0.8525×. The
+  first graph sometimes paid about 35 µs extra whichever arm ran first. Both a separate
+  same-seed repeat and the balanced repeat improved every affected cell. Keep all raw results.
+  The frozen launcher checks, including controls, made 5,196 matching whole-workspace and
+  output comparisons. The in-tree row_pairs case also crosses 128 to 129 words.
+
 ## Rank the heat cache's slots with ordered comparison ranges
 
 - Regime: offload admission, a partial cache with at least one miss. This is the slot ranking of decision 344, independent of how misses get their destinations. The planner already publishes the heat array with empty slots below all residents and protected slots at positive infinity.
