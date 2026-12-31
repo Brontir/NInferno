@@ -673,28 +673,32 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // chunk c reads eight rows D bytes apart, so the chunk is XORed with the row.
     [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
     // NINFERNO-SPECIAL(arch:sm70): Volta copies nothing to shared memory by itself, and its warps
-    // stood for a third of a prompt's call on the reads of the next tile. So they ask for its chunks
-    // before they work on the tile in hand (stage: into `ahead`), and store them once every warp is
-    // done with the plane (land). A plane at a time: 32 registers a thread.
+    // stood for a third of a prompt's call on the reads of the next tile. So they ask for its
+    // chunks before they work on the tile in hand (stage: into `ahead`), and store them once every
+    // warp is done with the plane (land). A plane at a time: 32 registers a thread.
     constexpr bool Ahead = Volta && !Partial && !Fp8;
     [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
-    // Where the four values of a row lie that begin at a dim: the fours of a row change places by the
-    // row, so that the 16 rows a warp reads of the keys, and the four rows by four fours it reads of
-    // the values, lie in banks of their own.
-    [[maybe_unused]] const auto four_of = [](int row) { return ((row & 3) << 2) | ((row >> 2) & 3); };
+    // Where the four values of a row lie that begin at a dim: the fours of a row change places by
+    // the row, so that the 16 rows a warp reads of the keys, and the four rows by four fours it
+    // reads of the values, lie in banks of their own.
+    [[maybe_unused]] const auto four_of = [](int row) {
+        return ((row & 3) << 2) | ((row >> 2) & 3);
+    };
     [[maybe_unused]] const auto at_four = [&](int row, int dim) {
         return Ahead ? row * D + (((dim >> 2) ^ four_of(row)) << 2)
-                                 : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
+                     : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
     };
     // A pair to f16 toward zero: a finite value past f16's range stops at its last one, as
     // bf16x2_to_f16x2 has it stop with two comparisons a value, a quarter of the loop.
     [[maybe_unused]] const auto f16_of = [](unsigned v) {
-        const __half2 h = __halves2half2(__float2half_rz(__uint_as_float(v << 16)), __float2half_rz(__uint_as_float(v & 0xffff0000U)));
+        const __half2 h = __halves2half2(__float2half_rz(__uint_as_float(v << 16)),
+                                         __float2half_rz(__uint_as_float(v & 0xffff0000U)));
         return *reinterpret_cast<const unsigned*>(&h);
     };
     [[maybe_unused]] const auto land = [&](bool value_plane) {
         if constexpr (Ahead) {
-            __half* dst = reinterpret_cast<__half*>(gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
+            __half* dst =
+                reinterpret_cast<__half*>(gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
 #pragma unroll
             for (int i = 0; i < StageIters; ++i) {
                 const int chunk = tid + i * Threads;
@@ -755,8 +759,8 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
                 if constexpr (Ahead) {
                     ahead[i] = row < valid_rows && row >= dead_rows
-                                   ? __ldcg(reinterpret_cast<const uint4*>(row_at(ring, own, row, D) +
-                                                                           col * 8))
+                                   ? __ldcg(reinterpret_cast<const uint4*>(
+                                         row_at(ring, own, row, D) + col * 8))
                                    : make_uint4(0, 0, 0, 0);
                 } else if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
                     const bool live    = row < valid_rows && row >= dead_rows;
@@ -929,14 +933,13 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #pragma unroll
                 for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
                     float c[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                    const int key   = nt2 * 16 + 8 * (vq >> 1) + vj;
+                    const int key = nt2 * 16 + 8 * (vq >> 1) + vj;
 #pragma unroll
                     for (int ks = j * PartKS; ks < (j + 1) * PartKS; ++ks) {
 #pragma unroll
                         for (int kk = 0; kk < 4; ++kk) {
                             const int dim = wc * Geo::Slice + ks * 16 + kk * 4;
-                            const uint2 b =
-                                *reinterpret_cast<const uint2*>(kt + at_four(key, dim));
+                            const uint2 b = *reinterpret_cast<const uint2*>(kt + at_four(key, dim));
                             mma_m8n8k4_f16(c, qv[ks][kk][0], qv[ks][kk][1], b.x, b.y);
                         }
                     }
@@ -1274,7 +1277,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         if constexpr (!KDirect) { widen(false); }
         float s[QKN][4];
         if constexpr (Ahead) {
-            if (kb + 1 < t1) { stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0); }
+            if (kb + 1 < t1) {
+                stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+            }
         }
         score_tile(s);
         __syncthreads(); // partial scores published; every warp is done reading K(kb)
@@ -1292,7 +1297,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         __syncthreads();
         if constexpr (!VDirect) { widen(true); }
         if constexpr (Ahead) {
-            if (kb + 1 < t1) { stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0); }
+            if (kb + 1 < t1) {
+                stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+            }
         }
         value_tile(pa);
         __syncthreads(); // every warp is done reading V(kb)
