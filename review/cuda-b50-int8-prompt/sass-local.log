@@ -1,0 +1,8 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Sun_Aug_03_13:24:32_Pacific_Standard_Time_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+120a 8 of 8 identical current 8 efb1fbb9e75a0b331546200f1cb71a473dc08d6079c1b5fed02ccf26e6a39438
+89 8 of 8 identical current 8 d4af2e0f007824fcda742940b520e7f2cf7571efb6ca8826da5e4c0ef05a9e49
+86 8 of 8 identical current 8 d4af2e0f007824fcda742940b520e7f2cf7571efb6ca8826da5e4c0ef05a9e49
