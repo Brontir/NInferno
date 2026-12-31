@@ -14,6 +14,7 @@
 #include "spec/watchdog.h"
 
 #include "models/qwen3_5/program/model_family.h"
+#include "models/qwen3_5/program/lent_prompt.h"
 #include "models/qwen3_5/program/numeric_status.h"
 #include "models/qwen3_5/program/round_pacing.h"
 #include "models/qwen3_5/program/planning/copy_finder.h"
@@ -911,6 +912,9 @@ public:
     std::optional<GdnReplayRecords> replay_records;
     qwen3_5::RoundState io;
     Tensor prefill_hidden;
+    // The wider prompt calls that an expert cache's memory can hold (lent_prompt.h).
+    std::vector<LentWidth> lent_prompt_widths;
+    LentPrices lent_prompt_prices;
 
     // RequestControl::Prefill::ahead on the device (PrefillAheadLayout), for the one lane that has
     // it.

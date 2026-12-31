@@ -641,6 +641,18 @@ const product::SpeculationSubject& GenerationService::speculation_subject() {
     return *speculation_subject_;
 }
 
+namespace {
+
+double expected_prompt_rate(const ninferno::EngineOptions& options) {
+    try {
+        return product::prompt_rate_of(product::plan_facts_of_artifact(options.artifact_path),
+                                       product::plan_device_of_cuda(options.device, false),
+                                       spec::gpu_identity(options.device).key, options);
+    } catch (const std::exception&) { return 0; }
+}
+
+} // namespace
+
 GenerationService::GenerationService(ServeOptions options, StartupObserver startup_observer)
     : options_(std::move(options)) {
     ninferno::EngineOptions engine_options = engine_options_of(options_);
@@ -752,6 +764,9 @@ GenerationService::GenerationService(ServeOptions options, StartupObserver start
             options.expert_cache_mib = product::plan_expert_cache(options);
             options.expert_offload   = ninferno::ExpertOffload::Fixed;
             std::fprintf(stderr, "expert cache | auto: %u MiB\n", options.expert_cache_mib);
+        }
+        if (asked_offload != ninferno::ExpertOffload::Off) {
+            options.prompt_rate = expected_prompt_rate(options);
         }
         options.prefill_chunk = product::plan_expert_chunk(options);
         if (options.prefill_chunk != asked_chunk) {
