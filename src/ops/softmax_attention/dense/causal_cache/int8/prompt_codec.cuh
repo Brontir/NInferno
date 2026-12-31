@@ -32,7 +32,7 @@ __device__ __forceinline__ void int8_prompt_decode_pair(unsigned codes, unsigned
     odd                   = load_vec<unsigned>(&vo);
 }
 
-struct Int8PromptCodec {
+struct Int8PromptLayout {
     static constexpr int kGroups    = kCausalHeadDim / kKVCacheInt8Group;
     static constexpr int kTileBytes = kCausalPromptTileKeys * kCausalHeadDim;
     static constexpr int kScaleBytes =
@@ -84,11 +84,15 @@ struct Int8PromptCodec {
             pair[j][1] = load_vec<unsigned>(&hi);
         }
     }
+};
 
+template <bool NativeMax>
+struct Int8PromptTile : Int8PromptLayout {
     // As in the cache writer, unsigned bit order is exact for magnitudes.
     // A NaN lane contributes zero. If all lanes are NaN, the original
     // positive tests also produce a zero query scale and no V shift.
     __device__ __forceinline__ static float magnitude_max(float x) {
+        if constexpr (!NativeMax) return warp_max(x, 0xffffffffu);
         return __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(fmaxf(x, 0.0f))));
     }
 
@@ -331,5 +335,15 @@ struct Int8PromptCodec {
         }
     }
 };
+
+using Int8PromptCodec = Int8PromptTile<true>;
+
+#if NINFERNO_BUILD_ARCH < 120
+// Parallel CTAs benefit from the single-instruction reduction. In an
+// eight-warp, two-stage sweep the original can finish sooner.
+template <int Warps, int Stages>
+struct CausalPromptShape<Int8PromptCodec, Warps, Stages, false>
+    : CausalPromptShape<Int8PromptTile<false>, Warps, Stages, false> {};
+#endif
 
 } // namespace ninferno::ops::detail

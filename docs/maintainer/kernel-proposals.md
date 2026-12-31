@@ -5457,8 +5457,53 @@ This retains the selector's existing price for GGML preparation.
 - Law. A warp encodes 16 queries of four groups each. A magnitude maximum costs five dependent shuffles and five maxima per group. V scale settling pays the same chain per tile. The fixed query cost matters most on parallel splits.
 - Variant. Use native unsigned maxima for nonnegative Q and V magnitudes. Clamp unordered inputs to zero as in the append codec. An all-NaN query group already gets zero scale. Keep the 13-step V shift cap and the PV accumulator lifetime.
 - Forecast. The first screen predicted 0–2% for an early vote on V and up to 5% for packed loads or widening PV. Only the vote gained consistently, about 1%. The next prediction was 5–15% on cold short calls, 0–3% after a long prefix. Two magnitude maxima reached 1.0525–1.0597× over 48 shapes. Freeze that pair and expect 5–9% in parallel, 1–3% in pure sweeps. Require matching bytes and at least 1.05× on two devices. The replay kits retain the pre-run entries.
-- Measurement. CUDA 12.8 with nine paired trials per cell, complete scheduled attention and merge from populated pages, both metadata forms, four head pairs. RTX 3090, 4090, 5070 Ti and 5080 reached 1.0632, 1.0643, 1.0740 and 1.0707× respectively. The 492 parallel cells gained 8.42%, the 106 pure sweeps 2.64%. All 672 cells improved over shipped code, 387 by at least 5%. Across the 416 cells wider than 256 the gain was 5.10%. The faster of the original and the V vote per trial cut the aggregate gain from 6.80% to 5.72%, with three losses under 0.08%.
+- Initial measurement with -rdc=true. CUDA 12.8 with nine paired trials per cell, complete scheduled attention and merge from populated pages, both metadata forms, four head pairs. RTX 3090, 4090, 5070 Ti and 5080 reached 1.0632, 1.0643, 1.0740 and 1.0707× respectively. The 492 parallel cells gained 8.42%, the 106 pure sweeps 2.64%. All 672 cells improved over shipped code, 387 by at least 5%. Across the 416 cells wider than 256 the gain was 5.10%. The faster of the original and the V vote per trial cut the aggregate gain from 6.80% to 5.72%, with three losses under 0.08%.
 - Verification. 1,600 complete output and guard comparisons passed. Query encodings and V settling also matched at all 65,536 BF16 and half bit patterns, repeated or one outlier. No change to dispatch, precision or cached layout.
+
+### INT8 G64 prompt reductions on sweep and parallel CTAs
+
+With the non-RDC attention build, the two 32-bit magnitude
+reductions gave 1.11× on pure parallel launches on the 3090 and
+4090. All 49 losses there needed the 256-thread sweep. Unlike
+the 128-thread parallel CTAs, a sweep keeps eight query warps
+and two stages live for many blocks. We expected the long loop to make
+resource costs matter more than a faster query reduction.
+On RTX 50 both layouts won. Keep the original sweep reduction
+before sm_120 and the new one elsewhere. Use no width table.
+Expect unchanged sweep time, 8–12% on fully parallel work and
+no loss over 5% on any group. Test against both stock and
+unrestricted reductions on master and the #2437 attention tree.
+Verify outputs, all scratch bytes and guards with a fresh seed.
+
+CUDA 12.8 with -rdc=false. Geometric means of median paired
+ratios across the four D256 head geometries. Both metadata
+layouts, generated paged KV. A is the original caller on each
+base. The initial runs used relocatable code.
+
+Using 97513f1a0 on RTX 3090, 4090, 5080, the launcher and merge on
+504 device and shape pairs
+averaged 1.0801× over stock. The 374 parallel cells gave
+1.1050×, minimum 1.0318×. The 56 retained pure sweeps gave
+0.99998×. Of the full set 300 improved at least 5%,
+29 lost, minimum 0.9926×. W>256 gave 1.0527×.
+Smaller widths require the explicit prefill route.
+
+Using #2437 on RTX 3090, 4090, 5080, the launcher and merge on
+504 device and shape pairs
+averaged 1.0799× over stock. The 370 parallel cells gave
+1.1055×, minimum 1.0320×. The 58 retained pure sweeps gave
+1.00042×. Of the full set 296 improved at least 5%,
+25 lost, minimum 0.9921×. W>256 gave 1.0524×.
+Smaller widths require the explicit prefill route.
+
+Outputs, full workspace and guards matched in both comparisons.
+The pre-sm_120 guard prioritizes stock parity on the sweeps.
+The unrestricted #2433 was faster on some sweeps. At 24/4, width and
+keys both 2048 on RTX 3090 with #2437, the unrestricted
+reduction took 693.50 µs and the guarded one 737.15 µs.
+Compared with stock the latter still gave 1.0090×.
+The guard follows the observed crossover.
+An increase in spill counts was not established.
 
 ## Schedule the ordered partial merge of the INT8-G64 QSA row launch
 
