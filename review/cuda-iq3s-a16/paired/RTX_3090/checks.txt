@@ -1,0 +1,53 @@
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=1 pdl=0
+PASS route: 1 positive, 8 negative, relocated=0
+cases=38 checks=76 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=BF samples=11
+gapped=0 pdl=0
+cases=14 checks=56 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=1 pdl=0
+PASS route: 1 positive, 8 negative, relocated=0
+cases=76 checks=152 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=BF samples=11
+gapped=0 pdl=0
+cases=14 checks=56 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=1 pdl=0
+PASS route: 1 positive, 8 negative, relocated=1
+cases=38 checks=76 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=BF samples=11
+gapped=0 pdl=0
+cases=14 checks=56 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=1 pdl=0
+PASS route: 1 positive, 8 negative, relocated=1
+cases=76 checks=152 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=BF samples=11
+gapped=0 pdl=0
+cases=14 checks=56 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=F samples=11
+gapped=0 pdl=0
+cases=14 checks=28 mismatches=0
+PASS iq3_S confirmation 86 11 47561

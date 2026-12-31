@@ -1,0 +1,53 @@
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=1 pdl_capability=1
+PASS route: 8 negative, eligible selected=1 relocated=0
+cases=38 checks=76 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=1 pdl_capability=1
+PASS route: 8 negative, eligible selected=1 relocated=0
+cases=76 checks=152 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=1 pdl_capability=1
+PASS route: 8 negative, eligible selected=1 relocated=1
+cases=38 checks=76 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=1 pdl_capability=1
+PASS route: 8 negative, eligible selected=1 relocated=1
+cases=76 checks=152 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=F samples=11
+gapped=0 pdl_capability=1
+cases=14 checks=28 mismatches=0
+PASS iq3_S release 120a 11 31027

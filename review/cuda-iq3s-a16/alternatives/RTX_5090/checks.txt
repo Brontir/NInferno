@@ -1,0 +1,31 @@
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=1 pdl=1
+cases=76 checks=912 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=1 pdl=1
+cases=38 checks=456 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=0 pdl=0
+cases=8 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=0 pdl=0
+cases=8 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=0 pdl=0
+cases=8 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=1 pdl=1
+cases=76 checks=912 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=1 pdl=1
+cases=38 checks=456 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=0 pdl=0
+cases=8 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=0 pdl=0
+cases=8 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 5090 sm=120 arms=CLTYNR samples=7
+gapped=0 pdl=0
+cases=8 checks=96 mismatches=0
+PASS iq3_S gate 120a 7 41783

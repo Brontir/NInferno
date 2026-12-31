@@ -1,0 +1,189 @@
+diff --git a/src/ops/moe/moe_gemm_ggml_iq3s.cu b/src/ops/moe/moe_gemm_ggml_iq3s.cu
+index a7c7b5d..849e1fc 100644
+--- a/src/ops/moe/moe_gemm_ggml_iq3s.cu
++++ b/src/ops/moe/moe_gemm_ggml_iq3s.cu
+@@ -1,6 +1,6 @@
+-// A16 IQ3_S down projection, one eight-slot job and four row warps.
++// A16 IQ3_S grouped GateUp and Down projections.
+ #define NINFERNO_MOE_HALVES
+-#include "ops/moe/moe_gemm.cuh"
++#include "ops/moe/moe_iq3_gate.cuh"
+
+ namespace ninferno::ops::detail::moe {
+ namespace {
+@@ -12,17 +12,19 @@ using Base = generic::GgmlIq3SDecoder;
+ // 126 equals 64-m. Thus one XOR can apply four signs before the two
+ // packed subtractions remove the bias. Both FP16 and BF16 are exact
+ // for those operands. Keep the 512-word grid and the original scales.
+-struct SignedIq3S : Base {
+-    static_assert(kTableWords == 4 * Tile::kThreads);
++template <class Schedule>
++struct SignedBlock : Base {
++    static_assert(kTableWords % Schedule::kThreads == 0);
+
+     __device__ static __forceinline__ void stage() {
+-        unsigned grid[4];
++        constexpr int N = kTableWords / Schedule::kThreads;
++        unsigned grid[N];
+ #pragma unroll
+-        for (int i = 0; i < 4; ++i)
+-            grid[i] = generic::ggml_iq::kIq3sGrid[threadIdx.x + i * Tile::kThreads];
++        for (int i = 0; i < N; ++i)
++            grid[i] = generic::ggml_iq::kIq3sGrid[threadIdx.x + i * Schedule::kThreads];
+ #pragma unroll
+-        for (int i = 0; i < 4; ++i)
+-            table()[threadIdx.x + i * Tile::kThreads] = grid[i] | 0x40404040U;
++        for (int i = 0; i < N; ++i)
++            table()[threadIdx.x + i * Schedule::kThreads] = grid[i] | 0x40404040U;
+     }
+
+     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
+@@ -34,6 +36,9 @@ struct SignedIq3S : Base {
+     }
+ };
+
++using SignedIq3S = SignedBlock<Tile>;
++using GateIq3S   = SignedBlock<Iq3GateTile>;
++
+ // A five-CTA register budget helps short loops. At four or more
+ // full blocks it can cost throughput on every iteration.
+ constexpr bool short_iq3s_down(std::int64_t k) { return k > 0 && k % 256 == 0 && k / 256 < 4; }
+@@ -105,6 +110,10 @@ __global__ __launch_bounds__(Tile::kThreads, 5) void iq3s_down(GemmArgs a) {
+
+ void launch_gemm_ggml_iq3s(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
+                            cudaStream_t stream) {
++    if (stage == Stage::GateUp && build_features().mma_bf16_native &&
++        launch_iq3_gate<GateIq3S, false>(stage, schedule, args, grid, stream)) {
++        return;
++    }
+     if (stage == Stage::Down && args.sub_tiles == 1 && args.row_step == 1 &&
+         args.rows % Tile::kRowsPerCta == 0 && short_iq3s_down(args.w.k) &&
+         build_features().mma_tensor) {
+diff --git a/src/ops/moe/moe_iq3_gate.cuh b/src/ops/moe/moe_iq3_gate.cuh
+index ec25b8a..5e65330 100644
+--- a/src/ops/moe/moe_iq3_gate.cuh
++++ b/src/ops/moe/moe_iq3_gate.cuh
+@@ -7,8 +7,8 @@ namespace ninferno::ops::detail::moe {
+
+ using Iq3GateTile = generic::RmmaSchedule<1, 8, 1, 1>;
+
+-// Two K steps per warp. Every slab reads complete 128-value steps for
+-// all eight warps, so both MMA inputs can be issued without a tail.
++// Each slab has two full K steps per warp. IQ3_XXS issues both loads
++// together. IQ3_S holds one run at a time to avoid spilling the second.
+ inline constexpr int kIq3GateWarpStride = 128 * Iq3GateTile::kWarpsK;
+ inline constexpr int kIq3GateSlab       = 2 * kIq3GateWarpStride;
+
+@@ -20,7 +20,7 @@ static_assert(full_iq3_gate(2048, 16) && full_iq3_gate(4096, 48));
+ static_assert(!full_iq3_gate(0, 16) && !full_iq3_gate(2048, 17));
+ static_assert(!full_iq3_gate(1024, 16) && !full_iq3_gate(3072, 16));
+
+-template <class Decoder, bool Relocated>
++template <class Decoder, bool Relocated, bool Paired = true>
+ __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs a) {
+     static_assert(Decoder::kRun == 32 && Decoder::kTableWords % Iq3GateTile::kThreads == 0);
+     pdl::wait_for_dependencies();
+@@ -58,13 +58,15 @@ __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs
+         }
+     };
+ #pragma unroll 1
+-    for (int k = 128 * warp; k < a.w.k; k += kIq3GateSlab) {
++    for (int k = 128 * warp; k < a.w.k; k += Paired ? kIq3GateSlab : kIq3GateWarpStride) {
+         Runs first, second;
+         load(first, k);
+-        load(second, k + kIq3GateWarpStride);
++        if constexpr (Paired) load(second, k + kIq3GateWarpStride);
+         generic::mma_step<Decoder, 1, 8, 2, 1>(acc, first, xcol, k, quad, a.w.k);
+-        generic::mma_step<Decoder, 1, 8, 2, 1>(acc, second, xcol, k + kIq3GateWarpStride, quad,
+-                                               a.w.k);
++        if constexpr (Paired) {
++            generic::mma_step<Decoder, 1, 8, 2, 1>(acc, second, xcol, k + kIq3GateWarpStride, quad,
++                                                   a.w.k);
++        }
+     }
+
+     // One warp per pair of live columns. The lane now selects a row and
+@@ -94,7 +96,7 @@ __global__ __launch_bounds__(Iq3GateTile::kThreads, 2) void iq3_gate_up(GemmArgs
+         __float2bfloat16_rn(y);
+ }
+
+-template <class Decoder>
++template <class Decoder, bool Paired = true>
+ bool launch_iq3_gate(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
+                      cudaStream_t stream) {
+     if (stage == Stage::GateUp && args.sub_tiles == 1 && full_iq3_gate(args.w.k, args.rows) &&
+@@ -102,10 +104,11 @@ bool launch_iq3_gate(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
+         const auto tile = schedule_info(schedule);
+         if (tile.warps_m == Iq3GateTile::kWarpsM && tile.warps_k == Iq3GateTile::kWarpsK &&
+             tile.m_tiles == Iq3GateTile::kMTiles && tile.n_tiles == Iq3GateTile::kNTiles) {
+-            CUDA_CHECK(pdl::launch(
+-                {grid, dim3(Iq3GateTile::kThreads), 0, stream}, args.pdl != 0, false,
+-                args.expert_codes ? iq3_gate_up<Decoder, true> : iq3_gate_up<Decoder, false>,
+-                args));
++            CUDA_CHECK(pdl::launch({grid, dim3(Iq3GateTile::kThreads), 0, stream}, args.pdl != 0,
++                                   false,
++                                   args.expert_codes ? iq3_gate_up<Decoder, true, Paired>
++                                                     : iq3_gate_up<Decoder, false, Paired>,
++                                   args));
+             return true;
+         }
+     }
+diff --git a/tests/ops/test_moe.cpp b/tests/ops/test_moe.cpp
+index 7e6e307..92e2c45 100644
+--- a/tests/ops/test_moe.cpp
++++ b/tests/ops/test_moe.cpp
+@@ -2445,7 +2445,7 @@ int check_router_route() {
+
+ // Keep the gate and down schedules and K order. Two sub-tiles per
+ // job force the generic decoder at otherwise identical geometry.
+-int check_iq3xxs_block(const Case& c, std::uint32_t seed) {
++int check_iq3_block(const Case& c, std::uint32_t seed) {
+     if (filtered_out(c.label + " full block")) return 0;
+     namespace moe   = ops::detail::moe;
+     const auto plan = moe::parse_plan("rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16", c.hidden).value();
+@@ -4237,18 +4237,22 @@ int main(int argc, char** argv) {
+                     ++failures;
+                 }
+             }
+-            // The one-subtile plan takes the complete IQ3_XXS GateUp slab.
++            // The one-subtile plan takes the complete IQ3 GateUp slab.
+             // Compare with the generic split-K path and the FP64 reference.
+-            for (const int k : {2048, 4096}) {
++            for (const auto& [gate, k] : {std::pair{QType::GGML_IQ3_XXS, 2048},
++                                          {QType::GGML_IQ3_XXS, 4096},
++                                          {QType::GGML_IQ3_S, 2048},
++                                          {QType::GGML_IQ3_S, 4096}}) {
+                 Case c{};
+-                c.label   = "IQ3_XXS gate K" + std::to_string(k);
++                c.label = std::string(gate == QType::GGML_IQ3_S ? "IQ3_S" : "IQ3_XXS") + " gate K" +
++                          std::to_string(k);
+                 c.hidden  = k;
+                 c.inter   = k == 2048 ? 512 : 256;
+                 c.experts = 4;
+                 c.top_k = c.config.top_k = 2;
+-                c.gate_up                = QType::GGML_IQ3_XXS;
++                c.gate_up                = gate;
+                 c.down                   = QType::GGML_Q4_K;
+-                c.frag_experts           = k == 2048;
++                c.frag_experts           = gate == QType::GGML_IQ3_XXS && k == 2048;
+                 c.expert_bias            = k == 4096;
+                 c.config.activation =
+                     c.expert_bias ? ops::MoeActivation::GeGluTanh : ops::MoeActivation::SwiGlu;
+@@ -4257,7 +4261,7 @@ int main(int argc, char** argv) {
+                 c.epilogue              = ops::MoeEpilogue::Store;
+                 {
+                     const ops::ScopedInvariantRoutes invariant(true);
+-                    failures += check_iq3xxs_block(c, 759U);
++                    failures += check_iq3_block(c, 759U);
+                 }
+                 // The relocation fixture fills all twelve device-cache slots.
+                 c.experts = 64;
+@@ -4281,7 +4285,7 @@ int main(int argc, char** argv) {
+                 c.expert_bias   = width != 512;
+                 c.epilogue      = ops::MoeEpilogue::Store;
+                 failures += check_case(c, 1913U, {1, 4, 8, 12, 24});
+-                failures += check_iq3xxs_block(c, 539U);
++                failures += check_iq3_block(c, 539U);
+                 if (width == 512) {
+                     c.experts = 64;
+                     c.hidden  = 1024;

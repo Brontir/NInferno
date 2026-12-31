@@ -1,0 +1,627 @@
+{
+  "groups": {
+    "trunk gate 18 up 18": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "trunk gate 21 up 21": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39
+    ],
+    "nextn gate 12 up 12": [
+      40
+    ]
+  },
+  "tensor_pairs": [
+    {
+      "block": 0,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 359859296,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 462619744,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 1,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 565380192,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 668140640,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 2,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 770901088,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 873661536,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 3,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 976421984,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 1079182432,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 4,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 1181942880,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 1284703328,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 5,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 1387463776,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 1490224224,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 6,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 1592984672,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 1695745120,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 7,
+      "role": "trunk",
+      "gate": {
+        "type": 18,
+        "start": 1798505568,
+        "bytes": 102760448
+      },
+      "up": {
+        "type": 18,
+        "start": 1901266016,
+        "bytes": 102760448
+      }
+    },
+    {
+      "block": 8,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 3388146784,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 3503490144,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 9,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 3618833504,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 3734176864,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 10,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 2004026464,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 2119369824,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 11,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 2234713184,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 2350056544,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 12,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 2465399904,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 2580743264,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 13,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 2696086624,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 2811429984,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 14,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 2926773344,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 3042116704,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 15,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 3157460064,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 3272803424,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 16,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 3849520224,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 3964863584,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 17,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 4080206944,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 4195550304,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 18,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 4310893664,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 4426237024,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 19,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 4541580384,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 4656923744,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 20,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 4772267104,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 4887610464,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 21,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 5002953824,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 5118297184,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 22,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 5233640544,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 5348983904,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 23,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 5464327264,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 5579670624,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 24,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 5695013984,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 5810357344,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 25,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 5925700704,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 6041044064,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 26,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 6156387424,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 6271730784,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 27,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 6387074144,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 6502417504,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 28,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 6617760864,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 6733104224,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 29,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 6848447584,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 6963790944,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 30,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 7079134304,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 7194477664,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 31,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 7309821024,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 7425164384,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 32,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 7540507744,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 7655851104,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 33,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 7771194464,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 7886537824,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 34,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 8001881184,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 8117224544,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 35,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 8232567904,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 8347911264,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 36,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 8463254624,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 8578597984,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 37,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 8693941344,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 8809284704,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 38,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 8924628064,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 9039971424,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 39,
+      "role": "trunk",
+      "gate": {
+        "type": 21,
+        "start": 9155314784,
+        "bytes": 115343360
+      },
+      "up": {
+        "type": 21,
+        "start": 9270658144,
+        "bytes": 115343360
+      }
+    },
+    {
+      "block": 40,
+      "role": "nextn",
+      "gate": {
+        "type": 12,
+        "start": 16215182432,
+        "bytes": 150994944
+      },
+      "up": {
+        "type": 12,
+        "start": 16368872544,
+        "bytes": 150994944
+      }
+    }
+  ]
+}

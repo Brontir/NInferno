@@ -1,0 +1,31 @@
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=1 pdl=0
+cases=76 checks=760 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=1 pdl=0
+cases=38 checks=380 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=0 pdl=0
+cases=8 checks=80 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=0 pdl=0
+cases=8 checks=80 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=0 pdl=0
+cases=8 checks=80 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=1 pdl=0
+cases=76 checks=760 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=1 pdl=0
+cases=38 checks=380 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=0 pdl=0
+cases=8 checks=80 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=0 pdl=0
+cases=8 checks=80 mismatches=0
+device=NVIDIA GeForce RTX 4090 sm=89 arms=SBCXP samples=7
+gapped=0 pdl=0
+cases=8 checks=80 mismatches=0
+PASS iq3_S gate 89 7 69157
