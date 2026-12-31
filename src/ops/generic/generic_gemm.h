@@ -687,8 +687,8 @@ struct R8Coverage {
 [[nodiscard]] ScheduleRefusal i8_refusal(int index, const Weight& weight, LinearPolicy policy);
 // The FP8 tiles (Fp8BlockMma): an FP8 weight with a multiplier a row, or with 128 x 128 block
 // scales (its kernel has the first schedule only), in its natural K order, K whole 128-value
-// blocks, a policy that allows A8 (E4M3 activations), the E4M3 MMA, no route probe forcing A16
-// activations.
+// blocks, a policy that allows A8 (E4M3 activations; a row-scaled weight: fp8_row_a8_policy), the
+// E4M3 MMA, no route probe forcing A16 activations.
 [[nodiscard]] int fp8_block_schedule_count() noexcept;
 [[nodiscard]] Fp8BlockScheduleInfo fp8_block_schedule_info(int index);
 [[nodiscard]] ScheduleRefusal fp8_block_refusal(int index, const Weight& weight,

@@ -2,18 +2,43 @@
 
 #include "models/common/weight_use.h"
 
+#include <algorithm>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
 namespace ninferno::models::qwen3_5 {
 
+void share_four_bit_policy(std::span<BoundWeight> weights) {
+    const auto format = [](const BoundWeight& w) {
+        return w.view.parts.empty() ? std::nullopt
+                                    : std::optional(w.view.parts.front().parent->geometry.format);
+    };
+    const bool four_bits = std::ranges::any_of(weights, [&](const BoundWeight& w) {
+        return format(w) == QType::NVFP4 && std::ranges::any_of(w.uses, [](const WeightUse& use) {
+                   return ops::allows_a4(use.policy) && use.activation_input_divisor.has_value();
+               });
+    });
+    if (!four_bits) { return; }
+    for (BoundWeight& w : weights) {
+        const auto f = format(w);
+        if (f != QType::FP8_E4M3FN_ROW_F32 && f != QType::FP8_E4M3FN_ROW_BF16) { continue; }
+        for (WeightUse& use : w.uses) {
+            if (use.policy == ops::LinearPolicy::AllowA8) {
+                use.policy = ops::LinearPolicy::AllowA4;
+            }
+        }
+    }
+}
+
 Model::Model(Config config, LoadOptions options, ModelWeights weights,
              std::vector<BoundWeight> bound, FrontendResources resources, InstanceInfo info,
              artifact::MaterializedArtifact backing, DeviceBuffer yarn_frequencies)
     : backing_(std::move(backing)), yarn_frequencies_(std::move(yarn_frequencies)),
-      config_(std::move(config)), options_(options),
-      weights_(std::move(weights)), bound_(std::move(bound)), resources_(std::move(resources)),
-      info_(std::move(info)) {}
+      config_(std::move(config)), options_(options), weights_(std::move(weights)),
+      bound_(std::move(bound)), resources_(std::move(resources)), info_(std::move(info)) {
+    share_four_bit_policy(bound_);
+}
 
 Model::~Model() = default;
 

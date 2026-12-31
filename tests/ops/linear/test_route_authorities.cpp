@@ -18,6 +18,7 @@
 #include "core/device_class.h"
 #include "core/measured_boards.h"
 #include "ninferno/ops/prefill_routes.h"
+#include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/generic/route_authorities.h"
 #include "ops/generic/route_query.h"
@@ -585,10 +586,10 @@ void check_known() {
         // a route probe forcing quantized activations times that tile too, not the register MMA
         {"rtx4090", QType::FP8_E4M3FN_B128_F32, big, LinearPolicy::AllowA8, 512, true, 5,
             "route-probe", "", "fp8b.128x128"},
-        // and the tile of a weight with a multiplier a row, sm_89 on
-        {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
-            "fp8-block-rule", "", "fp8b.128x256"},
-        {"rtx3090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
+        // and the tile of a weight with a multiplier a row: beside W4A4 matrices, where they run
+        {"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA8, 4096, true, 0,
+            "rmma-rule"},
+        {"rtx4090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096, true, 0,
             "rmma-rule"},
     };
     // A round of several sequences: the ring answers ahead of the matrix kernel's rule for them.
@@ -598,6 +599,14 @@ void check_known() {
                                               LinearPolicy::AllowA8, 12, false, 0, "", "", "ring"});
         if (got != "ring-verify-rule route=ring") {
             fail("a round of four sequences, IQ4_XS T=12: answered by '" + got + "'");
+        }
+    }
+    if (ops::detail::kNativeNvfp4) {
+        const std::string got =
+            known_source({"rtx5090", QType::FP8_E4M3FN_ROW_F32, big, LinearPolicy::AllowA4, 4096,
+                          true, 0, "", "", "fp8b.128x256"});
+        if (got != "fp8-block-rule route=fp8b.128x256") {
+            fail("FP8 beside W4A4 matrices, T=4096: answered by '" + got + "'");
         }
     }
     for (const KnownCase& c : cases) {

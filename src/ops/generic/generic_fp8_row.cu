@@ -1,7 +1,7 @@
 // FP8 E4M3 weights of any [N,K] with one multiplier a row (BF16 or FP32) times E4M3 activations
-// scaled per token, on the E4M3 tensor-core MMA (sm_89 on): the tile of Qwen3.8-27B's registered
-// shapes (fp8_a8_tma_mma.cuh; without TMA the cp.async tile it extends) with K, the first row and
-// the epilogue of a generic call.
+// scaled per token, on the E4M3 tensor-core MMA: the tile of Qwen3.8-27B's registered shapes
+// (fp8_a8_tma_mma.cuh) with K, the first row and the epilogue of a generic call. Built beside the
+// W4A4 kernels, the only place a call takes it (fp8_block_a8_admits).
 //
 // An output is one sum over K in order at either depth of the tile, so a token's bytes do not
 // depend on the call's width.
@@ -21,10 +21,9 @@
 
 namespace ninferno::ops::detail::generic {
 
-#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH < 89
-// No E4M3 mma.sync: fp8_block_refusal keeps every call from here.
+#ifdef NINFERNO_WITHOUT_NVFP4
 void launch_fp8_row_a8(int, Epilogue, const GemmArgs&, bool, WorkspaceArena*, cudaStream_t) {
-    throw std::logic_error("generic FP8 row tile: needs the E4M3 MMA (sm_89)");
+    throw std::logic_error("generic FP8 row tile: not in a build without the W4A4 kernels");
 }
 #else
 namespace {
@@ -93,16 +92,11 @@ struct ScaledRows {
     __device__ __forceinline__ float operator()(const GemmArgs&, int) const { return 1.0F; }
 };
 
-template <class Tile, Epilogue E, class Scale>
+template <class S, Epilogue E, class Scale>
 void launch_tile(const GemmArgs& a, const Fp8A8Workspace& x, cudaStream_t stream) {
     constexpr bool kPair = E == Epilogue::SwiGlu;
     using Finish         = TileFinish<E, ScaledRows>;
-#    if NINFERNO_BUILD_ARCH >= 90
-    using S = Tile;
-#    else
-    using S = typename Tile::Base;
-#    endif
-    using Rows = std::conditional_t<kPair, CallPairs<S>, Fp8IdentityRows>;
+    using Rows           = std::conditional_t<kPair, CallPairs<S>, Fp8IdentityRows>;
     const Fp8A8Operands<Scale> p{.x        = x.codes,
                                  .x_scales = x.scales,
                                  .codes    = a.codes + static_cast<std::int64_t>(a.row_begin) * a.k,
@@ -121,13 +115,8 @@ void launch_tile(const GemmArgs& a, const Fp8A8Workspace& x, cudaStream_t stream
             describe_kernel(*described, attributes, dim3(grid), S::kThreads, bytes, false);
         };
         const auto pick = [&]<bool Full>() {
-#    if NINFERNO_BUILD_ARCH >= 90
             describe(fp8_a8_tma_mma_kernel<S, Full, TileFinishOutput, Finish, false, Rows, Scale>,
                      fp8_tma_scratch_bytes<S, Finish> + S::kBarrierBytes);
-#    else
-            describe(fp8_a8_mma_kernel<S, Full, Finish, TileFinishOutput, Rows, Scale>,
-                     fp8_mma_shared_bytes<S, Finish>);
-#    endif
         };
         if (a.tokens % S::kBlockTokens == 0)
             pick.template operator()<true>();
@@ -135,11 +124,7 @@ void launch_tile(const GemmArgs& a, const Fp8A8Workspace& x, cudaStream_t stream
             pick.template operator()<false>();
         return;
     }
-#    if NINFERNO_BUILD_ARCH >= 90
     launch_fp8_a8_tma_mma_native<S>(p, TileFinishOutput{}, Finish{a, {}}, stream, nullptr, rows);
-#    else
-    launch_fp8_a8_mma_typed<S>(p, TileFinishOutput{}, Finish{a, {}}, stream, rows);
-#    endif
 }
 
 template <class Tile, class Scale>

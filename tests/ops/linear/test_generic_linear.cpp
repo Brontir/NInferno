@@ -2636,11 +2636,12 @@ int check_nvfp4_a8_routes() {
     return failures;
 }
 
-// A prefill call of a block- or row-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA
-// takes the FP8 tile (generic_fp8_block.cu, #1254; generic_fp8_row.cu): its output against the same
-// call under A16Only (the register MMA on the decoded codes) is within the E4M3 activation's
-// rounding, every output is written, and the route ran (fp8_block_a8_call_count). Outside the
-// prefill profile, and on a chip without the MMA, the call keeps the A16 route. Under a prefill pin
+// A prefill call of a block-scaled FP8 weight under AllowA8 on a chip with the E4M3 MMA, and of a
+// row-scaled one under AllowA4 where W4A4 runs, takes the FP8 tile (generic_fp8_block.cu, #1254;
+// generic_fp8_row.cu): its output against the same call under A16Only (the register MMA on the
+// decoded codes) is within the E4M3 activation's rounding, every output is written, and the route
+// ran (fp8_block_a8_call_count). Outside the prefill profile, and on a chip without the MMA, the
+// call keeps the A16 route. Under a prefill pin
 // (`pin`): A16 keeps the A16 route; a family this format has no kernel of leaves the call to the
 // tile, and the pin ledger notes the band as one that pin could not take, the A16 route the one it
 // could.
@@ -2724,9 +2725,13 @@ int check_fp8_a8(QType qtype, Op op, std::int32_t out_rows, std::int32_t k, std:
     run(ops::LinearPolicy::A16Only, a16);
     ops::clear_route_pin_ledger();
     const std::uint64_t before = generic::fp8_block_a8_call_count();
-    run(ops::LinearPolicy::AllowA8, a8);
+    // A weight with a multiplier a row takes it where the policy and the board run W4A4.
+    const auto policy =
+        generic::fp8_row_scaled(qtype) ? ops::LinearPolicy::AllowA4 : ops::LinearPolicy::AllowA8;
+    run(policy, a8);
     const bool took   = generic::fp8_block_a8_call_count() != before;
-    const bool expect = in_prefill && t >= generic::kPrefillBandMinTokens &&
+    const bool expect = (!generic::fp8_row_scaled(qtype) || generic::fp8_row_a8_policy(policy)) &&
+                        in_prefill && t >= generic::kPrefillBandMinTokens &&
                         current_device_class().features.mma_fp8 &&
                         pin != ninferno::PrefillRoute::A16;
     int failures = 0;
@@ -3885,7 +3890,7 @@ int main() {
         }
     }
     // Every depth of the row-scaled tile gives a token the same bytes, whatever the call's width.
-    if (current_device_class().features.mma_fp8) {
+    if (generic::fp8_row_a8_policy(ops::LinearPolicy::AllowA4)) {
         const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 0},
                                                    {generic::Family::Fp8BlockMma, 1},
                                                    {generic::Family::Fp8BlockMma, 2},
@@ -3893,7 +3898,7 @@ int main() {
         for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
             for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
                 failures += check_invariance(format_of(fp8), op, 256, 640,
-                                             ops::LinearPolicy::AllowA8, 319U, &tiles);
+                                             ops::LinearPolicy::AllowA4, 319U, &tiles);
             }
         }
     }
