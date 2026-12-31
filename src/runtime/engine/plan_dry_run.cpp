@@ -1622,6 +1622,15 @@ void place_expert_banks(DryRunPlan& out, const PlanModelFacts& model,
 
 } // namespace
 
+bool plan_width_holds(const DryRunPlan& wide, std::uint32_t chunk, const DryRunPlan& plan) {
+    const DryRunRung* const at  = wide.chosen();
+    const DryRunRung* const own = plan.chosen();
+    return at != nullptr && own != nullptr && !at->rung.survival &&
+           at->rung.prefill_chunk == chunk && at->rung.max_context >= own->rung.max_context &&
+           at->rung.kv_pages >= own->rung.kv_pages &&
+           at->rung.cached_states >= own->rung.cached_states;
+}
+
 DryRunPlan dry_run_plan(const PlanModelFacts& model_in, const PlanDeviceFacts& device,
                         EngineOptions options) {
     PlanModelFacts model      = model_in;
