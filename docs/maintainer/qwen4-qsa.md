@@ -159,7 +159,7 @@ See the header for exact shapes. Per QSA layer and sequence at context N (n_pool
 On the sm_120 build a warp stages one page for a short score tile. At 1 to 8 rows the CTA
 takes pairs of rows, or groups of four or eight to avoid reading the keys again. A split
 into smaller groups is allowed while the split grid fits two CTAs per SM. A taller score
-tile keeps the 16-row groups and two-stage key pipeline. Other builds retain their previous schedules. Other builds retain their previous schedules.
+tile keeps the 16-row groups and two-stage key pipeline. Other builds retain their previous schedules.
 
 Dense attention reads N x 2 x 1 KB = 64 MB at 32K (BF16 KV); the selected set of one row is
 2051 keys, 4.2 MB.
