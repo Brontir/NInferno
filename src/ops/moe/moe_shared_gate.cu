@@ -64,6 +64,55 @@ __global__ __launch_bounds__(kWarps * 32) void single_row_kernel(generic::GemmAr
     if (quad * 2 + 1 < tokens) store_output<Epilogue::Store>(a, 0, start + quad * 2 + 1, sum.y);
 }
 
+// In an m16n8k16 operation the A row is the lane group, whereas B column
+// t*Pack+r belongs to token t and independent K partition r. Keep only
+// the product at row r and column t*Pack+r. Adjacent K partitions remain
+// separate all the way to the same ascending FP32 sum as in single_row.
+template <int Pack>
+__global__ __launch_bounds__(32 * kWarps / Pack) void diagonal_row(generic::GemmArgs a) {
+    static_assert(Pack == 2 || Pack == 4);
+    constexpr int Tokens = 8 / Pack;
+    const int warp       = threadIdx.x >> 5;
+    const int group      = (threadIdx.x & 31) >> 2;
+    const int quad       = threadIdx.x & 3;
+    const int token      = group / Pack;
+    const int rank       = group % Pack;
+    const int steps      = a.k / kStep;
+    const auto* x        = static_cast<const __nv_bfloat16*>(a.x);
+    __shared__ float partial[kWarps][Tokens];
+
+    pdl::wait_for_dependencies();
+    if (a.pdl_prefetch && threadIdx.x == 0) pdl::trigger_dependents();
+    float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#pragma unroll
+    for (int j = 0; j < kTurns; ++j) {
+        const int base = warp * Pack + j * kWarps;
+        if (base < steps) {
+            const int pos    = (base + rank) * kStep + quad * Bf16Decoder::kRun;
+            const bool valid = base + rank < steps;
+            const uint4 w = (group < Pack && valid) ? Bf16Decoder::load(a, a.row_begin, pos).words
+                                                    : make_uint4(0, 0, 0, 0);
+            const uint4 v =
+                (token < a.tokens && valid)
+                    ? load_vec<uint4>(x + static_cast<std::int64_t>(token) * a.ldx + pos)
+                    : make_uint4(0, 0, 0, 0);
+            mma_bf16(c0, c1, c2, c3, w.x, 0, w.y, 0, v.x, v.y);
+            mma_bf16(c0, c1, c2, c3, w.z, 0, w.w, 0, v.z, v.w);
+        }
+    }
+    const int pair = 2 * quad;
+    if ((group >> 1) == ((pair % Pack) >> 1)) {
+        partial[warp * Pack + group][pair / Pack] = (group & 1) ? c1 : c0;
+    }
+    __syncthreads();
+    const int col = threadIdx.x;
+    if (col >= a.tokens) return;
+    float sum = partial[0][col];
+#pragma unroll
+    for (int i = 1; i < kWarps; ++i) sum += partial[i][col];
+    store_output<Epilogue::Store>(a, 0, col, sum);
+}
+
 #ifndef NINFERNO_WITHOUT_NVFP4
 constexpr int kRanks     = 8;
 constexpr int kRankWarps = 8;
@@ -169,6 +218,14 @@ bool try_single_row_bf16(int schedule, const generic::GemmArgs& a, cudaStream_t 
     }
 #endif
     if (s.warps_k != kWarps || s.cluster != 1) return false;
+    if (a.tokens <= 4 && generic::current_features().mma_bf16_native &&
+        !generic::current_features().clusters) {
+        const bool pair   = a.tokens <= 2;
+        const int threads = 32 * kWarps / (pair ? 4 : 2);
+        CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), 0, stream}, a.pdl_prefetch != 0, false,
+                               pair ? diagonal_row<4> : diagonal_row<2>, a));
+        return true;
+    }
     const dim3 grid(1, (a.tokens + 7) / 8);
     CUDA_CHECK(pdl::launch({grid, dim3(32 * kWarps), 0, stream}, a.pdl_prefetch != 0, false,
                            single_row_kernel, a));

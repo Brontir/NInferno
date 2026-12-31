@@ -639,7 +639,9 @@ int check_shared_gate() {
 
     int cases = 0, compact = 0;
     std::mt19937 rng(79211u);
-    for (const int k : {992, 1024, 1536, 1984, 2048, 2080, 3072, 4096, 4128}) {
+    // With four adjacent K stripes in a warp, the final turn may contain
+    // one, two or three live stripes at K=2080, 1984 or 1120, respectively.
+    for (const int k : {992, 1024, 1120, 1536, 1984, 2048, 2080, 3072, 4096, 4128}) {
         for (const bool exact : {true, false}) {
             auto w      = make_matrix(QType::BF16, 1, k, rng());
             auto dyadic = [&] { return to_bf16((static_cast<int>(rng() % 33) - 16) / 32.0); };

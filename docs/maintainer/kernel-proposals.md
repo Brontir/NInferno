@@ -4796,6 +4796,44 @@ ratios were 0.9999×, 1.0008×.
   choices. Keeping the device implementation with MoE leaves the
   benchmark input set and the selection rules intact.
 
+### Adjacent split-K rows in a one-row BF16 projection
+
+- Regime. A selected BF16 one-row register MMA with 16 K warps,
+  1024 through 4096 columns, one to four live tokens. Qwen4 35B uses
+  this gate at 2048 columns. Compare with the compact first-row kernel
+  of #2165. Wider calls keep their current route. No schedule choice,
+  activation precision or K addition order may change.
+- Counted work. Each logical warp multiplies 32 K positions per turn.
+  For K=2048, the CTA has 64 such steps, with 128 BF16 MMA instructions
+  but only one live row per instruction. Place 8, 4 or 2 independent
+  K stripes into A rows and each stripe's 1, 2 or up to 4 inputs into
+  distinct B columns. Only the matching diagonal fragment elements are
+  needed. The work drops to 16, 32 or 64 MMA instructions and a packed
+  weight request for groups of adjacent logical warps. Bytes in the
+  dot product stay the same. Reducing the number of physical warps
+  can expose more memory latency and cancel the saving.
+- Prediction before timing. On Ampere and Ada at K=2048 expect 1.05
+  to 1.20 times the compact 16-warp path in warm one to four token
+  calls, with the largest uncertainty on a cold gate. Screen a fixed
+  two- or four-stripe pack, the widest legal pack and a single-pack
+  control against the shipping compact kernel. Keep only a repeatable
+  gain of at least five percent against the best exact control on
+  multiple generations with no repeated regression over two percent
+  on rotating banks. Check arbitrary BF16 bytes, dyadic FP64 oracles,
+  token tails, K tails, offsets and strides. Do not infer request
+  latency from timings on the independently scheduled shared branch.
+
+- Measured. Four K stripes at one or two tokens and two at three
+  or four preserve the original bytes. On RTX 3060 Ti, 3090, 4060 Ti
+  and 4070 Ti, the original Qwen4 35B layer-zero gate with synthetic
+  BF16 inputs reached 1.116× warm and 1.090× rotating at K=2048.
+  The compact gate was still the fastest prior control over 18
+  register schedules, 10 staged schedules and scalar on dyadic inputs.
+  Across all 352 confirmation cells, 330 exceeded 1.05× and one
+  tied. Of 22 smaller gains, 21 came at K=2080 with just one live
+  stripe on the final turn. The remaining one was warm K=4096 at
+  four tokens on the 4060 Ti. No serving speedup was measured.
+
 ### AY. A short MoE's eight-way combine with one BF16 pair per lane
 - **Regime.** Generic MoE, separate combine with eight experts, H=2048–5120 and
   T=1–16 on SM70 to SM120a, including the A16 path. Baseline 2206ee76a,
