@@ -1274,10 +1274,15 @@ PlannedSpeculation plan_at_choice(const PlanSourceFacts& facts, const DryRunInpu
     // the choice found its own fits: planned again at it).
     const choice::Scored& chosen_scored = served.choice.scored[*served.choice.chosen];
     const std::size_t option    = chosen_scored.candidate.drafter;
-    const bool same_config =
-        option == 0 || option > served.drafters.size() ||
-        (served.drafters[option - 1].engine.backend == backend &&
-         served.drafters[option - 1].engine.draft_tokens == planned.speculation.engine.draft_tokens);
+    // The head that stands in for a separate drafter runs that one's profile: one depth, not those
+    // its own profile has for requests with and without thinking.
+    const bool stands_in = std::any_of(
+        planned.speculation.fallbacks.begin(), planned.speculation.fallbacks.end(),
+        [](const auto& at) { return at.served && (at.step == "pool_head" || at.step == "head"); });
+    const bool same_config = option == 0 || option > served.drafters.size() ||
+                             (!stands_in && served.drafters[option - 1].engine.backend == backend &&
+                              served.drafters[option - 1].engine.draft_tokens ==
+                                  planned.speculation.engine.draft_tokens);
     if (!drafter) { return storages_differ ? plan_model(facts, inputs) : planned; }
     if (*drafter == serving && same_config && !storages_differ) { return planned; }
     // Planned again at the choice's drafter (its mode pinned: the profile's own pick at other
