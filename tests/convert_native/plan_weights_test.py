@@ -47,6 +47,7 @@ CASES = {
     "gemma 4": lambda w: gemma_case(w, False, "iq4", 8)[0],
     "gemma 4 moe": lambda w: gemma_case(w, True, "iq4", 10)[0],
     "gemma 4 e2b": lambda w: gemma_case(w, False, "tables", 19, small=True)[0],
+    "gemma 4 e2b bf16": lambda w: gemma_case(w, False, "bf16", 18, small=True)[0],
     "gpt-oss": lambda w: gpt_oss_case(w, 60)[0],
     "qwen3": lambda w: dense_case(w, "qwen3", {"attention": Q.Q4_K, "mlp": Q.Q6_K}, 36)[0],
     "muse glimmer": lambda w: dense_case(w, "muse", {"attention": Q.Q3_K, "mlp": Q.Q4_K}, 58, tied=False)[0],
