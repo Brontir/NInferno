@@ -985,10 +985,9 @@ int main() {
                     8, pool(4, chat), pool(5, chat),
                     [](std::uint32_t) { return std::optional<double>(1.0); },
                     [](std::uint32_t c) { return std::optional<double>(1.0 + 0.02 * (c - 1)); });
-                failures += check(
-                    !slower.pays && slower.over_plain &&
-                        std::abs(*slower.over_plain - std::sqrt(4.32 / 5.3)) < 1e-12,
-                    "a head that gains nothing in fewer contexts: plain");
+                failures += check(!slower.pays && slower.over_plain &&
+                                      std::abs(*slower.over_plain - std::sqrt(4.32 / 5.3)) < 1e-12,
+                                  "a head that gains nothing in fewer contexts: plain");
             }
             // #1531: a drafter on a survival rung (one context of 8192 tokens for eight streams,
             // prefilling in chunks of 128) against plain decode's eight contexts in chunks of 1024
