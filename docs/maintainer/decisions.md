@@ -14476,8 +14476,8 @@ The same start with the finished price, and 48 greedy requests that repeat their
 | chats, 2 | 275.5, 275.5 | 228.9, 226.0 | +21 % | 277.6, 275.4 |
 | chats, 4 | 335.8, 335.8 | 330.2, 336.1 | +1 % | 328.7, 332.3 |
 | repeated text, 1 | 438.0, 438.3 | 426.3, 426.3 | +3 % | 350.0, 350.7 |
-| repeated text, 2 | 194.3 | 160.8, 160.0 | +21 % | 154.1, 154.0 |
-| repeated text, 4 | 87.2 | 75.4, 70.6 | +19 % | 76.8, 76.8 |
+| repeated text, 2 | 194.3, 194.4 | 160.8, 160.0 | +21 % | 154.1, 154.0 |
+| repeated text, 4 | 87.2, 89.3 | 75.4, 70.6 | +21 % | 76.8, 76.8 |
 
 The width is as before: 16 rows a request at one to four requests, and at one request also a copy alone of up to 64, by the fixed factor of decision 175. That factor does not know the misses.
 
