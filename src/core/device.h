@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -55,6 +56,8 @@ struct DeviceExecutionView {
     }
 };
 
+class HostSleep;
+
 struct DeviceContext {
     int device                   = 0;
     cudaStream_t stream          = nullptr;
@@ -81,7 +84,17 @@ struct DeviceContext {
     DeviceExecutionView execution_view() const noexcept;
     std::size_t total_vram() const noexcept;
     const char* sync_mode() const;
+    // Waits for the end of the work on `stream`: by the synchronization schedule, or asleep where
+    // sleep_while_cores_are_busy() is on and other programs keep every core busy.
     void synchronize() const;
+    // Lets synchronize() sleep on a host without a free core (core/host_cpu_wait.h). Does nothing
+    // where the host does not say how long a thread waited for one.
+    void sleep_while_cores_are_busy();
+    // Whether synchronize() sleeps now.
+    [[nodiscard]] bool sleeps() const noexcept;
+
+private:
+    std::unique_ptr<HostSleep> host_sleep_;
 };
 
 class CudaEventTimer {
