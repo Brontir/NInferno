@@ -132,6 +132,15 @@ int gguf_qwen35() {
     const auto f = pr::plan_facts_of_gguf(file, 999999);
     failures += qwen35_dense_facts(f, "qwen35 gguf");
     failures += same(f.model.weight_bytes, 2520, "qwen35 gguf tensor bytes");
+    // A matrix in F32 is written in BF16 and counts half (#2316); a vector counts as it is, a row
+    // of one column too.
+    GgufFile floats = file;
+    floats.tensors.push_back(tensor("blk.0.ffn_gate_inp.weight", {5120, 256},
+                                    ninferno::convert::ggml::F32, 5120ULL * 256 * 4));
+    floats.tensors.push_back(tensor("blk.0.ffn_gate_inp_shexp.weight", {5120, 1},
+                                    ninferno::convert::ggml::F32, 5120ULL * 4));
+    failures += same(pr::plan_facts_of_gguf(floats, 0).model.weight_bytes,
+                     2520ULL + 5120 * 256 * 2 + 5120 * 4, "a router in F32 is stored in BF16");
     failures += check(f.model.weight_basis == rt::WeightBasis::GgufTensors, "qwen35 gguf basis");
     failures += same(f.model.vocab, 248320, "qwen35 gguf vocab from token_embd");
     failures += check(has(f.shape.weight_formats, "ggml_q4_k") &&
@@ -293,13 +302,12 @@ int gguf_qwen35() {
                               read->policy == rt::PlanExpertPolicy::AllowA8 && read->layers == 2 &&
                               read->bytes == 640,
                           "routed layers: Q4_K gate/up over Q6_K down, two layers, int8 kept");
-        failures += check(
-            halves->layers == 1 && halves->bytes == 320 && halves->gate_up_format == "ggml_q4_k" &&
-                halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
-                halves->down_format == "ggml_q6_k" &&
-                halves->policy == rt::PlanExpertPolicy::AllowA8 &&
-                rt::experts_of_two_formats(pr::plan_facts_of_gguf(kinds, 999999).model),
-            "routed layers: gate and up of two formats are named each");
+        failures += check(halves->layers == 1 && halves->bytes == 320 &&
+                              halves->gate_up_format == "ggml_q4_k" &&
+                              halves->up_format == "ggml_iq3_xxs" && !halves->up_layout.empty() &&
+                              halves->down_format == "ggml_q6_k" &&
+                              halves->policy == rt::PlanExpertPolicy::AllowA8,
+                          "routed layers: gate and up of two formats are named each");
     }
     // The GGUF banks' policy (gguf_expert_policy): MXFP4 kept as stored (AllowA8, qwen3_5's and
     // moe_recipe's); NVFP4 without an activation divisor at BF16 inputs; NVFP4 with one

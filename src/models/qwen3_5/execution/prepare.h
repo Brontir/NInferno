@@ -135,9 +135,14 @@ public:
             // --moe-path (ops/route_pins.h): auto takes SparseMoe where it runs the layer, for the
             // prompt and the wide rounds alone where the generic Op runs the narrow ones faster;
             // generic never; fused for every call, and refuses a layer it cannot run.
-            const bool fused_ready = top_k == 8 && !a4_held && ops::sparse_moe_admits(generic);
+            // Experts in host memory (--expert-offload) are read through their cache, by the
+            // generic Op alone.
+            const bool mapped = model_.options().experts_mapped;
+            const bool fused_ready =
+                top_k == 8 && !a4_held && !mapped && ops::sparse_moe_admits(generic);
             const std::string why_not =
                 top_k != 8 ? "top-k " + std::to_string(top_k) + ", SparseMoe takes 8"
+                : mapped   ? "the experts are offloaded, SparseMoe reads them in Device memory"
                 : a4_held  ? "the NVFP4 experts are held above four-bit activations "
                              "(--activations int8 or exact), SparseMoe encodes its prefill in four"
                            : "SparseMoe does not read these experts' format or shape";
@@ -147,11 +152,8 @@ public:
                     model_.input(moe.router), model_.input(moe.shared_score), gate_up, down,
                     model_.input(moe.shared.gate), model_.input(moe.shared.up),
                     model_.input(moe.shared.down));
-                // Experts in host memory (--expert-offload) stay on one path: the generic Op reads
-                // them through its cache, which holds no NVFP4 bank (ops::moe_expert_plane_bytes).
-                const bool by_width = ops::route_pins().moe == MoePath::Auto &&
-                                      ops::sparse_moe_wide_only(generic) &&
-                                      !model_.options().experts_mapped;
+                const bool by_width =
+                    ops::route_pins().moe == MoePath::Auto && ops::sparse_moe_wide_only(generic);
                 if (!by_width) { return fused; }
                 wide = std::move(fused);
             }

@@ -7,6 +7,7 @@
 // reads, laid out as a staging slot.
 
 #include "core/arena.h"
+#include "ninferno/ops/moe.h"
 #include "ops/host_moe/expert_fetch.h"
 
 #include <atomic>
@@ -32,16 +33,16 @@ struct FetchPiece {
     std::uint64_t file_offset = 0;
 };
 
-// One layer as the readers see it: where each of its six planes (gate/up code, high, scale; down
-// code, high, scale) holds expert 0's bytes in the artifact (an artifact offset, FetchPiece), one
-// expert's bytes of each, and where each lies in a slot, and the slot's bytes: the copy kernel
-// reads bounce slot i at i times the call's own slot bytes (ops::moe_expert_slot_bytes), not the
-// largest layer's. A pinned layer's entry is all zero (never fetched).
+// One layer as the readers see it: where each of its planes (ops::kExpertPlanes) holds expert 0's
+// bytes in the artifact (an artifact offset, FetchPiece), one expert's bytes of each, and where
+// each lies in a slot, and the slot's bytes: the copy kernel reads bounce slot i at i times the
+// call's own slot bytes (ops::moe_expert_slot), not the largest layer's. A pinned layer's entry is
+// all zero (never fetched).
 struct FetchLayer {
-    std::uint64_t offset[6]    = {};
-    std::size_t plane_bytes[6] = {};
-    std::size_t at[6]          = {};
-    std::size_t slot           = 0;
+    std::uint64_t offset[ops::kExpertPlanes]    = {};
+    std::size_t plane_bytes[ops::kExpertPlanes] = {};
+    std::size_t at[ops::kExpertPlanes]          = {};
+    std::size_t slot                            = 0;
 
     [[nodiscard]] bool remote() const noexcept {
         for (const auto b : plane_bytes) {
@@ -70,6 +71,9 @@ public:
         return static_cast<std::uint8_t*>(bounce_memory_->device());
     }
 
+    // The artifact's bytes from `offset` on, read now.
+    void read_at(std::uint64_t offset, std::span<std::byte> destination);
+
     // The bounce as the host writes it.
     [[nodiscard]] const std::uint8_t* bounce() const noexcept { return bounce_; }
 
@@ -95,7 +99,6 @@ private:
     void work(int id);
     void read_one(int index, int part = 0, int parts = 1);
     // The artifact's bytes at `offset` into `destination`, across pieces (continuation parts).
-    void read_at(std::uint64_t offset, std::span<std::byte> destination);
 
     std::vector<FetchLayer> layers_;
     std::vector<FetchPiece> pieces_;

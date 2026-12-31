@@ -1739,6 +1739,35 @@ void test_dry_run_expert_file_layers() {
           "without offload no bank is placed on the host");
 }
 
+// An automatic cache of experts leaves the pool a full request a lane: with one for four, the pool
+// rule dropped a drafter whose tokens cost the cache next to nothing.
+void test_dry_run_expert_cache_leaves_lanes() {
+    rt::PlanDeviceFacts device;
+    device.name                   = "RTX 5070 Ti";
+    device.total_bytes            = rt::plan_board_total_bytes(16);
+    device.compute_capability     = 120;
+    device.free_bytes             = static_cast<std::uint64_t>(15.4 * kGiB);
+    rt::PlanModelFacts facts      = pr::plan_facts_of_gguf_metadata(qwen27b_gguf(), 0).model;
+    facts.weight_bytes            = static_cast<std::uint64_t>(20.0 * kGiB);
+    facts.routed_expert_bytes     = static_cast<std::uint64_t>(18.0 * kGiB);
+    facts.expert_layers           = {rt::PlanExpertLayers{}};
+    facts.expert_layers[0].layers = 40;
+    facts.expert_layers[0].bytes  = facts.routed_expert_bytes;
+    std::uint32_t before          = 0;
+    for (const std::uint32_t lanes : {4U, 1U}) {
+        EngineOptions o =
+            pr::launch_options({.max_context = 16384, .max_concurrency = lanes, .spec = "none"})
+                .options;
+        o.expert_offload = ExpertOffload::Auto;
+        const auto plan  = rt::dry_run_plan(facts, device, o);
+        check(plan.fits && plan.expert_cache_mib && *plan.expert_cache_mib > 1024 &&
+                  plan.ladder[plan.rung].rung.kv_pages * 64 >= lanes * 16384,
+              std::to_string(lanes) + " lanes: a pool of a full request each beside the cache");
+        check(plan.expert_cache_mib.value_or(0) > before, "fewer lanes leave the cache more");
+        before = plan.expert_cache_mib.value_or(0);
+    }
+}
+
 void test_fits_instead() {
     // Contexts each concurrency fits: 1 -> 64K, 2 -> 32K, 3 -> 32K, 4 -> 8K.
     const rt::PlanLongestContextFn longest = [](std::uint32_t c,
@@ -2072,6 +2101,7 @@ int main() {
     test_dry_run_forced_host_table();
     test_dry_run_host_ram_short();
     test_dry_run_expert_file_layers();
+    test_dry_run_expert_cache_leaves_lanes();
     test_proposal_bytes_only_when_drafting();
     test_proposal_bytes_per_quant();
     test_default_proposal_possible();

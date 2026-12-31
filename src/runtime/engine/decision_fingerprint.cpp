@@ -135,6 +135,16 @@ std::string side_drafts_text(const std::vector<SideDrafts>& side_drafts) {
     return joined(items);
 }
 
+// What copies must promise as "depth x rows: tokens".
+std::string copy_costs_text(const std::vector<CopyCosts>& costs) {
+    std::vector<std::string> items;
+    for (const CopyCosts& entry : costs) {
+        items.push_back(number(entry.draft_tokens) + "x" + number(entry.rows) + ":" +
+                        bits(entry.tokens));
+    }
+    return joined(items);
+}
+
 // Chains that stop themselves as "rows: depth @ floor / side drafts by length" ("1:3@<the
 // floor>/2.1.0").
 std::string sure_chains_text(const std::vector<SureChains>& chains) {
@@ -465,6 +475,7 @@ DecisionSection options_of(const EngineOptions& o, std::string_view source_ident
     out["speculative.request_draft_tokens"] = joined(depths);
     out["speculative.ngram_draft_tokens"]   = number(s.ngram_draft_tokens);
     out["speculative.ngram_min_match"]      = number(s.ngram_min_match);
+    out["speculative.copy_costs"]              = copy_costs_text(s.copy_costs);
     out["speculative.side_draft_tokens"]       = number(s.side_draft_tokens);
     out["speculative.side_drafts"]             = side_drafts_text(s.side_drafts);
     out["speculative.stop_chains"]             = flag(s.stop_chains);

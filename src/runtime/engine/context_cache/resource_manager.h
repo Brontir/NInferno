@@ -1688,9 +1688,9 @@ private:
     struct SharedCatalogEntry {
         SharedCatalogState state = SharedCatalogState::Vacant;
         std::uint64_t id         = 0;
-        std::uint64_t born       = 0; // the continuation id of the request that left it
         std::uint64_t revision   = 1;
         SharedPrefixSummary summary;
+        ConversationPace pace; // of the conversation that left it, at that turn
         std::optional<SharedPrefixHandle> handle;
         RetentionObservation observation{.retention_class = RetentionClass::SharedStable};
         std::uint32_t transaction_pins    = 0;
@@ -2032,37 +2032,144 @@ private:
     // is expected at the ends of a chat's old turns nor at a branch it has left, and priced at
     // nothing the newest went, or all of them, to save one copy to Host: the oldest is there by
     // then, the newest still on the Device. A question a few turns back that was put in other words
-    // was read from far below it. So the oldest costs nothing, and every later one more than that
-    // copy, the newest most. A shared prefix that several conversations have asked for comes after
-    // all of them: a system prompt is older than every chat that begins with it.
+    // was read from far below it. So the one that is missed least costs nothing, and every other
+    // more than that copy, the one missed most the most.
     struct GivingUp {
         std::vector<std::uint64_t> private_ns, shared_ns; // by slot
     };
 
     [[nodiscard]] GivingUp giving_up(const Program& program, const Demands& demands) const {
-        GivingUp out{.private_ns = std::vector<std::uint64_t>(catalog_count_, 0U),
-                     .shared_ns  = std::vector<std::uint64_t>(shared_catalog_count_, 0U)};
-        // By the request that left it, which ends after its prompt's checkpoints.
-        std::vector<std::tuple<bool, std::uint64_t, bool, std::uint32_t>> owners;
-        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
-            if (catalog_[slot].state == CatalogState::Catalogued) {
-                owners.emplace_back(false, catalog_[slot].id, true, slot);
+        struct Owner {
+            std::uint64_t born;
+            ConversationPace pace;
+            bool is_private;
+            std::uint32_t slot;
+            // The state of a conversation that may come back, or a prefix that several have asked
+            // for: these come after all others. Who has been silent for long has the oldest state
+            // here, and so has a system prompt.
+            bool lasting;
+            std::uint64_t frontier = 0; // 0: no beginning of the chat's last prompt, but left
+            double missed          = 0;
+        };
+
+        std::vector<Owner> owners;
+        const auto last_prompt = [&](std::uint64_t chat) {
+            const PrefixDemandRecord* last = nullptr;
+            for (const PrefixDemandRecord* demand : demands.records) {
+                if (demand->pace.first == chat &&
+                    (last == nullptr || demand->pace.latest > last->pace.latest)) {
+                    last = demand;
+                }
             }
+            return last;
+        };
+        const auto reaches = [&](const Owner& owner, const auto& checkpoint) -> std::uint64_t {
+            const PrefixDemandRecord* last = last_prompt(owner.pace.first);
+            return last == nullptr || owner.born >= last->pace.latest ||
+                           demand_matches(*last, checkpoint.shortlist_key)
+                       ? checkpoint.ref.frontier
+                       : 0U;
+        };
+        for (std::uint32_t slot = 0; slot < catalog_count_; ++slot) {
+            const CatalogEntry& entry = catalog_[slot];
+            if (entry.state != CatalogState::Catalogued) { continue; }
+            Owner owner{.born       = entry.id,
+                        .pace       = entry.pace,
+                        .is_private = true,
+                        .slot       = slot,
+                        .lasting    = entry.retention != RetentionClass::Disposable};
+            for (const auto* checkpoint : {&entry.summary.rewrite, &entry.summary.endpoint}) {
+                if (*checkpoint) {
+                    owner.frontier = std::max(owner.frontier, reaches(owner, **checkpoint));
+                }
+            }
+            owners.push_back(owner);
         }
         for (std::uint32_t slot = 0; slot < shared_catalog_count_; ++slot) {
-            if (shared_catalog_[slot].state == SharedCatalogState::Catalogued) {
-                const SharedCatalogEntry& entry = shared_catalog_[slot];
-                owners.emplace_back(asked_by_two(demands, entry.summary.checkpoint.shortlist_key),
-                                    entry.born, false, slot);
+            const SharedCatalogEntry& entry = shared_catalog_[slot];
+            if (entry.state != SharedCatalogState::Catalogued) { continue; }
+            const auto& checkpoint = entry.summary.checkpoint;
+            Owner owner{.born       = entry.pace.latest,
+                        .pace       = entry.pace,
+                        .is_private = false,
+                        .slot       = slot,
+                        .lasting    = asked_by_two(demands, checkpoint.shortlist_key)};
+            owner.frontier = reaches(owner, checkpoint);
+            owners.push_back(owner);
+        }
+        // The tokens of a chat that are read again without a state, down to the one below it, by
+        // how likely an earlier question between it and the one above is put in other words: one
+        // twice as far back half as often, so the states a chat keeps lie further apart the older
+        // they are. And by the turns that the chat is expected to have.
+        std::sort(owners.begin(), owners.end(), [](const Owner& a, const Owner& b) {
+            return std::tie(a.pace.first, a.frontier, a.born) <
+                   std::tie(b.pace.first, b.frontier, b.born);
+        });
+        for (auto next = owners.begin(); next != owners.end();) {
+            const std::uint64_t chat = next->pace.first;
+            const auto end           = std::find_if(
+                next, owners.end(), [&](const Owner& owner) { return owner.pace.first != chat; });
+            ConversationPace pace;
+            for (auto owner = next; owner != end; ++owner) {
+                if (owner->pace.latest >= pace.latest) { pace = owner->pace; }
+            }
+            const auto length = static_cast<double>(std::prev(end)->frontier);
+            const double turn = std::max(1.0, length / (pace.returns + 1.0));
+            const auto before = [&](std::uint64_t frontier) { // the share of the edits up to there
+                return turn / (length - static_cast<double>(frontier) + turn);
+            };
+            const double to_come = expected_turns(RetentionClass::RecentPrivate, pace,
+                                                  next_continuation_id_, usual_pace_);
+            // What the chat has left is not missed, unless others have asked for it. But the turn
+            // before its last prompt may be the one it goes on from, after a question aside.
+            const PrefixDemandRecord* last  = last_prompt(chat);
+            const std::uint64_t last_number = last != nullptr ? last->pace.latest : pace.latest;
+            std::uint64_t before_last       = 0;
+            for (auto owner = next; owner != end; ++owner) {
+                if (owner->born < last_number) { before_last = std::max(before_last, owner->born); }
+            }
+            for (; next != end && next->frontier == 0; ++next) {
+                next->lasting = next->born == before_last || (next->lasting && !next->is_private);
+                next->missed  = next->lasting ? turn * to_come : 0.0;
+            }
+            // An edit before its first state goes on from what it begins with like other chats.
+            Owner* common = nullptr;
+            if (last != nullptr && next != end) {
+                for (Owner& owner : owners) {
+                    if (owner.lasting && !owner.is_private && owner.frontier < next->frontier &&
+                        demand_matches(
+                            *last, shared_catalog_[owner.slot].summary.checkpoint.shortlist_key)) {
+                        if (common == nullptr || owner.frontier > common->frontier) {
+                            common = &owner;
+                        }
+                    }
+                }
+            }
+            std::uint64_t below = 0;
+            if (common != nullptr) {
+                below = common->frontier;
+                common->missed += before(next->frontier) * static_cast<double>(below) * to_come;
+            }
+            for (; next != end; ++next) {
+                const auto above = std::next(next);
+                const double asks =
+                    (above == end ? 2.0 : before(above->frontier)) - before(next->frontier);
+                next->missed += asks * static_cast<double>(next->frontier - below) * to_come;
+                below = next->frontier;
             }
         }
-        std::sort(owners.begin(), owners.end());
+        std::sort(owners.begin(), owners.end(), [](const Owner& a, const Owner& b) {
+            return std::tie(a.lasting, a.missed, a.born, a.is_private) <
+                   std::tie(b.lasting, b.missed, b.born, b.is_private);
+        });
         const std::uint64_t copy_ns = cost_model_.transfer_ns(
             ContextTransferDirection::DeviceToHost, program.state_copy_work());
-        for (std::size_t age = 1; age < owners.size(); ++age) {
-            const auto [common, born, is_private, slot] = owners[age];
-            (is_private ? out.private_ns : out.shared_ns)[slot] =
-                copy_ns + copy_ns * age / owners.size();
+        GivingUp out{.private_ns = std::vector<std::uint64_t>(catalog_count_, 0U),
+                     .shared_ns  = std::vector<std::uint64_t>(shared_catalog_count_, 0U)};
+        for (std::size_t place = 1; place < owners.size(); ++place) {
+            const Owner& owner = owners[place];
+            (owner.is_private ? out.private_ns : out.shared_ns)[owner.slot] =
+                copy_ns + copy_ns * place / owners.size();
         }
         return out;
     }
@@ -3910,13 +4017,16 @@ private:
             }
         }
 
-        // What the conversation still holds is the branch it left (an edit, or a turn whose
-        // replayed reply re-tokenized): it serves only a return to it, so it yields first under
-        // pressure. A named session's index entry moves through demote_replaced_session instead.
-        if (published && record->earlier && record->earlier->entry) {
-            CatalogEntry& branch = catalog_[record->earlier->entry->slot];
-            if (branch.state == CatalogState::Catalogued && !branch.session &&
-                branch.id == record->earlier->entry->owner.id) {
+        // What the conversation still holds are the branches it left (an edit, a question aside, or
+        // a turn whose replayed reply re-tokenized): they serve only a return to them, so they
+        // yield first under pressure. A named session's index entry moves through
+        // demote_replaced_session instead.
+        if (published && record->earlier) {
+            for (CatalogEntry& branch : catalog_) {
+                if (branch.state != CatalogState::Catalogued || branch.session ||
+                    branch.pace.first != record->earlier->pace.first) {
+                    continue;
+                }
                 branch.retention = RetentionClass::Disposable;
                 for (CheckpointObservation& observation : branch.observations) {
                     observation.observation = {.retention_class = RetentionClass::Disposable};
@@ -4160,7 +4270,7 @@ private:
             publication.state = SharedCatalogState::Catalogued;
             publication.id    = next_shared_prefix_id_++;
             if (publication.id == 0) { publication.id = next_shared_prefix_id_++; }
-            publication.born                      = active_[record->lane.value].continuation_id;
+            publication.pace                      = catalog_[active.publication_slot].pace;
             publication.summary                   = result.shared->summary;
             publication.summary.active_references = 0;
             publication.handle.emplace(std::move(result.shared->handle));

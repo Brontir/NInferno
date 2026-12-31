@@ -173,6 +173,7 @@ struct SequencePlanningInputs {
     double shared_trip_floor          = 1.0; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
+    std::vector<CopyCosts> copy_costs;       // SpeculativeOptions::copy_costs
     bool side_drafts                  = false; // rounds may have side drafts (choose_draft_columns)
     std::vector<SureChains> sure_chains;       // SpeculativeOptions::sure_chains
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
@@ -223,6 +224,7 @@ struct SequencePlanImpl {
     double shared_trip_floor          = 1.0; // SpeculativeOptions::shared_trip_floor
     std::uint32_t ngram_draft_tokens  = 0;   // SpeculativeOptions: the deepest copy
     std::uint32_t ngram_min_match     = 0;   // SpeculativeOptions::ngram_min_match
+    std::vector<CopyCosts> copy_costs;       // SpeculativeOptions::copy_costs
     std::uint32_t kv_lease_window     = 0;   // EngineOptions::kv_lease_window
     std::uint32_t ring_pages          = 0;   // EngineOptions::ring_pages
     DecodePacingOptions decode_pacing;       // EngineOptions::pacing

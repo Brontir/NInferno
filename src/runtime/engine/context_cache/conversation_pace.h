@@ -190,14 +190,18 @@ struct TurnPoints {
 // Of them, those that go on from a state that has waited while others were served: the share of its
 // own turns that did, begun with one as the server is used to. A turn that follows the last one at
 // once goes on from what that one has just left: a person who asks ten questions in a row and then
-// begins another chat has needed a state to wait not once.
+// begins another chat has needed a state to wait not once. One that may come back stays above one
+// that is not expected to, however long it is silent.
 [[nodiscard]] inline std::uint32_t expected_uses(RetentionClass retention,
                                                  const ConversationPace& pace, std::uint64_t next,
                                                  const UsualPace& usual) noexcept {
     const std::uint64_t turns  = expected_turns(retention, pace, next, usual);
     const std::uint64_t waited = pace.waited * std::uint64_t{kPaceUnit} + usual.waited.value();
     const std::uint64_t uses   = turns * (waited / (pace.returns + 1ULL)) / kPaceUnit;
-    return static_cast<std::uint32_t>(turns != 0 && uses == 0 ? 1U : uses);
+    if (retention == RetentionClass::Disposable || turns == 0) {
+        return static_cast<std::uint32_t>(turns);
+    }
+    return static_cast<std::uint32_t>(std::max<std::uint64_t>(uses, 2U));
 }
 
 } // namespace ninferno::runtime
