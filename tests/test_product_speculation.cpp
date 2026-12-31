@@ -996,8 +996,8 @@ int main() {
             // prefilling in chunks of 128) against plain decode's eight contexts in chunks of 1024
             // (a 4070 Ti, Qwen3.6-35B-A3B UD-IQ2_XXS at 8K x 8: the drafter decoded x1.66 at one
             // request; on long prompts it served x0.38-0.70 and prefilled 55-66 % slower). By the
-            // answers alone it gains over the loads; with the prompts' prefill at each pool's chunk
-            // (a token at 128 twice the one at 1024 here) they do not.
+            // answers alone it does not lose over the loads; with the prompts' prefill at each
+            // pool's chunk (a token at 128 twice the one at 1024 here) they do not.
             {
                 const auto survival = pr::PoolSize{
                     .contexts = 1, .tokens = 8192, .context = 8192, .survival = true, .chunk = 128};
