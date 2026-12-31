@@ -30,7 +30,8 @@ struct CompletionTimings {
     double prompt_ms               = 0.0;
     double prompt_per_token_ms     = 0.0;
     double prompt_per_second       = 0.0;
-    std::uint32_t predicted_n      = 0;
+    std::uint32_t predicted_n      = 0; // decoded tokens
+    std::uint32_t injected_n       = 0; // the Engine's own, in the usage beside them
     double predicted_ms            = 0.0;
     double predicted_per_token_ms  = 0.0;
     double predicted_per_second    = 0.0;
@@ -56,7 +57,8 @@ double tokens_per_second(std::uint32_t tokens, double milliseconds) {
 }
 
 CompletionTimings make_completion_timings(std::uint32_t prompt_tokens, std::uint32_t cached_tokens,
-                                          std::uint32_t generated_tokens, double prompt_ms,
+                                          std::uint32_t generated_tokens,
+                                          std::uint32_t injected_tokens, double prompt_ms,
                                           double generation_ms, std::uint64_t draft_tokens = 0,
                                           std::uint64_t accepted_draft_tokens = 0) {
     CompletionTimings timings;
@@ -66,9 +68,10 @@ CompletionTimings make_completion_timings(std::uint32_t prompt_tokens, std::uint
     timings.prompt_per_token_ms = milliseconds_per_token(timings.prompt_n, timings.prompt_ms);
     timings.prompt_per_second   = tokens_per_second(timings.prompt_n, timings.prompt_ms);
 
-    timings.predicted_n                  = generated_tokens;
+    timings.injected_n                   = std::min(injected_tokens, generated_tokens);
+    timings.predicted_n                  = generated_tokens - timings.injected_n;
     timings.predicted_ms                 = finite_nonnegative(generation_ms);
-    const std::uint32_t decode_intervals = generated_tokens > 0 ? generated_tokens - 1 : 0;
+    const std::uint32_t decode_intervals = timings.predicted_n > 0 ? timings.predicted_n - 1 : 0;
     timings.predicted_per_token_ms = milliseconds_per_token(decode_intervals, timings.predicted_ms);
     timings.predicted_per_second   = tokens_per_second(decode_intervals, timings.predicted_ms);
     timings.draft_n                = draft_tokens;
@@ -86,6 +89,7 @@ Json timings_json(const CompletionTimings& timings) {
                    {"predicted_ms", timings.predicted_ms},
                    {"predicted_per_token_ms", timings.predicted_per_token_ms},
                    {"predicted_per_second", timings.predicted_per_second}};
+    if (timings.injected_n != 0) { output["injected_n"] = timings.injected_n; }
     if (timings.draft_n != 0) {
         output["draft_n"]          = timings.draft_n;
         output["draft_n_accepted"] = timings.draft_n_accepted;
@@ -103,7 +107,7 @@ CompletionTimings outcome_timings(const GenerationOutcome& outcome) {
         static_cast<std::uint32_t>(std::max(0, outcome.prompt_tokens)),
         outcome.metrics.prefix_cache_hit_tokens,
         static_cast<std::uint32_t>(std::max(0, outcome.completion_tokens)),
-        outcome.metrics.prompt_wall_seconds * 1000.0,
+        outcome.thinking.injected_tokens, outcome.metrics.prompt_wall_seconds * 1000.0,
         outcome.metrics.generation_wall_seconds * 1000.0, outcome.metrics.speculative_draft_tokens,
         outcome.metrics.speculative_accepted_tokens);
     timings.constraint_masked_n = outcome.metrics.constraint_masked_positions;
@@ -137,7 +141,7 @@ CompletionTimings observation_timings(std::uint32_t prompt_tokens, std::uint32_t
                                       const ninferno::GenerationTimingObservation& observation) {
     constexpr double kNanosecondsToMilliseconds = 1.0e-6;
     return make_completion_timings(
-        prompt_tokens, cached_tokens, observation.generated_tokens,
+        prompt_tokens, cached_tokens, observation.generated_tokens, observation.injected_tokens,
         static_cast<double>(observation.prompt_elapsed_ns) * kNanosecondsToMilliseconds,
         static_cast<double>(observation.generation_elapsed_ns) * kNanosecondsToMilliseconds);
 }
