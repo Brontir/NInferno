@@ -6211,11 +6211,11 @@ This retains the selector's existing price for GGML preparation.
   These measurements cover the kernel only.
 - **Served (DECISIONS 371, 372).** Qwen4 35B UD-IQ3_XXS, `--activations exact`, both formats together: four chats +4.6% on RTX 5090, +5.7% on RTX 4090, +8.6% on RTX 3090; one chat +3.8, +3.5 and +4.6%.
 
-### One loop over whole K steps for every format's grouped A16 gate
+### One loop over whole K steps for the grouped A16 gate, up and down
 
-- **Regime.** As the two sections above: exact mode, grouped A16 GateUp,
-  one subtile, eight warps along K, whole tiles of 16 rows. Now for any
-  decoder and any K of whole steps. In a trace of four exact chats on an
+- **Regime.** As the two sections above: exact mode, grouped A16, one
+  subtile, whole tiles of 16 rows. Now for any decoder, any K of whole
+  steps, eight warps along K for GateUp and Up, eight or four for Down. In a trace of four exact chats on an
   RTX 3090 the general kernel in IQ2_S takes 34% of Qwen3.6 35B
   UD-IQ3_XXS, whose gate and up are mostly IQ2_S.
 - **Law.** With one step in flight a warp needs no even share of the
@@ -6225,12 +6225,18 @@ This retains the selector's existing price for GGML preparation.
   CTA expands once, as the Down tile does.
 - **Prediction before timing.** 1.3-1.6x for IQ2_S on RTX 3090, 1.2x on
   RTX 4090, 1.1-1.2x for IQ4_XS and Q4_K; a further 10 and 5% from the
-  IQ2 table.
-- **Measured (`ninferno_moe_bench --stages 1`, T=16).** IQ2_S 1.48x on
+  IQ2 table. Down with four or eight warps: 1.3x for IQ4_NL and 1.25x
+  for IQ3_S on RTX 3090, 1.1x on RTX 4090 and RTX 5090.
+- **Measured GateUp (`ninferno_moe_bench --stages 1`, T=16).** IQ2_S 1.48x on
   RTX 3090, 1.31x on RTX 4090, 1.56x on RTX 5090. IQ2_XS 1.60, 1.45 and
   1.48x, Q4_K 1.46, 1.11 and 1.20x, IQ4_XS 1.31, 1.04 and 1.09x, NVFP4
   1.06, 1.02 and 0.98x. Q8 (0.96x) and BF16 (0.87x) lose on RTX 3090
   and keep the general kernel, as does FP8 (1.01x).
+- **Measured Up and Down (`--exact 1 --stages 1`, T=16).** Down in
+  IQ4_NL at K 1856 1.29x on RTX 3090, 1.03x on RTX 4090 and 1.15x on
+  RTX 5090, in IQ3_S at K 512 1.66, 1.27 and 1.25x. Q6_K Down loses 2
+  to 4% on RTX 4090 at K 2048 and keeps the general kernel, as does
+  IQ4_XS Up on RTX 50. The table is in DECISIONS 377.
 - **Served.** DECISIONS 377.
 
 ### BB. Factor the grouped IQ3_XXS operand table into magnitudes and signs
