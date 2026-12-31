@@ -1191,9 +1191,9 @@ void chooses(const json& fixture) {
     }
     {
         // Half of plain decode's request is the ladder's rung for it, not the token count (#2324):
-        // the RTX 3090 at four requests, a drafter with room at a chunk of 256 alone. INT8 leaves
-        // 62,720 tokens of 125,504, FP8 a rung more: INT8 is the sooner and the more exact.
-        Bench b                 = nine_b(fixture, "RTX 3090");
+        // an Ampere board at four requests, a drafter with room at a chunk of 256 alone. INT8
+        // leaves 62,720 tokens of 125,504, FP8 a rung more: INT8 is the sooner and the more exact.
+        Bench b                 = nine_b(fixture, "RTX 3060");
         b.model.drafters        = {ch::DrafterOption{"dflash2:5", "dflash2", 1.68, 2, "measured"}};
         b.model.default_drafter = 1;
         ch::Task four           = task;
