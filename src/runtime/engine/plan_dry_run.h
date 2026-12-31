@@ -853,7 +853,7 @@ struct DryRunPlan {
     // 0: every layer pinned (or the limit unread).
     std::uint32_t expert_file_layers        = 0;
     std::uint32_t expert_bank_layers        = 0; // the routed layers counted (MTP's included)
-    std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks
+    std::uint64_t expert_pinned_bytes       = 0; // the pinned layers' banks, own_scale_bytes
     std::uint64_t expert_fetch_bounce_bytes = 0;
     // The side drafts the served start's launches would run (MemorySummary::side_drafts).
     std::vector<SideDrafts> side_drafts;
