@@ -38,6 +38,11 @@ inline constexpr OffloadMisses kOffloadMisses{0.12, 1.71, 0.48, 2.27, 1.112, 1.6
 // C^kOffloadMissAddedGrowth times.
 inline constexpr double kOffloadMissAdded       = 1.411;
 inline constexpr double kOffloadMissAddedGrowth = 0.216;
+// A side draft is a token the target seldom takes, and the experts that it alone routes to are
+// seldom in the cache: they miss this many times the first row's. Counted on Gemma 4 26B, one
+// request, one and three side drafts beside chains of three
+// (tests/fixtures/round_cost/expert_side_misses.json, DECISIONS 355).
+inline constexpr double kOffloadMissSide = 2.98;
 
 // The model's own, counted for its model type on any board; kOffloadMisses for another.
 [[nodiscard]] OffloadMisses offload_misses(std::string_view model_type) noexcept;

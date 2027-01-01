@@ -1227,6 +1227,67 @@ void exam_side_rows() {
            "(h_moe_sides, core/fitted_holdouts.h)");
 }
 
+// What the experts that side drafts alone route to miss (expert_side_misses.json), against
+// kOffloadMissSide times a request's first row.
+void exam_side_misses() {
+    struct Cell {
+        std::string model;
+        double held = 0, missed = 0; // of the experts the side drafts add
+    };
+
+    std::vector<Cell> cells;
+    std::set<double> caches;
+    const auto counted = fixture("expert_side_misses.json");
+    std::map<double, std::pair<double, double>> chain; // by the part held: distinct, missed a call
+    for (const auto& row : counted.at("rows")) {
+        const double held = row.at("held"), distinct = row.at("distinct"),
+                     missed = row.at("missed");
+        if (row.at("sides") == 0) {
+            chain[held] = {distinct, missed};
+            continue;
+        }
+        const auto& own = chain.at(held);
+        cells.push_back({.model  = row.at("type").get<std::string>(),
+                         .held   = held,
+                         .missed = (missed - own.second) / (distinct - own.first)});
+        caches.insert(held);
+    }
+    // ln of counted over priced, rms, over the cells of cache `only` (0: all) without `out`'s.
+    const auto off = [&](double times, double only, double out) {
+        double sum = 0, n = 0;
+        for (const Cell& c : cells) {
+            if ((only > 0 && c.held != only) || c.held == out) { continue; }
+            const double priced =
+                sp::offload_miss_share(c.held, sp::offload_misses(c.model), 1, 0, times);
+            sum += std::pow(std::log(c.missed / priced), 2);
+            n += 1;
+        }
+        return 100 * std::sqrt(sum / n);
+    };
+    const auto fit = [&](double out) {
+        double best = 1;
+        for (double times = 1; times < 8; times += 0.01) {
+            if (off(times, 0, out) < off(best, 0, out)) { best = times; }
+        }
+        return best;
+    };
+    const double shipped = off(sp::kOffloadMissSide, 0, 0), best = fit(0);
+    double unseen = 0;
+    for (const double held : caches) { unseen += std::pow(off(fit(held), held, 0), 2); }
+    unseen = std::sqrt(unseen / double(caches.size()));
+    std::printf("the misses side drafts add, %zu calls at %zu caches: %.1f %% off, %.1f %% at a "
+                "refit (kOffloadMissSide %.2f), %.1f %% for a cache left out of it, %.1f %% where "
+                "they miss as further rows do\n",
+                cells.size(), caches.size(), shipped, off(best, 0, 0), best, unseen,
+                off(sp::kOffloadMissAdded, 0, 0));
+    expect(shipped - off(best, 0, 0) < kRefitGain,
+           "kOffloadMissSide of spec/offload_price.h is not these calls' fit");
+    const double recorded = std::atof(std::string(ninferno::fitted::h_offload_sides.error).c_str());
+    expect(std::abs(unseen - recorded) < kHoldoutDrift,
+           "the holdout record of what side drafts miss states another error (h_offload_sides, "
+           "core/fitted_holdouts.h)");
+}
+
 // The small kernels beside the matrices, off profiles of plain steps: what is left of a step less
 // its matrices and what the constants a and r price, in empty graph nodes a matrix.
 void exam_launches(bool full) {
@@ -1563,6 +1624,7 @@ int main(int argc, char** argv) {
     exam_launches(full);
     exam_spread(full);
     exam_side_rows();
+    exam_side_misses();
     exam_misses(full);
     exam_copies(full);
     exam_activations();

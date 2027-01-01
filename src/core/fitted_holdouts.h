@@ -644,6 +644,15 @@ inline constexpr Holdout h_offload_misses = Holdout::checked(
     "the price of a step by the misses counted / by the law's, rms over the starts' cells", "5.9 %",
     "tests/test_spec_step_exam.cpp");
 
+// What the experts of side drafts miss, against a request's first row.
+inline constexpr Holdout h_offload_sides = Holdout::checked(
+    "verify calls of one request with one and three side drafts beside fixed chains of three, "
+    "Gemma 4 26B UD-Q4_K_XL at 22, 36 and 58 % of its experts held "
+    "(tests/fixtures/round_cost/expert_side_misses.json)",
+    "each cache size in turn left out of the fit",
+    "misses of the experts the side drafts add, counted / the law's, rms over the calls' means",
+    "35.9 %", "tests/test_spec_step_exam.cpp");
+
 // What a copy round's rows miss of the experts they add: a share and a power for each model type.
 inline constexpr Holdout h_offload_copies = Holdout::checked(
     "copy rounds of servers with their experts offloaded, one and two requests, three models at "
@@ -664,6 +673,7 @@ inline constexpr FittedHoldout kSpecHoldouts[] = {
     {kOffloadPrice, "kOffloadMisses", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAdded", h_offload_misses},
     {kOffloadPrice, "kOffloadMissAddedGrowth", h_offload_misses},
+    {kOffloadPrice, "kOffloadMissSide", h_offload_sides},
 };
 
 inline constexpr FittedHoldout kWaveHoldouts[] = {
