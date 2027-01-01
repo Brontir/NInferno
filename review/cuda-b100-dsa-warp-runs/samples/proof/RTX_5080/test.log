@@ -1,0 +1,44 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P8, 180 MHz, 35, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+host n=8193 top=2048 x10 x2 equal
+host n=32768 top=4097 x10 x2 equal
+host n=32769 top=32768 x10 x2 equal
+host n=121000 top=2048 x10 x2 equal
+host n=132073 top=31999 x10 x2 equal
+host n=131081 top=131080 x10 x2 equal
+host n=98304 top=1 x10 x2 equal
+T=1 prior=32767 mode=1 unsplit=0 unchanged=1 equal
+T=16 prior=120984 mode=1 unsplit=0 unchanged=16 equal
+T=257 prior=7935 mode=1 unsplit=0 unchanged=257 equal
+T=513 prior=39488 mode=0 unsplit=513 unchanged=0 equal
+T=256 prior=7937 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=7937 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=12032 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=12032 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=16128 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=16128 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=32512 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=32512 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=65280 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=65280 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=120744 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=120744 mode=1 unsplit=256 unchanged=0 equal
+T=4096 prior=4097 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=8192 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=12288 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=28672 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=61440 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=116904 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=235904 mode=1 unsplit=4031 unchanged=65 equal
+all index sets equal

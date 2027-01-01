@@ -1,0 +1,19 @@
+host n=8193 top=2048 x10 x5 equal
+host n=32768 top=4097 x10 x5 equal
+host n=32769 top=32768 x10 x5 equal
+host n=121000 top=2048 x10 x5 equal
+host n=132073 top=31999 x10 x5 equal
+T=256 prior=7937 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=7937 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=16128 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=16128 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=32512 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=32512 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=65280 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=65280 mode=1 unsplit=256 unchanged=0 equal
+T=256 prior=120744 mode=3 unsplit=256 unchanged=0 equal
+T=256 prior=120744 mode=1 unsplit=256 unchanged=0 equal
+T=4096 prior=12288 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=28672 mode=1 unsplit=4096 unchanged=0 equal
+T=4096 prior=116904 mode=1 unsplit=4096 unchanged=0 equal
+all index sets equal
