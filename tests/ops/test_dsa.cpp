@@ -427,6 +427,9 @@ void test_exact_sets() {
         exact_case(70001, 4, 4, 2048, kind, sms); // rows of unequal length, several blocks an SM
         exact_case(6000, 3, 1, 2048, kind, sms);  // a block a column
     }
+    // One column per SM keeps the single-block path. Cross a 32K emission
+    // boundary with ties between warps and a final run of just one key.
+    exact_case(32769, 1, sms, 2048, Scores::Few, sms);
     exact_case(30000, 2, 3, 100, Scores::Few, sms);
     exact_case(150000, 1, 2, 2048, Scores::Spread, sms); // more chunks than warps on a large card
     exact_case(40000, 8, 5, 2048, Scores::Spread, sms);
@@ -583,6 +586,9 @@ int main(int argc, char** argv) {
     run_case(2500, 200, 2048, 41U); // a prefill-wide call: groups of columns, one block a column
     run_case(3000, 2, 2048, 51U, true); // --kv-dtype fp8: the build's one-byte row codes
     run_case(537, 11, 64, 119U, false, kHq, false, 8);
+    // Two full index panels and a tail across an eight-page scoring block.
+    run_case(1025, 33, 257, 227U, false, kHq, false, 4);
+    run_case(1025, 17, 257, 229U, false, kHq, false, 8);
     run_case(537, 9, 64, 111U, false, kHq, false, 2);
     run_case(537, 23, 64, 124U, false, kHq, false, 1);
     run_case(537, 7, 64, 110U, false, kHq, false, 3);
@@ -604,6 +610,11 @@ int main(int argc, char** argv) {
     // Two sequences, one partial key tile and a grid just past the expansion limit.
     run_case(397, 1, 64, 151U, false, kHq, false, 8);
     run_case(4097, 2, 64, 152U, false, kHq, false, 8);
+    // Two full BF16 gathers then a single-row tail on both softmax paths.
+    run_case(397, 192, 65, 156U, false, 12);
+    run_case(397, 192, 65, 157U, false, 13);
+    // Split rows and a short final copy with a nonmultiple of 32 winners.
+    run_case(2305, 3, 2047, 158U);
     // The fourth group of probability rows starts at head 13.
     run_case(1300, 3, 1024, 72U, false, 12);
     run_case(1300, 3, 1024, 73U, false, 13);

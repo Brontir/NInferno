@@ -359,6 +359,16 @@ std::uint64_t plan_board_total_bytes(double vram_gib) noexcept {
     return mib > kept ? (mib - kept) << 20 : 0;
 }
 
+bool host_table_on_disk(const PlanModelFacts& model, const PlanDeviceFacts& device,
+                        HostTablePlacement asked) noexcept {
+    if (model.host_table_bytes == 0 || model.host_table_bytes > model.weight_bytes) {
+        return false;
+    }
+    return asked == HostTablePlacement::Disk ||
+           (asked == HostTablePlacement::Auto && device.host_pin_limit.has_value() &&
+            model.host_table_bytes > *device.host_pin_limit);
+}
+
 // ---- Estimate.
 
 std::uint64_t plan_kv_bytes_per_token(const PlanModelFacts& model, KvCacheStorage storage) {
@@ -1559,8 +1569,7 @@ DryRunPlan dry_run_plan_tables(const PlanModelFacts& model, const PlanDeviceFact
         on_device.host_pin_limit       = limit;
         return on_device;
     }
-    const bool disk =
-        forced == HostTablePlacement::Disk || (forced == HostTablePlacement::Auto && ram_short);
+    const bool disk           = host_table_on_disk(model, device, forced);
     PlanModelFacts off_device = model;
     off_device.weight_bytes -= model.host_table_bytes;
     if (disk) { off_device.weight_bytes += kDiskTableStagingBytes; }

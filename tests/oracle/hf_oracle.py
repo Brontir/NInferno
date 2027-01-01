@@ -467,7 +467,11 @@ def cases(archs: dict[str, Arch]) -> list[Case]:
                     components="text,mtp"),
                Case("gemma-moe-q8", archs["gemma-moe"], "gemma4_26b_a4b_nvfp4", "base")]
     return moe + [
-        Case("qwen-dense-bf16", qd, "qwen3_5_bf16", "base"),
+        # A prompt's matrices are summed in FP16 (decision 448): on this model kl_max 8.2e-3 at one of
+        # 704 positions, kl_p99 and the mean within the floor. Under --activations exact in FP32.
+        Case("qwen-dense-bf16", qd, "qwen3_5_bf16", "base", limits=(1.7e-2, 0.0)),
+        Case("qwen-dense-bf16-exact", qd, "qwen3_5_bf16", "base",
+             options={"activations": "exact"}),
         Case("qwen-dense-q8", qd, "qwen3_5_q8", "base"),
         # Calibrated on this model: the int8 activations measure kl_max 4.0e-2, kl_p99 5.6e-3;
         # under --activations exact 4.0e-3 and 1.7e-3, within the floor.

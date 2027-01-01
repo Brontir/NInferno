@@ -19,13 +19,14 @@ namespace ninferno::spec {
 
 OffloadMisses offload_misses(std::string_view model_type) noexcept {
     // Fitted: tests/test_spec_step_exam.cpp prints a refit (--fit).
+    constexpr OffloadMisses other = kOffloadMisses; // what nobody counted for a model
     constexpr std::array<std::pair<std::string_view, OffloadMisses>, 6> kCounted{{
-        {"gemma4_text", {0.506, 2.46, 0.343, 2.92}},
-        {"inkling2_text", {0.427, 2.31, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
-        {"moe_decoder", {0.574, 1.97, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
-        {"nemotron_h", {0.546, 1.69, kOffloadMisses.copy_share, kOffloadMisses.copy_power}},
-        {"qwen3_5_moe_text", {0.449, 2.5, 0.529, 2.01}},
-        {"qwen4_moe_text", {0.331, 2.47, 1.17, 1.56}},
+        {"gemma4_text", {0.075, 1.97, 0.85, other.drafter, 0.214, 2.956}},
+        {"inkling2_text", {0.108, 1.77, 0.538, other.drafter, other.copy_share, other.copy_power}},
+        {"moe_decoder", {0.232, 1.55, 0.522, other.drafter, other.copy_share, other.copy_power}},
+        {"nemotron_h", {0.286, 1.36, 0.247, 0, other.copy_share, other.copy_power}},
+        {"qwen3_5_moe_text", {0.132, 1.664, 0.385, 1.075, 0.527, 2.005}},
+        {"qwen4_moe_text", {0.087, 1.752, 0.439, 2.27, 1.112, 1.627}},
     }};
     for (const auto& [type, misses] : kCounted) {
         if (type == model_type) { return misses; }
@@ -34,30 +35,36 @@ OffloadMisses offload_misses(std::string_view model_type) noexcept {
 }
 
 double offload_miss_share(double cache_fraction, const OffloadMisses& misses, std::int32_t streams,
-                          double added) noexcept {
-    const double lacks = 1 - std::clamp(cache_fraction, 0.0, 1.0);
+                          double added, double times) noexcept {
+    const double lacks = -std::log(std::clamp(cache_fraction, 1e-6, 1.0));
     if (lacks <= 0) { return 0; }
-    const double first = misses.share * std::pow(lacks, misses.power);
-    const double further =
-        kOffloadMissAdded * std::pow(lacks, kOffloadMissAddedPower * misses.power);
-    return std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
-                             ((1 - added) * first + added * further));
+    const double requests = std::max(1, streams);
+    const double further  = kOffloadMissAdded * std::pow(requests, kOffloadMissAddedGrowth);
+    return -std::expm1(-times * std::pow(requests, misses.growth) * misses.share *
+                       std::pow(lacks, misses.power) * ((1 - added) + added * further));
 }
 
 namespace {
 
 // The bytes one call of `pass` reads over PCIe: its distinct experts (moe_call_spread) times
 // the share the cache misses of them, at the pass's bytes an expert. The cache holds the same share
-// of a drafter's experts as of the target's: each layer has its part of the slots.
+// of a drafter's experts as of the target's, for each layer has its part of the slots; `misses`
+// says how much more often they are missed (OffloadMisses::drafter; 1: the target's). `sides` side
+// drafts beside those rows add experts (moe_chain_rows) that miss at a rate of their own.
 double offload_call_bytes(const PassFacts& pass, double rows, std::int32_t streams,
-                          const OffloadPrice& price) {
+                          const OffloadPrice& price, double misses = 1, std::int32_t sides = 0) {
     // A dense pass (Gemma 4's assistant drafter) reads no routed experts: nothing to miss.
     if (pass.experts <= 0 || pass.experts_used <= 0 || pass.expert_bytes <= 0) { return 0; }
     const double routed = double(pass.experts_used) / double(pass.experts);
     const double read   = moe_call_spread(routed, rows, streams);
     const double added  = 1 - moe_call_spread(routed, 1, streams) / read;
-    return pass.expert_bytes * routed * read *
-           offload_miss_share(price.cache_fraction, price.misses, streams, added);
+    const double beside =
+        sides > 0 ? moe_call_spread(routed, moe_chain_rows(rows + sides, sides), streams) - read
+                  : 0;
+    return pass.expert_bytes * routed *
+           (read * offload_miss_share(price.cache_fraction, price.misses, streams, added, misses) +
+            beside * offload_miss_share(price.cache_fraction, price.misses, streams, 0,
+                                        kOffloadMissSide));
 }
 
 // The cache's share for a round of `config`.
@@ -68,17 +75,19 @@ double cache_fraction_of(const OffloadPrice& price, const SpecConfig& config) {
 }
 
 // The seconds a round of `config` over `streams` requests spends copying its misses (plain decode:
-// config {}): the verify's 1 + `drafted` rows, each drafter pass its own rows.
+// config {}): the verify's 1 + `drafted` rows with `sides` side drafts beside them, each drafter
+// pass its own rows.
 double offload_miss_seconds(const RoundFacts& facts, const SpecConfig& config, OffloadPrice price,
-                            std::int32_t streams, double drafted) {
+                            std::int32_t streams, double drafted, std::int32_t sides = 0) {
     price.cache_fraction = cache_fraction_of(price, config);
     const auto d =
         config.enabled() ? facts.drafters.find(mode_name(config.mode)) : facts.drafters.end();
-    double missed =
-        offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams, price);
+    double missed = offload_call_bytes(facts.target, config.enabled() ? 1 + drafted : 1, streams,
+                                       price, 1, config.enabled() ? sides : 0);
     if (d != facts.drafters.end()) {
         const int passes = d->second.per_draft ? config.k : 1;
-        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price);
+        missed += passes * offload_call_bytes(d->second.pass, d->second.rows, streams, price,
+                                              price.misses.drafter);
     }
     return missed / price.link_bytes_per_s;
 }
@@ -138,12 +147,88 @@ OverLoads drafter_start_gain(const Profile& p, const ServedChoices& runs, const 
     return out;
 }
 
+struct DepthFactors {
+    std::map<std::string, double> mean, asked; // SelectOptions::load_mean and load_asked
+};
+
+// What each configuration's one-request gain is multiplied by where a depth is chosen for all the
+// loads of the server (SelectOptions::load_mean; load_asked: at the load asked for alone): its gain
+// over them by load_weight (DECISIONS 352), each load at the depth the load table of a start with
+// it runs there, over its one-request gain. A deeper verify's misses grow slower with the requests
+// than a plain step's (they overlap), so a depth that is behind at one request can lead at eight. A
+// depth that is slower at the load asked for by over kAskedLoadLoss than another of its drafter's
+// is out: kOut. One factor common to the others raises them until the first is at its one-request
+// gain at least: a depth that wins at one request and loses from two on is the table's to drop
+// there (2:0), not a reason to run one request plain (RTX 4090 and 5070 Ti, Qwen4: -11 and -12 %).
+// Raised each by itself they all came out at their one-request gains, and eight requests ran the
+// depth of one (DECISIONS 355).
+DepthFactors depth_factors(const Profile& p, const OffloadPrice& price, bool thinking) {
+    constexpr double kOut = 1e-6; // a speed no candidate is taken at
+    const std::vector<std::uint32_t> loads =
+        server_loads(static_cast<std::uint32_t>(std::clamp(price.streams, 1, kPricedStreams)));
+    if (loads.size() == 1) { return {}; }
+    std::map<std::string, std::pair<double, OverLoads>> gains; // at one request; over the loads
+    std::map<Mode, double> asked;                              // the best a drafter does there
+    for (const auto& [label, by_streams] : p.joint_scale) {
+        Choice runs;
+        runs.config      = SpecConfig::parse(label);
+        const auto one   = priced_gain(p, runs.config, std::nullopt);
+        const auto table = facts_load_one(p, runs, thinking);
+        if (!one || *one <= 0 || !table) { continue; }
+        OverLoads over;
+        for (std::size_t i = 0; i < loads.size(); ++i) {
+            const auto streams = static_cast<std::int32_t>(loads[i]);
+            SpecConfig at      = runs.config;
+            for (const LoadBound& bound : *table) {
+                if (bound.lanes <= streams) { at.k = std::min(runs.config.k, bound.depth); }
+            }
+            over.asked = 0; // plain decode's, or that of a round without a price
+            if (i == 0) {
+                over.asked = std::log(*one);
+            } else if (const auto scale = p.joint_scale.find(at.label());
+                       at.k > 0 && scale != p.joint_scale.end()) {
+                const auto gain  = priced_gain(p, at, std::nullopt);
+                const auto joint = scale->second.find(streams);
+                if (gain && *gain > 0 && joint != scale->second.end() && joint->second > 0) {
+                    over.asked = std::log(*gain * joint->second);
+                }
+            }
+            over.mean += load_weight(loads, i) * over.asked;
+        }
+        gains[label]     = {std::log(*one), over};
+        const auto known = asked.find(runs.config.mode);
+        if (known == asked.end() || over.asked > known->second) {
+            asked[runs.config.mode] = over.asked;
+        }
+    }
+    const auto holds = [&](const std::string& label, const OverLoads& over) {
+        return over.asked >= asked.at(SpecConfig::parse(label).mode) - kAskedLoadLoss;
+    };
+    double first = -std::numeric_limits<double>::infinity(), raise = 0; // in ln
+    for (const auto& [label, gain] : gains) {
+        const auto& [one, over] = gain;
+        if (holds(label, over) && over.mean > first) {
+            first = over.mean;
+            raise = std::max(0.0, one - over.mean);
+        }
+    }
+    DepthFactors factors;
+    for (const auto& [label, gain] : gains) {
+        const auto& [one, over] = gain;
+        factors.mean[label]     = holds(label, over) ? std::exp(over.mean - one + raise) : kOut;
+        factors.asked[label]    = std::exp(over.asked - one);
+    }
+    return factors;
+}
+
 } // namespace
 
 double offload_round_seconds(const RoundFacts& facts, const SpecConfig& config,
-                             const OffloadPrice& price, std::int32_t streams, double drafted) {
+                             const OffloadPrice& price, std::int32_t streams, double drafted,
+                             std::int32_t sides) {
     if (!offload_priced(facts, price)) { return 0; }
-    return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted);
+    return offload_miss_seconds(facts, config, price, streams, drafted < 0 ? config.k : drafted,
+                                sides);
 }
 
 double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
@@ -155,7 +240,7 @@ double offload_copy_seconds(const RoundFacts& facts, const SpecConfig& config,
                                              moe_call_spread(routed, 1.0 + drafted, streams));
     const double lacks   = 1 - std::clamp(cache_fraction_of(price, config), 0.0, 1.0);
     const double missed =
-        std::min(1.0, std::pow(double(std::max(1, streams)), kOffloadMissStreams) *
+        std::min(1.0, std::pow(double(std::max(1, streams)), price.misses.growth) *
                           price.misses.copy_share * std::pow(lacks, price.misses.copy_power));
     return verify.expert_bytes * routed * further * missed / price.link_bytes_per_s;
 }
@@ -164,7 +249,9 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
                           const OffloadPrice& price, const SelectOptions& options) {
     if (!offload_priced(facts, price)) { return false; }
     // The bounds without the offload cap those with it (Profile::load_cap).
-    p.load_cap = facts_load(p);
+    p.load_asked = 0;
+    p.load_cap   = facts_load(p);
+    p.load_asked = std::clamp(price.streams, 1, kPricedStreams);
     // A plain step's seconds as the profile holds each corpus section's.
     std::map<std::string, double> step;
     for (const auto& m : p.measurements) {
@@ -184,8 +271,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     // `sides` side drafts beside them.
     const auto missed = [&](const SpecConfig& config, std::int32_t streams, double drafted,
                             std::int32_t sides = 0) {
-        return units * offload_round_seconds(facts, config, price, streams,
-                                             moe_chain_rows(drafted + sides, sides));
+        return units * offload_round_seconds(facts, config, price, streams, drafted, sides);
     };
     // Each configuration's drafted rows a round as the profile measured them (pooled over its
     // sections); its depth where it measured none.
@@ -316,25 +402,15 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
         }
         p.round_price_one.at(label) = one;
     }
-    // Each depth weighed at its gain's mean over one to eight requests where that is above its
-    // one-request gain (SelectOptions::load_mean): under offload a deeper verify's misses grow
-    // slower with the requests than a plain step's (they overlap), so a depth that loses at one
-    // request can win from two on. Never below: a depth that wins at one request and loses from
-    // two on is the load bounds' to drop there (2:0), not a reason to run one request plain
-    // (RTX 4090 and 5070 Ti, Qwen4: weighed at the mean, C1 ran plain, -11 and -12 %).
+    // Each depth weighed at what a start with it serves over the loads of this server.
     SelectOptions served = options;
     served.section_floor = 0.90;
-    for (const auto& [label, by_streams] : p.joint_scale) {
-        double sum = 1;
-        int n      = 1;
-        for (const auto& [streams, scale] : by_streams) {
-            if (streams >= 2 && streams <= 8 && scale > 0) {
-                sum += scale;
-                ++n;
-            }
-        }
-        served.load_mean[label] = std::max(1.0, sum / n);
-    }
+    served.kind_gain     = 0; // the start is weighed whole, with and without the drafter, below
+    const DepthFactors over_loads =
+        depth_factors(p, price, options.thinking_share.value_or(p.thinking_share) > 0);
+    served.load_mean  = over_loads.mean;
+    served.load_asked = over_loads.asked;
+    served.load_tie   = kDepthTie;
     p.served.reset();
     p.portable.reset();
     select(p, served);

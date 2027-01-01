@@ -2542,6 +2542,17 @@ RecipeChoice choose_recipe(const std::filesystem::path& checkpoint, GgufRequest 
             // Unquantized projections run as published; the MoE has no unquantized recipe, and
             // its maintainer recipe is refused unless forced.
             out.recipe = qwen3_5_checkpoint_recipe(moe);
+            // A published FP8 or integer quantization keeps its encoding, which that recipe would
+            // decode and so refuse. An artifact it did convert (int8 words, which
+            // keep_published keeps) still answers, and it stays the choice where the published
+            // recipe has no plan (integers that are no matrix of the model).
+            if (!gguf && quantized && !converted(checkpoint, out.recipe)) {
+                RecipeChoice published{.recipe = "qwen3_5_published"};
+                if (converted(checkpoint, published.recipe) || !has_safetensors(checkpoint) ||
+                    !qwen3_5_plan_error(checkpoint, published, mtp, true)) {
+                    out.recipe = published.recipe;
+                }
+            }
         }
         if (!header_note.empty()) {
             out.note = out.note.empty() ? header_note : header_note + "; " + out.note;
