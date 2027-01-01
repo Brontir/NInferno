@@ -337,6 +337,31 @@ void exact_prefills(const json& fixture, const json& measured) {
           "an exact prompt's rate within its fit's error");
 }
 
+// Gemma 4 E2B and E4B: a prompt's tokens but the last run the layers up to the last one with keys
+// of its own. The 12B with half of its layers reading another's keys: a prompt takes half the time,
+// the calls after it and a decode step what they took.
+void a_prompt_stops_behind_the_last_own_keys(const json& fixture) {
+    const json& m             = fixture.at("models").at("gemma-4-12b");
+    const ch::CardFacts cf    = card_of(fixture.at("cards").at("RTX 4090"));
+    ch::ModelFacts all        = model_of(m);
+    all.prompt_tail_calls     = 0;
+    all.full_attending_layers = all.full_layers, all.sliding_attending_layers = all.sliding_layers;
+    ch::ModelFacts half = all;
+    half.full_layers /= 2, half.sliding_layers /= 2;
+    half.prompt_params = half.active_params / 2;
+    for (const ActivationMode mode : {ActivationMode::Fast, ActivationMode::Exact}) {
+        ch::Candidate c;
+        c.activations       = mode;
+        const auto& quant   = m.at("quants").items().begin();
+        const auto q        = quant_of(quant.key(), quant.value());
+        const ch::Speed one = ch::speed_of(all, cf, q, c, 1, 8192, 8192),
+                        two = ch::speed_of(half, cf, q, c, 1, 8192, 8192);
+        check(std::abs(two.prefill / one.prefill - 2) < 0.02,
+              "a prompt runs the layers up to the last own keys alone");
+        check(two.decode_per_stream == one.decode_per_stream, "a decode step runs them all");
+    }
+}
+
 // Plain decode from facts (choice_constants.h): every point of the 2026-10-28 campaign
 // (tests/fixtures/choice/decode_measured.json: 1/2/4/8 streams, Qwen3.5-9B Q4_K_M and Q8_0, Gemma 4
 // 12B Q4_K_M, seven cards of four generations) within the model's spread; the generations that decide
@@ -5958,6 +5983,7 @@ int main() {
     std::ifstream in(std::string(NINFERNO_SOURCE_DIR) + "/tests/fixtures/choice/speed_measured.json");
     const json fixture = json::parse(in);
     reproduces_the_measurements(fixture);
+    a_prompt_stops_behind_the_last_own_keys(fixture);
     {
         std::ifstream exact(std::string(NINFERNO_SOURCE_DIR) +
                             "/tools/fits/data/prefill/rows_exact.json");

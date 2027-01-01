@@ -236,6 +236,7 @@ struct ModelFacts {
     // beyond one a layer, over the layers. A step launches its layers' kernels, reads their weights
     // and computes over them 1 + revisit_share times; `linears` already count a token's runs.
     double revisit_share = 0;
+    double prompt_params = 0; // PlanTargetShape::prompt_params (0: active_params)
     // The output head's weights (vocabulary x hidden): what a step reads once whatever the
     // schedule.
     double head_params = 0;

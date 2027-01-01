@@ -745,6 +745,10 @@ int gemma4_small() {
     failures += same(f.model.weight_bytes, 50000 + 1000 + 4 * 100 + 2 * 21,
                      "gemma4 e2b: the keys and values of the last two layers are not converted");
     failures += check(pr::has_host_table(f.model), "gemma4 e2b: a host table");
+    // Two layers have keys of their own and the narrow feed-forward: a prompt runs these alone, and
+    // the count keeps the head, as active_params does.
+    failures += same(f.shape.prompt_params, 2 * (4 * 256 * 256 + 3 * 256 * 64) + 1024 * 256,
+                     "gemma4 e2b: what a prompt's tokens run");
     // Of a larger file whose header was not read: the table's share of the elements, not the
     // smallest file's bytes.
     pr::QuantRow row;
