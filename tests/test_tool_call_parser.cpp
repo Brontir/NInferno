@@ -1389,8 +1389,9 @@ int test_written_call() {
     return failures;
 }
 
-// The same of the syntaxes that write the arguments as one object: JSON with any escapes and
-// blanks, Gemma 4's own values, now and then a byte lost or too many.
+// The same of the syntaxes that write the arguments as one object: JSON with any escapes and blanks,
+// Gemma 4's own values, now and then a byte lost or too many. Pieces of Gemma 4's quote that meet in
+// a text end it there, so more of its outputs are no call.
 int test_written_object() {
     using Format            = ninferno::chat::ToolCallFormat;
     int failures            = 0;
@@ -1554,7 +1555,7 @@ int test_written_object() {
                                    " sent early, " + std::to_string(whole) + " of them to the end";
         std::cout << "written objects, format " << static_cast<int>(format) << ": " << counts
                   << '\n';
-        failures += check(calls > 8000 && early > 3000 && whole > 2000,
+        failures += check(calls > 6000 && early > 5000 && whole > 2000,
                           "too few written objects: " + counts);
 
         const auto sent_of = [&](const std::string& object) {
