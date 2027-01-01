@@ -481,6 +481,13 @@ bool gated(Op op) { return op == Op::SwiGlu || op == Op::GeGlu; }
 // on RTX 50). The other families' accumulators are FP32 or integers.
 bool sums_in_fp16(generic::Route route) { return route.family == generic::Family::WideMma; }
 
+// Whether the wide tile's call of a matrix of `rows` rows reads its activation as two FP4 rows
+// (ops/fp4_pairs): about what int8 keeps of it.
+bool as_fp4_pairs(generic::Route route, QType qtype, std::int32_t rows) {
+    return route.family == generic::Family::WideMma && qtype == QType::NVFP4 &&
+           generic::fp4_pairs_take(generic::WeightCodec::Nvfp4, generic::Epilogue::Store, rows);
+}
+
 // Runs one call (public entry point, or an explicit route when `route` is set) and compares the
 // selected output rows of every token with the FP64 oracle. `ordered`: the weight's K values are
 // stored in a random column order (RowGroupZpOrdered, act-order), so the op must gather its input
@@ -772,8 +779,10 @@ int check_case(const Format& f, Op op, std::int32_t out_rows, std::int32_t k, st
             return 1;
         }
     }
-    ReductionCriterion criterion = linear_criterion(
-        compute == ActivationCompute::A8 && !mmq_route ? ActivationCompute::A16 : compute);
+    ReductionCriterion criterion =
+        linear_criterion(as_fp4_pairs(taken, f.qtype, weight_rows_n)      ? ActivationCompute::A8
+                         : compute == ActivationCompute::A8 && !mmq_route ? ActivationCompute::A16
+                                                                          : compute);
     // A projection with an error of its own beside its output's rounding: an activation quantized
     // to four bits or to ggml's q8_1, or sums in FP16.
     const bool own_error = compute == ActivationCompute::A4 ||
@@ -1749,7 +1758,11 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
             begin += segments[s];
         }
         // The workspace full of a NaN that no activation holds, and 256 bytes more of it behind.
+        const bool pairs = generic::fp4_pairs_take(generic::codec_of(weight), epilogue, out_rows);
         const std::size_t room = generic::wide_workspace_bytes(k, out_rows, epilogue, count);
+        if (pairs && generic::fp4_pair_workspace_bytes(k, count) > room) {
+            throw std::runtime_error("wide holds less than the FP4 pairs take");
+        }
         DeviceBuffer memory(room + 256);
         cuda_check(cudaMemset(memory.p, 0xff, memory.bytes), "mark");
         DeviceArena workspace(DeviceSpan{memory.p, room});
@@ -1771,14 +1784,14 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
         const auto prepared = static_cast<std::ptrdiff_t>(grid.column_units) * grid.superblocks *
                               16 * generic::wide_step_bytes(grid.columns) / 2;
         const auto marks = download_bf16(memory.p, memory.bytes / 2);
-        if (std::find(marks.begin(), marks.begin() + prepared, 0xffffU) !=
-            marks.begin() + prepared) {
+        if (!pairs && std::find(marks.begin(), marks.begin() + prepared, 0xffffU) !=
+                          marks.begin() + prepared) {
             throw std::runtime_error("wide left tokens of its units unprepared");
         }
         // A step has 16 values per token. For the last, partial unit check all four
         // chunks, including a token paired with one outside the call.
         const auto step = generic::wide_step_bytes(grid.columns) / 2;
-        for (int token = count; token < grid.column_units * grid.columns; ++token) {
+        for (int token = count; !pairs && token < grid.column_units * grid.columns; ++token) {
             const int c = token % grid.columns;
             const auto begin_padding =
                 prepared - grid.columns * k + c / 16 * 256 + c % 8 * 32 + (c & 8) / 2;
@@ -1792,8 +1805,8 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
             }
         }
         // The extra four steps are available to loads only.
-        if (!std::all_of(marks.begin() + prepared, marks.begin() + prepared + 4 * step,
-                         [](std::uint16_t v) { return v == 0xffffU; })) {
+        if (!pairs && !std::all_of(marks.begin() + prepared, marks.begin() + prepared + 4 * step,
+                                   [](std::uint16_t v) { return v == 0xffffU; })) {
             throw std::runtime_error("wide wrote into the lookahead steps");
         }
         if (!std::all_of(marks.end() - 128, marks.end(),
@@ -2739,15 +2752,15 @@ int check_nvfp4_a8_routes() {
             // the plan none (linear, linear_add) or its projected gate/up plane (linear_swiglu past
             // 16 columns).
             const bool on_wide = generic::wide_refusal(0, w) == generic::ScheduleRefusal::None;
+            const generic::Epilogue epilogue = gated(o.op)       ? generic::Epilogue::SwiGlu
+                                               : o.op == Op::Add ? generic::Epilogue::AddResidual
+                                                                 : generic::Epilogue::Store;
             const std::size_t planes =
-                on_wide ? generic::wide_workspace_bytes(o.k, o.n,
-                                                        gated(o.op) ? generic::Epilogue::SwiGlu
-                                                        : o.op == Op::Add
-                                                            ? generic::Epilogue::AddResidual
-                                                            : generic::Epilogue::Store,
-                                                        t)
-                        : generic::route_workspace_bytes(
-                              generic::Route{generic::Family::W4a8Mma, 0}, o.k, t);
+                !on_wide ? generic::route_workspace_bytes(
+                               generic::Route{generic::Family::W4a8Mma, 0}, o.k, t)
+                : generic::fp4_pairs_take(generic::WeightCodec::Nvfp4, epilogue, o.n)
+                    ? generic::fp4_pair_workspace_bytes(o.k, t)
+                    : generic::wide_workspace_bytes(o.k, o.n, epilogue, t);
             const bool took_generic = workspace.peak_used() == planes;
             if (took_generic != expect_generic) {
                 std::cerr << "nvfp4 A8 " << op_name(o.op) << " [" << rows << "," << o.k
@@ -3696,6 +3709,20 @@ int main() {
                 for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) check(op, 520, k, t);
             }
             failures += check_wide_widths(f, Op::Linear, 520, k, 230, 73U);
+        }
+        // Rows enough for the FP4 pairs where the build has them: a last tile of rows part empty,
+        // up rows off a tile of scales, calls of less than a tile of tokens, of some and of two
+        // passes.
+        if (f.qtype == QType::NVFP4) {
+            for (const std::int32_t k : {512, 2688, 2880, 4096}) {
+                for (const std::int32_t t : {17, 64, 97, 200, generic::kWidePassTokens + 9}) {
+                    check(Op::Linear, 1060, k, t);
+                    for (const Op op : {Op::Add, Op::SwiGlu, Op::GeGlu, Op::Relu2}) {
+                        check(op, op == Op::Add || op == Op::Relu2 ? 1060 : 520, k, t);
+                    }
+                }
+                failures += check_wide_widths(f, Op::Add, 1060, k, 230, 73U);
+            }
         }
         // Parts of two superblocks, the last of one.
         failures += check_wide_widths(f, Op::Linear, 264, 4864, 230, 71U);

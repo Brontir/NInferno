@@ -73,7 +73,8 @@ For example, send this line to `ninferno_route_analyzer_host route-analyzer --ex
 
 `executed` is the route resolved for the described call. `authority` names its selection
 source. `relative_fit` reports `active`, `stale` or `unsupported` for the build, and
-`relative_fit_raced` whether the fit's races timed this build's kernels.
+`relative_fit_raced` whether the fit's races timed this build's kernels. `relative_fit_reviewed`
+says whether what changed since is listed as reordering nothing.
 `relative_abstain` names the one reason the engine leaves the call to Evidence, or `none`:
 `policy`, `profile` (prefill and invariant calls, and an NVFP4 A16 call of 17 tokens or
 more outside a round that the prefill profile's route takes: such a call keeps one summation order
@@ -150,8 +151,9 @@ when the feature identity matches the build, so a change of the inputs needs a r
 stored races and no new measurement. The trainer and CMake share the source manifest, using
 repository-relative paths and normalized line endings. Unrelated expert sections and the
 snapshot's aggregate source tag are outside the identity. So are the ring tile's sources
-(`generic_ring*`), although the fit ranks the tile: a change that makes it faster or slower
-has to bring races of its calls, and no digest asks for them. The winners of
+(`generic_ring*`), although the fit ranks the tile. They have an identity of their own, which
+[`relative_fit_aged.txt`](../../src/ops/generic/relative_fit_aged.txt) lists, so that a change of
+the tile is seen: it brings races of its calls, or a line that says why no order moves. The winners of
 [the duel](#the-duel) are kept under this identity and one of the tile's
 sources together. Platform-specific snapshots can produce different identities for the same
 architecture.
@@ -165,10 +167,12 @@ export raw features and list admitted schedules for lab measurement.
 A build whose kernels changed since the races keeps ranking. Every route the fit can name
 is still admitted by the build, the order is that of the earlier kernels, as the order of
 a measured route table would be, and falling back to Evidence would replace it with
-tables of the same age. Startup says a refit is due, and the fitter stores the kernel
-identity of the races it was given, never the one of the build that exports the features.
-Race the changed kernels again before a release. The guard checks embedded facts and probe
-output. Verification of locally compiled CUDA kernels is a separate check.
+tables of the same age. The fitter stores the kernel identity of the races it was given, never
+the one of the build that exports the features. A build that `relative_fit_aged.txt` lists was
+reviewed: what changed reorders nothing the fit ranks. Its start says so in the debug log alone,
+and `--plan` names it (`kernel ranking: ...`). On any other build the start says that a refit is
+due, and the host test fails. Race a change that does move an order, and review the list before a
+release tag. The guard checks embedded facts and probe output. Verification of locally compiled CUDA kernels is a separate check.
 
 The score is the sum of a pairwise tree ranker, the same sum the fitter validates and reads
 its margin from. The features encode tile geometry, work per warp, row and token tails, grid waves, encoded weight size,
