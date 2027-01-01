@@ -888,8 +888,12 @@ std::vector<LoadBound> load_over(const Profile& p, const std::vector<LoadEntry>&
         }
         for (std::int32_t d = 1; d <= cap; ++d) {
             std::vector<double> gains = gains_under(d, streams);
-            // Leximin: the least gain first, then the next least, ...; the shallower on a tie.
-            if (!gains.empty() && (served.empty() || served < gains)) {
+            // Leximin: the least gain first, then the next least, ...; the shallower on a tie. At
+            // the load the start is for the chats' mix decides: the section served worst there kept
+            // a depth that lost 2.2 % of it (RTX 4060 Ti, 4B under `exact`, DECISIONS 450).
+            if (!gains.empty() &&
+                (served.empty() ||
+                 (streams == started ? mean_log(served) < mean_log(gains) : served < gains))) {
                 served = std::move(gains);
                 depth  = d;
             }
