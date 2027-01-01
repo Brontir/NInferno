@@ -10428,3 +10428,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
   absolute deviation of 0.130. Keep the strided loads and the existing shared
   reduction. Adjacent loads and a warp reduction had no consistent extra benefit.
   Timings cover only the producer, before the merge and after the projection.
+
+## A single winner for a greedy bounded head
+
+- **Use.** The Q6-bounded BF16 head needs just one seed per greedy column.
+  Each of 256 threads used to count all the thread winners above it.
+- **Prediction.** Reduce eight warp maxima with the existing signed order.
+  Publish them at the barrier for the norm. Expect 6 to 18 % for a single
+  seed, near parity for multiple seeds. A second pilot reduces groups of four
+  during the initial scan, independently of the seed count.
+- **Measured.** Five BF16 boards, 450 of 450 warm single-seed cells over 5 %.
+  Median 25.43 % plain, 14.17 % with suppression and a softcap. After a cache
+  scrub, 15 % and 8.82 %. Multiple seeds stayed at parity in the median.
+  Reordering the initial scan lost on Blackwell. Keep the existing scan.
+  On the complete four-kernel graph the greedy median changed by only 0.12 %.
+  Comparing the bars, norms, seed ids and final logits found no changed bits.
