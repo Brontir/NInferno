@@ -375,7 +375,7 @@ own context, decode and prefill speed, KLD, worth, and why it lost:
 | `unmeasured` | a drafter's gain is not measured on this card: the speculation profile's choice stands |
 | `lower_over_loads` | it beats plain decode by worth, and another drafter that does prices higher over the loads the server runs (1, 2, 4, ... and C streams, DECISIONS 117) |
 | `less_context` | it gains more than the chosen drafter, and not enough for the context its start leaves the requests or for the rougher KV codec it needs (DECISIONS 295) |
-| `slower_as_asked` | it gains more than the chosen drafter over the loads, and is priced more than 1 % slower at the streams asked for (DECISIONS 352) |
+| `slower_as_asked` | it gains more than the chosen drafter over the loads, and is priced more than 1 % slower at the streams asked for (DECISIONS 390) |
 | `coupled` | a ring or state value: it follows the KV codec and the activations |
 
 A caller re-runs `choose` with another task (context, streams, request shape) to show what an input

@@ -3056,7 +3056,7 @@ void automatic_steps_keep_the_drafter(const json& fixture) {
     check(kept.why.find("every stream holds 16384 tokens beside the drafter (32768 only without "
                         "one)") != std::string::npos,
           "the reason says what the drafter costs: " + kept.why);
-    const ch::Choice floor = taken_among(b, automatic, 20000, 9216);
+    const ch::Choice floor = taken_among(b, automatic, 20000, 8192);
     check(floor.chosen && chosen(floor).candidate.drafter == 1 && floor.context == 8192 &&
               floor.plain_context == 16384,
           "two steps down the same");
@@ -3146,8 +3146,8 @@ void automatic_steps_keep_the_drafter(const json& fixture) {
               "a drafter of " + std::to_string(wide) +
                   " tokens at the default chunk: the one at 256 is weighed: " + c.why);
     }
-    const ch::Choice half = pooled(60000, 39000, 39000);
-    check(half.chosen && chosen(half).candidate.drafter == 1, "two thirds of 60K: the drafter");
+    const ch::Choice half = pooled(60000, 31000, 31000);
+    check(half.chosen && chosen(half).candidate.drafter == 1, "more than half of 60K: the drafter");
     const ch::Choice less = pooled(60000, 29000, 29000);
     check(less.chosen && chosen(less).candidate.drafter == 0,
           "less than half of 60K: plain decode");

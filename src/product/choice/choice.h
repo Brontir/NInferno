@@ -548,9 +548,8 @@ class PrefillRates;
                              std::uint32_t concurrency, double context, std::uint32_t prompt = 0,
                              PrefillRates* rates = nullptr);
 
-// One request of `prompt` tokens in and `answer` out on one stream of `concurrency`, all of them
-// busy: a prompt of each stream at the prefill rate, the answer at the decode rate at the middle of
-// its window.
+// One request of `prompt` tokens in and `answer` out on one stream of `concurrency`: the prompt at
+// the prefill rate, the answer at the decode rate at the middle of its window.
 // `basis`, where given, is widened to the basis of every rate the request reads (its decode,
 // prefill, attention and tail calls).
 [[nodiscard]] double single_request_seconds(const ModelFacts& model, const CardFacts& card,
