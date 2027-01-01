@@ -801,7 +801,7 @@ int widest_chunk() {
                           "at the 2048 rung's need: 2048");
     }
     // The widest of a model: a dense model has none (a configured 512 stays 512); an MoE widens
-    // until each routed expert takes 128 tokens, at most 4096.
+    // until each routed expert takes 256 tokens, at most 4096.
     failures += check(rt::plan_widest_chunk(0, 0) == 0, "a dense model is not widened");
     PlanLadderInputs narrow = automatic(262144, 1);
     narrow.prefill_chunk    = 512;
@@ -822,9 +822,10 @@ int widest_chunk() {
         failures += check(!clipped.empty() && rt::plan_first_configured_rung(clipped, 1024) == 0,
                           "a 1024-token context: the top rung is the configured one");
     }
-    failures += check(rt::plan_widest_chunk(32, 4) == 1024, "gpt-oss-20b: 1024 saturates");
-    failures += check(rt::plan_widest_chunk(128, 8) == 2048, "Gemma 4 26B-A4B: 2048");
-    failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: 4096");
+    failures += check(rt::plan_widest_chunk(32, 4) == 2048, "gpt-oss-20b: 2048");
+    failures +=
+        check(rt::plan_widest_chunk(128, 8) == 4096, "Gemma 4 26B-A4B, Inkling 2 Mini: 4096");
+    failures += check(rt::plan_widest_chunk(256, 8) == 4096, "Qwen3.6-35B-A3B: capped at 4096");
     failures += check(rt::plan_widest_chunk(512, 10) == 4096, "Qwen3.5-397B: capped at 4096");
     return failures;
 }
