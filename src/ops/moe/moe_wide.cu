@@ -65,6 +65,24 @@ struct Q4KFrag : wide::Q45K<4> {
     }
 };
 
+// Two consecutive runs of the fragment occupy one aligned 16-byte word.
+// A full Down tile can keep that word until its second use.
+struct Q4KDown : Q4KFrag {
+    using Run = uint4;
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        if (u & 1) return before;
+        return wide::plane_load<uint4>(a.codes, block, kBytes, 16 + 32 * c + 16 * (u >> 1));
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        Q4KFrag::weights((u & 1) ? make_uint2(r.z, r.w) : make_uint2(r.x, r.y), s, u, step, out);
+    }
+};
+
 // The same values of K a step from a block as ggml stores it, so that a bank gives the same bytes
 // in either layout: a run's two words lie 16 bytes apart.
 struct Q4KPublished : Q4KFrag {
@@ -169,11 +187,15 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     const int local0 =
         static_cast<int>(blockIdx.x) * generic::kWideRows + warp * generic::kWideWarpRows;
     constexpr bool kGated = S == Stage::GateUp;
+    constexpr bool direct = std::is_same_v<C, Q4KDown>;
+    static_assert(!direct || S == Stage::Down);
+    const auto token_of = [&](int slot) { return direct ? slot : copy_of(a, slot); };
     // The output row of the lane's rows f, i.
     const auto output_row = [&](int f, int i) {
         return kGated ? local0 / 2 + 8 * f + q : local0 + 16 * f + 8 * i + q;
     };
     const auto weight_row = [&](int f, int i) {
+        if constexpr (direct) return first_row + output_row(f, i);
         return first_row + min(output_row(f, i), a.rows - 1) * a.row_step +
                (kGated && i == 1 ? a.up_offset : 0);
     };
@@ -184,7 +206,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     unsigned at[Eights];
 #pragma unroll
     for (int n = 0; n < Eights; ++n) {
-        const int token = copy_of(a, col0 + min(8 * n + q, count - 1));
+        const int token = token_of(col0 + min(8 * n + q, count - 1));
         at[n] = static_cast<unsigned>(token) * static_cast<unsigned>(superblocks * kPairs);
     }
     typename C::Head head[kSixteens][2];
@@ -255,6 +277,9 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
         for (int u = 0; u < 4; ++u) {
             const int r          = u & 1;
             const auto ask_codes = [&](int f, int i) {
+                if constexpr (direct) {
+                    if (u == 3 && last) return;
+                }
                 const unsigned of = block[f][i] + (u == 3 ? ahead : 0U);
                 runs[1 - r][f][i] = C::run(w, c, of, (u + 1) & 3, runs[r][f][i]);
             };
@@ -270,8 +295,8 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
                         words[i]     = two[0];
                         words[i + 2] = two[1];
                     }
-                    // The compiler takes no load across it.
-                    __syncwarp();
+                    // Scheduling fence only. Permit the paired loads to move across it.
+                    if constexpr (!direct) __syncwarp();
 #pragma unroll
                     for (int n = 0; n < Eights; ++n) {
                         const uint4 v = x[(2 * r + (step >> 1)) & 3][n];
@@ -281,7 +306,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
                         constexpr int kEvery = Eights == 8 ? 2 : 1;
                         const int mma        = (step * kSixteens + f) * Eights + n;
                         const int k = mma / kEvery, of_values = k - 4;
-                        if (mma == 2 && u == 2) {
+                        if (mma == 2 && u == 2 && (!direct || !last)) {
 #pragma unroll
                             for (int i = 0; i < 4; ++i) {
                                 head[i / 2][i % 2] = head_of<C>(w, c, block[i / 2][i % 2] + ahead,
@@ -295,7 +320,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
                         if (mma % kEvery + 1 != kEvery) continue;
                         if (of_values < 0) {
                             ask_codes(k / 2, k % 2);
-                        } else if (of_values < 2 * Eights) {
+                        } else if (of_values < 2 * Eights && (!direct || u != 3 || !last)) {
                             // The next run's pairs, the two halves of a line. Past the last
                             // superblock nobody uses them: they come from this one.
                             ask(2 * ((u + 1) & 3) + of_values % 2, of_values / 2,
@@ -336,12 +361,12 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
             for (int t = 0; t < 2; ++t) {
                 const int column = 8 * n + 2 * c + t;
                 if (column >= count) continue;
-                const float by = token_scales[copy_of(a, col0 + column)];
+                const float by = token_scales[token_of(col0 + column)];
 #pragma unroll
                 for (int f = 0; f < kSixteens; ++f) {
 #pragma unroll
                     for (int i = 0; i < 2; ++i) {
-                        if (output_row(f, i) >= a.rows) continue;
+                        if (!direct && output_row(f, i) >= a.rows) continue;
                         const float2 two = __half22float2(wide::half2_of(sum.at[f][n][i]));
                         *cell(col0 + column, output_row(f, i)) =
                             __float2bfloat16_rn((t == 0 ? two.x : two.y) * sum.unit[f][i] * by);
@@ -429,10 +454,19 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
                     a.ldx, a.w.k, tokens, values, scales));
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
-    CUDA_CHECK(pdl::launch(
-        {grid, dim3(generic::kWideThreads), kKeptBytes, stream}, false, false,
-        a.expert_codes != nullptr ? kernel_of<C, true>(stage) : kernel_of<C, false>(stage), a,
-        static_cast<const std::uint8_t*>(values), static_cast<const float*>(scales)));
+    auto kernel = a.expert_codes ? kernel_of<C, true>(stage) : kernel_of<C, false>(stage);
+    if constexpr (std::is_same_v<C, Q4KFrag>) {
+        // Down receives one input per assignment. Keep the existing path
+        // while the plan's experts average only a narrow tile of slots.
+        if (stage == Stage::Down && !a.expert_codes && !a.packed_token && a.row_step == 1 &&
+            a.rows % generic::kWideRows == 0 && a.table_experts > 0 &&
+            tokens > kMoeNarrowTileSlots * a.table_experts) {
+            kernel = moe_wide_kernel<Q4KDown, Stage::Down, false>;
+        }
+    }
+    CUDA_CHECK(pdl::launch({grid, dim3(generic::kWideThreads), kKeptBytes, stream}, false, false,
+                           kernel, a, static_cast<const std::uint8_t*>(values),
+                           static_cast<const float*>(scales)));
 }
 
 } // namespace

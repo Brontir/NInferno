@@ -518,6 +518,12 @@ int check_down_pairs(const Case& c, std::uint32_t seed) {
     for (const int t : {15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 129}) {
         if (c.down != QType::GGML_Q4_K && (t <= 17 || (t >= 47 && t <= 49))) continue;
         auto p         = dmoe::select_plan(l.published, l.config, t, true);
+        // Before forcing the int8 controls, compare the resident FP16 Down
+        // on the selected plan. Both layouts have the same K traversal.
+        if (c.down == QType::GGML_Q4_K && p.fp16_down && !p.w4a8_down) {
+            failures += compare(c.label + " FP16 T=" + std::to_string(t),
+                                run(c, l, l.published, x, t, &p), run(c, l, l.frag, x, t, &p));
+        }
         p.w4a8_gate_up = p.w4a8_down = true;
         p.volta_hmma                 = false;
         p.gate_up_r8 = p.down_r8 = -1;

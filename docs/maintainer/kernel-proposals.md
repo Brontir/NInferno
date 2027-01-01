@@ -3024,6 +3024,24 @@ width. Minimum 1.0515x vs the selected width.
 All 1128 full-output comparisons matched. Generated inputs and
 job assignments. Isolated kernel times only.
 
+## Pair consecutive Q4_K code reads on full resident Down tiles
+
+For decision 447's FP16 grouped prompt consumer on Ampere and Ada,
+each lane takes four eight-byte runs per weight row and superblock.
+Combine consecutive runs into two aligned 16-byte reads, skip the
+unused prefetch at the end of K and let the scheduler move loads past
+independent per-lane arithmetic. This cuts load instructions while
+preserving code bytes and the order of every MMA and partial sum.
+Forecast 5–12% on direct full-row Down. Small jobs left little room
+in the first controls. Keep the current kernel up to the narrow-slot
+limit and forecast 5–10% for denser plans over the stronger layout.
+
+Using Qwen4 35B block 16 Q4_K weights, K512, N2048, 8 of 256 experts,
+the full preparation and Down pair measured 1.0991x over current
+fragment order and 1.0653x over the stronger control in 351 cases on
+six GPU models. One RTX 3090 case lost at 0.823x with large timing drift.
+All 81 narrow cases kept their kernel. Routes and inputs were generated.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,
