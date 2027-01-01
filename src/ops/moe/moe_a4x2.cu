@@ -3,7 +3,8 @@
 //
 //   * The quantizer writes a row x as f^-1 (q1 s1 + q2 s2): a power of two f for the whole row, and
 //     per sixteen values two E2M1 codes with an E4M3 scale each. The second pair is of what the
-//     first left over, so an activation keeps about as much as eight bits keep.
+//     first left over, and of a few pairs of scales the one with the least error is kept, so an
+//     activation keeps about as much as eight bits keep.
 //   * A CTA is a job of up to 128 slots against 256 weight rows, on 4 x 4 warps: what bounds the
 //     call is the bytes that the SMs take from L2, and a CTA reads its rows and slots once for all
 //     their products. The weights of a K step of 128 are staged once and multiplied with both rows
@@ -48,15 +49,15 @@ __device__ __forceinline__ float e2m1_value(unsigned code) {
     return (code & 8U) != 0 ? -v : v;
 }
 
-// Sixteen values as codes and a scale; `values` keeps what they leave over.
-__device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8]) {
+// Sixteen values as codes and a scale, `part` of the largest; `values` keeps what they leave over.
+__device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8], float part) {
     float most = 0.0F;
 #    pragma unroll
     for (int p = 0; p < 8; ++p) {
         most = fmaxf(most, fmaxf(fabsf(values[p].x), fabsf(values[p].y)));
     }
     Nvfp4QuantizedK16 out{};
-    out.scale = __nv_cvt_float_to_fp8(most * (1.0F / 6.0F), __NV_SATFINITE, __NV_E4M3);
+    out.scale = __nv_cvt_float_to_fp8(most * part, __NV_SATFINITE, __NV_E4M3);
     if (out.scale == 0) { return out; }
     const float scale = decode_nvfp4_e4m3(out.scale), inverse = __frcp_rn(scale);
     float2 scaled[8];
@@ -70,6 +71,43 @@ __device__ __forceinline__ Nvfp4QuantizedK16 take_term(float2 (&values)[8]) {
         values[p].y          = fmaf(-e2m1_value((codes >> 4) & 15U), scale, values[p].y);
     }
     return out;
+}
+
+// The scales tried for each term, as parts of the largest value. E2M1 has few codes between 3 and
+// 6, so a coarser first term often leaves values that the second one meets better.
+// Steps tried for the first term and, for each of them, for the second.
+constexpr int kFirstScales = 2, kSecondScales = 2;
+__device__ __forceinline__ float scale_part(int i) { return i == 0 ? 1.0F / 6.0F : 1.0F / 4.0F; }
+
+// Both terms of sixteen values: of all pairs of scales the one that leaves the least
+// sum of squares, the earlier one in a tie.
+__device__ __forceinline__ void take_terms(const float2 (&values)[8],
+                                           Nvfp4QuantizedK16 (&best)[kTerms]) {
+    float least = CUDART_INF_F;
+#    pragma unroll 1
+    for (int i = 0; i < kFirstScales; ++i) {
+        float2 left[8];
+#    pragma unroll
+        for (int p = 0; p < 8; ++p) { left[p] = values[p]; }
+        const Nvfp4QuantizedK16 first = take_term(left, scale_part(i));
+#    pragma unroll
+        for (int j = 0; j < kSecondScales; ++j) {
+            float2 rest[8];
+#    pragma unroll
+            for (int p = 0; p < 8; ++p) { rest[p] = left[p]; }
+            const Nvfp4QuantizedK16 second = take_term(rest, scale_part(j));
+            float error                    = 0.0F;
+#    pragma unroll
+            for (int p = 0; p < 8; ++p) {
+                error = fmaf(rest[p].y, rest[p].y, fmaf(rest[p].x, rest[p].x, error));
+            }
+            if ((i | j) == 0 || error < least) {
+                least   = error;
+                best[0] = first;
+                best[1] = second;
+            }
+        }
+    }
 }
 
 // A CTA a row: its largest value first, then a thread a group of sixteen. Past K the plane holds
@@ -117,9 +155,11 @@ __global__ __launch_bounds__(256) void moe_a4x2_quantize_kernel(const __nv_bfloa
         for (int p = 0; p < 8; ++p) {
             v[p] = {live ? v[p].x * factor : 0.0F, live ? v[p].y * factor : 0.0F};
         }
+        Nvfp4QuantizedK16 terms[kTerms]{};
+        if (live) { take_terms(v, terms); }
 #    pragma unroll
         for (int term = 0; term < kTerms; ++term) {
-            const Nvfp4QuantizedK16 q = take_term(v);
+            const Nvfp4QuantizedK16& q = terms[term];
             store_vec(codes + row * ld + term * (ld / 2) + g * 8,
                       make_uint2(q.codes_lo, q.codes_hi));
             // The scales of a K step lie together, both rows', for a CTA to fetch whole sectors.

@@ -443,9 +443,29 @@ std::vector<double> quantized_mx8(const std::vector<double>& v) {
     return out;
 }
 
+// Sixteen values to E2M1 codes of an E4M3 scale, `part` of the largest: the coded values, and in
+// `left` what they leave over.
+std::array<double, 16> take_a4_term(std::array<float, 16>& left, float part) {
+    std::array<double, 16> coded{};
+    float amax = 0.0F;
+    for (const float x : left) amax = std::max(amax, std::fabs(x));
+    const auto scale = static_cast<float>(e4m3_rne(amax * part));
+    if (scale == 0.0F) return coded;
+    for (std::size_t i = 0; i < 16; ++i) {
+        // E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6, to the nearest, a tie to the even code.
+        const float a    = std::min(6.0F, std::fabs(left[i] * (1.0F / scale)));
+        const float step = a < 2.0F ? 0.5F : a < 4.0F ? 1.0F : 2.0F;
+        const float q    = std::copysign(std::nearbyint(a / step) * step, left[i]);
+        coded[i]         = static_cast<double>(q) * scale;
+        left[i]          = std::fma(-q, scale, left[i]);
+    }
+    return coded;
+}
+
 // The activation of the NVFP4 banks' FP4 MMA (launch_moe_a4x2_quantize): the row times a power of
-// two that brings its largest value to [1024, 2048), then per 16 values an E4M3 scale, a sixth of
-// the largest, and E2M1 codes, and the same again of what those left over.
+// two that brings its largest value to [1024, 2048), then per 16 values two terms, the second of
+// what the first left over, each with a scale of a sixth or a quarter of its largest value: the
+// pair of scales with the least sum of squares left, the earlier one in a tie.
 std::vector<double> quantized_a4x2(const std::vector<double>& v) {
     float most = 0.0F;
     for (const double x : v) most = std::max(most, std::fabs(static_cast<float>(x)));
@@ -454,21 +474,24 @@ std::vector<double> quantized_a4x2(const std::vector<double>& v) {
     int e = 0;
     std::frexp(most, &e); // most = m * 2^e, m in [0.5, 1)
     const float factor = std::ldexp(1.0F, std::min(126, 11 - e));
+    constexpr std::array<float, 2> parts{1.0F / 6.0F, 1.0F / 4.0F};
     for (std::size_t base = 0; base + 16 <= v.size(); base += 16) {
-        std::array<float, 16> left{};
-        for (std::size_t i = 0; i < 16; ++i) left[i] = static_cast<float>(v[base + i]) * factor;
-        for (int term = 0; term < 2; ++term) {
-            float amax = 0.0F;
-            for (const float x : left) amax = std::max(amax, std::fabs(x));
-            const auto scale = static_cast<float>(e4m3_rne(amax * (1.0F / 6.0F)));
-            if (scale == 0.0F) break;
-            for (std::size_t i = 0; i < 16; ++i) {
-                // E2M1: 0, 0.5, 1, 1.5, 2, 3, 4, 6, to the nearest, a tie to the even code.
-                const float a    = std::min(6.0F, std::fabs(left[i] * (1.0F / scale)));
-                const float step = a < 2.0F ? 0.5F : a < 4.0F ? 1.0F : 2.0F;
-                const float q    = std::copysign(std::nearbyint(a / step) * step, left[i]);
-                out[base + i] += static_cast<double>(q) * scale / factor;
-                left[i] = std::fma(-q, scale, left[i]);
+        std::array<float, 16> values{};
+        for (std::size_t i = 0; i < 16; ++i) values[i] = static_cast<float>(v[base + i]) * factor;
+        float least = std::numeric_limits<float>::infinity();
+        for (const float first_part : parts) {
+            std::array<float, 16> left = values;
+            const auto first           = take_a4_term(left, first_part);
+            for (const float second_part : parts) {
+                std::array<float, 16> rest = left;
+                const auto second          = take_a4_term(rest, second_part);
+                float error                = 0.0F;
+                for (const float x : rest) error = std::fma(x, x, error);
+                if (error >= least) continue;
+                least = error;
+                for (std::size_t i = 0; i < 16; ++i) {
+                    out[base + i] = (first[i] + second[i]) / factor;
+                }
             }
         }
     }
