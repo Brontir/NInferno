@@ -693,10 +693,33 @@ std::optional<std::uint64_t> tokenizer_vocabulary(const Checkpoint& base,
 // Vision: Gemma4ForConditionalGeneration's vision tower (31B, 26B-A4B), modeling_gemma4.py
 // Gemma4VisionModel and Gemma4MultimodalEmbedder.
 
+// Gemma 4 12B (Gemma4UnifiedVisionEmbedder): no encoder. A patch of 48 x 48 pixels is one soft token
+// after a projection, a position and another projection.
+OJson unified_vision_config(const OJson& source, const OJson& raw, std::uint64_t text_hidden) {
+    OJson result         = OJson::object();
+    result["model_type"] = "gemma4_unified_vision";
+    for (const auto& [key, from] :
+         {std::pair{"hidden_size", "mm_embed_dim"}, std::pair{"patch_size", "patch_size"},
+          std::pair{"pooling_kernel_size", "pooling_kernel_size"},
+          std::pair{"position_embedding_size", "mm_posemb_size"},
+          std::pair{"default_output_length", "num_soft_tokens"}}) {
+        result[key] = positive(member(raw, from), std::string("vision.") + from);
+    }
+    result["rms_norm_eps"]       = f32(member(raw, "rms_norm_eps"), "vision.rms_norm_eps");
+    result["output_hidden_size"] = text_hidden;
+    for (const char* key : {"boi_token_id", "eoi_token_id", "image_token_id"}) {
+        result[key] = positive(member(source, key), key);
+    }
+    return result;
+}
+
 OJson vision_config(const OJson& source, std::uint64_t text_hidden) {
     const auto* raw_ptr = member(source, "vision_config");
     if (!raw_ptr || !raw_ptr->is_object()) { throw std::runtime_error("Vision requires vision_config"); }
     const auto& raw = *raw_ptr;
+    if (const auto* type = member(raw, "model_type"); type && *type == "gemma4_unified_vision") {
+        return unified_vision_config(source, raw, text_hidden);
+    }
     fixed(raw, "model_type", "gemma4_vision", "vision");
     fixed(raw, "hidden_activation", "gelu_pytorch_tanh", "vision");
     fixed(raw, "attention_bias", false, "vision");
@@ -800,8 +823,9 @@ public:
         SourcePtr source = tensor_source(store, source_name, shape, 0, stored);
         if (!spans.empty()) {
             // Rows of an [n, 1] view, read back as the vector the parameter declares.
-            source = transpose_source(
-                select_rows(tensor_source(store, source_name, {shape[0], 1}, 0, stored), spans),
+            const std::uint64_t width = shape.size() > 1 ? shape[1] : 1;
+            source                    = transpose_source(
+                select_rows(tensor_source(store, source_name, {shape[0], width}, 0, stored), spans),
                 {0, 1}, shape);
         }
         add(name, shape, std::move(source), factory, {}, QType::BF16, {});
@@ -1030,7 +1054,36 @@ void text_block(Builder& builder, Model& model, const OJson& config, const std::
     builder.vector(p + "output_scale", s + "layer_scalar", {1}, QType::FP32);
 }
 
+void unified_vision(Builder& builder, const Checkpoint& store, const OJson& v) {
+    const auto h     = v["hidden_size"].get<std::uint64_t>();
+    const auto side  = v["patch_size"].get<std::uint64_t>() *
+                       v["pooling_kernel_size"].get<std::uint64_t>();
+    const auto table = v["position_embedding_size"].get<std::uint64_t>();
+    const auto width = 3 * side * side;
+    const std::string t = "model.vision_embedder.";
+    builder.vector_from("vision/patch_norm", store, t + "patch_ln1.weight", {width});
+    builder.vector_from("vision/patch_norm_bias", store, t + "patch_ln1.bias", {width});
+    builder.matrix_from("vision/patch_embedding", store, t + "patch_dense.weight", {h, width},
+                        {"vision/patch_input"});
+    builder.vector_from("vision/patch_embedding_bias", store, t + "patch_dense.bias", {h});
+    builder.vector_from("vision/embedding_norm", store, t + "patch_ln2.weight", {h});
+    builder.vector_from("vision/embedding_norm_bias", store, t + "patch_ln2.bias", {h});
+    // [table, 2, h], a column's and a row's position side by side: the x table, then the y table.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> rows;
+    for (std::uint64_t axis = 0; axis < 2; ++axis) {
+        for (std::uint64_t at = 0; at < table; ++at) { rows.emplace_back(2 * at + axis, 1); }
+    }
+    builder.vector_from("vision/position_table", store, t + "pos_embedding", {2 * table, h}, rows,
+                        {table, 2, h});
+    builder.vector_from("vision/position_norm", store, t + "pos_norm.weight", {h});
+    builder.vector_from("vision/position_norm_bias", store, t + "pos_norm.bias", {h});
+    builder.matrix_from("vision/projection", store, "model.embed_vision.embedding_projection.weight",
+                        {v["output_hidden_size"].get<std::uint64_t>(), h},
+                        {"vision/projection_input"});
+}
+
 void vision_tower(Builder& builder, const Checkpoint& store, const OJson& v) {
+    if (v["model_type"] == "gemma4_unified_vision") { return unified_vision(builder, store, v); }
     const auto h      = v["hidden_size"].get<std::uint64_t>();
     const auto heads  = v["num_attention_heads"].get<std::uint64_t>();
     const auto d      = v["head_dim"].get<std::uint64_t>();

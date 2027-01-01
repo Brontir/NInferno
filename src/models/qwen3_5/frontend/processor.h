@@ -82,6 +82,8 @@ struct PreprocessStats {
 
 struct ProcessorOptions {
     VisionStyle style              = VisionStyle::Qwen;
+    // Gemma4: the patches of a soft token as one raster of pixels x / 255, not each its own of 2x - 1.
+    bool merged_patches            = false;
     std::uint64_t image_min_pixels = 32ULL * 32ULL;
     std::uint64_t image_max_pixels = 1024ULL * 1024ULL;
     std::uint64_t video_min_pixels = 128ULL * 32ULL * 32ULL;

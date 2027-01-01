@@ -119,7 +119,10 @@ struct DrafterConfig {
 // The vision tower of a 31B / 26B-A4B artifact (its "vision" component; modeling_gemma4.py
 // Gemma4VisionModel): a ViT over 16-px patches with a learned 2-D position table and an axial 2-D
 // rope, pooled k x k into soft tokens and projected to the text width.
+// Or the 12B's (Gemma4UnifiedVisionEmbedder), which has no blocks: k x k patches are one raster of
+// pixels in [0, 1], and a norm, a projection, a norm, a position and a norm make them a soft token.
 struct VisionConfig {
+    bool unified                   = false; // the 12B's; layers, heads and the rope are 0
     std::int32_t hidden_size       = 0; // 1152
     std::int32_t layers            = 0; // 27
     std::int32_t heads             = 0; // 16
@@ -136,7 +139,11 @@ struct VisionConfig {
     std::int32_t eoi_token         = 0; // <image|>
     std::int32_t image_token       = 0; // <|image|>, one per soft token
 
-    [[nodiscard]] std::int32_t patch_width() const noexcept { return 3 * patch_size * patch_size; }
+    // Values the patch embedding reads at once.
+    [[nodiscard]] std::int32_t patch_width() const noexcept {
+        const std::int32_t side = unified ? patch_size * pooling : patch_size;
+        return 3 * side * side;
+    }
 };
 
 [[nodiscard]] VisionConfig parse_vision_config(const artifact::Json& config);

@@ -139,26 +139,32 @@ Config parse_config(const artifact::Json& c) {
 }
 
 VisionConfig parse_vision_config(const artifact::Json& c) {
-    if (c.value("model_type", std::string()) != "gemma4_vision") {
-        throw std::invalid_argument("gemma4 vision config: model_type must be gemma4_vision");
-    }
+    const std::string type = c.value("model_type", std::string());
     VisionConfig out;
-    out.hidden_size       = json_dimension_i32(c, "hidden_size");
-    out.layers            = json_dimension_i32(c, "num_hidden_layers");
-    out.heads             = json_dimension_i32(c, "num_attention_heads");
-    out.head_dim          = json_dimension_i32(c, "head_dim");
-    out.intermediate_size = json_dimension_i32(c, "intermediate_size");
+    out.unified = type == "gemma4_unified_vision";
+    if (!out.unified && type != "gemma4_vision") {
+        throw std::invalid_argument(
+            "gemma4 vision config: model_type must be gemma4_vision or gemma4_unified_vision");
+    }
+    out.hidden_size = json_dimension_i32(c, "hidden_size");
+    if (!out.unified) {
+        out.layers            = json_dimension_i32(c, "num_hidden_layers");
+        out.heads             = json_dimension_i32(c, "num_attention_heads");
+        out.head_dim          = json_dimension_i32(c, "head_dim");
+        out.intermediate_size = json_dimension_i32(c, "intermediate_size");
+        out.rope_theta        = positive_real(c, "rope_theta");
+    }
     out.patch_size        = json_dimension_i32(c, "patch_size");
     out.pooling           = json_dimension_i32(c, "pooling_kernel_size");
     out.table_size        = json_dimension_i32(c, "position_embedding_size");
     out.default_tokens    = json_dimension_i32(c, "default_output_length");
     out.output_hidden     = json_dimension_i32(c, "output_hidden_size");
-    out.rope_theta        = positive_real(c, "rope_theta");
     out.rms_norm_eps      = positive_real(c, "rms_norm_eps");
     out.boi_token         = json_dimension_i32(c, "boi_token_id");
     out.eoi_token         = json_dimension_i32(c, "eoi_token_id");
     out.image_token       = json_dimension_i32(c, "image_token_id");
-    if (out.heads * out.head_dim != out.hidden_size || out.head_dim % 4 != 0) {
+    if (!out.unified &&
+        (out.heads * out.head_dim != out.hidden_size || out.head_dim % 4 != 0)) {
         throw std::invalid_argument("gemma4 vision config: head geometry is not an axial 2-D rope's");
     }
     return out;

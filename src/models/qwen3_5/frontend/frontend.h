@@ -54,6 +54,7 @@ struct FrontendOptions {
     bool vision_component                  = true;
     // The prompt layout of the model's Vision encoder (prepared_prompt.h).
     VisionStyle vision_style               = VisionStyle::Qwen;
+    bool vision_merged_patches             = false; // fi::ProcessorOptions::merged_patches
     std::uint32_t max_context              = 2'048;
     std::size_t media_cache_bytes          = kDefaultMediaCacheBytes;
     std::size_t media_live_bytes           = kDefaultMediaLiveBytes;
