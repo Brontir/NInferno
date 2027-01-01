@@ -22,7 +22,8 @@ template <class ActivationGeometry, int Threads = 256>
 __global__ __launch_bounds__(Threads,
                              2) void fp8_a8_quantize_kernel(const __nv_bfloat16* __restrict__ input,
                                                             std::uint8_t* __restrict__ codes,
-                                                            float* __restrict__ scales) {
+                                                            float* __restrict__ scales,
+                                                            const float* reach) {
     static_assert((ActivationGeometry::kInputRows % (Threads * 2)) == 0);
     constexpr int pairs_per_token  = ActivationGeometry::kInputRows / 2;
     constexpr int pairs_per_thread = pairs_per_token / Threads;
@@ -54,7 +55,7 @@ __global__ __launch_bounds__(Threads,
     if (warp == 0) {
         maximum = lane < warps ? warp_maxima[lane] : 0.0F;
         maximum = warp_max(maximum);
-        if (lane == 0) { token_scale = maximum > 0.0F ? maximum / kFp8LargestCode : 0.0F; }
+        if (lane == 0) { token_scale = maximum > 0.0F ? maximum / fp8_largest_code(reach) : 0.0F; }
     }
     __syncthreads();
 
@@ -76,7 +77,8 @@ template <class ActivationGeometry, int Threads>
 __global__ __launch_bounds__(Threads,
                              2) void fp8_a8_pack_row(const __nv_bfloat16* __restrict__ input,
                                                      std::uint8_t* __restrict__ codes,
-                                                     float* __restrict__ scales) {
+                                                     float* __restrict__ scales,
+                                                     const float* reach) {
     constexpr int k = ActivationGeometry::kInputRows;
     static_assert(k % (Threads * 4) == 0 && Threads % 32 == 0 && Threads <= 1024);
     constexpr int items = k / (Threads * 4);
@@ -112,7 +114,7 @@ __global__ __launch_bounds__(Threads,
     if (lane == 0) maxima[tid >> 5] = maximum;
     __syncthreads();
     const float token_max = __uint_as_float(reduce(lane < warps ? maxima[lane] : 0U));
-    const float scale     = token_max > 0.0F ? token_max / kFp8LargestCode : 0.0F;
+    const float scale     = token_max > 0.0F ? token_max / fp8_largest_code(reach) : 0.0F;
     const float inv       = scale > 0.0F ? 1.0F / scale : 0.0F;
     const auto encode     = [&](unsigned bits) {
         const auto v = bf16x2_bits_to_float2(bits);
@@ -136,14 +138,14 @@ bool compact_fp8_pack(const void* input, const void* codes, std::int64_t tokens,
 }
 
 template <class ActivationGeometry>
-void launch_quantize_exact(const Tensor& x, Fp8A8Workspace workspace, cudaStream_t stream) {
+void launch_quantize_exact(const Tensor& x, const Weight& weight, Fp8A8Workspace workspace, cudaStream_t stream) {
     constexpr int kThreads = 256;
     if (compact_fp8_pack(x.data, workspace.codes, x.ne[1], ActivationGeometry::kInputRows)) {
         fp8_a8_pack_row<ActivationGeometry, kThreads><<<x.ne[1], kThreads, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(x.data), workspace.codes, workspace.scales);
+            static_cast<const __nv_bfloat16*>(x.data), workspace.codes, workspace.scales, weight.peak);
     } else {
         fp8_a8_quantize_kernel<ActivationGeometry, kThreads><<<x.ne[1], kThreads, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(x.data), workspace.codes, workspace.scales);
+            static_cast<const __nv_bfloat16*>(x.data), workspace.codes, workspace.scales, weight.peak);
     }
     CUDA_CHECK(cudaGetLastError());
 }
@@ -157,13 +159,13 @@ void launch_fp8_a8_quantize(const Tensor& x, const Weight& weight, Fp8A8Workspac
     }
     switch (weight.k) {
     case Fp8Activation5120Geometry::kInputRows:
-        launch_quantize_exact<Fp8Activation5120Geometry>(x, workspace, stream);
+        launch_quantize_exact<Fp8Activation5120Geometry>(x, weight, workspace, stream);
         return;
     case Fp8Activation6144Geometry::kInputRows:
-        launch_quantize_exact<Fp8Activation6144Geometry>(x, workspace, stream);
+        launch_quantize_exact<Fp8Activation6144Geometry>(x, weight, workspace, stream);
         return;
     case Fp8Activation17408Geometry::kInputRows:
-        launch_quantize_exact<Fp8Activation17408Geometry>(x, workspace, stream);
+        launch_quantize_exact<Fp8Activation17408Geometry>(x, weight, workspace, stream);
         return;
     default:
         throw std::invalid_argument("fp8 A8 quantize: unsupported K");

@@ -2,6 +2,7 @@
 
 #include "core/tensor.h"
 #include "core/weight.h"
+#include "core/weight_peak.h"
 #include "ops/linear/fp8/fp8_a8_plan.h"
 #include <cuda_bf16.h>
 #include <stdexcept>
@@ -27,11 +28,16 @@ inline constexpr int kFp8HalfSteps = 4;
 inline constexpr int kFp8HalfSteps = 0;
 #endif
 
-// The code of a token's largest activation. With FP16 sums no row of weight codes, 448 at most, can
-// take the sum past FP16's 65,504. An activation then keeps E4M3's three bits down to 1/72 of the
-// largest, and a step of 1/576 below.
-inline constexpr float kFp8LargestCode = kFp8HalfSteps == 0 ? 448.0F : 4.5F / kFp8HalfSteps;
-static_assert(kFp8HalfSteps == 0 || 448.0F * 32 * kFp8HalfSteps * kFp8LargestCode <= 65504.0F);
+// The code of a token's largest activation. Where the tiles sum in FP16 no sum may pass that
+// format's 65,504: `reach` is the largest sum of 128 of the matrix's codes (Weight::peak), and null
+// stands for the largest there can be. Down to a code E4M3 has, so no activation rounds up past it.
+__device__ __forceinline__ float fp8_largest_code(const float* reach) {
+    if constexpr (kFp8HalfSteps == 0) return 448.0F;
+    constexpr int kValues = 32 * kFp8HalfSteps;
+    static_assert(kFp8HalfSteps == 0 || kValues == kWeightReachValues);
+    const float code = fminf(448.0F, 65504.0F / fmaxf(reach ? *reach : 448.0F * kValues, 1.0F));
+    return __uint_as_float(__float_as_uint(code) & 0xfff00000U);
+}
 
 // A row's multiplier as FP32, exact from either word.
 __device__ __forceinline__ float fp8_row_scale(__nv_bfloat16 scale) {

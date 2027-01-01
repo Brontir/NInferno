@@ -263,7 +263,13 @@ WeightGeometry weight_geometry(QType format, QuantLayout layout,
 }
 
 bool weight_has_peak(const WeightGeometry& geometry) noexcept {
-    return geometry.format == QType::BF16 && geometry.shape.size() == 2;
+    if (geometry.shape.size() != 2) return false;
+#if defined(NINFERNO_BUILD_ARCH) && NINFERNO_BUILD_ARCH == 89
+    if (geometry.format == QType::FP8_E4M3FN_ROW_BF16 ||
+        geometry.format == QType::FP8_E4M3FN_ROW_F32)
+        return true;
+#endif
+    return geometry.format == QType::BF16;
 }
 
 WeightParent described_weight_parent(WeightGeometry geometry, std::uintptr_t index) {
