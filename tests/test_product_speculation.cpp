@@ -226,6 +226,26 @@ int main() {
                               "MTP alone: thinking " + q.thinking.config.label() +
                                   ", the table derived again: " + sp::load_label(q.load));
         }
+        // (i') The depth the loads of a start for eight chose (depths_over_loads) is chosen so
+        // again: mtp:2 leads mtp:3 by a hair at one request and loses a seventh at eight.
+        for (const std::uint32_t streams : {1U, 8U}) {
+            sp::Profile p;
+            p.measurements = measured({{"mtp:2", {0.4, 0.4, 0.4, 0.4}},
+                                       {"mtp:3", {0.401, 0.401, 0.401, 0.401}},
+                                       {"dflash:7", {0.3, 0.3, 0.3, 0.3}}});
+            sp::select(p, {.served = sp::engine_support("qwen3_5_text")});
+            p.joint_scale = {{"mtp:2", {{2, 0.9}, {4, 0.7}, {8, 0.6}}},
+                             {"mtp:3", {{2, 0.9}, {4, 0.8}, {8, 0.7}}},
+                             {"dflash:7", {{2, 0.9}, {4, 0.9}, {8, 0.9}}}};
+            (void)sp::depths_over_loads(p, streams, sp::engine_support("qwen3_5_text"));
+            p.load       = sp::facts_load(p);
+            p.load_basis = "facts";
+            const auto mtp =
+                ninferno::product::subject_of_mode(subject_of(p, "qwen3_5_text"), sp::Mode::Mtp);
+            const std::string label = mtp.resolved->profile.overall.config.label();
+            failures += check(label == (streams == 8 ? "mtp:3" : "mtp:2"),
+                              "MTP alone in a start for " + std::to_string(streams) + ": " + label);
+        }
         // (ii) Another mode than the profile's own choice: Gemma 4's Engine runs MTP only, so a
         // profile choosing dflash:7 serves mtp:3; its table (from the served choice, 2:3,3:0)
         // stays derived when MTP is chosen, not the flat 2:0 of a table measured with another

@@ -621,7 +621,7 @@ double price_rmma(const Card& c, const Settings& s, const KernelFacts& r, double
 //
 // Fitted: the two below, over the fastest schedule of each raced call at 1 to 32 columns, eight
 // boards (RTX 2080 Ti, 3060, 3090, 4070 Ti, 4070 Ti SUPER, 4090, 5070 Ti, 5090), Q4, BF16 and
-// ggml's Q4_K, Q5_K, Q6_K, IQ2_XXS and IQ3_XXS (DECISIONS @@N). The rest are facts of the board and
+// ggml's Q4_K, Q5_K, Q6_K, IQ2_XXS and IQ3_XXS (DECISIONS 450). The rest are facts of the board and
 // of the kernel.
 constexpr double kRowCycleNs = 42.0; // a DRAM bank's time for one opening of a row
 constexpr double kRowMerge   = 0.5;  // a row's other pieces read at one opening, by the free banks
@@ -629,7 +629,7 @@ constexpr double kRowMerge   = 0.5;  // a row's other pieces read at one opening
 // What a call takes beside an empty kernel's launch and the law of its family, raced as a round
 // runs it, behind what pushes its code and its weight out of the caches: the same from 2 to 50 MB
 // of weight. An RTX 40 takes about 1 us at 6 MB and less and nothing above, an RTX 50 none: no rows
-// (DECISIONS @@N).
+// (DECISIONS 450).
 struct CallStart {
     int cc;
     double r8_ns, rmma_ns;
