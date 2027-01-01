@@ -110,6 +110,7 @@ struct Gemma4Group {
             return runtime;
         }
     }
+
     __device__ __forceinline__ int token(int row) const {
         if constexpr (Geo::Pow2) {
             return row >> Geo::GLog2;
@@ -118,6 +119,7 @@ struct Gemma4Group {
             return (row >= 0 ? row : row - (g - 1)) / g;
         }
     }
+
     __device__ __forceinline__ int member(int row) const {
         if constexpr (Geo::Pow2) {
             return row & (Geo::G - 1);
@@ -176,8 +178,9 @@ inline constexpr bool kGemma4Fp8Hardware = gemma4_arch_facts(kGemma4BuildArch).f
 // through a per-warp scratch, and the output converts once, through the freed K/V planes. A head
 // of one warp column (D = 64, gpt-oss; D = 128) has no exchange: each warp scatters its scores into
 // its own scratch instead, and converts its output there when the planes are too small (gpt-oss's
-// 32-key sliding tile; D = 128 at any tile). The FP32-FMA form held gpt-oss-20b's attention at 1365 ms of a 7.6K-token
-// prefill's 3240 on the GV100 (llama.cpp's f16 flash attention: about 135 ms a request).
+// 32-key sliding tile; D = 128 at any tile). The FP32-FMA form held gpt-oss-20b's attention at 1365
+// ms of a 7.6K-token prefill's 3240 on the GV100 (llama.cpp's f16 flash attention: about 135 ms a
+// request).
 inline constexpr bool kGemma4VoltaHmma = gemma4_arch_facts(kGemma4BuildArch).volta_hmma;
 
 // One tile of geometry Geo, WR warp rows and Bc keys, as the build of architecture `Arch` compiles
@@ -186,9 +189,9 @@ template <class Geo, int WR, int Bc, bool Fp8 = false, int Arch = kGemma4BuildAr
           bool Compact = false>
 struct Gemma4Tile {
     static constexpr Gemma4ArchFacts ArchFacts = gemma4_arch_facts(Arch);
-    static constexpr int Warps      = WR * Geo::WC;
-    static constexpr int Threads    = Warps * 32;
-    static constexpr int Br         = 16 * WR;
+    static constexpr int Warps                 = WR * Geo::WC;
+    static constexpr int Threads               = Warps * 32;
+    static constexpr int Br                    = 16 * WR;
     // FP8 rows at D = 512 reach both MMAs straight from their codes (the kernel's KDirect and
     // VDirect): the tile holds the codes alone, half the bytes of a BF16 tile.
     // With a single warp row the D256 partial uses both direct readers.
@@ -201,7 +204,7 @@ struct Gemma4Tile {
         Bc * Geo::D * (CodesOnly ? 1 : 2) + SkewBytes;             // one K or V tile
     static constexpr int CodeOffset = CodesOnly ? 0 : Bc * Geo::D; // FP8 codes in a plane
     // Slice-partial score exchange; a 128-wide head (one warp column) needs none.
-    static constexpr int RedBytes   = Geo::Parts > 1 ? WR * Geo::Parts * (Bc / 8) * 32 * 16 : 0;
+    static constexpr int RedBytes   = Geo::Parts > 1 ? WR* Geo::Parts*(Bc / 8) * 32 * 16 : 0;
     static constexpr int ScaleBytes = Fp8 ? 2 * Bc * 4 : 0; // FP32 row scales of K and V
     // Where Volta's output conversion goes: the two planes when they hold every warp's 16 x Slice
     // FP32 accumulators, else each warp's scratch (a head of one warp column only).
@@ -216,7 +219,8 @@ struct Gemma4Tile {
     static constexpr int VoltaOutBytes   = Volta && !VoltaPlanes ? 16 * Geo::Slice * 4 : 0;
     static constexpr int VoltaWarpBytes =
         Volta ? (VoltaPartBytes > VoltaOutBytes ? VoltaPartBytes : VoltaOutBytes) : 0;
-    static constexpr int SmemBytes  = 2 * PlaneBytes + RedBytes + ScaleBytes + Warps * VoltaWarpBytes;
+    static constexpr int SmemBytes =
+        2 * PlaneBytes + RedBytes + ScaleBytes + Warps * VoltaWarpBytes;
     static_assert(Bc % 16 == 0 && (Bc * Geo::D / 8) % Threads == 0);
     // A tile of more threads than chunks of codes leaves the threads past them idle.
     static_assert(!Fp8 || (Bc * Geo::D / 16) % Threads == 0 || Bc * Geo::D / 16 < Threads);
@@ -407,6 +411,9 @@ __device__ __forceinline__ void gemma4_prompt_halves(uint2& a, uint2& b, uint2& 
 // the state hand-off) costs about two tiles, and 16-tile spans lost 13-16 % at base 0 (RTX
 // 5090, 26B/31B T=1024..2048, where the plain launch's triangle balanced itself).
 inline constexpr int kGemma4ChainMinTiles = 64;
+// Of the tall tile of 64 keys and 256 rows (fp16_prompt.cu). RTX 5090, gpt-oss, 768 tokens after
+// 4,096, us: spans of 64 tiles 409, of 32 335, of 16 304; 2,048 after 4,096: 804, 826, 861.
+inline constexpr int kGemma4TallChainMinTiles = 32;
 
 // thin_decode.cu compiles the kernel a second time, under a name and a register bound of its own,
 // side_decode.cu the D = 128 decode tiles, with the columns beside the chain, and fp16_prompt.cu
@@ -445,14 +452,14 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     constexpr int Threads    = Tile::Threads;
     constexpr int Br         = Tile::Br;
     constexpr int KS         = Geo::Slice / 16; // QK contraction steps over the slice
-    constexpr int QKN        = Bc / 8;            // score n-tiles
-    constexpr int PVK        = Bc / 16;           // PV contraction steps over keys
+    constexpr int QKN        = Bc / 8;          // score n-tiles
+    constexpr int PVK        = Bc / 16;         // PV contraction steps over keys
     constexpr int PVN        = Geo::Slice / 8;  // output n-tiles of the slice
     constexpr int RowBytes   = D * 2;
     constexpr int RowChunks  = D / 8;
     constexpr int StageIters = Bc * RowChunks / Threads;
     constexpr int CodeChunks = D / 16; // 16-byte code chunks of an FP8 row
-    constexpr int CodeIters                  = Fp8 ? div_up(Bc * CodeChunks, Threads) : 1;
+    constexpr int CodeIters  = Fp8 ? div_up(Bc * CodeChunks, Threads) : 1;
     [[maybe_unused]] constexpr bool CodeIdle = Fp8 && Bc * CodeChunks < Threads;
     // FP8 K reaches the score MMA straight from its codes (score_tile) at D >= 256: every row warp
     // widens its own copy there, which the wide rows pay for (RTX 5090, T=2048 at 32K: 26B full
@@ -475,7 +482,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
 #if defined(__CUDA_ARCH__)
     static_assert(!Volta || NINFERNO_HMMA884, "the Volta route compiles only where m8n8k4 does");
 #endif
-    const float NegInf       = -CUDART_INF_F;
+    const float NegInf = -CUDART_INF_F;
     // Rows staged in FP16, and the products of a tile summed in it (fp16_prompt.cu).
 #if defined(NINFERNO_GEMMA4_FP16_SUMS)
     constexpr bool Sum16 = true;
@@ -505,9 +512,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     // == 1) its scores in the exchange layout; or its output where the planes are too small.
     [[maybe_unused]] const int vq = (lane >> 2) & 3;
     [[maybe_unused]] const int vj = (lane & 3) + 4 * (lane >> 4);
-    [[maybe_unused]] __half* const vp = reinterpret_cast<__half*>(
-        gemma4_smem + 2 * Tile::PlaneBytes + Tile::RedBytes + Tile::ScaleBytes +
-        warp * Tile::VoltaWarpBytes);
+    [[maybe_unused]] __half* const vp =
+        reinterpret_cast<__half*>(gemma4_smem + 2 * Tile::PlaneBytes + Tile::RedBytes +
+                                  Tile::ScaleBytes + warp * Tile::VoltaWarpBytes);
     [[maybe_unused]] float* const valpha = reinterpret_cast<float*>(vp + 16 * Bc);
     // A head without an exchange: this warp's scores, as `red` would hold them (part 0).
     [[maybe_unused]] float4* const vs = reinterpret_cast<float4*>(valpha + 16);
@@ -518,10 +525,10 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     if constexpr (Partial) {
         if (tid == 0) pdl::trigger_dependents();
     }
-    const int wr   = warp / WC;
-    const int wc   = warp - wr * WC;
-    const int gid  = lane >> 2;
-    const int tig  = lane & 3;
+    const int wr  = warp / WC;
+    const int wc  = warp - wr * WC;
+    const int gid = lane >> 2;
+    const int tig = lane & 3;
 
     const Gemma4Group<Geo> group{args.q_heads / args.kv_heads};
     const int G          = group.size();
@@ -552,8 +559,9 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
             // keys).
             const int last_tiles = div_up(gemma4_call_end(row_.positions, tokens), Bc);
             const int per_span   = args.chain_blocks * args.kv_heads;
-            chain_tiles          = max(kGemma4ChainMinTiles, div_up(last_tiles, args.chain_spans));
-            span                 = unit / per_span;
+            chain_tiles          = max(Sum16 ? kGemma4TallChainMinTiles : kGemma4ChainMinTiles,
+                              div_up(last_tiles, args.chain_spans));
+            span = unit / per_span;
             if (span >= div_up(last_tiles, chain_tiles)) { break; }
             chain_block = unit - span * per_span;
         }
@@ -602,980 +610,1014 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
         // fragments of 4 dims (two f16x2 each).
         [[maybe_unused]] unsigned qv[KS][4][2];
         if constexpr (Volta) {
-            const int row    = row_base + wr * 16 + 8 * (vq & 1) + vj;
-            const bool valid = row >= 0 && row < row_end;
-            const __nv_bfloat16* src =
-                row_.q +
-                (static_cast<std::int64_t>(group.token(row)) * args.q_heads + kv_head * G +
-                 group.member(row)) * D +
-                wc * Geo::Slice;
+            const int row            = row_base + wr * 16 + 8 * (vq & 1) + vj;
+            const bool valid         = row >= 0 && row < row_end;
+            const __nv_bfloat16* src = row_.q +
+                                       (static_cast<std::int64_t>(group.token(row)) * args.q_heads +
+                                        kv_head * G + group.member(row)) *
+                                           D +
+                                       wc * Geo::Slice;
 #pragma unroll
             for (int ks = 0; ks < KS; ++ks) {
 #pragma unroll
                 for (int kk = 0; kk < 4; ++kk) {
-                    const uint2 v = valid ? __ldg(reinterpret_cast<const uint2*>(src + ks * 16 + kk * 4))
-                                          : make_uint2(0u, 0u);
+                    const uint2 v =
+                        valid ? __ldg(reinterpret_cast<const uint2*>(src + ks * 16 + kk * 4))
+                              : make_uint2(0u, 0u);
                     qv[ks][kk][0] = bf16x2_to_f16x2(v.x);
                     qv[ks][kk][1] = bf16x2_to_f16x2(v.y);
                 }
             }
         }
 #pragma unroll
-    for (int r = 0; r < 2 && !Volta; ++r) {
-        const int row            = row_base + wr * 16 + gid + 8 * r;
-        const bool valid         = row >= 0 && row < row_end;
-        const int token          = group.token(row);
-        const int head           = kv_head * G + group.member(row);
-        // Direct FP8 K tiles at D >= 256 reach the MMA as each lane's four consecutive head dims 4
-        // * tig .. + 3 of a 16-dim step (one 32-bit word of codes), so the contraction runs over
-        // the step's dims in the order (4t, 4t+1 | 4t+2, 4t+3) instead of (2t, 2t+1 | 2t+8, 2t+9):
-        // Q takes the same order, and every product of the dot product is the same.
-        const __nv_bfloat16* src = row_.q +
-                                   (static_cast<std::int64_t>(token) * args.q_heads + head) * D +
-                                   wc * Geo::Slice + (KDirect && D >= 256 ? 4 : 2) * tig;
-        constexpr int kHi = KDirect && D >= 256 ? 2 : 8;
+        for (int r = 0; r < 2 && !Volta; ++r) {
+            const int row    = row_base + wr * 16 + gid + 8 * r;
+            const bool valid = row >= 0 && row < row_end;
+            const int token  = group.token(row);
+            const int head   = kv_head * G + group.member(row);
+            // Direct FP8 K tiles at D >= 256 reach the MMA as each lane's four consecutive head
+            // dims 4
+            // * tig .. + 3 of a 16-dim step (one 32-bit word of codes), so the contraction runs
+            // over the step's dims in the order (4t, 4t+1 | 4t+2, 4t+3) instead of (2t, 2t+1 |
+            // 2t+8, 2t+9): Q takes the same order, and every product of the dot product is the
+            // same.
+            const __nv_bfloat16* src =
+                row_.q + (static_cast<std::int64_t>(token) * args.q_heads + head) * D +
+                wc * Geo::Slice + (KDirect && D >= 256 ? 4 : 2) * tig;
+            constexpr int kHi = KDirect && D >= 256 ? 2 : 8;
 #pragma unroll
-        for (int ks = 0; ks < KS; ++ks) {
-            qf[ks][r] =
-                a_fragment(valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16)) : 0u);
-            qf[ks][2 + r] = a_fragment(
-                valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16 + kHi)) : 0u);
+            for (int ks = 0; ks < KS; ++ks) {
+                qf[ks][r] = a_fragment(
+                    valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16)) : 0u);
+                qf[ks][2 + r] = a_fragment(
+                    valid ? __ldg(reinterpret_cast<const unsigned*>(src + ks * 16 + kHi)) : 0u);
+            }
         }
-    }
 
-    // Under the Block mask every row's last visible key is the call's last position (its oldest
-    // is still its own window's); otherwise it is the row's own position.
-    const bool block  = args.block != 0;
-    // A padding column (positions repeating the last real one) is the last real column again.
-    const int p0      = row_.positions[0];
-    const int p_call  = gemma4_call_end(row_.positions, tokens) - 1;
-    const int t_first = group.token(row_base);
-    const int t_last  = min(tokens - 1, group.token(row_base + block_rows - 1));
-    // A row slice of padding columns only starts at p_call, not past it. Columns beside the chain
-    // may stand anywhere along it.
-    int range_lo = window > 0
-                       ? max(0, min(p0 + (Beside && row_.places != nullptr ? 0 : t_first), p_call) -
+        // Under the Block mask every row's last visible key is the call's last position (its oldest
+        // is still its own window's); otherwise it is the row's own position.
+        const bool block = args.block != 0;
+        // A padding column (positions repeating the last real one) is the last real column again.
+        const int p0      = row_.positions[0];
+        const int p_call  = gemma4_call_end(row_.positions, tokens) - 1;
+        const int t_first = group.token(row_base);
+        const int t_last  = min(tokens - 1, group.token(row_base + block_rows - 1));
+        // A row slice of padding columns only starts at p_call, not past it. Columns beside the
+        // chain may stand anywhere along it.
+        int range_lo =
+            window > 0 ? max(0, min(p0 + (Beside && row_.places != nullptr ? 0 : t_first), p_call) -
                                     window + 1)
                        : 0;
-    int range_hi = block ? p_call + 1 : min(p0 + t_last, p_call) + 1;
-    if constexpr (Partial) {
-        int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
-        gemma4_union_range(row_.positions, tokens, window, lo, hi);
-        gemma4_split_range(lo, hi, args.splits, Bc, split, begin, end, active);
-        if (split >= active) { return; }
-        range_lo = max(range_lo, begin);
-        range_hi = min(range_hi, end);
-    }
-    // Key tiles are folded from range_lo in steps of Bc, and folding a tile in which a row sees no
-    // key is not an exact no-op (its rescale factor exp2(m*s - round(m*s)) may round above 1). A
-    // row block of Br / G tokens that is not a power of two, or wider than a tile (group 1 at
-    // D <= 128), can cross a tile boundary, so a call ending inside the block would fold fewer
-    // tiles than one running through it. Such blocks span their tiles to the block's last token
-    // whatever the call; the keys past the call are zero-filled (range_hi) and masked. On a sliding
-    // layer range_lo is B - window + 1 for a block starting at B, so a tile boundary falls between
-    // the block's first and second token whatever the block's width: a call ending on a block's
-    // first token (a decode step, or a prefill call ending one token into the block) folded one
-    // tile fewer than a call running through it. Sliding blocks span their tiles too.
-    constexpr bool kWideBlock = Geo::Pow2 && (Br >> Geo::GLog2) > Bc;
-    constexpr bool kSpanBlock = !Partial && (!Geo::Pow2 || kWideBlock);
-    int tile_hi               = range_hi;
-    if (!Partial && !block && (kSpanBlock || window > 0)) {
-        tile_hi = p0 + group.token(row_base + block_rows - 1) + 1;
-    }
-    const int n_tiles = tile_hi > range_lo ? div_up(tile_hi - range_lo, Bc) : 0;
-    int t0            = 0; // the key tiles this unit folds
-    int t1            = n_tiles;
-    if constexpr (Chain) {
-        t0 = span * chain_tiles;
-        t1 = min(n_tiles, t0 + chain_tiles);
-        if (t0 >= t1) { continue; } // past this row block's keys
-    }
-    // A partial first block (a call that starts off the row grid) reaches back past the oldest key
-    // the call may see. Those rows are masked for every live row and may be dead in the ring, so
-    // they are zero-filled like the rows past range_hi. They are fewer than Br / G, which is at most
-    // Bc except for a wide block (group 1 at D <= 128, or at D = 256 on Turing's 16-key tile),
-    // whose second tile may hold some too.
-    const int first_dead =
-        Partial || window == 0 ? 0 : max(0, max(0, p0 - window + 1) - range_lo);
-
-    // Each row's visible keys, intersected with the CTA's key range.
-    Gemma4VisibleKeys<Beside> sees[2];
-#pragma unroll
-    for (int r = 0; r < 2; ++r) {
-        const int row = row_base + wr * 16 + gid + 8 * r;
-        if constexpr (Beside) {
-            const bool live = row >= 0 && row < row_end;
-            // Dead rows index no column.
-            sees[r] =
-                gemma4_visible_keys(row_, live ? group.token(row) : 0, p0, p_call, window, block);
-            sees[r].lo  = live ? max(range_lo, sees[r].lo) : 1;
-            sees[r].hi  = live ? min(range_hi - 1, sees[r].hi) : 0;
-            sees[r].own = live && sees[r].own < range_hi ? sees[r].own : -1;
-        } else {
-            const int p     = min(p0 + group.token(row), p_call);
-            const bool live = row >= 0 && row < row_end;
-            sees[r].lo      = live ? max(range_lo, window > 0 ? p - window + 1 : 0) : 1;
-            sees[r].hi      = live ? min(range_hi - 1, block ? p_call : p) : 0;
+        int range_hi = block ? p_call + 1 : min(p0 + t_last, p_call) + 1;
+        if constexpr (Partial) {
+            int lo = 0, hi = 0, begin = 0, end = 0, active = 0;
+            gemma4_union_range(row_.positions, tokens, window, lo, hi);
+            gemma4_split_range(lo, hi, args.splits, Bc, split, begin, end, active);
+            if (split >= active) { return; }
+            range_lo = max(range_lo, begin);
+            range_hi = min(range_hi, end);
         }
-    }
+        // Key tiles are folded from range_lo in steps of Bc, and folding a tile in which a row sees
+        // no key is not an exact no-op (its rescale factor exp2(m*s - round(m*s)) may round above
+        // 1). A row block of Br / G tokens that is not a power of two, or wider than a tile (group
+        // 1 at D <= 128), can cross a tile boundary, so a call ending inside the block would fold
+        // fewer tiles than one running through it. Such blocks span their tiles to the block's last
+        // token whatever the call; the keys past the call are zero-filled (range_hi) and masked. On
+        // a sliding layer range_lo is B - window + 1 for a block starting at B, so a tile boundary
+        // falls between the block's first and second token whatever the block's width: a call
+        // ending on a block's first token (a decode step, or a prefill call ending one token into
+        // the block) folded one tile fewer than a call running through it. Sliding blocks span
+        // their tiles too.
+        constexpr bool kWideBlock = Geo::Pow2 && (Br >> Geo::GLog2) > Bc;
+        constexpr bool kSpanBlock = !Partial && (!Geo::Pow2 || kWideBlock);
+        int tile_hi               = range_hi;
+        if (!Partial && !block && (kSpanBlock || window > 0)) {
+            tile_hi = p0 + group.token(row_base + block_rows - 1) + 1;
+        }
+        const int n_tiles = tile_hi > range_lo ? div_up(tile_hi - range_lo, Bc) : 0;
+        int t0            = 0; // the key tiles this unit folds
+        int t1            = n_tiles;
+        if constexpr (Chain) {
+            t0 = span * chain_tiles;
+            t1 = min(n_tiles, t0 + chain_tiles);
+            if (t0 >= t1) { continue; } // past this row block's keys
+        }
+        // A partial first block (a call that starts off the row grid) reaches back past the oldest
+        // key the call may see. Those rows are masked for every live row and may be dead in the
+        // ring, so they are zero-filled like the rows past range_hi. They are fewer than Br / G,
+        // which is at most Bc except for a wide block (group 1 at D <= 128, or at D = 256 on
+        // Turing's 16-key tile), whose second tile may hold some too.
+        const int first_dead =
+            Partial || window == 0 ? 0 : max(0, max(0, p0 - window + 1) - range_lo);
 
-    const int binding        = detail::gemma4_kv_binding(args.kv, row_.batch_row);
-    const std::int64_t plane = detail::gemma4_kv_plane_offset(args.kv, binding) +
-                               static_cast<std::int64_t>(kv_head) * capacity * D;
-    const std::int32_t* table = detail::gemma4_kv_table(args.kv, binding);
-
-    // Stage key rows [k0, k0 + Bc) of one plane. Slot storage reads slot (position % capacity): a
-    // tile never exceeds the capacity, so the ring wraps at most once inside it. A paged binding
-    // reads each row through its block table. Rows below dead_rows and from range_hi on are
-    // zero-filled. The tile's first slot (k0 % capacity) is taken once per stage: computed per row
-    // under the row's condition, the compiler kept one integer division per staged chunk (+35 %
-    // instructions in the prefill kernel, Gemma 4 26B prefill -6..-10 %, gate round 4, 905).
-    // The 16-byte chunk a K code chunk lands in (KDirect): the ldmatrix that reads eight keys'
-    // chunk c reads eight rows D bytes apart, so the chunk is XORed with the row.
-    [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
-    // NINFERNO-SPECIAL(arch:sm70, arch:sm75): Volta and Turing copy nothing to shared memory by
-    // themselves, and Volta's warps stood for a third of a prompt's call on the reads of the next
-    // tile (DECISIONS 361). So they ask for its chunks before they work on the tile in hand (stage:
-    // into `ahead`), and store them once every warp is done with the plane (land). A plane at a
-    // time: 32 registers a thread.
-    constexpr bool Ahead = (Volta || kStagedF16 || Sum16) && !Fp8;
-    [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
-    // Where the four values of a row lie that begin at a dim. Volta: the rows of a plane begin 8
-    // (K) or 32 bytes (V) further apart than they are long, so that the 16 rows a warp reads of the
-    // keys, and the four rows by four fours it reads of the values, lie in banks of their own, and
-    // each read's address is the lane's own plus a constant. The other tiles: DECISIONS 144's XOR.
-    [[maybe_unused]] constexpr int KeyRow   = D + (Ahead && Volta ? 4 : 0);
-    [[maybe_unused]] constexpr int ValueRow = D + (Ahead && Volta ? 16 : 0);
-    [[maybe_unused]] const auto at_key      = [](int row, int dim) {
-        return Ahead ? row * KeyRow + dim : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
-    };
-    [[maybe_unused]] const auto at_value = [](int row, int dim) {
-        return Ahead ? row * ValueRow + dim
-                     : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
-    };
-    [[maybe_unused]] const auto land = [&](bool value_plane) {
-        if constexpr (Ahead) {
-            __half* dst =
-                reinterpret_cast<__half*>(gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
+        // Each row's visible keys, intersected with the CTA's key range.
+        Gemma4VisibleKeys<Beside> sees[2];
 #pragma unroll
-            for (int i = 0; i < StageIters; ++i) {
-                const int chunk = tid + i * Threads;
-                const int row   = chunk / RowChunks;
-                const int col   = chunk - row * RowChunks;
-                const uint4 v   = ahead[i];
-                const uint2 a   = make_uint2(bf16x2_to_f16x2_rz(v.x), bf16x2_to_f16x2_rz(v.y));
-                const uint2 b   = make_uint2(bf16x2_to_f16x2_rz(v.z), bf16x2_to_f16x2_rz(v.w));
-                if constexpr (Volta) {
-                    if (value_plane) {
-                        store_vec(dst + row * ValueRow + col * 8, make_uint4(a.x, a.y, b.x, b.y));
-                    } else { // its rows begin at 8 bytes
-                        store_vec(dst + row * KeyRow + col * 8, a);
-                        store_vec(dst + row * KeyRow + col * 8 + 4, b);
-                    }
-                } else {
-                    store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
-                              make_uint4(a.x, a.y, b.x, b.y));
-                }
+        for (int r = 0; r < 2; ++r) {
+            const int row = row_base + wr * 16 + gid + 8 * r;
+            if constexpr (Beside) {
+                const bool live = row >= 0 && row < row_end;
+                // Dead rows index no column.
+                sees[r] = gemma4_visible_keys(row_, live ? group.token(row) : 0, p0, p_call, window,
+                                              block);
+                sees[r].lo  = live ? max(range_lo, sees[r].lo) : 1;
+                sees[r].hi  = live ? min(range_hi - 1, sees[r].hi) : 0;
+                sees[r].own = live && sees[r].own < range_hi ? sees[r].own : -1;
+            } else {
+                const int p     = min(p0 + group.token(row), p_call);
+                const bool live = row >= 0 && row < row_end;
+                sees[r].lo      = live ? max(range_lo, window > 0 ? p - window + 1 : 0) : 1;
+                sees[r].hi      = live ? min(range_hi - 1, block ? p_call : p) : 0;
             }
         }
-    };
-    const auto stage = [&](bool value_plane, int k0, int dead_rows) {
-        const int valid_rows = min(Bc, range_hi - k0);
-        // The tile's rows from this one on are the call's own, in their own storage.
-        const int own_from  = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
-        // A decode tile spans at most two pages. Resolve its two
-        // origins once, without indexing a page past the live end.
-        int slot0 = k0 % capacity, tail = 0;
-        constexpr int Page       = 1 << detail::kGemma4PageTokensLog2;
-        const int first          = Page - (k0 & (Page - 1));
-        constexpr bool TilePages = Partial && Bc <= Page;
-        if (TilePages && table != nullptr) {
-            slot0 = detail::gemma4_kv_page_slot(table, k0);
-            if (first < valid_rows) tail = detail::gemma4_kv_page_slot(table, k0 + first) - first;
-        }
-        const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
-        // Where a row lies: its slot there, as rows from the start of the KV head's plane.
-        const auto slot_of = [&](int row) {
-            if (table != nullptr && (Partial || row < own_from)) {
-                return TilePages ? row + (row < first ? slot0 : tail)
-                                                         : detail::gemma4_kv_page_slot(table, k0 + row);
-            }
-            const int rows = row >= own_from ? args.call_capacity : capacity;
-            const int slot = (row >= own_from ? own_slot0 : slot0) + row;
-            return slot >= rows ? slot - rows : slot;
+
+        const int binding        = detail::gemma4_kv_binding(args.kv, row_.batch_row);
+        const std::int64_t plane = detail::gemma4_kv_plane_offset(args.kv, binding) +
+                                   static_cast<std::int64_t>(kv_head) * capacity * D;
+        const std::int32_t* table = detail::gemma4_kv_table(args.kv, binding);
+
+        // Stage key rows [k0, k0 + Bc) of one plane. Slot storage reads slot (position % capacity):
+        // a tile never exceeds the capacity, so the ring wraps at most once inside it. A paged
+        // binding reads each row through its block table. Rows below dead_rows and from range_hi on
+        // are zero-filled. The tile's first slot (k0 % capacity) is taken once per stage: computed
+        // per row under the row's condition, the compiler kept one integer division per staged
+        // chunk (+35 % instructions in the prefill kernel, Gemma 4 26B prefill -6..-10 %, gate
+        // round 4, 905). The 16-byte chunk a K code chunk lands in (KDirect): the ldmatrix that
+        // reads eight keys' chunk c reads eight rows D bytes apart, so the chunk is XORed with the
+        // row.
+        [[maybe_unused]] const auto code_swizzle = [](int row, int col) { return col ^ (row & 7); };
+        // NINFERNO-SPECIAL(arch:sm70, arch:sm75): Volta and Turing copy nothing to shared memory by
+        // themselves, and Volta's warps stood for a third of a prompt's call on the reads of the
+        // next tile (DECISIONS 361). So they ask for its chunks before they work on the tile in
+        // hand (stage: into `ahead`), and store them once every warp is done with the plane (land).
+        // A plane at a time: 32 registers a thread.
+        constexpr bool Ahead = (Volta || kStagedF16 || Sum16) && !Fp8;
+        [[maybe_unused]] uint4 ahead[Ahead ? StageIters : 1];
+        // Where the four values of a row lie that begin at a dim. Volta: the rows of a plane begin
+        // 8 (K) or 32 bytes (V) further apart than they are long, so that the 16 rows a warp reads
+        // of the keys, and the four rows by four fours it reads of the values, lie in banks of
+        // their own, and each read's address is the lane's own plus a constant. The other tiles:
+        // DECISIONS 144's XOR.
+        [[maybe_unused]] constexpr int KeyRow   = D + (Ahead && Volta ? 4 : 0);
+        [[maybe_unused]] constexpr int ValueRow = D + (Ahead && Volta ? 16 : 0);
+        [[maybe_unused]] const auto at_key      = [](int row, int dim) {
+            return Ahead ? row * KeyRow + dim
+                              : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
         };
-        // A row's elements in the storage it lies in: `ring` and `own` are the two planes' starts.
-        const std::int64_t own_plane = static_cast<std::int64_t>(kv_head) * args.call_capacity * D;
-        const auto row_at            = [&](const auto* ring, const auto* own, int row, int width) {
-            return (row >= own_from ? own + own_plane / (D / width) : ring + plane / (D / width)) +
-                   static_cast<std::int64_t>(slot_of(row)) * width;
+        [[maybe_unused]] const auto at_value = [](int row, int dim) {
+            return Ahead ? row * ValueRow + dim
+                         : row * D + ((((dim >> 3) ^ (row & 7))) << 3) + (dim & 7);
         };
-        if constexpr (!Fp8) {
-            __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(
-                gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
-            const auto* ring =
-                static_cast<const __nv_bfloat16*>(value_plane ? args.cache_v : args.cache_k);
-            const auto* own =
-                static_cast<const __nv_bfloat16*>(value_plane ? args.call_v : args.call_k);
+        [[maybe_unused]] const auto land = [&](bool value_plane) {
+            if constexpr (Ahead) {
+                __half* dst =
+                    reinterpret_cast<__half*>(gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
 #pragma unroll
-            for (int i = 0; i < StageIters; ++i) {
-                const int chunk  = tid + i * Threads;
-                const int row    = chunk / RowChunks;
-                const int col    = chunk - row * RowChunks;
-                __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
-                if constexpr (Ahead) {
-                    ahead[i] = row < valid_rows && row >= dead_rows
-                                   ? __ldcg(reinterpret_cast<const uint4*>(
-                                         row_at(ring, own, row, D) + col * 8))
-                                   : make_uint4(0, 0, 0, 0);
-                } else if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
-                    const bool live    = row < valid_rows && row >= dead_rows;
-                    const auto* source = row_at(ring, own, live ? row : 0, D) + col * 8;
-                    cp_async_zfill<16, Cache::cg>(d, source, live ? 16 : 0);
-                } else if (row < valid_rows && row >= dead_rows) {
-                    const __nv_bfloat16* source = row_at(ring, own, row, D) + col * 8;
-                    if constexpr (Volta || kStagedF16) {
-                        // Rounded to f16 once here, for every warp's MMA that reads it (Volta's
-                        // m8n8k4; Turing's m16n8k8, mma_bf16_staged).
-                        const uint4 v = __ldcg(reinterpret_cast<const uint4*>(source));
-                        store_vec(d, make_uint4(bf16x2_to_f16x2(v.x), bf16x2_to_f16x2(v.y),
-                                                bf16x2_to_f16x2(v.z), bf16x2_to_f16x2(v.w)));
+                for (int i = 0; i < StageIters; ++i) {
+                    const int chunk = tid + i * Threads;
+                    const int row   = chunk / RowChunks;
+                    const int col   = chunk - row * RowChunks;
+                    const uint4 v   = ahead[i];
+                    const uint2 a   = make_uint2(bf16x2_to_f16x2_rz(v.x), bf16x2_to_f16x2_rz(v.y));
+                    const uint2 b   = make_uint2(bf16x2_to_f16x2_rz(v.z), bf16x2_to_f16x2_rz(v.w));
+                    if constexpr (Volta) {
+                        if (value_plane) {
+                            store_vec(dst + row * ValueRow + col * 8,
+                                      make_uint4(a.x, a.y, b.x, b.y));
+                        } else { // its rows begin at 8 bytes
+                            store_vec(dst + row * KeyRow + col * 8, a);
+                            store_vec(dst + row * KeyRow + col * 8 + 4, b);
+                        }
                     } else {
-                        cp_async<16, Cache::cg>(d, source);
+                        store_vec(dst + row * D + ((col ^ (row & 7)) << 3),
+                                  make_uint4(a.x, a.y, b.x, b.y));
                     }
-                } else {
-                    store_vec(d, make_int4(0, 0, 0, 0));
                 }
             }
-        } else {
-            // Codes into the upper half of the plane's tile, row r at r * D; scales beside.
-            unsigned char* dst =
-                gemma4_smem + (value_plane ? Tile::PlaneBytes : 0) + Tile::CodeOffset;
-            const auto* ring =
-                static_cast<const std::uint8_t*>(value_plane ? args.cache_v : args.cache_k);
-            const auto* own =
-                static_cast<const std::uint8_t*>(value_plane ? args.call_v : args.call_k);
-            const float* ring_scales = value_plane ? args.v_scale : args.k_scale;
-            const float* own_scales  = value_plane ? args.call_v_scale : args.call_k_scale;
-            float* scale_dst         = row_scales + (value_plane ? Bc : 0);
+        };
+        const auto stage = [&](bool value_plane, int k0, int dead_rows) {
+            const int valid_rows = min(Bc, range_hi - k0);
+            // The tile's rows from this one on are the call's own, in their own storage.
+            const int own_from = !Partial && args.call_k != nullptr ? p0 - k0 : Bc;
+            // A decode tile spans at most two pages. Resolve its two
+            // origins once, without indexing a page past the live end.
+            int slot0 = k0 % capacity, tail = 0;
+            constexpr int Page       = 1 << detail::kGemma4PageTokensLog2;
+            const int first          = Page - (k0 & (Page - 1));
+            constexpr bool TilePages = Partial && Bc <= Page;
+            if (TilePages && table != nullptr) {
+                slot0 = detail::gemma4_kv_page_slot(table, k0);
+                if (first < valid_rows)
+                    tail = detail::gemma4_kv_page_slot(table, k0 + first) - first;
+            }
+            const int own_slot0 = own_from < Bc ? k0 % args.call_capacity : 0;
+            // Where a row lies: its slot there, as rows from the start of the KV head's plane.
+            const auto slot_of = [&](int row) {
+                if (table != nullptr && (Partial || row < own_from)) {
+                    return TilePages ? row + (row < first ? slot0 : tail)
+                                     : detail::gemma4_kv_page_slot(table, k0 + row);
+                }
+                const int rows = row >= own_from ? args.call_capacity : capacity;
+                const int slot = (row >= own_from ? own_slot0 : slot0) + row;
+                return slot >= rows ? slot - rows : slot;
+            };
+            // A row's elements in the storage it lies in: `ring` and `own` are the two planes'
+            // starts.
+            const std::int64_t own_plane =
+                static_cast<std::int64_t>(kv_head) * args.call_capacity * D;
+            const auto row_at = [&](const auto* ring, const auto* own, int row, int width) {
+                return (row >= own_from ? own + own_plane / (D / width)
+                                        : ring + plane / (D / width)) +
+                       static_cast<std::int64_t>(slot_of(row)) * width;
+            };
+            if constexpr (!Fp8) {
+                __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(
+                    gemma4_smem + (value_plane ? Tile::PlaneBytes : 0));
+                const auto* ring =
+                    static_cast<const __nv_bfloat16*>(value_plane ? args.cache_v : args.cache_k);
+                const auto* own =
+                    static_cast<const __nv_bfloat16*>(value_plane ? args.call_v : args.call_k);
 #pragma unroll
-            for (int i = 0; i < CodeIters; ++i) {
-                const int chunk  = tid + i * Threads;
-                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
-                const int row    = chunk / CodeChunks;
-                const int col    = chunk - row * CodeChunks;
-                unsigned char* d =
-                    dst + row * D +
-                    ((value_plane ? VDirect : KDirect) ? code_swizzle(row, col) : col) * 16;
-                if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
-                    const bool live = row < valid_rows && row >= dead_rows;
-                    cp_async_zfill<16, Cache::cg>(
-                        d, row_at(ring, own, live ? row : 0, D) + col * 16, live ? 16 : 0);
-                } else if (row < valid_rows && row >= dead_rows) {
-                    cp_async<16, Cache::cg>(d, row_at(ring, own, row, D) + col * 16);
-                } else {
-                    store_vec(d, make_int4(0, 0, 0, 0));
+                for (int i = 0; i < StageIters; ++i) {
+                    const int chunk  = tid + i * Threads;
+                    const int row    = chunk / RowChunks;
+                    const int col    = chunk - row * RowChunks;
+                    __nv_bfloat16* d = dst + row * D + ((col ^ (row & 7)) << 3);
+                    if constexpr (Ahead) {
+                        ahead[i] = row < valid_rows && row >= dead_rows
+                                       ? __ldcg(reinterpret_cast<const uint4*>(
+                                             row_at(ring, own, row, D) + col * 8))
+                                       : make_uint4(0, 0, 0, 0);
+                    } else if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                        const bool live    = row < valid_rows && row >= dead_rows;
+                        const auto* source = row_at(ring, own, live ? row : 0, D) + col * 8;
+                        cp_async_zfill<16, Cache::cg>(d, source, live ? 16 : 0);
+                    } else if (row < valid_rows && row >= dead_rows) {
+                        const __nv_bfloat16* source = row_at(ring, own, row, D) + col * 8;
+                        if constexpr (Volta || kStagedF16) {
+                            // Rounded to f16 once here, for every warp's MMA that reads it (Volta's
+                            // m8n8k4; Turing's m16n8k8, mma_bf16_staged).
+                            const uint4 v = __ldcg(reinterpret_cast<const uint4*>(source));
+                            store_vec(d, make_uint4(bf16x2_to_f16x2(v.x), bf16x2_to_f16x2(v.y),
+                                                    bf16x2_to_f16x2(v.z), bf16x2_to_f16x2(v.w)));
+                        } else {
+                            cp_async<16, Cache::cg>(d, source);
+                        }
+                    } else {
+                        store_vec(d, make_int4(0, 0, 0, 0));
+                    }
+                }
+            } else {
+                // Codes into the upper half of the plane's tile, row r at r * D; scales beside.
+                unsigned char* dst =
+                    gemma4_smem + (value_plane ? Tile::PlaneBytes : 0) + Tile::CodeOffset;
+                const auto* ring =
+                    static_cast<const std::uint8_t*>(value_plane ? args.cache_v : args.cache_k);
+                const auto* own =
+                    static_cast<const std::uint8_t*>(value_plane ? args.call_v : args.call_k);
+                const float* ring_scales = value_plane ? args.v_scale : args.k_scale;
+                const float* own_scales  = value_plane ? args.call_v_scale : args.call_k_scale;
+                float* scale_dst         = row_scales + (value_plane ? Bc : 0);
+#pragma unroll
+                for (int i = 0; i < CodeIters; ++i) {
+                    const int chunk = tid + i * Threads;
+                    if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
+                    const int row = chunk / CodeChunks;
+                    const int col = chunk - row * CodeChunks;
+                    unsigned char* d =
+                        dst + row * D +
+                        ((value_plane ? VDirect : KDirect) ? code_swizzle(row, col) : col) * 16;
+                    if constexpr (Partial && NINFERNO_HAS_CP_ASYNC) {
+                        const bool live = row < valid_rows && row >= dead_rows;
+                        cp_async_zfill<16, Cache::cg>(
+                            d, row_at(ring, own, live ? row : 0, D) + col * 16, live ? 16 : 0);
+                    } else if (row < valid_rows && row >= dead_rows) {
+                        cp_async<16, Cache::cg>(d, row_at(ring, own, row, D) + col * 16);
+                    } else {
+                        store_vec(d, make_int4(0, 0, 0, 0));
+                    }
+                }
+                for (int row = tid; row < Bc; row += Threads) {
+                    if (row < valid_rows && row >= dead_rows) {
+                        cp_async<4>(scale_dst + row, row_at(ring_scales, own_scales, row, 1));
+                    } else {
+                        scale_dst[row] = 0.0f;
+                    }
                 }
             }
-            for (int row = tid; row < Bc; row += Threads) {
-                if (row < valid_rows && row >= dead_rows) {
-                    cp_async<4>(scale_dst + row, row_at(ring_scales, own_scales, row, 1));
-                } else {
-                    scale_dst[row] = 0.0f;
+        };
+
+        // FP8: the landed codes of one plane's tile, widened in place to the BF16 tile (scale *
+        // code). Every thread first reads its chunks, so no write can overtake another thread's
+        // read.
+        const auto widen = [&](bool value_plane) {
+            if constexpr (Fp8) {
+                unsigned char* base      = gemma4_smem + (value_plane ? Tile::PlaneBytes : 0);
+                const unsigned char* src = base + Tile::CodeOffset;
+                const float* scale_src   = row_scales + (value_plane ? Bc : 0);
+                uint4 codes[CodeIters];
+#pragma unroll
+                for (int i = 0; i < CodeIters; ++i) {
+                    const int chunk = tid + i * Threads;
+                    if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
+                    const int row = chunk / CodeChunks;
+                    const int col = chunk - row * CodeChunks;
+                    codes[i]      = *reinterpret_cast<const uint4*>(src + row * D + col * 16);
                 }
+                __syncthreads();
+                __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(base);
+#pragma unroll
+                for (int i = 0; i < CodeIters; ++i) {
+                    const int chunk = tid + i * Threads;
+                    if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
+                    const int row     = chunk / CodeChunks;
+                    const int col     = chunk - row * CodeChunks;
+                    const float scale = scale_src[row];
+                    uint2 a           = detail::gemma4_fp8x4_to_bf16(codes[i].x, scale);
+                    uint2 b           = detail::gemma4_fp8x4_to_bf16(codes[i].y, scale);
+                    uint2 c           = detail::gemma4_fp8x4_to_bf16(codes[i].z, scale);
+                    uint2 e           = detail::gemma4_fp8x4_to_bf16(codes[i].w, scale);
+                    // The BF16 widening, then f16 as a BF16 row is staged.
+                    if constexpr (BytePrompt) {
+                        gemma4_prompt_halves(a, b, c, e, scale);
+                    } else if constexpr (Volta || kStagedF16 || Sum16) {
+                        const auto f16 = [](uint2 w) {
+                            return make_uint2(bf16x2_to_f16x2(w.x), bf16x2_to_f16x2(w.y));
+                        };
+                        a = f16(a);
+                        b = f16(b);
+                        c = f16(c);
+                        e = f16(e);
+                    }
+                    store_vec(dst + row * D + (((2 * col) ^ (row & 7)) << 3),
+                              make_uint4(a.x, a.y, b.x, b.y));
+                    store_vec(dst + row * D + (((2 * col + 1) ^ (row & 7)) << 3),
+                              make_uint4(c.x, c.y, e.x, e.y));
+                }
+                __syncthreads();
+            }
+        };
+
+        // Per-lane ldmatrix addresses. K is the non-transposed B operand of
+        // S = Q K^T (x4 covers two key n-tiles of one 16-wide contraction step); V is the
+        // transposed B operand of O = P V (x4 covers two output n-tiles of one 16-key step). Both
+        // tiles use the row-XOR 16-byte swizzle.
+        const int swz            = lane & 7;
+        const unsigned smem_base = smem_addr(gemma4_smem);
+        const unsigned k_lane    = smem_base +
+                                static_cast<unsigned>((((lane >> 4) & 1) * 8 + swz) * RowBytes) +
+                                static_cast<unsigned>(wc * Geo::Slice * 2);
+        const int k_hi        = (lane >> 3) & 1;
+        const unsigned v_lane = smem_base + static_cast<unsigned>(Tile::PlaneBytes) +
+                                static_cast<unsigned>((((lane >> 3) & 1) * 8 + swz) * RowBytes) +
+                                static_cast<unsigned>(wc * Geo::Slice * 2);
+        const int v_hi         = (lane >> 4) & 1;
+        const float scale_log2 = args.scale_log2;
+
+        float acc[PVN][4];
+#pragma unroll
+        for (int n = 0; n < PVN; ++n) { acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0f; }
+        float m_run[2] = {NegInf, NegInf};
+        float l_run[2] = {0.0f, 0.0f};
+        [[maybe_unused]] float4* const state =
+            Chain ? args.chain_state + static_cast<std::int64_t>(chain_block) * (PVN + 1) * Threads
+                  : nullptr;
+        if constexpr (Chain) {
+            if (span > 0) {
+                if (tid == 0) {
+                    while (gemma4_load_acquire(args.chain_flags + chain_block) < span) {
+                        __nanosleep(256);
+                    }
+                }
+                __syncthreads();
+                // L2 reads: this SM may hold an older span's state of the block in L1.
+#pragma unroll
+                for (int n = 0; n < PVN; ++n) {
+                    const float4 a = __ldcg(state + n * Threads + tid);
+                    acc[n][0]      = a.x;
+                    acc[n][1]      = a.y;
+                    acc[n][2]      = a.z;
+                    acc[n][3]      = a.w;
+                }
+                const float4 ml = __ldcg(state + PVN * Threads + tid);
+                m_run[0]        = ml.x;
+                m_run[1]        = ml.y;
+                l_run[0]        = ml.z;
+                l_run[1]        = ml.w;
             }
         }
-    };
 
-    // FP8: the landed codes of one plane's tile, widened in place to the BF16 tile (scale * code).
-    // Every thread first reads its chunks, so no write can overtake another thread's read.
-    const auto widen = [&](bool value_plane) {
-        if constexpr (Fp8) {
-            unsigned char* base      = gemma4_smem + (value_plane ? Tile::PlaneBytes : 0);
-            const unsigned char* src = base + Tile::CodeOffset;
-            const float* scale_src   = row_scales + (value_plane ? Bc : 0);
-            uint4 codes[CodeIters];
-#pragma unroll
-            for (int i = 0; i < CodeIters; ++i) {
-                const int chunk = tid + i * Threads;
-                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
-                const int row   = chunk / CodeChunks;
-                const int col   = chunk - row * CodeChunks;
-                codes[i]        = *reinterpret_cast<const uint4*>(src + row * D + col * 16);
-            }
-            __syncthreads();
-            __nv_bfloat16* dst = reinterpret_cast<__nv_bfloat16*>(base);
-#pragma unroll
-            for (int i = 0; i < CodeIters; ++i) {
-                const int chunk   = tid + i * Threads;
-                if (CodeIdle && chunk >= Bc * CodeChunks) { break; }
-                const int row     = chunk / CodeChunks;
-                const int col     = chunk - row * CodeChunks;
-                const float scale = scale_src[row];
-                uint2 a           = detail::gemma4_fp8x4_to_bf16(codes[i].x, scale);
-                uint2 b           = detail::gemma4_fp8x4_to_bf16(codes[i].y, scale);
-                uint2 c           = detail::gemma4_fp8x4_to_bf16(codes[i].z, scale);
-                uint2 e           = detail::gemma4_fp8x4_to_bf16(codes[i].w, scale);
-                // The BF16 widening, then f16 as a BF16 row is staged.
-                if constexpr (BytePrompt) {
-                    gemma4_prompt_halves(a, b, c, e, scale);
-                } else if constexpr (Volta || kStagedF16 || Sum16) {
-                    const auto f16 = [](uint2 w) {
-                        return make_uint2(bf16x2_to_f16x2(w.x), bf16x2_to_f16x2(w.y));
-                    };
-                    a = f16(a);
-                    b = f16(b);
-                    c = f16(c);
-                    e = f16(e);
-                }
-                store_vec(dst + row * D + (((2 * col) ^ (row & 7)) << 3),
-                          make_uint4(a.x, a.y, b.x, b.y));
-                store_vec(dst + row * D + (((2 * col + 1) ^ (row & 7)) << 3),
-                          make_uint4(c.x, c.y, e.x, e.y));
-            }
-            __syncthreads();
-        }
-    };
-
-    // Per-lane ldmatrix addresses. K is the non-transposed B operand of
-    // S = Q K^T (x4 covers two key n-tiles of one 16-wide contraction step); V is the transposed B
-    // operand of O = P V (x4 covers two output n-tiles of one 16-key step). Both tiles use the
-    // row-XOR 16-byte swizzle.
-    const int swz            = lane & 7;
-    const unsigned smem_base = smem_addr(gemma4_smem);
-    const unsigned k_lane    = smem_base +
-                            static_cast<unsigned>((((lane >> 4) & 1) * 8 + swz) * RowBytes) +
-                            static_cast<unsigned>(wc * Geo::Slice * 2);
-    const int k_hi        = (lane >> 3) & 1;
-    const unsigned v_lane = smem_base + static_cast<unsigned>(Tile::PlaneBytes) +
-                            static_cast<unsigned>((((lane >> 3) & 1) * 8 + swz) * RowBytes) +
-                            static_cast<unsigned>(wc * Geo::Slice * 2);
-    const int v_hi         = (lane >> 4) & 1;
-    const float scale_log2 = args.scale_log2;
-
-    float acc[PVN][4];
-#pragma unroll
-    for (int n = 0; n < PVN; ++n) { acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0f; }
-    float m_run[2] = {NegInf, NegInf};
-    float l_run[2] = {0.0f, 0.0f};
-    [[maybe_unused]] float4* const state =
-        Chain ? args.chain_state + static_cast<std::int64_t>(chain_block) * (PVN + 1) * Threads
-              : nullptr;
-    if constexpr (Chain) {
-        if (span > 0) {
-            if (tid == 0) {
-                while (gemma4_load_acquire(args.chain_flags + chain_block) < span) {
-                    __nanosleep(256);
-                }
-            }
-            __syncthreads();
-            // L2 reads: this SM may hold an older span's state of the block in L1.
-#pragma unroll
-            for (int n = 0; n < PVN; ++n) {
-                const float4 a = __ldcg(state + n * Threads + tid);
-                acc[n][0]      = a.x;
-                acc[n][1]      = a.y;
-                acc[n][2]      = a.z;
-                acc[n][3]      = a.w;
-            }
-            const float4 ml = __ldcg(state + PVN * Threads + tid);
-            m_run[0]        = ml.x;
-            m_run[1]        = ml.y;
-            l_run[0]        = ml.z;
-            l_run[1]        = ml.w;
-        }
-    }
-
-    // S = Q K^T over this warp's slice, one 128-column part at a time; with more than one part
-    // per head each part's tile is published to `red` (part wr * Parts + wc * Sub + j).
-    constexpr int Parts    = Geo::Parts;
-    constexpr int PartKS   = KS / Geo::Sub; // contraction steps of one part
-    const auto score_tile = [&](float (&s)[QKN][4]) {
+        // S = Q K^T over this warp's slice, one 128-column part at a time; with more than one part
+        // per head each part's tile is published to `red` (part wr * Parts + wc * Sub + j).
+        constexpr int Parts   = Geo::Parts;
+        constexpr int PartKS  = KS / Geo::Sub; // contraction steps of one part
+        const auto score_tile = [&](float (&s)[QKN][4]) {
 #if NINFERNO_HMMA884
-        if constexpr (Volta) {
-            // Each quad-pair: rows 8 * (vq & 1) of the warp's 16 by keys 8 * (vq >> 1) of a 16-key
-            // pair; B (K^T, col-major) is the lane's key's four dims, one 8-byte read of the f16
-            // tile. The 8 x 8 blocks scatter into the exchange as the m16n8 lanes hold them.
-            const __half* kt = reinterpret_cast<const __half*>(gemma4_smem);
-            float* redf      = reinterpret_cast<float*>(Parts > 1 ? red : vs);
+            if constexpr (Volta) {
+                // Each quad-pair: rows 8 * (vq & 1) of the warp's 16 by keys 8 * (vq >> 1) of a
+                // 16-key pair; B (K^T, col-major) is the lane's key's four dims, one 8-byte read of
+                // the f16 tile. The 8 x 8 blocks scatter into the exchange as the m16n8 lanes hold
+                // them.
+                const __half* kt = reinterpret_cast<const __half*>(gemma4_smem);
+                float* redf      = reinterpret_cast<float*>(Parts > 1 ? red : vs);
+#    pragma unroll
+                for (int j = 0; j < Geo::Sub; ++j) {
+                    const int part = Parts > 1 ? wr * Parts + wc * Geo::Sub + j : 0;
+                    // The blocks' sums side by side: a sum waits for its last product, and a warp
+                    // has little else to issue meanwhile.
+                    float sums[QKN / 2][8] = {};
+#    pragma unroll
+                    for (int ks = j * PartKS; ks < (j + 1) * PartKS; ++ks) {
+#    pragma unroll
+                        for (int kk = 0; kk < 4; ++kk) {
+                            const int dim = wc * Geo::Slice + ks * 16 + kk * 4;
+#    pragma unroll
+                            for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
+                                const int key = nt2 * 16 + 8 * (vq >> 1) + vj;
+                                const uint2 b =
+                                    *reinterpret_cast<const uint2*>(kt + at_key(key, dim));
+                                mma_m8n8k4_f16(sums[nt2], qv[ks][kk][0], qv[ks][kk][1], b.x, b.y);
+                            }
+                        }
+                    }
+#    pragma unroll
+                    for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
+                        const float (&c)[8] = sums[nt2];
+                        const int nt        = 2 * nt2 + (vq >> 1);
+#    pragma unroll
+                        for (int i = 0; i < 8; ++i) {
+                            const int r  = 8 * (vq & 1) + (lane & 1) + (i & 2) + 4 * (lane >> 4);
+                            const int cc = (i & 4) + (lane & 2) + (i & 1);
+                            redf[((part * QKN + nt) * 32 + 4 * (r & 7) + (cc >> 1)) * 4 + (cc & 1) +
+                                 2 * (r >> 3)] = c[i];
+                        }
+                    }
+                }
+                return;
+            }
+#endif
+            const unsigned base = k_lane;
+            // FP8: the K codes stay codes in shared memory. One ldmatrix.x4 reads, as 8x8 b16
+            // matrices, keys (n-tiles 2*nt2, 2*nt2+1) x (k-steps ks, ks+1); a lane's word of each
+            // is four codes of key gid, widened in registers exactly as the shared-memory widening
+            // did (scale * code, rounded to BF16).
+            [[maybe_unused]] float kscale[QKN];
+            [[maybe_unused]] unsigned code_lane = 0;
+            if constexpr (KDirect) {
+#pragma unroll
+                for (int nt = 0; nt < QKN; ++nt) { kscale[nt] = row_scales[nt * 8 + gid]; }
+                code_lane = smem_base + static_cast<unsigned>(Tile::CodeOffset);
+            }
 #pragma unroll
             for (int j = 0; j < Geo::Sub; ++j) {
-                const int part = Parts > 1 ? wr * Parts + wc * Geo::Sub + j : 0;
-                // The blocks' sums side by side: a sum waits for its last product, and a warp has
-                // little else to issue meanwhile.
-                float sums[QKN / 2][8] = {};
 #pragma unroll
-                for (int ks = j * PartKS; ks < (j + 1) * PartKS; ++ks) {
+                for (int nt = 0; nt < QKN; ++nt) {
+                    s[nt][0] = s[nt][1] = s[nt][2] = s[nt][3] = 0.0f;
+                }
+                if constexpr (KDirect) {
+                    static_assert(PartKS % 2 == 0 && QKN % 2 == 0);
+                    const int mrow = (lane & 7) + ((lane >> 3) & 1) * 8;
+                    const int mks  = (lane >> 4) & 1;
 #pragma unroll
-                    for (int kk = 0; kk < 4; ++kk) {
-                        const int dim = wc * Geo::Slice + ks * 16 + kk * 4;
+                    for (int ks = j * PartKS; ks < (j + 1) * PartKS; ks += 2) {
+                        const int col = wc * (Geo::Slice / 16) + ks + mks;
 #pragma unroll
                         for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
-                            const int key = nt2 * 16 + 8 * (vq >> 1) + vj;
-                            const uint2 b = *reinterpret_cast<const uint2*>(kt + at_key(key, dim));
-                            mma_m8n8k4_f16(sums[nt2], qv[ks][kk][0], qv[ks][kk][1], b.x, b.y);
+                            const int key = nt2 * 16 + mrow;
+                            unsigned w0, w1, w2, w3;
+                            ldmatrix_x4(w0, w1, w2, w3,
+                                        code_lane + static_cast<unsigned>(
+                                                        key * D + code_swizzle(key, col) * 16));
+                            // D128 formerly widened K in shared memory. Keep the
+                            // original dimension order inside each MMA, including
+                            // its reduction tree. Each four-lane group has words
+                            // [0..3], [4..7], [8..11], [12..15]. Lane t needs
+                            // pairs starting at 2t and 8+2t.
+                            if constexpr (D == 128) {
+                                const auto recode = [&](unsigned q) {
+                                    const unsigned a = __shfl_sync(0xffffffffu, q, tig >> 1, 4);
+                                    const unsigned b =
+                                        __shfl_sync(0xffffffffu, q, 2 + (tig >> 1), 4);
+                                    return __byte_perm(a, b, (tig & 1) ? 0x7632 : 0x5410);
+                                };
+                                w0 = recode(w0);
+                                w1 = recode(w1);
+                                w2 = recode(w2);
+                                w3 = recode(w3);
+                            }
+                            const uint2 a = detail::gemma4_fp8x4_to_bf16(w0, kscale[2 * nt2]);
+                            const uint2 b = detail::gemma4_fp8x4_to_bf16(w1, kscale[2 * nt2 + 1]);
+                            const uint2 c = detail::gemma4_fp8x4_to_bf16(w2, kscale[2 * nt2]);
+                            const uint2 e = detail::gemma4_fp8x4_to_bf16(w3, kscale[2 * nt2 + 1]);
+                            mma_bf16_prepared(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2],
+                                              s[2 * nt2][3], qf[ks][0], qf[ks][1], qf[ks][2],
+                                              qf[ks][3], a.x, a.y);
+                            mma_bf16_prepared(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1],
+                                              s[2 * nt2 + 1][2], s[2 * nt2 + 1][3], qf[ks][0],
+                                              qf[ks][1], qf[ks][2], qf[ks][3], b.x, b.y);
+                            mma_bf16_prepared(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2],
+                                              s[2 * nt2][3], qf[ks + 1][0], qf[ks + 1][1],
+                                              qf[ks + 1][2], qf[ks + 1][3], c.x, c.y);
+                            mma_bf16_prepared(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1],
+                                              s[2 * nt2 + 1][2], s[2 * nt2 + 1][3], qf[ks + 1][0],
+                                              qf[ks + 1][1], qf[ks + 1][2], qf[ks + 1][3], e.x,
+                                              e.y);
                         }
                     }
                 }
-#    pragma unroll
-                for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
-                    const float (&c)[8] = sums[nt2];
-                    const int nt = 2 * nt2 + (vq >> 1);
-#    pragma unroll
-                    for (int i = 0; i < 8; ++i) {
-                        const int r  = 8 * (vq & 1) + (lane & 1) + (i & 2) + 4 * (lane >> 4);
-                        const int cc = (i & 4) + (lane & 2) + (i & 1);
-                        redf[((part * QKN + nt) * 32 + 4 * (r & 7) + (cc >> 1)) * 4 + (cc & 1) +
-                             2 * (r >> 3)] = c[i];
-                    }
-                }
-            }
-            return;
-        }
-#endif
-        const unsigned base = k_lane;
-        // FP8: the K codes stay codes in shared memory. One ldmatrix.x4 reads, as 8x8 b16
-        // matrices, keys (n-tiles 2*nt2, 2*nt2+1) x (k-steps ks, ks+1); a lane's word of each is
-        // four codes of key gid, widened in registers exactly as the shared-memory widening did
-        // (scale * code, rounded to BF16).
-        [[maybe_unused]] float kscale[QKN];
-        [[maybe_unused]] unsigned code_lane = 0;
-        if constexpr (KDirect) {
+                [[maybe_unused]] unsigned half[Sum16 ? QKN : 1][2] = {};
 #pragma unroll
-            for (int nt = 0; nt < QKN; ++nt) { kscale[nt] = row_scales[nt * 8 + gid]; }
-            code_lane = smem_base + static_cast<unsigned>(Tile::CodeOffset);
-        }
-#pragma unroll
-        for (int j = 0; j < Geo::Sub; ++j) {
-#pragma unroll
-            for (int nt = 0; nt < QKN; ++nt) {
-                s[nt][0] = s[nt][1] = s[nt][2] = s[nt][3] = 0.0f;
-            }
-            if constexpr (KDirect) {
-                static_assert(PartKS % 2 == 0 && QKN % 2 == 0);
-                const int mrow = (lane & 7) + ((lane >> 3) & 1) * 8;
-                const int mks  = (lane >> 4) & 1;
-#pragma unroll
-                for (int ks = j * PartKS; ks < (j + 1) * PartKS; ks += 2) {
-                    const int col = wc * (Geo::Slice / 16) + ks + mks;
+                for (int ks = j * PartKS; ks < (j + 1) * PartKS && !KDirect; ++ks) {
+                    const unsigned col = static_cast<unsigned>(((2 * ks + k_hi) ^ swz) << 4);
 #pragma unroll
                     for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
-                        const int key = nt2 * 16 + mrow;
-                        unsigned w0, w1, w2, w3;
-                        ldmatrix_x4(w0, w1, w2, w3,
-                                    code_lane + static_cast<unsigned>(key * D +
-                                                                      code_swizzle(key, col) * 16));
-                        // D128 formerly widened K in shared memory. Keep the
-                        // original dimension order inside each MMA, including
-                        // its reduction tree. Each four-lane group has words
-                        // [0..3], [4..7], [8..11], [12..15]. Lane t needs
-                        // pairs starting at 2t and 8+2t.
-                        if constexpr (D == 128) {
-                            const auto recode = [&](unsigned q) {
-                                const unsigned a = __shfl_sync(0xffffffffu, q, tig >> 1, 4);
-                                const unsigned b = __shfl_sync(0xffffffffu, q, 2 + (tig >> 1), 4);
-                                return __byte_perm(a, b, (tig & 1) ? 0x7632 : 0x5410);
-                            };
-                            w0 = recode(w0);
-                            w1 = recode(w1);
-                            w2 = recode(w2);
-                            w3 = recode(w3);
+                        unsigned b0, b1, b2, b3;
+                        ldmatrix_x4(b0, b1, b2, b3,
+                                    base + static_cast<unsigned>(nt2 * 16 * RowBytes) + col);
+                        if constexpr (Sum16) {
+                            unsigned (&even)[2] = half[2 * nt2];
+                            unsigned (&odd)[2]  = half[2 * nt2 + 1];
+                            mma_f16_acc16(even[0], even[1], qf[ks][0], qf[ks][1], qf[ks][2],
+                                          qf[ks][3], b0, b1);
+                            mma_f16_acc16(odd[0], odd[1], qf[ks][0], qf[ks][1], qf[ks][2],
+                                          qf[ks][3], b2, b3);
+                            continue;
                         }
-                        const uint2 a = detail::gemma4_fp8x4_to_bf16(w0, kscale[2 * nt2]);
-                        const uint2 b = detail::gemma4_fp8x4_to_bf16(w1, kscale[2 * nt2 + 1]);
-                        const uint2 c = detail::gemma4_fp8x4_to_bf16(w2, kscale[2 * nt2]);
-                        const uint2 e = detail::gemma4_fp8x4_to_bf16(w3, kscale[2 * nt2 + 1]);
-                        mma_bf16_prepared(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2],
-                                          s[2 * nt2][3], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
-                                          a.x, a.y);
-                        mma_bf16_prepared(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1], s[2 * nt2 + 1][2],
-                                          s[2 * nt2 + 1][3], qf[ks][0], qf[ks][1], qf[ks][2],
-                                          qf[ks][3], b.x, b.y);
-                        mma_bf16_prepared(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2],
-                                          s[2 * nt2][3], qf[ks + 1][0], qf[ks + 1][1],
-                                          qf[ks + 1][2], qf[ks + 1][3], c.x, c.y);
-                        mma_bf16_prepared(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1], s[2 * nt2 + 1][2],
-                                          s[2 * nt2 + 1][3], qf[ks + 1][0], qf[ks + 1][1],
-                                          qf[ks + 1][2], qf[ks + 1][3], e.x, e.y);
+                        mma_bf16_staged(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2], s[2 * nt2][3],
+                                        qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3], b0, b1);
+                        mma_bf16_staged(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1], s[2 * nt2 + 1][2],
+                                        s[2 * nt2 + 1][3], qf[ks][0], qf[ks][1], qf[ks][2],
+                                        qf[ks][3], b2, b3);
                     }
                 }
-            }
-            [[maybe_unused]] unsigned half[Sum16 ? QKN : 1][2] = {};
+                if constexpr (Sum16) {
 #pragma unroll
-            for (int ks = j * PartKS; ks < (j + 1) * PartKS && !KDirect; ++ks) {
-                const unsigned col = static_cast<unsigned>(((2 * ks + k_hi) ^ swz) << 4);
-#pragma unroll
-                for (int nt2 = 0; nt2 < QKN / 2; ++nt2) {
-                    unsigned b0, b1, b2, b3;
-                    ldmatrix_x4(b0, b1, b2, b3,
-                                base + static_cast<unsigned>(nt2 * 16 * RowBytes) + col);
-                    if constexpr (Sum16) {
-                        unsigned (&even)[2] = half[2 * nt2];
-                        unsigned (&odd)[2]  = half[2 * nt2 + 1];
-                        mma_f16_acc16(even[0], even[1], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
-                                      b0, b1);
-                        mma_f16_acc16(odd[0], odd[1], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
-                                      b2, b3);
-                        continue;
+                    for (int nt = 0; nt < QKN; ++nt) {
+                        const float2 top    = f16x2_floats(half[nt][0]);
+                        const float2 bottom = f16x2_floats(half[nt][1]);
+                        s[nt][0]            = top.x;
+                        s[nt][1]            = top.y;
+                        s[nt][2]            = bottom.x;
+                        s[nt][3]            = bottom.y;
                     }
-                    mma_bf16_staged(s[2 * nt2][0], s[2 * nt2][1], s[2 * nt2][2], s[2 * nt2][3],
-                                    qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3], b0, b1);
-                    mma_bf16_staged(s[2 * nt2 + 1][0], s[2 * nt2 + 1][1], s[2 * nt2 + 1][2],
-                                    s[2 * nt2 + 1][3], qf[ks][0], qf[ks][1], qf[ks][2], qf[ks][3],
-                                    b2, b3);
                 }
-            }
-            if constexpr (Sum16) {
+                if constexpr (Parts > 1) {
+                    const int part = wr * Parts + wc * Geo::Sub + j;
 #pragma unroll
-                for (int nt = 0; nt < QKN; ++nt) {
-                    const float2 top    = f16x2_floats(half[nt][0]);
-                    const float2 bottom = f16x2_floats(half[nt][1]);
-                    s[nt][0]            = top.x;
-                    s[nt][1]            = top.y;
-                    s[nt][2]            = bottom.x;
-                    s[nt][3]            = bottom.y;
+                    for (int nt = 0; nt < QKN; ++nt) {
+                        red[(part * QKN + nt) * 32 + lane] =
+                            make_float4(s[nt][0], s[nt][1], s[nt][2], s[nt][3]);
+                    }
                 }
-            }
-            if constexpr (Parts > 1) {
-                const int part = wr * Parts + wc * Geo::Sub + j;
-#pragma unroll
-                for (int nt = 0; nt < QKN; ++nt) {
-                    red[(part * QKN + nt) * 32 + lane] =
-                        make_float4(s[nt][0], s[nt][1], s[nt][2], s[nt][3]);
-                }
-            }
-        }
-    };
-
-    // Sum the published slice partials, mask, advance the online softmax and return BF16 P.
-    const auto softmax_tile = [&](int k0, float (&s)[QKN][4], unsigned (&pa)[PVK][4]) {
-        if constexpr (Parts > 1) {
-            // One fixed summation order, so every warp of the row group derives bit-identical
-            // scores, maxima and normalizers.
-#pragma unroll
-            for (int nt = 0; nt < QKN; ++nt) {
-                float4 total = red[((wr * Parts) * QKN + nt) * 32 + lane];
-#pragma unroll
-                for (int c = 1; c < Parts; ++c) {
-                    const float4 part = red[((wr * Parts + c) * QKN + nt) * 32 + lane];
-                    total.x += part.x;
-                    total.y += part.y;
-                    total.z += part.z;
-                    total.w += part.w;
-                }
-                s[nt][0] = total.x;
-                s[nt][1] = total.y;
-                s[nt][2] = total.z;
-                s[nt][3] = total.w;
-            }
-        } else if constexpr (Volta) {
-            // The warp's own scattered scores (score_tile), in the m16n8 lane layout.
-            __syncwarp();
-#pragma unroll
-            for (int nt = 0; nt < QKN; ++nt) {
-                const float4 v = vs[nt * 32 + lane];
-                s[nt][0]       = v.x;
-                s[nt][1]       = v.y;
-                s[nt][2]       = v.z;
-                s[nt][3]       = v.w;
-            }
-        }
-        // A whole interior tile is visible to both rows of every lane. At either
-        // edge use the individual mask, including inactive and repeated positions.
-        const auto mask_pair = [&](int nt) {
-#pragma unroll
-            for (int j = 0; j < 2; ++j) {
-                const int key = k0 + nt * 8 + 2 * tig + j;
-                s[nt][j]      = sees[0](key) ? s[nt][j] : NegInf;
-                s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
             }
         };
-        if constexpr (BytePrompt) {
-            const int low  = max(sees[0].lo, sees[1].lo);
-            const int high = min(sees[0].hi, sees[1].hi) - (Bc - 1);
-            if (__any_sync(0xffffffffu, k0 < low || k0 > high)) {
-#pragma unroll
-                for (int nt = 0; nt < QKN; ++nt) mask_pair(nt);
-            }
-        }
-        float bm0 = NegInf;
-        float bm1 = NegInf;
-#pragma unroll
-        for (int nt = 0; nt < QKN; ++nt) {
-            if constexpr (!BytePrompt) { mask_pair(nt); }
-            bm0 = fmaxf(bm0, fmaxf(s[nt][0], s[nt][1]));
-            bm1 = fmaxf(bm1, fmaxf(s[nt][2], s[nt][3]));
-        }
-        bm0 = warp_max<4>(bm0);
-        bm1 = warp_max<4>(bm1);
 
-        // A row with no visible key yet keeps m = -inf; its exponent base is pinned to 0 so that
-        // exp2(-inf - base) is an exact zero instead of NaN.
-        const float nm0    = fmaxf(m_run[0], bm0);
-        const float nm1    = fmaxf(m_run[1], bm1);
-        const float base0  = nm0 == NegInf ? 0.0f : __fmul_rn(nm0, scale_log2);
-        const float base1  = nm1 == NegInf ? 0.0f : __fmul_rn(nm1, scale_log2);
-        const float alpha0 = detail::causal_rescale(m_run[0], base0, scale_log2);
-        const float alpha1 = detail::causal_rescale(m_run[1], base1, scale_log2);
-        m_run[0]           = nm0;
-        m_run[1]           = nm1;
-
-        float bl0 = 0.0f;
-        float bl1 = 0.0f;
+        // Sum the published slice partials, mask, advance the online softmax and return BF16 P.
+        const auto softmax_tile = [&](int k0, float (&s)[QKN][4], unsigned (&pa)[PVK][4]) {
+            if constexpr (Parts > 1) {
+                // One fixed summation order, so every warp of the row group derives bit-identical
+                // scores, maxima and normalizers.
 #pragma unroll
-        for (int nt = 0; nt < QKN; ++nt) {
-            const float p00 = exp2_approx(__fmaf_rn(s[nt][0], scale_log2, -base0));
-            const float p01 = exp2_approx(__fmaf_rn(s[nt][1], scale_log2, -base0));
-            const float p10 = exp2_approx(__fmaf_rn(s[nt][2], scale_log2, -base1));
-            const float p11 = exp2_approx(__fmaf_rn(s[nt][3], scale_log2, -base1));
-            bl0 += p00 + p01;
-            bl1 += p10 + p11;
-            if constexpr (Volta) {
-                // P rows gid, gid + 8 at keys nt * 8 + 2 tig, + 1, as value_tile's A reads them.
-                *reinterpret_cast<unsigned*>(vp + gid * Bc + nt * 8 + 2 * tig)       = pack_f16x2(p00, p01);
-                *reinterpret_cast<unsigned*>(vp + (gid + 8) * Bc + nt * 8 + 2 * tig) = pack_f16x2(p10, p11);
-            } else if constexpr (Sum16) {
-                pa[nt >> 1][(nt & 1) * 2]     = pack_f16x2(p00, p01);
-                pa[nt >> 1][(nt & 1) * 2 + 1] = pack_f16x2(p10, p11);
-            } else {
-                pa[nt >> 1][(nt & 1) * 2]     = mma_a_bf16(pack_bf16x2(p00, p01));
-                pa[nt >> 1][(nt & 1) * 2 + 1] = mma_a_bf16(pack_bf16x2(p10, p11));
-            }
-        }
-        l_run[0] = __fmaf_rn(l_run[0], alpha0, bl0);
-        l_run[1] = __fmaf_rn(l_run[1], alpha1, bl1);
-        if constexpr (Volta) { // value_tile rescales its own layout's rows
-            if (tig == 0) {
-                valpha[gid]     = alpha0;
-                valpha[gid + 8] = alpha1;
-            }
-            __syncwarp();
-            return;
-        }
-        if constexpr (FusedPV) {
-            factor[0] = alpha0;
-            factor[1] = alpha1;
-            return;
-        }
-        const auto rescale = [](float x, float a) { return BytePrompt ? __fmul_rn(x, a) : x * a; };
+                for (int nt = 0; nt < QKN; ++nt) {
+                    float4 total = red[((wr * Parts) * QKN + nt) * 32 + lane];
 #pragma unroll
-        for (int n = 0; n < PVN; ++n) {
-            acc[n][0] = rescale(acc[n][0], alpha0);
-            acc[n][1] = rescale(acc[n][1], alpha0);
-            acc[n][2] = rescale(acc[n][2], alpha1);
-            acc[n][3] = rescale(acc[n][3], alpha1);
-        }
-    };
-
-    // O += P V over this warp's slice.
-    const auto value_tile = [&](const unsigned (&pa)[PVK][4]) {
-#if NINFERNO_HMMA884
-        if constexpr (Volta) {
-            // acc[2 n2 + h][e] holds the 8 x 8 block's c[4 h + e] of dims pair n2: rows
-            // 8 * (vq & 1) + (lane & 1) + (c & 2) + 4 * (lane >> 4), dims 16 n2 + 8 * (vq >> 1) +
-            // (c & 4) + (lane & 2) + (c & 1). A is the lane's P row over four keys; B (V,
-            // row-major) is key lane % 4 of four, four dims.
-            const __half* vt = reinterpret_cast<const __half*>(gemma4_smem + Tile::PlaneBytes);
-            const int r0     = 8 * (vq & 1) + (lane & 1) + 4 * (lane >> 4);
-            const float al0  = valpha[r0];
-            const float al1  = valpha[r0 + 2];
-            unsigned pv[PVK][4][2];
+                    for (int c = 1; c < Parts; ++c) {
+                        const float4 part = red[((wr * Parts + c) * QKN + nt) * 32 + lane];
+                        total.x += part.x;
+                        total.y += part.y;
+                        total.z += part.z;
+                        total.w += part.w;
+                    }
+                    s[nt][0] = total.x;
+                    s[nt][1] = total.y;
+                    s[nt][2] = total.z;
+                    s[nt][3] = total.w;
+                }
+            } else if constexpr (Volta) {
+                // The warp's own scattered scores (score_tile), in the m16n8 lane layout.
+                __syncwarp();
 #pragma unroll
-            for (int pk = 0; pk < PVK; ++pk) {
-#pragma unroll
-                for (int kk = 0; kk < 4; ++kk) {
-                    const uint2 a = *reinterpret_cast<const uint2*>(
-                        vp + (8 * (vq & 1) + vj) * Bc + pk * 16 + kk * 4);
-                    pv[pk][kk][0] = a.x;
-                    pv[pk][kk][1] = a.y;
+                for (int nt = 0; nt < QKN; ++nt) {
+                    const float4 v = vs[nt * 32 + lane];
+                    s[nt][0]       = v.x;
+                    s[nt][1]       = v.y;
+                    s[nt][2]       = v.z;
+                    s[nt][3]       = v.w;
                 }
             }
-            float sums[PVN / 2][8]; // side by side, as the scores' are
+            // A whole interior tile is visible to both rows of every lane. At either
+            // edge use the individual mask, including inactive and repeated positions.
+            const auto mask_pair = [&](int nt) {
+#pragma unroll
+                for (int j = 0; j < 2; ++j) {
+                    const int key = k0 + nt * 8 + 2 * tig + j;
+                    s[nt][j]      = sees[0](key) ? s[nt][j] : NegInf;
+                    s[nt][2 + j]  = sees[1](key) ? s[nt][2 + j] : NegInf;
+                }
+            };
+            if constexpr (BytePrompt) {
+                const int low  = max(sees[0].lo, sees[1].lo);
+                const int high = min(sees[0].hi, sees[1].hi) - (Bc - 1);
+                if (__any_sync(0xffffffffu, k0 < low || k0 > high)) {
+#pragma unroll
+                    for (int nt = 0; nt < QKN; ++nt) mask_pair(nt);
+                }
+            }
+            float bm0 = NegInf;
+            float bm1 = NegInf;
+#pragma unroll
+            for (int nt = 0; nt < QKN; ++nt) {
+                if constexpr (!BytePrompt) { mask_pair(nt); }
+                bm0 = fmaxf(bm0, fmaxf(s[nt][0], s[nt][1]));
+                bm1 = fmaxf(bm1, fmaxf(s[nt][2], s[nt][3]));
+            }
+            bm0 = warp_max<4>(bm0);
+            bm1 = warp_max<4>(bm1);
+
+            // A row with no visible key yet keeps m = -inf; its exponent base is pinned to 0 so
+            // that exp2(-inf - base) is an exact zero instead of NaN.
+            const float nm0    = fmaxf(m_run[0], bm0);
+            const float nm1    = fmaxf(m_run[1], bm1);
+            const float base0  = nm0 == NegInf ? 0.0f : __fmul_rn(nm0, scale_log2);
+            const float base1  = nm1 == NegInf ? 0.0f : __fmul_rn(nm1, scale_log2);
+            const float alpha0 = detail::causal_rescale(m_run[0], base0, scale_log2);
+            const float alpha1 = detail::causal_rescale(m_run[1], base1, scale_log2);
+            m_run[0]           = nm0;
+            m_run[1]           = nm1;
+
+            float bl0 = 0.0f;
+            float bl1 = 0.0f;
+#pragma unroll
+            for (int nt = 0; nt < QKN; ++nt) {
+                const float p00 = exp2_approx(__fmaf_rn(s[nt][0], scale_log2, -base0));
+                const float p01 = exp2_approx(__fmaf_rn(s[nt][1], scale_log2, -base0));
+                const float p10 = exp2_approx(__fmaf_rn(s[nt][2], scale_log2, -base1));
+                const float p11 = exp2_approx(__fmaf_rn(s[nt][3], scale_log2, -base1));
+                bl0 += p00 + p01;
+                bl1 += p10 + p11;
+                if constexpr (Volta) {
+                    // P rows gid, gid + 8 at keys nt * 8 + 2 tig, + 1, as value_tile's A reads
+                    // them.
+                    *reinterpret_cast<unsigned*>(vp + gid * Bc + nt * 8 + 2 * tig) =
+                        pack_f16x2(p00, p01);
+                    *reinterpret_cast<unsigned*>(vp + (gid + 8) * Bc + nt * 8 + 2 * tig) =
+                        pack_f16x2(p10, p11);
+                } else if constexpr (Sum16) {
+                    pa[nt >> 1][(nt & 1) * 2]     = pack_f16x2(p00, p01);
+                    pa[nt >> 1][(nt & 1) * 2 + 1] = pack_f16x2(p10, p11);
+                } else {
+                    pa[nt >> 1][(nt & 1) * 2]     = mma_a_bf16(pack_bf16x2(p00, p01));
+                    pa[nt >> 1][(nt & 1) * 2 + 1] = mma_a_bf16(pack_bf16x2(p10, p11));
+                }
+            }
+            l_run[0] = __fmaf_rn(l_run[0], alpha0, bl0);
+            l_run[1] = __fmaf_rn(l_run[1], alpha1, bl1);
+            if constexpr (Volta) { // value_tile rescales its own layout's rows
+                if (tig == 0) {
+                    valpha[gid]     = alpha0;
+                    valpha[gid + 8] = alpha1;
+                }
+                __syncwarp();
+                return;
+            }
+            if constexpr (FusedPV) {
+                factor[0] = alpha0;
+                factor[1] = alpha1;
+                return;
+            }
+            const auto rescale = [](float x, float a) {
+                return BytePrompt ? __fmul_rn(x, a) : x * a;
+            };
+#pragma unroll
+            for (int n = 0; n < PVN; ++n) {
+                acc[n][0] = rescale(acc[n][0], alpha0);
+                acc[n][1] = rescale(acc[n][1], alpha0);
+                acc[n][2] = rescale(acc[n][2], alpha1);
+                acc[n][3] = rescale(acc[n][3], alpha1);
+            }
+        };
+
+        // O += P V over this warp's slice.
+        const auto value_tile = [&](const unsigned (&pa)[PVK][4]) {
+#if NINFERNO_HMMA884
+            if constexpr (Volta) {
+                // acc[2 n2 + h][e] holds the 8 x 8 block's c[4 h + e] of dims pair n2: rows
+                // 8 * (vq & 1) + (lane & 1) + (c & 2) + 4 * (lane >> 4), dims 16 n2 + 8 * (vq >> 1)
+                // + (c & 4) + (lane & 2) + (c & 1). A is the lane's P row over four keys; B (V,
+                // row-major) is key lane % 4 of four, four dims.
+                const __half* vt = reinterpret_cast<const __half*>(gemma4_smem + Tile::PlaneBytes);
+                const int r0     = 8 * (vq & 1) + (lane & 1) + 4 * (lane >> 4);
+                const float al0  = valpha[r0];
+                const float al1  = valpha[r0 + 2];
+                unsigned pv[PVK][4][2];
+#    pragma unroll
+                for (int pk = 0; pk < PVK; ++pk) {
+#    pragma unroll
+                    for (int kk = 0; kk < 4; ++kk) {
+                        const uint2 a = *reinterpret_cast<const uint2*>(
+                            vp + (8 * (vq & 1) + vj) * Bc + pk * 16 + kk * 4);
+                        pv[pk][kk][0] = a.x;
+                        pv[pk][kk][1] = a.y;
+                    }
+                }
+                float sums[PVN / 2][8]; // side by side, as the scores' are
+#    pragma unroll
+                for (int n2 = 0; n2 < PVN / 2; ++n2) {
+#    pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        sums[n2][i] = acc[2 * n2 + (i >> 2)][i & 3] * ((i & 2) ? al1 : al0);
+                    }
+                }
+#    pragma unroll
+                for (int pk = 0; pk < PVK; ++pk) {
+#    pragma unroll
+                    for (int kk = 0; kk < 4; ++kk) {
+                        const int key = pk * 16 + kk * 4 + (lane & 3);
+#    pragma unroll
+                        for (int n2 = 0; n2 < PVN / 2; ++n2) {
+                            const int dim =
+                                wc * Geo::Slice + n2 * 16 + 8 * (vq >> 1) + 4 * (lane >> 4);
+                            const uint2 b =
+                                *reinterpret_cast<const uint2*>(vt + at_value(key, dim));
+                            mma_m8n8k4_f16_row_b(sums[n2], pv[pk][kk][0], pv[pk][kk][1], b.x, b.y);
+                        }
+                    }
+                }
+#    pragma unroll
+                for (int n2 = 0; n2 < PVN / 2; ++n2) {
+#    pragma unroll
+                    for (int i = 0; i < 8; ++i) { acc[2 * n2 + (i >> 2)][i & 3] = sums[n2][i]; }
+                }
+                return;
+            }
+#endif
+            const unsigned base = v_lane;
+            if constexpr (VDirect) {
+                // FP8: V stays codes in shared memory. One ldmatrix.x4.trans reads, as 8x8 b16
+                // matrices of (key, dim pair), keys (lo 8, hi 8) of the step x dim chunks (c, c+1);
+                // a lane's word of each is keys 2t, 2t+1 of dim pair gid, so a byte permute gives
+                // the even dim's and the odd dim's codes of keys 2t, 2t+1, 2t+8, 2t+9, widened with
+                // each key's scale exactly as the shared-memory widening did.
+                static_assert(PVN % 4 == 0);
+                const unsigned code_lane =
+                    smem_base + static_cast<unsigned>(Tile::PlaneBytes + Tile::CodeOffset);
+                const float* vscale = row_scales + Bc;
+                const int mkey      = (lane & 7) + ((lane >> 3) & 1) * 8;
+                const int mchunk    = (lane >> 4) & 1;
+#pragma unroll
+                for (int pk = 0; pk < PVK; ++pk) {
+                    const float2 s_lo =
+                        *reinterpret_cast<const float2*>(vscale + pk * 16 + 2 * tig);
+                    const float2 s_hi =
+                        *reinterpret_cast<const float2*>(vscale + pk * 16 + 8 + 2 * tig);
+                    const int key = pk * 16 + mkey;
+#pragma unroll
+                    for (int n4 = 0; n4 < PVN / 4; ++n4) {
+                        const int col = wc * (Geo::Slice / 16) + 2 * n4 + mchunk;
+                        unsigned lo0, hi0, lo1, hi1;
+                        ldmatrix_x4_t(lo0, hi0, lo1, hi1,
+                                      code_lane + static_cast<unsigned>(
+                                                      key * D + code_swizzle(key, col) * 16));
+                        const uint2 e0 = detail::gemma4_fp8x4_to_bf16_keys(
+                            __byte_perm(lo0, hi0, 0x6420), s_lo, s_hi);
+                        const uint2 o0 = detail::gemma4_fp8x4_to_bf16_keys(
+                            __byte_perm(lo0, hi0, 0x7531), s_lo, s_hi);
+                        const uint2 e1 = detail::gemma4_fp8x4_to_bf16_keys(
+                            __byte_perm(lo1, hi1, 0x6420), s_lo, s_hi);
+                        const uint2 o1 = detail::gemma4_fp8x4_to_bf16_keys(
+                            __byte_perm(lo1, hi1, 0x7531), s_lo, s_hi);
+                        float (&a0)[4] = acc[4 * n4];
+                        float (&a1)[4] = acc[4 * n4 + 1];
+                        float (&a2)[4] = acc[4 * n4 + 2];
+                        float (&a3)[4] = acc[4 * n4 + 3];
+                        mma_bf16_prepared(a0[0], a0[1], a0[2], a0[3], pa[pk][0], pa[pk][1],
+                                          pa[pk][2], pa[pk][3], e0.x, e0.y);
+                        mma_bf16_prepared(a1[0], a1[1], a1[2], a1[3], pa[pk][0], pa[pk][1],
+                                          pa[pk][2], pa[pk][3], o0.x, o0.y);
+                        mma_bf16_prepared(a2[0], a2[1], a2[2], a2[3], pa[pk][0], pa[pk][1],
+                                          pa[pk][2], pa[pk][3], e1.x, e1.y);
+                        mma_bf16_prepared(a3[0], a3[1], a3[2], a3[3], pa[pk][0], pa[pk][1],
+                                          pa[pk][2], pa[pk][3], o1.x, o1.y);
+                    }
+                }
+            } else if constexpr (Sum16) {
+                unsigned half[PVN][2] = {};
+#pragma unroll
+                for (int pk = 0; pk < PVK; ++pk) {
+#pragma unroll
+                    for (int n2 = 0; n2 < PVN / 2; ++n2) {
+                        unsigned b0, b1, b2, b3;
+                        ldmatrix_x4_t(b0, b1, b2, b3,
+                                      base + static_cast<unsigned>(pk * 16 * RowBytes) +
+                                          static_cast<unsigned>(((2 * n2 + v_hi) ^ swz) << 4));
+                        mma_f16_acc16(half[2 * n2][0], half[2 * n2][1], pa[pk][0], pa[pk][1],
+                                      pa[pk][2], pa[pk][3], b0, b1);
+                        mma_f16_acc16(half[2 * n2 + 1][0], half[2 * n2 + 1][1], pa[pk][0],
+                                      pa[pk][1], pa[pk][2], pa[pk][3], b2, b3);
+                    }
+                }
+#pragma unroll
+                for (int n = 0; n < PVN; ++n) {
+                    const float2 top    = f16x2_floats(half[n][0]);
+                    const float2 bottom = f16x2_floats(half[n][1]);
+                    if constexpr (FusedPV) {
+                        acc[n][0] = __fmaf_rn(acc[n][0], factor[0], top.x);
+                        acc[n][1] = __fmaf_rn(acc[n][1], factor[0], top.y);
+                        acc[n][2] = __fmaf_rn(acc[n][2], factor[1], bottom.x);
+                        acc[n][3] = __fmaf_rn(acc[n][3], factor[1], bottom.y);
+                    } else {
+                        acc[n][0] += top.x;
+                        acc[n][1] += top.y;
+                        acc[n][2] += bottom.x;
+                        acc[n][3] += bottom.y;
+                    }
+                }
+            } else {
+                // BF16 V (the other branch of VDirect: an `else`, so FP8's instances hold no
+                // unreachable loop, nvcc #128).
+#pragma unroll
+                for (int pk = 0; pk < PVK; ++pk) {
+#pragma unroll
+                    for (int n2 = 0; n2 < PVN / 2; ++n2) {
+                        unsigned b0, b1, b2, b3;
+                        ldmatrix_x4_t(b0, b1, b2, b3,
+                                      base + static_cast<unsigned>(pk * 16 * RowBytes) +
+                                          static_cast<unsigned>(((2 * n2 + v_hi) ^ swz) << 4));
+                        mma_bf16_staged(acc[2 * n2][0], acc[2 * n2][1], acc[2 * n2][2],
+                                        acc[2 * n2][3], pa[pk][0], pa[pk][1], pa[pk][2], pa[pk][3],
+                                        b0, b1);
+                        mma_bf16_staged(acc[2 * n2 + 1][0], acc[2 * n2 + 1][1], acc[2 * n2 + 1][2],
+                                        acc[2 * n2 + 1][3], pa[pk][0], pa[pk][1], pa[pk][2],
+                                        pa[pk][3], b2, b3);
+                    }
+                }
+            }
+        };
+
+        if (t1 > t0) {
+            stage(false, range_lo + t0 * Bc, first_dead);
+            if constexpr (Ahead) { land(false); }
+            cp_commit();
+            stage(true, range_lo + t0 * Bc, first_dead);
+            if constexpr (Ahead) { land(true); }
+            cp_commit();
+        }
+        for (int kb = t0; kb < t1; ++kb) {
+            const int k0 = range_lo + kb * Bc;
+            cp_wait<1>(); // K(kb) landed; V(kb) may still be in flight
+            __syncthreads();
+            if constexpr (!KDirect) { widen(false); }
+            float s[QKN][4];
+            if constexpr (Ahead) {
+                if (kb + 1 < t1) {
+                    stage(false, k0 + Bc,
+                          kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+                }
+            }
+            score_tile(s);
+            __syncthreads(); // partial scores published; every warp is done reading K(kb)
+            if (kb + 1 < t1) {
+                if constexpr (Ahead) {
+                    land(false);
+                } else {
+                    stage(false, k0 + Bc,
+                          kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+                }
+            }
+            cp_commit();
+            unsigned pa[PVK][4];
+            softmax_tile(k0, s, pa);
+            cp_wait<1>(); // V(kb) landed; K(kb+1) may still be in flight
+            __syncthreads();
+            if constexpr (!VDirect) { widen(true); }
+            if constexpr (Ahead) {
+                if (kb + 1 < t1) {
+                    stage(true, k0 + Bc,
+                          kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+                }
+            }
+            value_tile(pa);
+            __syncthreads(); // every warp is done reading V(kb)
+            if (kb + 1 < t1) {
+                if constexpr (Ahead) {
+                    land(true);
+                } else {
+                    stage(true, k0 + Bc,
+                          kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
+                }
+            }
+            cp_commit();
+        }
+
+        if constexpr (Chain) {
+            if (t1 < n_tiles) {
+#pragma unroll
+                for (int n = 0; n < PVN; ++n) {
+                    __stcg(state + n * Threads + tid,
+                           make_float4(acc[n][0], acc[n][1], acc[n][2], acc[n][3]));
+                }
+                __stcg(state + PVN * Threads + tid,
+                       make_float4(m_run[0], m_run[1], l_run[0], l_run[1]));
+                __threadfence();
+                __syncthreads();
+                if (tid == 0) { gemma4_store_release(args.chain_flags + chain_block, span + 1); }
+                continue;
+            }
+        }
+
+        if constexpr (Volta) {
+            // The accumulators to the m16n8 lane layout the stores below read, through this warp's
+            // 16 x Slice of the freed K/V planes, or of its own scratch where they are too small
+            // (Tile::VoltaPlanes).
+            __syncthreads();
+            float* o = Tile::VoltaPlanes
+                           ? reinterpret_cast<float*>(gemma4_smem) + warp * 16 * Geo::Slice
+                           : reinterpret_cast<float*>(vp);
 #pragma unroll
             for (int n2 = 0; n2 < PVN / 2; ++n2) {
 #pragma unroll
                 for (int i = 0; i < 8; ++i) {
-                    sums[n2][i] = acc[2 * n2 + (i >> 2)][i & 3] * ((i & 2) ? al1 : al0);
+                    const int r   = 8 * (vq & 1) + (lane & 1) + (i & 2) + 4 * (lane >> 4);
+                    const int col = n2 * 16 + 8 * (vq >> 1) + (i & 4) + (lane & 2) + (i & 1);
+                    o[r * Geo::Slice + col] = acc[2 * n2 + (i >> 2)][i & 3];
                 }
             }
+            __syncwarp();
 #pragma unroll
-            for (int pk = 0; pk < PVK; ++pk) {
+            for (int n = 0; n < PVN; ++n) {
+                const float2 top =
+                    *reinterpret_cast<const float2*>(o + gid * Geo::Slice + n * 8 + 2 * tig);
+                const float2 bot =
+                    *reinterpret_cast<const float2*>(o + (gid + 8) * Geo::Slice + n * 8 + 2 * tig);
+                acc[n][0] = top.x;
+                acc[n][1] = top.y;
+                acc[n][2] = bot.x;
+                acc[n][3] = bot.y;
+            }
+        }
+
+        l_run[0] = warp_sum<4>(l_run[0]);
+        l_run[1] = warp_sum<4>(l_run[1]);
+
 #pragma unroll
-                for (int kk = 0; kk < 4; ++kk) {
-                    const int key = pk * 16 + kk * 4 + (lane & 3);
-#    pragma unroll
-                    for (int n2 = 0; n2 < PVN / 2; ++n2) {
-                        const int dim = wc * Geo::Slice + n2 * 16 + 8 * (vq >> 1) + 4 * (lane >> 4);
-                        const uint2 b = *reinterpret_cast<const uint2*>(vt + at_value(key, dim));
-                        mma_m8n8k4_f16_row_b(sums[n2], pv[pk][kk][0], pv[pk][kk][1], b.x, b.y);
+        for (int r = 0; r < 2; ++r) {
+            const int row = row_base + wr * 16 + gid + 8 * r;
+            if (row < 0 || row >= row_end) { continue; }
+            if constexpr (!Partial) {
+                const int token = group.token(row);
+                const int head  = kv_head * G + group.member(row);
+                float total     = l_run[r];
+                if (args.sinks != nullptr) {
+                    // The sink's term against the row's exponent base (0 for a row that saw no
+                    // key).
+                    const float base = m_run[r] == NegInf ? 0.0f : m_run[r] * scale_log2;
+                    total += exp2f(args.sinks[head] * 1.4426950408889634074f - base);
+                }
+                const float inv    = 1.0f / total;
+                __nv_bfloat16* dst = row_.out +
+                                     (static_cast<std::int64_t>(token) * args.q_heads + head) * D +
+                                     wc * Geo::Slice + (VDirect ? 4 : 2) * tig;
+                if constexpr (VDirect) {
+#pragma unroll
+                    for (int c = 0; c < PVN / 2; ++c) {
+                        store_vec(dst + c * 16,
+                                  make_uint2(pack_bf16x2(acc[2 * c][2 * r] * inv,
+                                                         acc[2 * c + 1][2 * r] * inv),
+                                             pack_bf16x2(acc[2 * c][2 * r + 1] * inv,
+                                                         acc[2 * c + 1][2 * r + 1] * inv)));
+                    }
+                } else {
+#pragma unroll
+                    for (int n = 0; n < PVN; ++n) {
+                        store_vec(dst + n * 8,
+                                  pack_bf16x2(acc[n][2 * r] * inv, acc[n][2 * r + 1] * inv));
                     }
                 }
-            }
-#    pragma unroll
-            for (int n2 = 0; n2 < PVN / 2; ++n2) {
-#    pragma unroll
-                for (int i = 0; i < 8; ++i) { acc[2 * n2 + (i >> 2)][i & 3] = sums[n2][i]; }
-            }
-            return;
-        }
-#endif
-        const unsigned base = v_lane;
-        if constexpr (VDirect) {
-            // FP8: V stays codes in shared memory. One ldmatrix.x4.trans reads, as 8x8 b16
-            // matrices of (key, dim pair), keys (lo 8, hi 8) of the step x dim chunks (c, c+1); a
-            // lane's word of each is keys 2t, 2t+1 of dim pair gid, so a byte permute gives the
-            // even dim's and the odd dim's codes of keys 2t, 2t+1, 2t+8, 2t+9, widened with each
-            // key's scale exactly as the shared-memory widening did.
-            static_assert(PVN % 4 == 0);
-            const unsigned code_lane =
-                smem_base + static_cast<unsigned>(Tile::PlaneBytes + Tile::CodeOffset);
-            const float* vscale = row_scales + Bc;
-            const int mkey      = (lane & 7) + ((lane >> 3) & 1) * 8;
-            const int mchunk    = (lane >> 4) & 1;
+            } else {
+                const std::int64_t index =
+                    static_cast<std::int64_t>(split * args.kv_heads + kv_head) * rows_total + row;
+                float* dst =
+                    row_.partial_acc + index * D + wc * Geo::Slice + (VDirect ? 4 : 2) * tig;
+                if constexpr (VDirect) {
 #pragma unroll
-            for (int pk = 0; pk < PVK; ++pk) {
-                const float2 s_lo = *reinterpret_cast<const float2*>(vscale + pk * 16 + 2 * tig);
-                const float2 s_hi =
-                    *reinterpret_cast<const float2*>(vscale + pk * 16 + 8 + 2 * tig);
-                const int key = pk * 16 + mkey;
-#pragma unroll
-                for (int n4 = 0; n4 < PVN / 4; ++n4) {
-                    const int col = wc * (Geo::Slice / 16) + 2 * n4 + mchunk;
-                    unsigned lo0, hi0, lo1, hi1;
-                    ldmatrix_x4_t(lo0, hi0, lo1, hi1,
-                                  code_lane +
-                                      static_cast<unsigned>(key * D + code_swizzle(key, col) * 16));
-                    const uint2 e0 = detail::gemma4_fp8x4_to_bf16_keys(
-                        __byte_perm(lo0, hi0, 0x6420), s_lo, s_hi);
-                    const uint2 o0 = detail::gemma4_fp8x4_to_bf16_keys(
-                        __byte_perm(lo0, hi0, 0x7531), s_lo, s_hi);
-                    const uint2 e1 = detail::gemma4_fp8x4_to_bf16_keys(
-                        __byte_perm(lo1, hi1, 0x6420), s_lo, s_hi);
-                    const uint2 o1 = detail::gemma4_fp8x4_to_bf16_keys(
-                        __byte_perm(lo1, hi1, 0x7531), s_lo, s_hi);
-                    float (&a0)[4] = acc[4 * n4];
-                    float (&a1)[4] = acc[4 * n4 + 1];
-                    float (&a2)[4] = acc[4 * n4 + 2];
-                    float (&a3)[4] = acc[4 * n4 + 3];
-                    mma_bf16_prepared(a0[0], a0[1], a0[2], a0[3], pa[pk][0], pa[pk][1], pa[pk][2],
-                                      pa[pk][3], e0.x, e0.y);
-                    mma_bf16_prepared(a1[0], a1[1], a1[2], a1[3], pa[pk][0], pa[pk][1], pa[pk][2],
-                                      pa[pk][3], o0.x, o0.y);
-                    mma_bf16_prepared(a2[0], a2[1], a2[2], a2[3], pa[pk][0], pa[pk][1], pa[pk][2],
-                                      pa[pk][3], e1.x, e1.y);
-                    mma_bf16_prepared(a3[0], a3[1], a3[2], a3[3], pa[pk][0], pa[pk][1], pa[pk][2],
-                                      pa[pk][3], o1.x, o1.y);
-                }
-            }
-        } else if constexpr (Sum16) {
-            unsigned half[PVN][2] = {};
-#pragma unroll
-            for (int pk = 0; pk < PVK; ++pk) {
-#pragma unroll
-                for (int n2 = 0; n2 < PVN / 2; ++n2) {
-                    unsigned b0, b1, b2, b3;
-                    ldmatrix_x4_t(b0, b1, b2, b3,
-                                  base + static_cast<unsigned>(pk * 16 * RowBytes) +
-                                      static_cast<unsigned>(((2 * n2 + v_hi) ^ swz) << 4));
-                    mma_f16_acc16(half[2 * n2][0], half[2 * n2][1], pa[pk][0], pa[pk][1], pa[pk][2],
-                                  pa[pk][3], b0, b1);
-                    mma_f16_acc16(half[2 * n2 + 1][0], half[2 * n2 + 1][1], pa[pk][0], pa[pk][1],
-                                  pa[pk][2], pa[pk][3], b2, b3);
-                }
-            }
-#pragma unroll
-            for (int n = 0; n < PVN; ++n) {
-                const float2 top    = f16x2_floats(half[n][0]);
-                const float2 bottom = f16x2_floats(half[n][1]);
-                if constexpr (FusedPV) {
-                    acc[n][0] = __fmaf_rn(acc[n][0], factor[0], top.x);
-                    acc[n][1] = __fmaf_rn(acc[n][1], factor[0], top.y);
-                    acc[n][2] = __fmaf_rn(acc[n][2], factor[1], bottom.x);
-                    acc[n][3] = __fmaf_rn(acc[n][3], factor[1], bottom.y);
+                    for (int c = 0; c < PVN / 2; ++c) {
+                        store_vec(dst + c * 16,
+                                  make_float4(acc[2 * c][2 * r], acc[2 * c + 1][2 * r],
+                                              acc[2 * c][2 * r + 1], acc[2 * c + 1][2 * r + 1]));
+                    }
                 } else {
-                    acc[n][0] += top.x;
-                    acc[n][1] += top.y;
-                    acc[n][2] += bottom.x;
-                    acc[n][3] += bottom.y;
+#pragma unroll
+                    for (int n = 0; n < PVN; ++n) {
+                        store_vec(dst + n * 8, make_float2(acc[n][2 * r], acc[n][2 * r + 1]));
+                    }
                 }
-            }
-        } else {
-            // BF16 V (the other branch of VDirect: an `else`, so FP8's instances hold no
-            // unreachable loop, nvcc #128).
-#pragma unroll
-            for (int pk = 0; pk < PVK; ++pk) {
-#pragma unroll
-                for (int n2 = 0; n2 < PVN / 2; ++n2) {
-                    unsigned b0, b1, b2, b3;
-                    ldmatrix_x4_t(b0, b1, b2, b3,
-                                  base + static_cast<unsigned>(pk * 16 * RowBytes) +
-                                      static_cast<unsigned>(((2 * n2 + v_hi) ^ swz) << 4));
-                    mma_bf16_staged(acc[2 * n2][0], acc[2 * n2][1], acc[2 * n2][2], acc[2 * n2][3],
-                                    pa[pk][0], pa[pk][1], pa[pk][2], pa[pk][3], b0, b1);
-                    mma_bf16_staged(acc[2 * n2 + 1][0], acc[2 * n2 + 1][1], acc[2 * n2 + 1][2],
-                                    acc[2 * n2 + 1][3], pa[pk][0], pa[pk][1], pa[pk][2], pa[pk][3],
-                                    b2, b3);
+                if (wc == 0 && tig == 0) {
+                    row_.partial_m[index] = m_run[r] == NegInf ? NegInf : m_run[r] * scale_log2;
+                    row_.partial_l[index] = l_run[r];
                 }
             }
         }
-    };
-
-    if (t1 > t0) {
-        stage(false, range_lo + t0 * Bc, first_dead);
-        if constexpr (Ahead) { land(false); }
-        cp_commit();
-        stage(true, range_lo + t0 * Bc, first_dead);
-        if constexpr (Ahead) { land(true); }
-        cp_commit();
-    }
-    for (int kb = t0; kb < t1; ++kb) {
-        const int k0 = range_lo + kb * Bc;
-        cp_wait<1>(); // K(kb) landed; V(kb) may still be in flight
-        __syncthreads();
-        if constexpr (!KDirect) { widen(false); }
-        float s[QKN][4];
-        if constexpr (Ahead) {
-            if (kb + 1 < t1) {
-                stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
-            }
-        }
-        score_tile(s);
-        __syncthreads(); // partial scores published; every warp is done reading K(kb)
-        if (kb + 1 < t1) {
-            if constexpr (Ahead) {
-                land(false);
-            } else {
-                stage(false, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
-            }
-        }
-        cp_commit();
-        unsigned pa[PVK][4];
-        softmax_tile(k0, s, pa);
-        cp_wait<1>(); // V(kb) landed; K(kb+1) may still be in flight
-        __syncthreads();
-        if constexpr (!VDirect) { widen(true); }
-        if constexpr (Ahead) {
-            if (kb + 1 < t1) {
-                stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
-            }
-        }
-        value_tile(pa);
-        __syncthreads(); // every warp is done reading V(kb)
-        if (kb + 1 < t1) {
-            if constexpr (Ahead) {
-                land(true);
-            } else {
-                stage(true, k0 + Bc, kWideBlock ? max(0, first_dead - (k0 + Bc - range_lo)) : 0);
-            }
-        }
-        cp_commit();
-    }
-
-    if constexpr (Chain) {
-        if (t1 < n_tiles) {
-#pragma unroll
-            for (int n = 0; n < PVN; ++n) {
-                __stcg(state + n * Threads + tid,
-                       make_float4(acc[n][0], acc[n][1], acc[n][2], acc[n][3]));
-            }
-            __stcg(state + PVN * Threads + tid,
-                   make_float4(m_run[0], m_run[1], l_run[0], l_run[1]));
-            __threadfence();
-            __syncthreads();
-            if (tid == 0) { gemma4_store_release(args.chain_flags + chain_block, span + 1); }
-            continue;
-        }
-    }
-
-    if constexpr (Volta) {
-        // The accumulators to the m16n8 lane layout the stores below read, through this warp's
-        // 16 x Slice of the freed K/V planes, or of its own scratch where they are too small
-        // (Tile::VoltaPlanes).
-        __syncthreads();
-        float* o = Tile::VoltaPlanes ? reinterpret_cast<float*>(gemma4_smem) + warp * 16 * Geo::Slice
-                                     : reinterpret_cast<float*>(vp);
-#pragma unroll
-        for (int n2 = 0; n2 < PVN / 2; ++n2) {
-#pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                const int r   = 8 * (vq & 1) + (lane & 1) + (i & 2) + 4 * (lane >> 4);
-                const int col = n2 * 16 + 8 * (vq >> 1) + (i & 4) + (lane & 2) + (i & 1);
-                o[r * Geo::Slice + col] = acc[2 * n2 + (i >> 2)][i & 3];
-            }
-        }
-        __syncwarp();
-#pragma unroll
-        for (int n = 0; n < PVN; ++n) {
-            const float2 top = *reinterpret_cast<const float2*>(o + gid * Geo::Slice + n * 8 + 2 * tig);
-            const float2 bot =
-                *reinterpret_cast<const float2*>(o + (gid + 8) * Geo::Slice + n * 8 + 2 * tig);
-            acc[n][0] = top.x;
-            acc[n][1] = top.y;
-            acc[n][2] = bot.x;
-            acc[n][3] = bot.y;
-        }
-    }
-
-    l_run[0] = warp_sum<4>(l_run[0]);
-    l_run[1] = warp_sum<4>(l_run[1]);
-
-#pragma unroll
-    for (int r = 0; r < 2; ++r) {
-        const int row = row_base + wr * 16 + gid + 8 * r;
-        if (row < 0 || row >= row_end) { continue; }
-        if constexpr (!Partial) {
-            const int token    = group.token(row);
-            const int head     = kv_head * G + group.member(row);
-            float total = l_run[r];
-            if (args.sinks != nullptr) {
-                // The sink's term against the row's exponent base (0 for a row that saw no key).
-                const float base = m_run[r] == NegInf ? 0.0f : m_run[r] * scale_log2;
-                total += exp2f(args.sinks[head] * 1.4426950408889634074f - base);
-            }
-            const float inv    = 1.0f / total;
-            __nv_bfloat16* dst = row_.out +
-                                 (static_cast<std::int64_t>(token) * args.q_heads + head) * D +
-                                 wc * Geo::Slice + (VDirect ? 4 : 2) * tig;
-            if constexpr (VDirect) {
-#pragma unroll
-                for (int c = 0; c < PVN / 2; ++c) {
-                    store_vec(dst + c * 16,
-                              make_uint2(
-                                  pack_bf16x2(acc[2 * c][2 * r] * inv, acc[2 * c + 1][2 * r] * inv),
-                                  pack_bf16x2(acc[2 * c][2 * r + 1] * inv,
-                                              acc[2 * c + 1][2 * r + 1] * inv)));
-                }
-            } else {
-#pragma unroll
-                for (int n = 0; n < PVN; ++n) {
-                    store_vec(dst + n * 8,
-                              pack_bf16x2(acc[n][2 * r] * inv, acc[n][2 * r + 1] * inv));
-                }
-            }
-        } else {
-            const std::int64_t index =
-                static_cast<std::int64_t>(split * args.kv_heads + kv_head) * rows_total + row;
-            float* dst = row_.partial_acc + index * D + wc * Geo::Slice + (VDirect ? 4 : 2) * tig;
-            if constexpr (VDirect) {
-#pragma unroll
-                for (int c = 0; c < PVN / 2; ++c) {
-                    store_vec(dst + c * 16,
-                              make_float4(acc[2 * c][2 * r], acc[2 * c + 1][2 * r],
-                                          acc[2 * c][2 * r + 1], acc[2 * c + 1][2 * r + 1]));
-                }
-            } else {
-#pragma unroll
-                for (int n = 0; n < PVN; ++n) {
-                    store_vec(dst + n * 8, make_float2(acc[n][2 * r], acc[n][2 * r + 1]));
-                }
-            }
-            if (wc == 0 && tig == 0) {
-                row_.partial_m[index] = m_run[r] == NegInf ? NegInf : m_run[r] * scale_log2;
-                row_.partial_l[index] = l_run[r];
-            }
-        }
-    }
-    if constexpr (!Chain) { break; }
+        if constexpr (!Chain) { break; }
     } // per unit
 }
 
@@ -1672,13 +1714,13 @@ __maxnreg__(Registers) void gemma4_attention_combine_kernel(const Gemma4Attentio
     __shared__ float4 acc_s[kGemma4CombineChains][32];
     __shared__ float l_s[kGemma4CombineChains];
 
-    const int tid        = static_cast<int>(threadIdx.x);
-    const int warp       = tid >> 5;
-    const int lane       = tid & 31;
-    const int head       = static_cast<int>(blockIdx.y);
+    const int tid             = static_cast<int>(threadIdx.x);
+    const int warp            = tid >> 5;
+    const int lane            = tid & 31;
+    const int head            = static_cast<int>(blockIdx.y);
     const int tokens          = Bounded ? 1 : args.tokens;
-    const int batch_row  = static_cast<int>(blockIdx.z) / tokens;
-    const int token      = static_cast<int>(blockIdx.z) - batch_row * tokens;
+    const int batch_row       = static_cast<int>(blockIdx.z) / tokens;
+    const int token           = static_cast<int>(blockIdx.z) - batch_row * tokens;
     const Gemma4BatchRow row_ = gemma4_batch_row(args, batch_row, Geo::D);
     const Gemma4Group<Geo> group{args.q_heads / args.kv_heads};
     const int G          = group.size();
@@ -1900,9 +1942,9 @@ __launch_bounds__(256) __global__
         (static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x) >> 5; // token*Hkv+head
     const int lane = static_cast<int>(threadIdx.x & 31);
     if (row >= static_cast<std::int64_t>(tokens) * kv_heads) { return; } // warp-uniform
-    const int token        = static_cast<int>(row / kv_heads);
-    const int head         = static_cast<int>(row - static_cast<std::int64_t>(token) * kv_heads);
-    const int batch_row    = token / row_tokens;
+    const int token     = static_cast<int>(row / kv_heads);
+    const int head      = static_cast<int>(row - static_cast<std::int64_t>(token) * kv_heads);
+    const int batch_row = token / row_tokens;
     if (!detail::gemma4_kv_stores(kv, batch_row, token - batch_row * row_tokens)) { return; }
     const int binding      = detail::gemma4_kv_binding(kv, batch_row);
     const int slot         = detail::gemma4_kv_slot(kv, binding, positions[token]);

@@ -747,9 +747,10 @@ TallCall tall_call(std::int32_t group, std::int32_t kv_heads, std::int32_t windo
     const double low  = static_cast<double>(div_up(ctas(kGemma4TallWarpRows), sms));
     const double time = gemma4_taller_time(kGemma4BuildArch);
     const double tall = time * static_cast<double>(div_up(ctas(kGemma4TallerWarpRows), sms));
-    // A span's prologue, and the last spans' uneven end.
+    // In spans a CTA's work takes 1.14 to 1.19 times as long: an SM has one at a time, whose
+    // prologue hides behind no other's products.
     const double mean = static_cast<double>(ctas(kGemma4TallerWarpRows)) / static_cast<double>(sms);
-    const double spans = can_chain ? time * std::max(1.0, mean * 1.03 + 0.1) : tall + low;
+    const double spans = can_chain ? time * std::max(1.0, mean) * 1.19 : tall + low;
     if (spans < std::min(low, tall)) { return TallCall::Chained; }
     return tall < low ? TallCall::Rows256 : TallCall::Rows128;
 }
