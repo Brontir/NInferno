@@ -10075,3 +10075,12 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Dense NVFP4 matrices of 16-bit activations as two FP4 rows (455)
+
+- **Seen.** 30 % of a 32,000-token prompt of Glimmer 1.5 NVFP4 on an RTX 5090 is the wide FP16 tile, over
+  NVFP4 matrices that their family reads with more than four bits.
+- **Idea.** Decision 421's activation of two NVFP4 rows on the dense W4A4 tile, at twice the tokens.
+- **Prediction.** From the W4A4 tile at double the width: 40 to 48 % less a call from 1,024 tokens on, and 15 %
+  more tokens a second of a Glimmer prompt.
+- **Measured.** MEAS455 Decision 455.
