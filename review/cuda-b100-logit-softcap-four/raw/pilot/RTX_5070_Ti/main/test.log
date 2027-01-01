@@ -1,0 +1,60 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5070 Ti, 620.73.04, P1, 1335 MHz, 31.65, 250.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, used 0 barriers
+ptxas info    : Compile time = 27.442 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 18.962 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi8ELi2EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi8ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers
+ptxas info    : Compile time = 20.062 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi8ELi1EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi8ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers
+ptxas info    : Compile time = 9.970 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi4ELi2EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi4ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 10.356 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi4ELi1EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi4ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 6.093 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi2ELi2EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi2ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 6.983 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi2ELi1EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi2ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 4.292 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi1ELi2EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi1ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 0 barriers
+ptxas info    : Compile time = 4.976 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi1ELi1EEvP13__nv_bfloat16iff' for 'sm_120a'
+ptxas info    : Function properties for _Z9fixed_capILi1ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers
+ptxas info    : Compile time = 3.304 ms
+OK 612 exact calls

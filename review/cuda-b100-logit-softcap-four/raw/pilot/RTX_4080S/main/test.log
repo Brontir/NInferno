@@ -1,0 +1,52 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_29__4d085f08_8_bench_cu_5ae01b79__ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff' for 'sm_89'
+ptxas info    : Function properties for __nv_static_29__4d085f08_8_bench_cu_5ae01b79__ZN8ninferno3ops27logit_softcap_bf16x2_kernelEP14__nv_bfloat162lP13__nv_bfloat16bff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 7.387 ms
+ptxas info    : Compiling entry function '__nv_static_29__4d085f08_8_bench_cu_5ae01b79__ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff' for 'sm_89'
+ptxas info    : Function properties for __nv_static_29__4d085f08_8_bench_cu_5ae01b79__ZN8ninferno3ops20logit_softcap_kernelEP13__nv_bfloat16lff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers, 376 bytes cmem[0]
+ptxas info    : Compile time = 3.694 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi8ELi2EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi8ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 14.584 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi8ELi1EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi8ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 7.006 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi4ELi2EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi4ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 7.239 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi4ELi1EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi4ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 4.130 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi2ELi2EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi2ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 4.773 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi2ELi1EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi2ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 2.966 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi1ELi2EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi1ELi2EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 3.452 ms
+ptxas info    : Compiling entry function '_Z9fixed_capILi1ELi1EEvP13__nv_bfloat16iff' for 'sm_89'
+ptxas info    : Function properties for _Z9fixed_capILi1ELi1EEvP13__nv_bfloat16iff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers, 372 bytes cmem[0]
+ptxas info    : Compile time = 2.263 ms
+OK 612 exact calls
