@@ -1804,7 +1804,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         ws.weights = routed->weights;
     }
     const std::int32_t a = t * c.top_k;
-    const std::int32_t jobs = max_jobs(a, g.experts, p.job_columns);
+    // The list of jobs is the shorter the more slots a CTA has; the workspace holds the longer one.
+    const int job_columns =
+        p.w4a8_gate_up && p.w4a8_down && a4x2_banks(w) ? kMoeA4x2Slots : p.job_columns;
+    const std::int32_t jobs = max_jobs(a, g.experts, job_columns);
 
     // The shared expert, through the generic projection path: x and its own buffers only, and
     // its routes' workspace (A8 activation planes, Volta's FP16 copy) in `arena`. On the branch it
@@ -1907,7 +1910,7 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
         plan.assignments  = a;
         plan.top_k        = c.top_k;
         plan.experts      = g.experts;
-        plan.job_columns  = p.job_columns;
+        plan.job_columns  = job_columns;
         plan.packed_token = static_cast<int*>(ws.packed_token.data);
         plan.slot_of      = static_cast<int*>(ws.slot_of.data);
         plan.job_expert   = static_cast<int*>(ws.job_expert.data);

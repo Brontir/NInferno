@@ -787,6 +787,7 @@ bool launch_moe_w4a8_mx(generic::WeightCodec codec, Stage stage, const GemmArgs&
 // (moe_a4x2.cu; builds with the native NVFP4 kernels, which alone may call these). The buffers are
 // the W4A8 tier's, `ld` = K in whole 128s: both rows' codes, both rows' E4M3 scales in the bytes of
 // `scales`, and the row's factor in its first `sums`.
+inline constexpr int kMoeA4x2Slots = 128; // of a CTA; any shorter job will do
 void launch_moe_a4x2_quantize(const void* x, int ldx, int k, int rows, const MoeW4a8Buffers& out,
                               cudaStream_t stream);
 void launch_moe_a4x2(Stage stage, const GemmArgs& args, const MoeW4a8Activation& act, int jobs,
