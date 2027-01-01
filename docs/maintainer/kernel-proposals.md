@@ -9075,3 +9075,29 @@ untouched. Decision 388 has the served results.
   one to eight columns. Served, Qwen4 35B UD-IQ3_XXS: +1.3 % at one chat, +1.0 % at two.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
+
+## FP16 state pairs at a DeltaNet prompt chunk boundary
+
+- **Regime.** The chunked recurrence rounds a head of 128 by 128
+  entries after each 16 tokens. At 4,096 tokens, 32 heads, that is
+  134,217,728 element conversions per recurrent layer, each with a
+  NaN check and two clamp instructions before rounding to FP16.
+- **Change.** Use the SM80+ packed finite-saturating round-to-nearest
+  conversion and widen immediately. Preserve the final store, tile
+  selector and every chunk boundary.
+- **Prediction before timing.** 5–20% over released dispatch on long
+  FP16 prompts. Expect less where memory or MMA limits throughput.
+  Compare against all six old tile schedules. A second design with
+  packed state and transposed loads gave mixed incremental gains.
+- **Independent prediction.** Keep the conversion alone. Expect 6–10%
+  over the fastest old layout on Ampere for 1,024 to 4,096 tokens.
+- **Result.** Generated inputs, production preparation, timing the
+  recurrence only. Both 16/32 and 16/48 heads, cold and warm, four
+  reversed pairs each, at 1,024, 2,048 and 4,096 tokens. Ratios to
+  the fastest prior layout were RTX 3060 1.071×, RTX 3070 1.070×, RTX 3080 1.078×, RTX 3090
+  1.078×, RTX 4080S 1.078×, RTX 5080 1.019×.
+  60/72 reached 1.05×. On Ampere alone,
+  48/48 reached 1.05×. Including short prompts and transfer cases,
+  the lowest ratio to dispatch was 0.9400× on RTX 5080 8/56 heads T65 cold.
+  Compared every FP32 encoding in both halves, complete output and
+  state bytes, in-place calls and a two-chunk clipping oracle.
