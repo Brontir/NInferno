@@ -134,6 +134,16 @@ double kernel_ns(const CardRates& card, const LinearGroup& group, QType format, 
     const auto board = ra::card_of(card.compute_capability, card.sms, card.clock_hz * 1e-6,
                                    card.dram_bytes_per_s * 1e-9);
     if (!board) { return 0.0; }
+    // The mix's own kernels, where the analyzer counts them (Volta's); on the other boards a side
+    // is priced as the call of its shape.
+    if (group.mix != MixPart::None) {
+        const auto side = group.mix == MixPart::Down ? ra::MixSide::Down : ra::MixSide::Up;
+        if (const auto ns =
+                ra::mix_ns(*board, side, format, std::int32_t(group.n), std::int32_t(group.k), rows,
+                           ra::Settings{.launch = ra::LaunchMode::Graph})) {
+            return *ns;
+        }
+    }
     const ra::Call call{format, generic::Epilogue::Store, std::int32_t(group.n),
                         std::int32_t(group.k), rows};
     const auto policy = models::effective_policy(

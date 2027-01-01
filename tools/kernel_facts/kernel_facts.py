@@ -320,6 +320,23 @@ def volta_key(demangled, name, n):
     return (fmt, *ints)
 
 
+def volta_mix_key(demangled):
+    """The key of a kernel of Qwen4's fused hyper-connection mix (src/ops/qwen4_hc/qwen4_hc.cu, in its
+    anonymous namespace): the side ("down", "up"), the weight format (hc::Fmt) and the columns of its
+    tile, of down_kernel<Fmt, TB> and up_kernel<Fmt, TB>. None for other symbols."""
+    unnamed = demangled.replace("(anonymous namespace)", "(anonymousnamespace)")
+    unnamed = unnamed.replace("<unnamed>", "(anonymousnamespace)")
+    for side in ("down", "up"):
+        args = template_args(unnamed,
+                             f"void ninferno::ops::(anonymousnamespace)::{side}_kernel<")
+        if args is not None and len(args) == 2:
+            ints = [re.search(r"(\d+)$", a) for a in args]
+            if not all(ints):
+                fail(f"unexpected {side}_kernel arguments in {demangled}")
+            return (side, *(int(m.group(1)) for m in ints))
+    return None
+
+
 def vec_key(demangled):
     """The key of a vector kernel instance (src/ops/generic/ggml_mmq/ggml_vec.cu, #763):
     vec_kernel<type, T, KS, Gated, Bounded> in the file's anonymous namespace, keyed as the
@@ -577,6 +594,10 @@ FAMILIES = {
                      lambda d: volta_key(d, "volta_kquant_gemv_rows_kernel<", 4),
                      "volta_kquant_gemv_rows_kernel", lambda key: 1, True, True, waits=True,
                      archs=("70",)),
+    # Qwen4's hyper-connection mix where the board has no BF16 MMA (qwen4_hc.cu), sm_70 alone: no K
+    # loop, so its price reads the code outside one.
+    "vmix": Family("vmix", ("side", "fmt", "NT"), lambda d: volta_mix_key(d), "2hc3FmtE",
+                   lambda key: 1, True, True, waits=True, archs=("70",)),
 }
 SECTION_FAMILIES = tuple(f for f in FAMILIES if f != FAMILY)
 GGML_Q2_K = 10  # the ggml_type value of Q2_K (third_party/ggml-quants/include/ggml.h)
@@ -1160,6 +1181,15 @@ def family_audit(family, rows, arch=""):
                 problems.append(f"{c.loops} candidate loops, not {sets}")
             if c.mma != 0:
                 problems.append(f"{c.mma} MMAs in the iteration")
+        elif family == "vmix":
+            # Qwen4's fused mix: K unrolled, FFMA and no MMA. Down has one loop, the sum of its
+            # slices' parts by the last CTA of a row group; up has none.
+            if c.loops != (1 if k[0] == "down" else 0):
+                problems.append(f"{c.loops} candidate loops")
+            if c.mma != 0:
+                problems.append(f"{c.mma} MMAs in the iteration")
+            if c.outside_total == 0:
+                problems.append("no code counted")
         problems += c.schedule_problems()
         if problems:
             out.append(f"{family} {row_key(k)}: {'; '.join(problems)}")
@@ -1366,6 +1396,13 @@ SECTION_NOTES = {
         "# loop is one 256-value superblock of the warp's rows; k_iter 0 and the SwiGLU loops as vgemv.",
         "# launch_format takes R > 1 for a store alone: the other epilogues' rows are compiled, never",
         "# launched.",
+    ),
+    "vmix": (
+        "# The two kernels of Qwen4's fused hyper-connection mix (src/ops/qwen4_hc/qwen4_hc.cu) that a",
+        "# board without a BF16 MMA runs, sm_70 alone: down_kernel<Fmt, NT>, a CTA 20 rows by a slice of",
+        "# 512 of K, and up_kernel<Fmt, NT>, a CTA 8 channels; fmt is hc::Fmt (0 Q8, 1 BF16, 2 Q4_K,",
+        "# 3 Q5_K, 4 Q6_K), NT the columns of a pass. K is unrolled: what a CTA issues stands outside the",
+        "# loops (outside_total); down's one loop is the sum over the slices by a row group's last CTA.",
     ),
 }
 
