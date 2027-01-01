@@ -642,6 +642,11 @@ int main() {
                                           QType::GGML_Q4_0, q, 4, 4, 512, k, A::SwiGlu},
                                          seed += 100);
         }
+        // A non-power-of-two count of IQ3_S superblocks, including the high
+        // index bit and independent nibble scales in the final superblock.
+        failures += check_down_pairs(
+            {"IQ3_S Down K=768", QType::GGML_Q4_0, QType::GGML_IQ3_S, 4, 4, 2048, 768, A::SwiGlu},
+            seed + 17);
         failures += check_linear_refuses(seed + 1);
     } catch (const std::exception& e) {
         std::cerr << "moe frag test: unexpected exception: " << e.what() << '\n';

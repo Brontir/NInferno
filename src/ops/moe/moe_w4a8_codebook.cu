@@ -15,6 +15,7 @@ bool launch_moe_w4a8_codebook(generic::WeightCodec codec, Stage stage, const Gem
         return true;
     case generic::WeightCodec::GgmlIq3S:
         if (launch_iq3s_prompt_gate_up(stage, args, act, grid, stream)) return true;
+        if (launch_iq3s_prompt_down(stage, args, act, grid, stream)) return true;
         moe_w4a8_launch_codec<W4a8Iq3SHeld>(stage, args, act, grid, stream);
         return true;
     case generic::WeightCodec::GgmlIq2Xxs:

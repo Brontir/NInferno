@@ -2922,6 +2922,23 @@ Demand 5% over the best current 16/32/64 equivalent within a
 claimed group on several boards and all bytes equal including
 K padding. Reject occupancy regressions. Use actual expert banks.
 
+## Share the staged IQ3_S grid with a grouped Down job
+
+A 64-slot job can have only one occupied half. Staging the 512-word magnitude
+table in the unused sum planes and choosing the 32-slot body for short jobs
+should avoid unnecessary products without changing slot grouping. In Down
+there is one weight matrix and paired stores. Try decoding after the last
+products, also testing the middle of the loop, fixed-width jobs and a packed
+index decoder. Expect 5 to 15 % against the quickest shipped width and retain
+the same activation and reduction order.
+
+Measured on 8 GPUs with a Qwen4 35B UD-IQ3_XXS Down bank from block
+32, K 512, 2048 output rows, 256 experts and eight selections. In 152
+synthetic routing cases with real weights the kernel takes 918.4 to
+812.7 us on average. The geometric mean speedup over the
+quicker of paired stock and 16/32/64 controls is 1.118x, minimum
+1.049x, 150 cases at least 1.05x. These are isolated kernel timings.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,

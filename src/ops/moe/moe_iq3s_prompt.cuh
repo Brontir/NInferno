@@ -64,13 +64,14 @@ struct Iq3SPrompt : W4a8Iq3SHeld {
     }
 };
 
-template <int Width>
-__device__ __forceinline__ void iq3s_gate_up_tile(GemmArgs a, MoeW4a8Activation act) {
+template <int Width, Stage St>
+__device__ __forceinline__ void iq3s_prompt_tile(GemmArgs a, MoeW4a8Activation act) {
     using S                   = MoeW4a8Tile<Width>;
-    using C                   = Iq3SPrompt;
+    using C = std::conditional_t<St == Stage::Down, MoeW4a8PairStore<Iq3SPrompt>, Iq3SPrompt>;
     using Buf                 = Iq3SPromptBuffer<S>;
-    constexpr auto St         = Stage::GateUp;
-    constexpr int Flavor      = C::kFlavor;
+    // With only one matrix and paired output stores, decode the next
+    // step after the last group of products. Leave the two-bank cut intact.
+    constexpr int Flavor      = St == Stage::Down ? generic::kW4a8Scales4 : C::kFlavor;
     constexpr bool Ahead      = false;
     constexpr bool kRelocated = false;
     static_assert(S::kThreads == 128);
@@ -82,9 +83,9 @@ __device__ __forceinline__ void iq3s_gate_up_tile(GemmArgs a, MoeW4a8Activation 
 __global__ __launch_bounds__(128) void iq3s_prompt_gate_up(GemmArgs a, MoeW4a8Activation act) {
     if (blockIdx.y >= *a.job_total) return;
     if (a.job_count[blockIdx.y] <= 32)
-        iq3s_gate_up_tile<32>(a, act);
+        iq3s_prompt_tile<32, Stage::GateUp>(a, act);
     else
-        iq3s_gate_up_tile<64>(a, act);
+        iq3s_prompt_tile<64, Stage::GateUp>(a, act);
 }
 
 inline bool launch_iq3s_prompt_gate_up(Stage stage, const GemmArgs& a, const MoeW4a8Activation& act,
@@ -93,6 +94,26 @@ inline bool launch_iq3s_prompt_gate_up(Stage stage, const GemmArgs& a, const Moe
         a.w4a8_ctas > 0 || !build_features().mma_bf16_native)
         return false;
     iq3s_prompt_gate_up<<<grid, 128, Iq3SPrompt::kBytes, stream>>>(a, act);
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+// A published-order Down job keeps its existing list of up to 64 slots.
+// When half-empty it needs only the smaller activation tile.
+__global__ __launch_bounds__(128) void iq3s_prompt_down(GemmArgs a, MoeW4a8Activation act) {
+    if (blockIdx.y >= *a.job_total) return;
+    if (a.job_count[blockIdx.y] <= 32)
+        iq3s_prompt_tile<32, Stage::Down>(a, act);
+    else
+        iq3s_prompt_tile<64, Stage::Down>(a, act);
+}
+
+inline bool launch_iq3s_prompt_down(Stage stage, const GemmArgs& a, const MoeW4a8Activation& act,
+                                    dim3 grid, cudaStream_t stream) {
+    if (!moe_w4a8_can_pair_down(stage, a) || a.sub_tiles != 1 || a.w4a8_ctas > 0 ||
+        !build_features().mma_bf16_native)
+        return false;
+    iq3s_prompt_down<<<grid, 128, Iq3SPrompt::kBytes, stream>>>(a, act);
     CUDA_CHECK(cudaGetLastError());
     return true;
 }
