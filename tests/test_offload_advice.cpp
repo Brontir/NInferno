@@ -161,16 +161,24 @@ int main() {
         .max_context = 32768, .kv_pages = 4 * 512, .prefill_chunk = 1024};
     whole_plan.holds_requests = other.holds_requests = true;
     whole_plan.seconds                               = [] { return 3.0; };
-    other.seconds                                    = [] { return 2.9; };
+    other.seconds                                    = [] { return 2.4; };
     other.pinned_expert_bytes                        = std::uint64_t{18} << 30;
     check(!pr::offload_reason(whole_plan, other).empty(), "the faster of two that hold as much");
-    other.seconds = [] { return 2.99; };
-    check(pr::offload_reason(whole_plan, other).empty(), "a gain within the noise moves nothing");
+    other.seconds = [] { return 2.5; };
+    check(pr::offload_reason(whole_plan, other).empty(),
+          "a gain within the price's error moves nothing");
     other.seconds             = [] { return 3.5; };
     whole_plan.holds_requests = false;
     whole_plan.rung.kv_pages  = 512;
     check(!pr::offload_reason(whole_plan, other).empty(),
           "a start that cannot hold its requests gives way to a slower one that can");
+    whole_plan.at_least_memory = true;
+    check(pr::offload_reason(whole_plan, other).find("at most ") != std::string::npos,
+          "the least memory says what no choice exceeds");
+    whole_plan.holds_requests = true;
+    other.seconds             = [] { return 1.0; };
+    check(pr::offload_reason(whole_plan, other).empty(), "and is never priced");
+    whole_plan.holds_requests = false;
     other.every_expert_held = true;
     check(pr::offload_reason(whole_plan, other).empty(), "a cache of every expert is no offload");
     other.every_expert_held   = false;

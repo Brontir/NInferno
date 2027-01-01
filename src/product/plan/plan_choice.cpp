@@ -778,7 +778,42 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
     return out;
 }
 
+std::optional<StartPlan> start_at_least_memory(const PlanSourceFacts& facts,
+                                               const DryRunInputs& inputs, const ChoicePins& pins) {
+    DryRunInputs least = inputs;
+    EngineOptions& o   = least.options;
+    if (!pins.kv) {
+        o.kv_cache           = KvCacheStorage::BFloat16;
+        o.kv_cache_automatic = false;
+        const auto bytes     = [&](KvCacheStorage kv) {
+            return runtime::plan_kv_bytes_per_token(facts.model, kv);
+        };
+        for (const KvOption& kv : kv_options(facts, inputs.device.compute_capability)) {
+            if (kv.allowed && bytes(kv.codec) < bytes(*o.kv_cache)) { o.kv_cache = kv.codec; }
+        }
+    }
+    if (!pins.ring) { o.sliding_kv_cache = o.kv_cache; }
+    if (!pins.state) {
+        o.recurrent_state           = RecurrentStateStorage::BF16;
+        o.recurrent_state_automatic = false;
+    }
+    if (inputs.ask.automatic) {
+        least.ask.automatic          = false;
+        least.ask.depth_from_profile = false;
+        least.ask.given              = {};
+        o.speculative                = {};
+    }
+    PlannedSpeculation planned = plan_model(facts, least);
+    if (!planned.plan.planned) { return std::nullopt; }
+    StartPlan out       = start_plan(facts, least, std::move(planned));
+    out.at_least_memory = true;
+    return out;
+}
+
 std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded) {
+    // How much faster the offload is to be priced (log): the price of one start against the
+    // other, of pairs served, was 17 % too good for the offload at worst (DECISIONS 469).
+    constexpr double kOffloadPriceMargin = 0.2;
     if (!offloaded.fits || offloaded.pinned_expert_bytes == 0 || offloaded.every_expert_held) {
         return "";
     }
@@ -791,12 +826,15 @@ std::string offload_reason(const StartPlan& whole, const StartPlan& offloaded) {
         why = "the whole model does not fit";
     } else if (!whole.holds_requests &&
                (offloaded.holds_requests || offloaded.rung.kv_pages > whole.rung.kv_pages)) {
-        why = "the whole model leaves the requests too little context, " + tell(whole) +
+        why = "the whole model leaves the requests too little context, " +
+              std::string(whole.at_least_memory ? "at most " : "") + tell(whole) +
               "; now they have " + tell(offloaded);
+    } else if (whole.at_least_memory) {
+        return "";
     } else {
         const auto alone = whole.seconds ? whole.seconds() : std::nullopt;
         const auto other = alone && offloaded.seconds ? offloaded.seconds() : std::nullopt;
-        if (!other || std::log(*alone / *other) <= spec::kAskedLoadLoss) { return ""; }
+        if (!other || std::log(*alone / *other) <= kOffloadPriceMargin) { return ""; }
         std::snprintf(text, sizeof text,
                       "the requests are priced faster so, %.2f s for the mix against %.2f", *other,
                       *alone);

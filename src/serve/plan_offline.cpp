@@ -725,10 +725,16 @@ OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFact
         const auto bare                   = product::start_plan(facts, other, first);
         if (bare.pinned_expert_bytes == 0 || bare.every_expert_held) { return out; }
         std::optional<product::ServedChoice> alone, offloaded;
-        const product::StartPlan whole = planned(inputs, product::plan_model(facts, inputs), alone);
-        out.why = product::offload_reason(whole, planned(other, std::move(first), offloaded));
-        out.made                       = true;
-        out.served                     = out.why.empty() ? std::move(alone) : std::move(offloaded);
+        const product::StartPlan there = planned(other, std::move(first), offloaded);
+        if (const auto least = product::start_at_least_memory(facts, inputs, pins)) {
+            out.why = product::offload_reason(*least, there);
+        }
+        if (out.why.empty()) {
+            out.why = product::offload_reason(
+                planned(inputs, product::plan_model(facts, inputs), alone), there);
+        }
+        out.made   = true;
+        out.served = out.why.empty() ? std::move(alone) : std::move(offloaded);
         if (!out.why.empty()) {
             options = std::move(with);
             inputs  = std::move(other);

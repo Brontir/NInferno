@@ -199,7 +199,7 @@ std::string serve_usage_text(const char* argv0) {
            "       --expert-offload keeps a MoE model's routed experts in host memory and the most "
            "used of them in a GPU cache (auto: what is free beside a 32K-token plan, or a size in "
            "MiB); without the option a start takes auto where the whole model does not fit, leaves "
-           "the requests too little context or is priced slower, and says so; --expert-cpu "
+           "the requests too little context or is priced clearly slower, and says so; --expert-cpu "
            "computes part of each call's missed experts on the CPU (K-quant banks; the output then "
            "depends on what the cache held)\n"
            "       --kv-capacity defaults to auto with an automatic context, to --max-context "
