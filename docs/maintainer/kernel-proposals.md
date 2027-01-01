@@ -11775,3 +11775,22 @@ increase the spills.
 - **Measured.** Across seven boards, all 336 direct cases cleared 5% against the quickest
   control with a 1.309x geometric mean. Including RMS the mean was 1.177x. Including input
   normalization and Down as well it was 1.054x, with 106/168 clearing 5%.
+
+### Half-row bands and full K steps for grouped Inkling controllers
+
+- **Count.** Three rank-64 Down projections at input width 4608
+  expose 12 blocks of 16 rows. Eight-row bands double the grid and
+  drop half of each block's accumulator exchange. Each warp has
+  exactly 18 or nine whole steps depending on the selected split.
+- **Prediction.** Aim for 1.10× over the grouped call. Compare a
+  half tile alone, a fixed full tile and packed shared partials.
+- **Measured.** 8 GPUs, Inkling 2 Mini block 9, T1–8, generated
+  BF16 inputs with one and 24 banks. 1.284× over shipping,
+  1.073× over the best of shipping and either half-change,
+  0.997× vs the packed pilot. Including six real expansions
+  at four widths yielded 1.152×. Worst direct ratio 0.985×
+  on a 4060 Ti with sixteen K warps. Planner and fallback stay intact.
+  Without requiring the K split to match, compare the faster of WK8
+  and WK16 on each side per GPU, T and address count. The mean is
+  1.249× across 128 cells, with a 1.005× minimum. Changing the split
+  is a timing comparison only, because it changes the FP32 fold.
