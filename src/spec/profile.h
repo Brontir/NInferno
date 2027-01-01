@@ -321,6 +321,10 @@ struct Profile {
 
 struct SelectOptions {
     double min_gain = 0.03;
+    // What a kind of text (the thinking default, the answers') must gain where the overall default
+    // drafts; unset: min_gain. That is the toll for holding a drafter, and a start that weighed it
+    // whole has paid it: 0 under the expert offload (DECISIONS 355).
+    std::optional<double> kind_gain;
     // The part of the start's tokens that is thinking (thinking_share.h; 0: its chats do not
     // think); unset: the profile's own (Profile::thinking_share).
     std::optional<double> thinking_share;

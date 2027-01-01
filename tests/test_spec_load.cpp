@@ -311,35 +311,6 @@ int main() {
         p.joint_scale.clear();
         expect(sp::load_label(sp::facts_load(p)) == "2:0", "nothing priced: plain from two");
     }
-    // Answers that turned plain at one request: with the requests asked for they keep their say,
-    // and where drafts make them slower the table ends, whatever the thinking gains.
-    {
-        sp::Profile p;
-        const auto choice = [](const char* label, double tok_s) {
-            sp::Choice c;
-            c.config      = sp::SpecConfig::parse(label);
-            c.tok_s       = tok_s;
-            c.plain_tok_s = 1.0;
-            return c;
-        };
-        p.overall  = choice("mtp:1", 1.25);
-        p.thinking = choice("mtp:1", 2.0);
-        for (const char* family : {"math", "code", "prose", "thinking"}) {
-            const bool thinking = std::string(family) == "thinking";
-            p.measurements.push_back({.family = family, .tokens = 100, .seconds = 1.0});
-            p.measurements.push_back({.config  = p.overall.config,
-                                      .family  = family,
-                                      .tokens  = 100,
-                                      .seconds = thinking ? 0.5 : 0.99});
-        }
-        p.joint_scale["mtp:1"]  = {{2, 0.9}};
-        const std::string apart = sp::load_label(sp::facts_load(p));
-        p.load_asked            = 2;
-        const std::string asked = sp::load_label(sp::facts_load(p));
-        expect(apart == "2:1,3:0" && asked == "2:0",
-               "answers that turned plain keep their say under the offload (" + apart + "; " +
-                   asked + ")");
-    }
     // The overall default's gain at a shallower depth is over every section, as its own gain is:
     // mtp:1 doubles the speed of math, code and prose and runs the thinking section at a tenth,
     // so over the mix it gains 0.2 / 0.195; at R_1 / R_2 = 0.6 the non-thinking sections' gain

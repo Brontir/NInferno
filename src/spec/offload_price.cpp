@@ -397,6 +397,7 @@ bool price_expert_offload(Profile& p, const RoundFacts& facts, const CardRates& 
     // Each depth weighed at what a start with it serves over the loads of this server.
     SelectOptions served = options;
     served.section_floor = 0.90;
+    served.kind_gain     = 0; // the start is weighed whole, with and without the drafter, below
     const DepthFactors over_loads =
         depth_factors(p, price, options.thinking_share.value_or(p.thinking_share) > 0);
     served.load_mean  = over_loads.mean;

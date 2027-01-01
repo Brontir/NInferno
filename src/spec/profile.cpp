@@ -311,7 +311,7 @@ void select(Profile& profile, const SelectOptions& options) {
             return a.mode == b.mode && a.proposal_head == b.proposal_head;
         };
         // A default over corpus sections, each weighted by its share of the mix (section_weight).
-        const auto group = [&](const std::vector<std::string>& wanted) {
+        const auto group = [&](const std::vector<std::string>& wanted, double gain) {
             std::vector<std::string> members;
             for (const auto& f : wanted) {
                 if (families.contains(f)) { members.push_back(f); }
@@ -433,10 +433,13 @@ void select(Profile& profile, const SelectOptions& options) {
             return best;
         };
         // Chats that do not think have no thinking section to gain on.
-        out.overall      = thinking > 0 ? group({"math", "code", "prose", "thinking"})
-                                        : group({"math", "code", "prose"});
-        out.non_thinking = group({"math", "code", "prose"});
-        out.thinking     = group({"thinking"});
+        out.overall       = thinking > 0 ? group({"math", "code", "prose", "thinking"}, gain)
+                                         : group({"math", "code", "prose"}, gain);
+        const double kind = out.overall.config.enabled()
+                                ? 1.0 + options.kind_gain.value_or(options.min_gain)
+                                : gain;
+        out.non_thinking  = group({"math", "code", "prose"}, kind);
+        out.thinking      = group({"thinking"}, kind);
 
         // Name the drafter each choice runs.
         const auto name_drafter = [&](Choice& c) {

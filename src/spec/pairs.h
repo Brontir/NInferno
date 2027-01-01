@@ -129,8 +129,7 @@ inline constexpr double kDepthTie = 1.01;
 // before within kDepthTie of it), plain decode where none serves them all, and from there on
 // (banded_load writes it). Where the profile says the requests asked for (Profile::load_asked) the
 // drafts go on past counts that lose, to the end that serves the server's loads best, by the
-// weights and the limit of spec/server_loads.h, and a kind of text whose own choice is plain decode
-// is asked too. Each count ranks every priced depth
+// weights and the limit of spec/server_loads.h. Each count ranks every priced depth
 // (DECISIONS 117), not only those at or below the count before's. An unpriced count runs plain
 // decode, so the table ends at plain decode by kPricedStreams + 1 streams at the latest.
 [[nodiscard]] std::vector<LoadBound> facts_load(const Profile& profile);

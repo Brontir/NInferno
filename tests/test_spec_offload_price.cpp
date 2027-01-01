@@ -288,6 +288,28 @@ int main() {
             expect(chosen(0.421, 1) && chosen(0.421, 2) && !chosen(0.421, 4) && !chosen(0.421, 8),
                    "the requests asked for decide between the two starts");
         }
+        // A kind of text that gains less than the toll for holding a drafter: its drafts run where
+        // the start that holds it was weighed whole, and plain decode where no drafter is held.
+        {
+            const auto thinking = [&](double answers, std::optional<double> kind_gain) {
+                Profile p;
+                for (const char* family : {"math", "code", "prose", "thinking"}) {
+                    const double gain = std::string(family) == "thinking" ? 1.02 : answers;
+                    p.measurements.push_back({.family = family, .tokens = 1000, .seconds = 1.0});
+                    p.measurements.push_back({.config  = SpecConfig::parse("mtp:2"),
+                                              .family  = family,
+                                              .tokens  = 1000,
+                                              .seconds = 1.0 / gain,
+                                              .rounds  = 500});
+                }
+                SelectOptions weighed;
+                weighed.kind_gain = kind_gain;
+                select(p, weighed);
+                return p.thinking.config.enabled();
+            };
+            expect(!thinking(1.3, std::nullopt) && thinking(1.3, 0.0) && !thinking(1.02, 0.0),
+                   "where the server holds the drafter, a kind of text drafts as soon as it gains");
+        }
         // The depth is the one of the loads the server is started for (DECISIONS 355): these deeper
         // rounds lose at one request and lead at eight, and both gains fall first, as Gemma 4
         // 26B's do with a third of its experts held.
