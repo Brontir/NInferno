@@ -893,7 +893,7 @@ int increment_counts_contract() {
 // id ascending), NaN as -inf. Row 1 asks for nothing and must stay untouched; row 2 has many
 // equal logits, so the id order decides the list. Row 3 requests only the sampled token.
 int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_winners = false,
-                            int leaders = 0, int first_top = 5) {
+                            int leaders = 0, int first_top = 5, int step = 1) {
     constexpr int batch = 4;
     const std::vector<int> wanted{first_top, -1, ops::kMaximumTopLogprobs, 0};
     std::vector<float> logits(static_cast<std::size_t>(physical_rows) * batch, 0.0f);
@@ -911,7 +911,7 @@ int token_logprobs_contract(int physical_rows, int token_domain, bool boundary_w
     }
     // A flat winning bucket exercises both sides of the short-list limit.
     // The true top contains just the lowest ids, regardless of gather order.
-    for (int i = 0; i < leaders; ++i) { logits[i] = 16.0f; }
+    for (int i = 0; i < leaders; ++i) { logits[i * step] = 16.0f; }
     if (boundary_winners) {
         // Equal winners straddle 4096-id boundaries. The fifth rank must include the last
         // valid id, even if it is the only token in the final interval.
@@ -1518,6 +1518,11 @@ int main() {
     failures += token_logprobs_contract(248320, 248077, false, 0, 1);
     for (int leaders : {127, 128, 129}) {
         failures += token_logprobs_contract(8216, 8213, false, leaders);
+    }
+    // Two winners fit, a third forces the exact re-read. A later
+    // larger id must not displace a tied smaller id in either case.
+    for (int leaders : {2, 3, 5}) {
+        failures += token_logprobs_contract(8216, 8213, false, leaders, 2, 1024);
     }
     failures += token_logprobs_contract(260, 200);
     failures += token_logprobs_contract(8, 3); // fewer tokens than asked
