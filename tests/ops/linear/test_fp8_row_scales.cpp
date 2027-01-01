@@ -335,8 +335,8 @@ int check_reach() {
 
 // The largest sums there are: every code 448 and every activation its token's largest. A tile that
 // adds in FP16 on the way (kFp8HalfSteps) is at the edge of that format here, and the output is
-// exact: K x code x 2^-9 x 1. Once with no bound given (Weight::peak), and with the matrix's own for
-// codes of 448, 104 and 1, whose activations take other codes.
+// exact: K x code x 2^-9 x 1. Once with no bound given (Weight::peak), and with the matrix's own
+// for codes of 448, 104 and 1, whose activations take other codes.
 int check_sums_of(const Case& c, std::uint8_t code, float value, bool bound) {
     if (c.op == Op::SwiGlu) return 0; // the same tile; its output is a product of two sums
     Stored full = store(c, kF32Scales, std::vector<float>(static_cast<std::size_t>(c.n), 0x1p-9F));

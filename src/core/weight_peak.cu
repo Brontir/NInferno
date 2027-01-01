@@ -53,8 +53,8 @@ __global__ void __launch_bounds__(kThreads)
     const unsigned long long windows = rows * in_row;
     const unsigned long long stride  = static_cast<unsigned long long>(gridDim.x) * kThreads;
     float most                       = 0.0F;
-    for (unsigned long long i = static_cast<unsigned long long>(blockIdx.x) * kThreads +
-                                threadIdx.x;
+    for (unsigned long long i =
+             static_cast<unsigned long long>(blockIdx.x) * kThreads + threadIdx.x;
          i < windows; i += stride) {
         const unsigned long long begin = i % in_row * kWeightReachValues;
         const unsigned char* row       = codes + i / in_row * k;
@@ -78,8 +78,8 @@ __global__ void __launch_bounds__(kThreads)
 void launch_weight_reach(const void* e4m3, std::uint64_t rows, std::uint64_t k, float* reach,
                          cudaStream_t stream) {
     CUDA_CHECK(cudaMemsetAsync(reach, 0, sizeof(float), stream));
-    const std::uint64_t ctas = std::clamp<std::uint64_t>(
-        rows * k / kWeightReachValues / kThreads, 1, std::uint64_t{1} << 14);
+    const std::uint64_t ctas = std::clamp<std::uint64_t>(rows * k / kWeightReachValues / kThreads,
+                                                         1, std::uint64_t{1} << 14);
     weight_reach_kernel<<<static_cast<unsigned>(ctas), kThreads, 0, stream>>>(
         static_cast<const unsigned char*>(e4m3), rows, k, reinterpret_cast<unsigned*>(reach));
     CUDA_CHECK(cudaGetLastError());

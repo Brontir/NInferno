@@ -74,11 +74,10 @@ __global__ __launch_bounds__(Threads,
 // On short grids the second CTA barrier costs more than having every
 // warp reduce the same eight nonnegative maxima.
 template <class ActivationGeometry, int Threads>
-__global__ __launch_bounds__(Threads,
-                             2) void fp8_a8_pack_row(const __nv_bfloat16* __restrict__ input,
-                                                     std::uint8_t* __restrict__ codes,
-                                                     float* __restrict__ scales,
-                                                     const float* reach) {
+__global__
+__launch_bounds__(Threads, 2) void fp8_a8_pack_row(const __nv_bfloat16* __restrict__ input,
+                                                   std::uint8_t* __restrict__ codes,
+                                                   float* __restrict__ scales, const float* reach) {
     constexpr int k = ActivationGeometry::kInputRows;
     static_assert(k % (Threads * 4) == 0 && Threads % 32 == 0 && Threads <= 1024);
     constexpr int items = k / (Threads * 4);
@@ -138,14 +137,17 @@ bool compact_fp8_pack(const void* input, const void* codes, std::int64_t tokens,
 }
 
 template <class ActivationGeometry>
-void launch_quantize_exact(const Tensor& x, const Weight& weight, Fp8A8Workspace workspace, cudaStream_t stream) {
+void launch_quantize_exact(const Tensor& x, const Weight& weight, Fp8A8Workspace workspace,
+                           cudaStream_t stream) {
     constexpr int kThreads = 256;
     if (compact_fp8_pack(x.data, workspace.codes, x.ne[1], ActivationGeometry::kInputRows)) {
-        fp8_a8_pack_row<ActivationGeometry, kThreads><<<x.ne[1], kThreads, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(x.data), workspace.codes, workspace.scales, weight.peak);
+        fp8_a8_pack_row<ActivationGeometry, kThreads>
+            <<<x.ne[1], kThreads, 0, stream>>>(static_cast<const __nv_bfloat16*>(x.data),
+                                               workspace.codes, workspace.scales, weight.peak);
     } else {
-        fp8_a8_quantize_kernel<ActivationGeometry, kThreads><<<x.ne[1], kThreads, 0, stream>>>(
-            static_cast<const __nv_bfloat16*>(x.data), workspace.codes, workspace.scales, weight.peak);
+        fp8_a8_quantize_kernel<ActivationGeometry, kThreads>
+            <<<x.ne[1], kThreads, 0, stream>>>(static_cast<const __nv_bfloat16*>(x.data),
+                                               workspace.codes, workspace.scales, weight.peak);
     }
     CUDA_CHECK(cudaGetLastError());
 }
