@@ -11517,3 +11517,14 @@ increase the spills.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Decode NVFP4 signs in the A16 Down step tile
+
+- **Seen.** The 1 x 4 and 1 x 8 schedules use the general conversion even when the
+  2 x 2 Down kernel has a packed sign decoder. At K=1152 each output tile takes 18 steps.
+- **Prediction.** Reuse the sign permutations, with native scale conversion where
+  available. Expect a gain over 5% on multiple devices, smaller when bound by HBM.
+- **Measured.** Inkling-2-Mini UD-IQ3_XXS block 9 and synthetic activations at T1 to T8
+  gave a 1.104x geometric mean against the same split on eight GPUs. The RTX 3060
+  and 3070 gained over 20%. The RTX 4060 Ti stayed within 1% in the mean.
+  Both split orders preserve output bytes against their respective controls.

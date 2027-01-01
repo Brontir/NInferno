@@ -4366,6 +4366,11 @@ int main(int argc, char** argv) {
             failures += check_nvfp4_down_shift(832, 2, false);
             failures += check_nvfp4_down_shift(704, 2, true, true);
             failures += check_nvfp4_down_shift(704, 1, false);
+            // The one-subtile W4 and W8 paths, under both divisor layouts. The
+            // two-subtile control always uses the ordinary NVFP4 decoder.
+            failures += check_nvfp4_down_shift(1152, 1, true);
+            failures += check_nvfp4_down_shift(1152, 0, true);
+            failures += check_nvfp4_down_shift(1024, 0, false, true);
             // 2. Shipped-class geometries (oss_like, qwen3_like) on the default routes.
             // 1b. A gate/up bank zero-padded past H (Nemotron-H's padded GGUF: H 2688, K 2816): the
             //     Op widens x with zeros, at decode (R8 and A16) and prefill widths.

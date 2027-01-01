@@ -3,12 +3,18 @@
 
 namespace ninferno::ops::detail::moe {
 
-#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 89
-// NINFERNO-SPECIAL(arch:sm80..sm88): native BF16 tensor instructions, software E4M3 conversion.
+#if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 90
+// NINFERNO-SPECIAL(arch:sm80..sm89): two sets of four signs at a time for the
+// eight-column Down tile. Keep the hardware E4M3 conversion where available.
 struct Nvfp4DownShift : generic::Nvfp4Decoder {
     static constexpr bool kWholeNvfp4Down = true;
 
     __device__ static __forceinline__ __nv_bfloat162 half_scale(unsigned b) {
+#    if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+        __nv_fp8_e4m3 scale;
+        scale.__x = static_cast<__nv_fp8_storage_t>(b);
+        return __float2bfloat162_rn(0.5F * static_cast<float>(scale));
+#    else
         // Put the sign, exponent and fraction in the FP32 positions. Its bias is 127
         // instead of 7. A factor of 2^119 therefore gives half the original scale.
         // The seven smallest magnitudes start as subnormal FP32. Keep gradual underflow
@@ -18,6 +24,7 @@ struct Nvfp4DownShift : generic::Nvfp4Decoder {
         float v;
         asm("mul.rn.f32 %0,%1,%2;" : "=f"(v) : "f"(__uint_as_float(bits)), "f"(0x1p119F));
         return __float2bfloat162_rn(v);
+#    endif
     }
 
     __device__ static __forceinline__ void pair(const Run& r, int j, unsigned& lo, unsigned& hi) {
@@ -60,8 +67,15 @@ void launch_gemm_nvfp4(Stage stage, int schedule, const GemmArgs& args, dim3 gri
 #endif
 #if NINFERNO_BUILD_ARCH < 120
     // On an RTX 5090 it is 2 to 7 % slower than the general kernel from four columns on.
-    if (launch_step_tile<StepDecoder<generic::Nvfp4Decoder>, kStepGateUp | kStepUp | kStepDown>(
-            stage, schedule, args, grid, stream))
+#    if NINFERNO_BUILD_ARCH >= 80 && NINFERNO_BUILD_ARCH < 90
+    using Down = StepDecoder<Nvfp4DownShift>;
+#    else
+    using Down = StepDecoder<generic::Nvfp4Decoder>;
+#    endif
+    if (stage == Stage::Down
+            ? launch_step_tile<Down, kStepDown>(stage, schedule, args, grid, stream)
+            : launch_step_tile<StepDecoder<generic::Nvfp4Decoder>, kStepGateUp | kStepUp>(
+                  stage, schedule, args, grid, stream))
         return;
 #endif
     launch_moe<generic::Nvfp4Decoder>(stage, schedule, args, grid, stream);
