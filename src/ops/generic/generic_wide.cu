@@ -16,12 +16,14 @@ void launch_wide_prepare(WideOrder order, bool short_rows, const GemmArgs& a, in
     const auto kernel =
         short_rows
             ? (order == WideOrder::Nibbles ? wide::wide_prepare_kernel<WideOrder::Nibbles, true>
+               : order == WideOrder::Lines ? wide::wide_prepare_kernel<WideOrder::Lines, true>
                                            : wide::wide_prepare_kernel<WideOrder::Straight, true>)
         : order == WideOrder::Halves   ? wide::wide_prepare_kernel<WideOrder::Halves>
         : order == WideOrder::Quarters ? wide::wide_prepare_kernel<WideOrder::Quarters>
         : order == WideOrder::Eighths  ? wide::wide_prepare_kernel<WideOrder::Eighths>
         : order == WideOrder::Nibbles  ? wide::wide_prepare_kernel<WideOrder::Nibbles>
         : order == WideOrder::Pairs    ? wide::wide_prepare_kernel<WideOrder::Pairs>
+        : order == WideOrder::Lines    ? wide::wide_prepare_kernel<WideOrder::Lines>
                                        : wide::wide_prepare_kernel<WideOrder::Straight>;
     const int ctas    = wide_prepare_ctas(wide_unit_tokens(a.tokens, columns));
     const auto shared = static_cast<std::size_t>(wide::prepare_shared(a.k));
@@ -75,6 +77,13 @@ void launch_wide(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
     for (int first = 0; first < args.tokens; first += kWidePassTokens) {
         const GemmArgs pass =
             token_slice(args, first, std::min(kWidePassTokens, args.tokens - first));
+#ifndef NINFERNO_WITHOUT_NVFP4
+        if (fp4_pairs_take(codec, epilogue, args.rows)) {
+            launch_fp4_pairs(epilogue, pass, workspace, stream);
+            if (kernel_describe_target() != nullptr) return;
+            continue;
+        }
+#endif
         switch (codec) {
 #define NINFERNO_WIDE_CASE(CODEC, TYPE)                                                            \
     case WeightCodec::CODEC:                                                                       \

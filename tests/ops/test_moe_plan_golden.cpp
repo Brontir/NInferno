@@ -243,6 +243,8 @@ std::string_view source_of(moe::MoeAuthority a) {
         return "route-table";
     case A::VoltaHmma:
         return "volta-hmma";
+    case A::PrefillFp16:
+        return "prefill-fp16";
     case A::PrefillW4a8:
         return "prefill-w4a8";
     case A::PrefillSchedule:
@@ -459,8 +461,8 @@ int main(int argc, char** argv) {
         for (const Layer& l : kLayers) dump_layer(l, dumps);
         int failed                                         = 0;
         const std::vector<std::string_view> expected_order = {
-            "tuner",        "invariant-profile", "route-table", "volta-hmma",
-            "prefill-w4a8", "prefill-schedule",  "speed-w4a8",  "decode"};
+            "tuner",        "invariant-profile", "prefill-fp16", "route-table", "volta-hmma",
+            "prefill-w4a8", "prefill-schedule",  "speed-w4a8",   "decode"};
         if (moe::authority_order() != expected_order) {
             std::cerr << "moe plan golden: the authority order moved\n";
             ++failed;

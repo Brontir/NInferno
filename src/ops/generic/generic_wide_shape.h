@@ -59,8 +59,9 @@ enum class WideOrder : std::uint8_t {
     Nibbles,  // block 2c, its values j and 16 + j together, then block 2c + 1
     Pairs,    // the same blocks, a byte's two nibbles, values j and 16 + j, side by side
     Straight, // blocks 2c and 2c + 1, as their values follow one another
+    Lines,    // 16 values of each of the four quarters in turn: four lanes, 64 together
 };
-inline constexpr int kWideOrders = 6;
+inline constexpr int kWideOrders = 7;
 
 // The first of the four values lane column c multiplies at step 0 .. 15 of a superblock. The others
 // follow it; of Pairs they are the 16th past it and the two after these.
@@ -75,6 +76,7 @@ inline constexpr int kWideOrders = 6;
                4 * odd;
     }
     if (order == WideOrder::Straight) return 64 * c + 4 * step;
+    if (order == WideOrder::Lines) return 64 * run + 16 * c + 4 * (step & 3);
     if (order == WideOrder::Pairs) return 64 * c + 32 * (run >> 1) + 8 * (run & 1) + 2 * (step & 3);
     return 64 * c + 32 * (run >> 1) + 16 * second + 8 * (run & 1) + 4 * odd;
 }

@@ -241,6 +241,7 @@ void Model::build_nemochonk(Model& model, const artifact::Reader& reader, Device
                                    ? model.identity_router_.p
                                    : reinterpret_cast<void*>(std::uintptr_t{0xFFFF} << 32);
         router.qdata         = identity;
+        router.peak          = nullptr; // the gate's, not the identity's
         router.payload       = identity;
         router.payload_bytes = e * lat * 2;
         router.priced_bytes  = 0;

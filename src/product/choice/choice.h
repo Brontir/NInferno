@@ -253,6 +253,11 @@ struct ModelFacts {
     // (runtime::plan_kv_bytes_per_token, plan_ring_bytes_per_token, plan_state_bytes).
     std::function<std::uint64_t(KvCacheStorage)> kv_bytes_per_token;
     std::function<std::uint64_t(KvCacheStorage)> ring_bytes_per_token; // unset: no sliding layers
+    // A sparse attention over the full layers (Qwen4, NemoChonk): the keys a row reads at most, and
+    // the index it scans over every earlier token to select them, in bytes a token over the layers
+    // (0: a row reads every key).
+    std::uint32_t selected_keys  = 0;
+    double index_bytes_per_token = 0;
     std::function<std::uint64_t(RecurrentStateStorage)> state_bytes;    // unset: no recurrent layers
     std::uint32_t window = 0;         // the sliding window (0: none)
     // A token's attention: heads x (key + value) summed over the full layers (over every earlier

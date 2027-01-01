@@ -2,6 +2,7 @@
 #include "ops/linear/linear_test_common.h"
 #include "ops/generic/generic_gemm.h"
 #include "ops/linear/fp8/fp8_format.h"
+#include "ops/workspace_query.h"
 
 #include <array>
 #include <exception>
@@ -79,10 +80,11 @@ int run_fp8_a16(QType qtype) {
         try {
             const std::size_t capacity =
                 ops::linear_workspace_capacity_bytes(qtype, 248320, 5120, policy, 1, 2048);
-            // Only Volta's prefill weight decode for CUTLASS (zero elsewhere).
+            // Only Volta's prefill weight decode for CUTLASS (zero elsewhere), or the planes of a
+            // prompt's tile where the generic path owns the shape.
             const std::size_t volta = ops::detail::generic::volta_prefill_workspace_bytes(
                 qtype, 248320, 5120, 2048, false);
-            if (capacity != volta) {
+            if (capacity != volta && !ninferno::test::fp8_query_covers_tiles(qtype, 2048)) {
                 std::cerr << "FP8 vocabulary A16 route reported workspace " << capacity
                           << " beyond the Volta weight decode " << volta << '\n';
                 ++failures;
