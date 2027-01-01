@@ -1195,9 +1195,8 @@ int main() {
             failures += run_call({&kFull12, 37, 1001, 3, 0, 0, 1.0F, -1, seed++});
             ops::detail::gemma4_attention_set_prefill_slices(Gemma4PrefillSlices::Auto);
             // And the tall tile of 64- and 128-wide heads, 128 rows against 256.
-            for (const Geometry* geometry :
-                 {&kFull31, &kFull26, &kFull12, &kOssFull, &kDraftFull26, &kDraftFull31,
-                  &kDraftSliding26}) {
+            for (const Geometry* geometry : {&kFull31, &kFull26, &kFull12, &kOssFull, &kDraftFull26,
+                                             &kDraftFull31, &kDraftSliding26}) {
                 // On the row grid, off it (a call starting 3 tokens into a block), short and long.
                 failures += run_slice_width_invariance({geometry, 1100, 2560, 0, 0, 0, 1.0F, -1,
                                                         seed++});

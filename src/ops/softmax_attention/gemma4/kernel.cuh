@@ -452,7 +452,7 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
     constexpr int RowChunks  = D / 8;
     constexpr int StageIters = Bc * RowChunks / Threads;
     constexpr int CodeChunks = D / 16; // 16-byte code chunks of an FP8 row
-    constexpr int CodeIters  = Fp8 ? div_up(Bc * CodeChunks, Threads) : 1;
+    constexpr int CodeIters                  = Fp8 ? div_up(Bc * CodeChunks, Threads) : 1;
     [[maybe_unused]] constexpr bool CodeIdle = Fp8 && Bc * CodeChunks < Threads;
     // FP8 K reaches the score MMA straight from its codes (score_tile) at D >= 256: every row warp
     // widens its own copy there, which the wide rows pay for (RTX 5090, T=2048 at 32K: 26B full
