@@ -244,7 +244,7 @@ NOT_DECIDING = {
     "src/ops/generic/generic_ring_iq2xxs.cu", "src/ops/generic/generic_ring_iq2xs.cu",
     "src/ops/generic/generic_ring_iq2s.cu", "src/ops/generic/generic_ring_iq1s.cu",
     "src/ops/generic/generic_ring_iq1m.cu", "src/ops/generic/generic_ring_q40.cu",
-    "src/ops/generic/generic_ring_nvfp4.cu",
+    "src/ops/generic/generic_ring_nvfp4.cu", "src/ops/generic/generic_ring_q4.cu",
     # the wide tile's kernels; admission: generic_wide.cpp
     "src/ops/generic/generic_wide.cu", "src/ops/generic/generic_wide.cuh",
     "src/ops/generic/generic_wide_call.cuh", "src/ops/generic/generic_wide_codebook.cu",
