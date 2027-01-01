@@ -524,9 +524,8 @@ struct A8Stages {
 
 // Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_plan).
 bool fp4_banks(const Case& c) {
-    return ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 &&
-           c.down == QType::NVFP4 && !c.up && c.input_pad == 0 && c.hidden % 64 == 0 &&
-           c.inter % 64 == 0;
+    return ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 && c.down == QType::NVFP4 &&
+           !c.up && c.input_pad == 0 && c.hidden % 64 == 0 && c.inter % 64 == 0;
 }
 
 // Whether the grouped W4A8 of MXFP4 banks quantizes MXFP8 (the block-scaled MMA): by default on
@@ -3919,8 +3918,8 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
             compare_run(c, l, x, residual, 0, kTokens, run,
                         prompt ? A8Stages{true, true, false, fp4_banks(c)} : A8Stages{}, name);
         // A prompt read again from a cached prefix ends in a short call: the same bytes.
-        for (const std::int32_t t : prompt ? std::vector<std::int32_t>{1, 17, 40}
-                                           : std::vector<std::int32_t>{}) {
+        for (const std::int32_t t :
+             prompt ? std::vector<std::int32_t>{1, 17, 40} : std::vector<std::int32_t>{}) {
             const Run last = run_op(c, l, x, kTokens - t, t, residual);
             if (std::memcmp(last.out.data(),
                             run.out.data() + static_cast<std::size_t>(kTokens - t) * c.hidden,

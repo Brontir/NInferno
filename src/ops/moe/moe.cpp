@@ -796,9 +796,7 @@ bool a4x2_banks(const MoeWeights& w) {
            w.gate_up.k == w.router.k;
 }
 
-bool a4x2_plan(const MoeWeights& w, const MoePlan& p) {
-    return p.w4a8() && a4x2_banks(w);
-}
+bool a4x2_plan(const MoeWeights& w, const MoePlan& p) { return p.w4a8() && a4x2_banks(w); }
 
 // MXFP4 banks take the same tile of 128 slots (Codes::Mx) where an expert has enough of them to
 // fill it, and the W4A8's of 64 below. The bytes are the same, so a prompt's cut may change it.
@@ -814,8 +812,8 @@ bool mx8_wide_plan(const MoeWeights& w, const MoePlan& p, std::int64_t assignmen
 bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
     // Relocated experts and the block-scaled MMA of MXFP4 banks know the tile of 64 slots alone,
     // the FP4 MMA its own of 128.
-    const bool whole = mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr ||
-                       w.down_experts != nullptr;
+    const bool whole =
+        mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
     return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
 }
 
