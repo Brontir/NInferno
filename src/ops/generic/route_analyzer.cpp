@@ -1451,12 +1451,11 @@ constexpr double kRingClock = 1.1;
 // level, for 9.4.
 constexpr double kRingBesideMma = 11.9;
 
-// What the tile's launch and its quantizer's take in a round past an empty kernel's, ns. Raced as
-// in a round, with the code out of the caches, they take 1.3 and 1.6 us more than the rest of this
-// price: 2,043 calls of 1 to 64 tokens on six boards, RTX 3060 to 5090, which it then has 8.0 % off
-// for 12.4. In a served round, where a model's layers launch the same quantizer a hundred times,
-// that one begins sooner: the rounds of the step exam say 0.6 (DECISIONS 453).
-constexpr double kRingStart = 1200, kRingQuantizerStart = 600;
+// What the tile's launch takes in a round past an empty kernel's, ns: 2,043 calls of 1 to 64 tokens
+// raced as in a round on six boards, RTX 3060 to 5090. With the code out of the caches, as they
+// are, a launch of the tile's quantizer before it takes 1.6 us more as well. A round launches the
+// same quantizer a hundred times, and the step exam's have none of that (DECISIONS 453).
+constexpr double kRingStart = 1300;
 
 // Passes that go in one launch (ring_passes_together), `most_passes` of T tokens at most, bring the
 // weight from the DRAM once and start once: `launched` is how many did.
@@ -1500,11 +1499,9 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
     // stream's launch.
     const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
-    const double quantizer = direct
-                                 ? 0.0
-                                 : launch_ns(c, s, g::ring_quantizer_ctas(k, launched * T, parts)) +
-                                       behind + (s.queue_law ? kRingQuantizerStart : 0.0);
-    const double launch    = launch_ns(c, s, together.ctas) + (s.queue_law ? kRingStart : 0.0);
+    const double quantizer =
+        direct ? 0.0 : launch_ns(c, s, g::ring_quantizer_ctas(k, launched * T, parts)) + behind;
+    const double launch = launch_ns(c, s, together.ctas) + (s.queue_law ? kRingStart : 0.0);
     const double gather = tile.planes == 2 ? std::min(load.others, 1) * tile.rows * tile.columns *
                                                  4.0 / (c.l2bpc * c.clk)
                                            : load.others * g::ring_part_clocks(tile) / c.clk;
