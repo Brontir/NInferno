@@ -1472,7 +1472,7 @@ double price_ring_pass(const Card& c, const Settings& s, WeightCodec codec, doub
     const double read = bytes / (c.bus * c.ceil);
     // The memory of the CTAs' sums, where the tile does not set it back itself.
     const int parts =
-        g::ring_sets_back(tile, direct) ? 0 : together.ctas * tile.columns * tile.rows / 4;
+        g::ring_sets_back(tile, direct, c.cc) ? 0 : together.ctas * tile.columns * tile.rows / 4;
     // The quantizer's launch and the tile's behind it, each at the mode's: a graph's node is half a
     // stream's launch.
     const double behind = s.launch == LaunchMode::Graph ? c.node : second_kernel(c);
