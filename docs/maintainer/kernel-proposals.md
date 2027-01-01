@@ -9227,6 +9227,38 @@ untouched. Decision 388 has the served results.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
 
+## Let the tallest prompt CTA read one contiguous page per tile
+
+Before the trial at 67c01e161. For the 256-row launches,
+tall_same_bytes requires a full layer and a power-of-two group.
+There are at most 64 queries per block. The binding requires
+full layers to cover max_visible_keys, and forbids call_rows.
+So a tile starts at 64 times its index. Either its key slots
+equal their absolute positions, or all are on one page. Remove
+the division and second backing-store logic from this hot loop.
+Test separately that only the last tile of the CTA needs a
+mask for live rows, since the absolute query block divides and
+aligns within a tile. Expect 5 to 15 percent faster calls for
+the 128 to 256 query reuse, especially on 512-thread CTAs near
+the register limit, at D64 G8 with BF16 and one-byte caches.
+Retain existing scheduling and require byte equality against
+both stock widths. Include direct, paged, padded and block calls.
+
+Results at D64, including attention sinks. The two initial attempts
+to divide code expansion between more threads and to keep packed
+half scores across the maximum both missed. Resolving each page and
+addressing it directly helped for plain BF16. Eliminating the repeated
+mask vote as well helped for plain byte KV and for chained BF16. Keep
+the original code for chained byte KV, where both changes lost time.
+
+Across RTX 2080 Ti, 3070, 3090, 4070 Ti, 4080 Super, 5070 Ti and
+5080 the changed AUTO choices for G8 gained 9.78% at the median
+over the fastest of 128, 256 and, where available, chained 256 rows.
+77 of 84 cleared 5%. The other seven were BF16 on 2080 Ti, +2.88
+to +4.02%. G4 and G16 gained 10.96 and 6.69% at the median.
+Same output bytes, same schedule and workspace. This only changes
+the FP16-sum prompt route. It does not change invariant routes.
+
 ## gpt-oss's prompt attention on 256 rows a CTA, and calls that fill every round of the board
 
 - Gap-map regime and counted law. The full layers of gpt-oss take 43 % of a 24K prompt on an RTX 5070 Ti.
