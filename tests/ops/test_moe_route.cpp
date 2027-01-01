@@ -17,6 +17,42 @@ namespace moe = ninferno::ops::detail::moe;
 
 namespace {
 
+// Make every active block's scale exactly one. The last lane alone sets
+// the maximum, so a lane-local scale or a missing reduction is visible.
+void check_short_pack(DeviceContext& device, int k, int stride, int rows, bool mx) {
+    const int ld    = moe::moe_w4a8_ld(k);
+    const int tasks = rows * ld / 32;
+    std::vector<std::uint16_t> x(rows * stride, f32_to_bf16(8192.0F));
+    std::vector<std::int8_t> codes(rows * ld + 16, 77);
+    std::vector<float> scales(tasks + 4, 17.0F), sums(tasks + 4, 19.0F);
+    auto dc = to_device(codes), ds = to_device(scales), dm = to_device(sums);
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < ld; c += 32) {
+            const int b       = (r * ld + c) / 32;
+            const bool active = c < k && b % 3 != 1;
+            scales[b]         = active ? 1.0F : 0.0F;
+            if (!mx) sums[b] = 0.0F;
+            for (int j = 0; j < 32; ++j) {
+                const int v = !active ? 0 : j == 31 ? (mx ? 448 : 127) : (j + r) % 3 ? 1 : -1;
+                if (c < k) x[r * stride + c + j] = f32_to_bf16(static_cast<float>(v));
+                const int bits        = v == 0 ? 0 : v == 448 ? 0x7e : v < 0 ? 0xb8 : 0x38;
+                codes[r * ld + c + j] = static_cast<std::int8_t>(mx ? bits : v);
+                if (!mx) sums[b] += static_cast<float>(v);
+            }
+        }
+    }
+    auto dx = to_device(x);
+    const moe::MoeW4a8Buffers out{static_cast<std::int8_t*>(dc.p), static_cast<float*>(ds.p),
+                                  static_cast<float*>(dm.p), ld};
+    const auto pack = mx ? moe::launch_moe_mx8_quantize : moe::launch_moe_w4a8_quantize;
+    pack(dx.p, stride, k, rows, out, device.stream);
+    cuda_synchronize(device.stream);
+    if (from_device<std::int8_t>(dc, codes.size()) != codes ||
+        from_device<float>(ds, scales.size()) != scales ||
+        from_device<float>(dm, sums.size()) != sums)
+        throw std::runtime_error("short group pack changed codes, scales, sums or a guard");
+}
+
 // Permute every slot and leave four active pairs in the final block. A
 // cancellation in the first column distinguishes rank from physical order.
 void check_single_combine(DeviceContext& device, int tokens, int k) {
@@ -268,6 +304,12 @@ int main() {
     try {
         if (cuda_unavailable()) return 77;
         DeviceContext device;
+        for (bool mx : {false, true}) {
+            check_short_pack(device, 512, 512, 3, mx);
+            check_short_pack(device, 704, 728, 5, mx);
+            check_short_pack(device, 128, 128, 1, mx);
+            check_short_pack(device, 2048, 2048, 65, mx);
+        }
         for (int k = 8; k <= 17; ++k) {
             check_single_combine(device, 1, k);
             check_single_combine(device, 2, k);

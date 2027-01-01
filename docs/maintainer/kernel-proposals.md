@@ -10783,3 +10783,16 @@ increase the spills.
   existing code there. Confirmation over all 120 legal shapes on six boards
   gave a median 8.42 % in repeated graphs, four slight losses, and parity
   at the median after a cache scrub. Wider loads did not help.
+
+## Pack a short grouped activation block per warp
+
+- **Use.** Grouped MoE activation packing into G32 W4A8 and MXFP8 blocks,
+  including padded and strided rows. Keep the existing wide and flat paths
+  beyond two eight-warp blocks per SM, and all existing paths below SM80.
+- **Prediction.** Split a serial block across four lanes to shorten the max
+  chain and coalesce codes. Estimate 12 to 40 % on small grids. The pilot
+  favored eight lanes, so also try integer warp reductions over 8 to 32.
+- **Measured.** A full warp per G32 block gave 24.75 % at the median of
+  396 active cases with at least 17 rows on eight boards in repeated graphs.
+  One was slower by 1.6 %. The cold single-call median was flat. Avoid
+  spreading large grids across more warps. This is packing time alone.
