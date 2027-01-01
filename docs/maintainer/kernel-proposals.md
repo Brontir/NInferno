@@ -9090,102 +9090,6 @@ untouched. Decision 388 has the served results.
 - **Decision.** The two-step Down is kept on RTX 30 and 40, the one-warp slice is not:
   [388](decisions/388.md).
 
-### The wide tile prepares both tokens at once
-
-- Prediction before timing, 8d9426ed3. A wide prefill's preparation
-  reads two BF16 tokens serially, each with a barrier of the CTA,
-  then each thread writes four 16-byte chunks of their FP16 at a
-  position a unit step apart from the next thread. Adjacent columns
-  are in separate instructions. Reduce both peaks together and have
-  four adjacent lanes fill one aligned 64-byte run. Permute the
-  16-byte chunks of the kept inputs and the steps so neither the
-  writes to shared memory nor the transposed reads alias the banks.
-  Keep both tokens' powers, the layout and the four spare steps,
-  zero all the unit's padding (228), keep the L1 split and PDL
-  contract of 176. The six orders and the re-read of long K all count.
-- Expect 8 to 25 % at 2K to 8K hidden dimensions. Compare the
-  one-barrier change and the paired warp groups independently of
-  the new stores. Require whole output, scale, guard and flag checks
-  including special-value inputs, independent host conversion of
-  bounded values and a complete projection comparison on real
-  weights before asking to change the engine. A high isolated gain
-  with slower wide projections is insufficient.
-- After screening, test the stores alone with both peak reductions
-  left untouched. Grouping the stores gave most of the gain. Expect
-  10 to 30 % in activation preparation across all six orders.
-  Compare stock, the stores alone, pairing them with the one-barrier
-  reduction, and the shared memory permutation. Check whether real
-  projections with rotating weights retain any of the benefit.
-- **Observed on the final source.** Median paired gains against the sole
-  preparation in `WideMma`, 114 shapes and orders per GPU. The projections
-  include preparation, the real wide tile and its collector where needed,
-  36 cells per GPU on nine Q4_K or Q5_K GGUF banks.
-
-| GPU | Prep gain | ≥5% | Worst prep | Projection gain | Faster | Worst projection |
-|---|---:|---:|---:|---:|---:|---:|
-| RTX 3090 | +31.75% | 113/114 | +2.35% | +1.62% | 36/36 | +0.52% |
-| RTX 4060 Ti | +98.75% | 108/114 | -2.58% | +2.09% | 36/36 | +0.40% |
-| RTX 4090 | +74.48% | 97/114 | -2.74% | +2.90% | 36/36 | +0.76% |
-| RTX 5090 | +32.41% | 60/114 | +0.00% | +2.01% | 36/36 | +0.17% |
-
-The two tokens now take one barrier. The original sums, unit padding,
-workspace and L1 split stand. Retain the grouped stores without the
-shared-memory permutation, whose worst preparation cell was -15.97%.
-At K17408 T1024 isolated preparation lost 2.05 to 2.58% across all
-six orders on RTX 4060 Ti. The Q4_K Down projection of that size still
-gained 0.89% on that board. The other three losses were on RTX 4090,
-at most 0.086 us in the median. All six orders agreed bytewise on each
-board. The ordinary prefill profile reaches this tile. The
-invariant profile bypasses it. No model throughput was measured.
-
-### Share rotated append and score columns in grouped K8V4
-
-- **Regime.** D256 fast grouped K8V4 append, one to eight tokens. In the
-  same CTA the previous fused path encodes the planes in series, writes V
-  with half a warp and then uses one score warp per 16 rows. Before native
-  FP8 each score step widens six registers for two FP16 MMAs. Its work
-  can dominate six warps widening values.
-- **Counted change.** Give K and V a warp each and share the standalone
-  row code. On SM8x before SM89, give one or two row tiles eight warps
-  each, leave at least six to widen V and split the score columns into
-  two or four whole stripes. Pass raw FP32 dots to the original owner.
-  Keep every dot, score scale, statistics fold, PV order and merge.
-- **Before timing.** Expect 1.05–1.18× on SM86 at 129–2048 keys for
-  append alone, and 1.08–1.23× for paired scores at T3–4 over 8–64K.
-  Hold out other keys, head counts and batches. Require at least 1.05×
-  on T3–4 at 8K+ over stock on two SM86 devices and matching outputs,
-  cache and partial bytes. All forecasts are in the replay sources.
-- **Measured.** The new E2M1 read table alone missed the gate. The
-  score trial lost at T3–4 on Ada. Native FP8 keeps the prior schedule.
-  On SM86 calls using score stripes, 260/262 reached 1.05×, 0 were slower, minimum 1.046×.
-  Other shapes receive just the append change.
-  The lowest median was 0.965× on RTX 4090 H16/KV2 T4 B8 at 421 keys (9.472→9.813 µs).
-  These are grouped kernel measurements on generated operands.
-
-## Inkling 2 prompt attention, bytes before products
-
-- Gap-map regime and counted law. `inkling2_prompt_kernel`, 24 query heads over 8 of 128, 2,048 tokens
-  over 24,576 keys. A CTA of 64 rows brings 512 bytes of K and V a key, 9.7 GB a call; an RTX 5070 Ti
-  takes 8.7 ms, 1.1 TB/s from L2. The products, 320 G with FP32 sums, need about 6 ms at the full rate.
-- Composition. 128 rows a CTA on eight warps halve the bytes; FP16 sums by halves of the head (375) halve
-  the products' time; exponentials of base two, no mask on a tile that every row sees whole; the bias by
-  distance in one product. Four warps and 64 rows where the launch would leave SMs empty.
-- Predicted: -40 % at 2,048 tokens over a long cache, where both limits halve; nothing at 64 tokens.
-- **Measured.** -24 to -29 % there on four boards, -1 to -13 % at 64 tokens; -77 to -80 % on an RTX 2080
-  Ti, where every product had turned BF16 to FP16 anew. FP16 sums without the wider CTA gained nothing.
-- **Decision.** Kept: [425](decisions/425.md).
-
-## The wide prompt tile on rows that end inside a superblock
-
-- Gap-map regime and counted law. Q8_0 and Q4_0 matrices with a K of 2,880 (gpt-oss) or 2,688 (Nemotron)
-  stay on the int8 tile of 64 by 64: each weight is read from L2 for 64 tokens and not 96 or 256 rows' worth
-  of activation at once.
-- Composition. The wide tile as it is, a superblock's number in quarters, the quarters past a row's end with
-  scales of zero and their codes read from a quarter the row has.
-- Predicted: the time of a neighbour of the same size with whole superblocks (2,880 by 4,096).
-- **Measured,** RTX 5070 Ti, 5,120 by 2,880: -27 % at 128 tokens, -19 at 1,024, -14 at 2,048.
-- **Decision.** Kept: [436](decisions/436.md).
-
 ## Inkling 2 prompt attention, bytes before products
 
 - Gap-map regime and counted law. `inkling2_prompt_kernel`, 24 query heads over 8 of 128, 2,048 tokens
@@ -9526,3 +9430,14 @@ invariant profile bypasses it. No model throughput was measured.
   Compare complete code sections on the parent and proposed builds.
 - On our boards (decision 407): +3.5 % with one chat and +3.1 % with two, `exact`, Qwen4 35B
   UD-IQ2_M on an RTX 3090. Kept on RTX 30 and 40.
+
+## The wide prompt tile on rows that end inside a superblock
+
+- Gap-map regime and counted law. Q8_0 and Q4_0 matrices with a K of 2,880 (gpt-oss) or 2,688 (Nemotron)
+  stay on the int8 tile of 64 by 64: each weight is read from L2 for 64 tokens and not 96 or 256 rows' worth
+  of activation at once.
+- Composition. The wide tile as it is, a superblock's number in quarters, the quarters past a row's end with
+  scales of zero and their codes read from a quarter the row has.
+- Predicted: the time of a neighbour of the same size with whole superblocks (2,880 by 4,096).
+- **Measured,** RTX 5070 Ti, 5,120 by 2,880: -27 % at 128 tokens, -19 at 1,024, -14 at 2,048.
+- **Decision.** Kept: [436](decisions/436.md).
