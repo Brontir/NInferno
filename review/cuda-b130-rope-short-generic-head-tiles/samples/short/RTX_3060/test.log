@@ -1,0 +1,133 @@
+q=7 k=3 t=173 axes=1 scaled=0 arms=2 mask=0 groups=2 tiles=0 equal
+q=16 k=2 t=37 axes=1 scaled=1 arms=2 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=37 axes=1 scaled=1 arms=2 mask=0 groups=3 tiles=3 equal
+q=24 k=2 t=29 axes=1 scaled=0 arms=2 mask=0 groups=4 tiles=0 equal
+alternative lookup errors=16
+q=24 k=2 t=1 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=45
+q=24 k=2 t=2 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=61
+q=24 k=2 t=4 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=156
+q=24 k=2 t=8 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=273
+q=24 k=2 t=16 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=288
+q=24 k=2 t=17 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=491
+q=24 k=2 t=27 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=532
+q=24 k=2 t=28 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=518
+q=24 k=2 t=29 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=595
+q=24 k=2 t=32 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=1137
+q=24 k=2 t=64 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=2177
+q=24 k=2 t=256 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=4154
+q=24 k=2 t=1024 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=20264
+q=24 k=2 t=4096 axes=1 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+q=16 k=2 t=1 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=4 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=17 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=36 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=37 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=38 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=0 equal
+q=16 k=2 t=64 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=0 equal
+q=16 k=2 t=512 axes=1 scaled=1 arms=9 mask=0 groups=3 tiles=0 equal
+q=7 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=4 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=17 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=64 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=111 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=112 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=113 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=0 equal
+q=7 k=3 t=173 axes=3 scaled=0 arms=2 mask=0 groups=2 tiles=0 equal
+q=16 k=2 t=37 axes=3 scaled=1 arms=2 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=37 axes=3 scaled=1 arms=2 mask=0 groups=3 tiles=3 equal
+q=24 k=2 t=29 axes=3 scaled=0 arms=2 mask=0 groups=4 tiles=0 equal
+alternative lookup errors=23
+q=24 k=2 t=1 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=33
+q=24 k=2 t=2 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=53
+q=24 k=2 t=4 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=137
+q=24 k=2 t=8 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=282
+q=24 k=2 t=16 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=323
+q=24 k=2 t=17 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=495
+q=24 k=2 t=27 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=546
+q=24 k=2 t=28 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=4 equal
+alternative lookup errors=510
+q=24 k=2 t=29 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=609
+q=24 k=2 t=32 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=1166
+q=24 k=2 t=64 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=2263
+q=24 k=2 t=256 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=4353
+q=24 k=2 t=1024 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+alternative lookup errors=20671
+q=24 k=2 t=4096 axes=3 scaled=0 arms=10 mask=512 groups=4 tiles=0 equal
+q=16 k=2 t=1 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=4 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=17 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=36 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=37 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=3 equal
+q=16 k=2 t=38 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=0 equal
+q=16 k=2 t=64 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=0 equal
+q=16 k=2 t=512 axes=3 scaled=1 arms=9 mask=0 groups=3 tiles=0 equal
+q=7 k=0 t=1 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=4 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=17 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=64 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=111 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=112 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=113 axes=3 scaled=0 arms=9 mask=0 groups=1 tiles=0 equal
+q=7 k=3 t=173 axes=2 scaled=0 arms=2 mask=0 groups=2 tiles=0 equal
+q=12 k=12 t=1 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=3 equal
+q=12 k=12 t=4 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=3 equal
+q=12 k=12 t=17 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=3 equal
+q=12 k=12 t=36 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=3 equal
+q=12 k=12 t=37 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=3 equal
+q=12 k=12 t=38 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=0 equal
+q=12 k=12 t=64 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=0 equal
+q=12 k=12 t=256 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=0 equal
+q=12 k=12 t=576 axes=2 scaled=0 arms=9 mask=0 groups=3 tiles=0 equal
+q=7 k=0 t=1 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=4 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=17 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=64 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=111 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=112 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=7 k=0 t=113 axes=2 scaled=0 arms=9 mask=0 groups=1 tiles=0 equal
+q=4 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=0 equal
+q=4 k=0 t=112 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=0 equal
+q=4 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=1 tiles=0 equal
+q=5 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=5 k=0 t=112 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=5 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=1 tiles=1 equal
+q=8 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=8 k=0 t=112 axes=1 scaled=0 arms=9 mask=0 groups=1 tiles=1 equal
+q=8 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=1 tiles=1 equal
+q=9 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=2 tiles=2 equal
+q=9 k=0 t=56 axes=1 scaled=0 arms=9 mask=0 groups=2 tiles=2 equal
+q=9 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=2 tiles=2 equal
+q=16 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=2 tiles=2 equal
+q=16 k=0 t=56 axes=1 scaled=0 arms=9 mask=0 groups=2 tiles=2 equal
+q=16 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=2 tiles=2 equal
+q=32 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=4 tiles=4 equal
+q=32 k=0 t=28 axes=1 scaled=0 arms=9 mask=0 groups=4 tiles=4 equal
+q=32 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=4 tiles=4 equal
+q=64 k=0 t=1 axes=1 scaled=0 arms=9 mask=0 groups=8 tiles=8 equal
+q=64 k=0 t=14 axes=1 scaled=0 arms=9 mask=0 groups=8 tiles=8 equal
+q=64 k=0 t=17 axes=3 scaled=1 arms=2 mask=0 groups=8 tiles=0 equal
+all fields equal

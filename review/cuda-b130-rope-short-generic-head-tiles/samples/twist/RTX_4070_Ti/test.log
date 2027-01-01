@@ -1,0 +1,2 @@
+q=7 k=3 t=173 axes=1 scaled=0 arms=7 mask=0 equal
+FAIL s8 differs at 163703 (inf vs 299076299051606071403356588563077529600.000000)

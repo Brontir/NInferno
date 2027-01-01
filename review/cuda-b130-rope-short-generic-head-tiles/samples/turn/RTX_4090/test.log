@@ -1,0 +1,63 @@
+q=7 k=3 t=173 axes=1 scaled=0 arms=7 mask=0 equal
+q=16 k=2 t=37 axes=1 scaled=1 arms=7 mask=0 equal
+alternative lookup errors=19
+q=24 k=2 t=1 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=1 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=65
+q=24 k=2 t=4 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=4 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=135
+q=24 k=2 t=8 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=8 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=301
+q=24 k=2 t=17 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=17 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=1118
+q=24 k=2 t=64 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=64 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=2191
+q=24 k=2 t=256 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=256 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=4146
+q=24 k=2 t=1024 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=1024 axes=1 scaled=1 arms=8 mask=0 equal
+alternative lookup errors=20353
+q=24 k=2 t=4096 axes=1 scaled=0 arms=9 mask=256 equal
+q=16 k=2 t=4096 axes=1 scaled=1 arms=8 mask=0 equal
+q=7 k=0 t=1 axes=1 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=64 axes=1 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=1024 axes=1 scaled=0 arms=8 mask=0 equal
+q=7 k=3 t=173 axes=3 scaled=0 arms=7 mask=0 equal
+q=16 k=2 t=37 axes=3 scaled=1 arms=7 mask=0 equal
+alternative lookup errors=23
+q=24 k=2 t=1 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=65
+q=24 k=2 t=4 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=158
+q=24 k=2 t=8 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=335
+q=24 k=2 t=17 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=1120
+q=24 k=2 t=64 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=2258
+q=24 k=2 t=256 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=4231
+q=24 k=2 t=1024 axes=3 scaled=0 arms=9 mask=256 equal
+alternative lookup errors=20628
+q=24 k=2 t=4096 axes=3 scaled=0 arms=9 mask=256 equal
+q=7 k=0 t=1 axes=3 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=64 axes=3 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=1024 axes=3 scaled=0 arms=8 mask=0 equal
+q=7 k=3 t=173 axes=2 scaled=0 arms=7 mask=0 equal
+q=12 k=12 t=1 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=4 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=8 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=17 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=64 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=256 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=1024 axes=2 scaled=0 arms=8 mask=0 equal
+q=12 k=12 t=4096 axes=2 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=1 axes=2 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=64 axes=2 scaled=0 arms=8 mask=0 equal
+q=7 k=0 t=1024 axes=2 scaled=0 arms=8 mask=0 equal
+all fields equal
