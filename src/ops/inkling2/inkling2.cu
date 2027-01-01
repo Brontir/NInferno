@@ -237,6 +237,24 @@ __global__ void depth_mix_out_kernel(MixParams p, const float* part) {
 
 constexpr int kConvThreads = 256;
 
+int conv_threads(bool dynamic, int tokens) {
+    return !dynamic && tokens > 1 && tokens < 8 ? 128 : kConvThreads;
+}
+
+// With two to seven static columns, read every input before the first
+// in-place store. One column keeps the original launch.
+template <class Launch>
+void launch_static_conv(int tokens, const Launch& launch) {
+    if (tokens == 1)
+        launch.template operator()<1>();
+    else if (tokens <= 4)
+        launch.template operator()<4>();
+    else if (tokens < 8)
+        launch.template operator()<7>();
+    else
+        launch.template operator()<8>();
+}
+
 // One batch row's ring of inputs (Inkling2ConvState), a channel at a time.
 struct ConvRing {
     __nv_bfloat16* plane;
@@ -327,7 +345,9 @@ __device__ __forceinline__ void apply_conv(const __nv_bfloat16* x, const float* 
             u1 = u2;
             u2 = xt;
         }
-        if (Tile || tokens - start <= kStep) { break; }
+        // launch_static_conv covers the entire short sequence. Dynamic taps
+        // still advance one step at a time, and long calls use steps of eight.
+        if (Tile || kStep == 4 || kStep == 7 || tokens - start <= kStep) { break; }
         start += kStep;
     }
     if (ring.whole) { return; }
@@ -1162,9 +1182,9 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
     const int channels = x.ne[0], tokens = x.ne[1], batch = x.ne[2];
     const bool dynamic = taps.data != nullptr;
     const float scale  = 1.0F / std::sqrt(4.0F * (dynamic ? 2.0F : 1.0F) + 1.0F);
+    const int threads  = conv_threads(dynamic, tokens);
     const auto launch  = [&](auto kernel, int tiles = 1) {
-        kernel<<<dim3((channels + kConvThreads - 1) / kConvThreads, batch, tiles), kConvThreads, 0,
-                  stream>>>(
+        kernel<<<dim3((channels + threads - 1) / threads, batch, tiles), threads, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(x.data), static_cast<const float*>(weight.data),
             dynamic ? static_cast<const __nv_bfloat16*>(taps.data) : nullptr, dynamic ? heads : 1,
             state, static_cast<__nv_bfloat16*>(out.data), channels, tokens, scale,
@@ -1174,16 +1194,13 @@ void inkling2_conv(const Tensor& x, const Tensor& weight, const Tensor& taps, st
         constexpr int tile = 4;
         if (tokens >= 8 && tokens <= tile * 65535 && !overlaps(x, out)) {
             launch(conv_kernel<tile, false, true, true>, (tokens + tile - 1) / tile);
-        } else if (tokens < 8)
-            launch(conv_kernel<1, false, true>);
-        else
-            launch(conv_kernel<8, false, true>);
+        } else {
+            launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false, true>); });
+        }
     } else if (dynamic) {
         launch(conv_kernel<1, true>);
-    } else if (tokens < 8) {
-        launch(conv_kernel<1, false>);
     } else {
-        launch(conv_kernel<8, false>);
+        launch_static_conv(tokens, [&]<int N>() { launch(conv_kernel<N, false>); });
     }
     CUDA_CHECK(cudaGetLastError());
 }
@@ -1224,16 +1241,15 @@ void inkling2_conv_pair(Tensor& key, const Tensor& key_weight, const Tensor& key
         CUDA_CHECK(cudaGetLastError());
         return;
     }
-    const dim3 grid((channels + kConvThreads - 1) / kConvThreads, batch, 2);
+    const int threads = conv_threads(dynamic, tokens);
+    const dim3 grid((channels + threads - 1) / threads, batch, 2);
     const auto launch = [&](auto kernel) {
-        kernel<<<grid, kConvThreads, 0, stream>>>(k, v, channels, tokens, heads, scale);
+        kernel<<<grid, threads, 0, stream>>>(k, v, channels, tokens, heads, scale);
     };
     if (dynamic)
         launch(conv_pair_kernel<1, true>);
-    else if (tokens < 8)
-        launch(conv_pair_kernel<1, false>);
     else
-        launch(conv_pair_kernel<8, false>);
+        launch_static_conv(tokens, [&]<int N>() { launch(conv_pair_kernel<N, false>); });
     CUDA_CHECK(cudaGetLastError());
 }
 

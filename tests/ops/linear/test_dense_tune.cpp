@@ -461,8 +461,8 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
     // (its decode widths are timed as usual, so its retime is the bands' alone). The own table
     // holds neither. The decode problem is a Q6 weight, whose verify calls the ring tile's rule
     // leaves to the tables (format_rules.h ring_verify). Where the wide tile's rule takes Q8's
-    // prefill ahead of any table, the prefill problem is a BF16 weight, which that tile does not
-    // read.
+    // prefill ahead of any table, the prefill problem is a BF16 weight of few rows, which that tile
+    // leaves to the others (decision 448).
     const auto q6  = QType::Q6_G64_FP16;
     const auto q8  = QType::Q8_G32_FP16;
     const auto a16 = ops::LinearPolicy::A16Only;
@@ -470,7 +470,8 @@ int check_demoted_retime(cudaStream_t stream, const std::filesystem::path& scrat
         generic::wide_capacity_bytes({q8, a16, 2560, 3072, generic::Epilogue::Store}, nullptr, 64,
                                      64) > 0;
     const Case dec{"q6 lent decode", q6, a16, 2560, 2048};
-    const Case pre{"lent prefill", wide_reads ? QType::BF16 : q8, a16, 2560, 3072};
+    const Case pre = wide_reads ? Case{"lent prefill", QType::BF16, a16, 512, 3072}
+                                : Case{"lent prefill", q8, a16, 2560, 3072};
     const auto dir = scratch / "tables";
     std::filesystem::create_directories(dir);
     const std::string gpu = ops::route_gpu_class();

@@ -60,6 +60,13 @@ def kernel_digest(root=ROOT):
     return source_digest(root, selected_inputs(root))
 
 
+def ring_digest(root=ROOT):
+    """The ring tile alone: the ranking orders it, and kernel_digest leaves it out."""
+    ring = root / RING
+    return source_digest(root, sorted(path.relative_to(root).as_posix()
+                                      for path in ring.parent.glob(f"{ring.name}*")))
+
+
 def duel_inputs(root=ROOT):
     """The ring tile, with the host's laws of its launch, and the registered shapes' own kernels."""
     ring = root / RING

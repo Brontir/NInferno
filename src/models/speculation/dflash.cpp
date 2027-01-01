@@ -272,7 +272,8 @@ std::vector<Projection> split_projection_columns(Projection& full_projection, st
     std::vector<Projection> slices;
     slices.reserve(parts);
     for (std::uint64_t i = 0; i < parts; ++i) {
-        const WeightParent parent{.geometry = part, .data = base + i * stride};
+        const WeightParent parent{
+            .geometry = part, .data = base + i * stride, .peak = full_projection.weight.peak};
         const WeightView view{.shape = {n, part_k}, .parts = {{&parent, 0, n * part_k}}};
         slices.push_back(
             Projection{.weight = native_weight(view), .policy = full_projection.policy});

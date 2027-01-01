@@ -1094,7 +1094,7 @@ void candidate_checks() {
                 }
                 check(selected == 1, std::string(name) + " T=" + std::to_string(t) +
                                          ": exactly one candidate is the selected kind");
-                check(candidates.size() == 4, "one entry per kind");
+                check(candidates.size() == 5, "one entry per kind");
             }
         }
     }
