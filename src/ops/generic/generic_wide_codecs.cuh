@@ -29,6 +29,7 @@
 #include "ops/common/fp8_e4m3.cuh"
 #include "ops/common/native_nvfp4.h"
 #include "ops/generic/generic_gemm.cuh"
+#include "ops/generic/generic_ring_e4m3.cuh"
 #include "ops/generic/generic_wide_shape.h"
 #include "ops/generic/ggml_iq_tables.cuh"
 
@@ -1235,7 +1236,14 @@ struct Nvfp4 : NoTable {
     }
 
     __device__ __forceinline__ static float scale_value(unsigned scales, int u) {
-        if constexpr (!Paired) return e4m3_value((scales >> (8 * u)) & 255U);
+        if constexpr (!Paired) {
+            const unsigned byte = (scales >> (8 * u)) & 255U;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 890
+            return e4m3_scale(byte);
+#else
+            return e4m3_value(byte);
+#endif
+        }
         const unsigned word = scales >> (16 * (u >> 1));
         __half2 h           = e4m3x2_to_half2(word);
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ < 890
