@@ -22,9 +22,9 @@ constexpr bool gemma4_tall_window(int window) { return window == 0 || window >= 
 // so, the wide one of a full layer 35 to 46 %.
 constexpr bool gemma4_fp16_sums(int arch, int head_dim, bool tall) {
     if (arch < 75 || (head_dim != 64 && head_dim != 128)) { return false; }
-    // In the tall tile on every such board; gpt-oss's heads from RTX 30 on, for nobody timed them on
-    // an A100 (sm_80). A narrow window's calls are short: Turing (13 to 17 % less) and RTX 50 (3 %); on an RTX 3090
-    // and a 4090 they are 4 to 8 % slower.
+    // In the tall tile on every such board; gpt-oss's heads from RTX 30 on, for nobody timed them
+    // on an A100 (sm_80). A narrow window's calls are short: Turing (13 to 17 % less) and RTX 50 (3
+    // %); on an RTX 3090 and a 4090 they are 4 to 8 % slower.
     return tall ? head_dim == 128 || arch == 75 || arch >= 86 : arch == 75 || arch >= 120;
 }
 
