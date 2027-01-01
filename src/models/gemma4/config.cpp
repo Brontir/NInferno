@@ -163,8 +163,7 @@ VisionConfig parse_vision_config(const artifact::Json& c) {
     out.boi_token         = json_dimension_i32(c, "boi_token_id");
     out.eoi_token         = json_dimension_i32(c, "eoi_token_id");
     out.image_token       = json_dimension_i32(c, "image_token_id");
-    if (!out.unified &&
-        (out.heads * out.head_dim != out.hidden_size || out.head_dim % 4 != 0)) {
+    if (!out.unified && (out.heads * out.head_dim != out.hidden_size || out.head_dim % 4 != 0)) {
         throw std::invalid_argument("gemma4 vision config: head geometry is not an axial 2-D rope's");
     }
     return out;

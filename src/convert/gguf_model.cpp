@@ -3136,12 +3136,12 @@ void map_clip_gemma4(Mapper& m) {
 
 void map_clip_gemma4_unified(Mapper& m) {
     constexpr std::uint64_t kPool = 3; // patches of 16 pixels, merged 3 x 3 (clip.cpp)
-    const auto h     = m.count("vision.embedding_length");
-    const auto ps    = m.count("vision.patch_size");
-    const auto out   = m.count("vision.projection_dim");
-    const auto width = 3 * (kPool * ps) * (kPool * ps);
-    const auto* eps_value = m.meta("vision.attention.layer_norm_epsilon");
-    const auto& pos       = m.need("v.position_embd.weight");
+    const auto h                  = m.count("vision.embedding_length");
+    const auto ps                 = m.count("vision.patch_size");
+    const auto out                = m.count("vision.projection_dim");
+    const auto width              = 3 * (kPool * ps) * (kPool * ps);
+    const auto* eps_value         = m.meta("vision.attention.layer_norm_epsilon");
+    const auto& pos               = m.need("v.position_embd.weight");
     if (pos.elements() % (2 * h) != 0) {
         throw std::runtime_error("clip: v.position_embd.weight is not [2, table, hidden]");
     }
@@ -3180,7 +3180,8 @@ void map_clip_gemma4_unified(Mapper& m) {
     vision["pooling_kernel_size"] = kPool;
     vision["mm_posemb_size"]      = table;
     vision["num_soft_tokens"]     = 280;
-    vision["rms_norm_eps"] = eps_value && eps_value->is_number() ? eps_value->get<double>() : 1.0e-6;
+    vision["rms_norm_eps"] =
+        eps_value && eps_value->is_number() ? eps_value->get<double>() : 1.0e-6;
     OJson config            = OJson::object();
     config["model_type"]    = "gemma4_vision_projector";
     config["vision_config"] = std::move(vision);

@@ -693,8 +693,8 @@ std::optional<std::uint64_t> tokenizer_vocabulary(const Checkpoint& base,
 // Vision: Gemma4ForConditionalGeneration's vision tower (31B, 26B-A4B), modeling_gemma4.py
 // Gemma4VisionModel and Gemma4MultimodalEmbedder.
 
-// Gemma 4 12B (Gemma4UnifiedVisionEmbedder): no encoder. A patch of 48 x 48 pixels is one soft token
-// after a projection, a position and another projection.
+// Gemma 4 12B (Gemma4UnifiedVisionEmbedder): no encoder. A patch of 48 x 48 pixels is one soft
+// token after a projection, a position and another projection.
 OJson unified_vision_config(const OJson& source, const OJson& raw, std::uint64_t text_hidden) {
     OJson result         = OJson::object();
     result["model_type"] = "gemma4_unified_vision";
@@ -1055,11 +1055,11 @@ void text_block(Builder& builder, Model& model, const OJson& config, const std::
 }
 
 void unified_vision(Builder& builder, const Checkpoint& store, const OJson& v) {
-    const auto h     = v["hidden_size"].get<std::uint64_t>();
-    const auto side  = v["patch_size"].get<std::uint64_t>() *
-                       v["pooling_kernel_size"].get<std::uint64_t>();
-    const auto table = v["position_embedding_size"].get<std::uint64_t>();
-    const auto width = 3 * side * side;
+    const auto h = v["hidden_size"].get<std::uint64_t>();
+    const auto side =
+        v["patch_size"].get<std::uint64_t>() * v["pooling_kernel_size"].get<std::uint64_t>();
+    const auto table    = v["position_embedding_size"].get<std::uint64_t>();
+    const auto width    = 3 * side * side;
     const std::string t = "model.vision_embedder.";
     builder.vector_from("vision/patch_norm", store, t + "patch_ln1.weight", {width});
     builder.vector_from("vision/patch_norm_bias", store, t + "patch_ln1.bias", {width});
@@ -1077,9 +1077,9 @@ void unified_vision(Builder& builder, const Checkpoint& store, const OJson& v) {
                         {table, 2, h});
     builder.vector_from("vision/position_norm", store, t + "pos_norm.weight", {h});
     builder.vector_from("vision/position_norm_bias", store, t + "pos_norm.bias", {h});
-    builder.matrix_from("vision/projection", store, "model.embed_vision.embedding_projection.weight",
-                        {v["output_hidden_size"].get<std::uint64_t>(), h},
-                        {"vision/projection_input"});
+    builder.matrix_from(
+        "vision/projection", store, "model.embed_vision.embedding_projection.weight",
+        {v["output_hidden_size"].get<std::uint64_t>(), h}, {"vision/projection_input"});
 }
 
 void vision_tower(Builder& builder, const Checkpoint& store, const OJson& v) {

@@ -80,6 +80,7 @@ struct UnifiedNorm {
     Tensor VisionWeights::* to;
     bool of_patch; // [patch width], else [H]
 };
+
 constexpr std::array<UnifiedNorm, 7> kUnifiedNorms{{
     {"vision/patch_norm", &VisionWeights::patch_norm, true},
     {"vision/patch_norm_bias", &VisionWeights::patch_norm_bias, true},
@@ -101,7 +102,7 @@ VisionIds demand_vision(Demands& demands, const VisionConfig& v) {
     ids.position_table = demands.direct("vision/position_table",
                                         {2 * static_cast<std::uint64_t>(v.table_size), h},
                                         QType::BF16);
-    ids.unified = v.unified;
+    ids.unified         = v.unified;
     if (v.unified) {
         for (std::size_t i = 0; i < kUnifiedNorms.size(); ++i) {
             const auto width = static_cast<std::uint64_t>(v.patch_width());

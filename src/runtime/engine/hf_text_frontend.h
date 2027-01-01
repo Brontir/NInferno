@@ -42,13 +42,11 @@ void refuse_qwen_only_options(const EngineOptions& options, std::string_view fam
 // Builds the HF tokenizer over `files`, checks that its public vocabulary is a contiguous domain
 // within the `embedding_rows`, and sets out.make_frontend. Returns the public vocabulary. `family`
 // names the model in the error. `gemma4_vision`: the model takes images through Gemma 4's
-// vision tower (its prompt layout), else media are refused. `merged_patches`: that of the 12B, which
-// has no encoder (fi::ProcessorOptions::merged_patches).
-[[nodiscard]] std::int32_t attach_hf_text_frontend(FamilyLoad& out, const HfTextFiles& files,
-                                                   const EngineOptions& options,
-                                                   std::size_t embedding_rows,
-                                                   std::string_view family,
-                                                   bool gemma4_vision  = false,
-                                                   bool merged_patches = false);
+// vision tower (its prompt layout), else media are refused. `merged_patches`: that of the 12B,
+// which has no encoder (fi::ProcessorOptions::merged_patches).
+[[nodiscard]] std::int32_t
+attach_hf_text_frontend(FamilyLoad& out, const HfTextFiles& files, const EngineOptions& options,
+                        std::size_t embedding_rows, std::string_view family,
+                        bool gemma4_vision = false, bool merged_patches = false);
 
 } // namespace ninferno::runtime

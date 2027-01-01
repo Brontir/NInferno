@@ -21,7 +21,7 @@ namespace ninferno::models::gemma4 {
 namespace {
 
 constexpr std::size_t kAlignment = 256;
-constexpr float kLayerNormEps     = 1e-5F; // torch.nn.LayerNorm's, which the 12B's norms leave as is
+constexpr float kLayerNormEps    = 1e-5F; // torch.nn.LayerNorm's, which the 12B's norms leave as is
 
 struct Layout {
     TensorRegion patches, positions;
@@ -51,7 +51,8 @@ UnifiedLayout build_unified_layout(const VisionConfig& c, const VisionWeights& w
     }
     const std::int32_t tokens = patches / pool;
     LayoutBuilder b;
-    const auto add = [&](DType dtype, std::initializer_list<std::int32_t> shape, const char* label) {
+    const auto add = [&](DType dtype, std::initializer_list<std::int32_t> shape,
+                         const char* label) {
         return b.add_tensor(dtype, shape, kAlignment, label);
     };
     UnifiedLayout out;
@@ -61,7 +62,7 @@ UnifiedLayout build_unified_layout(const VisionConfig& c, const VisionWeights& w
     out.x              = add(DType::BF16, {c.hidden_size, tokens}, "vision embedding");
     out.normed         = add(DType::BF16, {c.hidden_size, tokens}, "vision normed");
     out.no_gain        = add(DType::BF16, {c.hidden_size}, "vision unit gain");
-    out.patch_scratch = b.add(capacity(w.patch_embedding, 1, tokens), kAlignment, "patch scratch");
+    out.patch_scratch  = b.add(capacity(w.patch_embedding, 1, tokens), kAlignment, "patch scratch");
     out.projection_scratch =
         b.add(capacity(w.projection, 1, tokens), kAlignment, "projection scratch");
     out.bytes = b.finish(kAlignment, "gemma4 vision workspace");
