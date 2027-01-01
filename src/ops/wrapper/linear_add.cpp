@@ -196,17 +196,13 @@ std::size_t linear_add_workspace_capacity_bytes(QType qtype, std::int32_t output
             ? detail::a8_add_workspace_capacity_bytes(input_rows, std::max(min_tokens, 128),
                                                       max_tokens)
             : 0;
-    if (const std::size_t a8 = detail::generic::prefill_a8_workspace_bytes(
-            {qtype, policy, output_rows, input_rows, detail::generic::Epilogue::AddResidual},
-            min_tokens, max_tokens);
-        a8 != 0) {
-        return std::max({volta, own, a8, dedicated});
-    }
-    return std::max(
-        {volta, dedicated, own,
-         detail::generic::registered_workspace_bytes(
-             {qtype, policy, output_rows, input_rows, detail::generic::Epilogue::AddResidual},
-             min_tokens, max_tokens)});
+    // A call of 17 tokens or more takes int8 activations inside a prefill and may take the ring
+    // tile outside one, so the query covers both, as linear_swiglu's.
+    const detail::generic::Problem problem{qtype, policy, output_rows, input_rows,
+                                           detail::generic::Epilogue::AddResidual};
+    return std::max({volta, dedicated, own,
+                     detail::generic::prefill_a8_workspace_bytes(problem, min_tokens, max_tokens),
+                     detail::generic::registered_workspace_bytes(problem, min_tokens, max_tokens)});
 }
 
 namespace {
