@@ -35,9 +35,10 @@ constexpr bool gemma4_taller_tile(int arch) { return arch >= 75; }
 // one's speed (attention_chain_measured), RTX 50.
 constexpr bool gemma4_taller_chain(int arch) { return arch >= 120; }
 
-// A CTA of 256 rows in the time of one of 128 over the same keys: RTX 40 1.66 (4070 Ti SUPER),
-// RTX 50 1.73 to 1.79 (5090, 5070 Ti), gpt-oss's heads after 24,576 tokens.
-constexpr double gemma4_taller_time(int arch) { return arch >= 120 ? 1.77 : 1.66; }
+// A CTA of 256 rows in the time of one of 128 over the same keys: RTX 2080 Ti 1.70, RTX 40 1.66 to
+// 1.68 (4060 Ti, 4070 Ti SUPER, 4090), RTX 50 1.73 to 1.79 (5090, 5070 Ti), gpt-oss's heads after
+// 24,576 tokens.
+constexpr double gemma4_taller_time(int arch) { return arch >= 120 ? 1.77 : 1.68; }
 
 template <class Geo, int Arch>
 inline constexpr bool kGemma4Fp16Full = gemma4_fp16_sums(Arch, Geo::D, true);
