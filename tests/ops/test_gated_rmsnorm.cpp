@@ -112,7 +112,7 @@ int run_case(DeviceExecutionView execution, const char* label, const Shape& shap
 
 // gated_rmsnorm_regrouped against gated_rmsnorm followed by regroup_bf16_heads: the same bytes.
 int run_regrouped(DeviceExecutionView execution, const Shape& shape, std::int32_t groups,
-                  std::uint32_t seed) {
+                  std::uint32_t seed, ops::GateActivation activation = ops::GateActivation::Silu) {
     const std::string label = "gated_rmsnorm_regrouped [" + std::to_string(shape.d) + "," +
                               std::to_string(shape.rows) + "," + std::to_string(shape.tokens) +
                               "] groups " + std::to_string(groups);
@@ -140,9 +140,9 @@ int run_regrouped(DeviceExecutionView execution, const Shape& shape, std::int32_
     const Tensor w(device_weight.data, DType::BF16, {shape.d});
     Tensor normed_tensor = as_3d(normed.data()), tiled_tensor = as_3d(tiled.data()),
            fused_tensor = as_3d(fused.data());
-    ops::gated_rmsnorm(x, w, z, kEps, normed_tensor, execution);
+    ops::gated_rmsnorm(x, w, z, kEps, normed_tensor, execution, activation);
     ops::regroup_bf16_heads(normed_tensor, groups, tiled_tensor, execution.stream);
-    ops::gated_rmsnorm_regrouped(x, w, z, kEps, groups, fused_tensor, execution);
+    ops::gated_rmsnorm_regrouped(x, w, z, kEps, groups, fused_tensor, execution, activation);
     cuda_synchronize();
     const auto want = from_device_bf16(tiled.data(), count);
     const auto got  = from_device_bf16(fused.data(), count);
@@ -194,6 +194,16 @@ int main() {
             failures += run_regrouped(execution, {d, heads, tokens}, groups,
                                       1500U + static_cast<std::uint32_t>(d + heads + tokens));
         }
+    }
+    // The final warp bundle is partial. Both sides of the prefetch cutoff use the same order.
+    for (const int tokens : {1, 53, 54}) {
+        failures += run_regrouped(execution, {128, 51, tokens}, 17, 1629U + tokens,
+                                  ops::GateActivation::Sigmoid);
+    }
+    failures += run_regrouped(execution, {128, 21, 17}, 7, 1651U);
+    for (const int tokens : {1, 45, 46}) {
+        failures += run_regrouped(execution, {128, 60, tokens}, 20, 1671U + tokens,
+                                  ops::GateActivation::Sigmoid);
     }
     try {
         failures += run_regrouped(execution, {512, 16, 2}, 8, 1600U);

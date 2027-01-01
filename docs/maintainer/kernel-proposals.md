@@ -9128,3 +9128,23 @@ untouched. Decision 388 has the served results.
   the lowest ratio to dispatch was 0.9400× on RTX 5080 8/56 heads T65 cold.
   Compared every FP32 encoding in both halves, complete output and
   state bytes, in-place calls and a two-chunk clipping oracle.
+
+### Put the token last on the grid of tiled GDN gated RMSNorm
+
+- **Regime.** Gated BF16 D128 output in tiled value-head order. Qwen3.6
+  35B-A3B UD-IQ3_XXS has 30 Q6_K ssm_out tensors spanning value heads.
+  BR13 tried cheaper division and slowed down ordinary output.
+- **Law.** The warp divides the 64-bit row by heads, then finds a quotient
+  and remainder within a group. Put the place in the group on grid x,
+  bundles of four groups on y and the token on z. Multiplications and
+  additions now form both offsets. At two BF16 pairs per lane,
+  prefetch the weights and gate at every length. Keep the PDL cutoff.
+- **Prediction.** 10–30 % on short calls and 5–15 % on warm mid sizes.
+  Require byte agreement and at least 5 % on multiple boards. Only full
+  bundles are eligible. The first grid crossed all tokens before coming
+  back for the next place in a group and fell to 0.802×.
+- **Measured.** RTX 3090, RTX 4060 Ti, RTX 4080S, RTX 5080. On the held-out
+  42 shapes per board, geometric means over pair medians were 1.079×
+  cold, 1.132× after writing the recurrent plane and 1.437× warm.
+  Fresh T1–17 gave 1.074×. Of 504 cases 21 lost, with a low of 0.956×.
+  Whole BF16 outputs and guards agree. These are isolated kernel timings.
