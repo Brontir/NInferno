@@ -8,7 +8,8 @@
 //     rows of the cache turn from BF16 to FP16 where they land (exact from 2^-14 to FP16's
 //     largest), a sum runs over half a head or one tile of keys, and FP32 adds those up.
 //   * r . B by distance: a row's distances to the keys of a tile are neighbours, so a warp
-//     multiplies its rows by a strip of B and each score takes its own from the strip.
+//     multiplies its rows by a strip of B and each score takes its own from the strip. These sums, which no
+//     square root divides, are of FP32.
 //   * The softmax runs along: the sink is the state it starts from, a value of zero at the sink's
 //     logit. The probabilities are rounded to FP16 for the values' MMA.
 #include "ops/inkling2/prompt_attention.h"
@@ -40,7 +41,7 @@ template <int G, int Warps>
 struct PromptTile {
     __nv_bfloat16 k[kKeys][kDim]; // the queries at first, 128 rows over both
     __nv_bfloat16 v[kKeys][kDim];
-    __half strip[Warps][16][kStrip<G>];
+    float strip[Warps][16][kStrip<G>];
 };
 
 // The pieces of 16 bytes that a thread has of 64 rows of 128 values: a row is shared by two threads
@@ -212,21 +213,22 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         const bool seen   = key0 + kKeys - 1 <= nearest && (p.window == 0 || key0 > last - p.window);
         const int nearer  = origin - (key0 + kKeys - 1); // the strip's first distance
         const bool biased = nearer < p.extent && nearer + kStrip<G> > 0;
-        __half (&strip)[16][kStrip<G>] = tile.strip[warp];
+        float (&strip)[16][kStrip<G>] = tile.strip[warp];
         if (biased) {
 #pragma unroll
             for (int n = 0; n < kStrip<G> / 8; ++n) {
                 const int distance = nearer + n * 8 + quad;
-                unsigned b[2] = {0U, 0U}, sum[2] = {0U, 0U};
+                unsigned b[2] = {0U, 0U};
+                float c[4]    = {0.0F, 0.0F, 0.0F, 0.0F};
                 if (distance >= 0 && distance < p.extent) {
                     const auto* source = reinterpret_cast<const float2*>(
                         p.bias + static_cast<std::int64_t>(distance) * kRel);
                     const float2 low = source[t], high = source[4 + t];
                     b[0] = pack_f16(low.x, low.y), b[1] = pack_f16(high.x, high.y);
                 }
-                mma_f16_acc16(sum[0], sum[1], r[0], r[1], r[2], r[3], b[0], b[1]);
-                *reinterpret_cast<unsigned*>(&strip[quad][n * 8 + 2 * t])     = sum[0];
-                *reinterpret_cast<unsigned*>(&strip[quad + 8][n * 8 + 2 * t]) = sum[1];
+                mma_f16(c[0], c[1], c[2], c[3], r[0], r[1], r[2], r[3], b[0], b[1]);
+                *reinterpret_cast<float2*>(&strip[quad][n * 8 + 2 * t])     = {c[0], c[1]};
+                *reinterpret_cast<float2*>(&strip[quad + 8][n * 8 + 2 * t]) = {c[2], c[3]};
             }
             __syncwarp();
         }
@@ -244,7 +246,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
                     const int distance = position[e] - (key0 + j * 8 + 2 * t + (i & 1));
                     float& x           = s[j][i];
                     if (biased) {
-                        x += __half2float(strip[quad + 8 * e][distance - nearer]) * kLog2E;
+                        x += strip[quad + 8 * e][distance - nearer] * kLog2E;
                     }
                     if (distance < 0 || (p.window != 0 && distance >= p.window) || !has[e]) {
                         x = -INFINITY;
