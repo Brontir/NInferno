@@ -425,17 +425,17 @@ StopPolicy merge_stop_policy(const text::TokenCodec& tokenizer,
     return result;
 }
 
-// Where the text before the cursor ends in a raw prompt: at its last marker with text behind it. That
-// is the marker of the text after the gap in `<prefix> A <suffix> B <middle>`, and the end of a
-// prompt without markers. A marker is a special token, or one that its own bytes, read as plain text,
-// would not give (Qwen's <|fim_suffix|> is not declared special).
+// Where the text before the cursor ends in a raw prompt: at its last marker with text behind it.
+// That is the marker of the text after the gap in `<prefix> A <suffix> B <middle>`, and the end of
+// a prompt without markers. A marker is a special token, or one that its own bytes, read as plain
+// text, would not give (Qwen's <|fim_suffix|> is not declared special).
 std::uint32_t text_before_gap(std::span<const TokenId> prompt, const text::TokenCodec& tokenizer) {
     const auto marker = [&](TokenId token) {
         const fi::DecodedTokenView view = tokenizer.decoded_token(token);
         if (view.special) { return true; }
-        const bool framed = view.bytes.size() > 3 &&
-                            ((view.bytes.front() == '<' && view.bytes.back() == '>') ||
-                             (view.bytes.front() == '[' && view.bytes.back() == ']'));
+        const bool framed =
+            view.bytes.size() > 3 && ((view.bytes.front() == '<' && view.bytes.back() == '>') ||
+                                      (view.bytes.front() == '[' && view.bytes.back() == ']'));
         return framed && tokenizer.encode(view.bytes, {.parse_added_tokens = false}).size() != 1;
     };
     bool text = false;

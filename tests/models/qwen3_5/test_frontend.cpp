@@ -3470,8 +3470,10 @@ int test_video_prepare(const Frontend& frontend) {
 
 // A raw prompt's anchor: a little before the gap, whose markers need not be declared special.
 int test_raw_prompt_gap(const Frontend& frontend) {
-    constexpr ninferno::TokenId kPlainMarker = 248068, kSpecialMarker = 248045; // <think>, <|im_start|>
-    const auto frontier = [&](const std::vector<ninferno::TokenId>& prompt, std::uint32_t parts_at) {
+    constexpr ninferno::TokenId kPlainMarker   = 248068,
+                                kSpecialMarker = 248045; // <think>, <|im_start|>
+    const auto frontier                        = [&](const std::vector<ninferno::TokenId>& prompt,
+                              std::uint32_t parts_at) {
         const auto prepared = frontend.prepare_tokens(prompt, true, parts_at);
         const auto& found   = FrontendTestAccess::inspect(prepared).context_cache.opportunities;
         return found.empty() ? 0U : found.front().frontier;
