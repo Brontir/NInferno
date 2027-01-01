@@ -290,10 +290,8 @@ struct DescribedWeight {
         const std::uint64_t stored =
             static_cast<std::uint64_t>(epilogue == generic::Epilogue::SwiGlu ? 2 * rows : rows);
         const bool nvfp4             = q == QType::NVFP4;
-        parent.data                  = reinterpret_cast<const std::byte*>(std::uintptr_t{1} << 32);
-        parent.weight_scale_divisor  = nvfp4 ? 1.0F : 0.0F;
         const std::uint64_t shape[2] = {stored, static_cast<std::uint64_t>(k)};
-        parent.geometry              = weight_geometry(q, default_weight_layout(q), shape);
+        parent = described_weight_parent(weight_geometry(q, default_weight_layout(q), shape));
         view.shape                   = {stored, static_cast<std::uint64_t>(k)};
         view.parts = {WeightRegion{&parent, 0, stored * static_cast<std::uint64_t>(k)}};
         weight     = native_weight(view, nvfp4 ? 1.0F : 0.0F);

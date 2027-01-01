@@ -10055,3 +10055,23 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1,024 tokens of `[4096,4096]` in 487 us for 865 on int8 on an RTX 4060 Ti and 111 for
   246 on an RTX 5090. Gemma 4 12B NVFP4 reads a prompt 58 to 83 % faster on RTX 3090 and 4090. Int8 for
   Nemotron's shared experts was dropped: past what `fast` may lose. Decision 446.
+
+## BF16 on the wide prompt tile (448)
+
+- **Seen.** A prompt's BF16 matrices add their products to FP32, half the FP16 rate: 23 % of a prompt of
+  the published gpt-oss 20B on an RTX 5090, and nearly all of an unquantized model's.
+- **Idea.** The matrix in a power of two of its largest value fits FP16; the wide tile multiplies it.
+- **Prediction.** 640 to 270-300 us for 4,096 tokens of `[4096,2880]` on the RTX 5090, if L2 gives the
+  weights fast enough.
+- **Measured.** 602 to 687 us at first: 1.5 TB/s of weights from L2. With four lanes to one line of the
+  cache 384 us, and half the time on RTX 3090 and 4060 Ti. Decision 448.
+
+## FP8 on the wide prompt tile (449)
+
+- **Seen.** With BF16 on the tile, FP8 is the last format of a prompt whose products add to FP32 on RTX
+  30 and 40: 4.2 ms for `[4096,4096]` at 4,096 tokens on an RTX 4060 Ti, 1.9 in Q8_0.
+- **Idea.** An E4M3 code is an FP16 one place down, over 256; one product brings in its multiplier.
+- **Prediction.** The time of Q8_0 on the same tile, 1.9 ms.
+- **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
+  Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
+  to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
