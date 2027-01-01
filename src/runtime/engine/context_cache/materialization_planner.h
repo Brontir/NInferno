@@ -318,7 +318,7 @@ public:
             }
             if (!search_budget.allow(allowance.spent(), operation, completion, gain, complete,
                                      improved_at != 0 ? improved_at : search_work,
-                                                     discovery_eligible)) {
+                                                     discovery_eligible, incumbent.cost.future_loss_ns)) {
                 stop_reason      = search_budget.stop_reason();
                 budget_exhausted = stop_reason == MaterializationStopReason::PlanningBudget;
                 return false;
