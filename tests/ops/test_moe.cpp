@@ -4075,6 +4075,15 @@ int check_fp4() {
         failures += check_w4a8(half, seed++, {17, 130});
         failures += check_relocation(half, seed++, {1, 2, 5, 8, 24, 40});
         if (activation == ops::MoeActivation::Relu2) failures += check_prompt_a8_rounds(c, seed++);
+        if (activation == ops::MoeActivation::Situ) {
+            // Different counts of 16-value groups in the two quantizer calls.
+            Case mixed    = c;
+            mixed.hidden  = 2304;
+            mixed.inter   = 1152;
+            mixed.experts = 4;
+            mixed.label += " paired residuals";
+            failures += check_w4a8(mixed, 473U, {17, 65});
+        }
     }
     return failures;
 }

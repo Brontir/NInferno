@@ -14,6 +14,8 @@
 #include "core/format_facts.h"
 #include "core/kernel_occupancy.h"
 #include "core/weight.h"
+#include "core/weight_peak.h"
+#include "core/weight_view.h"
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/linear_add.h"
 #include "ninferno/ops/linear_swiglu.h"
@@ -304,14 +306,19 @@ struct DeviceWeight {
 
 DeviceWeight upload_weight(const HostWeight& w) {
     if (w.qtype == QType::BF16) {
-        DeviceBuffer b(w.bf16.size() * 2);
-        b.copy_from_host(w.bf16.data(), b.bytes);
+        // The matrix, then its largest magnitude (Weight::peak).
+        const std::size_t bytes = w.bf16.size() * 2, at = (bytes + 15) / 16 * 16;
+        DeviceBuffer b(at + sizeof(float));
+        cuda_check(cudaMemcpy(b.p, w.bf16.data(), bytes, cudaMemcpyHostToDevice), "upload");
+        auto* const peak = reinterpret_cast<float*>(static_cast<std::byte*>(b.p) + at);
+        launch_weight_peak(b.p, w.bf16.size(), peak, nullptr);
         Weight wt{};
+        wt.peak          = peak;
         wt.qtype  = QType::BF16;
         wt.layout = QuantLayout::Contiguous;
         wt.qdata  = b.p;
         wt.payload = b.p;
-        wt.payload_bytes = b.bytes;
+        wt.payload_bytes = bytes;
         wt.n = wt.shape[0] = wt.padded_shape[0] = w.n;
         wt.k = wt.shape[1] = wt.padded_shape[1] = w.k;
         wt.ndim = 2;
@@ -1596,6 +1603,93 @@ int check_routes_agree(const Format& f, Op op, std::int32_t out_rows, std::int32
                   << "]: " << generic::route_name(second) << " within " << worst
                   << " of its bound of " << generic::route_name(first) << ", T 1-" << widest
                   << "\n";
+    }
+    return failures;
+}
+
+// A BF16 matrix on the wide tile: its bound (weight_peak.h) whatever the count of values, NaNs
+// apart; and a matrix 2^-14 or 2^14 times another gives those times its outputs, to the bit.
+int check_wide_bf16_bound() {
+    int failures = 0;
+    std::mt19937 rng(90U);
+    for (const std::int32_t count : {1, 7, 8, 9, 2047, 2055, 70003}) {
+        std::vector<std::uint16_t> values(static_cast<std::size_t>(count));
+        std::normal_distribution<float> normal(0.0F, 0.05F);
+        for (auto& v : values) v = f32_to_bf16(normal(rng));
+        values[rng() % values.size()] = f32_to_bf16(-3.0F);
+        if (count > 7) values[values.back() == f32_to_bf16(-3.0F) ? 0 : count - 1] = 0xffc0U;
+        DeviceBuffer buffer(static_cast<std::size_t>(count) * 2), peak(sizeof(float));
+        buffer.copy_from_host(values.data(), buffer.bytes);
+        launch_weight_peak(buffer.p, values.size(), static_cast<float*>(peak.p), nullptr);
+        cuda_check(cudaDeviceSynchronize(), "peak");
+        float found = 0.0F;
+        cuda_check(cudaMemcpy(&found, peak.p, sizeof found, cudaMemcpyDeviceToHost), "peak");
+        if (found != 3.0F) {
+            std::cerr << "FAIL the bound of " << count << " BF16 values: " << found << '\n';
+            ++failures;
+        }
+    }
+    constexpr std::int32_t kRows = 1040, kK = 2880, kTokens = 130;
+    HostWeight host = make_weight(QType::BF16, kRows, kK, 91U);
+    // A plan's weight, which has no bytes, reserves the tile's workspace as the loaded one does,
+    // and an answer for a weight without a bound is not handed to one that has it.
+    {
+        const ops::ScopedPrefillRoutes prefill(true);
+        const std::uint64_t shape[] = {kRows, kK};
+        const auto parent           = described_weight_parent(
+            weight_geometry(QType::BF16, default_weight_layout(QType::BF16), shape));
+        const WeightView view{{kRows, kK}, {WeightRegion{&parent, 0, std::uint64_t{kRows} * kK}}};
+        const Weight bound = native_weight(view);
+        Weight unbound     = bound;
+        unbound.peak       = nullptr;
+        const auto room    = [&](const Weight& w) {
+            return generic::workspace_capacity_bytes(
+                {QType::BF16, ops::LinearPolicy::A16Only, kRows, kK, generic::Epilogue::Store}, &w,
+                1, kTokens);
+        };
+        const std::size_t without = room(unbound), with = room(bound);
+        const std::size_t tile =
+            generic::wide_refusal(0, bound) == generic::ScheduleRefusal::None
+                ? generic::wide_workspace_bytes(kK, kRows, generic::Epilogue::Store, kTokens)
+                : 0;
+        if (with < tile || (tile > 0 && without >= tile)) {
+            std::cerr << "FAIL the plan of a BF16 matrix reserves " << with
+                      << " bytes, without a bound " << without << ", its tile takes " << tile
+                      << '\n';
+            ++failures;
+        }
+    }
+    const auto activation = make_linear_activation(kK, kTokens, 92U, ActivationCompute::A16);
+    DeviceBuffer x(activation.size() * 2);
+    x.copy_from_host(activation.data(), x.bytes);
+    const auto run = [&](int power) {
+        HostWeight scaled = host;
+        for (auto& v : scaled.bf16) v = f32_to_bf16(std::ldexp(bf16_to_f32(v), power));
+        const DeviceWeight w = upload_weight(scaled);
+        if (generic::wide_refusal(0, w.weight) != generic::ScheduleRefusal::None) {
+            return std::vector<std::uint16_t>{}; // no FP16 MMA of this shape here
+        }
+        Tensor tx(x.p, DType::BF16, {kK, kTokens});
+        DeviceBuffer out(static_cast<std::size_t>(kRows) * kTokens * 2);
+        Tensor tout(out.p, DType::BF16, {kRows, kTokens});
+        const generic::Call call = generic::store_call(tx, w.weight, tout);
+        DeviceBuffer memory(
+            generic::wide_workspace_bytes(kK, kRows, generic::Epilogue::Store, kTokens));
+        DeviceArena workspace(DeviceSpan{memory.p, memory.bytes});
+        generic::run_route({generic::Family::WideMma, 0}, call, &workspace, nullptr);
+        cuda_check(cudaDeviceSynchronize(), "run");
+        return download_bf16(out.p, static_cast<std::size_t>(kRows) * kTokens);
+    };
+    const auto plain = run(0);
+    for (const int power : {-14, 14}) {
+        const auto other = run(power);
+        for (std::size_t i = 0; i < plain.size(); ++i) {
+            if (bf16_to_f32(other[i]) != std::ldexp(bf16_to_f32(plain[i]), power)) {
+                std::cerr << "FAIL wide BF16 at 2^" << power << ": output " << i << '\n';
+                ++failures;
+                break;
+            }
+        }
     }
     return failures;
 }
@@ -3607,6 +3701,7 @@ int main() {
         failures += check_wide_widths(f, Op::Linear, 264, 4864, 230, 71U);
     }
     std::cout << "wide tile: " << wide_calls << " calls against the oracle\n";
+    if (selected(format_of(QType::BF16))) failures += check_wide_bf16_bound();
 
     // 2c'. A prefill chunk past the 65535 tokens of a grid's y extent: every token's epilogue runs.
     // Each SwiGLU half is a whole 128-row tile, as the kernel takes it (a 64-row half runs A16).
@@ -3998,6 +4093,7 @@ int main() {
     }
     // Two terms: a width that ends inside eight tokens, and rows that end inside a tile.
     for (const QType fp8 : {QType::FP8_E4M3FN_ROW_F32, QType::FP8_E4M3FN_ROW_BF16}) {
+        if (generic::fp8_row_terms(ops::LinearPolicy::A16Only) != 2) continue;
         constexpr auto kAuto = ninferno::PrefillRoute::Auto;
         for (const Op op : {Op::Linear, Op::Add, Op::SwiGlu}) {
             failures += check_fp8_a8(fp8, op, 4096, 1024, 203, true, 401U, kAuto, true);
@@ -4006,9 +4102,12 @@ int main() {
             if (gated(op)) continue;
             failures += check_fp8_a8(fp8, op, 2600, 1664, 75, true, 411U, kAuto, true);
         }
-        if (generic::fp8_row_terms(ops::LinearPolicy::A16Only) != 2) continue;
         failures += check_fp8_a8(fp8, Op::Linear, 2688, 1024, 64, true, 413U,
                                  ninferno::PrefillRoute::A16, true);
+        // A partial last load, the register limit and the first streaming width.
+        for (const int k : {2688, 4096, 4224}) {
+            failures += check_fp8_a8(fp8, Op::Linear, 256, k, 65, true, 417U, kAuto, true);
+        }
         failures += check_fp8_pair_stand_ins(fp8);
         const std::vector<generic::Route> tiles = {{generic::Family::Fp8BlockMma, 4},
                                                    {generic::Family::Fp8BlockMma, 5},

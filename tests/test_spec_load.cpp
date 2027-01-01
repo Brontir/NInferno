@@ -289,6 +289,25 @@ int main() {
         expect(sp::load_label(sp::facts_load(p)) == "2:1,5:0",
                "above 1 through four streams, unpriced at five: plain from five (" +
                    sp::load_label(sp::facts_load(p)) + ")");
+        // A server started for so many requests (Profile::load_asked): the gains fall under 1 at
+        // two and come back, as Nemotron's do with 31 % of its experts held.
+        p.joint_scale[one]      = {{2, 0.49}, {3, 0.5},  {4, 0.52}, {5, 0.53},
+                                   {6, 0.54}, {7, 0.55}, {8, 0.57}};
+        const auto for_requests = [&](std::int32_t asked) {
+            p.load_asked = asked;
+            return sp::load_label(sp::facts_load(p));
+        };
+        expect(for_requests(0) == "2:0" && for_requests(1) == "2:0" && for_requests(2) == "2:0" &&
+                   for_requests(4) == "2:1,9:0" && for_requests(8) == "2:1,9:0",
+               "the load asked for decides over a loss on the way to it (" + for_requests(0) +
+                   "; " + for_requests(2) + "; " + for_requests(4) + "; " + for_requests(8) + ")");
+        // What falls and stays down ends where it starts to lose, whatever is asked for; a loss of
+        // over 1 % at the asked load is never taken for a gain below it.
+        p.joint_scale[one] = {{2, 0.9}, {3, 0.6}, {4, 0.48}, {5, 0.47}, {6, 0.46}, {7, 0.45}};
+        expect(for_requests(4) == "2:1,4:0" && for_requests(8) == "2:1,4:0",
+               "two and three requests draft, four do not (" + for_requests(4) + "; " +
+                   for_requests(8) + ")");
+        p.load_asked = 0;
         p.joint_scale.clear();
         expect(sp::load_label(sp::facts_load(p)) == "2:0", "nothing priced: plain from two");
     }

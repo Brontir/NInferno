@@ -911,15 +911,16 @@ std::optional<QType> linear_format(const LinearShape& l, const QuantOption& quan
 
 // The kernel the selector runs a trunk linear's prefill call of `tokens` tokens on
 // (ModelFacts::prefill_routes, #613 PR-9); Unknown where none is asked: no query, an expert's bank
-// (its route is QuantOption::expert_banks), a quantization off the int8 route, exact
+// (its route is QuantOption::expert_banks), exact
 // activations (the 16-bit route, priced as such), Volta (its prefill is its CUTLASS route's,
 // volta_linears_seconds, DECISIONS 70), or a linear whose format neither the file nor the label
-// names. Of an NVFP4 quantization the wide tile alone is an answer (decision 446), and none where
-// its prompts run W4A4, which the query does not ask for: its other routes keep the shares' price.
+// names. Of an NVFP4 quantization and of one off the int8 route (BF16, FP8) the wide tile alone is
+// an answer (decisions 446, 448, 449), and none where NVFP4's prompts run W4A4, which the query
+// does not ask for: their other routes keep the shares' price.
 PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
                               const CardFacts& card, const LinearShape& l, double tokens,
                               ActivationMode activations) {
-    if (!model.prefill_routes || l.expert || !quant.int8_route ||
+    if (!model.prefill_routes || l.expert ||
         (quant.nvfp4 && route_of(quant, activations, card) == Route::Fp4) ||
         activations == ActivationMode::Exact || tokens <= 0 ||
         (card.major == 7 && card.minor < 5)) {
@@ -933,7 +934,8 @@ PrefillKernel selected_kernel(const ModelFacts& model, const QuantOption& quant,
     }
     const PrefillKernel kernel =
         model.prefill_routes(asked, static_cast<std::uint32_t>(std::ceil(tokens)), activations);
-    return quant.nvfp4 && kernel != PrefillKernel::Wide ? PrefillKernel::Unknown : kernel;
+    const bool tile_alone = quant.nvfp4 || !quant.int8_route;
+    return tile_alone && kernel != PrefillKernel::Wide ? PrefillKernel::Unknown : kernel;
 }
 
 // The share of the trunk's linear weights (a token's: n x k x per_token) the selector runs on a

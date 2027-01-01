@@ -80,10 +80,8 @@ std::unique_ptr<ArtifactBacking> Demands::describe() {
         for (const auto& part : item.reference.binding.parts) {
             const std::size_t i = part.object.index;
             if (parents.at(i) == nullptr) {
-                const auto& geometry = reader_.geometry(part.object);
-                parents[i]           = &backing->described.emplace_back(WeightParent{
-                    geometry, reinterpret_cast<const std::byte*>((std::uintptr_t{i} + 1) << 32),
-                    geometry.format == QType::NVFP4 ? 1.0F : 0.0F});
+                parents[i] = &backing->described.emplace_back(
+                    described_weight_parent(reader_.geometry(part.object), i));
             }
             // bind_view's checks (artifact/views.cpp): the plan refuses where the start refuses.
             if (part.begin >= part.end || part.end > parents[i]->geometry.elements) {

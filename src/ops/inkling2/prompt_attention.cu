@@ -34,19 +34,18 @@ namespace {
 constexpr int kDim = 128, kRel = 16;
 constexpr int kKeys = 64;
 
-// The keys that a strip of distances serves: a tile's, or half of them, so that two CTAs of four
-// warps still fit an SM.
-template <int Warps>
-constexpr int kStripKeys = Warps > 4 ? kKeys : kKeys / 2;
+// Half a tile per strip. This leaves room for two CTAs of four warps or two
+// pairs of K/V tiles on eight warps (a strip over 64 keys would need 100 KiB).
+constexpr int kStripKeys = kKeys / 2;
 // The strip's columns: the keys', and as many more as a warp's first and last token are apart.
-template <int G, int Warps>
-constexpr int kStrip = (kStripKeys<Warps> + (15 + G - 1) / G + 7) / 8 * 8;
+template <int G>
+constexpr int kStrip = (kStripKeys + (15 + G - 1) / G + 7) / 8 * 8;
 
 template <int G, int Warps>
 struct PromptTile {
-    __nv_bfloat16 k[kKeys][kDim]; // the queries at first, 128 rows over both
-    __nv_bfloat16 v[kKeys][kDim];
-    float strip[Warps][16][kStrip<G, Warps>];
+    using Plane = __nv_bfloat16[kKeys][kDim];
+    Plane k[Warps / 4], v[Warps / 4]; // k holds the queries at first
+    float strip[Warps][16][kStrip<G>];
 };
 
 // The pieces of 16 bytes that a thread has of 64 rows of 128 values: a row is shared by two threads
@@ -114,23 +113,27 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         return (token0 + (first + row) / G) * p.q_heads + g * G + (first + row) % G;
     };
 
+    constexpr bool Ring = Warps == 8;
     // The queries, 16 rows a warp.
     const auto query = [&](int j) { return j < rows ? p.q + head_row(j) * kDim : nullptr; };
-    load_rows<Warps>(tile.k, p.q, query);
+    load_rows<Warps>(tile.k[0], p.q, query);
     if constexpr (kRows > kKeys) {
-        load_rows<Warps>(tile.v, p.q, [&](int j) { return query(kKeys + j); });
+        load_rows<Warps>(tile.k[1], p.q, [&](int j) { return query(kKeys + j); });
     }
     cp_commit();
     cp_wait<0>();
-    to_f16<Warps>(tile.k);
-    if constexpr (kRows > kKeys) { to_f16<Warps>(tile.v); }
+    to_f16<Warps>(tile.k[0]);
+    if constexpr (kRows > kKeys) { to_f16<Warps>(tile.k[1]); }
     __syncthreads();
+    // Keep the four-warp tile's addresses and key tests as in its single-buffer loop.
+    const auto& query_rows =
+        Ring ? tile.k[warp / (kKeys / 16)] : (warp < kKeys / 16 ? tile.k[0] : tile.v[0]);
     unsigned q[kDim / 16][4];
 #pragma unroll
     for (int s = 0; s < kDim / 16; ++s) {
-        ldmatrix_x4(q[s][0], q[s][1], q[s][2], q[s][3],
-                    fragment(warp < kKeys / 16 ? tile.k : tile.v,
-                             warp % (kKeys / 16) * 16 + (lane & 15), s * 16 + (lane >> 4) * 8));
+        ldmatrix_x4(
+            q[s][0], q[s][1], q[s][2], q[s][3],
+            fragment(query_rows, warp % (kKeys / 16) * 16 + (lane & 15), s * 16 + (lane >> 4) * 8));
     }
 
     // This lane's rows, `quad` and `quad` + 8 of the warp's.
@@ -174,17 +177,61 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
         });
         cp_commit();
     };
-    __syncthreads();
+
+    // Eight warps keep the next pair of cache tiles in shared memory and ask
+    // for the one beyond in registers. A thread owns four pieces of each plane.
+    uint4 held[2][4];
+    const int row0 = static_cast<int>(threadIdx.x) >> 2;
+    const auto ask = [&](int start) {
+        const int key = start + row0;
+        const bool ok = key >= oldest && key <= last;
+        const auto offset =
+            base + (ok ? static_cast<std::int64_t>(gemma4_kv_slot(p.kv, binding, key)) * kDim : 0);
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const auto col = offset + (i * 4 + t) * 8;
+            held[0][i]     = ok ? load_vec<uint4>(p.k + col) : uint4{};
+            held[1][i]     = ok ? load_vec<uint4>(p.v + col) : uint4{};
+        }
+    };
+    const auto put = [&](int at) {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int col = swizzle_128(row0, (i * 4 + t) * 8);
+#pragma unroll
+            for (int plane = 0; plane < 2; ++plane) {
+                const auto x = held[plane][i];
+                store_vec(&(plane ? tile.v[at] : tile.k[at])[row0][col],
+                          make_uint4(as_f16(x.x), as_f16(x.y), as_f16(x.z), as_f16(x.w)));
+            }
+        }
+    };
+
     int key0      = oldest / kKeys * kKeys;
     const int end = last + 1;
-    load(tile.k, p.k, key0);
-    load(tile.v, p.v, key0);
+    if constexpr (Ring) { ask(key0); }
+    __syncthreads();
+    if constexpr (Ring) {
+        put(0);
+        if (end - key0 > kKeys) { ask(key0 + kKeys); }
+    } else {
+        load(tile.k[0], p.k, key0);
+        load(tile.v[0], p.v, key0);
+    }
     const float scale = rsqrtf(static_cast<float>(kDim)) * kLog2E; // logits of base two
-    for (; key0 < end; key0 += kKeys) {
-        const bool more = key0 + kKeys < end;
-        cp_wait<1>();
-        to_f16<Warps>(tile.k);
+    for (int step = 0; key0 < end; key0 += kKeys, ++step) {
+        const int at    = Ring ? step & 1 : 0;
+        const bool more = Ring ? end - key0 > kKeys : key0 + kKeys < end;
+        if constexpr (!Ring) {
+            cp_wait<1>();
+            to_f16<Warps>(tile.k[0]);
+        }
+        // Every warp can now read this pair, and none still needs the other.
         __syncthreads();
+        if constexpr (Ring) {
+            if (more) { put(at ^ 1); }
+            if (end - key0 > 2 * kKeys) { ask(key0 + 2 * kKeys); }
+        }
         float s[kKeys / 8][4];
 #pragma unroll
         for (int j = 0; j < kKeys / 8; j += 2) {
@@ -194,7 +241,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
                 unsigned (&c)[2][2] = sum[d / (kDim / 32)];
                 unsigned k0, k1, k2, k3;
                 ldmatrix_x4(k0, k1, k2, k3,
-                            fragment(tile.k, j * 8 + (lane & 7) + (lane >> 4) * 8,
+                            fragment(tile.k[at], j * 8 + (lane & 7) + (lane >> 4) * 8,
                                      d * 16 + ((lane >> 3) & 1) * 8));
                 mma_f16_acc16(c[0][0], c[0][1], q[d][0], q[d][1], q[d][2], q[d][3], k0, k1);
                 mma_f16_acc16(c[1][0], c[1][1], q[d][0], q[d][1], q[d][2], q[d][3], k2, k3);
@@ -207,11 +254,13 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
                 s[j + (i >> 1)][2 * (i & 1) + 1] = low.y + high.y;
             }
         }
-        __syncthreads();
-        if (more) {
-            load(tile.k, p.k, key0 + kKeys);
-        } else {
-            cp_commit();
+        if constexpr (!Ring) {
+            __syncthreads();
+            if (more) {
+                load(tile.k[0], p.k, key0 + kKeys);
+            } else {
+                cp_commit();
+            }
         }
 
         // The scale, the bias by distance and the mask, which a tile that every row sees whole
@@ -222,7 +271,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
 #pragma unroll
             for (int i = 0; i < 4; ++i) { s[j][i] *= scale; }
         }
-        constexpr int kSpan = kStripKeys<Warps>, kColumns = kStrip<G, Warps>;
+        constexpr int kSpan = kStripKeys, kColumns = kStrip<G>;
 #pragma unroll
         for (int part = 0; part < kKeys / kSpan; ++part) {
             const int key     = key0 + part * kSpan;
@@ -291,9 +340,11 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
 #pragma unroll
             for (int n = 0; n < kDim / 8; ++n) { o[n][2 * e] *= fade, o[n][2 * e + 1] *= fade; }
         }
-        cp_wait<1>();
-        to_f16<Warps>(tile.v);
-        __syncthreads();
+        if constexpr (!Ring) {
+            cp_wait<1>();
+            to_f16<Warps>(tile.v[0]);
+            __syncthreads();
+        }
 #pragma unroll
         for (int n = 0; n < kDim / 8; n += 2) {
             unsigned sum[2][2] = {};
@@ -301,7 +352,7 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
             for (int d = 0; d < kKeys / 16; ++d) {
                 unsigned v0, v1, v2, v3;
                 ldmatrix_x4_t(v0, v1, v2, v3,
-                              fragment(tile.v, d * 16 + (lane & 15), n * 8 + (lane >> 4) * 8));
+                              fragment(tile.v[at], d * 16 + (lane & 15), n * 8 + (lane >> 4) * 8));
                 mma_f16_acc16(sum[0][0], sum[0][1], share[2 * d][0], share[2 * d][1],
                               share[2 * d + 1][0], share[2 * d + 1][1], v0, v1);
                 mma_f16_acc16(sum[1][0], sum[1][1], share[2 * d][0], share[2 * d][1],
@@ -314,11 +365,13 @@ __global__ __launch_bounds__(Warps * 32) void inkling2_prompt_kernel(Inkling2Pro
                 o[n + (i >> 1)][2 * (i & 1) + 1] += part.y;
             }
         }
-        __syncthreads();
-        if (more) {
-            load(tile.v, p.v, key0 + kKeys);
-        } else {
-            cp_commit();
+        if constexpr (!Ring) {
+            __syncthreads();
+            if (more) {
+                load(tile.v[0], p.v, key0 + kKeys);
+            } else {
+                cp_commit();
+            }
         }
     }
 #pragma unroll
