@@ -383,10 +383,17 @@ __global__ void __launch_bounds__(Warps * 32, 4)
                              static_cast<std::int64_t>(block[key / kPool] + key % kPool) * kRowDim +
                              c * 16);
         }
-        if (tid < kRowTileKeys)
-            cp_async<8>((Keys ? s.key_scale : s.value_scale) + tid,
-                        (Keys ? cache.key_scales : cache.value_scales) +
-                            static_cast<std::int64_t>(block[tid / kPool] + tid % kPool) * 4);
+        if (tid < kRowTileKeys) {
+            // An unused V scale can be NaN. A zero probability would not suppress it.
+            const auto* scales = Keys ? cache.key_scales : cache.value_scales;
+            const auto* src =
+                scales + static_cast<std::int64_t>(block[tid / kPool] + tid % kPool) * 4;
+            if constexpr (Keys)
+                cp_async<8>(s.key_scale + tid, src);
+            else
+                cp_async_zfill<8>(s.value_scale + tid, src,
+                                  (tile - first) * kRowTileKeys + tid < n_keys ? 8 : 0);
+        }
         cp_commit();
     };
     issue.template operator()<true>(first);

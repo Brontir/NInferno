@@ -3,6 +3,7 @@
 // IQ2_XS and IQ2_S register MMA GateUp, Up and Down, one subtile per job.
 #include "ops/moe/moe_iq2_levels.cuh"
 #include "ops/moe/moe_step_tile.cuh"
+#include "ops/moe/moe_iq_prompt_down.cuh"
 
 #include <type_traits>
 
@@ -89,10 +90,10 @@ struct Iq2Signs : Base {
     }
 };
 
-template <class Decoder>
+// Keep the schedule dependent so nvcc discards split-K scratch for WK == 1.
+template <class Decoder, class Schedule = Iq2DownTile>
 __global__ __launch_bounds__(Iq2DownTile::kThreads,
                              Iq2DownTile::kMinBlocks) void iq2_down_moe_gemm_kernel(GemmArgs a) {
-    using Schedule                = Iq2DownTile;
     constexpr Stage S             = Stage::Down;
     constexpr bool kRelocated     = false;
     constexpr bool kSingleSubtile = true;
@@ -118,6 +119,12 @@ void launch_iq2_moe(Stage stage, int schedule, const GemmArgs& args, dim3 grid,
     }
     if (stage == Stage::Down && args.sub_tiles == 1 && args.expert_codes == nullptr) {
         const auto tile = schedule_info(schedule);
+        if constexpr (std::is_same_v<Base, generic::GgmlIq2SFragDecoder>) {
+            if (tile.warps_m == 4 && tile.warps_k == 1 && tile.m_tiles == 1 &&
+                launch_iq_prompt_down<Iq2Signs<Base, IqPromptTile::kThreads>>(args, grid,
+                                                                              tile.n_tiles, stream))
+                return;
+        }
         if (tile.warps_m == Iq2DownTile::kWarpsM && tile.warps_k == Iq2DownTile::kWarpsK &&
             tile.m_tiles == Iq2DownTile::kMTiles && tile.n_tiles == Iq2DownTile::kNTiles) {
             CUDA_CHECK(

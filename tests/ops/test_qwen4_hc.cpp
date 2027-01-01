@@ -654,6 +654,18 @@ int main() {
             failures += mix_case(profile, Qwen4HcEntry::Widen, 3, 5461, true, Form::Prompt);
             failures += mix_case(profile, Qwen4HcEntry::Plain, 4, 5462, true, Form::Prompt);
             failures += one_arithmetic_case(profile, true, 150, 5400);
+            if (up == QType::GGML_Q6_K) {
+                // A captured Q8_0 Down and Q6_K Up must also consume the preceding
+                // mix's outputs at partial widths of the four- and eight-column tiles.
+                const ops::ScopedInvariantRoutes exact(true);
+                const ops::Qwen4HcMixWeights w{Tensor{}, profile.down.weight, profile.up.weight};
+                for (int t : {3, 7}) {
+                    if (ops::detail::qwen4_hc_form(w, ops::LinearPolicy::A16Only, t) ==
+                        ops::detail::Qwen4HcForm::Fused) {
+                        failures += graph_chain_case(profile, profile, t, 5650 + t);
+                    }
+                }
+            }
         }
         const Pair twice{make_weight(QType::Q8_G32_FP16, Lr + S, 2 * K, seed),
                          make_weight(QType::Q8_G32_FP16, 2 * K, Lr, seed + 1)};

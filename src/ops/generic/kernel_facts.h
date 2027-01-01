@@ -237,8 +237,12 @@ struct SnapshotHeader {
 //             times the sides held), 0 for the GEMVs, whose SwiGLU rows hold two K loops (loops 2,
 //             the heavier counted). The route analyzer (route_analyzer.cpp) prices sm_70's rmma.*
 //             routes as the kernel the launch substitutes.
+//   "vmix"    the two kernels of Qwen4's hyper-connection mix that a board without a BF16 MMA runs
+//             (qwen4_hc/qwen4_hc.cu down_kernel<Fmt, NT>, up_kernel<Fmt, NT>), in the sm_70
+//             snapshot alone: key "side fmt NT" ("down 0 4"), the format as hc::Fmt counts them. K
+//             is unrolled, so a CTA's instructions stand outside the loops.
 inline constexpr std::string_view kSectionFamilies[] = {
-    "mmq", "w4a8", "gemma4", "r8", "i8", "vec", "vecmma", "vhmma", "vgemv", "vgemvr"};
+    "mmq", "w4a8", "gemma4", "r8", "i8", "vec", "vecmma", "vhmma", "vgemv", "vgemvr", "vmix"};
 
 struct MmqKernelKey {
     int type      = 0; // the ggml_type value: 12 Q4_K, 13 Q5_K, 14 Q6_K
