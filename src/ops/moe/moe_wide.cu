@@ -490,6 +490,11 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     }
 }
 
+// Whether the registers hold two superblocks of a lane's rows in the format. Of Q5_K they do not,
+// and the spilled words made narrow_tile 54 % longer than wide_tile (RTX 3060, 144 tokens).
+template <class C>
+inline constexpr bool kHoldsTwo = !std::is_same_v<C, wide::Q45K<5>>;
+
 // wide_tile for a job of one or two eights. A superblock's products are so few that its weights are
 // late if a run asks for the next one's, and the lines that two runs share have left L1 by then: a
 // whole superblock is on its way while the one before it is multiplied. The sums of the superblocks
@@ -640,7 +645,8 @@ __device__ __forceinline__ void narrow_tile(const GemmArgs& a, const generic::Ge
     }
 }
 
-template <class C, Stage S, bool kRelocated>
+// kFew: of a call where many jobs are short (launch_stage).
+template <class C, Stage S, bool kRelocated, bool kFew>
 __global__ void __launch_bounds__(generic::kWideThreads, 1)
     moe_wide_kernel(GemmArgs a, const std::uint8_t* values, const float* scales) {
     const int job = blockIdx.y;
@@ -651,11 +657,15 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
         __syncthreads();
     }
     const auto run = [&](const generic::GemmArgs& w, int first_row) {
-        if (count <= 8) {
-            narrow_tile<C, S, 1>(a, w, first_row, values, scales, col0, count);
-        } else if (count <= 16) {
-            narrow_tile<C, S, 2>(a, w, first_row, values, scales, col0, count);
-        } else if (count > 32) {
+        if constexpr (kFew) {
+            if (count <= 8) {
+                return narrow_tile<C, S, 1>(a, w, first_row, values, scales, col0, count);
+            }
+            if (count <= 16) {
+                return narrow_tile<C, S, 2>(a, w, first_row, values, scales, col0, count);
+            }
+        }
+        if (count > 32) {
             wide_tile<C, S, 8>(a, w, first_row, values, scales, col0, count);
         } else {
             wide_tile<C, S, 4>(a, w, first_row, values, scales, col0, count);
@@ -669,11 +679,11 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
 }
 
 // One kernel's launch over `grid`.
-template <class C, Stage S, bool kRelocated>
+template <class C, Stage S, bool kRelocated, bool kFew>
 void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* scales, dim3 grid,
                  cudaStream_t stream) {
     constexpr int kShared = kKeptAt<C> + kKeptBytes;
-    const auto kernel     = moe_wide_kernel<C, S, kRelocated>;
+    const auto kernel     = moe_wide_kernel<C, S, kRelocated, kFew>;
     if constexpr (C::kTable > 0) {
         static ::ninferno::PerDevice<bool> sized;
         ::ninferno::allow_dynamic_smem(sized, kernel, kShared);
@@ -682,17 +692,17 @@ void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* sca
                            kernel, a, values, scales));
 }
 
-template <class C, bool kRelocated>
+template <class C, bool kRelocated, bool kFew>
 void launch_stage(Stage stage, const GemmArgs& a, const std::uint8_t* values, const float* scales,
                   dim3 grid, cudaStream_t stream) {
     if (stage == Stage::GateUp) {
-        launch_tile<C, Stage::GateUp, kRelocated>(a, values, scales, grid, stream);
+        launch_tile<C, Stage::GateUp, kRelocated, kFew>(a, values, scales, grid, stream);
     } else if (stage == Stage::Up) {
-        launch_tile<C, Stage::Up, kRelocated>(a, values, scales, grid, stream);
+        launch_tile<C, Stage::Up, kRelocated, kFew>(a, values, scales, grid, stream);
     } else if (stage == Stage::Half) {
-        launch_tile<C, Stage::Half, kRelocated>(a, values, scales, grid, stream);
+        launch_tile<C, Stage::Half, kRelocated, kFew>(a, values, scales, grid, stream);
     } else {
-        launch_tile<C, Stage::Down, kRelocated>(a, values, scales, grid, stream);
+        launch_tile<C, Stage::Down, kRelocated, kFew>(a, values, scales, grid, stream);
     }
 }
 
@@ -708,11 +718,19 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
                     a.ldx, a.w.k, tokens, values, scales));
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
-    if (a.expert_codes != nullptr) {
-        launch_stage<C, true>(stage, a, values, scales, grid, stream);
-    } else {
-        launch_stage<C, false>(stage, a, values, scales, grid, stream);
+    const auto with = [&]<bool kFew>() {
+        if (a.expert_codes != nullptr) {
+            launch_stage<C, true, kFew>(stage, a, values, scales, grid, stream);
+        } else {
+            launch_stage<C, false, kFew>(stage, a, values, scales, grid, stream);
+        }
+    };
+    // At most 64 slots an expert on average, by max_jobs. In a call of more the branch to
+    // narrow_tile gains nothing and makes the other jobs up to 4 % longer.
+    if constexpr (kHoldsTwo<C>) {
+        if (jobs <= 2 * a.table_experts) return with.template operator()<true>();
     }
+    with.template operator()<false>();
 }
 
 } // namespace
