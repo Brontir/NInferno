@@ -1703,11 +1703,31 @@ private:
     // Whether a waiting prompt with this many tokens to read goes before the round that is due
     // (prompt_joins_next_round). --concurrent-prefill shares the GPU by its own credit.
     [[nodiscard]] bool prompt_joins_round(std::uint64_t tokens) const noexcept {
+        return !scheduler_.concurrent_prefill() && round_waits_since_ &&
+               prompt_joins_next_round(round_waited_ns(), tokens, last_unit_tokens_, last_unit_ns_);
+    }
+
+    // Since the first prefill unit after the last round started.
+    [[nodiscard]] std::uint64_t round_waited_ns() const noexcept {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
+                                                                 *round_waits_since_)
+                .count());
+    }
+
+    // Whether the round that is due waits for copies of a few milliseconds: those of the state a
+    // joining prompt goes on from, or those that keep the state of a request whose prompt is read
+    // and which would miss the round.
+    [[nodiscard]] bool round_waits_for_copies() const noexcept {
         if (scheduler_.concurrent_prefill() || !round_waits_since_) { return false; }
-        const auto waited = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - *round_waits_since_);
-        return prompt_joins_next_round(static_cast<std::uint64_t>(waited.count()), tokens,
-                                       last_unit_tokens_, last_unit_ns_);
+        if (materializing_ && prompt_joins_round(materializing_->summary.prompt_tokens -
+                                                 materializing_->summary.reusable_prompt_tokens)) {
+            return true;
+        }
+        return round_waited_ns() <= kBesideChunkNs &&
+               std::any_of(slots_.begin(), slots_.end(), [](const auto& request) {
+                   return request && request->is_decode_ready() && request->capture_pending;
+               });
     }
 
     // Returns the prefill work the step ran.
@@ -2873,13 +2893,9 @@ private:
                             prompt_joins_round(begin->prompt_tokens - begin->reused_prompt_tokens);
                     }
                 }
-                // The copies of the state it goes on from take a few milliseconds.
-                const bool prompt_comes =
-                    materializing_ && !membership.empty() && !previous_unit_was_decode &&
-                    prompt_joins_round(materializing_->summary.prompt_tokens -
-                                       materializing_->summary.reusable_prompt_tokens);
                 const ExecutionAction action =
-                    prompt_comes
+                    !membership.empty() && !previous_unit_was_decode && !prefill_runnable &&
+                            round_waits_for_copies()
                         ? ExecutionAction::Wait
                         : scheduler_.choose_execution(
                               !membership.empty(), prefill_runnable, previous_unit_was_decode,
