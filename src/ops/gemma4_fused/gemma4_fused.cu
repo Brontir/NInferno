@@ -276,6 +276,47 @@ __global__ void __launch_bounds__(Short ? D / 2 : kQkvThreads)
     }
 }
 
+// With shared KV the layer receives only Q. There is no dependent
+// projection to wait for, no cache destination to compute and no K or V
+// role. Fetch the query and its gain while the CTA builds its angles.
+template <int D, int Warps>
+__global__ void __launch_bounds__(Warps * 32) gemma4_query_kernel(QkvParams p) {
+    constexpr int E   = D / 32;
+    const int t       = blockIdx.x;
+    const double pos  = static_cast<double>(p.places[t]);
+    const int row     = blockIdx.y * Warps + threadIdx.x / 32;
+    const int lane    = threadIdx.x & 31;
+    const auto offset = std::int64_t(row) * D + lane * E;
+    float x[E], gain[E];
+    load_features<E>(p.q_weight + lane * E, gain);
+    load_features<E>(p.q_src + std::int64_t(t) * p.q_stride + offset, x);
+
+    // In a given iteration the 16 different pairs used by a warp
+    // span all 32 banks. Lanes 16 apart read the same angle.
+    __shared__ float2 angles[D / 2];
+    for (int i = threadIdx.x; i < D / 2; i += 32 * Warps) {
+        float2 a = make_float2(1.f, 0.f);
+        if (i < p.rotary_pairs) rope_angle_sincos(pos * p.inverse_frequency[i], &a.y, &a.x);
+        angles[i ^ (i / E)] = a;
+    }
+    __syncthreads();
+    float squares = 0;
+#pragma unroll
+    for (int j = 0; j < E; ++j) squares += x[j] * x[j];
+    const float inv = rsqrtf(warp_sum(squares) / D + p.eps);
+#pragma unroll
+    for (int j = 0; j < E; ++j) x[j] = x[j] * inv * gain[j];
+#pragma unroll
+    for (int j = 0; j < E; ++j) {
+        const float partner = __shfl_xor_sync(kFullWarpMask, x[j], 16);
+        const int pair      = (lane & 15) * E + j;
+        const float2 a      = angles[pair ^ (lane & 15)];
+        x[j] = lane >= 16 ? fmaf(x[j], a.x, partner * a.y) : fmaf(x[j], a.x, -partner * a.y);
+    }
+    if (p.turned) detail::gemma4_turn_row<E>(x, lane);
+    store_features<E>(p.q_out + std::int64_t(t) * p.q_heads * D + offset, x);
+}
+
 __device__ __forceinline__ float gelu_tanh(float z) {
     constexpr float kAlpha = 0.7978845608028654f; // sqrt(2/pi)
     const float inner      = kAlpha * fmaf(0.044715f * z, z * z, z);
@@ -1284,6 +1325,23 @@ void launch_prepare(const PrepareCall& c, const Tensor& positions, cudaStream_t 
     const int groups =
         detail::qkv_blocks_a_token(tokens, q_heads + 2 * kv_heads, threads / 32, device.sms);
     const dim3 grid(static_cast<unsigned>(tokens), static_cast<unsigned>(groups));
+    // Only whole groups with one query per warp. Sharing a token
+    // between twice as many CTAs is useful when each gets its own SM.
+    if (!kv_heads && !c.join_previous && (d == 256 || d == 512) && !(address & 15U) &&
+        q_heads == groups * 8) {
+        const auto prepare = [&]<int D>() {
+            if (q_heads / 4 <= device.sms / tokens)
+                gemma4_query_kernel<D, 4><<<dim3(tokens, q_heads / 4), 128, 0, stream>>>(p);
+            else
+                gemma4_query_kernel<D, 8><<<grid, 256, 0, stream>>>(p);
+        };
+        if (d == 256)
+            prepare.template operator()<256>();
+        else
+            prepare.template operator()<512>();
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const auto launch = [&](void (*kernel)(QkvParams)) {
         if (dependent) {
             CUDA_CHECK(pdl::launch_dependent({grid, dim3(threads), 0, stream}, kernel, p));
