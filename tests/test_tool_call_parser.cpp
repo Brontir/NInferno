@@ -1276,6 +1276,37 @@ int test_incremental_embedded_parameter_markup() {
     return failures;
 }
 
+// An output fed in pieces of any size that end at whole characters, as the engine publishes them:
+// what was sent of its first call, and how the output ends. `cut`: it stops anywhere in it.
+struct WrittenOutput {
+    std::string sent;
+    fi::ToolCallOutputDecoder::Terminal done;
+};
+
+WrittenOutput written_in_pieces(std::string text,
+                                const std::shared_ptr<const fi::ToolCallOutputContract>& contract,
+                                std::mt19937& random, bool cut, int& failures) {
+    const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
+    const auto whole = [&](std::size_t at, std::size_t size) {
+        while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
+        return size;
+    };
+    if (cut) { text.resize(whole(0, below(text.size()) + 1U)); }
+    fi::ToolCallOutputDecoder decoder(contract, 64);
+    std::string name, sent;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t size = whole(at, below(4) == 0 ? 1U : 1U + below(30));
+        (void)decoder.feed(std::string_view(text).substr(at, size));
+        at += size;
+        if (const auto delta = decoder.take_written()) {
+            failures += check(delta->name.empty() == !name.empty(), "a written call's name");
+            name += delta->name;
+            sent += delta->arguments;
+        }
+    }
+    return {std::move(sent), decoder.finish()};
+}
+
 // What is sent of a call while the model writes it holds however the output ends: whenever the
 // parser reads a call there, its arguments begin with what was sent. The values are full of the
 // syntax's own tags, and the text comes in pieces of any size.
@@ -1329,26 +1360,7 @@ int test_written_call() {
             text += "<parameter=" + name + ">\n" + value + "\n</parameter>\n";
         }
         text += "</function>\n</tool_call>";
-        // Cut off at a whole character, as the engine publishes them.
-        if (below(6) == 0) {
-            std::size_t size = below(text.size()) + 1U;
-            while (size < text.size() && (text[size] & 0xC0) == 0x80) { ++size; }
-            text.resize(size);
-        }
-        fi::ToolCallOutputDecoder decoder(contract, 64);
-        std::string name, sent;
-        for (std::size_t at = 0; at < text.size();) {
-            std::size_t size = below(4) == 0 ? 1U : 1U + below(30);
-            while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
-            (void)decoder.feed(std::string_view(text).substr(at, size));
-            at += size;
-            if (const auto delta = decoder.take_written()) {
-                failures += check(delta->name.empty() == !name.empty(), "a written call's name");
-                name += delta->name;
-                sent += delta->arguments;
-            }
-        }
-        const auto done = decoder.finish();
+        const auto [sent, done] = written_in_pieces(text, contract, random, below(6) == 0, failures);
         early += sent.empty() ? 0U : 1U;
         // Of a parameter written twice the last value counts, which nobody can know before. A
         // call read from a later opening tag, with the first one in the text, is another call.
@@ -1389,9 +1401,9 @@ int test_written_call() {
     return failures;
 }
 
-// The same of the syntaxes that write the arguments as one object: JSON with any escapes and blanks,
-// Gemma 4's own values, now and then a byte lost or too many. Pieces of Gemma 4's quote that meet in
-// a text end it there, so more of its outputs are no call.
+// The same of the syntaxes that write the arguments as one object: JSON with any escapes and
+// blanks, Gemma 4's own values, now and then a byte lost or too many. Pieces of Gemma 4's quote
+// that meet in a text end it there, so more of its outputs are no call.
 int test_written_object() {
     using Format            = ninferno::chat::ToolCallFormat;
     int failures            = 0;
@@ -1516,26 +1528,8 @@ int test_written_object() {
                     }
                 }
             }
-            if (below(8) == 0) {
-                std::size_t size = below(text.size()) + 1U;
-                while (size < text.size() && (text[size] & 0xC0) == 0x80) { ++size; }
-                text.resize(size);
-            }
-            fi::ToolCallOutputDecoder decoder(contract, 64);
-            std::string name, sent;
-            for (std::size_t at = 0; at < text.size();) {
-                std::size_t size = below(4) == 0 ? 1U : 1U + below(30);
-                while (at + size < text.size() && (text[at + size] & 0xC0) == 0x80) { ++size; }
-                (void)decoder.feed(std::string_view(text).substr(at, size));
-                at += size;
-                if (const auto delta = decoder.take_written()) {
-                    failures +=
-                        check(delta->name.empty() == !name.empty(), "a written call's name");
-                    name += delta->name;
-                    sent += delta->arguments;
-                }
-            }
-            const auto done = decoder.finish();
+            const auto [sent, done] =
+                written_in_pieces(text, contract, random, below(8) == 0, failures);
             early += sent.empty() ? 0U : 1U;
             if (!sent.empty()) {
                 failures += check(!Json::accept(sent), "a written call was sent whole");
