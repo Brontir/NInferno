@@ -21,6 +21,7 @@
 #include "core/weight_view.h"
 #include "core/weight_walk.h"
 #include "models/common/expert_cache.h"
+#include "ninferno/ops/inkling2.h"
 #include "ninferno/ops/moe.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/route_table.h"
@@ -3724,6 +3725,74 @@ int check_iq1_gate(const Case& c, std::uint32_t seed) {
     return failures;
 }
 
+int check_expert_filter() {
+    Case c{};
+    c.label = "Inkling expert filter";
+    if (filtered_out(c.label)) return 0;
+    c.experts = 12;
+    c.hidden  = 512;
+    c.inter   = 256;
+    c.top_k = c.config.top_k = 8;
+    c.gate_up = c.down  = QType::Q8_G32_FP16;
+    c.config.activation = ops::MoeActivation::SwiGlu;
+    c.epilogue          = ops::MoeEpilogue::Store;
+    const auto l        = make_layer(c, 1400U);
+    const int h         = c.hidden;
+    std::vector<float> taps(4 * h);
+    for (int i = 0; i < 4 * h; ++i) taps[i] = float(i % 41 - 20) / 32.0F;
+    DeviceBuffer dw(taps.size() * sizeof(float));
+    dw.copy_from_host(taps.data(), dw.bytes);
+    const Tensor weight(dw.p, DType::FP32, {4, h});
+    int failures = 0;
+    for (int t : {1, 2, 4, 7, 8, 9}) {
+        const int rows     = t == 4 ? 8 : 4;
+        const int keep     = t - 1;
+        const auto x       = random_bf16(t * h, 1420U + t, -1, 1);
+        const auto skip    = random_bf16(x.size(), 1430U + t, -1, 1);
+        const auto history = random_bf16(rows * h, 1440U + t, -1, 1);
+        std::vector<int> positions(t);
+        std::iota(positions.begin(), positions.end(), 17);
+        DeviceBuffer dx(x.size() * 2), dr(dx.bytes), dy(dx.bytes), dz(dx.bytes);
+        DeviceBuffer ring(history.size() * 2), pos(t * sizeof(int)), stored(sizeof(int));
+        dx.copy_from_host(x.data(), dx.bytes);
+        dr.copy_from_host(skip.data(), dr.bytes);
+        pos.copy_from_host(positions.data(), pos.bytes);
+        stored.copy_from_host(&keep, stored.bytes);
+        ops::Inkling2ConvState st{.data      = ring.p,
+                                  .stride    = h,
+                                  .rows      = rows,
+                                  .positions = static_cast<int*>(pos.p),
+                                  .stored    = t == 4 ? static_cast<int*>(stored.p) : nullptr};
+        const Tensor input(dx.p, DType::BF16, {h, t});
+        const Tensor residual(dr.p, DType::BF16, {h, t, 1});
+        Tensor tmp(dy.p, DType::BF16, {h, t}), out(dz.p, DType::BF16, {h, t, 1});
+        const auto reference = run_op(c, l, x, 0, t, skip);
+        dy.copy_from_host(reference.out.data(), dy.bytes);
+        ring.copy_from_host(history.data(), ring.bytes);
+        ops::inkling2_conv(tmp.view({h, t, 1}), weight, {}, 1, st, out, nullptr, &residual);
+        const auto read = [](const DeviceBuffer& d) {
+            std::vector<std::uint16_t> result(d.bytes / 2);
+            check(cudaMemcpy(result.data(), d.p, d.bytes, cudaMemcpyDeviceToHost), "filter");
+            return result;
+        };
+        const auto expected = read(dz), state = read(ring);
+        ring.copy_from_host(history.data(), ring.bytes);
+        check(cudaMemset(dy.p, 0xff, dy.bytes), "poison temporary");
+        check(cudaMemset(dz.p, 0xff, dz.bytes), "poison output");
+        DeviceArena work(std::max<std::size_t>(reference.capacity, 256));
+        ops::inkling2_moe_conv(input, l.weights, c.config, tmp, work, weight, st, residual, out,
+                               nullptr);
+        const auto values = read(dy);
+        const bool kept =
+            std::all_of(values.begin(), values.end(), [](auto v) { return v == 0xffffU; });
+        if (read(dz) != expected || read(ring) != state || kept != (t <= 8)) {
+            std::cerr << c.label << " at T=" << t << " consumed=" << kept << '\n';
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // With both experts selected each token, force one or two subtiles of the same K split.
 // Both calls use A16 and the same weights. The wider job uses the original decoder.
 int check_nvfp4_down_shift(int inter, int down, bool split, bool bias = false) {
@@ -4406,6 +4475,7 @@ int main(int argc, char** argv) {
             failures += check_q20_short(512, 768, false);
             failures += check_q20_short(2560, 640, true);
             failures += check_nvfp4_down_shift(448, 2, false);
+            failures += check_expert_filter();
             failures += check_nvfp4_down_shift(512, 2, true);
             failures += check_nvfp4_down_shift(576, 2, false);
             failures += check_nvfp4_down_shift(640, 2, true);

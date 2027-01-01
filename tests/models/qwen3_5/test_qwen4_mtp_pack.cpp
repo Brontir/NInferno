@@ -62,5 +62,12 @@ int main() {
     failures += pack_case(2304, 33, 2);
     failures += pack_case(2048, 128, 3);
     failures += pack_case(2048, 128, 4);
+    // Check the two-copy broadcast and both sides of the short-grid limit.
+    const int limit = ninferno::device_class().sms / 6;
+    for (int h : {2048, 2560}) {
+        if (limit > 0) failures += pack_case(h, limit, 4);
+        failures += pack_case(h, limit + 1, 4);
+    }
+    failures += pack_case(2560, 257, 4);
     return failures ? 1 : 0;
 }
