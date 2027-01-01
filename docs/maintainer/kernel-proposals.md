@@ -10383,3 +10383,18 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Keep BF16 LayerNorm operands across the Welford chain
+
+- **Use.** The non-shortcut Nemotron-H MTP head normalizes a
+  short BF16 batch without a bias. At width 2688, lanes 128
+  apart have different counts until the first merge.
+- **Prediction.** Unroll the bounded recurrence and issue loads
+  first for 10 to 40 % faster execution. Compare a smaller block
+  with multiple independent Welford chains per lane.
+- **Measured.** Keeping the original 256 lanes and retaining
+  both operands in BF16 was more effective. Across seven cards,
+  the median was 2.26 times as fast warm, 2.60 under cache
+  pressure, against the faster of the current unshifted and
+  zero-bias general kernels. All 4116 cases gained over 5 %.
+  Keep both the ragged merge and the multiply-add with +0.
