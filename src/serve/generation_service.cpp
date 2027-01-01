@@ -1691,6 +1691,12 @@ GenerationOutcome GenerationService::run(PreparedRequest& prepared, const Stream
         error.code    = "structured_output_violation";
         error.message = "the requested output constraint could not be enforced: " +
                         result.constraint.violation;
+        if (result.constraint.too_slow) {
+            // Not a 5xx, which clients send again on their own.
+            error.status = 400;
+            error.type   = "invalid_request_error";
+            error.code   = "constraint_too_slow";
+        }
         throw ApiException(std::move(error));
     }
     GenerationOutcome outcome;

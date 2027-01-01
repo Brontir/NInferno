@@ -11,8 +11,10 @@
 #include <xgrammar/compiler.h>
 #include <xgrammar/object.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <variant>
 #include <vector>
@@ -64,6 +66,12 @@ void ApplyTokenBitmaskInplaceCPU(
  * matcher->Rollback(1);
  * \endcode
  */
+/*! \brief NInferno local change (see README.ninferno.md): a mask passed its deadline. */
+class MaskDeadlineError : public std::runtime_error {
+ public:
+  using std::runtime_error::runtime_error;
+};
+
 class GrammarMatcher {
  public:
   /*!
@@ -114,6 +122,12 @@ class GrammarMatcher {
    * \return Whether the bitmask need to be applied (not all-true).
    */
   bool FillNextTokenBitmask(DLTensor* next_token_bitmask, int index = 0, bool debug_print = false);
+
+  /*!
+   * \brief NInferno local change (see README.ninferno.md): a mask still being computed at `deadline`
+   * throws MaskDeadlineError. The matcher is then good for nothing but its destructor.
+   */
+  void SetMaskDeadline(std::chrono::steady_clock::time_point deadline);
 
   /*!
    * \brief Traverse a draft token tree and fill the token bitmask for each node.

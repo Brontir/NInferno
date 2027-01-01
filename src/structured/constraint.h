@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -73,6 +74,12 @@ private:
     std::shared_ptr<Impl> impl_;
 };
 
+// A mask passed its matcher's deadline.
+class MaskTooSlow : public std::runtime_error {
+public:
+    MaskTooSlow() : std::runtime_error("the token mask took too long") {}
+};
+
 // One request's position in a compiled constraint. Not thread-safe.
 class ConstraintMatcher {
 public:
@@ -87,6 +94,9 @@ public:
     void rollback(std::uint32_t steps);
     // Writes mask_words() words: the tokens admitted next. Padding words are zero.
     void fill_mask(std::uint32_t* words);
+    // A mask still being computed at `deadline` throws MaskTooSlow. The matcher takes no further
+    // call then.
+    void set_mask_deadline(std::chrono::steady_clock::time_point deadline);
     // The bytes the grammar leaves no choice about, from here to where it has one: the rest of a
     // property's name, never whitespace it would take or leave. Not after a stop token.
     [[nodiscard]] std::string forced_text();
