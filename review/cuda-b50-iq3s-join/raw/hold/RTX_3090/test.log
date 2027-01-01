@@ -1,0 +1,183 @@
+ptxas info    : 33811 bytes gmem
+ptxas info    : Function properties for _ZN41_INTERNAL_c4532667_7_main_cu_938f58ec_4818ninferno3ops6detail3moe8moe_situEffff
+    8 bytes stack frame, 8 bytes spill stores, 8 bytes spill loads
+ptxas info    : Compile time = 5.321 ms
+ptxas info    : Compiling entry function '__nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48110JoinedIq3SELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48110JoinedIq3SELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 115 registers, used 1 barriers, 8448 bytes smem, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 69.282 ms
+ptxas info    : Compiling entry function '__nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48110JoinedIq3SELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48110JoinedIq3SELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 120 registers, used 1 barriers, 8448 bytes smem, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 71.765 ms
+ptxas info    : Compiling entry function '__nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48111SignedBlockILi256EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48111SignedBlockILi256EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 8448 bytes smem, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 72.590 ms
+ptxas info    : Compiling entry function '__nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48111SignedBlockILi256EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48111SignedBlockILi256EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 1 barriers, 8448 bytes smem, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 74.055 ms
+ptxas info    : Compiling entry function '__nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe12compare_loadINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48110JoinedIq3SEEEvNS1_7generic8GemmArgsEPj' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__c4532667_7_main_cu_938f58ec_481__ZN8ninferno3ops6detail3moe12compare_loadINS2_43_GLOBAL__N__c4532667_7_main_cu_938f58ec_48110JoinedIq3SEEEvNS1_7generic8GemmArgsEPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 568 bytes cmem[0]
+ptxas info    : Compile time = 13.571 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe5probe11finish_planEPii' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe5probe11finish_planEPii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 8 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 0.808 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb0ELb1ELb0EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb0ELb1ELb0EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 116 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 65.952 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb0ELb1ELb0EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb0ELb1ELb0EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 124 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 69.644 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb1ELb1ELb0EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb1ELb1ELb0EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 117 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 67.173 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb1ELb1ELb0EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_6JoinedILb1ELb1ELb0EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 118 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 69.525 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8ExpandedILb1ELi0EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8ExpandedILb1ELi0EEELi8ELNS2_5StageE1ELb0ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 108 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 68.489 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8ExpandedILb1ELi0EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE' for 'sm_86'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail3moe16step_tile_kernelINS2_8ExpandedILb1ELi0EEELi8ELNS2_5StageE1ELb1ELb0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 121 registers, used 1 barriers, 912 bytes cmem[0], 12 bytes cmem[2]
+ptxas info    : Compile time = 70.992 ms
+verified gate.bin 115343360 229232d22e326dd6948c4839c92965436bdfa4d422252bc064c62f6c6b2c2931
+verified up.bin 115343360 1d11c8ae6646a8a17e8899af101e97922f1e34acbbc79cd56731a3651e0f9e65
+device=NVIDIA GeForce RTX 3090 sm=86 arms=UPLX samples=13
+gapped=1 pdl=0
+PASS 16777216 full-bank gathers
+cases=96 checks=384 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=UPLX samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=3 jobs=21 hist 18 3 0 0 0 0 0 0
+T=4 jobs=32 hist 32 0 0 0 0 0 0 0
+T=6 jobs=45 hist 42 3 0 0 0 0 0 0
+T=8 jobs=60 hist 56 4 0 0 0 0 0 0
+T=12 jobs=83 hist 73 7 3 0 0 0 0 0
+T=16 jobs=99 hist 76 18 4 1 0 0 0 0
+T=24 jobs=137 hist 92 37 6 2 0 0 0 0
+T=32 jobs=179 hist 118 45 16 0 0 0 0 0
+T=48 jobs=205 hist 94 64 31 13 1 2 0 0
+T=64 jobs=225 hist 67 81 39 28 6 4 0 0
+cases=12 checks=80 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=UPLX samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=21 hist 13 6 1 1 0 0 0 0
+T=6 jobs=31 hist 16 13 2 0 0 0 0 0
+T=8 jobs=36 hist 20 8 5 2 1 0 0 0
+T=12 jobs=47 hist 17 18 6 5 1 0 0 0
+T=16 jobs=60 hist 20 21 12 5 2 0 0 0
+T=24 jobs=83 hist 25 25 20 9 3 1 0 0
+T=32 jobs=101 hist 27 27 21 20 4 2 0 0
+T=48 jobs=142 hist 32 44 28 22 8 5 2 1
+T=64 jobs=182 hist 29 62 43 23 15 7 3 0
+cases=12 checks=88 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=UPLX samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=8 hist 0 8 0 0 0 0 0 0
+T=3 jobs=8 hist 0 0 8 0 0 0 0 0
+T=4 jobs=8 hist 0 0 0 8 0 0 0 0
+T=6 jobs=8 hist 0 0 0 0 0 8 0 0
+T=8 jobs=8 hist 0 0 0 0 0 0 0 8
+T=12 jobs=16 hist 0 0 0 8 0 0 0 8
+T=16 jobs=16 hist 0 0 0 0 0 0 0 16
+T=24 jobs=24 hist 0 0 0 0 0 0 0 24
+T=32 jobs=32 hist 0 0 0 0 0 0 0 32
+T=48 jobs=48 hist 0 0 0 0 0 0 0 48
+T=64 jobs=64 hist 0 0 0 0 0 0 0 64
+cases=12 checks=96 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=2 jobs=16 hist 16 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=21 hist 13 6 1 1 0 0 0 0
+T=6 jobs=31 hist 16 13 2 0 0 0 0 0
+T=8 jobs=36 hist 20 8 5 2 1 0 0 0
+T=12 jobs=47 hist 17 18 6 5 1 0 0 0
+T=16 jobs=60 hist 20 21 12 5 2 0 0 0
+T=24 jobs=83 hist 25 25 20 9 3 1 0 0
+T=32 jobs=101 hist 27 27 21 20 4 2 0 0
+T=48 jobs=142 hist 32 44 28 22 8 5 2 1
+T=64 jobs=182 hist 29 62 43 23 15 7 3 0
+cases=12 checks=22 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=1 pdl=0
+PASS 4194304 full-bank gathers
+cases=48 checks=48 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=21 hist 13 6 1 1 0 0 0 0
+T=8 jobs=36 hist 20 8 5 2 1 0 0 0
+T=16 jobs=60 hist 20 21 12 5 2 0 0 0
+T=32 jobs=101 hist 27 27 21 20 4 2 0 0
+cases=6 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=1 pdl=0
+PASS 11534336 full-bank gathers
+cases=48 checks=48 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=21 hist 13 6 1 1 0 0 0 0
+T=8 jobs=36 hist 20 8 5 2 1 0 0 0
+T=16 jobs=60 hist 20 21 12 5 2 0 0 0
+T=32 jobs=101 hist 27 27 21 20 4 2 0 0
+cases=6 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=1 pdl=0
+PASS 12582912 full-bank gathers
+cases=48 checks=48 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=21 hist 13 6 1 1 0 0 0 0
+T=8 jobs=36 hist 20 8 5 2 1 0 0 0
+T=16 jobs=60 hist 20 21 12 5 2 0 0 0
+T=32 jobs=101 hist 27 27 21 20 4 2 0 0
+cases=6 checks=12 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=1 pdl=0
+PASS 16777216 full-bank gathers
+cases=48 checks=48 mismatches=0
+device=NVIDIA GeForce RTX 3090 sm=86 arms=U samples=13
+gapped=0 pdl=0
+T=1 jobs=8 hist 8 0 0 0 0 0 0 0
+T=3 jobs=18 hist 12 6 0 0 0 0 0 0
+T=4 jobs=21 hist 13 6 1 1 0 0 0 0
+T=8 jobs=36 hist 20 8 5 2 1 0 0 0
+T=16 jobs=60 hist 20 21 12 5 2 0 0 0
+T=32 jobs=101 hist 27 27 21 20 4 2 0 0
+cases=6 checks=12 mismatches=0
+PASS iq3s hold
