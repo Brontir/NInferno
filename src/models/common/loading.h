@@ -20,8 +20,10 @@
 #include "core/device.h"
 #include "core/tensor.h"
 #include "core/weight_view.h"
+#include "models/common/prompt_activations.h"
 #include "models/common/weight_use.h"
 #include "ninferno/ops/linear.h"
+#include "ninferno/ops/moe.h"
 #include "ninferno/ops/weight_input.h"
 
 #include <cstddef>
@@ -141,6 +143,21 @@ private:
 // that builds its MoeWeights by hand sets it from here.
 inline ops::LinearPolicy expert_policy(const Projection& gate_up, const Projection& down) {
     return ops::moe_policy(gate_up.policy, down.policy);
+}
+
+// What a prompt's calls do with a MoE's routed experts that the publisher marked for 16-bit
+// activations (models/common/prompt_activations.h; sets m.prompt_a8). nullopt: the banks are not
+// two of NVFP4, or carry no such mark. Called where the recorded policies are in force (not under
+// --activations exact).
+inline std::optional<PromptInt8> prompt_experts(ops::MoeWeights& m,
+                                                std::string_view source_model_type) {
+    if (m.gate_up.qtype != QType::NVFP4 || m.down.qtype != QType::NVFP4 ||
+        m.expert_policy != ops::LinearPolicy::A16Only) {
+        return std::nullopt;
+    }
+    const PromptInt8 rule = prompt_int8_rule(source_model_type, QType::NVFP4);
+    m.prompt_a8           = rule == PromptInt8::Taken;
+    return rule;
 }
 
 } // namespace loading

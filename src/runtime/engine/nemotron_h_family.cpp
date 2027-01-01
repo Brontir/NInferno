@@ -2,6 +2,7 @@
 #include "runtime/engine/family_experts.h"
 
 #include "runtime/engine/hf_text_frontend.h"
+#include "runtime/engine/prompt_activations_note.h"
 
 #include "core/startup.h"
 #include "models/nemotron_h/model.h"
@@ -92,6 +93,8 @@ FamilyLoad load_nemotron_h(const EngineOptions& options, DeviceContext& device) 
     summary.model_name           = options.artifact_path.stem().string();
     summary.upload_seconds       = model.upload_seconds();
     summary.host_to_device_bytes = model.host_to_device_bytes();
+    summary.prompt_activations =
+        prompt_activations_note(model.prompt_experts(), "nemotron_h", "the experts'");
     if (loaded->mtp) { summary.host_to_device_bytes += loaded->mtp->host_to_device_bytes(); }
     summary.prefill_signature = "nemotron-h-prefill-1:" + std::to_string(config.layers) + "x" +
                                 std::to_string(config.hidden_size) + ":" +

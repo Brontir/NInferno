@@ -6,8 +6,6 @@
 #include "models/common/loading.h"
 #include "ninferno/ops/linear.h"
 
-#include <algorithm>
-#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -216,13 +214,7 @@ std::unique_ptr<Model> Model::build(const artifact::Reader& reader, DeviceContex
         m.gate_up          = gate_up->weight;
         m.down             = down->weight;
         m.expert_policy    = loading::expert_policy(*gate_up, *down);
-        if (recorded && std::ranges::any_of(std::array{&*gate_up, &*down}, [](const auto* bank) {
-                return bank->weight.qtype == QType::NVFP4 &&
-                       bank->policy == ops::LinearPolicy::A16Only;
-            })) {
-            model->prompt_experts_ = prompt_int8_rule("inkling2_text", QType::NVFP4);
-            m.prompt_a8            = model->prompt_experts_ == PromptInt8::Taken;
-        }
+        if (recorded) { model->prompt_experts_ = loading::prompt_experts(m, "inkling2_text"); }
         m.offloaded        = offload.mapped;
         ops::MoeConfig& mc = layer.moe_config;
         mc.top_k           = c.experts_per_tok;
