@@ -10544,3 +10544,25 @@ written QKV and Z, T256–1024 gave 1.033, 1.042, 1.099, 1.173 and
 and 5080 across the two Qwen geometries. Long calls near the DRAM
 limit were often flat. The worst written-input comparison across
 both runs was 0.984×. No end-to-end speed is inferred.
+
+## Visit both halves of an IQ2_S prompt superblock together
+
+**Forecast.** In decisions 384 and 444, four warps share the lookup
+tables of a 32-column tile. For the joined IQ2_S fragment case, use
+the existing paired-index decoder. Once the job is nonempty, use its
+last token as a valid source for unstored columns. Unroll the two
+K128 visits of a K256 superblock while preserving all scale groups
+and their FP32 order. Removing the null predicate and giving the
+compiler both halves should save 5–9 % on 64-slot GateUp jobs.
+Check against the same scheduler, previous decoder, scale-conversion
+variants and ordinary nullable activations. Watch for spills.
+
+**Result.** With block 16 of Qwen3.6 35B-A3B UD-IQ3_XXS, the 64-slot
+geometric means were 1.073× on RTX 3090, 1.076× on RTX 4080 SUPER
+and 1.053× on RTX 5080. Mixed-format half launches and IQ3 stay
+unchanged. The paired scale conversion was faster on some 30- and
+40-series shapes but gave back more on the 5080. The proposed
+version still spills on all three builds. For the Qwen, Gemma and
+Inkling weights across job widths combined, 92/108 ≥1.05×, 0 below parity, minimum 1.0317×.
+Revisit if served prompts lose speed or future compiler versions
+increase the spills.
