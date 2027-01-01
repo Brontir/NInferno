@@ -63,6 +63,27 @@ A new family also costs a `Family` enum entry, which every route table parses, a
 Entries A-F and M come from the candidates table of #619 (section 4), G from #849, N from #856,
 P from #850's plan. A, G, N and P have frozen predictions so far.
 
+### Stage an adjacent KV pair before reducing the current pair in Inkling 2 attention
+
+- **Regime.** D128 grouped decode, three Q heads per KV head. Inkling 2
+  Mini visits 40 sliding and eight global layers per pass. The prompt tiles
+  do not change.
+- **Count.** A warp reads 1,024 K/V bytes and up to 128 relative-bias
+  bytes per pair. Six dot reductions take 30 XOR shuffles. At T4 on
+  82 SMs a 1,024-key window gives six splits and about 21 pairs per warp.
+  Issue the next ten raw words per lane before consuming the current pair.
+  Reuse the adjacent slot except at a page edge or a ring wrap.
+- **Forecast.** 1.10–1.30× on long walks. Require byte identity and at
+  least 5% faster on multiple GPUs. Watch the register cost on short walks.
+- **Measured.** CUDA graph events for the attention kernel and join. Real
+  Inkling 2 Mini UD-IQ3_XXS relative filters and synthetic activations.
+  First screen 1.152× over current, minimum 0.957×. New seed and
+  layer 14 sliding or 17 global on 3090, 4060 Ti, 4080S and 5080 gave
+  1.177× over current, 1.146× over faster stock with or without RDC,
+  99/116 cells at least 1.05×. The shared transpose and a non-RDC
+  build can beat this on some workloads. Keep the existing shared layout
+  and build. No change in checked split or output bytes.
+
 ### Resolve wide INT8 QSA bitmaps without serial bit enumeration
 
 - **Regime.** A live Qwen3.8-Flash-Next Q2_0 graph at width one and batch

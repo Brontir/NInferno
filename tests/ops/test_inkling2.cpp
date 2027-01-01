@@ -818,6 +818,15 @@ int main() {
     failures += attention_case(9, 9, 155u, KvLayout::Images, 2, 24, 64);
     // More columns than a launch of the invariant profile takes.
     failures += attention_case(0, 40, 156u, KvLayout::Paged, 50);
+    // Decode, G3 D128. At T9, row zero starts at position 142. A window of 128
+    // starts at key 15, with the last virtual key of page zero paired with the first
+    // of page one. These pages are scattered. The bias also starts at key 64.
+    failures += attention_case(128, 79, 163u, KvLayout::Paged, 9);
+    // Capacity 23. Key 45 wraps into 46 inside an odd-width window.
+    failures += attention_case(19, 13, 164u, KvLayout::Images, 5);
+    // A full layer with 22 columns per request covers repeated pairs per warp
+    // and odd tails while staying below the prompt path.
+    failures += attention_case(0, 83, 165u, KvLayout::Paged, 22);
     // A prompt's tiles: the window's edge and the bias's inside one, page pools, fewer rows than a
     // tile's, one to four query heads a key head.
     failures += attention_case(37, 37, 157u, KvLayout::Images, 45);
