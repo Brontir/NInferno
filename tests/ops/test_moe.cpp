@@ -3832,6 +3832,18 @@ int check_halves() {
         Case alone         = c; // without a shared expert every token's bytes are compared
         alone.shared_inter = 0;
         alone.shared_gate  = false;
+        if (p.gate == QType::GGML_IQ2_XXS && p.up == QType::GGML_IQ2_XS) {
+            // Compare both 8-slot A16 halves with two subtiles in the same K order.
+            // Keep the gate's BF16 rounding and compare every token's output bytes.
+            const ops::ScopedInvariantRoutes invariant(true);
+            constexpr auto plan = "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16";
+            // The full-block reference supplies no residual. The relocation
+            // case below supplies one and exercises AddResidual separately.
+            Case tile     = alone;
+            tile.epilogue = ops::MoeEpilogue::Store;
+            failures += check_iq3_block(tile, 2071U, plan);
+            failures += check_relocation(alone, 2073U, {1, 3, 4, 8, 17}, plan);
+        }
         failures += check_relocation(alone, ++seed, {1, 2, 8, 33}); // the expert offload's tables
         const Layer l      = make_layer(alone, seed);
         ops::MoeWeights w  = l.weights;
