@@ -3408,13 +3408,33 @@ int test_multimodal_prompt_over_removed_32k_cap(const Frontend& frontend) {
 // Gemma 4 12B takes a soft token's 48 x 48 pixels as one raster of x / 255; the larger models take
 // its nine patches, each a raster of 2x - 1. The same pixels either way.
 int test_gemma4_merged_patches() {
-    const auto prepare = [](bool merged) {
+    // The fixture's vocabulary with Gemma's names for the image tokens.
+    const auto gemma_names = [](std::string text) {
+        for (const auto& [from, to] : {std::pair{"<|vision_start|>", "<|image>"},
+                                       std::pair{"<|vision_end|>", "<image|>"},
+                                       std::pair{"<|image_pad|>", "<|image|>"}}) {
+            const std::string name = from;
+            for (std::size_t at = 0; (at = text.find(name, at)) != std::string::npos;) {
+                text.replace(at, name.size(), to);
+            }
+        }
+        return text;
+    };
+    const FrontendResources fixture = resources();
+    const fi::Tokenizer tokenizer({.tokenizer_json = gemma_names(fixture.tokenizer_json),
+                                   .tokenizer_config_json =
+                                       gemma_names(fixture.tokenizer_config_json),
+                                   .generation_config_json = fixture.generation_config_json});
+    const auto chat = fi::CompiledChatTemplate::resolve(
+        "{% for m in messages %}{% for part in m.content %}{% if part.type == 'image' %}"
+        "<|image|>{% endif %}{% endfor %}{% endfor %}");
+    const auto prepare = [&](bool merged) {
         fi::ProcessorOptions options;
         options.style          = ninferno::models::qwen3_5::VisionStyle::Gemma4;
         options.merged_patches = merged;
         auto cache = std::make_shared<fi::MediaPreprocessCache>(ninferno::kDefaultMediaCacheBytes,
                                                                 ninferno::kDefaultMediaLiveBytes);
-        const fi::Processor processor(fixture_tokenizer(), thinking_toggle_template(), options,
+        const fi::Processor processor(tokenizer, chat, options,
                                       std::move(cache));
         fi::ChatMessage message;
         message.role = ninferno::ChatRole::User;
@@ -3423,9 +3443,6 @@ int test_gemma4_merged_patches() {
                                               .media_type  = "image/x-portable-pixmap",
                                               .source_name = "merged.ppm"}));
         return processor.process(std::vector<fi::ChatMessage>{message});
-    };
-    const auto value = [](std::uint16_t word) {
-        return std::bit_cast<float>(static_cast<std::uint32_t>(word) << 16);
     };
     const auto apart    = prepare(false);
     const auto together = prepare(true);
@@ -3443,11 +3460,11 @@ int test_gemma4_merged_patches() {
                     const int patch = (row * 3 + y / 16) * width + column * 3 + x / 16;
                     for (int channel = 0; channel < 3; ++channel, ++at) {
                         const float split =
-                            value(patches[static_cast<std::size_t>(patch) * 768 +
+                            bf16_value(patches[static_cast<std::size_t>(patch) * 768 +
                                           static_cast<std::size_t>((y % 16 * 16 + x % 16) * 3 +
                                                                    channel)]);
                         // Each is rounded to BF16's eight bits.
-                        same = same && std::abs(2.0F * value(merged[at]) - 1.0F - split) < 0.01F;
+                        same = same && std::abs(2.0F * bf16_value(merged[at]) - 1.0F - split) < 0.01F;
                     }
                 }
             }
