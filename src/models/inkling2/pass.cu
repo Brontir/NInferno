@@ -292,10 +292,13 @@ Tensor Pass::forward(DeviceArena& work, const Tensor& tokens, const Tensor& posi
                              : work.alloc(DType::FP32, {static_cast<std::int32_t>(scratch / 4)});
             ops::inkling2_attention(q.view({D, Hq, T, B}), r.view({Dr, Hq, T, B}),
                                     sink.view({Hq, T, B}), L.relative_bias, kv, rows_pos,
-                                    c_.extent(v.layer), part, c4, s);
+                                    c_.extent(v.layer), part, c4, s,
+                                    observe ? Tensor{} : gate.view({D, Hq, T, B}));
         }
-        see("kqv_out-0", context);
-        ops::sigmoid_mul(gate, context, s);
+        if (observe) {
+            see("kqv_out-0", context);
+            ops::sigmoid_mul(gate, context, s);
+        }
         see("node_83", context);
         Tensor attn = P(kAttn);
         project(context, L.output, attn, work, s);

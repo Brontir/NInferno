@@ -5,6 +5,7 @@
 #include "ninferno/ops/linear.h"
 #include "ninferno/ops/prefill_routes.h"
 #include "ninferno/ops/rmsnorm.h"
+#include "ninferno/ops/sigmoid_mul.h"
 #include "ops/op_tester.h"
 
 #include <algorithm>
@@ -714,6 +715,23 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
                                                     : "inkling2_attention full";
     int failures     = verify_pointwise(name, from_device_bf16(dout, expected.size()), expected,
                                     tokens >= 32 && d == 128 ? kBf16Shares : kBf16Out);
+    // Compare the exact second rounding with the two calls under both route profiles.
+    auto dg = to_device_bf16(bf16_values(expected.size(), seed + 6, -8, 8));
+    Tensor gate(dg.p, DType::BF16, {d, hq, tokens, batch});
+    const auto check_gate = [&](const Tensor& workspace, Tensor& raw) {
+        ops::sigmoid_mul(gate, raw, nullptr);
+        ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, workspace, to, nullptr, gate);
+        cuda_synchronize();
+        if (from_device<std::uint16_t>(raw.data, expected.size()) !=
+            from_device<std::uint16_t>(to.data, expected.size())) {
+            std::cerr << name << ": gated attention mismatch at T=" << tokens << '\n';
+            ++failures;
+        }
+    };
+    DeviceBuffer draw(expected.size() * 2);
+    Tensor raw(draw.p, DType::BF16, {d, hq, tokens, batch});
+    ops::inkling2_attention(tq, tr, ts, tb, cache, tp, extent, part, raw, nullptr);
+    check_gate(part, raw);
     // The invariant profile gives a token the same bytes in the whole call and in one of its own.
     const ops::ScopedInvariantRoutes routes;
     const std::size_t most = ops::inkling2_attention_scratch_bytes(hq, hkv, tokens * batch);
@@ -741,6 +759,7 @@ int attention_case(int window, int extent, std::uint32_t seed, KvLayout layout, 
                   << '\n';
         ++failures;
     }
+    check_gate(parts, whole);
     return failures;
 }
 
