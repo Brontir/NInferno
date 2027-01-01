@@ -333,6 +333,10 @@ struct MoePlan {
     // int8 tier and register MMA: a call of T >= 17 without mma.sync, every bank's format
     // admitted (volta_hmma_admitted); job_columns a multiple of kVoltaHmmaSlots.
     bool volta_hmma = false;
+    // A grouped stage of a prompt's call on the FP16 tile (moe_wide.cu) instead of its register-MMA
+    // schedule: by the bank alone (fp16_bank), so that a token's bytes are the same at every width.
+    bool fp16_gate_up = false;
+    bool fp16_down    = false;
     [[nodiscard]] bool w4a8() const noexcept { return w4a8_gate_up || w4a8_down; }
 };
 // `plan` with each grouped stage on the W4A8 tier where `on` and its own bank is admitted, neither
@@ -418,11 +422,11 @@ inline constexpr std::int64_t kDownWarpSteps = 6;
 // schedule: the R8 or register-MMA schedule (-1 under W4A8; "w4a8.mx8": two plain MXFP4 banks on
 // an sm_120a build, the block-scaled MMA with MXFP8 activations); r8 and w4a8: the bank's refusal of
 // each (None where the bank is admitted, whether or not the plan took it).
-enum class MoeStageKernel { R8, W4a8, RegisterMma, VoltaHmma };
+enum class MoeStageKernel { R8, W4a8, RegisterMma, VoltaHmma, Fp16 };
 struct MoeStageRoute {
     MoeStageKernel kernel = MoeStageKernel::RegisterMma;
     int schedule          = -1;
-    std::string name;                  // "r8.w..", "rmma.m..", "w4a8", "w4a8.mx8", "volta.hmma"
+    std::string name; // "r8.w..", "rmma.m..", "w4a8", "w4a8.mx8", "fp16", "volta.hmma"
     BankRefusal r8   = BankRefusal::None;
     BankRefusal w4a8 = BankRefusal::None;
 };
@@ -488,6 +492,7 @@ enum class MoeAuthority {
     TableR8,         // a route-table band of register-MMA stages, an R8 gate/up on top
     TableR8Refused,  // a route-table band whose R8 stages this layer does not admit
     VoltaHmma,       // T >= 17 on a build without mma.sync
+    PrefillFp16,     // a prefill call with a stage on the FP16 tile (moe.cpp fp16_bank)
     PrefillW4a8,     // a prefill call of T >= 17 on the grouped W4A8
     PrefillSchedule, // a prefill call of T >= 17 on the register MMA (moe.cpp rmma_columns)
     SpeedW4a8,       // a wide call outside the prefill profile on the grouped W4A8
@@ -796,6 +801,12 @@ void launch_moe_a4x2_quantize(const void* x, int ldx, int k, int rows, const Moe
                               cudaStream_t stream);
 void launch_moe_mx8_wide_quantize(const void* x, int ldx, int k, int rows,
                                   const MoeW4a8Buffers& out, cudaStream_t stream);
+// A stage of a prompt's call in FP16, sums too (moe_wide.cu): the copy of `tokens` rows of args.x
+// into `values` (rows of K in whole 256s; args.x's own place will do) with a factor a token in
+// `scales`, then `jobs` jobs of at most 64 slots. NVFP4, Q4_K (either layout) and Q5_K.
+inline constexpr int kMoeWideMostK = 4096; // sixteen superblocks, each of them a sum of its own
+void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const GemmArgs& args,
+                     int tokens, int jobs, void* values, float* scales, cudaStream_t stream);
 void launch_moe_a4x2(Stage stage, bool mx, const GemmArgs& args, const MoeW4a8Activation& act,
                      int jobs, cudaStream_t stream);
 bool launch_moe_w4a8_superblock(generic::WeightCodec codec, Stage stage, const GemmArgs& args,

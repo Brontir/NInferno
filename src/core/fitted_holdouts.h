@@ -364,8 +364,10 @@ inline constexpr FittedHoldout kChoiceHoldouts[] = {
          "the RTX 4090 without PDL, the RTX 5070 Ti on a build with pdl::supported() false",
          "one prompt per card; Ampere takes Ada's int8 row; the rows' `cards` count the cards "
          "whose "
-         "census reads them (one for most): a one-card row prices only its boards' estimate",
-         "DECISIONS 66")},
+         "census reads them (one for most): a one-card row prices only its boards' estimate; the "
+         "Fp16 rows: Inkling 2 Mini and Qwen3.6-35B-A3B, UD-Q4_K_M, calls of 1,024 tokens on the "
+         "RTX 3090 and on the RTX 4090 and 4070 Ti SUPER, none left out",
+         "DECISIONS 66, 447")},
     {kChoice, "kWideTileCost",
      Holdout::none(
          "the clocks: whole prompts of 3, 7 and 22 thousand tokens of Q4_K files on eight boards "
