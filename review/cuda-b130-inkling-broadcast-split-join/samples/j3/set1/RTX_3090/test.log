@@ -1,0 +1,167 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52716attention_kernelILi3ELb1EEEvNS1_10AttnParamsE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52716attention_kernelILi3ELb1EEEvNS1_10AttnParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 95 registers, used 1 barriers, 6240 bytes smem, 512 bytes cmem[0]
+ptxas info    : Compile time = 45.918 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi16EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi16EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 18.677 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi15EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi15EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 17.891 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi14EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi14EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 16.946 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi13EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi13EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 15.251 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi12EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi12EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 14.075 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi11EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi11EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 13.315 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi10EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi10EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 12.529 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi9EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi9EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 12.099 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi8EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi8EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 11.153 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi7EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi7EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 10.467 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi6EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi6EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 10.093 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi5EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi5EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 9.387 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi4EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi4EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 8.719 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi3EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi3EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 8.088 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi2EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52727attention_join_pairs_kernelILi2EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 7.471 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi16EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi16EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 16.808 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi15EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi15EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 16.065 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi14EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi14EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 15.386 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi13EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi13EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 14.502 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi12EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi12EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 14.348 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi11EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi11EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 13.205 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi10EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi10EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 12.518 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi9EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi9EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 12.172 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi8EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi8EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 11.300 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi7EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi7EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 10.567 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi6EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi6EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 10.082 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi5EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi5EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 10.054 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi4EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi4EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 9.043 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi3EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi3EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 8.300 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi2EEEvNS1_10AttnParamsEPK13__nv_bfloat16' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52726attention_join_wide_kernelILi2EEEvNS1_10AttnParamsEPK13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 7.666 ms
+ptxas info    : Compiling entry function '__nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52721attention_join_kernelENS1_10AttnParamsE' for 'sm_86'
+ptxas info    : Function properties for __nv_static_32__49623cd3_7_main_cu_575e11a8_527__ZN8ninferno3ops43_GLOBAL__N__49623cd3_7_main_cu_575e11a8_52721attention_join_kernelENS1_10AttnParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 512 bytes cmem[0]
+ptxas info    : Compile time = 11.608 ms
+PASS groups=133 checks=243 cpu_values=17024 worst=0.0018630523
