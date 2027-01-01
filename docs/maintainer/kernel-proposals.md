@@ -701,6 +701,22 @@ names, grids, blocks and call counts and average two run medians per arm.
   The broader four-tile and multi-token versions were rejected
   after regressions up to 22% and 6% respectively.
 
+### Keep all three Gemma 4 vision projections in the same warp
+
+- **Regime.** WFG05 already shares the rotation table among four heads.
+  The D72 path still needs twelve warps to handle three projections per
+  head, plus a reload when rotating over the 36-element half.
+- **Prediction before timing on 0d77e5400.** Use four warps with three
+  independent norm chains each. Keep Q and K in registers and recover
+  opposite lanes with a four-lane offset at D72. Expect 15% above the
+  current tile once enough heads cover trigonometric latency.
+- **Evidence.** Below 16 head warps per SM, forcing this version cost
+  8.21% in the rotating test. Keep stock there. Across nine GPUs the
+  enabled calls took 10.008 to 7.296 us, +22.86% over the better of
+  WFG05 and the generic warp per pair. 403/452 reached 5%, worst -2.77%.
+  D72 H16 gained 26.03% and D64 H12 23.31%. Generated input planes with
+  both real strides. This measures QKV preparation only.
+
 ### GV01. Direct axial position lookup for Gemma 4 vision
 
 - **Regime.** The tower adds row px and row S+py of its position table to

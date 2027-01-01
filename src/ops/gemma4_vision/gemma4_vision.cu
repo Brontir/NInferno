@@ -1,4 +1,5 @@
 #include "ninferno/ops/gemma4_vision.h"
+#include "core/device_class.h"
 #include "ops/common/bf16_vector.cuh"
 #include "ops/common/warp.cuh"
 
@@ -273,6 +274,75 @@ __global__ void vision_head_tile(const __grid_constant__ QkvParams p) {
     }
 }
 
+// One warp per head. The norm trees are independent, and both rotary
+// projections can keep their original inputs live across the barrier.
+template <int D>
+__global__ void vision_head_warp(const __grid_constant__ QkvParams p) {
+    constexpr int half = D / 2, quart = D / 4;
+    int lane = threadIdx.x & 31;
+    int t    = blockIdx.x;
+    int head = blockIdx.y * kTileHeads + threadIdx.x / 32;
+    __shared__ float2 rotation[half];
+    float x[3][3] = {};
+    float inv[3], total[3] = {};
+#pragma unroll
+    for (int k = 0; k < 3; k++) {
+        if (head < p.heads) {
+            const auto* src = p.src[k] + std::int64_t(t) * p.src_stride[k] + std::int64_t(head) * D;
+#pragma unroll
+            for (int j = 0; j < (D + 31) / 32; j++) {
+                if (lane + j * 32 < D) {
+                    x[k][j] = __bfloat162float(src[lane + j * 32]);
+                    total[k] += x[k][j] * x[k][j];
+                }
+            }
+        }
+    }
+    if (threadIdx.x < half) {
+        const int i = threadIdx.x, axis = i < quart ? 0 : 1, j = i < quart ? i : i - quart;
+        const float f = powf(p.theta, -4.f * float(j) / float(D));
+        float s, c;
+        sincosf(float(p.positions[2 * t + axis]) * f, &s, &c);
+        rotation[i] = make_float2(s, c);
+    }
+#pragma unroll
+    for (int k = 0; k < 3; k++) {
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) total[k] += __shfl_xor_sync(0xffffffffU, total[k], o);
+        inv[k] = rsqrtf(total[k] / float(D) + p.eps);
+    }
+    __syncthreads();
+    if (head >= p.heads) return;
+    const auto at = (std::int64_t(t) * p.heads + head) * D;
+#pragma unroll
+    for (int j = 0; j < (D + 31) / 32; j++)
+        if (lane + j * 32 < D) p.out[2][at + lane + j * 32] = __float2bfloat16(x[2][j] * inv[2]);
+#pragma unroll
+    for (int k = 0; k < 2; k++) {
+        float hi = x[k][1], tail = 0.f;
+        if constexpr (D == 72) {
+            // Pair i with i+36. The last four lanes wrap into the
+            // third register. Four more pairs use its upper lanes.
+            hi   = __shfl_sync(0xffffffffU, lane < 4 ? x[k][2] : x[k][1], (lane + 4) & 31);
+            tail = __shfl_sync(0xffffffffU, x[k][2], (lane + 4) & 31);
+        }
+        auto* const dst   = p.out[k] + at;
+        const auto* w     = p.weight[k];
+        const float scale = k == 0 ? p.q_scale : 1.f;
+#pragma unroll
+        for (int j = 0; j < (half + 31) / 32; j++) {
+            const int i = lane + j * 32;
+            if (i < half) {
+                const float a  = x[k][j] * inv[k] * __bfloat162float(w[i]);
+                const float b  = (j ? tail : hi) * inv[k] * __bfloat162float(w[i + half]);
+                const float2 r = rotation[i];
+                dst[i]         = __float2bfloat16(__fmaf_rn(a, r.y, -__fmul_rn(b, r.x)) * scale);
+                dst[i + half]  = __float2bfloat16(__fmaf_rn(b, r.y, __fmul_rn(a, r.x)) * scale);
+            }
+        }
+    }
+}
+
 constexpr int kPoolThreads = 256;
 
 // A full set of feature stripes can stay in registers through the reduction.
@@ -476,19 +546,22 @@ void gemma4_vision_qkv_prepare(const Tensor& q_src, const Tensor& k_src, const T
     p.eps       = eps;
     p.theta     = theta;
     p.q_scale   = q_scale;
-    const auto tile = [&](auto kernel) {
+    if ((head_dim == 64 || head_dim == 72) && heads <= 65535 * kTileHeads) {
         const dim3 grid(tokens, (heads + kTileHeads - 1) / kTileHeads);
-        kernel<<<grid, kTileHeads * 96, 0, stream>>>(p);
-    };
-    if (heads <= 65535 * kTileHeads) {
-        switch (head_dim) {
-        case 64:
-            tile(vision_head_tile<64>);
-            return check_launch(op);
-        case 72:
-            tile(vision_head_tile<72>);
-            return check_launch(op);
-        }
+        // Keep separate Q, K and V warps on small grids. The compact tile
+        // needs enough independent heads to cover the rotation latency.
+        const bool compact = std::int64_t(tokens) * heads >= 16 * device_class().sms;
+        const auto tile    = [&]<int D>() {
+            if (compact)
+                vision_head_warp<D><<<grid, kTileHeads * 32, 0, stream>>>(p);
+            else
+                vision_head_tile<D><<<grid, kTileHeads * 96, 0, stream>>>(p);
+        };
+        if (head_dim == 64)
+            tile.template operator()<64>();
+        else
+            tile.template operator()<72>();
+        return check_launch(op);
     }
     const std::int64_t warps = std::int64_t(tokens) * heads * 3;
     const auto blocks        = static_cast<unsigned>((warps + kQkvWarps - 1) / kQkvWarps);
