@@ -183,6 +183,17 @@ void launch_fp8_a8_mma(const Fp8A8Call& call, Output output, Epilogue epilogue, 
     });
 }
 
+// The rows of an RTX 40's block of 128 tokens: 256, or 128 where its whole waves end sooner. A CTA
+// fills an SM either way. One of 256 rows takes 1.83 times as long: it multiplies twice as much and
+// reads half again as much. Measured on an RTX 4090, 512 and 1,024 tokens of [20480,5120] and
+// [5120,6144] (DECISIONS 471). NINFERNO-SPECIAL(arch:sm89)
+inline int fp8_block_rows(int rows, int tokens, int sms) {
+    const auto waves = [&](int block) {
+        return div_up(rows / block * div_up(tokens, 128), std::max(sms, 1));
+    };
+    return rows % 256 == 0 && 183 * waves(256) < 100 * waves(128) ? 256 : 128;
+}
+
 // A TMA schedule on a device without TMA (sm_89) runs as the cp.async tile it extends, with the
 // same static K; a split-K schedule runs its whole K loop there. NINFERNO-SPECIAL(arch:sm89)
 template <class Schedule, class Output, class Epilogue, class RowPolicy = Fp8IdentityRows>
@@ -200,6 +211,22 @@ void launch_fp8_a8_tma_mma(const Fp8A8Call& call, Output output, Epilogue epilog
         }
     }
     using Base = typename Schedule::Base;
+    if constexpr (kFp8HalfSteps > 0 && Base::kBlockTokens == 128 && Base::kBlockK == 128 &&
+                  (Base::kBlockRows == 128 || Base::kBlockRows == 256)) {
+        const auto launch = [&]<int Rows>() {
+            using Tile =
+                Fp8A8MmaSchedule<128, Rows, 128, 2, 4, 2, 1, Cache::cg, Cache::cg,
+                                 Fp8MmaFragmentPipeline::PingPong, Fp8MmaRaster::TokenFast>;
+            if constexpr (Schedule::kStaticK > 0)
+                launch_fp8_a8_mma<Fp8ScheduleInstance<Tile, Schedule::kStaticK>>(
+                    call, output, epilogue, stream, row_policy);
+            else
+                launch_fp8_a8_mma<Tile>(call, output, epilogue, stream, row_policy);
+        };
+        if (fp8_block_rows(call.operands.rows, call.operands.tokens, device_class().sms) == 256)
+            return launch.template operator()<256>();
+        return launch.template operator()<128>();
+    }
     if constexpr (Schedule::kStaticK > 0)
         launch_fp8_a8_mma<Fp8ScheduleInstance<Base, Schedule::kStaticK>>(call, output, epilogue,
                                                                          stream, row_policy);

@@ -234,12 +234,14 @@ void require_mapped_host_fits(std::uint64_t mapped_bytes, std::size_t mapped_obj
 // The bound of a BF16 matrix on the device (WeightParent::peak), to be found once it is there.
 struct Peak {
     const std::byte* values = nullptr;
-    std::uint64_t count     = 0;
+    std::uint64_t rows      = 0;
+    std::uint64_t k         = 0;
+    bool codes              = false; // E4M3
     float* out              = nullptr;
 };
 
 // The Device objects' bytes, from the artifact's files through a few pinned slots, and the bounds
-// of the BF16 matrices among them.
+// of the matrices among them that have one (weight_has_peak).
 class DeviceUpload {
 public:
     // The slots are made here, by the caller's thread: nothing else of the upload takes memory of
@@ -675,7 +677,8 @@ MaterializedArtifact materialize(const Reader& reader, MaterializationPlan&& pla
         auto* const base = static_cast<std::byte*>(storage.data);
         if (weight_has_peak(geometry)) {
             auto* const peak = static_cast<float*>(out.peaks_->base()) + peaks.size();
-            peaks.push_back({base, geometry.elements, peak});
+            peaks.push_back({base, geometry.shape[0], geometry.elements / geometry.shape[0],
+                             geometry.format != QType::BF16, peak});
             object.device->peak = peak;
         }
         if (placement.joined.empty()) {
@@ -764,7 +767,10 @@ void DeviceUpload::run() {
     }
     for (const auto& slot : slots_) { slot->wait(); }
     for (const Peak& peak : peaks_) {
-        launch_weight_peak(peak.values, peak.count, peak.out, device_.transfer_stream);
+        if (peak.codes)
+            launch_weight_reach(peak.values, peak.rows, peak.k, peak.out, device_.transfer_stream);
+        else
+            launch_weight_peak(peak.values, peak.rows * peak.k, peak.out, device_.transfer_stream);
     }
     completion.finish();
     if (copied != total_ || next_range != ranges_.size()) {

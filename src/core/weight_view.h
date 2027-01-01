@@ -66,12 +66,14 @@ struct WeightParent {
     WeightGeometry geometry;
     const std::byte* data      = nullptr;
     float weight_scale_divisor = 0.0F;
-    // BF16 on the device: where the largest magnitude of its values lies, on the device too
-    // (core/weight_peak.h). Null: not known.
+    // On the device: where the bound of a matrix lies that kernels sum in FP16, on the device too
+    // (core/weight_peak.h). Of a BF16 matrix the largest magnitude of its values, of a row-scaled
+    // FP8 one the largest sum of 128 codes. Null: not known.
     const float* peak = nullptr;
 };
 
-// Whether an upload finds WeightParent::peak of an object: a BF16 matrix.
+// Whether an upload finds WeightParent::peak of an object: a BF16 matrix, and on a build for RTX 40
+// a row-scaled FP8 one (the only one whose kernels read it).
 [[nodiscard]] bool weight_has_peak(const WeightGeometry& geometry) noexcept;
 
 // A parent for a plan or a query, without bytes: addresses never read, distinct by `index`, and in
