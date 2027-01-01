@@ -1,0 +1,45 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 620.73.04, P1, 2700 MHz, 57.25, 150.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 33809 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 7680 bytes smem
+ptxas info    : Compile time = 45.859 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 7680 bytes smem
+ptxas info    : Compile time = 39.485 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 3584 bytes smem
+ptxas info    : Compile time = 34.334 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 52 registers, used 1 barriers, 3584 bytes smem
+ptxas info    : Compile time = 29.510 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic9sink_rowsILi16EEEvPK13__nv_bfloat16PKvPS4_iii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic9sink_rowsILi16EEEvPK13__nv_bfloat16PKvPS4_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 3840 bytes smem
+ptxas info    : Compile time = 13.525 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic9sink_rowsILi8EEEvPK13__nv_bfloat16PKvPS4_iii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic9sink_rowsILi8EEEvPK13__nv_bfloat16PKvPS4_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 1792 bytes smem
+ptxas info    : Compile time = 11.462 ms
+PASS checks=560 cpu_values=131360 worst=0.015425012

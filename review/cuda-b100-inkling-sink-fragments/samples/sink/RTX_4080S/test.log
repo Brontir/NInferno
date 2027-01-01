@@ -1,0 +1,107 @@
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Fri_Feb_21_20:23:50_PST_2025
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+ptxas info    : 33811 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 37.439 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi16ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 31.263 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb1ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 27.221 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops6detail7generic11rmma_kernelINS2_11Bf16DecoderENS2_12RmmaScheduleILi1ELi8ELi1ELi1ELi1EEELNS2_8EpilogueE0ELb0ELNS2_8RmmaSumsE0EEEvNS2_8GemmArgsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 560 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 28.594 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi4ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi4ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 27.052 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi2ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi2ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 26.696 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi4ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi4ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 27.712 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi8ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi8ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 25.209 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi8ELi0ELb1ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi8ELi0ELb1ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 21.873 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi8ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi8ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 22.300 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi8ELi4ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi8ELi4ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 16.192 ms
+ptxas info    : Compiling entry function '_Z4thinILi16ELi8ELi2ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi16ELi8ELi2ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 13.193 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi4ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi4ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 24.091 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi2ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi2ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 26.616 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi4ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi4ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 84 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 26.364 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi8ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi8ELi0ELb1ELb1EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 86 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 24.609 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi8ELi0ELb1ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi8ELi0ELb1ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 20.463 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi8ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi8ELi0ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 78 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 21.350 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi8ELi4ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi8ELi4ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 15.843 ms
+ptxas info    : Compiling entry function '_Z4thinILi8ELi8ELi2ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii' for 'sm_89'
+ptxas info    : Function properties for _Z4thinILi8ELi8ELi2ELb0ELb0EEvPK13__nv_bfloat16S2_PS0_iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 388 bytes cmem[0]
+ptxas info    : Compile time = 12.170 ms
+PASS checks=144 cpu_values=3072 worst=0.0075707519
