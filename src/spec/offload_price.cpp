@@ -474,7 +474,9 @@ std::optional<double> start_rate(Profile p, const RoundFacts& facts, const CardR
                                  OffloadPrice price, bool drafts, const SelectOptions& options) {
     const auto own = plain_step_of(p, facts, card);
     if (!own) { return std::nullopt; }
-    if (offload_priced(facts, price) && !price_expert_offload(p, facts, card, price, options)) {
+    if (!offload_priced(facts, price)) {
+        price.cache_fraction = price.plain_fraction = price.link_bytes_per_s = 1; // nothing misses
+    } else if (!price_expert_offload(p, facts, card, price, options)) {
         return std::nullopt;
     }
     const ServedChoices runs = drafts ? engine_runs(p) : ServedChoices{};
