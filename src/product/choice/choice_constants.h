@@ -618,6 +618,7 @@ inline constexpr TileCost kTileCost[] = {
     {"gb20x", TileKernel::Mx, 1226, 8.34, 1, 1},
     {"ada", TileKernel::Fp16, 1900, 36.7, 2, 1, 256},
     {"ga10x", TileKernel::Fp16, 2076, 34.1, 1, 1, 256},
+    {"gb20x", TileKernel::Fp16, 1900, 38.0, 1, 1, 256},
 };
 
 // The wide tile of the prefill calls (ops/generic/generic_wide.cuh; DECISIONS 135): `clocks` of

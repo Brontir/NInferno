@@ -10814,6 +10814,20 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** At 2,048 and 4,096 tokens 25 to 41 % less a call in NVFP4, 31 % in Q4_K's gate and up
   and 8 to 14 % in its Down. Prompts of Inkling 2 Mini and Qwen3.6 11 to 21 % faster. Decision 447.
 
+## The same tile for experts of one to three bits, and int4 on RTX 50 (470)
+
+- **Seen.** In the files for 12 and 16 GB the gate and up in IQ2_S takes 24 to 33 % of a long prompt,
+  the Down in IQ3_S 11 % (RTX 4070 Ti SUPER). They run the 16-bit register MMA with FP32 sums, or int8.
+- **Idea.** The grouped tile of 447 reads the dense tile's codecs as they are, a codebook in the CTA's
+  shared memory. Banks in fragment order get a reader of their own, with the same values of K a step
+  for the published order.
+- **Prediction.** 20 % less for IQ2_S at 4,096 tokens, 10 % more at 32.
+- **Traps.** The codebook of IQ2_S and the sums take 62 KB, over the 48 a kernel has unasked. Q6_K and
+  Q8_0 win at 4,096 tokens or are level, and lose up to 70 % at 32. An early load of the next
+  superblock helps IQ3_S of 104 bytes on sm_89 and hurts the smaller ones.
+- **Measured.** IQ2_S 43 to 46 % less at 4,096 tokens and 8 to 25 % less at 32. Prompts of Gemma 4,
+  Qwen3.6 and Inkling 2 from 1,000 tokens on 11 to 30 % faster. Decision 470.
+
 ## Three columns of the vector kernel bounded to 72 registers on Volta (454)
 
 - **Seen.** `ggml_vec`, the runtime-K plain instance, sm_70: 35.6 us a kernel at three columns and 30.0
@@ -11888,6 +11902,49 @@ Measure this against the exact coarse-bucket path and try packing a local
 rank or a global token id. Test deliberate collisions, broad ties and the
 existing one-token and no-alternative contracts. Expect 5 to 25% on rows
 that used the coarse shortcut.
+
+## Keep the leading logprob bucket when it fits in shared memory
+
+The first coarse digit identifies a short suffix of the ordered histogram
+that covers every requested key. Its population is known before the second
+vocabulary read. When at most 128 keys qualify, collect those keys and rank
+them directly, bypassing one whole gather, one bounded scan and two block
+scans. Keep radix narrowing when the leading buckets are dense. Expect 10 to
+30% on dispersed logits at 128K to 262K. Require exact rows and 5% on
+several boards. Inspect constant rows and the capacity boundary separately.
+
+## Return the single requested logprob winner during normalization
+
+On token_logprobs with one alternative, each row currently builds a 4096-bin
+histogram during online log-sum-exp, narrows a 36-bit key twice and reads the
+whole vocabulary again for the unique key. The normalization already visits
+every element in id order within each thread. Keep the first maximum id and
+reduce it once, retaining the original FP32 operations. Two full row reads and
+three block scans should disappear. Predict 15 to 45% on 128K to 262K rows.
+Require a 5% gain on multiple boards and bitwise agreement on all supplied
+rows, including mixed requests, ties, NaN and signed zero. Check wider requests
+for collateral cost.
+
+## Finalize an ordinary one-candidate sample with a direct maximum
+
+Both partial paths already publish one winner per tile when top_k is
+one. The ordinary finalizer still merges up to 32 lists twice and draws
+from a one-item distribution. Take the same maximum as the greedy row.
+A positive temperature does not change the result, the draw is stateless
+and the winning count still increments once. Compare to the original
+finalizer before changing the partial layout. Require matching tied,
+masked and mixed rows and measure both kernels together as a control.
+
+## Pack sampler singleton keys at unit stride
+
+Ordinary greedy sampling currently leaves one eight-byte key at the front
+of each 512-byte partial slot. The finishing CTA issues up to 1024 separate
+sector reads. Keep one contiguous row per column for the singleton keys and
+keep the current workspace reservation. Positive-temperature top_k=1 also
+has only one possible token. Its random draw has no state. Reduce that case
+with the greedy path and check against that shortcut by itself. Predict
+10 to 30% on 128K to 262K finalizers and at least 5% on multiple boards.
+Require matching ids and count increments on mixed, tied and adjusted rows.
 
 ## FP8 on the wide prompt tile (449)
 

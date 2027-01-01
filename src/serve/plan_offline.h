@@ -40,6 +40,7 @@ struct OfflinePlan {
     // the same request would hold under --expert-offload auto. None where the host cannot pin
     // every expert.
     std::optional<OffloadedFit> offloaded;
+    std::string offload_why; // serve::take_offload's, of a start that takes it by itself
 };
 
 // "--expert-offload auto holds 32,768 tokens x 4 contexts (...)", for a refusal and a plan.
@@ -110,7 +111,8 @@ check_named_drafter_before_download(const ServeOptions& options,
 
 // The axes a start leaves to the engine (--kv-dtype auto, no --activations, no --state-dtype, no
 // --sliding-kv-dtype), chosen for the artifact at `options.artifact_path` on this GPU by the
-// configuration choice (product/plan/plan_choice.h). Its line goes to `log`. nullopt: every axis
+// configuration choice (product/plan/plan_choice.h), and whether it keeps the experts in system RAM
+// by itself (StartAxes::offload_why). Its lines go to `log`. nullopt: every axis
 // pinned, no GPU facts, the shape unknown, or nothing fits (the start then plans as before and
 // says why).
 [[nodiscard]] std::optional<product::StartAxes>

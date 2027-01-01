@@ -2,6 +2,7 @@
 // the jobs the plan wrote. Each token's activation is prepared once, below a power of two of its
 // own, and a job gathers its tokens from that copy.
 #include "core/pdl.cuh"
+#include "core/per_device.h"
 #include "ops/generic/generic_wide_call.cuh"
 #include "ops/moe/moe_gemm.cuh"
 
@@ -19,6 +20,9 @@ inline constexpr int kPairBytes = 64;
 inline constexpr int kPairs     = 8; // of a superblock
 
 inline constexpr int kKeptBytes = generic::wide_sum_chunks(64) * 16 * generic::kWideThreads;
+// A codec's table lies where the dense tile has it (wide::Grid), and the sums behind it.
+template <class C>
+inline constexpr int kKeptAt = C::kTable > 0 ? generic::kWideOutputBytes + C::kTable : 0;
 
 inline constexpr int kPrepareWarps = 4; // of a CTA, a token each
 
@@ -74,6 +78,85 @@ struct Q4KPublished : Q4KFrag {
         const int at = 16 + 64 * (c >> 1) + 32 * (u & 1) + 8 * (c & 1) + 4 * (u >> 1);
         return make_uint2(wide::plane_load<unsigned>(a.codes, block, kBytes, at),
                           wide::plane_load<unsigned>(a.codes, block, kBytes, at + 16));
+    }
+};
+
+// IQ3_XXS in fragment order: of each half's 32 indices, four values each, the q-th chunk of eight
+// bytes has indices 4j + q. A lane keeps the dense codec's two blocks; a run is four indices of one
+// chunk, 16 values apart.
+struct Iq3XxsFrag : wide::Iq3Xxs {
+    __host__ __device__ static constexpr int value(int c, int step) {
+        return 64 * c + 16 * (step & 3) + 4 * (step >> 2);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        return wide::plane_load<unsigned>(a.codes, block, 64, 32 * (c >> 1) + 8 * u + 4 * (c & 1));
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const unsigned at = (step == 0 ? r << 3 : r >> (8 * step - 3)) & 0x7f8U;
+        signed_weights(at, sign_pairs(s.signs[step >> 1] >> (16 * (step & 1))),
+                       wide::both(s.pair, step >= 2), u, out);
+    }
+};
+
+struct Iq3XxsPublished : Iq3XxsFrag {
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& /*before*/) {
+        const uint4 v       = wide::plane_load<uint4>(a.codes, block, 64, 16 * c);
+        const unsigned pick = 0x0040U + 0x0011U * u;
+        return __byte_perm(__byte_perm(v.x, v.y, pick), __byte_perm(v.z, v.w, pick), 0x5410U);
+    }
+};
+
+// IQ2_S in fragment order: of each half's 16 indices first the eight even ones and their signs,
+// then the odd ones (core/ggml_frag.h). A lane keeps the dense codec's two blocks: four even
+// indices and their signs for two runs, then the four odd ones.
+struct Iq2SFrag : wide::Iq2S {
+    // The index of a step among those of its two runs.
+    __host__ __device__ static constexpr int index_of(int u, int step) {
+        return 2 * (u & 1) + (step >> 1);
+    }
+
+    __host__ __device__ static constexpr int value(int c, int step) {
+        const int u = step >> 2;
+        return 64 * c + 16 * index_of(u, step & 3) + 8 * (u >> 1) + 4 * (step & 1);
+    }
+
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        if ((u & 1) != 0) return before;
+        const int at = 32 * (c >> 1) + 16 * (u >> 1) + 4 * (c & 1);
+        return {wide::plane_load<unsigned>(a.codes, block, 72, at),
+                wide::plane_load<unsigned>(a.codes, block, 72, at + 8)};
+    }
+
+    __device__ __forceinline__ static void weights(const Run& r, const Scales& s, int u, int step,
+                                                   unsigned (&out)[2]) {
+        const int i = index_of(u, step);
+        const unsigned index =
+            ((r.low >> (8 * i)) & 255U) | (((s.more >> (2 * (2 * i + (u >> 1)))) & 3U) << 8);
+        signed_weights(16U * index + 8U * (step & 1), sign_pairs((r.signs >> (8 * i)) & 255U),
+                       scale_of(s, i), step & 1, out);
+    }
+};
+
+// The same values of K a step from a bank as published, so that either layout gives the same bytes.
+struct Iq2SPublished : Iq2SFrag {
+    template <class Args>
+    __device__ __forceinline__ static Run run(const Args& a, int c, unsigned block, int u,
+                                              const Run& before) {
+        if ((u & 1) != 0) return before;
+        const auto every_other = [&](int at) {
+            const uint2 v = wide::plane_load<uint2>(a.codes, block, 72, at + 8 * c);
+            return __byte_perm(v.x, v.y, u == 0 ? 0x6420U : 0x7531U);
+        };
+        return {every_other(0), every_other(32)};
     }
 };
 
@@ -208,17 +291,19 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
     }
     uint4 x[4][Eights]; // of the pairs of steps of two runs
     const std::uint8_t* from = values + c * 16;
-    // A superblock's four runs lie in one line, so that memory is asked once in a superblock's time
-    // and idles for the rest of it. Q4_K's gate/up of few slots, which waits for its weights, asks
-    // for the next superblock's line early on sm_89; nobody reads the word that comes. 13 % less
-    // time at 32 tokens there (RTX 4070 Ti SUPER). It costs 5 % with 64 slots, 15 % in Q5_K, and
-    // half the time again on sm_86 (RTX 3090).
+    // A superblock's runs lie in a line or two, so that memory is asked once in a superblock's time
+    // and idles for the rest of it. A gate/up of few slots waits for its weights, and where the
+    // superblock is large it asks for the next one's codes early on sm_89; nobody reads the word
+    // that comes. 12 to 13 % less time at 32 tokens there in Q4_K and IQ3_S (RTX 4070 Ti SUPER). It
+    // costs 5 % with 64 slots, 15 % in Q5_K, 6 to 10 % in the formats of 64 to 96 bytes, and in
+    // Q4_K half the time again on sm_86 (RTX 3090).
     const auto touch = [&]([[maybe_unused]] int f, [[maybe_unused]] int i) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 890
-        if constexpr (std::is_base_of_v<wide::Q45K<4>, C> && S != Stage::Down && Eights == 4) {
+        constexpr bool kQ4 = std::is_base_of_v<wide::Q45K<4>, C>;
+        if constexpr ((kQ4 || std::is_same_v<wide::Iq3S, C>) && S != Stage::Down && Eights == 4) {
             (void)*reinterpret_cast<const volatile unsigned*>(
-                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * C::kBytes + 16 +
-                32 * c);
+                static_cast<const std::uint8_t*>(w.codes) + (block[f][i] + 1) * C::kPlanes.codes +
+                (kQ4 ? 16 : 0) + 32 * c);
         }
 #endif
     };
@@ -233,7 +318,7 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
         for (int n = 0; n < Eights; ++n) ask(pair, n, 0);
     }
     wide::Sums<Eights> sum = {};
-    auto* const kept       = reinterpret_cast<uint4*>(wide::wide_smem) + threadIdx.x;
+    auto* const kept       = reinterpret_cast<uint4*>(wide::wide_smem + kKeptAt<C>) + threadIdx.x;
 #pragma unroll
     for (int f = 0; f < kSixteens; ++f) {
 #pragma unroll
@@ -377,6 +462,14 @@ __device__ __forceinline__ void wide_tile(const GemmArgs& a, const generic::Gemm
             const int slot  = col0 + column + t;
             const float by  = token_scales[copy_of(a, slot)];
             const float one = value[0][t] * by, other = value[1][t] * by;
+            if constexpr (S == Stage::Half) {
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    auto* const to = cell(slot, output_row(f, i));
+                    if (output_row(f, i) < a.rows) *to = moe_half(a, i == 0 ? one : other, to);
+                }
+                continue;
+            }
             if constexpr (kGated) {
                 *cell(slot, output_row(f, 0)) = __float2bfloat16_rn(moe_activation(a, one, other));
             } else {
@@ -396,6 +489,10 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     const int job = blockIdx.y;
     if (job >= *a.job_total) return;
     const int count = a.job_count[job], col0 = a.job_begin[job], expert = a.job_expert[job];
+    if constexpr (C::kTable > 0) {
+        C::tables(threadIdx.x);
+        __syncthreads();
+    }
     const auto run = [&](const generic::GemmArgs& w, int first_row) {
         if (count > 32) {
             wide_tile<C, S, 8>(a, w, first_row, values, scales, col0, count);
@@ -410,11 +507,32 @@ __global__ void __launch_bounds__(generic::kWideThreads, 1)
     }
 }
 
+// One kernel's launch over `grid`.
+template <class C, Stage S, bool kRelocated>
+void launch_tile(const GemmArgs& a, const std::uint8_t* values, const float* scales, dim3 grid,
+                 cudaStream_t stream) {
+    constexpr int kShared = kKeptAt<C> + kKeptBytes;
+    const auto kernel     = moe_wide_kernel<C, S, kRelocated>;
+    if constexpr (C::kTable > 0) {
+        static ::ninferno::PerDevice<bool> sized;
+        ::ninferno::allow_dynamic_smem(sized, kernel, kShared);
+    }
+    CUDA_CHECK(pdl::launch({grid, dim3(generic::kWideThreads), kShared, stream}, false, false,
+                           kernel, a, values, scales));
+}
+
 template <class C, bool kRelocated>
-auto kernel_of(Stage stage) {
-    return stage == Stage::GateUp ? moe_wide_kernel<C, Stage::GateUp, kRelocated>
-           : stage == Stage::Up   ? moe_wide_kernel<C, Stage::Up, kRelocated>
-                                  : moe_wide_kernel<C, Stage::Down, kRelocated>;
+void launch_stage(Stage stage, const GemmArgs& a, const std::uint8_t* values, const float* scales,
+                  dim3 grid, cudaStream_t stream) {
+    if (stage == Stage::GateUp) {
+        launch_tile<C, Stage::GateUp, kRelocated>(a, values, scales, grid, stream);
+    } else if (stage == Stage::Up) {
+        launch_tile<C, Stage::Up, kRelocated>(a, values, scales, grid, stream);
+    } else if (stage == Stage::Half) {
+        launch_tile<C, Stage::Half, kRelocated>(a, values, scales, grid, stream);
+    } else {
+        launch_tile<C, Stage::Down, kRelocated>(a, values, scales, grid, stream);
+    }
 }
 
 template <class C>
@@ -429,10 +547,11 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
                     a.ldx, a.w.k, tokens, values, scales));
     const int rows = stage == Stage::GateUp ? 2 * a.rows : a.rows;
     const dim3 grid((rows + generic::kWideRows - 1) / generic::kWideRows, jobs);
-    CUDA_CHECK(pdl::launch(
-        {grid, dim3(generic::kWideThreads), kKeptBytes, stream}, false, false,
-        a.expert_codes != nullptr ? kernel_of<C, true>(stage) : kernel_of<C, false>(stage), a,
-        static_cast<const std::uint8_t*>(values), static_cast<const float*>(scales)));
+    if (a.expert_codes != nullptr) {
+        launch_stage<C, true>(stage, a, values, scales, grid, stream);
+    } else {
+        launch_stage<C, false>(stage, a, values, scales, grid, stream);
+    }
 }
 
 } // namespace
@@ -440,18 +559,48 @@ void launch(Stage stage, const GemmArgs& a, int tokens, int jobs, std::uint8_t* 
 // The copy of `tokens` rows of a.x, then the stage over `jobs` jobs of at most 64 slots.
 void launch_moe_wide(generic::WeightCodec codec, bool frag, Stage stage, const GemmArgs& a,
                      int tokens, int jobs, void* values, float* scales, cudaStream_t stream) {
-// The boards that take it (moe.cpp fp16_bank) run builds for sm_80 to sm_89.
-#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH / 10 == 8
+// A Turing or Volta build has no FP16 or BF16 products of this kind (moe.cpp fp16_bank).
+#if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 80
     auto* const copy = static_cast<std::uint8_t*>(values);
     const auto with  = [&]<class C>() { launch<C>(stage, a, tokens, jobs, copy, scales, stream); };
+    using Codec      = generic::WeightCodec;
     switch (codec) {
-    case generic::WeightCodec::Nvfp4:
+// By the generations of moe_wide_step.
+#    if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH < 90
+    case Codec::Nvfp4:
         return a.w.k % generic::kWideStageK == 0 ? with.operator()<wide::Nvfp4<false>>()
                                                  : with.operator()<wide::Nvfp4<true>>();
-    case generic::WeightCodec::GgmlQ4K:
+    case Codec::GgmlQ4K:
         return frag ? with.operator()<Q4KFrag>() : with.operator()<Q4KPublished>();
-    case generic::WeightCodec::GgmlQ5K:
+    case Codec::GgmlQ5K:
         return with.operator()<wide::Q45K<5>>();
+#    endif
+#    if !defined(NINFERNO_BUILD_ARCH) || NINFERNO_BUILD_ARCH >= 90
+    case Codec::U4Zp:
+        return with.operator()<wide::U4Zp<128>>();
+    case Codec::U4ZpG64:
+        return with.operator()<wide::U4Zp<64>>();
+    case Codec::U4ZpG32:
+        return with.operator()<wide::U4Zp<32>>();
+#    endif
+    case Codec::GgmlQ3K:
+        return with.operator()<wide::Q3K>();
+    case Codec::GgmlQ2K:
+        return with.operator()<wide::Q2K>();
+    case Codec::GgmlIq3Xxs:
+        return frag ? with.operator()<Iq3XxsFrag>() : with.operator()<Iq3XxsPublished>();
+    case Codec::GgmlIq3S:
+        return with.operator()<wide::Iq3S>();
+    case Codec::GgmlIq1S:
+        return with.operator()<wide::Iq1S>();
+    case Codec::GgmlIq1M:
+        return with.operator()<wide::Iq1M>();
+    case Codec::GgmlIq2Xxs:
+        return with.operator()<wide::Iq2Xxs>();
+    case Codec::GgmlIq2Xs:
+        return with.operator()<wide::Iq2Xs>();
+    case Codec::GgmlIq2S:
+        return frag ? with.operator()<Iq2SFrag>() : with.operator()<Iq2SPublished>();
     default:
         throw std::logic_error("moe: no FP16 tile for this expert format");
     }

@@ -2254,7 +2254,11 @@ void moe_prefill_follows_the_activations(const json& fixture) {
     ch::ModelFacts model     = model_at(m35, "UD-Q3_K_S");
     // The banks' route reaches the prefill through its tiles (prefill_linears_seconds): the
     // linears by shape, and the trunk's layers the small kernels count.
-    model.linears           = qwen36_moe_linears();
+    model.linears = qwen36_moe_linears();
+    // In a format that no generation runs on the FP16 tile, which has a price of its own.
+    for (ch::LinearShape& l : model.linears) {
+        if (l.expert) { l.format = "ggml_q6_k"; }
+    }
     model.layers            = 40;
     model.hidden            = 2048;
     const ch::QuantOption q = quant_of("UD-Q3_K_S", m35.at("quants").at("UD-Q3_K_S"));

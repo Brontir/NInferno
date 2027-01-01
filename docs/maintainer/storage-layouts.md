@@ -391,16 +391,18 @@ Which stage routes read a `ggml_frag_v1` bank, per format (ops/moe `r8_bank_refu
 `w4a8_bank_refusal`; a bank a route does not read keeps the stage on the 16-bit register MMA, and
 the refusal says `frag_codec`, #311):
 
-| format | register MMA (A16) | R8 (decode, verify) | grouped W4A8 (prefill) | FP16 tile (prefill, RTX 30 and 40) |
+| format | register MMA (A16) | R8 (decode, verify) | grouped W4A8 (prefill) | FP16 tile (prefill) |
 |---|---|---|---|---|
 | `ggml_q4_0` | yes | yes | yes | no |
-| `ggml_q4_k` | yes | yes | yes | yes |
-| `ggml_iq3_xxs` | yes | yes | no | no |
-| `ggml_iq2_s` | yes | yes | no | no |
+| `ggml_q4_k` | yes | yes | yes | RTX 30 and 40 |
+| `ggml_iq3_xxs` | yes | yes | no | RTX 30, 40 and 50 |
+| `ggml_iq2_s` | yes | yes | no | RTX 30, 40 and 50 |
 
 Each stage takes the grouped W4A8 where its own bank is admitted (`MoePlan::w4a8_gate_up`,
-`w4a8_down`), so a layer with one IQ bank in fragment order prefills that stage on A16 and the other
-on int8.
+`w4a8_down`), and the FP16 tile where that is for its bank's format and generation
+(`moe_wide_step`): a layer with one IQ bank in fragment order prefills that stage in FP16 and the
+other on int8. The stages are on A16 where the FP16 tile does not take the bank: on RTX 20, with
+biases, and under exact activations.
 
 ## 8. Decode boundary
 

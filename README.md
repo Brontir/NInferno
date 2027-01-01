@@ -77,9 +77,9 @@ So you do not find out after the download:
 
 - **One GPU per process.** No tensor or pipeline parallelism yet; pipeline parallelism across a few
   consumer cards is on the [roadmap](#roadmap).
-- **A dense model must fit in GPU memory.** A mixture of experts need not: `--expert-offload auto` keeps its
-  experts in system RAM and the most used ones on the GPU (slower than whole on the card, the same
-  answers). Qwen4's engram table, a lookup table, is read from system RAM when the card has no room.
+- **A dense model must fit in GPU memory.** A mixture of experts need not: the server keeps its
+  experts in system RAM and the most used ones on the GPU where that serves better (`--expert-offload`;
+  the same answers). Qwen4's engram table, a lookup table, is read from system RAM when the card has no room.
 - **One to eight concurrent requests**, fixed at startup. It is built for a person or a small team,
   not for serving hundreds of users.
 - **NVIDIA only**, on Linux and Windows (a native engine; WSL 2 works too, but Windows does not need it). No AMD, Apple, Intel or CPU-only
