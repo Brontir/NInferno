@@ -840,14 +840,12 @@ __launch_bounds__(Gemma4Tile<Geo, WR, Bc, Fp8>::Threads, 1) __global__
                 if constexpr (Fp8) { ring_scales[value_plane][i] = 0.0f; }
                 // A chunk past the tile's rows is none of the valid ones.
                 if (row < valid_rows && row >= dead_rows) {
-                    to = __ldcg(reinterpret_cast<const uint4*>(row_at(ring, own, row, D) +
-                                                               (chunk - row * RingChunks) *
-                                                                   RingValues));
+                    to = __ldcg(reinterpret_cast<const uint4*>(
+                        row_at(ring, own, row, D) + (chunk - row * RingChunks) * RingValues));
                     if constexpr (Fp8) {
-                        ring_scales[value_plane][i] =
-                            __ldcg(row_at(value_plane ? args.v_scale : args.k_scale,
-                                          value_plane ? args.call_v_scale : args.call_k_scale, row,
-                                          1));
+                        ring_scales[value_plane][i] = __ldcg(
+                            row_at(value_plane ? args.v_scale : args.k_scale,
+                                   value_plane ? args.call_v_scale : args.call_k_scale, row, 1));
                     }
                 }
             }
