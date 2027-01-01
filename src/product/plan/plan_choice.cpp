@@ -757,7 +757,7 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
 }
 
 StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs) {
-    const runtime::ScopedPlanProbe probe; // its rung alone is read
+    // (Not inside a ScopedPlanProbe: the pool rule weighs a drafter by the whole ladder.)
     PlannedSpeculation planned      = plan_model(facts, inputs);
     const runtime::DryRunPlan& plan = planned.plan;
     StartPlan out;
