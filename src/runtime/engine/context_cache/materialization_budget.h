@@ -138,10 +138,14 @@ public:
                std::max(economic(initial_cost_ns), fallback ? PlanningWork::kDiscoveryGrant : 0U),
                allowance.remaining(started)})) {}
 
+    // `loss_ns`: the later work that the plan in hand gives up. While a twentieth of it pays for
+    // the units spent and for one more window, the search goes on whatever its forecasts say: a
+    // server gave up the state of the chat that spoke last, 2.1 s of reading, after 10,000 of its
+    // 50,000 units, where a plan that gave up 44 ms was still to be found (#2623).
     [[nodiscard]] bool allow(std::uint64_t spent, std::uint64_t next_operation,
                              std::uint64_t completion, std::uint64_t gain_ns,
                              bool complete_prediction, std::uint64_t progress,
-                             bool discovery_eligible = true) noexcept {
+                             bool discovery_eligible = true, std::uint64_t loss_ns = 0) noexcept {
         boundary_limited_             = false;
         const std::uint64_t used      = spent > started_ ? spent - started_ : 0;
         const std::uint64_t remaining = allowance_.remaining(spent);
@@ -157,12 +161,14 @@ public:
             reason_ = MaterializationStopReason::InsufficientExpectedGain;
             return false;
         }
+        const bool loses_more =
+            economic(loss_ns) >= used + std::max(next_operation, PlanningWork::kDiscoveryGrant);
         // Unknown forecasts get one bounded discovery episode, not a fresh grant for every node.
-        if (!complete_prediction && (!discovery_eligible || discovery_used_)) {
+        if (!complete_prediction && !loses_more && (!discovery_eligible || discovery_used_)) {
             reason_ = MaterializationStopReason::InsufficientExpectedGain;
             return false;
         }
-        if (renewals_ != 0 && progress <= renewal_progress_) {
+        if (renewals_ != 0 && progress <= renewal_progress_ && !loses_more) {
             reason_ = MaterializationStopReason::InsufficientExpectedGain;
             return false;
         }

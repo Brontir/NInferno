@@ -50,6 +50,25 @@ int main() {
         require(discovery.allow(10'000, 1'000, 1'000, 70'000 * unit_gain, true, 2),
                 "complete prediction could not continue after discovery");
 
+        // What the plan in hand gives up keeps the search going (#2623): the admission of a served
+        // chat whose search ended with 2,081 ms of later work given up, and the same one with 44.
+        const auto windows = [&](PlanningAllowance allowance, std::uint64_t loss_ms,
+                                 std::uint64_t spent, bool complete) {
+            MaterializationSearchBudget search(allowance, 0, 28'000'000'000ULL, true);
+            const std::uint64_t gain = loss_ms * 1'000'000;
+            (void)search.allow(5'000, 400, 400, gain, complete, 7, true, gain);
+            return search.allow(spent, 400, 400, gain, complete, 7, true, gain);
+        };
+        require(windows(idle, 2'081, 10'000, false),
+                "a search that gives up 2 s ended after one discovery episode");
+        require(windows(idle, 2'081, 10'000, true),
+                "a search that gives up 2 s ended for one window without an improvement");
+        require(!windows(idle, 44, 10'000, false) && !windows(idle, 0, 10'000, false),
+                "a search that gives up little went on for it");
+        require(!windows(idle, 2'081, 49'800, false) &&
+                    !windows(PlanningAllowance::boundary(2), 2'081, 10'000, false),
+                "a loss carried a search past its boundary");
+
         // Head and backfill inspections share one boundary ledger.
         PlanningLedger ledger;
         auto busy    = PlanningAllowance::boundary(2, &ledger);
