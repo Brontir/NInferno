@@ -11144,3 +11144,19 @@ increase the spills.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Overlap the next weight group with full-head products
+
+- **Use.** Full Q8 and row FP8 DFlash heads compute eight groups
+  of sixteen rows for one sorted list. Three token fragments leave
+  enough space to double buffer weights, including Q8 scales, but
+  the activations still need one plane.
+- **Prediction.** Sorting only the incoming half should help the
+  17–24 column step by 5 to 12 %. It often did less. The second
+  experiment predicted 5 to 25 % from overlapping the next weight
+  group with the current products. Test both parts separately.
+- **Measured.** The combination gave +11.15 % at the median across
+  nine cards. All 144 short-head producer cases improved, 96 by 5 %
+  or more. The three Ada cards stayed below 5 %. The extra gain
+  over the better half-change was 2.40 % at the median. Preserve
+  the 8 and 16 column paths, the split order, and all 64 key bits.
