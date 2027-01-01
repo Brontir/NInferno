@@ -26,7 +26,10 @@
 #include "ninferno/ops/rmsnorm.h"
 #include "ninferno/ops/segmented_projection.h"
 
+#include "ops/common/score_id_order.cuh"
+
 #include <cuda_bf16.h>
+#include <math_constants.h>
 
 #include <algorithm>
 #include <array>
@@ -219,6 +222,57 @@ __global__ void __launch_bounds__(kTopkThreads)
         if (won == tid) v[0] = -INFINITY;
         if (won == tid + kTopkThreads) v[1] = -INFINITY;
         __syncthreads();
+    }
+}
+
+// Prefetch only needs ids. Score the experts once across the CTA and hand the whole row
+// to warp zero, keeping sixteen rank words per lane through all k picks.
+constexpr int kPredictionExperts = 512;
+
+__global__ void prediction_topk_kernel(const __nv_bfloat16* __restrict__ logits, int e,
+                                       const float* __restrict__ bias, int k,
+                                       int* __restrict__ ids) {
+    constexpr unsigned mask = 0xffffffffU;
+    constexpr int per       = kPredictionExperts / 32;
+    const int tid = threadIdx.x, t = blockIdx.x;
+    const unsigned missing = ops::ordered_score_bits(-CUDART_INF_F);
+    __shared__ unsigned row[kPredictionExperts];
+    unsigned key = missing;
+    if (tid < e) {
+        const float v =
+            sigmoidf_(__bfloat162float(logits[static_cast<std::size_t>(t) * e + tid])) + bias[tid];
+        key = ops::ordered_score_bits(v);
+    }
+    row[tid] = key;
+    __syncthreads();
+    if (tid >= 32) return;
+    unsigned value[per];
+#pragma unroll
+    for (int j = 0; j < per; ++j) value[j] = row[tid + j * 32];
+    for (int r = 0; r < k; ++r) {
+        unsigned best = 0;
+#pragma unroll
+        for (int j = 0; j < per; ++j) best = max(best, value[j]);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        best = __reduce_max_sync(mask, best);
+#else
+        for (int o = 16; o; o >>= 1) best = max(best, __shfl_xor_sync(mask, best, o));
+#endif
+        int at = kPredictionExperts;
+#pragma unroll
+        for (int j = 0; j < per; ++j)
+            at = min(at, value[j] == best ? tid + j * 32 : kPredictionExperts);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+        at = __reduce_min_sync(mask, at);
+#else
+        for (int o = 16; o; o >>= 1) at = min(at, __shfl_xor_sync(mask, at, o));
+#endif
+        if (tid == 0) ids[static_cast<std::size_t>(t) * k + r] = at;
+        // Match the existing -inf replacement. Once all ranks are -inf, even in an all-NaN
+        // row, id zero wins repeatedly and no padding index can win.
+#pragma unroll
+        for (int j = 0; j < per; ++j)
+            if (tid + j * 32 == at) value[j] = missing;
     }
 }
 
@@ -453,7 +507,11 @@ void route_topk(const Tensor& logits, const Tensor& bias, std::int32_t k, int* i
     if (e > 2 * kTopkThreads || k < 1 || k > e) {
         throw std::invalid_argument("route_topk: experts or k past the kernel's bounds");
     }
-    route_topk_kernel<<<t, kTopkThreads, 0, s>>>(cbf(logits), e, cf(bias), k, ids);
+    if (e <= kPredictionExperts && k <= kPrefetchTopK) {
+        prediction_topk_kernel<<<t, kPredictionExperts, 0, s>>>(cbf(logits), e, cf(bias), k, ids);
+    } else {
+        route_topk_kernel<<<t, kTopkThreads, 0, s>>>(cbf(logits), e, cf(bias), k, ids);
+    }
 }
 
 void add_inplace(Tensor& x, const Tensor& y, cudaStream_t s) {

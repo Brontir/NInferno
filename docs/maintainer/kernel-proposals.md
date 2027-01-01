@@ -3942,6 +3942,40 @@ Full Gemma 4 graph groups using the new route reached 7/8 ≥1.05× (1.0490–1.
 unchanged D256 and D512 groups span 0.9914–1.1662×. All 6 prompt hashes and non-time counters
 agreed across four starts each. Decode step ratios span 0.9961–1.0014×.
 
+### Let one warp finish the prefetch predictions after all experts score
+
+Prediction at 1bf0bcb3b. NemoChonk with offloaded experts uses the
+prediction when missing bytes remain, a side stream exists and the
+row count is at most 64. For each of 28 shortcuts, E512 and K6, a
+single 1024-thread CTA per token makes six passes, each with three
+CTA barriers and two five-stage XOR reductions over float/id pairs.
+Each score needs one sigmoid and an FP32 bias. Let all active lanes
+produce one score and reuse the exact score order in one warp. Each
+lane can hold sixteen experts and a winner needs two 32-bit warp
+reductions. Keep the current -inf replacement, repeated zero id for
+an exhausted row and the smaller id for exact ties. Compare the
+existing grid and the same grid with fewer threads, and try a warp
+doing both phases. Require identical estimates including invalid,
+tied and absent lanes. Expect 1.25 to 2.5 times the speed of the
+best shipped implementation for the active regime, at least 5% on
+multiple generations. Estimate savings separately since other work
+on the main stream can hide this operation completely.
+
+- **Measured.** Real public Mistral 5 Nano UD-IQ3_XXS biases in
+  blocks 12 and 37 with generated logits. Eleven mirrored cycles,
+  RTX 2080 Ti, 3090, 4060 Ti, 4080 SUPER, 5070 Ti and 5080.
+  At E512 K6, median +116.98% over the existing launch, +67.31%
+  over the faster of stock and an additional 512-thread CTA
+  reduction control. All 96 cells at the shipped geometry won
+  32.51% or more. Across 216 cells including other E and K, the
+  worst gain was 6.12%. The one-warp-only variant on block 4
+  lost 48.15% at the median.
+- **Decision.** Score on 512 threads and select in one warp for
+  up to 512 experts and 16 ids. The cost is a 2 KiB shared row,
+  up from 256 bytes. All ids matched through special values.
+  Summing 28 T1 launch savings suggests 51 to 111 us. Prefetch
+  can hide this time entirely, and fully resident models skip it.
+
 ### AK. NemoChonk's DSA: indexer keys, scores, exact top-k, sparse MQA (#1608, PR #1611): built before its entry
 - **Regime.** NemoChonk-Nano-95B-A7B prefill and decode past 2048 visible keys (before this, the
   start capped the context at 2048). Per attention layer and query column, as Mistral 5 runs it:
