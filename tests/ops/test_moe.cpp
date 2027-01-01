@@ -522,10 +522,9 @@ struct A8Stages {
     bool fp4 = false; // both as two NVFP4 rows (fp4_banks)
 };
 
-// Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_plan): not the jobs of
-// the narrowest tile, which stay on int8.
-bool fp4_banks(const Case& c, int columns = ops::detail::moe::kJobColumns) {
-    return columns != 16 && ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 &&
+// Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_plan).
+bool fp4_banks(const Case& c) {
+    return ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 &&
            c.down == QType::NVFP4 && !c.up && c.input_pad == 0 && c.hidden % 64 == 0 &&
            c.inter % 64 == 0;
 }
@@ -541,7 +540,7 @@ A8Stages a8_stages(const Case& c, const ops::detail::moe::MoePlan& p) {
         return {p.w4a8_gate_up, p.w4a8_down,
                 g_mx8 && p.w4a8_gate_up && p.w4a8_down && c.gate_up == QType::MXFP4 &&
                     c.down == QType::MXFP4,
-                fp4_banks(c, p.job_columns)};
+                fp4_banks(c)};
     }
     return {p.gate_up_r8 >= 0, p.down_r8 >= 0};
 }
@@ -1329,15 +1328,6 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
                             c.label + " W4A8 T=" + std::to_string(wide));
     for (const int columns : {16, 32, moe::kJobColumns}) {
         if (!moe::w4a8_tile_admitted(l.weights, columns)) continue;
-        // The narrowest tile of NVFP4 banks has arithmetic of its own (int8 beside the FP4 MMA).
-        A8Stages on_tile = a8;
-        on_tile.fp4      = fp4_banks(c, columns);
-        std::optional<Run> own;
-        if (on_tile.fp4 != a8.fp4) {
-            const auto p = forced(wide, columns);
-            own          = run_op(c, l, x, 0, wide, residual, &p);
-        }
-        const Run& whole = own ? *own : wide_run;
         for (const std::int32_t t : widths) {
             if (t == wide && columns == moe::kJobColumns) continue;
             const std::int32_t offset = wide - t;
@@ -1346,9 +1336,9 @@ int check_w4a8(const Case& base, std::uint32_t seed, const std::vector<std::int3
             const std::string label   = c.label + " W4A8 T=" + std::to_string(t) + "+" +
                                       std::to_string(offset) + " on tiles of " +
                                       std::to_string(columns);
-            failures += compare_run(c, l, x, residual, offset, t, run, on_tile, label);
+            failures += compare_run(c, l, x, residual, offset, t, run, a8, label);
             if (std::memcmp(run.out.data(),
-                            whole.out.data() + static_cast<std::size_t>(offset) * c.hidden,
+                            wide_run.out.data() + static_cast<std::size_t>(offset) * c.hidden,
                             run.out.size() * 2) != 0) {
                 std::cerr << label << ": bytes differ from the T=" << wide << " call\n";
                 ++failures;
@@ -3928,6 +3918,27 @@ int check_prompt_a8(Case c, std::uint32_t seed) {
         failures +=
             compare_run(c, l, x, residual, 0, kTokens, run,
                         prompt ? A8Stages{true, true, false, fp4_banks(c)} : A8Stages{}, name);
+        // A prompt read again from a cached prefix ends in a short call: the same bytes.
+        for (const std::int32_t t : prompt ? std::vector<std::int32_t>{1, 17, 40}
+                                           : std::vector<std::int32_t>{}) {
+            const Run last = run_op(c, l, x, kTokens - t, t, residual);
+            if (std::memcmp(last.out.data(),
+                            run.out.data() + static_cast<std::size_t>(kTokens - t) * c.hidden,
+                            last.out.size() * 2) != 0) {
+                std::cerr << name << ": the last " << t << " tokens alone give other bytes\n";
+                ++failures;
+            }
+        }
+    }
+    // The bound covers a prompt's call whichever profile it is asked under.
+    const auto bound = [&](bool prompt) {
+        const ops::ScopedPrefillRoutes profile(prompt);
+        return ops::moe_workspace_bytes(l.weights, c.config, 1, kTokens);
+    };
+    if (bound(false) != bound(true)) {
+        std::cerr << c.label << ": a round's workspace bound " << bound(false) << ", a prompt's "
+                  << bound(true) << '\n';
+        ++failures;
     }
     return failures;
 }

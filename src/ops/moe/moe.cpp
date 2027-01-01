@@ -784,13 +784,10 @@ bool mx8_banks(const MoeWeights& w) {
            generic::codec_of(w.down) == generic::WeightCodec::Mxfp4;
 }
 
-// The narrowest job and its tile (wide_columns).
-constexpr int kMoeNarrowColumns = 16;
-
 // NVFP4 expert banks take the FP4 block-scaled MMA with the activation in two NVFP4 rows instead of
 // the int8 W4A8 where the build has it (launch_moe_a4x2): a K of whole 64s, jobs of up to 128
-// slots. Experts of few slots stay on the int8 tile of 16 (a4x2_plan): a prompt of 64 tokens is 2
-// to 5 % slower on a tile of 128, one of 1,024 takes 20 to 46 % longer on int8 (decision 421).
+// slots. Experts of few slots take it too, though a call of 64 tokens is 2 to 5 % slower than on
+// the int8 tile of 16: a token's bytes do not ride on where its prompt was cut (decision 421).
 bool a4x2_banks(const MoeWeights& w) {
     const auto whole = [](const Weight& b) {
         return generic::codec_of(b) == generic::WeightCodec::Nvfp4 && b.k % 64 == 0;
@@ -800,7 +797,7 @@ bool a4x2_banks(const MoeWeights& w) {
 }
 
 bool a4x2_plan(const MoeWeights& w, const MoePlan& p) {
-    return p.w4a8() && p.job_columns != kMoeNarrowColumns && a4x2_banks(w);
+    return p.w4a8() && a4x2_banks(w);
 }
 
 // MXFP4 banks take the same tile of 128 slots (Codes::Mx) where an expert has enough of them to
@@ -816,9 +813,9 @@ bool mx8_wide_plan(const MoeWeights& w, const MoePlan& p, std::int64_t assignmen
 
 bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
     // Relocated experts and the block-scaled MMA of MXFP4 banks know the tile of 64 slots alone,
-    // the FP4 MMA its own of 128 for any job of more than the narrowest tile's slots.
-    const bool whole = mx8_banks(w) || (a4x2_banks(w) && columns != kMoeNarrowColumns) ||
-                       w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    // the FP4 MMA its own of 128.
+    const bool whole = mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr ||
+                       w.down_experts != nullptr;
     return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
 }
 
@@ -834,9 +831,7 @@ double bank_bytes(const Weight& bank) {
 // The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
 // average.
 int wide_columns(double slots) {
-    return slots <= kMoeNarrowTileSlots   ? kMoeNarrowColumns
-           : slots <= kMoeMiddleTileSlots ? 32
-                                          : kJobColumns;
+    return slots <= kMoeNarrowTileSlots ? 16 : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
 }
 
 int w4a8_columns(const MoeWeights& w, double slots) {
@@ -972,6 +967,9 @@ std::size_t moe_workspace_bytes(const MoeWeights& weights, const MoeConfig& conf
     if (min_tokens < 1 || max_tokens < min_tokens) {
         throw std::invalid_argument("moe workspace: invalid token interval");
     }
+    // The bound holds under either profile: a prompt's tier of its own (prompt_a8) is in it
+    // whichever one the caller asks under.
+    const ScopedPrefillRoutes prompts(prefill_routes_active() || weights.prompt_a8);
     if (weights.offloaded && max_tokens > kMoeOffloadTile) {
         // run_tiles: the routing of every token beside the logits, then the buffers, of a tile.
         WorkspaceLayoutBuilder layout;
