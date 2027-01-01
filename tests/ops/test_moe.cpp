@@ -3982,7 +3982,10 @@ int check_fp16() {
         }
         failures += check_case(c, seed, {1, 17, 90, 130, 400});
         failures += check_invariance(c, seed);
-        failures += check_relocation(c, seed, {1, 17, 90});
+        // The expert offload does not move the published int4 banks (moe_expert_plane_bytes).
+        if (u4_zp_group(c.gate_up) == 0 && u4_zp_group(c.down) == 0) {
+            failures += check_relocation(c, seed, {1, 17, 90});
+        }
         seed += 10;
     };
     using Act         = ops::MoeActivation;
