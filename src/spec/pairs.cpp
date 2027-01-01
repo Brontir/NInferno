@@ -958,6 +958,7 @@ void price_load(Profile& profile, const RoundFacts& facts, const CardRates& card
 }
 
 bool depths_over_loads(Profile& p, std::uint32_t streams, const EngineSupport& support) {
+    p.start_streams                        = streams;
     const std::vector<std::uint32_t> loads = server_loads(streams);
     if (loads.size() < 2 || p.joint_scale.empty()) { return false; }
     const auto choose = [&](Choice& c, std::optional<bool> sections) {
