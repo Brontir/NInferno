@@ -2004,7 +2004,8 @@ def gemma4_unified_vision_case(root: Path, native: Path, repository: Path) -> li
     t = Hf()
     for name, entry in json.loads(data[8:8 + size]).items():
         begin, end = entry["data_offsets"]
-        t.tensors[name] = (entry["dtype"], entry["shape"], data[8 + size + begin:8 + size + end])
+        nested = name.replace("model.", "model.language_model.", 1)
+        t.tensors[nested] = (entry["dtype"], entry["shape"], data[8 + size + begin:8 + size + end])
 
     def both(gname, hf, shape, turn=lambda x: x):
         """`shape` and the values as transformers has them; `turn` gives llama.cpp's order."""
