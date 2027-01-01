@@ -10771,3 +10771,15 @@ increase the spills.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Pair adjacent BF16 groups in DFlash mask packing
+
+- **Use.** Normalize and pack the mask rows of a 2,048-wide DFlash draft.
+- **Prediction.** Preserve the 512-way arithmetic with two pairs per lane,
+  halve the block and duplicate the last partial reduction to save a CTA
+  barrier. Expect 5 to 15 % on short masks. Watch register pressure at 5,120.
+- **Measured.** The 256-thread version with a folded final reduction reached
+  5 % most often at 2,048 in the pilot. At 5,120 it lost 6.3 %, so keep the
+  existing code there. Confirmation over all 120 legal shapes on six boards
+  gave a median 8.42 % in repeated graphs, four slight losses, and parity
+  at the median after a cache scrub. Wider loads did not help.
