@@ -105,12 +105,14 @@ std::vector<BoundWeight> resolve_weights(std::vector<PendingWeight>&& pending,
     out.reserve(pending.size());
     for (auto& item : pending) {
         if (item.reference.residency == artifact::Residency::File) {
+            auto rows     = artifact::table_rows_layout(reader, item.reference);
+            auto geometry = reader.geometry(item.reference.binding.parts.at(0).object);
             BoundWeight bound{std::move(item.reference.name),
                               std::move(item.source_objects),
                               {},
                               std::move(item.uses)};
-            bound.file_rows     = artifact::table_rows_layout(reader, item.reference);
-            bound.file_geometry = reader.geometry(item.reference.binding.parts.at(0).object);
+            bound.file_rows     = std::move(rows);
+            bound.file_geometry = std::move(geometry);
             out.push_back(std::move(bound));
             continue;
         }
