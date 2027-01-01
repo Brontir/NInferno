@@ -1397,8 +1397,8 @@ int test_written_object() {
     const std::string tool  = R"({"type":"function","function":{"name":"write","parameters":)"
                               R"({"type":"object","properties":{}}}})";
     const auto contract_for = [&](Format format) {
-        return ninferno::chat::build_tool_call_output_contract(std::span<const std::string>(&tool, 1), true,
-                                                   format);
+        return ninferno::chat::build_tool_call_output_contract(
+            std::span<const std::string>(&tool, 1), true, format);
     };
     const auto framed = [](Format format, const std::string& object) -> std::string {
         switch (format) {
