@@ -12208,3 +12208,18 @@ dipped to 0.992× there. The timings cover just the operation.
   chunks alone reached 1.121×. The selected dynamic form also covers
   one to eight chunks. Its worst synthetic full pair measured 0.990×.
   CUDA 13.4.59 matched all 80 other entry points on three targets.
+
+### Experts of few tokens on the FP16 tile
+
+- **Seen.** In a prompt of 20 to 400 tokens an expert has 1 to 12. The FP16 tile multiplied 32 columns
+  for them, and its look-ahead of one run does not cover a read of memory. These calls are 46 % of a
+  prompt of 219 tokens of Qwen3.6 35B UD-IQ3_XXS (RTX 4070 Ti SUPER).
+- **Idea.** #2604 computes the groups of eight columns in use and keeps the sums in registers, for
+  NVFP4 Downs. Every format and stage has the same waste. With a whole superblock on its way while the
+  one before it is multiplied, the memory no longer holds the products up.
+- **Prediction.** A third off these calls, 8 % off such a prompt.
+- **Measured.** A gate and up of 32 tokens 21 to 37 % shorter in two bits, level in NVFP4. A list of
+  jobs cut at 16 slots won under 200 tokens and lost over 300, where a busy expert has more. One kernel
+  that takes each job by its own count wins at every length. Several CTAs an SM were up to 31 % slower:
+  the superblocks on their way want more lines than L1 has.
+- **Decision.** 478.
