@@ -68,6 +68,10 @@ ninferno_add_test(ninferno_auto_pool_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_auto_pool.cpp"
   LIBRARIES ninferno_serve)
 
+ninferno_add_test(ninferno_offload_advice_test LABELS host
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_offload_advice.cpp"
+  LIBRARIES ninferno_serve)
+
 ninferno_add_test(ninferno_serve_options_test LABELS host
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../test_serve_options.cpp"
   LIBRARIES ninferno_serve)

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace ninferno::ops {
 namespace {
@@ -57,11 +58,12 @@ __host__ __device__ inline std::uint64_t ngram_mix(const Qwen4PleHash& h, const 
 }
 
 // set_input's window: an EOS (or a missing token) at or before s cuts everything from s on.
+template <int N = 0>
 __host__ __device__ inline void cut_window(const Qwen4PleHash& h, const std::int32_t* in,
                                            long long* ctx) {
     ctx[0]   = in[0];
     bool cut = false;
-    for (int s = 1; s < h.ngram; ++s) {
+    for (int s = 1; s < (N ? N : h.ngram); ++s) {
         const std::int32_t t = cut ? -1 : in[s];
         cut                  = cut || t < 0 || t == h.eos;
         ctx[s]               = cut ? h.eos : t;
@@ -88,19 +90,21 @@ __device__ __forceinline__ int ancestor(const std::int32_t* parents, int t, int 
 }
 
 // The context (own token first, then 1 .. ngram-1 back) of column j.
+template <int N = 0>
 __device__ __forceinline__ void column_context(const Qwen4PleHash& h, const Qwen4PleTokens& tk,
                                                int j, std::int32_t* in) {
+    const int size = N ? N : h.ngram;
     if (tk.context != nullptr) {
-        for (int s = 0; s < h.ngram; ++s) { in[s] = tk.context[s + h.ngram * j]; }
+        for (int s = 0; s < size; ++s) { in[s] = tk.context[s + size * j]; }
         return;
     }
     const int T = tk.rows_per_sequence, b = j / T, t = j - b * T;
     const std::int32_t* tok  = tk.tokens + std::int64_t(b) * T;
     const std::int32_t* par  = tk.parents != nullptr ? tk.parents + std::int64_t(b) * T : nullptr;
     const int slot           = tk.slots != nullptr ? tk.slots[b] : b;
-    const std::int32_t* hist = tk.history + std::int64_t(slot) * (h.ngram - 1);
+    const std::int32_t* hist = tk.history + std::int64_t(slot) * (size - 1);
     in[0]                    = tok[t];
-    for (int s = 1; s < h.ngram; ++s) {
+    for (int s = 1; s < size; ++s) {
         const int a = ancestor(par, t, s);
         in[s]       = a >= 0 ? tok[a] : hist[-a - 1];
     }
@@ -197,6 +201,12 @@ struct RowSource {
     int heads = 0;
 };
 
+// Sixteen rows from a three-token window. Supplying the reciprocals at
+// launch keeps dynamic 64-bit remainders out of the embedding kernel.
+struct TrigramSource : RowSource {
+    std::uint64_t reciprocal[16];
+};
+
 // The disk stage places each row exactly where it will be consumed. A
 // packed plane is a sequence of 32-value blocks, so a partially filled warp
 // can continue into the next row without fetching a row index.
@@ -225,17 +235,34 @@ __global__ void ple_staged_kernel(TableView table, float scale, __nv_bfloat16* o
     *reinterpret_cast<uint2*>(out + packet * 4) = w;
 }
 
-template <TableFormat F, bool Bf16Out>
+template <TableFormat F, bool Bf16Out, class Source = RowSource>
 __global__ void __launch_bounds__(256)
-    ple_gather_kernel(RowSource src, TableView table, float scale, void* out, int columns) {
+    ple_gather_kernel(Source src, TableView table, float scale, void* out, int columns) {
     const int item = int((blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x) >> 5);
     const int lane = threadIdx.x & 31;
     if (item >= columns * src.heads) { return; }
-    const int j = item / src.heads, head = item - j * src.heads;
     std::int64_t row;
-    if (src.rows != nullptr) {
+    if constexpr (std::is_same_v<Source, TrigramSource>) {
+        const int j = item / 16, head = item % 16;
+        std::int32_t in[3];
+        long long ctx[3];
+        column_context<3>(src.hash, src.tokens, j, in);
+        cut_window<3>(src.hash, in, ctx);
+        const auto* m   = src.hash.multipliers;
+        std::uint64_t x = std::uint64_t(ctx[0]) * m[0] ^ std::uint64_t(ctx[1]) * m[1];
+        if (head >= 8) x ^= std::uint64_t(ctx[2]) * m[2];
+
+        // floor((2^64 - 1) / v) underestimates 2^64 / v by at most one.
+        // For x < 2^64 the high product is at most one below floor(x/v).
+        // The uncorrected remainder is < 2v <= 2^32, so low words suffice.
+        const unsigned q = unsigned(__umul64hi(x, src.reciprocal[head]));
+        const unsigned v = src.hash.head_vocab[head];
+        const unsigned r = unsigned(x) - q * v;
+        row              = std::int64_t(src.hash.head_offsets[head]) + (r >= v ? r - v : r);
+    } else if (src.rows != nullptr) {
         row = src.rows[item];
     } else {
+        const int j = item / src.heads, head = item - j * src.heads;
         std::int32_t in[kQwen4PleMaxNgram];
         long long ctx[kQwen4PleMaxNgram];
         column_context(src.hash, src.tokens, j, in);
@@ -310,25 +337,34 @@ void launch_gather(const RowSource& src, const Weight& table, float scale, Tenso
     const std::int64_t threads = std::int64_t(columns) * src.heads * 32;
     const unsigned blocks      = unsigned((threads + 255) / 256);
     const bool bf16            = out.dtype == DType::BF16;
-    auto go                    = [&](auto kernel) {
-        kernel<<<blocks, 256, 0, stream>>>(src, view, scale, out.data, columns);
+    auto go                    = [&]<TableFormat F>() {
+        if (bf16 && !src.rows && src.hash.ngram == 3 && src.heads == 16) {
+            TrigramSource tri{src, {}};
+            for (int h = 0; h < 16; ++h) {
+                tri.reciprocal[h] = ~std::uint64_t{0} / src.hash.head_vocab[h];
+            }
+            ple_gather_kernel<F, true, TrigramSource>
+                <<<blocks, 256, 0, stream>>>(tri, view, scale, out.data, columns);
+        } else if (bf16) {
+            ple_gather_kernel<F, true>
+                <<<blocks, 256, 0, stream>>>(src, view, scale, out.data, columns);
+        } else {
+            ple_gather_kernel<F, false>
+                <<<blocks, 256, 0, stream>>>(src, view, scale, out.data, columns);
+        }
     };
     switch (format) {
     case TableFormat::Iq4Nl:
-        bf16 ? go(ple_gather_kernel<TableFormat::Iq4Nl, true>)
-             : go(ple_gather_kernel<TableFormat::Iq4Nl, false>);
+        go.template operator()<TableFormat::Iq4Nl>();
         break;
     case TableFormat::Q5_1:
-        bf16 ? go(ple_gather_kernel<TableFormat::Q5_1, true>)
-             : go(ple_gather_kernel<TableFormat::Q5_1, false>);
+        go.template operator()<TableFormat::Q5_1>();
         break;
     case TableFormat::Q8:
-        bf16 ? go(ple_gather_kernel<TableFormat::Q8, true>)
-             : go(ple_gather_kernel<TableFormat::Q8, false>);
+        go.template operator()<TableFormat::Q8>();
         break;
     case TableFormat::Bf16:
-        bf16 ? go(ple_gather_kernel<TableFormat::Bf16, true>)
-             : go(ple_gather_kernel<TableFormat::Bf16, false>);
+        go.template operator()<TableFormat::Bf16>();
         break;
     }
     CUDA_CHECK(cudaGetLastError());

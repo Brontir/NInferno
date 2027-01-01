@@ -75,7 +75,7 @@ bool check(int h, int k, bool update, bool dual) {
 } // namespace
 
 int main() {
-    for (int h : {769, 1024, 1025, 2048, 3072, 3073, 5113, 8192}) {
+    for (int h : {769, 1024, 1025, 2048, 2049, 3071, 3072, 3073, 5113, 8192}) {
         for (int k : {1, 2, 3, 4}) {
             for (int mode = 0; mode < 4; ++mode) {
                 if (!check(h, k, mode & 1, mode & 2)) {
