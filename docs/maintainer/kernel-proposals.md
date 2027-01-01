@@ -2922,6 +2922,20 @@ Demand 5% over the best current 16/32/64 equivalent within a
 claimed group on several boards and all bytes equal including
 K padding. Reject occupancy regressions. Use actual expert banks.
 
+## Grouped IQ4_XS Down with four complete K tiles
+
+- **Seen.** Qwen3.6 35B-A3B UD-IQ4_XS has 37 full Down banks of K512. The 128-value
+  loop visits both shared buffers twice and tests K and the row on each weight load.
+- **Try.** Start the activation copy before weight decode. Unroll the four visits and keep
+  only the loader's task bound on a full grid. Retain the active-slot and paired-store checks.
+- **Prediction.** 1.06–1.20x with fewer address dependencies and a fixed drain. Larger code
+  and register pressure can cost more on other builds or at the widest tile.
+- **Measured.** The combined variant lost on SM86/89. On SM120, an independent replay with
+  the real layer 8 bank on four boards gave 1.104x geometric mean against the selected launch.
+  Against the best regrouped width and repeat, 83/92 cells clear 1.05x. Uniform random T1024
+  favors regrouping to 64 slots on all four. Keep job selection unchanged. The 64-slot variant
+  spills four bytes in each direction on CUDA 13.4.59. These are isolated operator timings.
+
 ## Store both rows of an aligned W4A8 Down lane together
 
 The first IQ4_NL permutation screen gained 2.8% on a 5080,

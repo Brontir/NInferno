@@ -37,6 +37,15 @@ template <int Columns>
 using MoeW4a8Tile = generic::W4a8Schedule<Columns, moe_w4a8_tile_rows(Columns),
                                           Columns == 64 ? 2 : 1, Columns == 32 ? 4 : 2>;
 
+// Four complete K tiles, with no row tail. Keep the same decoder and output policy.
+template <class C>
+struct MoeW4a8FourDown : C {
+    static constexpr bool kFourDown = true;
+};
+
+template <class C>
+inline constexpr bool kMoeFourDown = requires { C::kFourDown; };
+
 // The CTA's weight tile of one K tile: W4a8Weights with the MoE row map. Tile row n of a gated
 // stage is the gate (even 8-row group) or up (odd group) row of local row w4a4_local_row(n).
 template <class C, class S, int Threads, bool Gated>
@@ -66,7 +75,7 @@ struct MoeW4a8Weights {
             const int kb    = k_tile * 4 + first_block(task % kLoads);
             // A K of whole 32-value blocks only: the last tile's blocks past K stay zero (a span
             // codec is a superblock format, whose K is whole superblocks and tiles).
-            ok[i] = task < kTasks && local < a.rows && kb * 32 < a.w.k;
+            ok[i] = task < kTasks && (kMoeFourDown<C> || (local < a.rows && kb * 32 < a.w.k));
             if (ok[i]) {
                 const bool up = Gated && ((n >> 3) & 1);
                 const int wrow =
@@ -323,6 +332,11 @@ __global__ __launch_bounds__(S::kThreads) void relocated_moe_w4a8(GemmArgs a,
 #include "ops/moe/moe_w4a8_body.inc"
 }
 
+template <class C>
+struct MoeW4a8PairStore : C {
+    static constexpr bool kPairDown = true;
+};
+
 template <class C, Stage St, int Columns>
 void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, dim3 grid,
                           cudaStream_t stream) {
@@ -343,6 +357,16 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
         constexpr bool kAhead =
             kSuperblock && (!kMoePairDown<C> || (kFlavor & generic::kW4a8DecodeMid) != 0);
         auto kernel = moe_w4a8_kernel<C, S, St, kFlavor, kAhead>;
+        // The four complete visits can overlap the first activation with weight loads and
+        // discard all tail tests. Restrict this larger loop body to the measured code path.
+        if constexpr (NINFERNO_BUILD_ARCH == 120 && St == Stage::Down &&
+                      ((Columns != kJobColumns && std::is_same_v<C, generic::W4a8Iq4Xs>) ||
+                       std::is_same_v<C, MoeW4a8PairStore<generic::W4a8Iq4Xs>>)) {
+            if (!args.expert_codes && args.row_step == 1 && args.w.k == 512 && act.ld == 512 &&
+                args.rows % S::kBlockN == 0 && grid.x == unsigned(args.rows / S::kBlockN)) {
+                kernel = moe_w4a8_kernel<MoeW4a8FourDown<C>, S, St, kFlavor, kAhead>;
+            }
+        }
         if (args.expert_codes != nullptr) {
             if constexpr (Columns == kJobColumns && !kMoePairDown<C>) {
                 kernel = relocated_moe_w4a8<C, S, St, kFlavor, kSuperblock>;
@@ -368,11 +392,6 @@ void moe_w4a8_launch_tile(const GemmArgs& args, const MoeW4a8Activation& act, di
         CUDA_CHECK(cudaGetLastError());
     }
 }
-
-template <class C>
-struct MoeW4a8PairStore : C {
-    static constexpr bool kPairDown = true;
-};
 
 inline bool moe_w4a8_can_pair_down(Stage stage, const GemmArgs& a) {
     return stage == Stage::Down && a.w4a8_columns == kJobColumns && a.expert_codes == nullptr &&

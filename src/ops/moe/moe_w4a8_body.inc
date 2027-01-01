@@ -17,7 +17,9 @@ const int count  = min(S::kBlockM, a.job_begin[job] + a.job_count[job] - col0);
 if (count <= 0) return;
 [[maybe_unused]] const auto planes = moe_expert_planes<kRelocated>(a, expert);
 const std::int64_t row_base        = static_cast<std::int64_t>(expert) * a.expert_rows;
-const int k_tiles                  = act.ld / 128;
+constexpr bool kFour               = kMoeFourDown<C>;
+static_assert(!kFour || (!Ahead && !kRelocated && St == Stage::Down));
+const int k_tiles = kFour ? 4 : act.ld / 128;
 
 constexpr bool kHeld      = moe_w4a8_holds_activation<C, S>();
 constexpr bool kHoldsRows = !kHeld && kFirst && moe_w4a8_holds_rows<C, S>();
@@ -33,7 +35,7 @@ const auto load_activation = [&](int k_tile, const auto& buf) {
         moe_w4a8_load_activation<C, S, S::kThreads, kFirst>(a, act, col0, count, tid, k_tile, buf);
     }
 };
-if constexpr (kHeld) load_activation(0, Buf::at(moe_w4a8_shared, 0));
+if constexpr (kHeld || kFour) load_activation(0, Buf::at(moe_w4a8_shared, 0));
 
 MoeW4a8Weights<C, S, S::kThreads, kGated> w;
 if constexpr (kRelocated) {
@@ -48,7 +50,7 @@ if constexpr (requires { C::stage_grid(tid); }) {
 w.store(a, Buf::at(moe_w4a8_shared, 0), tid);
 if constexpr (kHeld) {
     x.store(tid, Buf::at(moe_w4a8_shared, 0));
-} else {
+} else if constexpr (!kFour) {
     load_activation(0, Buf::at(moe_w4a8_shared, 0));
 }
 cp_commit();
@@ -62,7 +64,8 @@ const int warp_n                 = warp - warp_m * S::kWarpsN;
 // The dense classic tile's schedule choices (w4a8_classic_flavor) for the same tile shape.
 constexpr int kDecodeStep = (Flavor & generic::kW4a8DecodeMid) ? 1 : 3;
 if constexpr (!Ahead) {
-#pragma unroll 1
+    constexpr int kUnroll = kFour ? 4 : 1;
+#pragma unroll(kUnroll)
     for (int k_tile = 0; k_tile < k_tiles; ++k_tile) {
         const auto cur  = Buf::at(moe_w4a8_shared, k_tile & 1);
         const auto next = Buf::at(moe_w4a8_shared, (k_tile + 1) & 1);
