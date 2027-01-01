@@ -31,8 +31,8 @@ struct GrammarVocabulary {
     // Glimmer's "<|start|>assistant to=user<|message|>", harmony's final channel): the output
     // presentation drops the one the answer begins with (chat::ReasoningMarkup::content_open).
     std::vector<std::string> content_open;
-    // The tokens the tokenizer writes a text with, control tokens' spellings as plain text. Empty: a
-    // constraint then drafts nothing (RequestConstraint::dictate).
+    // The tokens the tokenizer writes a text with, control tokens' spellings as plain text. Empty:
+    // a constraint then drafts nothing (RequestConstraint::dictate).
     std::function<std::vector<std::int32_t>(std::string_view)> encode;
     // Sampled token domain; token_bytes and special have exactly this many entries.
     std::uint32_t token_domain = 0;

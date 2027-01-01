@@ -837,8 +837,8 @@ void ProgramImpl::dictate_chain(std::uint32_t lane, std::size_t unit_row,
                                 const runtime::MaskedUnit& masks, std::uint32_t drafts) {
     SequenceState& sequence  = active_sequence(lane);
     RequestControl& request  = requests[lane];
-    const std::uint32_t room = draft_columns_room(
-        drafts, sequence.execution_frontier, std::min(capacity, entitled_places(sequence)));
+    const std::uint32_t room = draft_columns_room(drafts, sequence.execution_frontier,
+                                                  std::min(capacity, entitled_places(sequence)));
     std::array<DraftStepChoices, kMaximumRowDrafts> steps{};
     const std::uint32_t drafted = std::min(sequence.mtp_draft_count, room);
     for (std::uint32_t i = 0; i < drafted; ++i) {
@@ -892,8 +892,9 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
         request.copy_count = static_cast<std::uint32_t>(copy.tokens);
         request.copy_match = static_cast<std::uint32_t>(copy.match);
         if (speculative_backend == SpeculativeBackend::Mtp && masks.active(part.rows[row])) {
-            dictate_chain(part.lanes[row], part.rows[row], masks,
-                          std::min(launch_windows[tree].drafts, remaining > 1 ? remaining - 1 : 0U));
+            dictate_chain(
+                part.lanes[row], part.rows[row], masks,
+                std::min(launch_windows[tree].drafts, remaining > 1 ? remaining - 1 : 0U));
         }
         gain += copy_tokens(request.copy_drafts(), launch_windows[tree].drafts) -
                 copy_tokens(request.copy_drafts(), launch_windows[window].drafts);

@@ -1785,13 +1785,13 @@ void dictated_drafts_contract() {
     GrammarVocabulary words = vocabulary();
     words.encode            = [](std::string_view text) { return bytes_of(text); };
     const ConstraintCompiler compiler(words);
-    const Json schema = {{"type", "object"},
-                         {"properties",
-                          {{"company", {{"type", "string"}}},
-                           {"paid", {{"type", "boolean"}}},
-                           {"town", {{"type", "string"}}}}},
-                         {"required", {"company", "paid", "town"}},
-                         {"additionalProperties", false}};
+    const Json schema  = {{"type", "object"},
+                          {"properties",
+                           {{"company", {{"type", "string"}}},
+                            {"paid", {{"type", "boolean"}}},
+                            {"town", {{"type", "string"}}}}},
+                          {"required", {"company", "paid", "town"}},
+                          {"additionalProperties", false}};
     const auto spelled = [](std::span<const TokenId> tokens) {
         std::string out;
         for (const TokenId token : tokens) { out.push_back(static_cast<char>(token)); }

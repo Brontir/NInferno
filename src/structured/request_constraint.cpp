@@ -21,7 +21,7 @@ constexpr std::size_t kWrittenBytes = 1024;
 // The earlier places joint() tries: after a closing quote a colon, a comma or a bracket may follow.
 constexpr int kJointTries = 4;
 // Bytes of text a draft is expected to need at most, so that a chain's text is not cut short.
-constexpr std::size_t kDraftBytes = 12;
+constexpr std::size_t kDraftBytes      = 12;
 constexpr std::string_view kJointBytes = " \t\n\r:,{}[]\"";
 
 bool blank(std::string_view bytes) noexcept {
@@ -601,8 +601,9 @@ std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
             if (at == drafts.size()) { break; }
             const std::string_view bytes = view_.presented(drafts[at]);
             // The drafter's own spelling of the dictated text is the likelier one.
-            const bool agrees = forced.empty() || (!bytes.empty() && (forced.starts_with(bytes) ||
-                                                                       bytes.starts_with(forced)));
+            const bool agrees =
+                forced.empty() ||
+                (!bytes.empty() && (forced.starts_with(bytes) || bytes.starts_with(forced)));
             if (!agrees || !take(drafts[at])) { break; }
             forced.clear();
         }
@@ -625,10 +626,10 @@ std::size_t RequestConstraint::dictate(std::span<const TokenId> drafts,
         violate("grammar matcher failed while drafting");
         return 0;
     }
-    mask_host_ns_ += static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() -
-                                                             started)
-            .count());
+    mask_host_ns_ +=
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       std::chrono::steady_clock::now() - started)
+                                       .count());
     return dictated ? count : 0;
 }
 
