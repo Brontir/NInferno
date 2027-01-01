@@ -1759,9 +1759,10 @@ int check_wide_widths(const Format& f, Op op, std::int32_t out_rows, std::int32_
         }
         // The workspace full of a NaN that no activation holds, and 256 bytes more of it behind.
         const bool pairs = generic::fp4_pairs_take(generic::codec_of(weight), epilogue, out_rows);
-        const std::size_t room = pairs
-                                     ? generic::fp4_pair_workspace_bytes(k, count)
-                                     : generic::wide_workspace_bytes(k, out_rows, epilogue, count);
+        const std::size_t room = generic::wide_workspace_bytes(k, out_rows, epilogue, count);
+        if (pairs && generic::fp4_pair_workspace_bytes(k, count) > room) {
+            throw std::runtime_error("wide holds less than the FP4 pairs take");
+        }
         DeviceBuffer memory(room + 256);
         cuda_check(cudaMemset(memory.p, 0xff, memory.bytes), "mark");
         DeviceArena workspace(DeviceSpan{memory.p, room});

@@ -58,8 +58,7 @@ namespace ninferno::ops::detail::generic {
 [[nodiscard]] WideGrid wide_launch_grid(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                                         std::int32_t tokens);
 
-// What a call of `tokens` tokens takes of the workspace, in bytes: its widest pass. Not that of one
-// that fp4_pairs_take.
+// What a call of `tokens` tokens takes of the workspace, in bytes: its widest pass.
 [[nodiscard]] std::size_t wide_workspace_bytes(std::int32_t k, std::int32_t rows, Epilogue epilogue,
                                                std::int32_t tokens);
 // The most a call of `min_tokens` to `max_tokens` takes where the prefill profile gives it the tile
@@ -87,7 +86,8 @@ inline constexpr int kFp4PairGroup = 8;
     return (tokens + kFp4PairGroup - 1) / kFp4PairGroup * (2 * kFp4PairGroup);
 }
 
-// The workspace of a call of it and a pass of it.
+// What a call of it uses, never more than wide_workspace_bytes (two codes and their scales take two
+// bytes a value, as FP16 does), which is what the plans hold for it; and a pass of it.
 [[nodiscard]] std::size_t fp4_pair_workspace_bytes(std::int32_t k, std::int32_t tokens);
 void launch_fp4_pairs(Epilogue epilogue, const GemmArgs& args, WorkspaceArena* workspace,
                       cudaStream_t stream);

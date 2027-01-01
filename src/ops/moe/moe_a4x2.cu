@@ -21,7 +21,7 @@
 #include <stdexcept>
 
 #ifndef NINFERNO_WITHOUT_NVFP4
-#    include "ops/linear/nvfp4/nvfp4_a4_terms.cuh"
+#    include "ops/fp4_pairs/nvfp4_a4_terms.cuh"
 #endif
 
 namespace ninferno::ops::detail::moe {

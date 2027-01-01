@@ -17,7 +17,7 @@
 #include "ops/generic/generic_select_internal.h"
 #include "ops/generic/generic_wide.h"
 #include "ops/linear/nvfp4/nvfp4_a4_plan.h"
-#include "ops/linear/nvfp4/nvfp4_a4_terms.cuh"
+#include "ops/fp4_pairs/nvfp4_a4_terms.cuh"
 
 #include <cuda_bf16.h>
 
