@@ -1,0 +1,12 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24rmsnorm_pack_tail_kernelILi512ELi2048EEEvPK14__nv_bfloat162S4_PS2_i' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops24rmsnorm_pack_tail_kernelILi512ELi2048EEEvPK14__nv_bfloat162S4_PS2_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 1 barriers, 68 bytes smem, 380 bytes cmem[0]
+ptxas info    : Compile time = 7.259 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops22rmsnorm_pack_tail_2048EPK14__nv_bfloat162S3_PS1_i' for 'sm_89'
+ptxas info    : Function properties for _ZN8ninferno3ops22rmsnorm_pack_tail_2048EPK14__nv_bfloat162S3_PS1_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 64 bytes smem, 380 bytes cmem[0]
+ptxas info    : Compile time = 5.395 ms
+OK 2048 elements 864 exact calls
