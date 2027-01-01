@@ -2132,6 +2132,8 @@ not take at startup.
     activations for Q4_0, Q8_0, the K-quants, IQ4_NL/IQ4_XS and the IQ3 and IQ2 formats, and for
     NVFP4 where the board has no four-bit products or the checkpoint asks for 16 bits: the kernel
     that multiplies them is the faster one there (DECISIONS 135, 445, 446).
+    BF16 matrices take the same kernel in a prefill call of any length, and so do FP8 ones on RTX
+    30 and 40, from 1,024 rows on (DECISIONS 448, 449).
   - The long calls of the other GGUF block formats, and every one on RTX 20, run ggml's int8 matrix
     kernel, 512 tokens at a time. It can split each sum across SMs by how many tokens that piece
     has (stream-k).
