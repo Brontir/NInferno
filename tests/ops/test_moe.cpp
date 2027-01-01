@@ -4338,6 +4338,15 @@ int main(int argc, char** argv) {
                 c.hidden = 1024;
                 c.label += " full";
                 failures += check_iq3_block(c, 5735U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x4|a16");
+                if (fragment) {
+                    // Same K=512 weights on a row-parallel schedule instead of split K.
+                    // Two experts, both selected, fill every slot of the tile at T=8.
+                    Case short_down = c;
+                    short_down.label += " short down";
+                    failures += check_iq3_block(short_down, 5741U);
+                    failures += check_relocation(short_down, 5743U, {1, 3, 4, 8, 17},
+                                                 "rmma.m1.n1.w1x8|rmma.m1.n1.w4x1|a16");
+                }
                 c.config.activation = ops::MoeActivation::Relu2;
                 c.label += " up";
                 failures += check_iq3_block(c, 5737U, "rmma.m1.n1.w1x8|rmma.m1.n1.w1x8|a16");
