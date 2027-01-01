@@ -782,10 +782,20 @@ bool mx8_banks(const MoeWeights& w) {
            generic::codec_of(w.down) == generic::WeightCodec::Mxfp4;
 }
 
+// NVFP4 expert banks take the FP4 block-scaled MMA with the activation in two NVFP4 rows instead of
+// the int8 W4A8 where the build has it (launch_moe_a4x2): K steps of 128, a job of 64 slots.
+bool a4x2_banks(const MoeWeights& w) {
+    const auto whole = [](const Weight& b) {
+        return generic::codec_of(b) == generic::WeightCodec::Nvfp4 && b.k % 128 == 0;
+    };
+    return kNativeNvfp4 && !halves(w) && whole(w.gate_up) && whole(w.down) &&
+           w.gate_up.k == w.router.k;
+}
+
 } // namespace
 
 bool w4a8_tile_admitted(const MoeWeights& w, int columns) {
-    const bool whole = mx8_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
+    const bool whole = mx8_banks(w) || a4x2_banks(w) || w.gate_up_experts != nullptr || w.down_experts != nullptr;
     return moe_w4a8_tile(columns) && (columns == kJobColumns || !whole);
 }
 
@@ -1147,7 +1157,9 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
             // Two plain MXFP4 banks on an sm_120a build run the block-scaled MMA with MXFP8
             // activations (launch_moe_w4a8_mx) in the tier's place.
             s.kernel = MoeStageKernel::W4a8;
-            s.name   = mx8_banks(weights) ? "w4a8.mx8" : "w4a8";
+            s.name   = a4x2_banks(weights)  ? "w4a8.a4x2"
+                       : mx8_banks(weights) ? "w4a8.mx8"
+                                            : "w4a8";
         } else if (r8_schedule >= 0) {
             s.kernel   = MoeStageKernel::R8;
             s.schedule = r8_schedule;
@@ -2021,7 +2033,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, bank);
-            if (mx) {
+            if (a4x2_banks(w)) {
+                launch_moe_a4x2_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
+                launch_moe_a4x2(first, args, xq.view(), jobs, stream);
+            } else if (mx) {
                 launch_moe_mx8_quantize(x.data, g.hidden, g.hidden, t, xq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(bank), first, args, xq.view(), grid,
                                         stream)) {
@@ -2083,7 +2098,10 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
             args.w4a8_columns = p.job_columns;
             args.w4a8_ctas    = g_w4a8_ctas.load(std::memory_order_relaxed);
             set_sm_memory(args, w.down);
-            if (mx8_banks(w)) {
+            if (a4x2_banks(w)) {
+                launch_moe_a4x2_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
+                launch_moe_a4x2(Stage::Down, args, mq.view(), jobs, stream);
+            } else if (mx8_banks(w)) {
                 launch_moe_mx8_quantize(ws.mid.data, g.inter, g.inter, a, mq, stream);
                 if (!launch_moe_w4a8_mx(generic::codec_of(w.down), Stage::Down, args, mq.view(),
                                         grid, stream)) {

@@ -783,6 +783,14 @@ bool launch_moe_w4a8_ggml32(generic::WeightCodec codec, Stage stage, const GemmA
 // sm_120a family builds only; false elsewhere or for another codec.
 bool launch_moe_w4a8_mx(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
                         const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream);
+// An NVFP4 bank on the FP4 block-scaled MMA, the activation as the sum of two NVFP4 rows
+// (moe_a4x2.cu; builds with the native NVFP4 kernels, which alone may call these). The buffers are
+// the W4A8 tier's, `ld` = K in whole 128s: both rows' codes, both rows' E4M3 scales in the bytes of
+// `scales`, and the row's factor in its first `sums`.
+void launch_moe_a4x2_quantize(const void* x, int ldx, int k, int rows, const MoeW4a8Buffers& out,
+                              cudaStream_t stream);
+void launch_moe_a4x2(Stage stage, const GemmArgs& args, const MoeW4a8Activation& act, int jobs,
+                     cudaStream_t stream);
 bool launch_moe_w4a8_superblock(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
                                 const MoeW4a8Activation& act, dim3 grid, cudaStream_t stream);
 bool launch_moe_w4a8_codebook(generic::WeightCodec codec, Stage stage, const GemmArgs& args,
