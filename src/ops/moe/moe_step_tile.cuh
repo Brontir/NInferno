@@ -1,7 +1,7 @@
 #pragma once
 
 // The split-K grouped register MMA for calls of whole K steps and whole row tiles, as one kernel
-// for the expert's stages: GateUp, the Up of an expert without a gate, and Down. No warp checks for
+// for the expert's stages: GateUp, an ungated Up, each Half and Down. No warp checks for
 // the end of a row or of the tile, and the epilogue is spread over the warps. K is split and summed
 // as in moe_gemm_kernel, so the results are the same bytes.
 #include "ops/moe/moe_gemm.cuh"
@@ -40,7 +40,7 @@ constexpr bool step_tile_fits(std::int64_t k, int rows) {
 
 template <class Decoder, int W, Stage S, bool Relocated, bool Paired>
 __global__ __launch_bounds__(StepTile<W>::kThreads, 2) void step_tile_kernel(GemmArgs a) {
-    static_assert(S == Stage::GateUp || S == Stage::Up || S == Stage::Down);
+    static_assert(S == Stage::GateUp || S == Stage::Up || S == Stage::Down || S == Stage::Half);
     constexpr int kSets   = S == Stage::GateUp ? 2 : 1;
     constexpr int kRun    = Decoder::kRun;
     constexpr int kStep   = kStepValues<Decoder>;
@@ -122,6 +122,14 @@ __global__ __launch_bounds__(StepTile<W>::kThreads, 2) void step_tile_kernel(Gem
             scale = Decoder::row_scale(a.w, r);
         return v * scale + moe_bias(a, moe_bias_row<Relocated>(a, expert, r));
     };
+    // The Gate half rounds its activation to BF16. The Up half multiplies
+    // the stored value. Keep that intermediate and the original row order.
+    if constexpr (S == Stage::Half) {
+        auto* cell = static_cast<__nv_bfloat16*>(a.out_bf16) +
+                     static_cast<std::int64_t>(col0 + c) * a.ldo + local + row;
+        *cell = moe_half(a, sum(0), cell);
+        return;
+    }
     float y;
     if constexpr (S == Stage::GateUp)
         y = moe_activation(a, sum(0), sum(1));
@@ -171,6 +179,20 @@ bool launch_step_tile(Stage stage, int schedule, const GemmArgs& args, dim3 grid
             return launch_step_tile_at<Decoders, 4, Stage::Down, false>(args, grid, stream);
     }
     return false;
+}
+
+// Mixed banks gather the tokens of the same job in two launches. The
+// register tile here has one 128-value step per warp twice over.
+template <class Decoder, bool Up, bool Paired>
+bool launch_step_half(Stage stage, int schedule, const GemmArgs& a, dim3 grid,
+                      cudaStream_t stream) {
+    if (stage != Stage::Half || a.sub_tiles != 1 || a.row_step != 1 ||
+        ((a.activation & kUpHalf) != 0) != Up || a.w.k != 2 * 8 * kStepValues<Decoder> ||
+        !build_features().mma_bf16_native)
+        return false;
+    const auto t = schedule_info(schedule);
+    if (t.warps_m != 1 || t.warps_k != 8 || t.m_tiles != 1 || t.n_tiles != 1) return false;
+    return launch_step_tile_at<StepDecoder<Decoder>, 8, Stage::Half, Paired>(a, grid, stream);
 }
 
 } // namespace ninferno::ops::detail::moe
