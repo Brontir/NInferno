@@ -1055,15 +1055,21 @@ inline constexpr KvSmRate kKvSmRate[] = {
 //   Gemma 4 26B, 4070 Ti    -      0.617  0.788  0.939  0.999   (4314 ... 6994 tok/s)
 //   Gemma 4 26B, 4090       -      0.664  0.848  0.984  1.0     (8645 ... 13026)
 //   Qwen3.6 35B, 4090       0.409  0.625  0.802  0.932  1.0     (6287 ... 15389)
-// The mean below; the three within 6 % of it. kPrefillEta's MoE rows are the saturated rate's. A dense model's prefill moves under 5 % from 512 tokens on (Gemma 4 12B, Qwen3.8
-// 27B): its chunk stays the default.
+// The mean below; the three within 6 % of it. kPrefillEta's MoE rows are the rate at 128. Past it,
+// with the tiles of 128 slots (DECISIONS 421, 439), a 24K prompt over its rate at 128:
+//   tokens per expert             96      128     192     256     512
+//   Inkling 2 Mini, 5090          -       1.0     -       1.066   1.090   (14655 ... 15983)
+//   Inkling 2 Mini, 4090          -       1.0     -       1.055   1.068   (8607 ... 9195)
+//   Nemotron 3.5 30B, 5090        1.0     -       1.049   -       -       (19778 ... 20752)
+// A dense model's prefill moves under 5 % from 512 tokens on (Gemma 4 12B, Qwen3.8 27B): its chunk
+// stays the default.
 struct ChunkShare {
     double tokens_per_expert;
     double share;
 };
 
 inline constexpr ChunkShare kMoeChunkShare[] = {
-    {8, 0.409}, {16, 0.635}, {32, 0.813}, {64, 0.952}, {128, 1.0}};
+    {8, 0.409}, {16, 0.635}, {32, 0.813}, {64, 0.952}, {128, 1.0}, {256, 1.055}, {512, 1.08}};
 // The shares decide an MoE's chunk on the generation they were measured on
 // (kMoeChunkCurveGeneration, two cards: RTX 4070 Ti and 4090), on its reference card, by speed
 // alone (a chunk has no accuracy term, so the accuracy terms' cards do not hold it). Another
