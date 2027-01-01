@@ -823,7 +823,9 @@ double bank_bytes(const Weight& bank) {
 // The slots of a wide call's jobs, and the columns of its tiles, by the slots an expert has on
 // average.
 int wide_columns(double slots) {
-    return slots <= kMoeNarrowTileSlots ? kMoeNarrowColumns : slots <= kMoeMiddleTileSlots ? 32 : kJobColumns;
+    return slots <= kMoeNarrowTileSlots   ? kMoeNarrowColumns
+           : slots <= kMoeMiddleTileSlots ? 32
+                                          : kJobColumns;
 }
 
 int w4a8_columns(const MoeWeights& w, double slots) {
@@ -1171,7 +1173,9 @@ MoeStageRoutes stage_routes(const MoeWeights& weights, const MoePlan& plan) {
             // Two plain MXFP4 banks on an sm_120a build run the block-scaled MMA with MXFP8
             // activations (launch_moe_w4a8_mx) in the tier's place.
             s.kernel = MoeStageKernel::W4a8;
-            s.name   = a4x2_plan(weights, plan) ? "w4a8.a4x2" : mx8_banks(weights) ? "w4a8.mx8" : "w4a8";
+            s.name   = a4x2_plan(weights, plan) ? "w4a8.a4x2"
+                       : mx8_banks(weights)     ? "w4a8.mx8"
+                                                : "w4a8";
         } else if (r8_schedule >= 0) {
             s.kernel   = MoeStageKernel::R8;
             s.schedule = r8_schedule;

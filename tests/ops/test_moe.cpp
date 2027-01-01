@@ -502,8 +502,9 @@ struct A8Stages {
 // Whether the build runs the case's W4A8 stages on its FP4 MMA (moe.cpp a4x2_plan): not the jobs of
 // the narrowest tile, which stay on int8.
 bool fp4_banks(const Case& c, int columns = ops::detail::moe::kJobColumns) {
-    return columns != 16 && ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 && c.down == QType::NVFP4 &&
-           !c.up && c.input_pad == 0 && c.hidden % 128 == 0 && c.inter % 128 == 0;
+    return columns != 16 && ops::detail::kNativeNvfp4 && c.gate_up == QType::NVFP4 &&
+           c.down == QType::NVFP4 && !c.up && c.input_pad == 0 && c.hidden % 128 == 0 &&
+           c.inter % 128 == 0;
 }
 
 // Whether the grouped W4A8 of MXFP4 banks quantizes MXFP8 (the block-scaled MMA): by default on
