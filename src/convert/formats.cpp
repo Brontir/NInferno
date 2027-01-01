@@ -701,7 +701,8 @@ private:
     // Whether the matrix with its scales rounded to binary16 is the published one as far as a
     // product can tell: no row moves by more than 2^-12 of the matrix's own row (the root mean
     // square over its rows), less than rounding its weights to binary16 would do. Scales under
-    // binary16's normal range stand in rows with little weight. Read only for a matrix that has such scales.
+    // binary16's normal range stand in rows with little weight. Read only for a matrix that has
+    // such scales.
     bool rounding_moves_no_row() const {
         constexpr double kMost = 1.0 / 4096;
         double norm = 0.0, moved = 0.0; // squares: the matrix's, its most moved row's
