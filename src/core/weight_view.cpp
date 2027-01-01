@@ -480,6 +480,7 @@ Weight native_weight(const WeightView& view, float input_divisor) {
     out.group                = g.group_size ? dimension(g.group_size) : 0;
     out.weight_scale_divisor = region.parent->weight_scale_divisor;
     out.input_scale_divisor  = input_divisor;
+    out.peak                 = region.parent->peak;
     if (g.layout == QuantLayout::RowGroupZpOrdered) {
         out.k_order = region.parent->data + g.order_offset;
     }

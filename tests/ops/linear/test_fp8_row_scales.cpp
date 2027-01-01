@@ -10,6 +10,7 @@
 //   - the largest sums the codes can make come out exact.
 #include "core/weight.h"
 #include "core/weight_peak.h"
+#include "core/weight_view.h"
 #include "ninferno/ops/attn_input_proj.h"
 #include "ninferno/ops/gdn_input_proj.h"
 #include "ninferno/ops/linear.h"
@@ -299,6 +300,17 @@ int check(const Case& c) {
 // The largest sum of 128 codes (launch_weight_reach) against the host's, NaNs apart.
 int check_reach() {
     int failures = 0;
+    // The bound an upload finds is the one the matrix's operand carries.
+    for (const QType qtype : {kBf16Scales, kF32Scales}) {
+        const std::uint64_t shape[] = {64, 256};
+        const auto parent           = described_weight_parent(
+            weight_geometry(qtype, default_weight_layout(qtype), shape));
+        const WeightView view{{64, 256}, {WeightRegion{&parent, 0, 64 * 256}}};
+        if (weight_has_peak(parent.geometry) != (native_weight(view).peak != nullptr)) {
+            std::cerr << "a row-scaled FP8 matrix's operand loses its bound\n";
+            ++failures;
+        }
+    }
     for (const auto [rows, k] : {std::array{3, 5120}, std::array{1030, 6144}, std::array{7, 300}}) {
         std::vector<std::uint8_t> codes(static_cast<std::size_t>(rows) * k);
         for (std::size_t i = 0; i < codes.size(); ++i)
