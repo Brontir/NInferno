@@ -697,8 +697,9 @@ struct OffloadWeighed {
 };
 
 // Without --expert-offload, whether the start planned by `inputs` keeps the experts in system RAM:
-// `options` and `inputs` are then that start's. Where the card has room for the whole model beside
-// what the requests need, one plan says so; else both starts are planned at their own choice.
+// `options` and `inputs` are then that start's. The cheap questions come first: whether the offload
+// is one at all, then the room of the whole model at its least memory. Only the price needs the
+// whole model's own choice, which a start that stays whole makes anyway.
 OffloadWeighed take_offload(ServeOptions& options, const product::PlanSourceFacts& facts,
                             product::DryRunInputs& inputs, const std::string& label) {
     OffloadWeighed out;

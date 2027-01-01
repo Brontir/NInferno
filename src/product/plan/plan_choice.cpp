@@ -762,8 +762,8 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
     StartPlan out;
     out.concurrency = std::max<std::uint32_t>(inputs.options.max_concurrency, 1);
     if (const runtime::DryRunRung* const chosen = plan.chosen()) {
-        out.fits           = true;
-        out.rung           = chosen->rung;
+        out.fits = true;
+        out.rung = chosen->rung;
         out.holds_requests =
             runtime::request_need(plan.axes, runtime::kWholeModelLaneTokens).held_by(chosen->rung);
     }

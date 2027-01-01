@@ -1011,7 +1011,7 @@ void launch(Params a, int bands, cudaStream_t stream) {
         CUDA_CHECK(
             pdl::launch_dependent({dim3(S * slices / a.slices, tiles, kWarps / W), dim3(32 * W),
                                    a.slices > 1 ? sizeof(Down) : offsetof(Down, total), stream},
-                                   down_kernel<D, NT, E, W>, a));
+                                  down_kernel<D, NT, E, W>, a));
     };
     bool paired = false;
     if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
