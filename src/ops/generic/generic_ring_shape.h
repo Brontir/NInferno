@@ -181,7 +181,7 @@ static_assert(
 }
 
 // What a 16-bit tile of at most `columns` columns is for a K of at most `k`: its unit (RingTile)
-// and whether it quantizes its activation itself (ring_direct).
+// and whether it may quantize its activation itself (ring_direct).
 struct RingExactForm {
     int columns, k, rows, superblocks;
     bool direct;
@@ -193,17 +193,20 @@ inline constexpr int kRingAnyK = 1 << 30;
 // (generic_ring.cuh ExactSums).
 //   A pair of superblocks reads DRAM in longer runs, which all but Ampere's needs. Q4_K 17408x5120
 //     at 12 tokens, us, a pair and split rows: RTX 4070 Ti 113.2 and 124.1, RTX 5070 Ti 66.2 and
-//     67.5, RTX 3060 208.3 and 167.1.
+//     67.5. Ampere's take pairs to 24 columns: after a launch twelve formats there are 1 to 25 %
+//     faster on an RTX 3090 than split rows that quantize their own, and on an RTX 3060 4 to 19,
+//     but IQ3_S (+2) and a Q5_K of 4096x4096 (+10). At 32 columns they are 7 to 54 % slower, the
+//     formats of groups of 16 aside (DECISIONS 452).
 //   A tile that quantizes its activation itself saves the launch before it, 1 to 2 us, and costs
-//     its CTAs the quantization of what they multiply, for which Ampere's have no time from 13
-//     tokens. 15360x3840 at 24, itself and after a launch: RTX 3090 71.3 and 59.2, RTX 4090 43.1
-//     and 44.4, RTX 5090 25.6 and 26.5.
+//     its CTAs the quantization of what they multiply (ring_direct), for which Ampere's have no
+//     time from 9 tokens. 15360x3840 at 24, itself and after a launch: RTX 3090 71.3 and 59.2, RTX
+//     4090 43.1 and 44.4, RTX 5090 25.6 and 26.5.
 //   From 25 tokens on Ada 64 rows, whose first and last units take half as long, after a launch; at
 //     a long K 128 rows. At 32, 64 rows and 128 with a quantization of their own: 8192x3840 RTX
 //     4090 24.9 and 27.4, RTX 4070 Ti SUPER 37.6 and 40.3, RTX 4060 Ti 72.4 and 73.7;
 //     5120x17408 71.3 and 71.0, 116.9 and 110.3, 241.2 and 229.1.
 inline constexpr RingExactForm kRingExactAmpere[] = {{16, kRingAnyK, 32, 2, true},
-                                                     {24, kRingAnyK, 64, 1, true},
+                                                     {24, kRingAnyK, 32, 2, false},
                                                      {32, kRingAnyK, 64, 1, false},
                                                      {64, kRingAnyK, 128, 1, false},
                                                      {96, kRingAnyK, 128, 1, false}};
@@ -260,7 +263,9 @@ inline constexpr double kRingDirectShare = 0.9;
 //
 // A 16-bit tile is compiled to one of the two, where its form may quantize (RingExactForm) by the
 // same share of its architecture's boards: each thread has a block more for every eight columns.
-// Eight columns on Blackwell always do: a launch there is a tenth of the small calls they are.
+// The launch before it against the tile alone, the same rows, calls of 1 to 16 tokens of twelve
+// formats on five boards (DECISIONS 452), by that share: to 0.9 -5 to +12 %, past it -33 to +7.
+// Eight columns on Blackwell always do: past 0.9 the launch costs them 2 to 21 %.
 [[nodiscard]] constexpr bool ring_direct(const RingCodec& codec, const RingTile& tile,
                                          int arch = kRingBuildArch) noexcept {
     if (tile.planes == 1) return tile.columns <= kRingDirectColumns;
