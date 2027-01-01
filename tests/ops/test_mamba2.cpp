@@ -19,6 +19,7 @@
 // leave, and touches no other slot.
 
 #include "ninferno/ops/mamba2.h"
+#include "ninferno/ops/prefill_routes.h"
 
 #include "ops/op_tester.h"
 #include "core/fnv.h"
@@ -242,30 +243,43 @@ int check_case(const Case& c, std::uint32_t seed) {
         }
     }
 
-    int failures = 0;
-    const Result one = run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false);
-    std::int64_t bad = 0;
+    int failures       = 0;
     double worst = 0.0;
-    for (std::size_t i = 0; i < ref_y.size(); ++i) {
-        const double got = bf16_to_f32(one.y[i]);
-        const double err = std::fabs(got - ref_y[i]);
-        const double lim = std::ldexp(std::fabs(ref_y[i]), -8) + 1e-4 * mag_y[i] + 1e-6;
-        worst = std::max(worst, err / lim);
-        if (!(err <= lim) && bad++ < 3) {
-            std::printf("  %s: y[%zu] got %.6g ref %.6g (limit %.3g)\n", label.c_str(), i, got, ref_y[i], lim);
+    const auto compare = [&](const Result& got_all, const std::string& way) {
+        std::int64_t bad = 0;
+        worst            = 0.0;
+        for (std::size_t i = 0; i < ref_y.size(); ++i) {
+            const double got = bf16_to_f32(got_all.y[i]);
+            const double err = std::fabs(got - ref_y[i]);
+            const double lim = std::ldexp(std::fabs(ref_y[i]), -8) + 1e-4 * mag_y[i] + 1e-6;
+            worst            = std::max(worst, err / lim);
+            if (!(err <= lim) && bad++ < 3) {
+                std::printf("  %s: y[%zu] got %.6g ref %.6g (limit %.3g)\n", way.c_str(), i, got,
+                            ref_y[i], lim);
+            }
         }
-    }
-    for (std::size_t i = 0; i < ref_s.size(); ++i) {
-        const double err = std::fabs(one.states[i] - ref_s[i]);
-        const double lim = 2e-4 * std::fabs(ref_s[i]) + 1e-5;
-        if (!(err <= lim) && bad++ < 6) {
-            std::printf("  %s: state[%zu] got %.8g ref %.8g\n", label.c_str(), i, one.states[i], ref_s[i]);
+        for (std::size_t i = 0; i < ref_s.size(); ++i) {
+            const double err = std::fabs(got_all.states[i] - ref_s[i]);
+            const double lim = 2e-4 * std::fabs(ref_s[i]) + 1e-5;
+            if (!(err <= lim) && bad++ < 6) {
+                std::printf("  %s: state[%zu] got %.8g ref %.8g\n", way.c_str(), i,
+                            got_all.states[i], ref_s[i]);
+            }
         }
+        if (bad != 0) {
+            std::printf("FAIL %s: %lld values out of bounds\n", way.c_str(),
+                        static_cast<long long>(bad));
+            ++failures;
+        }
+    };
+    {
+        // A prompt's call: by chunks where the geometry and the chip have them (decision 443).
+        const ops::ScopedPrefillRoutes prefill(true);
+        compare(run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false), label + " prefill");
+        std::printf("     %s prefill (worst y error %.2f of limit)\n", label.c_str(), worst);
     }
-    if (bad != 0) {
-        std::printf("FAIL %s: %lld values out of bounds\n", label.c_str(), static_cast<long long>(bad));
-        ++failures;
-    }
+    const Result one = run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false);
+    compare(one, label);
     // The unused slot keeps its bytes (checked above against the untouched reference), the split
     // call and a second run give the same bytes.
     const Result again = run(c, xbc, dt, dt_bias, a_log, d, states0, slots, false);
@@ -463,7 +477,9 @@ int check_fold(const ops::Mamba2Geometry& g, int batch, int width, std::uint32_t
 
 // NINFERNO_MAMBA2_BENCH=T: the NemotronH scan over one row of T tokens, timed, with an FNV hash of
 // y and the final state (equal hashes across builds: equal bytes).
+// NINFERNO_MAMBA2_PREFILL: as a prompt's call.
 int bench_scan(int T) {
+    const ops::ScopedPrefillRoutes prefill(std::getenv("NINFERNO_MAMBA2_PREFILL") != nullptr);
     const ops::Mamba2Geometry g{64, 64, 8, 128, 0.001F, 0.0F};
     const int rows  = g.heads * g.head_dim + 2 * g.groups * g.state;
     const int inner = g.heads * g.head_dim;
@@ -618,6 +634,13 @@ int main() {
         for (const auto& g : geometries) {
             for (const int batch : {1, 3}) {
                 for (const int width : {1, 3, 4}) failures += check_fold(g, batch, width, seed += 10);
+            }
+        }
+        // Chunks of 32 tokens: whole ones, a short last one, rows side by side.
+        for (const int l : {32, 64, 77}) {
+            for (const int batch : {1, 3}) {
+                const ops::Mamba2Geometry g{8, 64, 2, 128, 0.001F, l == 64 ? 0.1F : 0.0F};
+                failures += check_case(Case{g, batch, l}, seed += 10);
             }
         }
         failures += check_fold(geometries[1], 3, 19, seed += 10);

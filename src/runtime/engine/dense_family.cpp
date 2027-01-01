@@ -2,13 +2,13 @@
 #include "runtime/engine/family_experts.h"
 
 #include "runtime/engine/hf_text_frontend.h"
+#include "runtime/engine/prompt_activations_note.h"
 
 #include "core/startup.h"
 #include "models/dense/model.h"
 #include "models/dense/program_family.h"
 #include "models/speculation/dflash.h"
 
-#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -27,33 +27,6 @@ public:
     std::unique_ptr<models::speculation::DFlashDrafter> drafter;
     HfTextFiles text;
 };
-
-// LoadSummary::prompt_activations.
-std::string prompt_activations_note(const models::dense::Model& model) {
-    const auto rule = model.prompt_int8();
-    if (!rule) { return {}; }
-    const std::string& family = model.config().source_model_type;
-    if (*rule == models::PromptInt8::Unmeasured) {
-        return "prompts keep the publisher's 16 bits on the attention's matrices: what 8 cost has "
-               "not been measured for " +
-               (family.empty() ? std::string("this family") : family);
-    }
-    std::string measured;
-    for (const auto& m : models::kPromptInt8Measurements) {
-        if (m.source_model_type != family) { continue; }
-        char numbers[96];
-        std::snprintf(numbers, sizeof numbers,
-                      ": mean KLD from exact %.5f for %.5f, %.0f %% less time", m.kld_8, m.kld_16,
-                      100 * m.time_saved);
-        measured += (measured.empty() ? "" : "; ") + std::string(m.board) + numbers;
-    }
-    return std::string(*rule == models::PromptInt8::Taken
-                           ? "prompts run the attention's 16-bit matrices on int8 activations, "
-                             "rounds on 16 bits (--activations exact: 16 everywhere)"
-                           : "prompts keep the publisher's 16 bits on the attention's matrices: 8 "
-                             "cost more accuracy than their time is worth") +
-           " | measured on " + family + ": " + measured;
-}
 
 } // namespace
 
@@ -146,7 +119,8 @@ FamilyLoad load_dense(const EngineOptions& options, DeviceContext& device) {
                                 std::to_string(config.vocab_size) +
                                 (config.moe ? ":moe" + std::to_string(config.moe->experts) : "");
     summary.drafter            = std::move(drafter_note);
-    summary.prompt_activations = prompt_activations_note(model);
+    summary.prompt_activations = prompt_activations_note(
+        model.prompt_int8(), model.config().source_model_type, "the attention's");
     out.model       = std::move(loaded);
     return out;
 }

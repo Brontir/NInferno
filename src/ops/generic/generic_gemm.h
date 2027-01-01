@@ -436,7 +436,8 @@ inline constexpr std::int32_t kMmqMinTokens = 5;
 [[nodiscard]] bool owned_decode_r8(const Weight& weight, LinearPolicy policy, std::int32_t tokens);
 
 // A call of 17 tokens or more (T >= kQ8PrefillA8Tokens) inside a prefill (prefill_routes_active)
-// of an NVFP4 weight that the generic W4A8 takes: its policy allows A8 and, where the build has
+// of an NVFP4 weight that the generic W4A8 takes, or from RTX 30 on the wide tile before it
+// (wide_prefill_route): its policy allows A8 and, where the build has
 // the W4A4 kernels, not A4 (nvfp4_prefill_a8_policy); without tensor mma.sync the tiled route owns
 // the call (volta_tiled_route). The native NVFP4 plans of sm_120a compute A16
 // and A4 only, so the wrappers hand such a call of a registered shape to the generic path, as
