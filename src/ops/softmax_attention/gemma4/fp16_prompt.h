@@ -47,10 +47,12 @@ constexpr double gemma4_taller_time(int arch) { return arch >= 120 ? 1.77 : 1.68
 
 // The tiles of keys and values that a CTA keeps in shared memory at once (DECISIONS 440): with one,
 // its warps meet at four barriers a tile, or eight over one-byte rows, and stand in line for the
-// tensor cores between them. Heads of 128 gain 3 % more by a third, which lets half of the warps
-// work a step late; gpt-oss's gain nothing by it. Turing has no room for two of heads of 128.
+// tensor cores between them. Heads of 128 gain 3 % more on RTX 50 by a third, which lets half of
+// the warps work a step late; gpt-oss's gain nothing by it. Three of theirs are 100 KB, and of the
+// 128 KB of an RTX 30 or 40 that leaves the reads too little: 1.3 to 2.2 times as slow.
 constexpr int gemma4_prompt_tiles(int arch, int keys, int head_dim) {
-    return arch < 80 || keys != kGemma4TallKeys ? 1 : head_dim == 128 ? 3 : 2;
+    if (arch < 80 || keys != kGemma4TallKeys) { return 1; }
+    return head_dim == 128 && arch >= 120 ? 3 : 2;
 }
 
 template <class Geo, int Arch>
