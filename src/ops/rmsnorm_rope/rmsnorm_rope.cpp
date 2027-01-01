@@ -7,7 +7,9 @@
 #include "ops/generic/route_cost_constants.h"
 #include "ops/rmsnorm_rope/launch.h"
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -26,8 +28,7 @@ constexpr std::array<std::array<std::int32_t, 2>, 2> kPairGeometries{{{32, 8}, {
 constexpr std::int32_t kMaximumBatch  = 8;
 constexpr std::int32_t kMaximumSingle = 2048;
 constexpr std::int32_t kTextHeadDim   = 256;
-// The text form has no width of its own to cap: one warp owns one head, so the only ceiling is the
-// launch grid, and even the largest supported context stays four orders of magnitude below it.
+// The largest possible grid is the short form with three heads per block.
 constexpr std::int64_t kMaximumTextGrid       = 2147483647;
 constexpr std::int32_t kMaximumTextHeadGroups = 12; // (32 + 2) heads, three per CTA
 
@@ -122,6 +123,19 @@ constexpr std::array<std::array<std::int32_t, 2>, 5> kTextGeometries{
 // The width measured on the RTX 5090, where the law has no calibration yet (see the header).
 constexpr std::int32_t kFusedTextDefaultMaximumTokens = 256;
 
+// A full Q/K input and output take 1024 bytes per head. Limit the
+// two-head variant to a quarter of reported L2, leaving room for
+// surrounding projections and other streams. Keep the existing default
+// when L2 is unknown or too small. The head counts are validated.
+std::int32_t text_default_width(std::size_t l2, int query_heads, int key_heads) {
+    constexpr std::size_t column_bytes           = 4 * kTextHeadDim; // BF16 read and write
+    constexpr std::size_t kTextPairCacheFraction = 4;
+    const int heads                              = query_heads + key_heads;
+    const std::size_t fit  = l2 / kTextPairCacheFraction / column_bytes / heads;
+    const std::size_t safe = (std::numeric_limits<int>::max() - 8) / heads;
+    return std::max(kFusedTextDefaultMaximumTokens, static_cast<int>(std::min(fit, safe)));
+}
+
 } // namespace
 
 namespace detail {
@@ -181,11 +195,14 @@ bool rmsnorm_rope_text_heads(std::int32_t query_heads, std::int32_t key_heads) {
 
 std::int32_t rmsnorm_rope_text_fused_max_tokens(const DeviceClass& device, std::int32_t query_heads,
                                                 std::int32_t key_heads) {
-    // Not calibrated: nothing to compute (this runs for every layer's call).
+    // Keep a calibrated zero authoritative. The cache bound only extends the uncalibrated case.
     static constexpr const auto& fit =
         detail::generic::route_cost::pending_fit("fused_text_excess_cycles"); // compile-time lookup
     const auto& excess = fit.value;
-    if (!excess) return kFusedTextDefaultMaximumTokens;
+    if (!excess) {
+        if (!rmsnorm_rope_text_heads(query_heads, key_heads)) return kFusedTextDefaultMaximumTokens;
+        return text_default_width(class_l2_bytes(device), query_heads, key_heads);
+    }
     // An unknown input keeps the default; a calibrated bound of 0 (T* below one token) is "never
     // fuse", not the default.
     const std::optional<std::int32_t> bound =
@@ -221,8 +238,11 @@ void rmsnorm_rope(const Tensor& positions, const Tensor& q_norm_weight, const Te
     require_tensor(k_norm_weight, DType::BF16, {kTextHeadDim, 1, 1, 1}, "text k norm weight");
     require_tensor(positions, DType::I32, {tokens, 1, 1, 1}, "text positions");
     require_text_nonoverlap(positions, q_norm_weight, k_norm_weight, q_in, k_in, q_out, k_out);
+    const bool paired =
+        tokens > kFusedTextDefaultMaximumTokens &&
+        tokens <= text_default_width(class_l2_bytes(device_class()), query_heads, key_heads);
     detail::rmsnorm_rope_text_launch(positions, q_norm_weight, k_norm_weight, q_in, k_in, q_out,
-                                     k_out, tokens, stream);
+                                     k_out, tokens, paired, stream);
 }
 
 } // namespace ninferno::ops

@@ -55,11 +55,11 @@ __global__ __launch_bounds__(kD128BlockThreads) void rmsnorm_rope_d128_kernel(
 // with coalesced loads. Standalone kernels keep the existing constant-space table.
 static __device__ __align__(128) const TextRopeFrequencies kFusedTextFrequencies = kTextRopeTable;
 
-// Text form: D=256 heads, rotary width 64, out of place. One warp owns one head; HeadsPerBlock
-// warps share a block. The Q and K heads of one token are laid out as one combined range so a
-// single grid covers both tensors and no head group is left half empty.
-template <int QHeads, int KHeads, int HeadsPerBlock>
-__global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_kernel(
+// A short row gives each warp one head. On wider rows a warp shares
+// its coefficients and gain reads across two adjacent heads. All supported
+// query and key counts are even, so a pair cannot cross either boundary.
+template <int QHeads, int KHeads, int Warps, int PerWarp = 1>
+__global__ __launch_bounds__(Warps * 32) void rmsnorm_rope_d256_text_kernel(
     const std::int32_t* __restrict__ positions, const __nv_bfloat162* __restrict__ q_norm,
     const __nv_bfloat162* __restrict__ k_norm, const __nv_bfloat162* __restrict__ q_in,
     const __nv_bfloat162* __restrict__ k_in, __nv_bfloat162* __restrict__ q_out,
@@ -67,15 +67,28 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
     constexpr int kPairs    = 128;
     constexpr int kHalfPair = 16;
     constexpr int kCombined = QHeads + KHeads;
-    constexpr int kGroups   = (kCombined + HeadsPerBlock - 1) / HeadsPerBlock;
-
-    const int token = static_cast<int>(blockIdx.x) / kGroups;
-    if (token >= tokens) { return; }
-    const int group    = static_cast<int>(blockIdx.x) % kGroups;
-    const int lane     = static_cast<int>(threadIdx.x) & 31;
-    const int warp     = static_cast<int>(threadIdx.x) >> 5;
-    const int combined = group * HeadsPerBlock + warp;
-    if (combined >= kCombined) { return; }
+    static_assert(PerWarp == 1 || PerWarp == 2);
+    static_assert(QHeads % PerWarp == 0 && KHeads % PerWarp == 0);
+    int token, combined, lane;
+    if constexpr (PerWarp == 1) {
+        constexpr int kGroups = (kCombined + Warps - 1) / Warps;
+        token                 = static_cast<int>(blockIdx.x) / kGroups;
+        if (token >= tokens) { return; }
+        const int group = static_cast<int>(blockIdx.x) % kGroups;
+        lane            = static_cast<int>(threadIdx.x) & 31;
+        const int warp  = static_cast<int>(threadIdx.x) >> 5;
+        combined        = group * Warps + warp;
+        if (combined >= kCombined) { return; }
+    } else {
+        // Flatten consecutive tokens so a partial group wastes at most three
+        // warps across the entire grid. The working-set guard bounds stripe.
+        lane             = static_cast<int>(threadIdx.x) & 31;
+        const int warp   = static_cast<int>(threadIdx.x) >> 5;
+        const int stripe = (blockIdx.x * Warps + warp) * PerWarp;
+        token            = stripe / kCombined;
+        combined         = stripe % kCombined;
+        if (token >= tokens) return;
+    }
 
     const bool query                          = combined < QHeads;
     const int head                            = query ? combined : combined - QHeads;
@@ -85,9 +98,15 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
     __nv_bfloat162* __restrict__ output       = query ? q_out : k_out;
 
     const std::int64_t base = (static_cast<std::int64_t>(token) * heads + head) * kPairs;
-    const auto normalized   = detail::rmsnorm_rope_d256_normalize(input, weight, base, lane);
+    __nv_bfloat162 first[PerWarp];
 #pragma unroll
-    for (int k = 1; k < 4; ++k) { output[base + lane + k * 32] = normalized.pair[k]; }
+    for (int h = 0; h < PerWarp; ++h) {
+        const auto normalized =
+            detail::rmsnorm_rope_d256_normalize(input, weight, base + h * kPairs, lane);
+        first[h] = normalized.pair[0];
+#pragma unroll
+        for (int k = 1; k < 4; ++k) output[base + lane + h * kPairs + k * 32] = normalized.pair[k];
+    }
 
     // Lanes l and l+16 rotate the same two channel pairs. Each computes one angle, then
     // sends its coefficients to the other.
@@ -98,9 +117,11 @@ __global__ __launch_bounds__(HeadsPerBlock * 32) void rmsnorm_rope_d256_text_ker
     sincosf(static_cast<float>(positions[token]) * frequency, &s, &c);
     const float other_s = __shfl_xor_sync(kFullWarpMask, s, kHalfPair);
     const float other_c = __shfl_xor_sync(kFullWarpMask, c, kHalfPair);
-    output[base + lane] =
-        detail::rmsnorm_rope_d256_rotate(normalized.pair[0], low ? c : other_c, low ? other_c : c,
-                                         low ? s : other_s, low ? other_s : s, lane);
+#pragma unroll
+    for (int h = 0; h < PerWarp; ++h)
+        output[base + lane + h * kPairs] =
+            detail::rmsnorm_rope_d256_rotate(first[h], low ? c : other_c, low ? other_c : c,
+                                             low ? s : other_s, low ? other_s : s, lane);
 }
 
 } // namespace ninferno::ops
