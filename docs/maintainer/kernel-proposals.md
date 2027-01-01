@@ -10547,3 +10547,14 @@ an RTX 4070 Ti SUPER and an RTX 5070 Ti.
 - **Measured.** 1.96 ms; RTX 3090 2.24 to 1.25. With block multipliers 2 to 30 % faster on an RTX 4060
   Ti than the E4M3 tile and with 16-bit activations; on an RTX 5070 Ti the E4M3 tile stays ahead by 15
   to 47 % from 1,024 tokens on, and keeps its calls. Decision 449.
+
+## Gather across chunks in a short single-query depth mix
+
+- **Seen.** With nine chunks per token, every output block read 60 floats per chunk even when
+  only the squares and the dot products for two to six states were live.
+- **Idea.** Pack these two groups. Let one warp read multiple chunks per instruction, then
+  recover the same order of FP32 additions with shuffles while the block reads the states.
+- **Prediction.** More than 5% against the two existing ways of evaluating short mixes.
+- **Measured.** Across seven runs on five boards, 315/315 direct cases cleared 5% over the
+  faster control, with a 1.155x geometric mean. Including RMS the mean was 1.106x.
+  Combining the two kernels of the tail instead had cost 2.5% in an earlier screen.

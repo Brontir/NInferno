@@ -67,6 +67,24 @@ int depth_mix_case(int hidden, int tokens, int count, int queries, std::uint32_t
     ops::inkling2_depth_mix(in, q, hidden, tokens, out, scratch_t, nullptr);
     cuda_synchronize();
     int failures = 0;
+    // A second query forces the ordinary pitch and the original output kernel.
+    // The first query must retain every BF16 bit, including its rounding points.
+    if (queries == 1 && tokens <= 17) {
+        const auto n = static_cast<std::size_t>(hidden) * tokens;
+        auto pair    = query;
+        pair.insert(pair.end(), query.begin(), query.end());
+        auto dq = to_device_f32(pair);
+        DeviceBuffer ref(2 * n), other(2 * n);
+        ops::Inkling2MixOutputs both;
+        both.count   = 2;
+        both.data[0] = ref.p;
+        both.data[1] = other.p;
+        ops::inkling2_depth_mix(in, Tensor(dq.p, DType::FP32, {hidden, 2}), hidden, tokens, both,
+                                scratch_t, nullptr);
+        cuda_synchronize();
+        failures += verify_exact("inkling2_depth_short", from_device<std::uint16_t>(ref.p, n),
+                                 from_device<std::uint16_t>(out.data[0], n));
+    }
     for (int r = 0; r < queries; ++r) {
         std::vector<double> expected(std::size_t(hidden) * tokens);
         for (int t = 0; t < tokens; ++t) {
@@ -816,6 +834,12 @@ int main() {
     failures += depth_mix_case(2312, 4, 6, 1, 12u);
     failures += depth_mix_case(2304, 6, 7, 1, 13u);
     failures += depth_mix_case(2304, 3, 5, 3, 21u);
+    failures += depth_mix_case(2304, 3, 2, 1, 101u);
+    failures += depth_mix_case(2304, 4, 3, 1, 102u);
+    failures += depth_mix_case(2304, 8, 4, 1, 103u);
+    failures += depth_mix_case(2304, 13, 5, 1, 104u);
+    failures += depth_mix_case(2304, 16, 6, 1, 105u);
+    failures += depth_mix_case(2304, 17, 4, 1, 106u);
     failures += depth_mix_case(2304, 2, 12, 4, 31u);
     failures += depth_mix_case(1032, 9, 2, 2, 32u);
     failures += depth_mix_case(2304, 8, 3, 4, 33u);

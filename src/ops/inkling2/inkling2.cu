@@ -78,6 +78,86 @@ struct MixParams {
 constexpr int kMixThreads = 256;
 constexpr int kMixSums    = kInkling2MaxMixStates * (kInkling2MaxMixQueries + 1);
 
+// One query, nine 256-channel chunks. Stage the two live sums of each
+// chunk consecutively. Fold the eight warp contributions in warp order.
+template <int Live>
+__global__ void depth_short_sums(MixParams p, float* part) {
+    __shared__ float halves[8][2 * Live];
+    constexpr int Chunks = 9;
+    const int tid = threadIdx.x, h = blockIdx.x * kMixThreads + tid;
+    const int t = blockIdx.y, lane = tid % 32, warp = tid / 32;
+    const float q = p.query[h];
+    float x[Live];
+#pragma unroll
+    for (int s = 0; s < Live; ++s) {
+        x[s] = s < p.count ? bf(p.states[s], t * p.hidden + h) : 0.0F;
+    }
+#pragma unroll
+    for (int s = 0; s < Live; ++s) {
+        const float sq = warp_sum(x[s] * x[s]), dot = warp_sum(x[s] * q);
+        if (lane == 0) {
+            halves[warp][s]        = sq;
+            halves[warp][Live + s] = dot;
+        }
+    }
+    __syncthreads();
+    if (tid < 2 * Live) {
+        float v = 0.0F;
+#pragma unroll
+        for (int w = 0; w < 8; ++w) v += halves[w][tid];
+        part[(t * Chunks + blockIdx.x) * 2 * Live + tid] = v;
+    }
+}
+
+// One warp gathers two, four or eight chunks per iteration. A packet holds
+// squares then dots, each padded to N lanes. The shuffle reconstructs
+// each state's original sequence of nine additions.
+template <int Live>
+__global__ void depth_short_out(MixParams p, const float* part) {
+    constexpr int Chunks = 9, Pitch = 2 * Live, Stride = Live;
+    constexpr int N = Live == 6 ? 8 : Live, Steps = 32 / (2 * N);
+    constexpr int Groups = (Chunks + Steps - 1) / Steps;
+    __shared__ float factor[Live];
+    const int t = blockIdx.y, tid = threadIdx.x;
+    const int row = t * p.hidden + blockIdx.x * kMixThreads + tid;
+    float x[Live];
+#pragma unroll
+    for (int s = 0; s < Live; ++s) x[s] = s < p.count ? bf(p.states[s], row) : 0.0F;
+    if (tid < 32) {
+        const float* src = part + t * Chunks * Pitch;
+        const int slot   = tid % (2 * N);
+        const int off    = slot % N + (slot >= N ? Stride : 0);
+        float v[Groups];
+#pragma unroll
+        for (int i = 0; i < Groups; ++i) {
+            const int c = i * Steps + tid / (2 * N);
+            v[i]        = c < Chunks && slot % N < Live ? src[c * Pitch + off] : 0.0F;
+        }
+        float sum = 0.0F;
+#pragma unroll
+        for (int i = 0; i < Chunks; ++i) {
+            sum += __shfl_sync(0xffffffffU, v[i / Steps], slot + (i % Steps) * (2 * N));
+        }
+        const float dot   = __shfl_sync(0xffffffffU, sum, (tid + N) & 31);
+        const float inv   = tid < p.count ? rsqrtf(sum / p.hidden + 1e-6F) : 0.0F;
+        const float score = tid < p.count ? dot * inv * rsqrtf(float(p.hidden)) : -INFINITY;
+        float m           = score;
+#pragma unroll
+        for (int off = (Live == 2 ? 1 : Live == 4 ? 2 : 4); off; off >>= 1)
+            m = fmaxf(m, __shfl_xor_sync(0xffffffffU, m, off));
+        const float e = tid < p.count ? expf(score - m) : 0.0F;
+        float z       = 0.0F;
+#pragma unroll
+        for (int s = 0; s < Live; ++s) z += __shfl_sync(0xffffffffU, e, s);
+        if (tid < Live) factor[tid] = tid < p.count ? e / z * inv : 0.0F;
+    }
+    __syncthreads();
+    float a = 0.0F;
+#pragma unroll
+    for (int s = 0; s < Live; ++s) a += factor[s] * x[s];
+    p.out[0][row] = __float2bfloat16(__fadd_rn(a, 0.0F));
+}
+
 // A warp reduces one 256-channel partial at a time. Use the same XOR
 // trees and the same order within and between chunks as the two-stage mix.
 template <int S, int Block>
@@ -1109,6 +1189,15 @@ void inkling2_depth_mix(const Inkling2MixStates& states, const Tensor& query, st
     }
     // Only the live state count changes. Scratch rows always hold all 60 totals.
     auto launch = [&]<int Live>() {
+        if constexpr (Live <= 6) {
+            if (p.queries == 1 && hidden == 9 * kMixThreads && tokens <= 16) {
+                depth_short_sums<Live><<<grid, kMixThreads, 0, stream>>>(p, part);
+                CUDA_CHECK(cudaGetLastError());
+                depth_short_out<Live><<<grid, kMixThreads, 0, stream>>>(p, part);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
         if (p.queries == 1) {
             depth_mix_sums_kernel<Live, 1><<<grid, kMixThreads, 0, stream>>>(p, part);
         } else {
