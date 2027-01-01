@@ -78,7 +78,8 @@ void launch_wide(WeightCodec codec, Epilogue epilogue, const GemmArgs& args,
         const GemmArgs pass =
             token_slice(args, first, std::min(kWidePassTokens, args.tokens - first));
 #ifndef NINFERNO_WITHOUT_NVFP4
-        if (codec == WeightCodec::Nvfp4) {
+        if (codec == WeightCodec::Nvfp4 &&
+            (epilogue == Epilogue::SwiGlu ? 2 : 1) * args.rows >= kFp4PairRows) {
             launch_fp4_pairs(epilogue, pass, workspace, stream);
             if (kernel_describe_target() != nullptr) return;
             continue;
