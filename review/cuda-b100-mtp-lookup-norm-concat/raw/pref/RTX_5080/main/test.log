@@ -1,0 +1,111 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.112.07, P1, 2872 MHz, 41, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_norm_pre_kernelILNS0_14EmbeddingCodecE1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_norm_pre_kernelILNS0_14EmbeddingCodecE1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 13.485 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24embed_norm_concat_kernelILNS0_14EmbeddingCodecE1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops24embed_norm_concat_kernelILNS0_14EmbeddingCodecE1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 12.480 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_gather_quartetsILb0EEEvPKiPKhS5_S5_P13__nv_bfloat16ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_gather_quartetsILb0EEEvPKiPKhS5_S5_P13__nv_bfloat16ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 1.886 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_norm_pre_kernelILNS0_14EmbeddingCodecE0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_norm_pre_kernelILNS0_14EmbeddingCodecE0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 13.628 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24embed_norm_concat_kernelILNS0_14EmbeddingCodecE0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops24embed_norm_concat_kernelILNS0_14EmbeddingCodecE0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 13.318 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_gather_quartetsILb1EEEvPKiPKhS5_S5_P13__nv_bfloat16ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_gather_quartetsILb1EEEvPKiPKhS5_S5_P13__nv_bfloat16ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 2.199 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_norm_pre_kernelILNS0_14EmbeddingCodecE3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_norm_pre_kernelILNS0_14EmbeddingCodecE3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 10.648 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24embed_norm_concat_kernelILNS0_14EmbeddingCodecE3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops24embed_norm_concat_kernelILNS0_14EmbeddingCodecE3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 10.480 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24rmsnorm_transform_kernelILNS0_1ME0ELi256ELi6ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_S5_PS3_S6_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops24rmsnorm_transform_kernelILNS0_1ME0ELi256ELi6ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_S5_PS3_S6_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 9.998 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops34embed_gather_q8_packed_5120_kernelILi10ELi128ELb1EEEvPKiPKhS5_P13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops34embed_gather_q8_packed_5120_kernelILi10ELi128ELb1EEEvPKiPKhS5_P13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 1.384 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26embed_gather_dense_vectorsEPKiPK5uint4PS3_i' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops26embed_gather_dense_vectorsEPKiPK5uint4PS3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 1.169 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops31embed_gather_q8_row_2048_kernelEPKiPKhS4_P13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops31embed_gather_q8_row_2048_kernelEPKiPKhS4_P13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 1.573 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35embed_gather_q8_grouped_2048_kernelEPKiPKhS4_P13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35embed_gather_q8_grouped_2048_kernelEPKiPKhS4_P13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 1.517 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops22embed_gather_q8_kernelEPKiPKhS4_P13__nv_bfloat16iii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops22embed_gather_q8_kernelEPKiPKhS4_P13__nv_bfloat16iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers
+ptxas info    : Compile time = 14.921 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops30embed_gather_q6_grouped_kernelEPKiPKhS4_S4_P13__nv_bfloat16ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops30embed_gather_q6_grouped_kernelEPKiPKhS4_S4_P13__nv_bfloat16ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers
+ptxas info    : Compile time = 2.942 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops22embed_gather_q6_kernelEPKiPKhS4_S4_P13__nv_bfloat16iii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops22embed_gather_q6_kernelEPKiPKhS4_S4_P13__nv_bfloat16iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 12.895 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25embed_gather_dense_kernelEPKiPK13__nv_bfloat16PS3_ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25embed_gather_dense_kernelEPKiPK13__nv_bfloat16PS3_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 13.776 ms
+ptxas info    : Compiling entry function '_Z8warm_idsPKiPji' for 'sm_120a'
+ptxas info    : Function properties for _Z8warm_idsPKiPji
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers
+ptxas info    : Compile time = 0.674 ms
+OK 16 codec 2304 width 84 exact checks
+OK 6 codec 2304 width 84 exact checks
+OK 8 codec 2304 width 84 exact checks
+OK 16 codec 2560 width 84 exact checks
+OK 6 codec 2560 width 84 exact checks
+OK 8 codec 2560 width 84 exact checks
+OK 16 codec 2688 width 84 exact checks
+OK 6 codec 2688 width 84 exact checks
+OK 8 codec 2688 width 84 exact checks
+OK 16 codec 3072 width 84 exact checks
+OK 6 codec 3072 width 84 exact checks
+OK 8 codec 3072 width 84 exact checks

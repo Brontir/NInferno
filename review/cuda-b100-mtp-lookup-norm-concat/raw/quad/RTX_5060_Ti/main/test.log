@@ -1,0 +1,261 @@
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5060 Ti, 595.91.07, P1, 2392 MHz, 41, 180.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 10272 bytes smem
+ptxas info    : Compile time = 37.174 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 48.877 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 49.419 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 54 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 34.044 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 41 registers, used 1 barriers, 10276 bytes smem
+ptxas info    : Compile time = 37.115 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 34.884 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 10272 bytes smem
+ptxas info    : Compile time = 39.675 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 57.250 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 56.751 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 46.787 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 41 registers, used 1 barriers, 10276 bytes smem
+ptxas info    : Compile time = 39.162 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 48.173 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 10272 bytes smem
+ptxas info    : Compile time = 30.251 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 62 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 36.333 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 61 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 36.152 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 25.667 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 41 registers, used 1 barriers, 10276 bytes smem
+ptxas info    : Compile time = 31.113 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi10ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 26.327 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24rmsnorm_transform_kernelILNS0_1ME0ELi256ELi10ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_S5_PS3_S6_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops24rmsnorm_transform_kernelILNS0_1ME0ELi256ELi10ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_S5_PS3_S6_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 24.031 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 25.734 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 48 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 32.997 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE1ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 32.809 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 23.454 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 6180 bytes smem
+ptxas info    : Compile time = 26.314 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE1ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 25.176 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_gather_quartetsILb0EEEvPKiPKhS5_S5_P13__nv_bfloat16ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_gather_quartetsILb0EEEvPKiPKhS5_S5_P13__nv_bfloat16ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 3.514 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 27.686 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 51 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 37.307 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE0ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 50 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 36.681 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 32.060 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 6180 bytes smem
+ptxas info    : Compile time = 28.437 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE0ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 32.682 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops21embed_gather_quartetsILb1EEEvPKiPKhS5_S5_P13__nv_bfloat16ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops21embed_gather_quartetsILb1EEEvPKiPKhS5_S5_P13__nv_bfloat16ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 4.113 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi3EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 6176 bytes smem
+ptxas info    : Compile time = 22.508 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 43 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 26.998 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops9join_quadILNS0_14EmbeddingCodecE3ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 50 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 25.158 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi2EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 37 registers, used 1 barriers, 32 bytes smem
+ptxas info    : Compile time = 19.401 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi1EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 6180 bytes smem
+ptxas info    : Compile time = 23.261 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops11join_lookupILNS0_14EmbeddingCodecE3ELi6ELi0EEEvPKiPKhS6_S6_PK14__nv_bfloat162S9_S9_PS7_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 20.067 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops24rmsnorm_transform_kernelILNS0_1ME0ELi256ELi6ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_S5_PS3_S6_if' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops24rmsnorm_transform_kernelILNS0_1ME0ELi256ELi6ELb0ELb1EEEvPK14__nv_bfloat162S5_S5_S5_PS3_S6_if
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 36 bytes smem
+ptxas info    : Compile time = 18.710 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops34embed_gather_q8_packed_5120_kernelILi10ELi128ELb1EEEvPKiPKhS5_P13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops34embed_gather_q8_packed_5120_kernelILi10ELi128ELb1EEEvPKiPKhS5_P13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers
+ptxas info    : Compile time = 2.613 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops26embed_gather_dense_vectorsEPKiPK5uint4PS3_i' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops26embed_gather_dense_vectorsEPKiPK5uint4PS3_i
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 16 registers, used 0 barriers
+ptxas info    : Compile time = 2.188 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops31embed_gather_q8_row_2048_kernelEPKiPKhS4_P13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops31embed_gather_q8_row_2048_kernelEPKiPKhS4_P13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, used 0 barriers
+ptxas info    : Compile time = 2.972 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops35embed_gather_q8_grouped_2048_kernelEPKiPKhS4_P13__nv_bfloat16' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops35embed_gather_q8_grouped_2048_kernelEPKiPKhS4_P13__nv_bfloat16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 2.861 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops22embed_gather_q8_kernelEPKiPKhS4_P13__nv_bfloat16iii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops22embed_gather_q8_kernelEPKiPKhS4_P13__nv_bfloat16iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 0 barriers
+ptxas info    : Compile time = 28.033 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops30embed_gather_q6_grouped_kernelEPKiPKhS4_S4_P13__nv_bfloat16ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops30embed_gather_q6_grouped_kernelEPKiPKhS4_S4_P13__nv_bfloat16ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers
+ptxas info    : Compile time = 5.531 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops22embed_gather_q6_kernelEPKiPKhS4_S4_P13__nv_bfloat16iii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops22embed_gather_q6_kernelEPKiPKhS4_S4_P13__nv_bfloat16iii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 23.815 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops25embed_gather_dense_kernelEPKiPK13__nv_bfloat16PS3_ii' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops25embed_gather_dense_kernelEPKiPK13__nv_bfloat16PS3_ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 0 barriers
+ptxas info    : Compile time = 25.674 ms
+OK 16 codec 2304 width 84 exact checks
+OK 6 codec 2304 width 84 exact checks
+OK 8 codec 2304 width 84 exact checks
+OK 16 codec 2688 width 84 exact checks
+OK 6 codec 2688 width 84 exact checks
+OK 8 codec 2688 width 84 exact checks
+OK 16 codec 3072 width 84 exact checks
+OK 6 codec 3072 width 84 exact checks
+OK 8 codec 3072 width 84 exact checks
+OK 16 codec 5120 width 84 exact checks
+OK 6 codec 5120 width 84 exact checks
+OK 8 codec 5120 width 84 exact checks
