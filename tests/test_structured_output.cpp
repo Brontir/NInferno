@@ -1782,8 +1782,8 @@ void deep_definitions_contract() {
 }
 
 // A mask kept from an earlier place (TokenMaskMemo of the bundled xgrammar) is the one that place
-// would compute: at every step of a second walk, by another request, each token of the vocabulary is
-// in the mask exactly where the matcher accepts it.
+// would compute: at every step of a second walk, by another request, each token of the vocabulary
+// is in the mask exactly where the matcher accepts it.
 void kept_masks_contract() {
     const ConstraintCompiler compiler(vocabulary());
     const Json any  = {{"type", "object"}};
@@ -1802,10 +1802,12 @@ void kept_masks_contract() {
     regex.kind       = OutputConstraintKind::Regex;
     regex.definition = "(ab?|c[0-9]{2,3}){1,6}";
     const std::vector<std::pair<OutputConstraintSpec, std::string>> cases = {
-        {schema_spec(any, false), R"({"a": {"b": [1, {"b": "x"}, [[true]]], "a": {}}, "b": -1.5e3})"},
+        {schema_spec(any, false),
+         R"({"a": {"b": [1, {"b": "x"}, [[true]]], "a": {}}, "b": -1.5e3})"},
         {schema_spec(any), R"({"a":{"b":[1,{"b":"x"},[[true]]],"a":{}},"b":"\n"})"},
         {schema_spec(tree), R"({"v":1,"c":[{"v":2,"c":[]},{"v":3,"c":[{"v":4,"c":[]}]}]})"},
-        {schema_spec(rows), R"({"r":[{"a":"xy","b":1},{"a":"wxyz","b":null,"o":{"k":[]}},{"a":"","b":2}]})"},
+        {schema_spec(rows),
+         R"({"r":[{"a":"xy","b":1},{"a":"wxyz","b":null,"o":{"k":[]}},{"a":"","b":2}]})"},
         {choice, "abab"},
         {regex, "abc12ac345ab"}};
     for (const auto& [spec, text] : cases) {
