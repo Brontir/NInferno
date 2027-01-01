@@ -52,6 +52,14 @@ inline bool fp8_query_covers_tiles(QType qtype, std::int32_t columns) {
            query_covers_prefill_tiles(qtype, columns);
 }
 
+// Nor a prompt's call of an NVFP4 matrix read as two FP4 rows (ops/fp4_pairs): it holds the wide
+// tile's planes and uses less.
+inline bool query_covers_fp4_pairs(QType qtype, std::int32_t rows) {
+    return qtype == QType::NVFP4 &&
+           ops::detail::generic::fp4_pairs_take(ops::detail::generic::WeightCodec::Nvfp4,
+                                                ops::detail::generic::Epilogue::Store, rows);
+}
+
 // Under the invariant route profile (--activations exact) a query covers every narrower call as
 // well: the last pass of a wide one may be of any width.
 inline bool workspace_query_holds(std::size_t peak, std::size_t query, bool covers_more) {

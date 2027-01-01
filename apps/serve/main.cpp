@@ -474,6 +474,18 @@ int run(int argc, char** argv) {
             ninferno::product::refuse_unrun_spec_at_start(options.artifact_path,
                                                           options.speculative);
         }
+        // What a refusal for the card's memory adds: the same request with the experts in system
+        // RAM, its axes chosen for that.
+        const auto offload_advice = [asked = options] {
+            ninferno::serve::ServeOptions of_artifact = asked;
+            of_artifact.model_source                  = asked.artifact_path;
+            return ninferno::serve::offload_advice(std::move(of_artifact));
+        };
+        const auto advised = [&](const ninferno::CapacityError& refused) {
+            const std::string advice = offload_advice();
+            return ninferno::CapacityError(refused.what() +
+                                           (advice.empty() ? advice : " " + advice + "."));
+        };
         // The axes the user left to the engine (--kv-dtype auto, no --activations, no
         // --state-dtype): the configuration choice for this artifact on this GPU
         // (product/choice/choice.h through serve/plan_offline.h).
@@ -505,13 +517,21 @@ int run(int argc, char** argv) {
         // --plan: the plan ladder and the rung the free memory picks now, on stdout; nothing is
         // bound or served.
         if (options.plan_only) {
-            const ninferno::serve::ServePlan plan =
-                ninferno::serve::GenerationService::plan(options);
+            ninferno::serve::ServePlan plan;
+            try {
+                plan = ninferno::serve::GenerationService::plan(options);
+            } catch (const ninferno::CapacityError& refused) { throw advised(refused); }
+            const bool fits = plan.plan.rung != 0 || (plan.plain && plan.plain->rung != 0);
+            if (!fits) {
+                if (std::string advice = offload_advice(); !advice.empty()) {
+                    plan.plan.advice.push_back(std::move(advice));
+                }
+            }
             std::cout << (options.plan_json
                               ? ninferno::serve::render_plan_json(plan) + '\n'
                               : ninferno::serve::render_plan_text(plan, options.max_concurrency));
             std::cout.flush();
-            return plan.plan.rung != 0 || (plan.plain && plan.plain->rung != 0) ? 0 : 2;
+            return fits ? 0 : 2;
         }
 
         ninferno::serve::HttpServer server(options, logger);
@@ -520,7 +540,11 @@ int run(int argc, char** argv) {
             return 1;
         }
 
-        ninferno::serve::GenerationService service(options, startup_log.observer());
+        std::optional<ninferno::serve::GenerationService> started;
+        try {
+            started.emplace(options, startup_log.observer());
+        } catch (const ninferno::CapacityError& refused) { throw advised(refused); }
+        ninferno::serve::GenerationService& service = *started;
         directories.reset();
         startup_log.engine_ready(service.load_summary());
         operational_log.engine_capacity(service);

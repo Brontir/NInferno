@@ -7,8 +7,9 @@ namespace ninferno::ops::detail::moe {
 // The gate and up of a prompt for the i-quant banks that take the register MMA even in the fast
 // profile: both (Sets 2), or one of two banks in different formats (Sets 1, Stage::Half). Keep the
 // planner's jobs, splitting a 64-slot job across two CTAs. A warp holds 32 FP32 accumulators at
-// most and only one K visit. Three CTAs per SM avoid the spill cost of a fourth on long prompts.
-template <class Decoder, int Sets, int Parts>
+// most. Keep three CTAs per SM. A joined bank can opt into both visits to a superblock
+// and a valid activation address for every column.
+template <class Decoder, int Sets, int Parts, bool Fill>
 __global__ __launch_bounds__(128, 3) void iq_prompt_up(GemmArgs a) {
     static_assert((Sets == 1 || Sets == 2) && (Parts == 1 || Parts == 2));
     static_assert(Decoder::kRun == 32);
@@ -26,9 +27,21 @@ __global__ __launch_bounds__(128, 3) void iq_prompt_up(GemmArgs a) {
 #pragma unroll
     for (int n = 0; n < 4; ++n) {
         const int c = 8 * n + group;
-        cols[n]     = c < count ? static_cast<const __nv_bfloat16*>(a.x) +
-                                  static_cast<std::int64_t>(a.packed_token[col0 + c]) * a.ldx
+        if constexpr (Fill) {
+            // A nonempty job can use its last token for unused columns. MMA never
+            // mixes columns, and the store below still tests the true slot count.
+            const int token = a.packed_token[col0 + min(c, count - 1)];
+            cols[n] =
+                static_cast<const __nv_bfloat16*>(a.x) + static_cast<std::int64_t>(token) * a.ldx;
+#ifdef __CUDA_ARCH__
+            // This is an ordinary activation pointer, never load_act's zero sentinel.
+            __builtin_assume(cols[n] != nullptr);
+#endif
+        } else {
+            cols[n] = c < count ? static_cast<const __nv_bfloat16*>(a.x) +
+                                      static_cast<std::int64_t>(a.packed_token[col0 + c]) * a.ldx
                                 : nullptr;
+        }
     }
     Decoder::stage();
     __syncthreads();
@@ -36,7 +49,9 @@ __global__ __launch_bounds__(128, 3) void iq_prompt_up(GemmArgs a) {
     // Each 256-value superblock consists of two complete 128-value
     // visits. Keep every 16-value group in its original FP32 order.
     float acc[Sets][1][4][4]{};
-#pragma unroll 1
+    // With filled columns, unroll both visits to reuse the superblock addresses.
+    constexpr int visits = Fill ? 2 : 1;
+#pragma unroll visits
     for (int k = 0; k < a.w.k; k += 128) {
         typename Decoder::Run rows[Sets][1][2];
 #pragma unroll
@@ -70,7 +85,7 @@ __global__ __launch_bounds__(128, 3) void iq_prompt_up(GemmArgs a) {
     }
 }
 
-template <class Decoder>
+template <class Decoder, class FilledDecoder = void>
 bool launch_iq_prompt_up(Stage stage, int schedule, const GemmArgs& a, dim3 grid,
                          cudaStream_t stream) {
     if ((stage != Stage::GateUp && stage != Stage::Half) || a.sub_tiles != 1 ||
@@ -88,9 +103,11 @@ bool launch_iq_prompt_up(Stage stage, int schedule, const GemmArgs& a, dim3 grid
         grid.y *= 2;
     }
     const auto launch = [&]<int Sets>() {
+        constexpr bool fill = Sets == 2 && !std::is_void_v<FilledDecoder>;
+        using D             = std::conditional_t<fill, FilledDecoder, Decoder>;
         CUDA_CHECK(pdl::launch(
             {grid, dim3(128), 0, stream}, a.pdl != 0, false,
-            split ? iq_prompt_up<Decoder, Sets, 2> : iq_prompt_up<Decoder, Sets, 1>, a));
+            split ? iq_prompt_up<D, Sets, 2, fill> : iq_prompt_up<D, Sets, 1, fill>, a));
     };
     if (stage == Stage::GateUp) {
         launch.template operator()<2>();
