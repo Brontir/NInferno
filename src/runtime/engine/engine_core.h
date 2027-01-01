@@ -2242,6 +2242,12 @@ private:
             }
         }
 
+        [[nodiscard]] std::size_t dictate(std::size_t row, std::span<const TokenId> drafts,
+                                          std::span<TokenId> chain) noexcept override {
+            structured::RequestConstraint* state = constraint(row);
+            return state != nullptr ? state->dictate(drafts, chain) : 0;
+        }
+
         [[nodiscard]] MaskRowClass row_class(std::size_t row) const noexcept override {
             const structured::RequestConstraint* state = constraint(row);
             return mask_row_class(state != nullptr && state->free_grammar_rows());

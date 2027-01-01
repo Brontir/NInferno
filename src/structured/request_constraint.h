@@ -104,6 +104,17 @@ public:
     void fill_round(std::span<const TokenId> drafts, std::uint32_t* masks, std::size_t stride_words,
                     std::uint32_t* progress = nullptr) noexcept;
 
+    // A round's drafts with what the grammar dictates in them. The chain follows `drafts` as long
+    // as the grammar admits them; where it dictates other text (a property's name the drafter does
+    // not know) or the drafts end, it goes on with the dictated text and, where the grammar would
+    // take any whitespace and punctuation, with what this answer wrote in the same place before
+    // (joint). Writes the chain to `chain`, as far as it has room, and returns its length; 0 where
+    // the grammar adds nothing to `drafts`, before the constrained text, and for a client's free
+    // grammar, whose time has no bound. A wrong guess costs a draft: the target draws every token
+    // under its mask.
+    [[nodiscard]] std::size_t dictate(std::span<const TokenId> drafts,
+                                      std::span<TokenId> chain) noexcept;
+
     // Advances with tokens the Engine committed to the sequence (model-sampled or injected).
     void commit(std::span<const TokenId> tokens) noexcept;
 
@@ -158,6 +169,12 @@ private:
     // on into text the answer admits (it starts in `next`, the Gap or the grammar).
     void admit_header(std::uint32_t* row, std::string_view held, ConstraintGate::Mode next) const;
     [[nodiscard]] bool is_stop(TokenId token) const noexcept;
+    // What the answer wrote after an earlier place that ends as `text` does, where the grammar
+    // admits it here: the whitespace and punctuation up to the next word. "" inside a string.
+    [[nodiscard]] std::string joint(std::string_view text);
+    // The dictated bytes from here on, joints among them, and `forced` first.
+    [[nodiscard]] std::string dictated_text(std::string text, std::string forced,
+                                            std::size_t bytes);
     // The grammar restarts after a reasoning section the model opened.
     void reopen(Track& track);
     void violate(std::string reason) noexcept;
@@ -175,6 +192,8 @@ private:
     bool reads_header_ = false;
     bool violated_ = false;
     std::string violation_;
+    // The end of the constrained text committed so far, for joint().
+    std::string written_;
     std::uint64_t masked_positions_ = 0;
     std::uint64_t mask_host_ns_     = 0;
 };

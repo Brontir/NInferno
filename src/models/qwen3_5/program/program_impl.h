@@ -588,6 +588,9 @@ struct RequestControl {
     std::uint32_t copy_count    = 0;
     std::uint32_t copy_match    = 0;
     std::uint32_t copied_drafts = 0;
+    // `copy` is the row's whole chain, its drafter's with what its constraint dictates
+    // (runtime::MaskedUnit::dictate).
+    bool dictated = false;
     CopyRecord copies;
     // Where its text copies from, and what its prompt says of that.
     CopyFinder copy_finder;
@@ -1707,6 +1710,11 @@ private:
     // Appends the features of the rows that have more than `width` of them, each by a launch of its
     // own, and waits for it.
     void append_past(const LaunchRows& part, std::uint32_t width);
+    // A constrained MTP row's chain of `drafts` drafts at most, its drafter's and its copy's with
+    // what the constraint dictates: the row's copy from here on (RequestControl::dictated), where
+    // the constraint adds anything.
+    void dictate_chain(std::uint32_t lane, std::size_t unit_row, const runtime::MaskedUnit& masks,
+                       std::uint32_t drafts);
     // Looks up the copy each row of a speculative launch in `window` may verify
     // (RequestControl::copy) and says which window the launch takes for them: that one or a copy
     // window.

@@ -833,9 +833,35 @@ std::size_t ProgramImpl::launch_window_for(std::uint32_t drafts, std::uint32_t b
 // row's copy goes alone where that brings more a second (copy_alone_pays; no row with a token
 // mask, whose verify columns are staged up to draft_window). One row keeps to its step's load
 // bound, as rows that decode plainly wait for it.
+void ProgramImpl::dictate_chain(std::uint32_t lane, std::size_t unit_row,
+                                const runtime::MaskedUnit& masks, std::uint32_t drafts) {
+    SequenceState& sequence  = active_sequence(lane);
+    RequestControl& request  = requests[lane];
+    const std::uint32_t room = draft_columns_room(
+        drafts, sequence.execution_frontier, std::min(capacity, entitled_places(sequence)));
+    std::array<DraftStepChoices, kMaximumRowDrafts> steps{};
+    const std::uint32_t drafted = std::min(sequence.mtp_draft_count, room);
+    for (std::uint32_t i = 0; i < drafted; ++i) {
+        steps[i].tokens[0]        = sequence.mtp_drafts[i];
+        steps[i].probabilities[0] = 1.0F;
+    }
+    std::array<SideDraft, kMaximumRowDrafts> sides{};
+    std::array<TokenId, kMaximumRowDrafts> chain{}, out{};
+    const DraftColumns columns =
+        choose_draft_columns(std::span<const DraftStepChoices>(steps.data(), drafted),
+                             request.copy_drafts(), room, false, sides, chain);
+    const std::size_t length =
+        masks.dictate(unit_row, {chain.data(), columns.chain}, {out.data(), room});
+    if (length == 0) { return; }
+    std::copy_n(out.begin(), length, request.copy.begin());
+    request.copy_count = static_cast<std::uint32_t>(length);
+    request.copy_match = kDictatedMatch;
+    request.dictated   = true;
+}
+
 std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::MaskedUnit& masks,
                                      std::size_t window, std::uint32_t bound) {
-    if (copy_window_drafts == 0) { return window; }
+    if (copy_window_drafts == 0 && !masks.any()) { return window; }
     // The copy windows this many rows run: that of the tree and one row's alone.
     std::size_t tree = window, alone = window;
     for (std::size_t i = 0; i < launch_windows.size(); ++i) {
@@ -850,6 +876,7 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
         const SequenceState& sequence = active_sequence(part.lanes[row]);
         request.copy_count            = 0;
         request.copied_drafts         = 0;
+        request.dictated              = false;
         if (request.drafting_stopped || request.caps_drafts ||
             sequence.execution_frontier + 1U >= capacity ||
             (speculative_backend != SpeculativeBackend::Mtp && masks.active(part.rows[row]))) {
@@ -864,6 +891,10 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
             sequence.ledger, request.copy_hints, copy_min_match, limit, request.copy.data());
         request.copy_count = static_cast<std::uint32_t>(copy.tokens);
         request.copy_match = static_cast<std::uint32_t>(copy.match);
+        if (speculative_backend == SpeculativeBackend::Mtp && masks.active(part.rows[row])) {
+            dictate_chain(part.lanes[row], part.rows[row], masks,
+                          std::min(launch_windows[tree].drafts, remaining > 1 ? remaining - 1 : 0U));
+        }
         gain += copy_tokens(request.copy_drafts(), launch_windows[tree].drafts) -
                 copy_tokens(request.copy_drafts(), launch_windows[window].drafts);
     }
@@ -1249,6 +1280,9 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
             draft_columns_room(k, frontier, std::min(capacity, entitled_places(sequence)));
         if (window.alone) { // the chain is the copy
             columns.chain = columns.copied = std::min(request.copy_count, room);
+        } else if (request.dictated) {
+            columns.chain = std::min(request.copy_count, room);
+            std::copy_n(request.copy.begin(), columns.chain, sequence.mtp_drafts.begin());
         } else if (!request.caps_drafts && (beside || request.copy_count != 0)) {
             std::array<DraftStepChoices, kMaximumRowDrafts> steps{};
             for (std::uint32_t j = 0; j < drafted; ++j) {
@@ -1559,9 +1593,11 @@ void ProgramImpl::collect_speculative(const LaunchRows& part, double seconds) {
         const bool copy_round = window.alone ? extent != 0
                                 : mtp        ? request.copied_drafts != 0
                                              : sides && dflash_host_egress->copied_drafts[row] != 0;
-        request.copies.learn(
-            request.copy_drafts().tokens, request.copy_match,
-            std::span<const TokenId>(tokens + row * width, static_cast<std::size_t>(count_i)));
+        if (!request.dictated) {
+            request.copies.learn(
+                request.copy_drafts().tokens, request.copy_match,
+                std::span<const TokenId>(tokens + row * width, static_cast<std::size_t>(count_i)));
+        }
         request.copy_count    = 0;
         request.copied_drafts = 0;
         // The column that drew the last token: the last accepted draft's, which a round that went

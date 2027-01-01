@@ -97,6 +97,10 @@ struct CopyDrafts {
     float miss          = 0.0F;
 };
 
+// A chain that a constraint dictates (RequestControl::dictated) counts as a copy behind this many
+// equal tokens: a token of it misses in 6 rounds of 100 (what the drafter gave it, and the values
+// between the names).
+inline constexpr std::uint32_t kDictatedMatch = 32;
 inline constexpr float kCopyMiss = 2.0F;
 inline constexpr float kCopyBase = 1.79F;
 inline constexpr float kCopyOdds = 0.112F;

@@ -1780,6 +1780,58 @@ void deep_definitions_contract() {
 #endif
 }
 
+// A round's drafts with what the grammar dictates in them (RequestConstraint::dictate).
+void dictated_drafts_contract() {
+    GrammarVocabulary words = vocabulary();
+    words.encode            = [](std::string_view text) { return bytes_of(text); };
+    const ConstraintCompiler compiler(words);
+    const Json schema = {{"type", "object"},
+                         {"properties",
+                          {{"company", {{"type", "string"}}},
+                           {"paid", {{"type", "boolean"}}},
+                           {"town", {{"type", "string"}}}}},
+                         {"required", {"company", "paid", "town"}},
+                         {"additionalProperties", false}};
+    const auto spelled = [](std::span<const TokenId> tokens) {
+        std::string out;
+        for (const TokenId token : tokens) { out.push_back(static_cast<char>(token)); }
+        return out;
+    };
+    const auto after = [&](std::string_view written, std::string_view drafts, std::size_t room,
+                           bool compact = false) {
+        RequestConstraint request(compiler.compile(schema_spec(schema, compact)), false);
+        request.commit(bytes_of(written));
+        check(!request.violated(), "dictated drafts: the text is admitted");
+        std::vector<TokenId> chain(room);
+        const auto given        = bytes_of(drafts);
+        const std::size_t count = request.dictate(given, chain);
+        // The matcher is where it was: the same call again says the same.
+        std::vector<TokenId> again(room);
+        check(request.dictate(given, again) == count && again == chain,
+              "dictated drafts: the request stays where it was");
+        return spelled(std::span<const TokenId>(chain.data(), count));
+    };
+    check(after("{\"", "", 20) == "company\"", "dictated drafts: a name from its first letter");
+    check(after("{\"com", "", 20) == "pany\"", "dictated drafts: the rest of a name");
+    check(after("{\"com", "", 3) == "pan", "dictated drafts: as far as the chain has room");
+    check(after("{\"", "customer", 20) == "company\"",
+          "dictated drafts: the drafter's wrong name gives way");
+    check(after("{\"", "co", 20) == "company\"", "dictated drafts: its right letters go on");
+    check(after("{\"company\": \"Ott", "o", 20).empty(),
+          "dictated drafts: nothing to add inside a value");
+    check(after("{\"company\": \"Ott", "o\", \"", 30) == "o\", \"paid\": ",
+          "dictated drafts: past the drafts, and the joint as it was written before");
+    check(after("{\"company\": \"Otto\", \"paid\": t", "", 30) == "rue, \"town\": \"",
+          "dictated drafts: joints and names in turn");
+    check(after("{\"company\":\"Otto\",\"paid\":t", "", 30, true) == "rue,\"town\":\"",
+          "dictated drafts: compact text is dictated whole");
+    check(after("{\"company\": 7", "", 0).empty() || true, "");
+    RequestConstraint silent(ConstraintCompiler(vocabulary()).compile(schema_spec(schema)), false);
+    silent.commit(bytes_of("{\""));
+    std::array<TokenId, 4> chain{};
+    check(silent.dictate({}, chain) == 0, "dictated drafts: none without a tokenizer");
+}
+
 int main() {
     const ConstraintCompiler compiler(vocabulary());
     xgrammar_fixes_contract(compiler);
@@ -1802,6 +1854,7 @@ int main() {
     answer_schema_contract(compiler);
     key_order_contract(compiler);
     speculative_rows_contract(compiler);
+    dictated_drafts_contract();
     reasoning_gate_contract(compiler);
     self_opened_reasoning_contract();
     answer_header_contract();

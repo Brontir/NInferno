@@ -133,6 +133,13 @@ public:
     virtual void fill(std::size_t row, std::span<const TokenId> drafts, std::uint32_t* masks,
                       std::size_t stride_words, std::uint32_t* progress) noexcept = 0;
 
+    // A constrained row's drafts with what its constraint dictates in them, written to `chain`; the
+    // chain's length, 0 where the constraint adds nothing (structured::RequestConstraint::dictate).
+    [[nodiscard]] virtual std::size_t dictate(std::size_t, std::span<const TokenId>,
+                                              std::span<TokenId>) noexcept {
+        return 0;
+    }
+
     // What a constrained row's constraint declares about the host time of its mask rows (read for
     // a constrained row only).
     [[nodiscard]] virtual MaskRowClass row_class(std::size_t row) const noexcept = 0;
