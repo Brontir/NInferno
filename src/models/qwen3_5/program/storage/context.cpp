@@ -1265,7 +1265,35 @@ void ProgramImpl::clear_lane_best_effort(SequenceState& sequence,
     }
 }
 
-StateImageSelectors ProgramImpl::state_selectors(const SequenceState& sequence) const {
+StateImageSelectors ProgramImpl::state_selectors(const SequenceState& sequence) {
+    const StateImageSelectors selectors = state_slots(sequence);
+    state_images->settle_folds(selectors.source, device.stream);
+    return selectors;
+}
+
+void ProgramImpl::freeze_state(StateImageHandle state, std::uint32_t frontier) {
+    state_images->settle_folds(state_store->physical_slot(state), device.stream);
+    state_store->freeze(state, frontier);
+}
+
+void ProgramImpl::folds_launched(const LaunchRows& part) {
+    ops::GdnOwedFolds* folds = state_images->owed_folds();
+    if (folds == nullptr) { return; }
+    for (std::size_t row = 0; row < part.size; ++row) {
+        folds->folded(state_slots(active_sequence(part.lanes[row])).source);
+    }
+}
+
+StateImageSelectors ProgramImpl::round_state_selectors(const SequenceState& sequence) {
+    const StateImageSelectors selectors = state_slots(sequence);
+    // A fork's source is a checkpoint, which owes nothing.
+    if (ops::GdnOwedFolds* folds = state_images->owed_folds()) {
+        folds->prepare(selectors.source, device.stream);
+    }
+    return selectors;
+}
+
+StateImageSelectors ProgramImpl::state_slots(const SequenceState& sequence) const {
     if (!state_store || !state_store->valid(sequence.state.read) ||
         !state_store->valid(sequence.state.write)) {
         throw std::logic_error("sequence has no active StateImage binding");

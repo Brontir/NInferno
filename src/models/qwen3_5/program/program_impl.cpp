@@ -279,6 +279,9 @@ ProgramImpl::ProgramImpl(const ModelExecution& model_in, const SequencePlanImpl&
     if (plan.persistent.replay_records) {
         replay_records.emplace(backing, *plan.persistent.replay_records);
     }
+    if (plan.persistent.owed_folds) {
+        state_images->leave_folds(backing, *plan.persistent.owed_folds, device.stream);
+    }
     // A family whose state images must be replayed to the accepted prefix plans replay records;
     // one whose speculative rows leave nothing to undo (rings: rejected rows are never visible)
     // plans none.

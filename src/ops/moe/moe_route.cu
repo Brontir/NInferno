@@ -41,10 +41,51 @@ __global__ __launch_bounds__(kSelectWarps * 32) void select_kernel(SelectArgs a)
     select_token_lanes<PerLane, true>(a, token, lane);
 }
 
+// Four independent rows per block. A full lane removes the expert
+// bounds in the standalone selector and eight picks unroll the winner
+// loop. Keep the existing ranks, sorting network and all reductions.
+constexpr int kEightWarps = 4;
+
+template <int PerLane, bool Plain>
+__global__ __launch_bounds__(kEightWarps * 32) void select_eight_kernel(SelectArgs a) {
+    const int token = static_cast<int>(blockIdx.x) * kEightWarps + (threadIdx.x >> 5);
+    if (token >= a.tokens) return;
+    a.experts = 32 * PerLane;
+    a.top_k   = 8;
+    if constexpr (Plain) {
+        a.sigmoid        = 0;
+        a.selection_bias = nullptr;
+        a.expert_scale   = nullptr;
+    }
+    select_token_lanes<PerLane, true>(a, token, threadIdx.x & 31);
+}
+
 template <bool Distributed>
 __global__ __launch_bounds__(kPlanWarps * 32) void plan_kernel(PlanArgs a) {
     extern __shared__ int plan_smem[];
     plan_body<kPlanWarps, Distributed>(a, plan_smem);
+}
+
+template <int Warps>
+__global__ __launch_bounds__(Warps * 32) void plan_windows(PlanArgs a, int span) {
+    extern __shared__ int plan_smem[];
+    plan_body<Warps, true, true>(a, plan_smem, span);
+}
+
+// Bound repeated reads at 32 per assignment regardless of sequence length.
+// Each of the middle warps owns an integral number of 32-lane rounds.
+constexpr int kMaxWindows = 32;
+
+template <int Warps>
+void launch_windows(const PlanArgs& a, cudaStream_t stream) {
+    constexpr int lanes = 32 * (Warps / 2);
+    constexpr int round = kMaxWindows * lanes;
+    const int span      = 32 * ((a.assignments + round - 1) / round);
+    const int extent    = span * (Warps / 2);
+    const int grid      = (a.assignments + extent - 1) / extent;
+    const auto bytes    = sizeof(int) * (Warps + 2) * a.experts;
+    plan_windows<Warps><<<grid, Warps * 32, bytes, stream>>>(a, span);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 // A call of at most kPlanWarps tokens selects and plans in one CTA, one launch fewer: warp t
@@ -447,6 +488,19 @@ __global__ void combine_pairs_kernel(CombineArgs a) {
 } // namespace
 
 void launch_select(const SelectArgs& args, cudaStream_t stream) {
+    if (args.tokens > kPlanWarps && args.top_k == 8 &&
+        (args.experts == 128 || args.experts == 256)) {
+        const unsigned blocks =
+            static_cast<unsigned>((args.tokens + kEightWarps - 1) / kEightWarps);
+        const bool plain = !args.sigmoid && !args.selection_bias && !args.expert_scale;
+        const auto kernel =
+            args.experts == 128
+                ? (plain ? select_eight_kernel<4, true> : select_eight_kernel<4, false>)
+                : (plain ? select_eight_kernel<8, true> : select_eight_kernel<8, false>);
+        kernel<<<blocks, kEightWarps * 32, 0, stream>>>(args);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const unsigned blocks = static_cast<unsigned>((args.tokens + kSelectWarps - 1) / kSelectWarps);
     const auto kernel     = args.experts <= 64    ? select_kernel<2>
                             : args.experts <= 128 ? select_kernel<4>
@@ -478,6 +532,16 @@ std::size_t plan_shared_bytes(int experts) {
 
 void launch_plan(const PlanArgs& args, cudaStream_t stream) {
     const std::size_t smem = plan_shared_bytes(args.experts);
+    // At least eight independent windows. Double the warp count once the
+    // grid would require another round, where the expert counters still
+    // fit without opting into extra shared memory.
+    constexpr int lanes = 32 * (kPlanWarps / 2);
+    if (args.assignments >= 8 * lanes && args.assignments <= std::numeric_limits<int>::max() / 2 &&
+        args.experts <= 2 * lanes) {
+        if (args.experts <= lanes && args.assignments >= kMaxWindows * lanes)
+            return launch_windows<2 * kPlanWarps>(args, stream);
+        return launch_windows<kPlanWarps>(args, stream);
+    }
     static ::ninferno::PerDevice<bool> attribute;
     // Eight full warps of experts amortize the cross-warp scan. Smaller plans
     // fit the default shared-memory limit and retain the one-warp scan.

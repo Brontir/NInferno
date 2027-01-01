@@ -1,5 +1,6 @@
 // The generic MoE Op: validation, route choice, workspace layout and the launch sequence
 // (include/ninferno/ops/moe.h, src/ops/moe/moe_internal.h).
+#include "ops/moe/moe_consumer.h"
 #include "ninferno/ops/moe.h"
 
 #include "core/device.h" // CUDA_CHECK
@@ -1850,7 +1851,8 @@ void check_router_input(const MoeWeights& w, const MoeConfig& c, const Geometry&
 // FUSION-SITE: moe_combine_fused
 void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
-         const Tensor* router_input = nullptr, const RoutedTokens* routed = nullptr) {
+         const Tensor* router_input = nullptr, const RoutedTokens* routed = nullptr,
+         CombineConsumer* consumer = nullptr) {
     namespace generic = detail::generic;
     const Geometry g = validate(w, c);
     for (const int s : {p.router_schedule, p.gate_up_schedule, p.down_schedule}) {
@@ -2278,7 +2280,13 @@ void run(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     // 6. Combine (unless the R8 down stage's last CTAs did it).
     if (!fused_combine) {
         // After the join the stream's previous work is the shared branch's too: a plain launch.
-        launch_combine(combine_args(ws, g, c, epilogue, out, t, pdl && branch == nullptr), stream);
+        const auto args = combine_args(ws, g, c, epilogue, out, t, pdl && branch == nullptr);
+        if (consumer && !w.offloaded && !staged.cpu_merge &&
+            consumer->launch(args, consumer->context, stream)) {
+            consumer->used = true;
+        } else {
+            launch_combine(args, stream);
+        }
     }
     // 7. The CPU experts' sums (ops/host_moe), once the pool has answered.
     if (staged.cpu_merge) {
@@ -2356,14 +2364,21 @@ void set_staged_router(bool enabled) { g_staged_router.store(enabled, std::memor
 
 void set_w4a8_ctas(int ctas) { g_w4a8_ctas.store(ctas, std::memory_order_relaxed); }
 
-void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
-                   MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
-                   cudaStream_t stream, const MoePlan& p, const Tensor* router_input) {
+static void run_selected(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
+                         MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
+                         cudaStream_t stream, const MoePlan& p, const Tensor* router_input,
+                         CombineConsumer* consumer) {
     if ((w.gate_up_experts != nullptr) != (w.down_experts != nullptr)) {
         throw std::invalid_argument(
             "moe: expert relocation needs both the gate/up and down tables");
     }
-    run(x, w, c, epilogue, out, workspace, stream, p, router_input);
+    run(x, w, c, epilogue, out, workspace, stream, p, router_input, nullptr, consumer);
+}
+
+void moe_with_plan(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
+                   Tensor& out, WorkspaceArena& workspace, cudaStream_t stream, const MoePlan& p,
+                   const Tensor* router_input) {
+    run_selected(x, w, c, epilogue, out, workspace, stream, p, router_input, nullptr);
 }
 
 namespace {
@@ -2457,6 +2472,14 @@ std::uint64_t moe_expected_bytes(const MoeWeights& w, const MoeConfig& c, std::i
 void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue epilogue,
          Tensor& out, WorkspaceArena& workspace, cudaStream_t stream,
          const Tensor* router_input) {
+    detail::moe::moe_with_consumer(x, w, c, epilogue, out, workspace, stream, router_input,
+                                   nullptr);
+}
+
+void detail::moe::moe_with_consumer(const Tensor& x, const MoeWeights& w, const MoeConfig& c,
+                                    MoeEpilogue epilogue, Tensor& out, WorkspaceArena& workspace,
+                                    cudaStream_t stream, const Tensor* router_input,
+                                    CombineConsumer* consumer) {
     const std::int32_t t = x.ne[1];
     if (w.offloaded && t > kMoeOffloadTile) {
         detail::moe::run_tiles(
@@ -2469,7 +2492,8 @@ void moe(const Tensor& x, const MoeWeights& w, const MoeConfig& c, MoeEpilogue e
     }
     const auto plan = detail::moe::select_plan(w, c, t, prefill_routes_active());
     detail::moe::record_plan(w, c, t, prefill_routes_active());
-    detail::moe::moe_with_plan(x, w, c, epilogue, out, workspace, stream, plan, router_input);
+    detail::moe::run_selected(x, w, c, epilogue, out, workspace, stream, plan, router_input,
+                              consumer);
     WeightWalk::passes(stream, moe_expected_bytes(w, c, t));
 }
 

@@ -11,7 +11,8 @@ void target_verify_accept(ExecutionCore& execution, Tensor& continuation_hidden_
     if (frame.replay_records == nullptr) {
         throw std::logic_error("speculative target verify has no ReplaySSM record storage");
     }
-    card.set_gdn_state_action(GdnStateAction::RecordForReplay, frame.replay_records);
+    card.set_gdn_state_action(GdnStateAction::RecordForReplay, frame.replay_records,
+                              execution.state_images.owed_folds());
     ops::GdnSideColumns columns;
     if (frame.side_drafts != nullptr) {
         columns = {.places = frame.side_drafts->places, .chain_columns = frame.chain_columns};

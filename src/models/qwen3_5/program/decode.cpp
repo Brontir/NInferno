@@ -439,7 +439,7 @@ void ProgramImpl::enqueue_dflash_context_append(std::span<const std::uint32_t> l
         dflash_host_ingress->dflash_kv_table_rows[row] =
             sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0;
         dflash_host_ingress->active_lanes[row]            = static_cast<std::int32_t>(lane);
-        const StateImageSelectors selectors               = state_selectors(sequence);
+        const StateImageSelectors selectors               = state_slots(sequence);
         dflash_host_ingress->state_source_slots[row]      = selectors.source;
         dflash_host_ingress->state_destination_slots[row] = selectors.destination;
         // Context append writes only the draft caches. Target execution owns Main KV
@@ -1287,7 +1287,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
         mtp_host_ingress->text_kv_table_rows[row] = text_kv_addresses->bound_row(sequence.kv->text);
         mtp_host_ingress->mtp_kv_table_rows[row] =
             sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0;
-        const StateImageSelectors selectors            = state_selectors(sequence);
+        const StateImageSelectors selectors            = round_state_selectors(sequence);
         mtp_host_ingress->state_source_slots[row]      = selectors.source;
         mtp_host_ingress->state_destination_slots[row] = selectors.destination;
         mtp_host_ingress->rope_deltas[row]             = sequence.rope_delta;
@@ -1326,6 +1326,7 @@ void ProgramImpl::launch_mtp(const LaunchRows& part, runtime::MaskedUnit& masks,
     mark_workspace_usage(workspace_plan.mtp_round);
     model.mtp_decode_batch(schedule_state, static_cast<std::int32_t>(batch), k, envelopes,
                            executable);
+    folds_launched(part);
     check_target_hidden(numeric_status, window.mtp->target_hidden, window.mtp->target_valid_columns,
                         batch, device.stream);
 }
@@ -1468,7 +1469,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
         dflash_host_ingress->dflash_kv_table_rows[row] =
             sequence.kv->backend ? backend_kv_addresses->bound_row(*sequence.kv->backend) : 0;
         dflash_host_ingress->active_lanes[row]       = static_cast<std::int32_t>(sequence.lane);
-        const StateImageSelectors selectors          = state_selectors(sequence);
+        const StateImageSelectors selectors               = round_state_selectors(sequence);
         dflash_host_ingress->state_source_slots[row] = selectors.source;
         dflash_host_ingress->state_destination_slots[row] = selectors.destination;
         dflash_host_ingress->sampling[row] = masks.config(part.rows[row], request.sampling_host);
@@ -1493,6 +1494,7 @@ void ProgramImpl::launch_dflash(const LaunchRows& part, runtime::MaskedUnit& mas
     mark_workspace_usage(workspace_plan.dflash_round);
     model.dflash_decode_batch(schedule_state, static_cast<std::int32_t>(batch), k, envelopes,
                               target_envelope, executable);
+    folds_launched(part);
     // Where the round chose its columns, the card has their count.
     check_target_hidden(numeric_status, window.dflash->target_hidden,
                         schedule_state.verifies_sides() ? window.dflash->verified_columns

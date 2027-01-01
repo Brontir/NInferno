@@ -102,11 +102,20 @@ struct GdnSideColumns {
     Tensor chain_columns; // I32 [B], each in [1, valid_columns[b]]
 };
 
+// A layer's transitions that the slots' states still owe (GdnOwedFolds, gdn_replay.h).
+struct GdnOwedLayer {
+    Tensor key;   // BF16 [128,Hq,W,P]: W columns for each of P places
+    Tensor value; // BF16 [128,Hv,W,P]
+    Tensor gate;  // FP32 [2,Hv,W,P]
+    Tensor slots; // I32 [S]: a slot's columns | its place << 8, 0 where it owes nothing
+};
+
 /**
  * Op: gated_delta_net_mix_record
  *
  * What follows the input projection of a verify call's Gated DeltaNet layer, in one launch that
- * modifies no state: for B = 1..8 rows of T = 2..16 columns, or one row of up to 64,
+ * modifies no state but those that owe transitions: for B = 1..8 rows of T = 2..16 columns, or one
+ * row of up to 64,
  *   - the width-four causal convolution of the projected rows and its SiLU, from the history in
  *     the row's slot, which give the queries, keys and values;
  *   - the normalized recurrence over them, from the state in the row's slot;
@@ -133,6 +142,9 @@ struct GdnMixRecord {
     Tensor valid_columns;       // I32 [B], or empty: T of every row
     Tensor initial_state_slots; // I32 [B]
     const GdnSideColumns* sides = nullptr;
+    // Where a row's slot owes transitions the call folds them first: it stores the state in the
+    // slot, as the fold (gdn_replay.h) would have, and starts from it. Null: no slot does.
+    const GdnOwedLayer* owed = nullptr;
     Tensor norm;                      // BF16 [128], the gated norm's weight
     Tensor gate;                      // BF16 [128,Hv,T,B], its z
     float scale               = 0.0F; // 1 / sqrt(128)

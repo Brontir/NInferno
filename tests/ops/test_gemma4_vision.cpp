@@ -282,6 +282,8 @@ int main() {
     failures += run_axial("axial long row", 1, 65536, 1);
     failures += run_axial("axial tall column", 1, 1, 65536);
     failures += run_qkv("qkv D64 tail head", 64, 5, 121, 11, 8.f);
+    failures += run_qkv("qkv D64 12 heads", 64, 12, 324, 18, 8.f);
+    failures += run_qkv("qkv D72 tail head", 72, 15, 576, 24, std::sqrt(72.f));
     failures += run_qkv("qkv D72 patch grid", 72, 16, 576, 24, std::sqrt(72.f));
     failures += run_qkv("qkv D80", 80, 13, 121, 11, 1.f);
     failures += run_qkv("qkv D96", 96, 9, 121, 11, 1.f);

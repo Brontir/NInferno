@@ -112,6 +112,24 @@ GdnReplayRecordLayout plan_gdn_replay_records(LayoutBuilder& builder,
     return layout;
 }
 
+GdnOwedRecordLayout plan_gdn_owed_records(LayoutBuilder& builder, const GdnReplayRecordSpec& spec,
+                                          std::int32_t state_slots) {
+    validate_spec(spec);
+    require_positive(state_slots, "state slot count");
+    const std::int32_t outer = checked_outer_extent(spec);
+    return {
+        .spec = spec,
+        .key  = builder.add_tensor(DType::BF16, {spec.key_dim, spec.qk_heads, spec.width, outer},
+                                   kRecordAlignment, "GDN owed key records"),
+        .value =
+            builder.add_tensor(DType::BF16, {spec.value_dim, spec.value_heads, spec.width, outer},
+                               kRecordAlignment, "GDN owed value records"),
+        .gate  = builder.add_tensor(DType::FP32, {2, spec.value_heads, spec.width, outer},
+                                    kRecordAlignment, "GDN owed gate records"),
+        .slots = builder.add_tensor(DType::I32, {state_slots}, kRecordAlignment, "GDN owed slots"),
+    };
+}
+
 std::size_t GdnReplayRecordLayout::payload_bytes() const noexcept {
     return conv.region.bytes + key.region.bytes + value.region.bytes + gate.region.bytes;
 }

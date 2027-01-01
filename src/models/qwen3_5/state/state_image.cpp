@@ -743,6 +743,16 @@ const LinearAttentionStatePool& StateImageDevicePool::linear() const {
     return *linear_;
 }
 
+void StateImageDevicePool::forget_folds(std::int32_t slot) noexcept {
+    if (folds_) { folds_->forget(slot); }
+}
+
+void StateImageDevicePool::require_settled(std::int32_t slot) const {
+    if (owes_fold(slot)) {
+        throw std::logic_error("StateImage is copied before its last round is folded");
+    }
+}
+
 const KvRingSpec& StateImageDevicePool::ring_spec(std::size_t group) const {
     return rings_.at(group).spec;
 }
@@ -1004,6 +1014,7 @@ void StateImageDevicePool::zero_slot(std::int32_t slot, cudaStream_t stream) {
 
 void StateImageDevicePool::fill_slot(std::int32_t slot, unsigned char value, cudaStream_t stream) {
     validate_slot(slot, slot_count(), "StateImage fill slot is out of range");
+    forget_folds(slot);
     if (linear_) { linear_->fill_slot(slot, value, stream); }
     for (const RingGroup& ring : rings_) {
         const std::vector<RowCopy> held = row_copies(
@@ -1037,6 +1048,7 @@ void StateImageDevicePool::fill_slot(std::int32_t slot, unsigned char value, cud
 }
 
 void StateImageDevicePool::zero_all(cudaStream_t stream) {
+    for (std::int32_t slot = 0; slot < slot_count(); ++slot) { forget_folds(slot); }
     if (linear_) { linear_->zero_all(stream); }
     for (const RingGroup& ring : rings_) {
         for (std::size_t layer = 0; layer < ring.k.size(); ++layer) {
@@ -1063,6 +1075,8 @@ void StateImageDevicePool::copy_slot(std::int32_t source, std::int32_t destinati
     validate_slot(source, slot_count(), "StateImage copy source is out of range");
     validate_slot(destination, slot_count(), "StateImage copy destination is out of range");
     if (source == destination) { return; }
+    require_settled(source);
+    forget_folds(destination);
     if (linear_) { linear_->copy_slot(source, destination, stream); }
     copy_rings(source, destination, stream);
     const Tensor source_hidden      = continuation_hidden_slot(source);
@@ -1101,6 +1115,7 @@ void StateImageDevicePool::copy_to_host(std::int32_t source, HostStateImageView 
                                         cudaStream_t stream,
                                         std::optional<std::uint64_t> frontier) const {
     validate_slot(source, slot_count(), "StateImage copy-to-host source is out of range");
+    require_settled(source);
     validate_host_layout(destination.layout, destination.data);
     if (linear_) {
         linear_->conv_rows(source).copy_to(
@@ -1154,6 +1169,7 @@ void StateImageDevicePool::copy_from_host(HostStateImageConstView source, std::i
     validate_slot(destination, slot_count(),
                   "StateImage copy-from-host destination is out of range");
     validate_host_layout(source.layout, source.data);
+    forget_folds(destination);
     if (linear_) {
         linear_->conv_rows(destination)
             .copy_from(byte_offset(source.data, host_layout_.linear_conv.offset),

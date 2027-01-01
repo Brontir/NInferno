@@ -72,6 +72,13 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         r.scale,
         r.eps,
     };
+    if (r.owed != nullptr) {
+        c.owed_key   = of(r.owed->key, bf16);
+        c.owed_value = of(r.owed->value, bf16);
+        c.owed_gate  = of(r.owed->gate, static_cast<uint2*>(nullptr));
+        c.owed_words = of(r.owed->slots, none);
+        c.owed_width = r.owed->key.ne[2];
+    }
     int producers = mixer::convolvers(c.heads.H_qk, c.width, c.batches);
     // Where the device has PDL the state loads go out under the projection's tail.
     const bool early = device_class().features.pdl;
@@ -82,8 +89,8 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         // (DECISIONS 422).
         const int heads = c.heads.H_v * c.batches;
         const int sms   = device_class().sms;
-        if (r.sides == nullptr && c.width >= 2 && c.width <= 8 && heads * 2 >= sms &&
-            heads <= sms) {
+        if (r.owed == nullptr && r.sides == nullptr && c.width >= 2 && c.width <= 8 &&
+            heads * 2 >= sms && heads <= sms) {
             const size_t bytes = c.width * sizeof(MixHeadStage::Token);
             CUDA_CHECK(pdl::launch({dim3(unsigned(heads)), dim3(1024), bytes, stream}, early, false,
                                    gdn_mix_head_kernel<Gate>, c));
@@ -91,6 +98,20 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
         }
     }
 #endif
+    const auto start = [&](auto kernel, std::size_t shared) {
+        const int ctas = producers + mixer::kTiles * c.heads.H_v * c.batches;
+        const pdl::LaunchConfig config{
+            dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
+            static_cast<std::size_t>(c.width) * mixer::kStageBytes + shared, stream};
+        CUDA_CHECK(pdl::launch(config, early, false, kernel, c));
+    };
+    if (r.owed != nullptr) {
+        const auto kernel = r.sides == nullptr     ? gdn_mix_owed_kernel<Gate, false, StateT>
+                            : c.width < 12         ? gdn_mix_owed_kernel<Gate, true, StateT>
+                            : c.width <= kWarpSize ? gdn_mix_owed_kernel<Gate, true, StateT, 1>
+                                                   : gdn_mix_owed_kernel<Gate, true, StateT, 2>;
+        return start(kernel, std::size_t(c.owed_width) * kFoldStageBytes);
+    }
     auto kernel = gdn_mix_record_kernel<Gate, false, StateT>;
     if (r.sides != nullptr) {
         // One parent word per lane suffices through 32 columns. Smaller
@@ -123,10 +144,7 @@ void launch(const GdnMixRecord& r, WorkspaceArena& workspace, cudaStream_t strea
                                         : gdn_mix_packed_kernel<Gate, false>;
         }
     }
-    const int ctas = producers + mixer::kTiles * c.heads.H_v * c.batches;
-    const pdl::LaunchConfig config{dim3(static_cast<unsigned>(ctas)), dim3(mixer::kThreads),
-                                   static_cast<std::size_t>(c.width) * mixer::kStageBytes, stream};
-    CUDA_CHECK(pdl::launch(config, early, false, kernel, c));
+    start(kernel, 0);
 }
 
 template <RmsEpilogue Gate>
