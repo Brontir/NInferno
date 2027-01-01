@@ -63,4 +63,22 @@ struct GdnReplayRecords {
     [[nodiscard]] GdnReplayRecords laid_out(std::int32_t rows, std::int32_t width) const;
 };
 
+/**
+ * The accepted transitions that rounds left for the next round's call to fold (GdnOwedFolds): keys,
+ * values and {g,beta} as a round records them, `width` columns for each of `record_capacity`
+ * places, and a word a state slot, zero where the slot owes nothing. No convolution rows: the
+ * history is committed with the round.
+ */
+struct GdnOwedRecordLayout {
+    GdnReplayRecordSpec spec;
+    TensorRegion key;
+    TensorRegion value;
+    TensorRegion gate;
+    TensorRegion slots;
+};
+
+[[nodiscard]] GdnOwedRecordLayout plan_gdn_owed_records(LayoutBuilder& builder,
+                                                        const GdnReplayRecordSpec& spec,
+                                                        std::int32_t state_slots);
+
 } // namespace ninferno

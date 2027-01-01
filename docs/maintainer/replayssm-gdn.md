@@ -274,6 +274,10 @@ Within a single head there are still up to \(m\) sequential transitions, but dif
 The parallel width of Qwen3.6 comes from 30/48 GDN layers, 32/48 value heads, and multiple active rows, while the single-row
 token loop has at most 6 or 16 iterations.
 
+The engine does not run this fold on its own where the sequence goes on with another round (decision 473). It copies the accepted records aside
+and commits the convolution history; the next verify holds the state in registers anyway, so it runs the same transitions there first, rounds the state to its
+stored type, stores it, and goes on from it. The fold of its own remains for a request's last round and for whoever else reads the state in between (`GdnOwedFolds`).
+
 ### 3.4 Correctness of the accepted prefix
 
 Denote the finite-precision transition used by verify as \(F_{\mathrm{fp}}\):
