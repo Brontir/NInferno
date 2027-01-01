@@ -838,7 +838,7 @@ int main() {
     failures += control_case(1032, 5, 66u);
     failures += control_case(4096, 2, 67u);
     failures += control_case(4104, 2, 68u);
-    for (int t : {1, 4, 8, 9, 21, 128}) {
+    for (int t : {1, 2, 3, 4, 5, 6, 7, 8, 9, 21, 128}) {
         for (const int rows : {4, 16}) {
             failures += conv_add_case(t, false, rows);
             failures += conv_add_case(t, true, rows);
