@@ -1,5 +1,6 @@
 // A16 IQ3_S grouped GateUp, Up and Down projections.
 #define NINFERNO_MOE_HALVES
+#include "ops/moe/moe_iq_prompt_up.cuh"
 #include "ops/moe/moe_iq_short_down.cuh"
 #include "ops/moe/moe_step_tile.cuh"
 
@@ -133,6 +134,7 @@ void launch_gemm_ggml_iq3s(Stage stage, int schedule, const GemmArgs& args, dim3
                                                                       stream)) {
         return;
     }
+    if (launch_iq_prompt_up<SignedBlock<128>>(stage, schedule, args, grid, stream)) return;
     if (stage == Stage::Down && args.sub_tiles == 1 && args.row_step == 1 &&
         args.rows % Tile::kRowsPerCta == 0 && short_iq3s_down(args.w.k) &&
         build_features().mma_tensor) {
