@@ -3432,11 +3432,11 @@ int test_gemma4_merged_patches() {
     const auto& grid    = apart.vision_items.at(0).grid;
     const auto patches  = apart.media_payloads.at(0)->span();
     const auto merged   = together.media_payloads.at(0)->span();
-    const int width     = grid.width;
-    bool same = patches.size() == merged.size() && width % 3 == 0 && grid.height % 3 == 0 &&
+    const int width     = grid.w;
+    bool same = patches.size() == merged.size() && width % 3 == 0 && grid.h % 3 == 0 &&
                 apart.input_ids == together.input_ids;
     std::size_t at = 0;
-    for (int row = 0; same && row < grid.height / 3; ++row) {
+    for (int row = 0; same && row < grid.h / 3; ++row) {
         for (int column = 0; column < width / 3; ++column) {
             for (int y = 0; y < 48; ++y) {
                 for (int x = 0; x < 48; ++x) {
