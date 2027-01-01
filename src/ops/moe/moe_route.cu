@@ -76,16 +76,41 @@ constexpr std::size_t wide_shared_bytes(int tokens) {
 
 static_assert(wide_shared_bytes(kPlanWarps) <= kStaticSharedBytesPerBlock);
 
-template <int Warps, bool SigmoidWindow = false>
-__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p) {
+template <int Warps, bool SigmoidWindow = false, bool Prepared = false, typename... Projected>
+__global__ __launch_bounds__(Warps * 32) void select_plan_wide_kernel(SelectArgs s, PlanArgs p,
+                                                                      Projected... projected) {
     static_assert(Warps >= kPlanShortWarps);
+    static_assert(sizeof...(Projected) == 1 ? SigmoidWindow : !Prepared);
     extern __shared__ __align__(16) int plan_smem[];
     const int tid  = static_cast<int>(threadIdx.x);
     const int warp = tid >> 5, lane = tid & 31;
+    auto* scores = reinterpret_cast<unsigned*>(plan_smem + kWidePlanWords);
+    if constexpr (sizeof...(Projected) != 0) {
+        pdl::wait_for_dependencies();
+        s.sigmoid = 1;
+    }
+    if constexpr (Prepared) {
+        // For up to four scores per lane, share the sigmoid work across the CTA.
+        // Each warp later selects from its own row in the existing scratch.
+        const auto* input = (projected, ...);
+        for (int i = tid; i < s.tokens * kWideExperts; i += Warps * 32) {
+            const int token = i / kWideExperts, e = i % kWideExperts;
+            if (e < s.experts) {
+                const float v = __bfloat162float(input[token * s.experts + e]);
+                scores[i]     = __float_as_uint(1.0F / (1.0F + expf(-v)));
+            }
+        }
+        __syncthreads();
+    }
     if (warp < s.tokens) {
-        auto* scores = reinterpret_cast<unsigned*>(plan_smem + kWidePlanWords);
-        select_token_lanes<16, false, true, SigmoidWindow>(s, warp, lane, plan_smem,
-                                                           scores + warp * kWideExperts);
+        if constexpr (sizeof...(Projected) != 0) {
+            select_token_lanes<16, false, true, true, Prepared>(ProjectedRow{s, (projected, ...)},
+                                                                warp, lane, plan_smem,
+                                                                scores + warp * kWideExperts);
+        } else {
+            select_token_lanes<16, false, true, SigmoidWindow>(s, warp, lane, plan_smem,
+                                                               scores + warp * kWideExperts);
+        }
     }
     __syncthreads();
     auto* workspace = reinterpret_cast<unsigned*>(plan_smem + kPlanShortWarps * 32);
@@ -399,6 +424,25 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream) {
         plan_kernel<false><<<1, kPlanWarps * 32, smem, stream>>>(args);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan, const void* input,
+                        cudaStream_t stream, bool pdl) {
+    if (!select.sigmoid || select.tokens > kPlanWarps || select.experts <= 256 ||
+        select.experts > kWideExperts || plan.assignments > kPlanShortWarps * 32) {
+        return false;
+    }
+    using Row              = const __nv_bfloat16*;
+    constexpr int per_lane = 4;
+    const bool share       = select.tokens * kWideExperts <= per_lane * kPlanWarps * 32;
+    const bool narrow      = !share && select.tokens <= kSelectWarps;
+    const auto kernel      = share    ? select_plan_wide_kernel<kPlanWarps, true, true, Row>
+                             : narrow ? select_plan_wide_kernel<kSelectWarps, true, false, Row>
+                                      : select_plan_wide_kernel<kPlanWarps, true, false, Row>;
+    const unsigned threads = 32 * (narrow ? kSelectWarps : kPlanWarps);
+    CUDA_CHECK(pdl::launch({dim3(1), dim3(threads), wide_shared_bytes(select.tokens), stream}, pdl,
+                           true, kernel, select, plan, static_cast<Row>(input)));
+    return true;
 }
 
 void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,

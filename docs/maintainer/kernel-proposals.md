@@ -8370,6 +8370,33 @@ The five-percent test applies to the kernel only.
 - A/B: 332, 663, 806 and 1,508 us; 141 and 278. First token -22, -38, -40, -34 %. KLD +0.0007 on the RTX 5090 (+3.4 %), accepted; +0.0028 on the RTX 4090 (+56 %, top-1 -0.84 points), refuted there: Ada keeps 16-bit activations. Not predicted: 12 CTAs without a seat cost a 32-token call a second turn on 66 SMs, which the 32 x 128 tile was added for.
 - Decision: decisions.md 335.
 
+## Consume projected BF16 logits in the short sigmoid planner
+
+- **Reach.** The exact NemoChonk path has 28 expert calls at
+  E512 K10. Through T12 the assignments fit the short planner.
+  The BF16 scores from shortcut_routed are already rounded.
+  With no R8 input to pack, a separate projected router only
+  writes an FP32 row for the next launch to read.
+- **Forecast.** Remove a launch and 4 KiB of scratch traffic per
+  token. Expect 10 to 30 percent on T1 to T8, less through T12.
+  Compare widening directly, staging FP32, and spreading the
+  sigmoid work across the CTA. Keep the rank fallback, pick
+  order, weights, job ordering and ticket clearing byte exact.
+- **Screen.** A 512-thread score pass in existing shared memory
+  gained 38.72 percent at T1 to T4 but lost 13.23 percent at
+  T5 to T16. Use it through four scores per thread. Beyond
+  that, widen BF16 inside each selecting warp.
+- **Confirmation.** On real block 12 and 37 bias tensors with
+  generated BF16 logits, six GPUs from RTX 2080 Ti to RTX 5080,
+  E512 K10 T1 to T12 gained 21.73 percent at the median across
+  144 cases. The least gain was 13.07 percent. The 48 T1 to T4
+  cases gained 17.62 percent over direct widening alone. All
+  output and guard words matched. A separate ProjectedRow keeps
+  the BF16 pointer out of the scratch arguments of the other
+  routes. Their Windows device text matched the base across
+  four targets. These timings exclude the projection, experts
+  and possible overlap with other streams.
+
 ## Router scores that come ready
 
 - Regime: a mixture whose gate reads another input than its experts and is multiplied before the MoE Op: Mistral 5 Nano (512 experts, top-10, a latent of 768), every width.

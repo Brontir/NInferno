@@ -133,7 +133,8 @@ void check_select(DeviceContext& device, int experts, int k, bool sigmoid) {
 
 // Compare every word of the fused route with separate selection and planning.
 // Guard the output vectors, unused jobs, ticket clear and the 128-assignment boundary.
-void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sigmoid) {
+void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sigmoid,
+                 bool projected = false) {
     const int n           = tokens * k;
     const int width       = 3;
     const int jobs        = moe::max_jobs(n, experts, width);
@@ -151,6 +152,8 @@ void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sig
                                                    : (e < k - 1 ? 40.0F : -40.0F);
         }
     }
+    if (projected) round_to_bf16(logits);
+    auto bf = to_device_bf16(logits);
     auto x = to_device(logits), b = to_device(bias), g = to_device(scale);
     DeviceBuffer output(words * sizeof(int));
     const auto run = [&](bool fused) {
@@ -182,7 +185,13 @@ void check_fused(DeviceContext& device, int experts, int tokens, int k, bool sig
         p.job_total    = p.job_count + jobs;
         p.zero_tickets = p.job_total + 1;
         p.zero_count   = tickets;
-        if (fused) {
+        if (fused && projected) {
+            const bool hit = moe::try_projected_plan(a, p, bf.p, device.stream, false);
+            if (hit != (sigmoid && experts > 256 && experts <= 512 && n <= 128)) {
+                throw std::runtime_error("incorrect projected route eligibility");
+            }
+            if (!hit) moe::launch_select_plan(a, p, device.stream);
+        } else if (fused) {
             moe::launch_select_plan(a, p, device.stream);
         } else {
             moe::launch_select(a, device.stream);
@@ -271,9 +280,12 @@ int main() {
             for (int t : {1, 3, 4, 6, 7, 8, 9, 12, 13, 16}) {
                 check_fused(device, e, t, 10, false);
                 check_fused(device, e, t, 10, true);
+                check_fused(device, e, t, 10, true, true);
             }
             check_fused(device, e, 4, 32, false);
             check_fused(device, e, 16, 8, true);
+            check_fused(device, e, 16, 8, true, true);
+            check_fused(device, e, 1, 10, false, true);
         }
         for (int e : {32, 64, 65, 128, 129, 256, 257, 384, 512, 513, 1024}) {
             for (int k : {1, 2, 8, 32}) {

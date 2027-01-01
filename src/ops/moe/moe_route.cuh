@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace ninferno::ops::detail::moe {
 
@@ -99,6 +100,11 @@ __device__ __forceinline__ unsigned long long warp_max64(unsigned long long v) {
 struct WideScratch {
     int* words    = nullptr;
     unsigned* row = nullptr;
+};
+
+// Keep the BF16 pointer out of WideScratch, including its standalone instantiations.
+struct ProjectedRow : SelectArgs {
+    const __nv_bfloat16* input;
 };
 
 inline constexpr int kWideExperts = 512;
@@ -202,8 +208,8 @@ __device__ __forceinline__ bool pick_wide_window(const unsigned (&key)[16], int 
 // only its winners' scales and uses one score row in shared memory per selecting warp.
 // Other routes issue every load (logits, selection bias, expert scale) up front.
 template <int PerLane, bool Standalone = false, bool Wide = false, bool SigmoidWindow = false,
-          typename... Scratch>
-__device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int token, int lane,
+          bool Prepared = false, class Args = SelectArgs, typename... Scratch>
+__device__ __forceinline__ void select_token_lanes(const Args& a, int token, int lane,
                                                    Scratch... scratch) {
     static_assert(!Wide || PerLane == 16);
     static_assert(sizeof...(Scratch) == (Wide ? 2 : 0));
@@ -214,11 +220,17 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
     float l[PerLane], bias[PerLane], escale[PerLane];
 #pragma unroll
     for (int i = 0; i < PerLane; ++i) {
-        const int e = lane + 32 * i;
+        const int e   = lane + 32 * i;
         const bool in = e < a.experts;
-        l[i]          = in ? logits[e] : NegInf;
-        bias[i]       = in && a.selection_bias != nullptr ? a.selection_bias[e] : 0.0F;
-        escale[i]     = !Wide && in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
+        if constexpr (Prepared) {
+            l[i] = in ? __uint_as_float(row[e]) : NegInf;
+        } else if constexpr (std::is_same_v<Args, ProjectedRow>) {
+            l[i] = in ? __bfloat162float(a.input[token * a.experts + e]) : NegInf;
+        } else {
+            l[i] = in ? logits[e] : NegInf;
+        }
+        bias[i]   = in && a.selection_bias != nullptr ? a.selection_bias[e] : 0.0F;
+        escale[i] = !Wide && in && a.expert_scale != nullptr ? a.expert_scale[e] : 1.0F;
     }
     float m = NegInf;
     if (!a.sigmoid) {
@@ -237,7 +249,11 @@ __device__ __forceinline__ void select_token_lanes(const SelectArgs& a, int toke
         score[i]    = 0.0F;
         key[i]      = 0U;
         if (e < a.experts) {
-            score[i] = a.sigmoid ? 1.0F / (1.0F + expf(-l[i])) : expf(l[i] - m);
+            if constexpr (Prepared) {
+                score[i] = l[i];
+            } else {
+                score[i] = a.sigmoid ? 1.0F / (1.0F + expf(-l[i])) : expf(l[i] - m);
+            }
             z += a.sigmoid ? 0.0F : score[i];
             const float r = score[i] + bias[i];
             key[i]        = rank_key(r != r ? NegInf : r);

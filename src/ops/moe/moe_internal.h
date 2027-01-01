@@ -910,6 +910,11 @@ void launch_plan(const PlanArgs& args, cudaStream_t stream);
 void launch_select_plan(const SelectArgs& select, const PlanArgs& plan, cudaStream_t stream,
                         bool pdl = false);
 
+// A short sigmoid route can widen its BF16 logits during selection. False leaves the
+// projection, selection and plan to their existing launches.
+[[nodiscard]] bool try_projected_plan(const SelectArgs& select, const PlanArgs& plan,
+                                      const void* input, cudaStream_t stream, bool pdl);
+
 void launch_combine(const CombineArgs& args, cudaStream_t stream);
 // The most run tickets of the fused combine (GemmArgs::combine_tickets) a down grid takes: one of
 // more runs keeps the separate combine. The tickets are in the call's workspace (#882: a device
