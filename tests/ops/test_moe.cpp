@@ -4613,6 +4613,16 @@ int main(int argc, char** argv) {
                 {
                     const ops::ScopedInvariantRoutes invariant(true);
                     failures += check_iq3_block(c, 759U);
+                    if (gate == QType::GGML_IQ3_XXS && k == 2304) {
+                        // Both experts get all eight slots at T=8. The helper warps
+                        // own just Up, at an offset of one instead of F rows.
+                        Case strided = c;
+                        strided.label += " interleaved";
+                        strided.experts               = 2;
+                        strided.expert_bias           = true;
+                        strided.config.gate_up_layout = ops::MoeGateUpLayout::Interleaved;
+                        failures += check_iq3_block(strided, 9217U);
+                    }
                 }
                 // The relocation fixture fills all twelve device-cache slots.
                 c.experts = 64;
