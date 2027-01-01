@@ -1,0 +1,56 @@
+verified nvidia_cuda_nvcc-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 5a02c4a5beb1cc19a56148c0384c2ef7c2699259308ae41fc32ddab3976b51ce
+verified nvidia_cuda_crt-13.4.59-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 32a48e6b08d1c00f10068edd2e212b9c0e9a1a784a0403cdd715fa81551759f9
+verified nvidia_nvvm-13.4.59-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl 5b21e81ca57ca15b13d75866de7d45e524eaba2fb418738d2bac5509e9a0e502
+verified nvidia_cuda_runtime-13.4.49-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 0b228cc646acda27e9b512b8b94417c3ff8b3d24a0ad9b1d6603dc6c2a908046
+verified nvidia_cuda_cccl-13.3.4.2.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl 4a78adf03982c941708aa9cc7967d73370a9c59ad1ac4e63a1ca7509bc54e392
+name, driver_version, pstate, clocks.current.sm [MHz], temperature.gpu, power.limit [W]
+NVIDIA GeForce RTX 5080, 595.91.07, P8, 180 MHz, 34, 360.00 W
+BUILD cuda134
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Mon_Aug_03_13:24:11_PDT_2026
+Cuda compilation tools, release 13.4, V13.4.59
+Build cuda_13.4.r13.4/compiler.38657139_0
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb1ELb0ELb1EEEvNS1_9MixParamsES3_PKfS5_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb1ELb0ELb1EEEvNS1_9MixParamsES3_PKfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 80 bytes smem
+ptxas info    : Compile time = 33.575 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb1ELb1ELb0EEEvNS1_9MixParamsES3_PKfS5_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb1ELb1ELb0EEEvNS1_9MixParamsES3_PKfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, used 1 barriers, 80 bytes smem
+ptxas info    : Compile time = 33.402 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb1ELb0ELb0EEEvNS1_9MixParamsES3_PKfS5_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb1ELb0ELb0EEEvNS1_9MixParamsES3_PKfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 80 bytes smem
+ptxas info    : Compile time = 30.425 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb0ELb0ELb0EEEvNS1_9MixParamsES3_PKfS5_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea9live_pairILb0ELb0ELb0EEEvNS1_9MixParamsES3_PKfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 80 bytes smem
+ptxas info    : Compile time = 30.286 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea22depth_pair_sums_kernelILi4EEEvNS1_9MixParamsES3_PfS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea22depth_pair_sums_kernelILi4EEEvNS1_9MixParamsES3_PfS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, used 1 barriers, 960 bytes smem
+ptxas info    : Compile time = 35.052 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea22depth_pair_sums_kernelILi1EEEvNS1_9MixParamsES3_PfS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea22depth_pair_sums_kernelILi1EEEvNS1_9MixParamsES3_PfS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 576 bytes smem
+ptxas info    : Compile time = 24.203 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea5fixedENS1_9MixParamsES2_PKfS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea5fixedENS1_9MixParamsES2_PKfS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 576 bytes smem
+ptxas info    : Compile time = 69.494 ms
+ptxas info    : Compiling entry function '_ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea21depth_pair_out_kernelENS1_9MixParamsES2_PKfS4_' for 'sm_120a'
+ptxas info    : Function properties for _ZN8ninferno3ops39_GLOBAL__N__0ade57e6_7_main_cu_4feb36ea21depth_pair_out_kernelENS1_9MixParamsES2_PKfS4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 1 barriers, 576 bytes smem
+ptxas info    : Compile time = 81.875 ms
+GPU NVIDIA GeForce RTX 5080 sm 120 sms 84 samples 7 seed 76747
+PASS 30 cases, 300 byte comparisons, 400896 FP64 checks, maximum diff 0.0039060114
