@@ -684,7 +684,7 @@ choice::QuantOption quant_option_of(const PlanSourceFacts& facts, const std::str
 }
 
 std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunInputs& inputs,
-                                    const PlannedSpeculation& planned) {
+                                    const PlannedSpeculation& planned, const std::string& label) {
     const runtime::DryRunRung* const rung = planned.plan.chosen();
     if (rung == nullptr || inputs.subject == nullptr || !inputs.subject->resolved) {
         return std::nullopt;
@@ -722,7 +722,7 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
     with_moe_routes(model, facts, inputs.device);
     with_prefill_routes(model, inputs.device);
     const choice::CardFacts card = choice_card_of(inputs.gpu);
-    const auto quant             = quant_option_of(facts);
+    const auto quant             = quant_option_of(facts, label);
     choice::Candidate plain =
         candidate_storages_of(facts, inputs.options, inputs.gpu.compute_capability);
     plain.kv      = planned.plan.kv_cache;
@@ -759,7 +759,7 @@ std::optional<double> start_seconds(const PlanSourceFacts& facts, const DryRunIn
 }
 
 StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
-                     PlannedSpeculation planned) {
+                     PlannedSpeculation planned, const std::string& label) {
     const runtime::DryRunPlan& plan = planned.plan;
     StartPlan out;
     out.concurrency = std::max<std::uint32_t>(inputs.options.max_concurrency, 1);
@@ -775,8 +775,8 @@ StartPlan start_plan(const PlanSourceFacts& facts, const DryRunInputs& inputs,
         out.every_expert_held = (std::uint64_t{*plan.expert_cache_mib} << 20) >= routed;
         if (plan.expert_file_layers == 0) { out.pinned_expert_bytes = plan.expert_pinned_bytes; }
     }
-    out.seconds = [&facts, inputs, planned = std::move(planned)] {
-        return start_seconds(facts, inputs, planned);
+    out.seconds = [&facts, inputs, planned = std::move(planned), label] {
+        return start_seconds(facts, inputs, planned, label);
     };
     return out;
 }
@@ -810,7 +810,7 @@ StartPlan start_at_least_memory(const PlanSourceFacts& facts, const DryRunInputs
     }
     PlannedSpeculation planned = plan_model(facts, least);
     const bool known           = planned.plan.planned;
-    StartPlan out              = start_plan(facts, least, std::move(planned));
+    StartPlan out              = start_plan(facts, least, std::move(planned), {});
     if (!known) { out.fits = out.holds_requests = true; } // nothing is said against it
     return out;
 }
