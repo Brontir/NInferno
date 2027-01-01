@@ -52,10 +52,11 @@ void sample_batch_launch(const Tensor& logits, Tensor& out, std::int32_t token_d
 }
 
 void token_logprobs_launch(const Tensor& logits, const Tensor& sampled, std::int32_t token_domain,
-                           const SamplingConfig* configs, TokenLogprobs* out, cudaStream_t stream) {
+                           const SamplingConfig* configs, std::int32_t alternatives,
+                           TokenLogprobs* out, cudaStream_t stream) {
     token_logprobs_kernel<<<static_cast<unsigned int>(logits.ne[1]), kLogprobBlock, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(logits.data), logits.ne[0], token_domain,
-        static_cast<const std::int32_t*>(sampled.data), configs, out);
+        static_cast<const std::int32_t*>(sampled.data), configs, alternatives, out);
     CUDA_CHECK(cudaGetLastError());
 }
 

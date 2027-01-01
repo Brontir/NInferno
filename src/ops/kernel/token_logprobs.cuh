@@ -155,9 +155,10 @@ __device__ __noinline__ void logprob_single(const __nv_bfloat16* x, int token_do
 __launch_bounds__(kLogprobBlock) __global__
     void token_logprobs_kernel(const __nv_bfloat16* logits, std::int32_t physical_rows,
                                std::int32_t token_domain, const std::int32_t* sampled,
-                               const SamplingConfig* configs, TokenLogprobs* out) {
+                               const SamplingConfig* configs, std::int32_t alternatives,
+                               TokenLogprobs* out) {
     const int row  = static_cast<int>(blockIdx.x);
-    const int want = configs[row].logprobs;
+    const int want = configs != nullptr ? configs[row].logprobs : alternatives;
     if (want < 0) { return; }
     const int top              = min(min(want, kMaximumTopLogprobs), token_domain);
     const __nv_bfloat16* x     = logits + static_cast<std::int64_t>(row) * physical_rows;

@@ -973,7 +973,10 @@ public:
     // speculative launch's width.
     std::array<TokenId, kMaximumConcurrency*(kMaximumCopyDrafts + 1)> step_tokens{};
     std::array<std::int32_t, kMaximumConcurrency> step_counts{};
-    std::array<ops::TokenLogprobs, kMaximumConcurrency> round_logprobs{};
+    // The step's log probabilities where a row asked, as runtime::GeneratedRound::logprobs, and the
+    // pinned records of a speculative launch's rows (read_speculative_logprobs).
+    std::vector<ops::TokenLogprobs> round_logprobs;
+    std::optional<PinnedHostBuffer> verify_logprobs_host;
     // Rows whose final hidden held a NaN or an infinity, in the step's row order (publish_step).
     NumericStatus numeric_status;
     std::array<std::uint8_t, kMaximumConcurrency> step_faults{};
@@ -1716,6 +1719,9 @@ private:
     [[nodiscard]] Drafting drafting_of(const LaunchWindow& window, std::size_t rows) const;
     void collect_ordinary(const LaunchRows& part, double seconds, std::uint32_t steps);
     void collect_speculative(const LaunchRows& part, double seconds);
+    // Into round_logprobs, `width` records a step row: those of the tokens that a speculative
+    // launch's rows licensed, for the rows that asked, from the logits its verify left.
+    void read_speculative_logprobs(const LaunchRows& part, std::size_t width);
     [[nodiscard]] runtime::BatchedGeneratedRound
     publish_step(std::size_t rows, const LaunchRows& speculative, const LaunchRows& plain,
                  std::uint32_t ordinary_steps, runtime::ExecutionTiming timing);

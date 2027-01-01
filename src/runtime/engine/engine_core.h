@@ -817,18 +817,19 @@ private:
         };
     }
 
-    // The first accepted token of a row that asked takes the round's record (such a row produces
-    // one token a round); a token the engine injected was not sampled: logprob 0, no alternatives.
+    // `sampled`: the round's records of the tokens, or null for tokens the engine injected, which
+    // were not sampled: logprob 0, no alternatives.
     static void append_logprobs(Request& request, std::span<const TokenId> tokens,
                                 const ops::TokenLogprobs* sampled) {
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             GeneratedLogprob entry{.token = tokens[i]};
-            if (i == 0 && sampled != nullptr && sampled->count >= 0) {
-                entry.logprob = sampled->sampled;
-                entry.top.reserve(static_cast<std::size_t>(sampled->count));
-                for (std::int32_t k = 0; k < sampled->count; ++k) {
+            if (sampled != nullptr && sampled[i].count >= 0) {
+                const ops::TokenLogprobs& record = sampled[i];
+                entry.logprob                    = record.sampled;
+                entry.top.reserve(static_cast<std::size_t>(record.count));
+                for (std::int32_t k = 0; k < record.count; ++k) {
                     entry.top.push_back(
-                        TokenLogprob{.token = sampled->ids[k], .logprob = sampled->values[k]});
+                        TokenLogprob{.token = record.ids[k], .logprob = record.values[k]});
                 }
             }
             request.logprobs.push_back(std::move(entry));
@@ -1427,7 +1428,9 @@ private:
                 if (request->options.execution.sampling.logprobs >= 0) {
                     append_logprobs(*request,
                                     std::span<const TokenId>(&*first, static_cast<std::size_t>(accepted)),
-                                    pending.logprobs().empty() ? nullptr : &pending.logprobs()[row]);
+                                    pending.logprobs().empty()
+                                        ? nullptr
+                                        : &pending.logprobs()[row * pending.row_stride()]);
                 }
             }
         } catch (...) {

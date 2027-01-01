@@ -877,6 +877,73 @@ std::size_t ProgramImpl::find_copies(const LaunchRows& part, const runtime::Mask
                : taken;
 }
 
+void ProgramImpl::read_speculative_logprobs(const LaunchRows& part, std::size_t width) {
+    const LaunchWindow& window = launch_windows[launch_window_index];
+    const Tensor& logits = window.mtp ? window.mtp->target_logits : window.dflash->target_logits;
+    const Tensor& tokens =
+        window.mtp ? window.mtp->licensed_tokens : window.dflash->licensed_tokens;
+    std::int32_t asked = 0;
+    for (std::size_t i = 0; i < part.size; ++i) {
+        const RequestControl& request = requests[part.lanes[i]];
+        if (request.sampling_host.logprobs < 0) { continue; }
+        asked += static_cast<std::int32_t>(request.pending.produced);
+    }
+    if (asked == 0) { return; }
+    constexpr std::size_t kRecord = sizeof(ops::TokenLogprobs);
+    static_assert(kRecord % sizeof(std::int32_t) == 0);
+    auto scope     = work.scope();
+    Tensor records = work.alloc(
+        DType::I32, {static_cast<std::int32_t>(kRecord / sizeof(std::int32_t)), asked});
+    auto* const out = static_cast<ops::TokenLogprobs*>(records.data);
+    std::int32_t at = 0;
+    // `count` tokens of launch row i from its `token`-th on, drawn by the columns from `column` on.
+    const auto launch = [&](std::size_t i, std::int32_t token, std::int32_t column,
+                            std::int32_t count) {
+        if (count == 0) { return; }
+        const std::int64_t row    = static_cast<std::int64_t>(i);
+        const std::int64_t values = (row * logits.ne[1] + column) * logits.ne[0];
+        const Tensor drew(static_cast<std::byte*>(logits.data) +
+                              values * static_cast<std::int64_t>(sizeof(std::uint16_t)),
+                          DType::BF16, {logits.ne[0], count});
+        const Tensor drawn(static_cast<std::int32_t*>(tokens.data) + row * tokens.ne[0] + token,
+                           DType::I32, {count});
+        ops::token_logprobs(drew, drawn, model.traits().public_tokens,
+                            requests[part.lanes[i]].sampling_host.logprobs, out + at,
+                            device.stream);
+        at += count;
+    };
+    for (std::size_t i = 0; i < part.size; ++i) {
+        const RequestControl& request = requests[part.lanes[i]];
+        if (request.sampling_host.logprobs < 0) { continue; }
+        // A row that went on from a side draft drew its last token in that draft's column.
+        const auto count = static_cast<std::int32_t>(request.pending.produced);
+        const auto last  = static_cast<std::int32_t>(request.pending.last_column);
+        const bool side  = last + 1 != count;
+        launch(i, 0, 0, side ? count - 1 : count);
+        if (side) { launch(i, count - 1, last, 1); }
+    }
+    const std::size_t bytes = static_cast<std::size_t>(asked) * kRecord;
+    if (!verify_logprobs_host || verify_logprobs_host->size() < bytes) {
+        std::size_t columns = width;
+        for (const LaunchWindow& other : launch_windows) {
+            columns = std::max(columns, static_cast<std::size_t>(other.drafts) + 1U);
+        }
+        verify_logprobs_host.emplace(max_concurrency * columns * kRecord);
+    }
+    CUDA_CHECK(cudaMemcpyAsync(verify_logprobs_host->data(), records.data, bytes,
+                               cudaMemcpyDeviceToHost, device.stream));
+    device.synchronize();
+    const auto* read = static_cast<const ops::TokenLogprobs*>(verify_logprobs_host->data());
+    for (std::size_t i = 0; i < part.size; ++i) {
+        const RequestControl& request = requests[part.lanes[i]];
+        if (request.sampling_host.logprobs < 0) { continue; }
+        std::copy_n(read, request.pending.produced,
+                    round_logprobs.begin() +
+                        static_cast<std::ptrdiff_t>(part.rows[i] * width));
+        read += request.pending.produced;
+    }
+}
+
 runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
                                                          const LaunchRows& speculative,
                                                          const LaunchRows& plain,
@@ -896,17 +963,29 @@ runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
     }
     const auto row_faults = faulted ? std::span<const std::uint8_t>(step_faults.data(), rows)
                                     : std::span<const std::uint8_t>{};
-    // A row that asked for log probabilities ran plain, one step (launch_ordinary).
-    bool any_logprobs = false;
-    for (std::size_t row = 0; row < rows; ++row) { round_logprobs[row].count = -1; }
-    for (std::size_t i = 0; i < plain.size; ++i) {
-        if (requests[plain.lanes[i]].sampling_host.logprobs < 0) { continue; }
-        round_logprobs[plain.rows[i]] = ordinary_host_egress->logprobs[i];
-        any_logprobs                  = true;
+    // A record beside every token where a row asked. An ordinary round that holds such a row runs
+    // one step (launch_ordinary).
+    const std::size_t width = speculative.size != 0
+                                  ? std::size_t{launch_windows[launch_window_index].drafts} + 1U
+                                  : ordinary_steps;
+    const auto asks         = [&](std::uint32_t lane) {
+        return requests[lane].sampling_host.logprobs >= 0;
+    };
+    const auto any_asks = [&](const LaunchRows& part) {
+        return std::any_of(part.lanes.begin(),
+                           part.lanes.begin() + static_cast<std::ptrdiff_t>(part.size), asks);
+    };
+    round_logprobs.clear();
+    if (any_asks(speculative) || any_asks(plain)) {
+        round_logprobs.assign(rows * width, ops::TokenLogprobs{.count = -1});
+        for (std::size_t i = 0; i < plain.size; ++i) {
+            if (asks(plain.lanes[i])) {
+                round_logprobs[plain.rows[i] * width] = ordinary_host_egress->logprobs[i];
+            }
+        }
+        if (speculative.size != 0) { read_speculative_logprobs(speculative, width); }
     }
-    const auto logprobs = any_logprobs
-                              ? std::span<const ops::TokenLogprobs>(round_logprobs.data(), rows)
-                              : std::span<const ops::TokenLogprobs>{};
+    const std::span<const ops::TokenLogprobs> logprobs(round_logprobs);
     if (speculative.size == 0 && ordinary_steps == 1) {
         return runtime::BatchedGeneratedRound{
             .tokens = std::span<const TokenId>(ordinary_host_egress->sampled_tokens.data(), rows),
@@ -930,7 +1009,6 @@ runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
         };
     }
     const bool mtp               = speculative_backend == SpeculativeBackend::Mtp;
-    const std::uint32_t width    = launch_windows[launch_window_index].drafts + 1U;
     const TokenId* tokens        = mtp ? mtp_host_egress->licensed_tokens.data()
                                        : dflash_host_egress->licensed_tokens.data();
     const std::int32_t* counts   = mtp ? mtp_host_egress->licensed_counts.data()
@@ -941,7 +1019,7 @@ runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
             .tokens     = std::span<const TokenId>(tokens, rows * width),
             .row_counts = std::span<const std::int32_t>(counts, rows),
             .row_faults = row_faults,
-            .row_stride = width,
+            .row_stride = static_cast<std::uint32_t>(width),
             .timing     = timing,
             .logprobs   = logprobs,
         };
@@ -960,7 +1038,7 @@ runtime::BatchedGeneratedRound ProgramImpl::publish_step(std::size_t rows,
         .tokens     = std::span<const TokenId>(step_tokens.data(), rows * width),
         .row_counts = std::span<const std::int32_t>(step_counts.data(), rows),
         .row_faults = row_faults,
-        .row_stride = width,
+        .row_stride = static_cast<std::uint32_t>(width),
         .timing     = timing,
         .logprobs   = logprobs,
     };
