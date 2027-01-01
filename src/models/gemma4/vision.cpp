@@ -191,7 +191,7 @@ void VisionEncoder::encode(const VisionImage& image, Tensor& output, DeviceSpan 
         throw std::invalid_argument("gemma4 vision: the image has too many patches");
     }
     const auto patches = static_cast<std::int32_t>(count);
-    const std::size_t values = std::size_t(patches) * 3 * c.patch_size * c.patch_size;
+    const std::size_t values = std::size_t(patches) * std::size_t(c.patch_values());
     if (image.patches.size() != values) {
         throw std::invalid_argument("gemma4 vision: the patch buffer does not match its grid");
     }

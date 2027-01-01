@@ -139,6 +139,8 @@ struct VisionConfig {
     std::int32_t eoi_token         = 0; // <image|>
     std::int32_t image_token       = 0; // <|image|>, one per soft token
 
+    // Values of one patch of the grid.
+    [[nodiscard]] std::int32_t patch_values() const noexcept { return 3 * patch_size * patch_size; }
     // Values the patch embedding reads at once.
     [[nodiscard]] std::int32_t patch_width() const noexcept {
         const std::int32_t side = unified ? patch_size * pooling : patch_size;
