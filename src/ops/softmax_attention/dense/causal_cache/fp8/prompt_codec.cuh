@@ -6,6 +6,7 @@
 //   * V is decoded in registers: an ldmatrix.trans b16 lane holds two keys of two adjacent
 //     dimensions, one FP16 B fragment for an even and an odd n8 tile.
 
+#include "ops/common/warp_magnitude.cuh"
 #include "ops/kv_cache/hadamard_d256.cuh"
 #include "ops/softmax_attention/dense/causal_cache/fp8/tile_io.cuh"
 #include "ops/softmax_attention/dense/causal_cache/prompt/kernel.cuh"
@@ -18,8 +19,14 @@ namespace ninferno::ops::detail {
 // FP16 of its value times 2^-8, exactly; `scales` are the keys' times 2^8.
 __device__ __forceinline__ void fp8_prompt_decode_pair(unsigned codes, unsigned scales,
                                                        unsigned& even, unsigned& odd) {
-    const unsigned e = ((codes << 8) & 0x80008000u) | ((codes << 7) & 0x3f803f80u);
-    const unsigned o = (codes & 0x80008000u) | ((codes >> 1) & 0x3f803f80u);
+    // Each code as a signed halfword: a selector of 8 + i is byte i's sign eight times. Seven
+    // places up sign and magnitude stand where FP16 has them, one more sign bit beside, which the
+    // mask drops.
+    unsigned even_codes, odd_codes;
+    asm("prmt.b32 %0, %1, %1, 0xA280;" : "=r"(even_codes) : "r"(codes));
+    asm("prmt.b32 %0, %1, %1, 0xB391;" : "=r"(odd_codes) : "r"(codes));
+    const unsigned e = (even_codes << 7) & 0xbf80bf80u;
+    const unsigned o = (odd_codes << 7) & 0xbf80bf80u;
     const __half2 s2 = load_vec<__half2>(&scales);
     const __half2 ve = __hmul2(load_vec<__half2>(&e), s2);
     const __half2 vo = __hmul2(load_vec<__half2>(&o), s2);
@@ -109,7 +116,7 @@ struct Fp8PromptCodec {
             largest = fmaxf(largest, fabsf(q_values[k]));
             squares = fmaf(q_values[k], q_values[k], squares);
         }
-        float qs = warp_max(largest, 0xffffffffu) / kKVCacheFp8MaxFinite;
+        float qs = warp_max_magnitude(largest) / kKVCacheFp8MaxFinite;
         if constexpr (kFp8PromptHalfSums) {
             // The codes 2^n times smaller, so that their length is 8 at most: a key's is under
             // 448 x 16, and no sum of their products leaves the FP16 range. A power of two keeps

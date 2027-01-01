@@ -11,7 +11,7 @@
 // quantizers and for the host.
 //
 // A sample of the cases with a fixed seed, seconds on a board. NINFERNO_RING_EXACT_ALL=1: every
-// width with every epilogue.
+// width with every epilogue. NINFERNO_RING_EXACT_SEED=<n>: another sample.
 #include "ops/linear/ring_exact_board.h"
 #include "ops/linear/ring_exact_reference.h"
 
@@ -331,11 +331,14 @@ void check_call(const Sample& s, Op op, int first, int t, Cut cut, std::mt19937&
             static_cast<std::size_t>(generic::ring_shared_bytes(l.codec, l.tile)) + 1024;
     }
     const ScopedDeviceClass substitute(board);
-    // A tile that no CTA shares gives a loose output for what it is.
+    // The outputs that may be NaNs. A tile that no CTA shares gives a loose one for what it is.
+    const bool cuts       = planned().grid.ctas > 1;
+    const auto may_be_nan = [&](std::size_t at) {
+        return s.values.bounded[at] || (cuts && s.values.loose[at]);
+    };
     std::vector<bool> loose(count);
-    for (std::size_t i = 0; planned().grid.ctas > 1 && i < count; ++i) {
-        loose[i] =
-            s.values.loose[index(i, 0)] || (op == Op::SwiGlu && s.values.loose[index(i, rows)]);
+    for (std::size_t i = 0; i < count; ++i) {
+        loose[i] = may_be_nan(index(i, 0)) || (op == Op::SwiGlu && may_be_nan(index(i, rows)));
     }
     // A tile that quantizes its activation itself (ring_direct) takes the arena's signals, or sets
     // its own.
@@ -466,25 +469,34 @@ qw::PackedWeight loudest(QType qtype, int n, int k, double mean) {
 }
 
 // The reference against the product in FP64, of the first tokens that are no special ones: the
-// calls say only that the board computes the same.
+// calls say only that the board computes the same. Off by a thousandth of the outputs at most, or,
+// where a row's products cancel, to nothing where as many values of one size have either sign, by a
+// millionth of what they are without their signs.
 void check_reference(const Sample& s, const Bits& x) {
     const int n = s.packed->weight.n;
     for (const int t : {0, 2, 3}) {
-        double error = 0.0, size = 0.0;
+        double error = 0.0, size = 0.0, unsigned_size = 0.0;
         for (int r = 0; r < n; ++r) {
-            if (s.values.loose[static_cast<std::size_t>(t) * n + r]) continue;
-            double y = 0.0;
+            const std::size_t at = static_cast<std::size_t>(t) * n + r;
+            if (s.values.loose[at] || s.values.bounded[at]) continue;
+            double y = 0.0, parts = 0.0;
             for (int i = 0; i < s.k; ++i) {
-                y += qw::logical_weight_fp64(*s.packed, r, i) *
-                     static_cast<double>(bf16_to_f32(x[static_cast<std::size_t>(t) * s.k + i]));
+                const double part =
+                    qw::logical_weight_fp64(*s.packed, r, i) *
+                    static_cast<double>(bf16_to_f32(x[static_cast<std::size_t>(t) * s.k + i]));
+                y += part;
+                parts += std::fabs(part);
             }
-            const double off = s.values.at[static_cast<std::size_t>(t) * n + r] - y;
+            const double off = s.values.at[at] - y;
             error += off * off;
             size += y * y;
+            unsigned_size += parts * parts;
         }
-        if (!(error <= 1e-6 * size)) {
-            fail(s.label + ": the reference is off by " + std::to_string(std::sqrt(error / size)) +
-                 " of token " + std::to_string(t));
+        if (!(error <= std::max(1e-6 * size, 1e-12 * unsigned_size))) {
+            fail(s.label + ": the reference is off by " + std::to_string(std::sqrt(error)) +
+                 " of token " + std::to_string(t) + ", whose outputs are " +
+                 std::to_string(std::sqrt(size)) + " and " +
+                 std::to_string(std::sqrt(unsigned_size)) + " without the products' signs");
         }
     }
 }
@@ -669,7 +681,10 @@ int main() {
         }
     }
     const bool all = std::getenv("NINFERNO_RING_EXACT_ALL") != nullptr;
-    std::mt19937 rng(20261223U);
+    const char* const asked = std::getenv("NINFERNO_RING_EXACT_SEED");
+    const unsigned seed =
+        asked != nullptr ? static_cast<unsigned>(std::strtoul(asked, nullptr, 10)) : 20261223U;
+    std::mt19937 rng(seed);
     check_quantizers(rng);
     int turn = 0;
     for (const QType q : kFormats) {
@@ -719,6 +734,10 @@ int main() {
         }
         std::cout << name << ": " << (failures == 0 ? "the reference's bytes" : "FAILED") << '\n';
     }
-    if (failures > 0) std::cerr << "ring exact: " << failures << " failures\n";
+    if (failures > 0) {
+        std::cerr << "ring exact: " << failures
+                  << " failures; the same sample again: NINFERNO_RING_EXACT_SEED=" << seed
+                  << (all ? " NINFERNO_RING_EXACT_ALL=1" : "") << '\n';
+    }
     return failures == 0 ? 0 : 1;
 }
