@@ -2043,9 +2043,22 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
     int inj = 0;
     ops::Qwen4HcEntryInputs entry{ops::Qwen4HcEntry::Init, Tensor{}, embedding, Tensor{}};
 
+    // A prompt's residual is in FP16 from the first combine behind the PLE, which adds into FP32.
+    const auto halves = [](const Qwen4HcMixParameters& m) {
+        return ops::qwen4_hc_half_residual(m.weights, m.policy);
+    };
+    const bool half =
+        prefill && halves(q.head) &&
+        std::all_of(q.layers.begin(), q.layers.end(),
+                    [&](const auto& l) { return halves(l.hc_attention) && halves(l.hc_ffn); });
+    bool past_ple = q.ple_layer < 0;
+
     const auto mix = [&](const Qwen4HcMixParameters& m, bool head, Tensor& out_mixed) {
         auto scope     = work_.scope();
         const int next = entry.kind == ops::Qwen4HcEntry::Plain ? cur : 1 - cur;
+        if (half && past_ple && entry.kind == ops::Qwen4HcEntry::Combine) {
+            res[next] = Tensor(res[next].data, DType::FP16, {hc, T});
+        }
         ops::Qwen4HcMixOutputs out{res[next], out_mixed, head ? Tensor{} : inject[1 - inj]};
         ops::qwen4_hc_mix(entry, m.weights, eps, m.policy, out, work_, s);
         cur = next;
@@ -2075,7 +2088,8 @@ void TextContext::qwen4_forward(const Tensor& embedding, Phase ph, Tap& tap,
                     throw std::logic_error("Qwen4 PLE on the first layer is not supported");
                 }
                 qwen4_ple(ple, res[cur]);
-                entry = {ops::Qwen4HcEntry::Plain, res[cur], Tensor{}, Tensor{}};
+                entry    = {ops::Qwen4HcEntry::Plain, res[cur], Tensor{}, Tensor{}};
+                past_ple = true;
             } else if (entry.kind != ops::Qwen4HcEntry::Init) {
                 entry.residual = res[cur];
             }

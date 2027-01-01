@@ -142,12 +142,14 @@ __device__ __forceinline__ uint4 quantize(const float (&v)[kPart], float inv) {
 
 // A thread's sixteen values of R' at a channel of a stream: their loads, then the values (h: the
 // block's weight).
-template <Qwen4HcEntry E>
+// HalfIn: of an FP16 residual, whose values are a kQwen4HcHalfUnit-th.
+template <Qwen4HcEntry E, bool HalfIn = false>
 struct Entry {
+    static constexpr int kResidualBytes = HalfIn ? 2 : 4;
     static constexpr bool kCombine = E == Qwen4HcEntry::Combine;
     static constexpr bool kPlain   = E == Qwen4HcEntry::Plain;
     static constexpr bool kWiden   = E == Qwen4HcEntry::Widen;
-    float4 x[kPart / 4];
+    std::conditional_t<HalfIn, uint2, float4> x[kPart / 4];
     uint4 b[kPart / 8];
 
     // The block's values beside the residual's from channel c of a stream of column t on.
@@ -156,8 +158,21 @@ struct Entry {
         return m.block + (kWiden ? (t * S + stream) * m.hidden : t * m.hidden) + c;
     }
 
-    __device__ __forceinline__ void load(const float* residual, const __nv_bfloat16* block) {
-        if constexpr (kCombine || kPlain) {
+    // The residual's value `at`.
+    static __device__ __forceinline__ const std::uint8_t* residual(const Int8Mix& m, long long at) {
+        return static_cast<const std::uint8_t*>(m.residual) + at * kResidualBytes;
+    }
+
+    __device__ __forceinline__ void load(const std::uint8_t* residual,
+                                         const __nv_bfloat16* block) {
+        if constexpr (HalfIn) {
+#pragma unroll
+            for (int i = 0; i < kPart / 8; ++i) {
+                const uint4 v = reinterpret_cast<const uint4*>(residual)[i];
+                x[2 * i]      = make_uint2(v.x, v.y);
+                x[2 * i + 1]  = make_uint2(v.z, v.w);
+            }
+        } else if constexpr (kCombine || kPlain) {
 #pragma unroll
             for (int i = 0; i < kPart / 4; ++i) {
                 x[i] = reinterpret_cast<const float4*>(residual)[i];
@@ -175,7 +190,15 @@ struct Entry {
             const uint4 u    = b[i / 2];
             const unsigned v = i % 2 ? u.z : u.x, w = i % 2 ? u.w : u.y;
             const float y[4] = {bf16_lo(v), bf16_hi(v), bf16_lo(w), bf16_hi(w)};
-            const float z[4] = {x[i].x, x[i].y, x[i].z, x[i].w};
+            float z[4];
+            if constexpr (HalfIn) {
+                const float2 low  = __half22float2(*reinterpret_cast<const __half2*>(&x[i].x));
+                const float2 high = __half22float2(*reinterpret_cast<const __half2*>(&x[i].y));
+                z[0] = low.x * kQwen4HcHalfUnit, z[1] = low.y * kQwen4HcHalfUnit;
+                z[2] = high.x * kQwen4HcHalfUnit, z[3] = high.y * kQwen4HcHalfUnit;
+            } else {
+                z[0] = x[i].x, z[1] = x[i].y, z[2] = x[i].z, z[3] = x[i].w;
+            }
 #pragma unroll
             for (int j = 0; j < 4; ++j) {
                 r[4 * i + j] = kCombine ? fmaf(h, y[j], z[j]) : kPlain ? z[j] : y[j];
@@ -260,6 +283,19 @@ __device__ __forceinline__ void store_bf16(std::int8_t* to, const float (&v)[kPa
     }
 }
 
+// The residual's values in FP16 (kQwen4HcHalfUnit).
+__device__ __forceinline__ void store_half(__half* to, const float (&v)[kPart]) {
+    constexpr float kBy = 1.0F / kQwen4HcHalfUnit;
+#pragma unroll
+    for (int i = 0; i < kPart / 8; ++i) {
+        const float* u        = &v[8 * i];
+        const __half2 pair[4] = {
+            __floats2half2_rn(u[0] * kBy, u[1] * kBy), __floats2half2_rn(u[2] * kBy, u[3] * kBy),
+            __floats2half2_rn(u[4] * kBy, u[5] * kBy), __floats2half2_rn(u[6] * kBy, u[7] * kBy)};
+        reinterpret_cast<uint4*>(to)[i] = *reinterpret_cast<const uint4*>(pair);
+    }
+}
+
 template <Fmt D, int NB, bool Pair = false>
 struct DownStage {
     // Pair stages both K steps separately. A thread exchanges its peak with its
@@ -287,8 +323,9 @@ constexpr bool kWholeSlice = kEarly && Warps < kWarps;
 
 // Warps: all of a tile's rows', or of a band of a half or a quarter of them, whose threads stage
 // more pieces each.
-template <Fmt D, int NT, Qwen4HcEntry E, int Warps, bool Pair = false>
+template <Fmt D, int NT, Qwen4HcEntry E, int Warps, bool Pair = false, bool HalfIn = false>
 __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
+    using Run = Entry<E, HalfIn>;
     constexpr int kBytes = kValueBytes<D>, kStepRuns = kRuns<D>;
     constexpr int NB = 8 * NT, kPieces = kStep / kPart, kPitch = kBytes * kStep + 16;
     static_assert(!Pair || (D == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine && Warps == 8 &&
@@ -348,22 +385,22 @@ __global__ void __launch_bounds__(32 * Warps, 1) down_kernel(Params a) {
 #pragma unroll
     for (int i = 0; i < (kWhole ? kHeld : 4); i += 4) { load(i, i); }
     const auto residual = [&](int o, int step) {
-        return m.residual + static_cast<long long>(first + t + o * kApart) * S * m.hidden + k0 +
-               kStep * step + kPart * piece;
+        return Run::residual(m, static_cast<long long>(first + t + o * kApart) * S * m.hidden + k0 +
+                                    kStep * step + kPart * piece);
     };
     const auto block = [&](int o, int step) {
-        return Entry<E>::block(m, first + t + o * kApart, stream,
-                               k0 - stream * m.hidden + kStep * step + kPart * piece);
+        return Run::block(m, first + t + o * kApart, stream,
+                          k0 - stream * m.hidden + kStep * step + kPart * piece);
     };
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
-    Entry<E> raw[kOwn] = {};
-    float h[kOwn]      = {};
+    Run raw[kOwn] = {};
+    float h[kOwn] = {};
 #pragma unroll
     for (int o = 0; o < kOwn; ++o) {
         if (t + o * kApart < columns) {
             raw[o].load(residual(o, 0), block(o, 0));
-            if constexpr (Entry<E>::kCombine) {
+            if constexpr (Run::kCombine) {
                 h[o] = m.inject[static_cast<long long>(first + t + o * kApart) * S + stream];
             }
         }
@@ -791,14 +828,14 @@ __device__ __forceinline__ void reduce_columns(const Params& a, Stage& stage) {
 
 // Reduction: -1 consumes the reduced columns, 0 handles arbitrary
 // partial counts in CTA, 4 specializes the common short stream.
-template <Fmt F, int NT, Qwen4HcEntry E, int Reduction, int TileWarps = 0>
+template <Fmt F, int NT, Qwen4HcEntry E, int Reduction, int TileWarps = 0, Kept K = Kept::Full>
 __global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_kernel(Params a) {
     constexpr bool Reduces = Reduction >= 0;
     constexpr bool Tile    = TileWarps != 0;
     constexpr int Channels = Tile ? 4 * TileWarps : kChannels;
     static_assert(!Tile || (F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine));
     using Stage      = UpStage<F, 8 * NT>;
-    using Run        = Entry<E>;
+    using Run        = Entry<E, K == Kept::Half>;
     constexpr int NB = 8 * NT, kPieces = S * Channels / kPart; // a column's
     static_assert(Channels % kPart == 0 && NB * (L / kPart) <= 32 * (Tile ? TileWarps : kWarps));
     extern __shared__ __align__(16) char shared[];
@@ -850,8 +887,7 @@ __global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_k
     const int stream = piece / (kPieces / S), c = piece % (kPieces / S) * kPart;
     int first     = Tile ? 0 : blockIdx.y * a.tiles * NB;
     const int end = Tile ? m.tokens : min(m.tokens, first + a.tiles * NB);
-    const float* residual =
-        m.residual + (static_cast<long long>(first + t) * S + stream) * m.hidden + c0 + c;
+    long long value = (static_cast<long long>(first + t) * S + stream) * m.hidden + c0 + c;
     const __nv_bfloat16* block = Run::block(m, first + t, stream, c0 + c);
     pdl::trigger_dependents();
     pdl::wait_for_dependencies();
@@ -864,7 +900,7 @@ __global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_k
     const auto stages = [&] { return t < NB && first + t < end; };
     const auto load   = [&] {
         if (stages()) {
-            raw.load(residual, block);
+            raw.load(Run::residual(m, value), block);
             if constexpr (!Reduces) {
                 const Column& from = a.columns[first + t];
                 if constexpr (!Tile) {
@@ -909,13 +945,20 @@ __global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_k
         if (stages()) {
             float r[kPart];
             raw.values(Run::kCombine ? 2.0F * sigmoid_approx(inject) : 1.0F, r);
-            auto* to = reinterpret_cast<float4*>(m.residual_out + (residual - m.residual));
-            auto* x  = reinterpret_cast<float4*>(&stage.x[t][stream * Stage::kStream + c]);
+            if constexpr (K != Kept::Full) {
+                store_half(static_cast<__half*>(m.residual_out) + value, r);
+            } else if constexpr (!Run::kPlain) {
+                auto* to = reinterpret_cast<float4*>(static_cast<float*>(m.residual_out) + value);
+#pragma unroll
+                for (int i = 0; i < kPart / 4; ++i) {
+                    to[i] = make_float4(r[4 * i], r[4 * i + 1], r[4 * i + 2], r[4 * i + 3]);
+                }
+            }
+            auto* x = reinterpret_cast<float4*>(&stage.x[t][stream * Stage::kStream + c]);
 #pragma unroll
             for (int i = 0; i < kPart / 4; ++i) {
-                const float4 v = make_float4(r[4 * i], r[4 * i + 1], r[4 * i + 2], r[4 * i + 3]);
-                if constexpr (!Run::kPlain) { to[i] = v; }
-                x[i] = make_float4(v.x * rs, v.y * rs, v.z * rs, v.w * rs);
+                x[i] = make_float4(r[4 * i] * rs, r[4 * i + 1] * rs, r[4 * i + 2] * rs,
+                                   r[4 * i + 3] * rs);
             }
             if constexpr (!Reduces && !Tile) {
 #pragma unroll
@@ -933,7 +976,7 @@ __global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_k
         const int here = first, columns = min(end - first, NB);
         first += NB;
         if (!Tile && first < end) {
-            residual += static_cast<long long>(NB) * S * m.hidden;
+            value += static_cast<long long>(NB) * S * m.hidden;
             block += static_cast<long long>(Run::kWiden ? NB * S : NB) * m.hidden;
             load();
         }
@@ -997,8 +1040,9 @@ __global__ void __launch_bounds__(32 * (TileWarps ? TileWarps : kWarps), 1) up_k
     }
 }
 
-template <Fmt D, Fmt F, int NT, Qwen4HcEntry E>
+template <Fmt D, Fmt F, int NT, Qwen4HcEntry E, Kept K = Kept::Full>
 void launch(Params a, int bands, cudaStream_t stream) {
+    constexpr bool kHalfIn = K == Kept::Half;
     const int tokens = a.mix.tokens, hidden = a.mix.hidden;
     const int tiles = (tokens + 8 * NT - 1) / (8 * NT), slices = hidden / kSlice;
     const int groups = hidden / kChannels;
@@ -1007,15 +1051,16 @@ void launch(Params a, int bands, cudaStream_t stream) {
     const auto down  = [&](auto warps) {
         constexpr int W = decltype(warps)::value;
         static PerDevice<bool> raised;
-        allow_dynamic_smem(raised, down_kernel<D, NT, E, W>, sizeof(Down));
+        constexpr auto kernel = down_kernel<D, NT, E, W, false, kHalfIn>;
+        allow_dynamic_smem(raised, kernel, sizeof(Down));
         CUDA_CHECK(
             pdl::launch_dependent({dim3(S * slices / a.slices, tiles, kWarps / W), dim3(32 * W),
                                    a.slices > 1 ? sizeof(Down) : offsetof(Down, total), stream},
-                                   down_kernel<D, NT, E, W>, a));
+                                   kernel, a));
     };
     bool paired = false;
     if constexpr (D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
-                  !kEarly && NINFERNO_BUILD_ARCH >= 80) {
+                  K == Kept::Full && !kEarly && NINFERNO_BUILD_ARCH >= 80) {
         if (bands >= 2 && tokens <= 8 && a.slices == 1 && a.splits() == 4 && a.mix.rows == L + S) {
             using Short = DownStage<D, 8, true>;
             CUDA_CHECK(pdl::launch_dependent(
@@ -1032,7 +1077,7 @@ void launch(Params a, int bands, cudaStream_t stream) {
         if (bands == 1) { down(std::integral_constant<int, kWarps>{}); }
     }
     constexpr bool q8 = D == Fmt::Q8 && F == Fmt::Q8 && NT == 1 && E == Qwen4HcEntry::Combine &&
-                        !kEarly && NINFERNO_BUILD_ARCH >= 80;
+                        K == Kept::Full && !kEarly && NINFERNO_BUILD_ARCH >= 80;
     const auto tile = [&] {
         if constexpr (q8) {
             if (tokens <= 8 && a.mix.up.blocks == kChunks && a.mix.up.row_stride == L &&
@@ -1060,7 +1105,7 @@ void launch(Params a, int bands, cudaStream_t stream) {
                 return narrow(std::integral_constant<int, 4>{});
             }
         }
-        constexpr auto kernel = up_kernel<F, NT, E, decltype(reduces)::value>;
+        constexpr auto kernel = up_kernel<F, NT, E, decltype(reduces)::value, 0, K>;
         static PerDevice<bool> raised;
         allow_dynamic_smem(raised, kernel, sizeof(Up));
         CUDA_CHECK(pdl::launch_dependent(
@@ -1089,7 +1134,14 @@ template <Fmt D, Fmt F, int NT>
 void launch(const Params& a, int bands, cudaStream_t stream) {
     switch (a.mix.entry) {
     case Qwen4HcEntry::Combine:
-        return launch<D, F, NT, Qwen4HcEntry::Combine>(a, bands, stream);
+        switch (a.mix.kept) {
+        case Kept::Full:
+            return launch<D, F, NT, Qwen4HcEntry::Combine>(a, bands, stream);
+        case Kept::Narrowed:
+            return launch<D, F, NT, Qwen4HcEntry::Combine, Kept::Narrowed>(a, bands, stream);
+        case Kept::Half:
+            return launch<D, F, NT, Qwen4HcEntry::Combine, Kept::Half>(a, bands, stream);
+        }
     case Qwen4HcEntry::Init:
         return launch<D, F, NT, Qwen4HcEntry::Init>(a, bands, stream);
     case Qwen4HcEntry::Widen:
@@ -1123,7 +1175,8 @@ Cut cut_for(const Int8Mix& mix, int most_eights) {
                        .down_bytes = static_cast<std::size_t>(mix.down.row_stride) * mix.rows,
                        .up_bytes   = static_cast<std::size_t>(mix.up.row_stride) * S * mix.hidden,
                        .column_bytes =
-                           mix.hidden * (S * sizeof(*mix.residual) + sizeof(*mix.block))};
+                           mix.hidden * (S * (mix.kept == Kept::Half ? sizeof(__half) : sizeof(float)) +
+                                         sizeof(*mix.block))};
     const DeviceClass& board = device_class();
     return cut_of(call, {.sms = board.sms, .l2_bytes = class_l2_bytes(board), .early = kEarly});
 }

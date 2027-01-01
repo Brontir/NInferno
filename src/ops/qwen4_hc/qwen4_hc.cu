@@ -2396,13 +2396,17 @@ void check_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& w,
         return t.data != nullptr && t.dtype == dt && t.is_contiguous() && t.ne[0] == rows &&
                t.ne[1] == tokens && t.ne[2] == 1 && t.ne[3] == 1;
     };
-    need(col(out.residual, DType::FP32, K), op, "out.residual must be FP32 [4H, T]");
+    const bool combine = entry.kind == Qwen4HcEntry::Combine;
+    need(col(out.residual, DType::FP32, K) || (combine && col(out.residual, DType::FP16, K)), op,
+         "out.residual must be FP32 [4H, T], of a Combine FP32 or FP16");
     if (inject_rows > 0) {
         need(col(out.inject, DType::FP32, S), op, "out.inject must be FP32 [4, T]");
     }
     switch (entry.kind) {
     case Qwen4HcEntry::Combine:
-        need(col(entry.residual, DType::FP32, K), op, "entry.residual must be FP32 [4H, T]");
+        need(col(entry.residual, DType::FP32, K) ||
+                 (col(entry.residual, DType::FP16, K) && out.residual.dtype == DType::FP16),
+             op, "entry.residual must be FP32 [4H, T], or FP16 as out.residual");
         need(col(entry.block_out, DType::BF16, hidden), op, "entry.block_out must be BF16 [H, T]");
         need(col(entry.inject, DType::FP32, S), op, "entry.inject must be FP32 [4, T]");
         need(!overlaps(entry.residual, out.residual), op,
@@ -2596,6 +2600,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     const Fmt fu       = weight_fmt(weights.up, "qwen4_hc_mix", "up");
     const int K        = S * hidden;
     const bool plain   = entry.kind == Qwen4HcEntry::Plain;
+    const bool half    = out.residual.dtype == DType::FP16;
     auto* res_out      = plain ? nullptr : static_cast<float*>(out.residual.data);
     const auto* res_in = static_cast<const float*>(entry.residual.data);
     const auto* block  = static_cast<const __nv_bfloat16*>(entry.block_out.data);
@@ -2604,6 +2609,7 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
     auto scope         = workspace.scope();
 
     need(qwen4_hc_takes(form, weights), "qwen4_hc_mix", "the form does not take these weights");
+    need(!half || form == Qwen4HcForm::Int8, "qwen4_hc_mix", "FP16 residuals are the int8 form's");
     if (form == Qwen4HcForm::Int8) {
         Int8Mix m;
         m.down         = weight_ref(weights.down, fd);
@@ -2615,6 +2621,9 @@ void qwen4_hc_mix_form(Qwen4HcForm form, const Qwen4HcEntryInputs& entry,
         m.tokens       = tokens;
         m.eps          = eps;
         m.entry        = entry.kind;
+        m.kept         = !half                                     ? Kept::Full
+                         : entry.residual.dtype == DType::FP16 ? Kept::Half
+                                                               : Kept::Narrowed;
         m.residual     = res_in;
         m.block        = block;
         m.inject       = inj_in;
@@ -2765,6 +2774,12 @@ bool detail::qwen4_hc_takes(Qwen4HcForm form, const Qwen4HcMixWeights& weights) 
     return form == Qwen4HcForm::Fused ||
            int8_mix_takes(weight_fmt(weights.down, "qwen4_hc_mix", "down"),
                           weight_fmt(weights.up, "qwen4_hc_mix", "up"));
+}
+
+bool qwen4_hc_half_residual(const Qwen4HcMixWeights& weights, LinearPolicy policy) {
+    return prefill_routes_active() &&
+           detail::qwen4_hc_form(weights, policy, kQwen4HcFusedMaxTokens) ==
+               detail::Qwen4HcForm::Int8;
 }
 
 void qwen4_hc_mix(const Qwen4HcEntryInputs& entry, const Qwen4HcMixWeights& weights, float eps,

@@ -1,12 +1,15 @@
 #include "models/qwen3_5/execution/qwen4.h"
 
 #include "core/device.h"
+#include "ninferno/ops/qwen4_hc.h"
 #include "ninferno/types.h"
 
 #include <cuda_bf16.h>
+#include <cuda_fp16.h>
 
 #include <algorithm>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace ninferno::models::qwen3_5::execution {
@@ -146,10 +149,21 @@ __global__ void advance_tokens_kernel(const std::int32_t* tokens, int rows, int 
     h[1]                    = prev;
 }
 
-__global__ void residual_bf16_kernel(const float4* in, __nv_bfloat162* out, std::int64_t quads) {
+// Of FP32 values, or of FP16 ones (ops::kQwen4HcHalfUnit).
+template <class Four>
+__global__ void residual_bf16_kernel(const Four* in, __nv_bfloat162* out, std::int64_t quads) {
     for (std::int64_t i = blockIdx.x * std::int64_t(blockDim.x) + threadIdx.x; i < quads;
          i += std::int64_t(gridDim.x) * blockDim.x) {
-        const float4 v = in[i];
+        float4 v;
+        if constexpr (std::is_same_v<Four, float4>) {
+            v = in[i];
+        } else {
+            constexpr float unit = ops::kQwen4HcHalfUnit;
+            const uint2 two      = in[i];
+            const float2 a       = __half22float2(*reinterpret_cast<const __half2*>(&two.x));
+            const float2 b       = __half22float2(*reinterpret_cast<const __half2*>(&two.y));
+            v                    = make_float4(a.x * unit, a.y * unit, b.x * unit, b.y * unit);
+        }
         out[2 * i]     = __floats2bfloat162_rn(v.x, v.y);
         out[2 * i + 1] = __floats2bfloat162_rn(v.z, v.w);
     }
@@ -297,15 +311,19 @@ void qwen4_mtp_pack(const Tensor& embedding, const Tensor& hidden, const Tensor&
 }
 
 void qwen4_residual_to_bf16(const Tensor& residual, Tensor& out, cudaStream_t stream) {
-    if (residual.dtype != DType::FP32 || out.dtype != DType::BF16 ||
+    const bool half = residual.dtype == DType::FP16;
+    if ((residual.dtype != DType::FP32 && !half) || out.dtype != DType::BF16 ||
         residual.numel() != out.numel() || residual.numel() % 4 != 0 || !residual.is_contiguous() ||
         !out.is_contiguous()) {
         throw std::invalid_argument("qwen4_residual_to_bf16: shapes or dtypes mismatch");
     }
     const std::int64_t quads = residual.numel() / 4;
     const int blocks         = static_cast<int>(std::min<std::int64_t>((quads + 255) / 256, 1024));
-    residual_bf16_kernel<<<blocks, 256, 0, stream>>>(static_cast<const float4*>(residual.data),
-                                                     static_cast<__nv_bfloat162*>(out.data), quads);
+    const auto run = [&]<class Four>() {
+        residual_bf16_kernel<Four><<<blocks, 256, 0, stream>>>(
+            static_cast<const Four*>(residual.data), static_cast<__nv_bfloat162*>(out.data), quads);
+    };
+    half ? run.template operator()<uint2>() : run.template operator()<float4>();
     CUDA_CHECK(cudaGetLastError());
 }
 
