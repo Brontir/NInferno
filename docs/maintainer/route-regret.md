@@ -227,7 +227,9 @@ The duels are held before the served graphs are captured:
   takes the first eight within six: the ranking knows its kernels from other boards only. Up
   to eight tokens every width is a call of its own; past eight a width stands for its tile of
   eight, and its upper edge is timed. A round of several sequences keeps the walk's ggml
-  matrix kernel here too. The ring tile is one of the ranking's routes. Its rule (`ring_verify`)
+  matrix kernel here too. The ring tile is one of the ranking's routes, and to eight tokens it
+  stands in every duel, however far back it scores
+  ([DECISIONS 484](decisions/484.md)). Its rule (`ring_verify`)
   has the call only where the ranking leaves it: a board, a format or a width the fit does not
   hold, or a lead inside the margin. A duel then starts with the tile. Beside a companion [the
   rounds decide](#the-companions-tile-is-for-whole-rounds).
@@ -244,6 +246,9 @@ The duels are held before the served graphs are captured:
 - *Which calls.* The time a duel is expected to save over what it costs. The saving is a share
   of the call's time in the rounds that falls with the score gap between the ranking's first
   two, and rises with how far behind the first the walk's route scores where that one serves.
+  Once the ring tile has won a duel from a route the scores had before it, they are wrong about
+  the tile of that format, and its other calls of up to eight tokens count as 5 % of themselves,
+  as a shape's own kernel does. The start times them behind the first ones.
   The best ratio goes first. The calls left out are, for each width, those that together would
   save less than 0.25 % of its rounds, or of an even share of all rounds where that is more: a
   width that few rounds run is not worth the time of a start. Three seconds are the bound.
