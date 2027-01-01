@@ -8,8 +8,12 @@
 
 #include <xgrammar/grammar.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <array>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -104,8 +108,55 @@ XGRAMMAR_MEMBER_TABLE(
  * It is the result of preprocessing.
  * \sa xgrammar::GrammarMatcher
  */
+/*!
+ * \brief NInferno local change (see README.ninferno.md): the last masks of a compiled grammar whose
+ * computation tried many tokens one by one, by what the parser's state says of them. Every matcher
+ * of the grammar reads and fills it.
+ */
+class TokenMaskMemo {
+ public:
+  /*! \brief Two independent hashes of a parser's state (GrammarMatcher::Impl::SignState). */
+  using Key = std::array<uint64_t, 2>;
+
+  /*! \brief The masks kept: 2 MB of a vocabulary of 262 thousand tokens. */
+  static constexpr std::size_t kEntries = 64;
+
+  bool Find(const Key& key, int32_t* mask, std::size_t words) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const Entry& entry : entries_) {
+      if (entry.key == key && entry.mask.size() == words) {
+        std::copy(entry.mask.begin(), entry.mask.end(), mask);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void Keep(const Key& key, const int32_t* mask, std::size_t words) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (entries_.size() < kEntries) {
+      entries_.push_back({});
+      next_ = entries_.size() - 1;
+    }
+    entries_[next_] = {key, std::vector<int32_t>(mask, mask + words)};
+    next_ = (next_ + 1) % kEntries;
+  }
+
+ private:
+  struct Entry {
+    Key key{};
+    std::vector<int32_t> mask;
+  };
+  mutable std::mutex mutex_;
+  std::vector<Entry> entries_;
+  std::size_t next_ = 0;
+};
+
 class CompiledGrammar::Impl {
  public:
+  /*! \brief NInferno local change: masks kept between matchers. */
+  std::shared_ptr<TokenMaskMemo> token_mask_memo = std::make_shared<TokenMaskMemo>();
+
   /*! \brief The grammar for the GrammarMatcher. */
   Grammar grammar{NullObj{}};
 
